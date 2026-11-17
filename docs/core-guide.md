@@ -189,10 +189,13 @@ P2 regression contract, not an inconvenience.
 operation, count, total_bytes, destination }`. The default destination is the
 inactive pane's directory. `total_bytes: None` means Unknown: directories and
 symlinks are not recursively sized, and an overflowing sum is not a known total.
-The workspace retains raw `VPath` sources and `ChosenScope`; display names never
-reconstruct the chosen set. Directory scope fences pane/tab, source identity,
-listing generation/epoch and selection revision (or the cursor token). Find
-scope captures one stable hit. Mount routing changes also invalidate the request.
+The workspace retains native names and `ChosenScope`; display names never
+reconstruct the chosen set. A directory capture shares its parent path and
+retains only native leaves, listed facts and slot stamps. Directory scope fences
+pane/tab, source identity, enumeration epoch and selection revision (or the
+cursor token). A later listing generation is allowed while all chosen slot
+stamps survive. Find scope captures one stable hit. Mount routing changes also
+invalidate the request.
 
 `Query::ValidateTransfer { capture, destination }` returns `TransferValidation`
 with echoed capture/input, optional `interpretation`, `resolved_destination`
@@ -216,14 +219,26 @@ round-trip as editable text refuses preparation; raw source names remain intact.
 
 Send `Command::ConfirmTransfer { capture, destination, interpretation }` using
 the displayed interpretation. `TransferConfirmation { validation, job }` has
-`job: None` on refusal. Confirmation makes a fresh probe, rechecks the captured
-scope and routing under the submission lock, then creates one deferred job with
+`job: None` on refusal. Confirmation consumes a matching current successful
+preview with scoped shared-folder proof. Recorded paths, exact targets, nested
+routing and unproven cross-provider storage retain fresh checks, as do callers
+without a matching preview. Confirmation rechecks captured scope and routing under
+the workspace lock, then creates one deferred job with
 both `ConflictPolicy::Ask` and `ErrorPolicy::Ask`. A changed interpretation
 returns `InterpretationChanged`; the caller displays it and needs a separate
 explicit confirmation. Accepted confirmation consumes the capture, so repeated
 activation cannot submit twice. `Query::ReleaseTransfer { capture }` abandons
 it without submitting. Exact targets use `JobSubmission::CopyTo { source,
 target }` / `MoveTo { source, target }`; legacy Copy/Move remain directory-based.
+
+The preview worker prepares journal encoding from shared native child names,
+without expanding the complete set into full paths. Finishing a successful
+preview retains bounded reconciliation facts and expands only that bounded set.
+Confirmation durably writes the already encoded request before returning the
+job id; full-path expansion, scanning and plan journaling happen in the Preparing worker. The job
+record shares its immutable request with that worker instead of cloning the
+full source set under the queue lock. Preview observations grant no mutation
+authority: storage changes still reach live planning, collision and error checks.
 
 Lock-owning adapters use `prepare_transfer_validation` under the workspace lock,
 `PreparedTransferValidation::perform` outside it, then
@@ -234,7 +249,8 @@ cancellation; another probe returns `Busy`. Input revisions reject obsolete
 results, and callers also discard replies for an older capture/input. There is
 one retained capture, replaced by Prepare and removed by Release, acceptance or
 workspace drop; a running probe may retain its old owned input until it returns.
-There is no persisted capture or timeout cache.
+The successful preview is retained only with that capture and input revision;
+there is no persisted capture or timeout cache.
 
 ### Watching for changes
 

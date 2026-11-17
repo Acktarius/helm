@@ -1016,12 +1016,16 @@ an already connected saved connection and never connect automatically. A
 changed alias refuses confirmation, displays its current target and requires
 another deliberate confirmation before any job is created.
 
-An ordinary pane F5/F6 request captures the chosen files when it opens. A changed selection,
-source listing or mount can make that capture stale; cancel and reopen to
-choose again. If the destination's meaning changes after it was checked, from
-**Exact path** to **Directory** or the reverse, the first confirmation refuses
-without creating a job and shows the new meaning. Review it, then confirm again
-explicitly to use that meaning.
+An ordinary pane F5/F6 request captures the chosen files when it opens. A changed
+selection, chosen file identity, source location or mount can make that capture
+stale; cancel and reopen to choose again. Ordinary listing refreshes, sorting
+and filtering keep the capture valid while its chosen identities survive.
+Confirmation keeps the displayed destination meaning. The dialog
+closes when the job is durably accepted; **Preparing files…** then covers the
+storage scan. Changes to storage discovered during preparation are reported by
+the job, and an exact target never silently becomes a transfer into a directory.
+If a new check displays a different **Exact path**/**Directory** meaning, review
+it and confirm again explicitly.
 
 **Enter** confirms once; **Escape** or **Cancel** abandons the request and returns
 focus to the invoking surface. Initial focus is in the destination field; Tab

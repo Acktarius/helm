@@ -23,11 +23,15 @@ For a scoped multi-source transfer within one uniformly routed provider into a d
 - **THEN** validation uses its actual provider and refuses unsupported or stale routing
 
 ### Requirement: Confirmation consumes the current preview once
-Confirmation of a successful current preview SHALL reuse its destination observation and prepared request, fenced by capture, destination text, alias identity and validation revision. It SHALL submit at most one durable job and release the capture after success. A caller without a matching preview SHALL still validate. Preparation after acceptance SHALL be represented by the job, allowing the desktop dialog to close as soon as the job id arrives.
+For a scoped directory transfer with proven shared-folder geometry, confirmation of a successful current preview SHALL reuse its destination observation and prepared request, fenced by capture, destination text, alias identity and validation revision. Recorded paths, exact targets, nested routing and unproven cross-provider storage SHALL retain a fresh confirmation check. Confirmation SHALL submit at most one durable job and release the capture after success. A caller without a matching preview SHALL still validate. Preparation after acceptance SHALL be represented by the job, allowing the desktop dialog to close as soon as the job id arrives.
 
 #### Scenario: Enter after successful preview
-- **WHEN** the user confirms the unchanged successful preview
+- **WHEN** the user confirms the unchanged successful preview of a scoped directory transfer with shared-folder proof
 - **THEN** no second provider validation occurs and exactly one accepted job is returned
+
+#### Scenario: Recorded sources retain fresh kind checks
+- **WHEN** a recorded source has a successful preview and is then confirmed
+- **THEN** confirmation probes again so a replacement directory cannot inherit an earlier file's storage-identity exemption
 
 #### Scenario: An edited destination cannot reuse a previous preview
 - **WHEN** confirmation names text different from the last validated destination

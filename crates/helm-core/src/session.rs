@@ -1382,27 +1382,17 @@ impl ListingSession {
         ids: &[EntryId],
         cursor: Option<EntryId>,
     ) -> Result<Vec<VfsName>> {
-        self.resolve_captured_chosen_with(capture, ids, cursor, |name, _| name.clone())
+        self.resolve_captured_chosen_with(capture, ids, cursor, |name, _, _| name.clone())
     }
 
-    /// Native identities and summary facts from the same fenced table read.
-    pub(crate) fn resolve_captured_chosen_rows(
+    /// Project native identities and only the facts a consumer needs under
+    /// the same fenced table read, without allocating presentation Rows.
+    pub(crate) fn resolve_captured_chosen_with<T>(
         &self,
         capture: &helm_api::ChosenSource,
         ids: &[EntryId],
         cursor: Option<EntryId>,
-    ) -> Result<Vec<(VfsName, helm_api::Row)>> {
-        self.resolve_captured_chosen_with(capture, ids, cursor, |name, row| {
-            (name.clone(), row_from(row))
-        })
-    }
-
-    fn resolve_captured_chosen_with<T>(
-        &self,
-        capture: &helm_api::ChosenSource,
-        ids: &[EntryId],
-        cursor: Option<EntryId>,
-        mut project: impl FnMut(&VfsName, crate::listing::RowRef<'_>) -> T,
+        mut project: impl FnMut(&VfsName, crate::listing::RowRef<'_>, (EntryId, u64)) -> T,
     ) -> Result<Vec<T>> {
         self.run_view_resolve_interleave();
         let table = lock_or_recover(&self.shared.table);
@@ -1439,7 +1429,8 @@ impl ListingSession {
             return table
                 .raw_name(id)
                 .zip(table.get(id))
-                .map(|(name, row)| vec![project(name, row)])
+                .zip(table.slot_stamp(id))
+                .map(|((name, row), stamp)| vec![project(name, row, (id, stamp))])
                 .ok_or(CoreError::ContextScopeStale);
         }
         if cursor_token.is_some() {
@@ -1450,10 +1441,25 @@ impl ListingSession {
                 table
                     .raw_name(*id)
                     .zip(table.get(*id))
-                    .map(|(name, row)| project(name, row))
+                    .zip(table.slot_stamp(*id))
+                    .map(|((name, row), stamp)| project(name, row, (*id, stamp)))
             })
             .collect::<Option<Vec<_>>>()
             .ok_or(CoreError::ContextScopeStale)
+    }
+
+    /// A transfer may outlive a view generation, but never a recycled chosen
+    /// slot. Compare stamps and epoch together under the same table lock.
+    pub(crate) fn transfer_entries_current(
+        &self,
+        epoch: u64,
+        entries: impl Iterator<Item = (EntryId, u64)>,
+    ) -> bool {
+        let table = lock_or_recover(&self.shared.table);
+        self.shared.enumeration_epoch.load(Ordering::SeqCst) == epoch
+            && entries
+                .into_iter()
+                .all(|(id, stamp)| table.slot_stamp(id) == Some(stamp))
     }
 
     /// Resolve every id in `ids` **under one acquisition of the table lock**,

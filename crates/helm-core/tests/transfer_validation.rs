@@ -114,6 +114,176 @@ fn ux_d6_transfer_capture_survives_a_listing_generation_change() {
 }
 
 #[test]
+fn ux_d6_refresh_keeps_survivors_but_refuses_a_recycled_chosen_slot() {
+    let (mut ws, vfs, _, _) = fixture(false);
+    let d = draft(&mut ws);
+    let script = vfs.watch_script(&path("/src"));
+    let generation = || {
+        ws.column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file")
+            .session()
+            .generation()
+    };
+    let before = generation();
+    script.emit(helm_vfs::WatchEvent {
+        path: path("/src"),
+        kind: helm_vfs::WatchEventKind::Rescan,
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while generation() == before {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    assert_eq!(
+        validate(&mut ws, &d["capture"], "/out")["refusal"],
+        Value::Null
+    );
+    vfs.delete(&path("/src/a"), helm_vfs::DeleteMode::Single)
+        .expect("remove chosen");
+    let before = ws
+        .column(PaneSide::Left)
+        .active()
+        .file()
+        .expect("file")
+        .session()
+        .generation();
+    script.emit(helm_vfs::WatchEvent {
+        path: path("/src/a"),
+        kind: helm_vfs::WatchEventKind::Deleted,
+    });
+    while ws
+        .column(PaneSide::Left)
+        .active()
+        .file()
+        .expect("file")
+        .session()
+        .generation()
+        == before
+    {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    let mut writer = vfs
+        .write(&path("/src/a"), helm_vfs::WriteOptions::default())
+        .expect("replacement");
+    writer.write_all(b"replacement").expect("bytes");
+    writer.finish().expect("publish");
+    let before = ws
+        .column(PaneSide::Left)
+        .active()
+        .file()
+        .expect("file")
+        .session()
+        .generation();
+    script.emit(helm_vfs::WatchEvent {
+        path: path("/src/a"),
+        kind: helm_vfs::WatchEventKind::Created,
+    });
+    while ws
+        .column(PaneSide::Left)
+        .active()
+        .file()
+        .expect("file")
+        .session()
+        .generation()
+        == before
+    {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    assert_eq!(
+        validate(&mut ws, &d["capture"], "/out")["refusal"],
+        "StaleCapture",
+        "a generation change may preserve a choice, never alias its recycled slot"
+    );
+}
+
+#[test]
+fn ux_d4_confirm_reuses_only_the_current_successful_preview() {
+    let (mut ws, _, engine, _temp) = fixture(false);
+    let d = draft(&mut ws);
+    let token = d["capture"].as_u64().expect("capture");
+    assert_eq!(
+        validate(&mut ws, &d["capture"], "/out")["refusal"],
+        Value::Null
+    );
+    let prepared = ws
+        .prepare_transfer_confirmation(token, "/out".into(), None)
+        .expect("confirmation");
+    assert!(
+        !prepared.requires_provider_work(),
+        "UX D4: Enter must not repeat the preview's provider work"
+    );
+    let confirmed = ws
+        .finish_transfer_confirmation(
+            prepared.perform(),
+            helm_api::TransferInterpretation::Directory,
+        )
+        .expect("accepted");
+    let job = confirmed.job.expect("one job");
+    assert_eq!(engine.wait(job), Some(helm_api::JobState::Completed));
+    assert_eq!(engine.jobs().len(), 1);
+    let consumed = ws
+        .prepare_transfer_confirmation(token, "/out".into(), None)
+        .expect("consumed")
+        .perform();
+    assert_eq!(
+        ws.finish_transfer_confirmation(consumed, helm_api::TransferInterpretation::Directory)
+            .expect("refused")
+            .validation
+            .refusal,
+        Some(helm_api::TransferRefusal::StaleCapture)
+    );
+    assert_eq!(engine.jobs().len(), 1);
+
+    let d = draft(&mut ws);
+    let token = d["capture"].as_u64().expect("capture");
+    validate(&mut ws, &d["capture"], "/out");
+    let edited = ws
+        .prepare_transfer_confirmation(token, "/out/new".into(), None)
+        .expect("edited");
+    assert!(
+        edited.requires_provider_work(),
+        "new destination needs its own observation"
+    );
+    drop(edited);
+}
+
+#[test]
+fn ux_d4_recorded_sources_keep_their_fresh_confirmation_probe() {
+    let (mut ws, _, _, _temp) = fixture(false);
+    let tab = ws.column(PaneSide::Left).active();
+    let file = tab.file().expect("file");
+    let source = helm_api::FileSource {
+        pane: PaneSide::Left,
+        tab: tab.id(),
+        source_id: file.query_window(0, 1).source_id,
+        generation: file.session().generation(),
+        fallback_index: None,
+    };
+    let draft = ws
+        .prepare_recorded_transfer(
+            helm_api::TransferOperation::Copy,
+            helm_api::RecordedTransferSource::Pane { source },
+            "/out".into(),
+        )
+        .expect("recorded capture");
+    let outcome = ws
+        .prepare_transfer_validation(draft.capture, "/out".into())
+        .perform();
+    assert!(ws.finish_transfer_validation(outcome).refusal.is_none());
+    let prepared = ws
+        .prepare_transfer_confirmation(draft.capture, "/out".into(), None)
+        .expect("confirmation");
+    assert!(
+        prepared.requires_provider_work(),
+        "recorded paths can change kind without a scoped identity fence"
+    );
+}
+
+#[test]
 fn transfer_validation_interprets_targets_and_never_submits_or_writes() {
     let (mut ws, vfs, engine, temp) = fixture(false);
     for operation in [
@@ -334,6 +504,44 @@ struct SharedNamespaceProvider {
     inner: Arc<FakeVfs>,
     namespace: Option<&'static str>,
 }
+
+#[test]
+fn ux_d5_shared_folder_proof_does_not_cover_a_nested_source_mount() {
+    let provider = Arc::new(
+        FakeVfs::builder()
+            .dir("/src")
+            .file("/src/a", 3)
+            .file("/src/b", 5)
+            .dir("/out")
+            .build(),
+    );
+    let mut mounts = MountTable::new();
+    mounts.mount(VPath::root(), provider);
+    mounts.mount(
+        path("/src/a"),
+        Arc::new(RenameOnlyProvider(Arc::new(
+            FakeVfs::builder().dir("/").build(),
+        ))),
+    );
+    let mut ws = Workspace::new(mounts, path("/src"), path("/out")).expect("workspace");
+    while !ws
+        .column(PaneSide::Left)
+        .active()
+        .file()
+        .expect("file")
+        .session()
+        .is_complete()
+    {
+        std::thread::yield_now();
+    }
+    ws.select_all().expect("choose both");
+    let d = draft(&mut ws);
+    assert_eq!(d["count"], 2);
+    assert_eq!(
+        validate(&mut ws, &d["capture"], "/out")["refusal"],
+        "UnsupportedSource"
+    );
+}
 impl VfsProvider for SharedNamespaceProvider {
     fn capabilities(&self) -> Capabilities {
         Capabilities {
@@ -495,9 +703,16 @@ fn transfer_validation_move_uses_real_rename_capabilities_and_cross_provider_fal
 struct CountingProvider {
     inner: FakeVfs,
     metadata_calls: AtomicUsize,
+    projection_calls: AtomicUsize,
     alias: bool,
 }
 impl VfsProvider for CountingProvider {
+    fn project_os_path(&self, _: &VPath) -> Result<std::path::PathBuf, VfsError> {
+        self.projection_calls.fetch_add(1, Ordering::Relaxed);
+        Err(VfsError::Unsupported {
+            op: "project_os_path",
+        })
+    }
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             metadata_no_follow: false,
@@ -532,6 +747,7 @@ fn transfer_validation_provider_work_does_not_grow_with_large_chosen_set() {
     let provider = Arc::new(CountingProvider {
         inner: builder.build(),
         metadata_calls: AtomicUsize::new(0),
+        projection_calls: AtomicUsize::new(0),
         alias: false,
     });
     let mut mounts = MountTable::new();
@@ -550,6 +766,7 @@ fn transfer_validation_provider_work_does_not_grow_with_large_chosen_set() {
     ws.select_all().expect("large chosen set");
     let d = draft(&mut ws);
     provider.metadata_calls.store(0, Ordering::Relaxed);
+    provider.projection_calls.store(0, Ordering::Relaxed);
     for _ in 0..3 {
         assert_eq!(
             validate(&mut ws, &d["capture"], "/out")["refusal"],
@@ -558,6 +775,11 @@ fn transfer_validation_provider_work_does_not_grow_with_large_chosen_set() {
     }
     let calls = provider.metadata_calls.load(Ordering::Relaxed);
     assert!(calls <= 30, "three shallow preflights must use bounded shared-folder evidence, got {calls} metadata calls");
+    let projections = provider.projection_calls.load(Ordering::Relaxed);
+    assert!(
+        projections <= 30,
+        "UX D5: shared-folder projections must not scale with 2000 sources, got {projections}"
+    );
 }
 
 #[test]
@@ -572,6 +794,7 @@ fn transfer_validation_unknown_symlink_and_alias_ancestors_are_refused() {
             .dir("/out/known")
             .build(),
         metadata_calls: AtomicUsize::new(0),
+        projection_calls: AtomicUsize::new(0),
         alias: true,
     });
     let mut mounts = MountTable::new();

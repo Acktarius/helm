@@ -114,6 +114,13 @@ fn confirmed_copy_move_use_one_exact_job_and_consume_capture() {
         let j = settle(&engine, id);
         assert_eq!(j.verb, operation.to_ascii_lowercase());
         assert_eq!(j.state, helm_api::JobState::Completed);
+        let reports = ws.reconcile_completed_operations();
+        assert_eq!(
+            reports.len(),
+            1,
+            "{operation} {interpretation} without preview still captures its mark"
+        );
+        assert_eq!(reports[0].cleared, 1);
         let target = if interpretation == "Directory" {
             format!(
                 "{destination}/{}",
@@ -167,6 +174,96 @@ fn confirmation_refuses_changed_interpretation_invalid_and_released_without_jobs
     );
     command(&mut ws,json!({"ConfirmTransfer":{"capture":draft["capture"],"destination":"/out/new","interpretation":"ExactPath"}})).expect("released refuses");
     assert!(engine.jobs().is_empty());
+}
+
+#[test]
+fn ux_d4_cursor_only_transfer_does_not_invent_captured_marks() {
+    let (mut ws, _, engine, _tmp) = fixture(false);
+    ws.clear_selection().expect("cursor only");
+    ws.cursor_to(1).expect("the file after parent");
+    let draft =
+        query(&mut ws, json!({"PrepareTransfer":{"operation":"Copy"}}))["TransferDraft"].clone();
+    query(
+        &mut ws,
+        json!({"ValidateTransfer":{"capture":draft["capture"],"destination":"/out"}}),
+    );
+    let result = serde_json::to_value(command(&mut ws, json!({"ConfirmTransfer":{"capture":draft["capture"],"destination":"/out","interpretation":"Directory"}})).expect("confirm")).expect("result");
+    let id = helm_api::JobId::new(result["TransferConfirmation"]["job"].as_u64().expect("job"));
+    assert_eq!(engine.wait(id), Some(helm_api::JobState::Completed));
+    assert!(
+        ws.reconcile_completed_operations().is_empty(),
+        "a cursor-only copy has no marks or cursor landing to reconcile"
+    );
+}
+
+#[test]
+fn ux_d4_large_move_keeps_cursor_continuity_outside_the_mark_capture_cap() {
+    let mut builder = FakeVfs::builder().dir("/src").dir("/out");
+    for index in 0..4097 {
+        builder = builder.file(&format!("/src/f{index:04}"), 0);
+    }
+    let vfs = Arc::new(builder.build());
+    let mut mounts = MountTable::new();
+    mounts.mount(VPath::root(), vfs.clone());
+    let mut ws = Workspace::new(mounts, path("/src"), path("/out")).expect("workspace");
+    while !ws
+        .column(PaneSide::Left)
+        .active()
+        .file()
+        .expect("file")
+        .session()
+        .is_complete()
+    {
+        std::thread::yield_now();
+    }
+    ws.select_all().expect("marks");
+    let file = ws.column(PaneSide::Left).active().file().expect("file");
+    let cursor = *file
+        .selection()
+        .iter()
+        .nth(4096)
+        .expect("outside the mark cap");
+    let position = file.session().position_of(cursor).expect("listed");
+    assert!(file.query_window(0, 1).has_parent_entry);
+    ws.cursor_to(position + 1).expect("chosen moved cursor");
+    let dir = tempfile::tempdir().expect("queue");
+    let engine = Arc::new(
+        helm_ops::Engine::open_with_provider_identity(
+            vfs,
+            helm_ops::ProviderIdentity::new("fake:large-transfer"),
+            helm_ops::Journal::open(dir.path().join("queue.jsonl")).expect("journal"),
+            ws.job_event_sink(),
+        )
+        .expect("engine"),
+    );
+    ws.attach_engine(engine.clone());
+    let draft = ws
+        .prepare_transfer(helm_api::TransferOperation::Move)
+        .expect("capture");
+    let outcome = ws
+        .prepare_transfer_validation(draft.capture, "/out".into())
+        .perform();
+    assert!(ws.finish_transfer_validation(outcome).refusal.is_none());
+    let prepared = ws
+        .prepare_transfer_confirmation(draft.capture, "/out".into(), None)
+        .expect("confirm");
+    let id = ws
+        .finish_transfer_confirmation(
+            prepared.perform(),
+            helm_api::TransferInterpretation::Directory,
+        )
+        .expect("accepted")
+        .job
+        .expect("job");
+    assert_eq!(engine.wait(id), Some(helm_api::JobState::Completed));
+    let reports = ws.reconcile_completed_operations();
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0].cleared, 4096);
+    assert_eq!(
+        reports[0].cursor_outcome,
+        helm_core::CursorReconciliation::Waiting,
+        "the moved cursor still owes a landing when its watch removal has not arrived"
+    );
 }
 #[test]
 fn named_api_answer_uses_displayed_generation_and_reparks_occupied_name() {

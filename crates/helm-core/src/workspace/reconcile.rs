@@ -676,6 +676,76 @@ impl Workspace {
         &self,
         request: &helm_ops::JobRequest,
     ) -> Option<PendingCapture> {
+        self.plan_operation_capture_inner(request, None)
+    }
+
+    /// The scoped directory transfer contains the whole chosen set. Retain
+    /// at most the existing reconciliation cap before projecting any Rows.
+    pub(super) fn plan_transfer_operation_capture(
+        &self,
+        request: &helm_ops::JobRequest,
+        identities: &[(EntryId, u64)],
+    ) -> Option<PendingCapture> {
+        let ids = identities
+            .iter()
+            .take(MAX_CAPTURED_SOURCES)
+            .map(|(id, _)| *id)
+            .collect::<Vec<_>>();
+        if let helm_ops::JobRequest::TransferChildren {
+            operation,
+            parent,
+            names,
+            destination,
+        } = request
+        {
+            let path = |name: &VfsName| {
+                let mut path = parent.clone();
+                path.push(name.clone());
+                path
+            };
+            let mut sources = names
+                .iter()
+                .take(MAX_CAPTURED_SOURCES)
+                .map(path)
+                .collect::<Vec<_>>();
+            // A moved cursor outside the mark cap still needs its own landing.
+            if *operation == helm_api::TransferOperation::Move {
+                if let Some(cursor) = self
+                    .tab_showing(parent)
+                    .and_then(|tab| tab.file().ok())
+                    .and_then(|tab| tab.cursor())
+                {
+                    if let Some(index) = identities
+                        .iter()
+                        .position(|(id, _)| *id == cursor)
+                        .filter(|index| *index >= MAX_CAPTURED_SOURCES)
+                    {
+                        if let Some(name) = names.get(index) {
+                            sources.push(path(name));
+                        }
+                    }
+                }
+            }
+            let bounded = match operation {
+                helm_api::TransferOperation::Copy => helm_ops::JobRequest::Copy {
+                    sources,
+                    destination: destination.clone(),
+                },
+                helm_api::TransferOperation::Move => helm_ops::JobRequest::Move {
+                    sources,
+                    destination: destination.clone(),
+                },
+            };
+            return self.plan_operation_capture_inner(&bounded, Some(&ids));
+        }
+        self.plan_operation_capture_inner(request, Some(&ids))
+    }
+
+    fn plan_operation_capture_inner(
+        &self,
+        request: &helm_ops::JobRequest,
+        marked_ids: Option<&[EntryId]>,
+    ) -> Option<PendingCapture> {
         let is_copy = matches!(
             request,
             helm_ops::JobRequest::Copy { .. } | helm_ops::JobRequest::CopyTo { .. }
@@ -685,7 +755,17 @@ impl Workspace {
         let tab = self.tab_showing(&parent)?.file().ok()?;
         // One lock hold, refused outright when the ids belong to an
         // enumeration a `Rescan` has superseded (ADR-0011).
-        let marked = tab.marked_rows_within_epoch()?;
+        let marked = if let Some(ids) = marked_ids {
+            let ids = ids
+                .iter()
+                .copied()
+                .filter(|id| tab.selection().contains(id))
+                .collect::<Vec<_>>();
+            tab.session()
+                .ids_and_rows_within_epoch(tab.enumeration_epoch(), &ids)?
+        } else {
+            tab.marked_rows_within_epoch()?
+        };
         // Deduplicated by `EntryId`: a request may legally name the same
         // source twice (`JobSubmission::Delete { targets }` does not dedupe),
         // and the report counts MARKS, not list entries — two pairings for one

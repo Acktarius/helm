@@ -942,6 +942,14 @@ These queries submit no job and perform no writes. Confirm through
 only after reviewing the returned validation, substituting the actual capture,
 destination and interpretation. A refusal returns no job.
 
+A matching successful validation with scoped shared-folder proof is retained for confirmation, fenced by the
+capture, destination, alias and current choice/routing. Ordinary listing
+refreshes do not invalidate surviving chosen identities. Request encoding is
+prepared off-lock without changing the queue; confirmation durably records the
+accepted intent before returning its job id. Storage scanning and plan
+journaling then run in the job's Preparing phase.
+Recorded sources and other paths without that proof retain fresh confirmation checks.
+
 ### Durable folder suggestions
 
 Suggestions are opt-in: the measurement gate failed, so their compiled default

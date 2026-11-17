@@ -1,15 +1,15 @@
 ## 1. Stable capture
 
-- [ ] 1.1 Add a failing regression for a transfer surviving unrelated listing changes, then retain the meaningful scope fences; verify transfer_validation.
+- [x] 1.1 Add a failing regression for a transfer surviving unrelated listing changes, then retain the meaningful scope fences; verify transfer_validation.
 
 ## 2. Shared folder validation
 
-- [ ] 2.1 Capture native names/facts without presentation Rows and validate uniform shared folders once; verify projection work counts plus nested-route, alias and provider regressions.
+- [x] 2.1 Capture native names/facts without presentation Rows and validate uniform shared folders once; verify projection work counts plus nested-route, alias and provider regressions.
 
 ## 3. Prompt durable handoff
 
-- [ ] 3.1 Prepare durable request encoding off-lock and consume it once at acceptance; verify recovery before planning, no mutation before durable intent, and failed admission behavior.
-- [ ] 3.2 Cache only current successful preview results and bound reconciliation inputs; verify confirm reuse, destination/selection/routing invalidation, exact copy/move and recorded/alias paths.
+- [x] 3.1 Prepare durable request encoding off-lock and consume it once at acceptance; verify recovery before planning, no mutation before durable intent, and failed admission behavior.
+- [x] 3.2 Cache only current successful preview results and bound reconciliation inputs; verify confirm reuse, destination/selection/routing invalidation, exact copy/move and recorded/alias paths.
 
 ## 4. Product verification and finish
 

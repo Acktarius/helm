@@ -29,6 +29,85 @@ struct SourceFacts {
     size: u64,
 }
 
+#[derive(Clone)]
+struct DirectorySources {
+    parent: VPath,
+    names: Arc<[VfsName]>,
+    facts: Arc<[SourceFacts]>,
+    identities: Arc<[(crate::listing::EntryId, u64)]>,
+}
+
+#[derive(Clone)]
+enum CapturedSources {
+    Directory(DirectorySources),
+    Paths(Arc<[Source]>),
+}
+
+enum SourceView<'a> {
+    Child {
+        parent: &'a VPath,
+        name: &'a VfsName,
+        facts: &'a SourceFacts,
+    },
+    Path(&'a Source),
+}
+impl SourceView<'_> {
+    fn path(&self) -> std::borrow::Cow<'_, VPath> {
+        match self {
+            Self::Child { parent, name, .. } => {
+                let mut path = (*parent).clone();
+                path.push((*name).clone());
+                std::borrow::Cow::Owned(path)
+            }
+            Self::Path(source) => std::borrow::Cow::Borrowed(&source.path),
+        }
+    }
+    fn name(&self) -> Option<&VfsName> {
+        match self {
+            Self::Child { name, .. } => Some(name),
+            Self::Path(source) => source.path.segments().last(),
+        }
+    }
+    fn facts(&self) -> Option<&SourceFacts> {
+        match self {
+            Self::Child { facts, .. } => Some(facts),
+            Self::Path(source) => source.facts.as_ref(),
+        }
+    }
+}
+impl CapturedSources {
+    fn len(&self) -> usize {
+        match self {
+            Self::Directory(directory) => directory.names.len(),
+            Self::Paths(paths) => paths.len(),
+        }
+    }
+    fn views(&self) -> Box<dyn Iterator<Item = SourceView<'_>> + '_> {
+        match self {
+            Self::Directory(directory) => Box::new(
+                directory
+                    .names
+                    .iter()
+                    .zip(directory.facts.iter())
+                    .map(|(name, facts)| SourceView::Child {
+                        parent: &directory.parent,
+                        name,
+                        facts,
+                    }),
+            ),
+            Self::Paths(paths) => Box::new(paths.iter().map(SourceView::Path)),
+        }
+    }
+    fn total_bytes(&self) -> Option<u64> {
+        self.views().try_fold(0_u64, |total, source| {
+            let facts = source.facts()?;
+            (!facts.directory && !facts.symlink)
+                .then_some(facts.size)
+                .and_then(|size| total.checked_add(size))
+        })
+    }
+}
+
 enum CaptureMode {
     Scoped(ChosenScope),
     Recorded,
@@ -37,7 +116,7 @@ enum CaptureMode {
 struct Capture {
     draft: TransferDraft,
     mode: CaptureMode,
-    sources: Arc<[Source]>,
+    sources: CapturedSources,
     recorded_prepared: bool,
     routing_revision: u64,
 }
@@ -49,6 +128,7 @@ pub(super) struct TransferState {
     capture: Option<Arc<Capture>>,
     gate: Arc<AtomicBool>,
     revision: u64,
+    validation: Option<TransferValidationOutcome>,
 }
 
 struct Permit(Arc<AtomicBool>);
@@ -68,6 +148,8 @@ pub struct PreparedTransferValidation {
     permit: Option<Permit>,
     destination: Option<(VPath, bool)>,
     alias_expectation: Option<helm_api::AliasPathExpectation>,
+    engine: Option<Arc<helm_ops::Engine>>,
+    cached: Option<TransferValidationOutcome>,
 }
 
 pub struct TransferValidationOutcome {
@@ -76,6 +158,9 @@ pub struct TransferValidationOutcome {
     revision: u64,
     destination: Option<VPath>,
     alias_expectation: Option<helm_api::AliasPathExpectation>,
+    submission: Option<helm_ops::Result<helm_ops::PreparedDeferredSubmission>>,
+    reconciliation: Option<super::reconcile::PendingCapture>,
+    reusable: bool,
 }
 
 impl TransferValidationOutcome {
@@ -125,6 +210,41 @@ impl Workspace {
             "alias_expectation",
             true,
         )?;
+        if self.transfer.validation.as_ref().is_some_and(|outcome| {
+            outcome.result.capture == capture
+                && outcome.result.destination == destination
+                && outcome.revision == self.transfer.revision
+                && outcome.result.refusal.is_none()
+                && outcome.reusable
+                && outcome.submission.is_some()
+                && outcome
+                    .capture
+                    .as_ref()
+                    .is_some_and(|owned| self.transfer_current(owned))
+        }) {
+            let cached = self.transfer.validation.take();
+            return Ok(PreparedTransferValidation {
+                capture: None,
+                mounts: self.mounts.share(),
+                result: TransferValidation {
+                    alias: None,
+                    capture,
+                    destination,
+                    interpretation: None,
+                    resolved_destination: None,
+                    refusal: None,
+                },
+                revision: self.transfer.revision,
+                permit: None,
+                destination: None,
+                alias_expectation: None,
+                engine: None,
+                cached: cached.map(|mut outcome| {
+                    outcome.alias_expectation = expectation;
+                    outcome
+                }),
+            });
+        }
         let mut prepared =
             self.prepare_transfer_preview(capture, destination, expectation.as_ref())?;
         prepared.alias_expectation = expectation;
@@ -244,8 +364,11 @@ impl Workspace {
         if capture.recorded_prepared {
             return Err(CoreError::TransferCaptureBusy);
         }
-        if capture.sources.len() != 1
-            || !capture.sources[0]
+        let CapturedSources::Paths(sources) = &capture.sources else {
+            return Err(CoreError::ContextScopeStale);
+        };
+        if sources.len() != 1
+            || !sources[0]
                 .facts
                 .as_ref()
                 .is_some_and(|facts| facts.directory && !facts.symlink)
@@ -256,7 +379,7 @@ impl Workspace {
             )
             .into());
         }
-        Ok(capture.sources[0].path.clone())
+        Ok(sources[0].path.clone())
     }
 
     pub fn prepare_transfer(&mut self, operation: TransferOperation) -> Result<TransferDraft> {
@@ -266,22 +389,28 @@ impl Workspace {
         let sources = match &scope.source {
             ChosenSource::Directory { .. } => {
                 let ids = file.selection().iter().copied().collect::<Vec<_>>();
-                file.session()
-                    .resolve_captured_chosen_rows(&scope.source, &ids, file.cursor())?
-                    .into_iter()
-                    .map(|(name, row)| {
-                        let mut path = file.path().clone();
-                        path.push(name);
-                        Source {
-                            path,
-                            facts: Some(SourceFacts {
-                                directory: row.is_dir,
-                                symlink: row.is_symlink,
-                                size: row.size,
-                            }),
+                let mut names = Vec::with_capacity(ids.len().max(1));
+                let mut identities = Vec::with_capacity(ids.len().max(1));
+                let facts = file.session().resolve_captured_chosen_with(
+                    &scope.source,
+                    &ids,
+                    file.cursor(),
+                    |name, row, identity| {
+                        names.push(name.clone());
+                        identities.push(identity);
+                        SourceFacts {
+                            directory: row.is_dir(),
+                            symlink: row.is_symlink(),
+                            size: row.size(),
                         }
-                    })
-                    .collect::<Vec<_>>()
+                    },
+                )?;
+                CapturedSources::Directory(DirectorySources {
+                    parent: file.path().clone(),
+                    names: names.into(),
+                    facts: facts.into(),
+                    identities: identities.into(),
+                })
             }
             ChosenSource::Find { hit, .. } => {
                 let (_, session) = self
@@ -290,17 +419,20 @@ impl Workspace {
                 let hit = session
                     .hit_at(*hit as usize)
                     .ok_or(CoreError::ContextScopeStale)?;
-                vec![Source {
-                    path: hit.path,
-                    facts: Some(SourceFacts {
-                        directory: hit.is_dir,
-                        symlink: hit.is_symlink,
-                        size: hit.size,
-                    }),
-                }]
+                CapturedSources::Paths(
+                    vec![Source {
+                        path: hit.path,
+                        facts: Some(SourceFacts {
+                            directory: hit.is_dir,
+                            symlink: hit.is_symlink,
+                            size: hit.size,
+                        }),
+                    }]
+                    .into(),
+                )
             }
         };
-        if sources.is_empty() {
+        if sources.len() == 0 {
             return Err(CoreError::NothingChosen);
         }
         let destination = self.other_pane_path()?;
@@ -315,13 +447,8 @@ impl Workspace {
                 message: "The inactive folder cannot be represented as editable text".into(),
             });
         }
-        let total_bytes = sources.iter().try_fold(0_u64, |total, source| {
-            let facts = source.facts.as_ref()?;
-            (!facts.directory && !facts.symlink)
-                .then_some(facts.size)
-                .and_then(|size| total.checked_add(size))
-        });
-        if self.capture_chosen_scope()? != scope
+        let total_bytes = sources.total_bytes();
+        if !same_transfer_scope(&self.capture_chosen_scope()?, &scope)
             || self.mounts.routing_revision() != routing_revision
         {
             return Err(CoreError::ContextScopeStale);
@@ -334,10 +461,11 @@ impl Workspace {
             destination: destination.display(),
             origin: TransferSourceOrigin::Pane { pane: scope.pane },
         };
+        self.transfer.validation = None;
         self.transfer.capture = Some(Arc::new(Capture {
             draft: draft.clone(),
             mode: CaptureMode::Scoped(scope),
-            sources: sources.into(),
+            sources,
             recorded_prepared: true,
             routing_revision,
         }));
@@ -524,7 +652,7 @@ impl Workspace {
         self.transfer.capture = Some(Arc::new(Capture {
             draft: draft.clone(),
             mode: CaptureMode::Recorded,
-            sources: sources.into(),
+            sources: CapturedSources::Paths(sources.into()),
             recorded_prepared: !draft.destination.is_empty(),
             routing_revision,
         }));
@@ -540,6 +668,7 @@ impl Workspace {
             .is_some_and(|c| c.draft.capture == capture)
         {
             self.transfer.capture = None;
+            self.transfer.validation = None;
             self.transfer.revision = self.transfer.revision.wrapping_add(1);
         }
     }
@@ -564,9 +693,33 @@ impl Workspace {
             && self.mounts.routing_revision() == capture.routing_revision
             && match &capture.mode {
                 CaptureMode::Recorded => true,
-                CaptureMode::Scoped(expected) => self
-                    .capture_chosen_scope()
-                    .is_ok_and(|scope| same_transfer_scope(&scope, expected)),
+                CaptureMode::Scoped(expected) => self.capture_chosen_scope().is_ok_and(|scope| {
+                    same_transfer_scope(&scope, expected)
+                        && match (&scope.source, &expected.source) {
+                            (
+                                ChosenSource::Directory {
+                                    generation: current,
+                                    ..
+                                },
+                                ChosenSource::Directory {
+                                    generation, epoch, ..
+                                },
+                            ) if current != generation => {
+                                self.column(scope.pane).active().file().is_ok_and(|file| {
+                                    file.session().transfer_entries_current(
+                                        *epoch,
+                                        match &capture.sources {
+                                            CapturedSources::Directory(directory) => {
+                                                directory.identities.iter().copied()
+                                            }
+                                            CapturedSources::Paths(_) => [].iter().copied(),
+                                        },
+                                    )
+                                })
+                            }
+                            _ => true,
+                        }
+                }),
             }
     }
 
@@ -575,6 +728,7 @@ impl Workspace {
         capture: u64,
         destination: String,
     ) -> PreparedTransferValidation {
+        self.transfer.validation = None;
         self.transfer.revision = self.transfer.revision.wrapping_add(1);
         let mut result = TransferValidation {
             alias: None,
@@ -622,6 +776,8 @@ impl Workspace {
             permit,
             destination: None,
             alias_expectation: None,
+            engine: self.engine().cloned(),
+            cached: None,
         }
     }
 
@@ -677,6 +833,23 @@ impl Workspace {
         &mut self,
         mut outcome: TransferValidationOutcome,
     ) -> TransferValidation {
+        self.check_transfer_validation_current(&mut outcome);
+        let result = outcome.result.clone();
+        if result.refusal.is_none() {
+            outcome.reconciliation = outcome
+                .submission
+                .as_ref()
+                .and_then(|submission| submission.as_ref().ok())
+                .zip(outcome.capture.as_ref())
+                .and_then(|(submission, capture)| {
+                    self.plan_transfer_reconciliation(capture, submission.request())
+                });
+            self.transfer.validation = Some(outcome);
+        }
+        result
+    }
+
+    fn check_transfer_validation_current(&self, outcome: &mut TransferValidationOutcome) {
         if outcome
             .capture
             .as_ref()
@@ -685,14 +858,26 @@ impl Workspace {
         {
             outcome.result.refusal = Some(Refusal::StaleCapture);
         }
-        outcome.result
+    }
+
+    fn plan_transfer_reconciliation(
+        &self,
+        capture: &Capture,
+        request: &helm_ops::JobRequest,
+    ) -> Option<super::reconcile::PendingCapture> {
+        match &capture.sources {
+            CapturedSources::Directory(directory) => {
+                self.plan_transfer_operation_capture(request, &directory.identities)
+            }
+            CapturedSources::Paths(_) => self.plan_operation_capture(request),
+        }
     }
 
     /// Finish a fresh, off-lock confirmation probe. The retained raw paths and
     /// chosen/mount fences are checked under the same lock as one submission.
     pub fn finish_transfer_confirmation(
         &mut self,
-        outcome: TransferValidationOutcome,
+        mut outcome: TransferValidationOutcome,
         interpretation: Interpretation,
     ) -> Result<helm_api::TransferConfirmation> {
         if !self.has_prepared_picks() && outcome.dynamic_resolution().is_some() {
@@ -721,7 +906,10 @@ impl Workspace {
             .as_ref()
             .map(|alias| self.transfer_alias_destination(alias))
             .transpose()?;
-        let mut validation = self.finish_transfer_validation_current(outcome);
+        let submission = outcome.submission.take();
+        let reconciliation = outcome.reconciliation.take();
+        self.check_transfer_validation_current(&mut outcome);
+        let mut validation = outcome.result;
         if current_destination.is_some() && current_destination != destination {
             validation.refusal = Some(Refusal::StaleCapture);
         }
@@ -736,47 +924,18 @@ impl Workspace {
             return Ok(result);
         }
         let capture = capture.ok_or(CoreError::ContextScopeStale)?;
-        let destination = destination.ok_or(CoreError::ContextScopeStale)?;
-        let mut sources = capture
-            .sources
-            .iter()
-            .map(|s| s.path.clone())
-            .collect::<Vec<_>>();
-        sources.sort_by(|a, b| a.segments().cmp(b.segments()));
-        let request = match (capture.draft.operation, interpretation) {
-            (TransferOperation::Copy, Interpretation::Directory) => helm_ops::JobRequest::Copy {
-                sources,
-                destination,
-            },
-            (TransferOperation::Move, Interpretation::Directory) => helm_ops::JobRequest::Move {
-                sources,
-                destination,
-            },
-            (operation, Interpretation::ExactPath) => {
-                let source = sources.into_iter().next().ok_or(CoreError::NothingChosen)?;
-                match operation {
-                    TransferOperation::Copy => helm_ops::JobRequest::CopyTo {
-                        source,
-                        target: destination,
-                    },
-                    TransferOperation::Move => helm_ops::JobRequest::MoveTo {
-                        source,
-                        target: destination,
-                    },
-                }
-            }
-        };
-        let reconciliation = self.plan_operation_capture(&request);
         let engine = self.engine().ok_or(CoreError::NoEngine)?.clone();
         if !self.transfer_current(&capture) {
             result.validation.refusal = Some(Refusal::StaleCapture);
             return Ok(result);
         }
+        let submission = submission
+            .ok_or(CoreError::NoEngine)?
+            .map_err(crate::dispatch::from_ops)?;
+        let reconciliation = reconciliation
+            .or_else(|| self.plan_transfer_reconciliation(&capture, submission.request()));
         let job = engine
-            .submit_deferred(
-                helm_ops::JobSpec::new(request, helm_api::ConflictPolicy::Ask)
-                    .with_error_policy(helm_api::ErrorPolicy::Ask),
-            )
+            .submit_prepared_deferred(submission)
             .map_err(crate::dispatch::from_ops)?;
         self.record_operation_capture(job, reconciliation);
         self.release_transfer(capture.draft.capture);
@@ -820,25 +979,49 @@ impl PreparedTransferValidation {
     /// Read-only provider/native work. Dropping an unperformed preparation also
     /// returns its permit; cancelling a UI does not admit another blocked syscall.
     pub fn perform(mut self) -> TransferValidationOutcome {
+        if let Some(cached) = self.cached.take() {
+            return cached;
+        }
         let destination = self
             .destination
             .take()
             .or_else(|| parse_destination(&self.result.destination).ok());
+        let mut reusable = false;
         if self.result.refusal.is_none() {
             if let Some(capture) = &self.capture {
                 if self.mounts.routing_revision() != capture.routing_revision {
                     self.result.refusal = Some(Refusal::StaleCapture);
-                } else if let Err(reason) = destination
-                    .as_ref()
-                    .ok_or(Refusal::InvalidPath)
-                    .and_then(|(path, trailing)| {
-                        validate(&self.mounts, capture, &mut self.result, path, *trailing)
-                    })
-                {
-                    self.result.refusal = Some(reason);
+                } else {
+                    match destination.as_ref().ok_or(Refusal::InvalidPath).and_then(
+                        |(path, trailing)| {
+                            validate(&self.mounts, capture, &mut self.result, path, *trailing)
+                        },
+                    ) {
+                        Ok(shared_proof) => reusable = shared_proof,
+                        Err(reason) => self.result.refusal = Some(reason),
+                    }
                 }
             }
         }
+        let submission = if self.result.refusal.is_none() {
+            self.engine
+                .as_ref()
+                .zip(self.capture.as_ref())
+                .zip(destination.as_ref())
+                .zip(self.result.interpretation)
+                .map(|(((engine, capture), (destination, _)), interpretation)| {
+                    transfer_request(capture, destination.clone(), interpretation).and_then(
+                        |request| {
+                            engine.prepare_deferred_submission(
+                                helm_ops::JobSpec::new(request, helm_api::ConflictPolicy::Ask)
+                                    .with_error_policy(helm_api::ErrorPolicy::Ask),
+                            )
+                        },
+                    )
+                })
+        } else {
+            None
+        };
         drop(self.permit.take());
         TransferValidationOutcome {
             capture: self.capture,
@@ -846,8 +1029,63 @@ impl PreparedTransferValidation {
             revision: self.revision,
             destination: destination.map(|(path, _)| path),
             alias_expectation: self.alias_expectation,
+            submission,
+            reconciliation: None,
+            reusable,
         }
     }
+}
+
+fn transfer_request(
+    capture: &Capture,
+    destination: VPath,
+    interpretation: Interpretation,
+) -> helm_ops::Result<helm_ops::JobRequest> {
+    if let CapturedSources::Directory(directory) = &capture.sources {
+        if interpretation == Interpretation::Directory {
+            return Ok(helm_ops::JobRequest::TransferChildren {
+                operation: capture.draft.operation,
+                parent: directory.parent.clone(),
+                names: directory.names.clone(),
+                destination,
+            });
+        }
+    }
+    let mut sources = capture
+        .sources
+        .views()
+        .map(|source| source.path().into_owned())
+        .collect::<Vec<_>>();
+    sources.sort_by(|a, b| a.segments().cmp(b.segments()));
+    Ok(match (capture.draft.operation, interpretation) {
+        (TransferOperation::Copy, Interpretation::Directory) => helm_ops::JobRequest::Copy {
+            sources,
+            destination,
+        },
+        (TransferOperation::Move, Interpretation::Directory) => helm_ops::JobRequest::Move {
+            sources,
+            destination,
+        },
+        (operation, Interpretation::ExactPath) => {
+            let source =
+                sources
+                    .into_iter()
+                    .next()
+                    .ok_or_else(|| helm_ops::OpsError::InvalidRequest {
+                        message: "transfer has no sources".into(),
+                    })?;
+            match operation {
+                TransferOperation::Copy => helm_ops::JobRequest::CopyTo {
+                    source,
+                    target: destination,
+                },
+                TransferOperation::Move => helm_ops::JobRequest::MoveTo {
+                    source,
+                    target: destination,
+                },
+            }
+        }
+    })
 }
 
 pub(super) fn parse_destination(text: &str) -> std::result::Result<(VPath, bool), Refusal> {
@@ -907,7 +1145,7 @@ fn validate(
     result: &mut TransferValidation,
     destination: &VPath,
     trailing: bool,
-) -> std::result::Result<(), Refusal> {
+) -> std::result::Result<bool, Refusal> {
     let (destination_provider, destination_relative) = mounts
         .resolve(destination)
         .map_err(|_| Refusal::Unavailable)?;
@@ -956,19 +1194,30 @@ fn validate(
     let capabilities = receiving_provider
         .capabilities_at(&receiving_relative)
         .map_err(|_| Refusal::Unavailable)?;
+    if directory_intent
+        && matches!(capture.mode, CaptureMode::Scoped(_))
+        && capture.sources.len() > 1
+    {
+        if let Some(result) = validate_shared_folder(
+            mounts,
+            capture,
+            &receiving,
+            &receiving_provider,
+            &receiving_relative,
+            receiving_native.as_deref(),
+            capabilities,
+            &mut folders,
+        ) {
+            return result.map(|()| true);
+        }
+    }
     let mut source_capabilities = HashMap::new();
     let mut namespaces = HashMap::new();
-    for source in capture.sources.iter() {
+    for source in capture.sources.views() {
+        let source_path = source.path();
         let mut target = destination.clone();
         if directory_intent {
-            target.push(
-                source
-                    .path
-                    .segments()
-                    .last()
-                    .ok_or(Refusal::UnsupportedSource)?
-                    .clone(),
-            );
+            target.push(source.name().ok_or(Refusal::UnsupportedSource)?.clone());
         }
         let (target_provider, target_relative) =
             mounts.resolve(&target).map_err(|_| Refusal::Unavailable)?;
@@ -977,18 +1226,18 @@ fn validate(
             Err(_) => return Err(Refusal::InvalidPath),
         }
         let (source_provider, source_relative) = mounts
-            .resolve(&source.path)
+            .resolve(&source_path)
             .map_err(|_| Refusal::Unavailable)?;
         // External recording is lexical only. Acquire its kind here, on the
         // same off-lock path as destination and storage evidence.
-        let mut observed = if source.facts.is_none() {
+        let mut observed = if source.facts().is_none() {
             metadata(source_provider.as_ref(), &source_relative)?
         } else {
             None
         };
         // A vanished external leaf has no listed kind. Keep directory-safe
         // capability checks; its typed absence is handled after parent proof.
-        let source_directory = source.facts.as_ref().map_or_else(
+        let source_directory = source.facts().map_or_else(
             || observed.as_ref().is_none_or(|m| m.is_dir()),
             |facts| facts.directory,
         );
@@ -1034,7 +1283,7 @@ fn validate(
                 // Only this unproven cross-namespace case needs fresh pane kinds.
                 // Captured file facts cannot exempt a replacement directory, and
                 // assuming every source is a directory would refuse valid files.
-                if source.facts.is_some() {
+                if source.facts().is_some() {
                     observed = metadata(source_provider.as_ref(), &source_relative)?;
                 }
                 match observed.as_ref().map(|m| m.file_type) {
@@ -1073,7 +1322,7 @@ fn validate(
                 return Err(Refusal::Descendant);
             }
             if same_provider && capture.sources.len() == 1 {
-                let source_meta = if source.facts.is_none() {
+                let source_meta = if source.facts().is_none() {
                     observed
                 } else {
                     metadata(source_provider.as_ref(), &source_relative)?
@@ -1105,14 +1354,7 @@ fn validate(
         if let (Some(mut source_native), Some(mut target_native)) =
             (source_parent_native, receiving_native.clone())
         {
-            source_native.push(
-                source
-                    .path
-                    .segments()
-                    .last()
-                    .ok_or(Refusal::UnsupportedSource)?
-                    .as_os_str(),
-            );
+            source_native.push(source.name().ok_or(Refusal::UnsupportedSource)?.as_os_str());
             target_native.push(
                 target_relative
                     .segments()
@@ -1145,7 +1387,86 @@ fn validate(
             }
         }
     }
-    Ok(())
+    // A single scoped source still takes all exact identity/link checks
+    // above. Only a disjoint directory proof permits reusing that observation.
+    Ok(directory_intent
+        && matches!(capture.mode, CaptureMode::Scoped(_))
+        && validate_shared_folder(
+            mounts,
+            capture,
+            &receiving,
+            &receiving_provider,
+            &receiving_relative,
+            receiving_native.as_deref(),
+            capabilities,
+            &mut folders,
+        )
+        .is_some_and(|result| result.is_ok()))
+}
+
+/// A disjoint, uniformly routed source folder proves geometry for all of its
+/// native leaves. Exact targets and overlays retain the per-source path below.
+#[allow(clippy::too_many_arguments)]
+fn validate_shared_folder(
+    mounts: &MountedProvider,
+    capture: &Capture,
+    receiving: &VPath,
+    receiving_provider: &Arc<dyn VfsProvider + Send + Sync>,
+    receiving_relative: &VPath,
+    receiving_native: Option<&std::path::Path>,
+    capabilities: helm_vfs::Capabilities,
+    folders: &mut FolderEvidence,
+) -> Option<std::result::Result<(), Refusal>> {
+    let CapturedSources::Directory(directory) = &capture.sources else {
+        return None;
+    };
+    let folder = &directory.parent;
+    if mounts.has_nested_mounts(folder) || mounts.has_nested_mounts(receiving) {
+        return None;
+    }
+    let (provider, relative) = match mounts.resolve(folder) {
+        Ok(resolved) => resolved,
+        Err(_) => return Some(Err(Refusal::Unavailable)),
+    };
+    if !Arc::ptr_eq(&provider, receiving_provider) {
+        return None;
+    }
+    let insensitive = provider.case_insensitive_names(&relative);
+    if path_prefix(&relative, receiving_relative, insensitive) {
+        // The target could be under one chosen directory, or could be the
+        // source folder itself. Let the exact leaf checks decide.
+        return None;
+    }
+    let native = match folder_evidence(&provider, &relative, folders) {
+        Ok(native) => native,
+        Err(error) => return Some(Err(error)),
+    };
+    if native
+        .as_deref()
+        .zip(receiving_native)
+        .is_some_and(|(source, target)| target.starts_with(source))
+    {
+        return None;
+    }
+    let source_caps = match provider.capabilities_at(&relative) {
+        Ok(caps) => caps,
+        Err(_) => return Some(Err(Refusal::Unavailable)),
+    };
+    let direct_rename = capture.draft.operation == TransferOperation::Move
+        && source_caps.rename
+        && capabilities.rename;
+    if !direct_rename {
+        if !source_caps.read
+            || (capture.draft.operation == TransferOperation::Move && !source_caps.delete)
+        {
+            return Some(Err(Refusal::UnsupportedSource));
+        }
+        let has_directory = directory.facts.iter().any(|facts| facts.directory);
+        if !capabilities.write || (has_directory && !capabilities.mkdir) {
+            return Some(Err(Refusal::ReadOnly));
+        }
+    }
+    Some(Ok(()))
 }
 
 fn path_prefix(source: &VPath, target: &VPath, insensitive: bool) -> bool {

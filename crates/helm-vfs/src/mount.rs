@@ -389,6 +389,18 @@ impl MountedProvider {
         self.with_table(|table| table.resolve(path))
     }
 
+    /// Whether a descendant can be routed differently from this folder.
+    /// Folder-level proofs may be shared only when this is false. Callers
+    /// must fence the routing revision around any proof they retain.
+    pub fn has_nested_mounts(&self, folder: &VPath) -> bool {
+        self.with_table(|table| {
+            table.mounts.iter().any(|mount| {
+                mount.at.segments().len() > folder.segments().len()
+                    && mount.at.segments().starts_with(folder.segments())
+            })
+        })
+    }
+
     /// Capabilities of the provider selected by resolving `path`.
     ///
     /// Short read lock only for resolve — capability flags are read from the
