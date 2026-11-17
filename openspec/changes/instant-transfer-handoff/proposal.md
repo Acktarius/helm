@@ -21,6 +21,7 @@ None.
 - `workspace-session`: refresh-stable transfer captures, folder-group validation and revision-fenced confirmation reuse.
 - `queue-persistence`: prepared request encoding must preserve durable acceptance and worker-side planning.
 - `vfs-provider`: native names retain shared immutable storage while preserving exact bytes and value semantics.
+- `transfer-request`: opening a request does not refresh unchanged panes.
 
 ## Impact
 

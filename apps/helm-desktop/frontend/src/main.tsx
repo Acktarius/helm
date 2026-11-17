@@ -4364,6 +4364,11 @@ function App(props: AppProps) {
       setMessage(restricted);
       return;
     }
+    // Opening a request only captures intent. Refreshing both panes here
+    // competes with its destination check; accepted jobs have their own events.
+    if ((id === "file.copy" || id === "file.move") && coreCommands.transfers.state() != null) {
+      return;
+    }
     if (id === "ui.quick_filter_open") {
       focusQuickFilter(resolveActiveSide());
       return;
