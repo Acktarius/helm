@@ -49,7 +49,10 @@ use crate::undo::{BackupOwnership, UndoReceipt, UndoUnavailable};
 /// A journal whose version this build does not understand is refused rather
 /// than guessed at: acting on a half-understood record is how a recovery
 /// deletes the wrong file.
-const FORMAT_VERSION: u32 = DECISION_FORMAT_VERSION;
+const FORMAT_VERSION: u32 = CHILDREN_FORMAT_VERSION;
+/// Format 7: one source parent plus exact native child names.
+/// Declared lazily before the first compact request, in the same durable write.
+const CHILDREN_FORMAT_VERSION: u32 = 7;
 /// Format 6: indexed pending collisions and supplied destination decisions.
 /// Declared lazily in the same synced write as the first decision record.
 const DECISION_FORMAT_VERSION: u32 = 6;
@@ -126,8 +129,11 @@ fn yes() -> bool {
 
 impl PathRecord {
     fn of(path: &helm_vfs::VPath) -> Self {
-        let segments = path
-            .segments()
+        Self::of_names(path.segments())
+    }
+
+    fn of_names(names: &[helm_vfs::VfsName]) -> Self {
+        let segments = names
             .iter()
             // A name that is valid Unicode is its own faithful text; only
             // the rest go through the lossy display. Converting every name
@@ -137,11 +143,11 @@ impl PathRecord {
                 None => name.display(),
             })
             .collect();
-        let native_segments = crate::native_path::encode(path.segments());
+        let native_segments = crate::native_path::encode(names);
         let decoded = if native_segments.is_empty() {
             Vec::new()
         } else {
-            path.segments().to_vec()
+            names.to_vec()
         };
         Self {
             segments,
@@ -389,6 +395,16 @@ enum Record {
 }
 
 impl Record {
+    fn compact_request(&self) -> Option<&RequestRecord> {
+        match self {
+            Self::Submitted { request, .. } | Self::Retired { request, .. }
+                if matches!(request, RequestRecord::TransferChildren { .. }) =>
+            {
+                Some(request)
+            }
+            _ => None,
+        }
+    }
     fn undo_version(&self) -> Option<u16> {
         match self {
             Self::UndoReceipt { version, .. }
@@ -448,6 +464,14 @@ struct ExpandedItem {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 enum RequestRecord {
+    TransferChildren {
+        operation: helm_api::TransferOperation,
+        parent: PathRecord,
+        // Reuse the exact component/native-overlay codec for a list of leaves.
+        // This sequence is never interpreted as a joined path.
+        names: PathRecord,
+        destination: PathRecord,
+    },
     CopyTo {
         source: PathRecord,
         target: PathRecord,
@@ -494,6 +518,23 @@ enum RequestRecord {
 }
 
 impl RequestRecord {
+    fn valid_children(&self) -> bool {
+        let Self::TransferChildren { names, .. } = self else {
+            return true;
+        };
+        !names.segments.is_empty()
+            && if names.native_segments.is_empty() {
+                names
+                    .segments
+                    .iter()
+                    .all(|name| crate::job::valid_transfer_leaf(std::ffi::OsStr::new(name)))
+            } else {
+                names
+                    .decoded
+                    .iter()
+                    .all(|name| crate::job::valid_transfer_leaf(name.as_os_str()))
+            }
+    }
     fn of(request: &JobRequest) -> Self {
         let many = |paths: &[helm_vfs::VPath]| paths.iter().map(PathRecord::of).collect();
         match request {
@@ -502,27 +543,12 @@ impl RequestRecord {
                 parent,
                 names,
                 destination,
-            } => {
-                let sources = names
-                    .iter()
-                    .map(|name| {
-                        let mut path = parent.clone();
-                        path.push(name.clone());
-                        PathRecord::of(&path)
-                    })
-                    .collect();
-                let destination = PathRecord::of(destination);
-                match operation {
-                    helm_api::TransferOperation::Copy => Self::Copy {
-                        sources,
-                        destination,
-                    },
-                    helm_api::TransferOperation::Move => Self::Move {
-                        sources,
-                        destination,
-                    },
-                }
-            }
+            } => Self::TransferChildren {
+                operation: *operation,
+                parent: PathRecord::of(parent),
+                names: PathRecord::of_names(names),
+                destination: PathRecord::of(destination),
+            },
             JobRequest::CopyTo { source, target } => Self::CopyTo {
                 source: PathRecord::of(source),
                 target: PathRecord::of(target),
@@ -584,6 +610,17 @@ impl RequestRecord {
     fn to_request(&self) -> JobRequest {
         let many = |paths: &[PathRecord]| paths.iter().map(PathRecord::to_vpath).collect();
         match self {
+            Self::TransferChildren {
+                operation,
+                parent,
+                names,
+                destination,
+            } => JobRequest::TransferChildren {
+                operation: *operation,
+                parent: parent.to_vpath(),
+                names: names.to_vpath().segments().to_vec().into(),
+                destination: destination.to_vpath(),
+            },
             Self::CopyTo { source, target } => JobRequest::CopyTo {
                 source: source.to_vpath(),
                 target: target.to_vpath(),
@@ -647,6 +684,30 @@ impl RequestRecord {
     fn trimmed(&self) -> (Self, u64) {
         let first = |paths: &[PathRecord]| paths.iter().take(1).cloned().collect::<Vec<_>>();
         match self {
+            Self::TransferChildren {
+                operation,
+                parent,
+                names,
+                destination,
+            } => {
+                let first = if names.native_segments.is_empty() {
+                    names
+                        .segments
+                        .first()
+                        .map(|name| helm_vfs::VfsName::from(name.as_str()))
+                } else {
+                    names.decoded.first().cloned()
+                };
+                (
+                    Self::TransferChildren {
+                        operation: *operation,
+                        parent: parent.clone(),
+                        names: PathRecord::of_names(&first.into_iter().collect::<Vec<_>>()),
+                        destination: destination.clone(),
+                    },
+                    names.segments.len() as u64,
+                )
+            }
             Self::Copy {
                 sources,
                 destination,
@@ -708,6 +769,12 @@ impl RequestRecord {
     fn is_exact(&self) -> bool {
         let all = |paths: &[PathRecord]| paths.iter().all(|p| p.exact);
         match self {
+            Self::TransferChildren {
+                parent,
+                names,
+                destination,
+                ..
+            } => parent.exact && names.exact && destination.exact,
             Self::Copy {
                 sources,
                 destination,
@@ -732,42 +799,33 @@ impl RequestRecord {
     }
 }
 
-/// Encoded off the admission path. The bytes are an ordinary Submitted
-/// record, not a new journal format; no I/O occurs until acceptance.
+/// Encoded off the admission path; no I/O occurs until acceptance.
 pub(crate) struct PreparedSubmissionRecord {
     line: Vec<u8>,
-    needs_decision_format: bool,
+    required_format: u32,
 }
 
 // Borrowed journal encoding avoids building an owned path/string tree merely
-// to serialize it. The resulting bytes retain the existing Copy/Move format.
+// to serialize it. Paths and compact leaf lists share the exact native component codec.
 #[derive(Clone, Copy)]
-struct PathParts<'a> {
-    parent: &'a [helm_vfs::VfsName],
-    leaf: Option<&'a helm_vfs::VfsName>,
+struct NativeNamesRef<'a> {
+    names: &'a [helm_vfs::VfsName],
 }
-impl PathParts<'_> {
-    fn names(&self) -> impl Iterator<Item = &helm_vfs::VfsName> {
-        self.parent.iter().chain(self.leaf)
-    }
-}
-impl Serialize for PathParts<'_> {
+impl Serialize for NativeNamesRef<'_> {
     fn serialize<S: serde::Serializer>(
         &self,
         serializer: S,
     ) -> std::result::Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
-        struct Names<'a>(PathParts<'a>);
+        struct Names<'a>(NativeNamesRef<'a>);
         impl Serialize for Names<'_> {
             fn serialize<S: serde::Serializer>(
                 &self,
                 serializer: S,
             ) -> std::result::Result<S::Ok, S::Error> {
                 use serde::ser::SerializeSeq;
-                let mut sequence = serializer.serialize_seq(Some(
-                    self.0.parent.len() + usize::from(self.0.leaf.is_some()),
-                ))?;
-                for name in self.0.names() {
+                let mut sequence = serializer.serialize_seq(Some(self.0.names.len()))?;
+                for name in self.0.names.iter() {
                     match name.as_os_str().to_str() {
                         Some(text) => sequence.serialize_element(text)?,
                         None => sequence.serialize_element(&name.display())?,
@@ -776,7 +834,7 @@ impl Serialize for PathParts<'_> {
                 sequence.end()
             }
         }
-        let native = crate::native_path::encode_iter(self.names());
+        let native = crate::native_path::encode(self.names);
         let mut path =
             serializer.serialize_struct("PathRecord", if native.is_empty() { 2 } else { 3 })?;
         path.serialize_field("segments", &Names(*self))?;
@@ -787,26 +845,6 @@ impl Serialize for PathParts<'_> {
         path.end()
     }
 }
-struct ChildPaths<'a> {
-    parent: &'a helm_vfs::VPath,
-    names: &'a [helm_vfs::VfsName],
-}
-impl Serialize for ChildPaths<'_> {
-    fn serialize<S: serde::Serializer>(
-        &self,
-        serializer: S,
-    ) -> std::result::Result<S::Ok, S::Error> {
-        use serde::ser::SerializeSeq;
-        let mut paths = serializer.serialize_seq(Some(self.names.len()))?;
-        for name in self.names {
-            paths.serialize_element(&PathParts {
-                parent: self.parent.segments(),
-                leaf: Some(name),
-            })?;
-        }
-        paths.end()
-    }
-}
 struct RequestRef<'a>(&'a JobRequest);
 impl Serialize for RequestRef<'_> {
     fn serialize<S: serde::Serializer>(
@@ -815,13 +853,11 @@ impl Serialize for RequestRef<'_> {
     ) -> std::result::Result<S::Ok, S::Error> {
         #[derive(Serialize)]
         enum Transfer<'a> {
-            Copy {
-                sources: ChildPaths<'a>,
-                destination: PathParts<'a>,
-            },
-            Move {
-                sources: ChildPaths<'a>,
-                destination: PathParts<'a>,
+            TransferChildren {
+                operation: helm_api::TransferOperation,
+                parent: NativeNamesRef<'a>,
+                names: NativeNamesRef<'a>,
+                destination: NativeNamesRef<'a>,
             },
         }
         match self.0 {
@@ -830,95 +866,20 @@ impl Serialize for RequestRef<'_> {
                 parent,
                 names,
                 destination,
-            } => {
-                let sources = ChildPaths { parent, names };
-                let destination = PathParts {
-                    parent: destination.segments(),
-                    leaf: None,
-                };
-                match operation {
-                    helm_api::TransferOperation::Copy => Transfer::Copy {
-                        sources,
-                        destination,
-                    }
-                    .serialize(serializer),
-                    helm_api::TransferOperation::Move => Transfer::Move {
-                        sources,
-                        destination,
-                    }
-                    .serialize(serializer),
-                }
+            } => Transfer::TransferChildren {
+                operation: *operation,
+                parent: NativeNamesRef {
+                    names: parent.segments(),
+                },
+                names: NativeNamesRef { names },
+                destination: NativeNamesRef {
+                    names: destination.segments(),
+                },
             }
+            .serialize(serializer),
             request => RequestRecord::of(request).serialize(serializer),
         }
     }
-}
-
-/// Emit the existing Unicode child-path shape with its shared parent encoded
-/// once. Serde still escapes every native leaf, destination and policy value.
-/// Non-Unicode sources use the general encoder with its exact native overlays.
-fn encode_unicode_children(
-    job: JobId,
-    spec: &crate::JobSpec,
-) -> Option<serde_json::Result<Vec<u8>>> {
-    let JobRequest::TransferChildren {
-        operation,
-        parent,
-        names,
-        destination,
-    } = &spec.request
-    else {
-        return None;
-    };
-    let parent = parent
-        .segments()
-        .iter()
-        .map(|name| name.as_os_str().to_str())
-        .collect::<Option<Vec<_>>>()?;
-    let names = names
-        .iter()
-        .map(|name| name.as_os_str().to_str())
-        .collect::<Option<Vec<_>>>()?;
-    Some((|| {
-        let mut prefix = b"{\"segments\":".to_vec();
-        serde_json::to_writer(&mut prefix, &parent)?;
-        prefix.pop(); // Replace the shared array's closing bracket with a leaf.
-        if !parent.is_empty() {
-            prefix.push(b',');
-        }
-        let capacity = names.iter().map(|name| name.len()).sum::<usize>()
-            + names.len() * (prefix.len() + 18)
-            + 256;
-        let mut line = Vec::with_capacity(capacity);
-        line.extend_from_slice(b"{\"Submitted\":{\"deferred_scan\":true,\"job\":");
-        serde_json::to_writer(&mut line, &job.get())?;
-        line.extend_from_slice(match operation {
-            helm_api::TransferOperation::Copy => b",\"request\":{\"Copy\":{\"sources\":[",
-            helm_api::TransferOperation::Move => b",\"request\":{\"Move\":{\"sources\":[",
-        });
-        for (index, name) in names.iter().enumerate() {
-            if index != 0 {
-                line.push(b',');
-            }
-            line.extend_from_slice(&prefix);
-            serde_json::to_writer(&mut line, name)?;
-            line.extend_from_slice(b"],\"exact\":true}");
-        }
-        line.extend_from_slice(b"],\"destination\":");
-        serde_json::to_writer(
-            &mut line,
-            &PathParts {
-                parent: destination.segments(),
-                leaf: None,
-            },
-        )?;
-        line.extend_from_slice(b"}},\"conflict\":");
-        serde_json::to_writer(&mut line, &spec.conflict_policy)?;
-        line.extend_from_slice(b",\"error\":");
-        serde_json::to_writer(&mut line, &spec.error_policy)?;
-        line.extend_from_slice(b"}}");
-        Ok(line)
-    })())
 }
 
 /// An append-only journal file.
@@ -981,33 +942,37 @@ impl Journal {
                 error: ErrorPolicy,
             },
         }
-        let mut line = encode_unicode_children(job, spec)
-            .unwrap_or_else(|| {
-                serde_json::to_vec(&Submission::Submitted {
-                    deferred_scan: true,
-                    job: job.get(),
-                    request: RequestRef(&spec.request),
-                    conflict: spec.conflict_policy,
-                    error: spec.error_policy,
-                })
-            })
-            .map_err(|error| OpsError::Journal {
-                message: format!("cannot encode a journal record: {error}"),
-            })?;
-        let needs_decision_format = spec.error_policy == ErrorPolicy::Ask
+        let mut line = serde_json::to_vec(&Submission::Submitted {
+            deferred_scan: true,
+            job: job.get(),
+            request: RequestRef(&spec.request),
+            conflict: spec.conflict_policy,
+            error: spec.error_policy,
+        })
+        .map_err(|error| OpsError::Journal {
+            message: format!("cannot encode a journal record: {error}"),
+        })?;
+        let required_format = if matches!(spec.request, JobRequest::TransferChildren { .. }) {
+            CHILDREN_FORMAT_VERSION
+        } else if spec.error_policy == ErrorPolicy::Ask
             || spec.request.has_exact_target()
-            || crate::native_path::encoded_overlay(&line);
+            || crate::native_path::encoded_overlay(&line)
+        {
+            DECISION_FORMAT_VERSION
+        } else {
+            DEFERRED_FORMAT_VERSION
+        };
         line.push(b'\n');
         Ok(PreparedSubmissionRecord {
             line,
-            needs_decision_format,
+            required_format,
         })
     }
 
     pub(crate) fn submit_prepared(&mut self, prepared: PreparedSubmissionRecord) -> Result<()> {
-        if prepared.needs_decision_format && self.format < DECISION_FORMAT_VERSION {
-            self.write_record(&Record::Version(DECISION_FORMAT_VERSION))?;
-            self.format = DECISION_FORMAT_VERSION;
+        if self.format < prepared.required_format {
+            self.write_record(&Record::Version(prepared.required_format))?;
+            self.format = prepared.required_format;
         }
         self.file
             .write_all(&prepared.line)
@@ -1239,6 +1204,10 @@ impl Journal {
     /// [`Self::finished`] — write several records then sync once so a
     /// multi-thousand-item plan does not pay one fsync per line.
     fn write_record(&mut self, record: &Record) -> Result<()> {
+        if record.compact_request().is_some() && self.format < CHILDREN_FORMAT_VERSION {
+            self.write_record(&Record::Version(CHILDREN_FORMAT_VERSION))?;
+            self.format = CHILDREN_FORMAT_VERSION;
+        }
         let mut line = serde_json::to_vec(record).map_err(|err| OpsError::Journal {
             message: format!("cannot encode a journal record: {err}"),
         })?;
@@ -1886,6 +1855,18 @@ struct ReadRecords {
 
 /// `limit` reads only the file's first `limit` bytes — a background
 /// compaction's synced snapshot, which ends on a record boundary.
+fn structural_children(line: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Value>(line)
+        .ok()
+        .is_some_and(|value| {
+            value
+                .get("Submitted")
+                .or_else(|| value.get("Retired"))
+                .and_then(|body| body.get("request"))
+                .is_some_and(|request| request.get("TransferChildren").is_some())
+        })
+}
+
 fn read_records(path: &Path, limit: Option<u64>) -> Result<ReadRecords> {
     if !path.exists() {
         return Ok(ReadRecords {
@@ -1924,7 +1905,7 @@ fn read_records(path: &Path, limit: Option<u64>) -> Result<ReadRecords> {
             let record = match serde_json::from_slice::<Record>(&line) {
                 Ok(record) => record,
                 Err(error) => {
-                    if crate::native_path::structural_overlay(&line) {
+                    if crate::native_path::structural_overlay(&line) || structural_children(&line) {
                         return Err(OpsError::Journal {
                             message: format!("invalid native path journal record: {error}"),
                         });
@@ -1933,6 +1914,13 @@ fn read_records(path: &Path, limit: Option<u64>) -> Result<ReadRecords> {
                     break;
                 }
             };
+            if let Some(request) = record.compact_request() {
+                if observed_format < CHILDREN_FORMAT_VERSION || !request.valid_children() {
+                    return Err(OpsError::Journal {
+                        message: "compact transfer requires format 7 and nonempty native child names without path components".into(),
+                    });
+                }
+            }
             if native && observed_format < DECISION_FORMAT_VERSION {
                 return Err(OpsError::Journal {
                     message: "native path record precedes format 6 declaration".into(),
@@ -3291,7 +3279,133 @@ mod tests {
     use helm_vfs::VPath;
 
     #[test]
-    fn ux_d5_shared_parent_encoding_preserves_escaped_unicode_record_bytes() {
+    fn ux_d4_compact_intent_writes_its_parent_once_and_rejects_corrupt_leaves() {
+        let parent = VPath::parse("/source/uniquely_shared_source_parent").expect("parent");
+        let names: std::sync::Arc<[helm_vfs::VfsName]> = (0..2000)
+            .map(|index| helm_vfs::VfsName::from(format!("file{index:05}")))
+            .collect::<Vec<_>>()
+            .into();
+        let spec = crate::JobSpec::new(
+            JobRequest::TransferChildren {
+                operation: helm_api::TransferOperation::Copy,
+                parent: parent.clone(),
+                names: names.clone(),
+                destination: VPath::parse("/out").expect("out"),
+            },
+            ConflictPolicy::Fail,
+        );
+        let encoded = Journal::prepare_submission(JobId::new(1), &spec).expect("encode");
+        let text = std::str::from_utf8(&encoded.line).expect("text");
+        assert_eq!(text.matches("uniquely_shared_source_parent").count(), 1);
+        let legacy = RequestRecord::Copy {
+            sources: names
+                .iter()
+                .map(|name| {
+                    let mut path = parent.clone();
+                    path.push(name.clone());
+                    PathRecord::of(&path)
+                })
+                .collect(),
+            destination: PathRecord::of(&VPath::parse("/out").expect("out")),
+        };
+        assert!(encoded.line.len() * 2 < serde_json::to_vec(&legacy).expect("legacy").len());
+        let dir = tempfile::tempdir().expect("directory");
+        let path = dir.path().join("queue.jsonl");
+        let value: serde_json::Value = serde_json::from_slice(&encoded.line).expect("value");
+        for name in ["", ".", "..", "../a", "a/b", "nul\0name"] {
+            let mut invalid = value.clone();
+            invalid["Submitted"]["request"]["TransferChildren"]["names"]["segments"] =
+                serde_json::json!([name]);
+            std::fs::write(&path, format!("{{\"Version\":7}}\n{invalid}\n")).expect("write");
+            assert!(replay(&path).is_err(), "invalid leaf {name:?}");
+        }
+        let mut invalid = value.clone();
+        invalid["Submitted"]["request"]["TransferChildren"]["operation"] =
+            serde_json::json!("Delete");
+        std::fs::write(&path, format!("{{\"Version\":7}}\n{invalid}\n")).expect("write");
+        assert!(
+            replay(&path).is_err(),
+            "malformed compact records are not torn tails"
+        );
+        std::fs::write(&path, format!("{{\"Version\":6}}\n{}", text)).expect("write");
+        assert!(
+            replay(&path).is_err(),
+            "compact record needs its format declaration"
+        );
+        std::fs::write(&path, format!("{{\"Version\":7}}\n{}", text)).expect("write");
+        assert_eq!(replay(&path).expect("replay").jobs[0].request, spec.request);
+    }
+
+    #[test]
+    fn ux_d4_compact_transition_survives_compaction_and_retains_history_count() {
+        let dir = tempfile::tempdir().expect("directory");
+        let path = dir.path().join("queue.jsonl");
+        let mut journal = Journal::open(&path).expect("journal");
+        let names: Vec<String> = (0..2000).map(|i| format!("{i:060}")).collect();
+        let (request, items) = copy_of(&names);
+        journal
+            .submitted(
+                JobId::new(1),
+                &request,
+                ConflictPolicy::Fail,
+                ErrorPolicy::Continue,
+                &items,
+            )
+            .expect("history");
+        journal
+            .terminal(JobId::new(1), JobState::Completed)
+            .expect("terminal");
+        let compacting = journal.begin_compaction().expect("snapshot").prepare();
+        let spec = crate::JobSpec::new(
+            JobRequest::TransferChildren {
+                operation: helm_api::TransferOperation::Move,
+                parent: VPath::parse("/source").expect("source"),
+                names: names
+                    .iter()
+                    .map(|name| helm_vfs::VfsName::from(name.as_str()))
+                    .collect::<Vec<_>>()
+                    .into(),
+                destination: VPath::parse("/out").expect("out"),
+            },
+            ConflictPolicy::Fail,
+        );
+        journal
+            .submit_prepared(Journal::prepare_submission(JobId::new(2), &spec).expect("encode"))
+            .expect("submit");
+        journal.finish_compaction(compacting);
+        journal
+            .submit_prepared(
+                Journal::prepare_submission(JobId::new(3), &spec).expect("encode after swap"),
+            )
+            .expect("no repeated transition");
+        assert_eq!(
+            replay(&path)
+                .expect("valid transition")
+                .jobs
+                .iter()
+                .find(|job| job.id == JobId::new(2))
+                .expect("job")
+                .request,
+            spec.request
+        );
+        journal
+            .terminal(JobId::new(2), JobState::Cancelled)
+            .expect("cancel");
+        assert!(journal.compact().expect("compact"));
+        let replay = replay(&path).expect("retired");
+        let job = replay
+            .jobs
+            .iter()
+            .find(|job| job.id == JobId::new(2))
+            .expect("job");
+        assert_eq!(job.retired.expect("totals").source_count, 2000);
+        assert!(
+            matches!(&job.request, JobRequest::TransferChildren { names, .. } if names.len() == 1)
+        );
+    }
+
+    #[test]
+    fn ux_d5_compact_record_preserves_escaped_unicode_values() {
         for operation in [
             helm_api::TransferOperation::Copy,
             helm_api::TransferOperation::Move,
@@ -3320,17 +3434,18 @@ mod tests {
                         error,
                     })
                     .expect("existing format");
-                    let actual = encode_unicode_children(JobId::new(17), &spec)
-                        .expect("shared parent encoding")
-                        .expect("encode");
-                    assert_eq!(actual, expected, "{operation:?} {parent} {error:?}");
+                    let mut actual =
+                        Journal::prepare_submission(JobId::new(17), &spec).expect("encode");
+                    assert_eq!(actual.required_format, 7);
+                    actual.line.pop();
+                    assert_eq!(actual.line, expected, "{operation:?} {parent} {error:?}");
                 }
             }
         }
     }
 
     #[test]
-    fn ux_d5_borrowed_children_keep_the_existing_journal_bytes_and_native_names() {
+    fn ux_d5_compact_children_round_trip_exact_native_names() {
         #[cfg(windows)]
         let raw = {
             use std::os::windows::ffi::OsStringExt;
@@ -3364,10 +3479,6 @@ mod tests {
                     ConflictPolicy::Ask,
                 )
                 .with_error_policy(ErrorPolicy::Continue);
-                assert_eq!(
-                    encode_unicode_children(JobId::new(17), &spec).is_some(),
-                    raw_location == 2
-                );
                 let mut expected = serde_json::to_vec(&Record::Submitted {
                     deferred_scan: true,
                     job: 17,
@@ -3380,7 +3491,12 @@ mod tests {
                 let actual =
                     Journal::prepare_submission(JobId::new(17), &spec).expect("borrowed encoding");
                 assert_eq!(actual.line, expected);
-                assert!(actual.needs_decision_format);
+                assert_eq!(actual.required_format, CHILDREN_FORMAT_VERSION);
+                let record: Record = serde_json::from_slice(&actual.line).expect("record");
+                let Record::Submitted { request, .. } = record else {
+                    panic!("submission");
+                };
+                assert_eq!(request.to_request(), spec.request);
             }
         }
     }

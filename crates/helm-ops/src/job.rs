@@ -634,6 +634,14 @@ pub struct Job {
     pub state: JobState,
 }
 
+pub(crate) fn valid_transfer_leaf(raw: &std::ffi::OsStr) -> bool {
+    !raw.is_empty()
+        && raw != "."
+        && raw != ".."
+        && !raw.as_encoded_bytes().contains(&0)
+        && !raw.as_encoded_bytes().contains(&b'/')
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

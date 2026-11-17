@@ -104,9 +104,66 @@ fn ux_d5_preparation_shares_native_names_without_expanding_paths() {
 }
 
 #[test]
+fn ux_d5_virtual_leaf_keeps_backslashes_on_every_host() {
+    let name = helm_vfs::VfsName::from("remote\\leaf");
+    let vfs = Arc::new(
+        FakeVfs::builder()
+            .dir("/src")
+            .file_named("/src", name.clone(), 1)
+            .dir("/out")
+            .build(),
+    );
+    let engine = Engine::new(vfs.clone(), |_| {});
+    let prepared = engine
+        .prepare_deferred_submission(JobSpec::new(
+            JobRequest::TransferChildren {
+                operation: helm_api::TransferOperation::Copy,
+                parent: p("/src"),
+                names: vec![name.clone()].into(),
+                destination: p("/out"),
+            },
+            ConflictPolicy::Fail,
+        ))
+        .expect("provider owns its leaf syntax");
+    let job = engine.submit_prepared_deferred(prepared).unwrap();
+    assert_eq!(engine.wait(job), Some(JobState::Completed));
+    let mut target = p("/out");
+    target.push(name);
+    assert_eq!(vfs.metadata(&target).unwrap().size, 1);
+}
+
+#[test]
+#[cfg(windows)]
+fn ux_d5_native_leaf_cannot_use_a_virtual_backslash_to_escape_its_parent() {
+    struct NativeLike(Arc<FakeVfs>);
+    impl VfsProvider for NativeLike {
+        fn capabilities(&self) -> helm_vfs::Capabilities {
+            self.0.capabilities()
+        }
+        fn metadata(&self, path: &VPath) -> Result<Metadata, VfsError> {
+            self.0.metadata(path)
+        }
+        fn project_os_path(&self, _: &VPath) -> Result<std::path::PathBuf, VfsError> {
+            Ok(std::path::PathBuf::from(r"C:\owned-provider-root"))
+        }
+    }
+    let engine = Engine::new(Arc::new(NativeLike(fixture())), |_| {});
+    let mut request = spec();
+    if let JobRequest::TransferChildren { names, .. } = &mut request.request {
+        *names = vec![helm_vfs::VfsName::from(r"..\outside")].into();
+    }
+    assert!(engine.prepare_deferred_submission(request.clone()).is_err());
+    assert!(
+        engine.submit(request).is_err(),
+        "worker planning enforces the same boundary"
+    );
+    assert!(engine.jobs().is_empty());
+}
+
+#[test]
 fn ux_d5_compact_sources_cannot_smuggle_path_components() {
     let engine = Engine::new(fixture(), |_| {});
-    for name in ["", ".", "..", "../a", "a/b"] {
+    for name in ["", ".", "..", "../a", "a/b", "nul\0name"] {
         assert!(engine
             .prepare_deferred_submission(JobSpec::new(
                 JobRequest::TransferChildren {
@@ -150,6 +207,17 @@ fn ux_d4_prepared_acceptance_recovers_while_planning_is_blocked() {
     gate.wait();
     assert_eq!(engine.observation(id).unwrap().phase, Phase::Preparing);
     let accepted = std::fs::read(&journal).unwrap();
+    let text = std::str::from_utf8(&accepted).unwrap();
+    let transition = text
+        .find("{\"Version\":7}")
+        .expect("compact intent declares format 7");
+    let request = text
+        .find("\"TransferChildren\"")
+        .expect("one shared parent request");
+    assert!(
+        transition < request,
+        "older readers must refuse before the compact request"
+    );
     assert!(
         accepted.len() > before.len(),
         "intent must be durable when acceptance returns"

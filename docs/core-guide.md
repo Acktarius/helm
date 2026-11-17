@@ -240,6 +240,12 @@ record shares its immutable request with that worker instead of cloning the
 full source set under the queue lock. Preview observations grant no mutation
 authority: storage changes still reach live planning, collision and error checks.
 
+The compact intent stores one source parent and exact native child names in
+journal format 7. Its durable version declaration precedes the first such
+request, so older engines refuse the upgraded queue safely. Existing journals
+and ordinary Copy/Move records remain readable. Replay and worker planning
+validate the leaves; provider-specific syntax stays with the owning provider.
+
 Lock-owning adapters use `prepare_transfer_validation` under the workspace lock,
 `PreparedTransferValidation::perform` outside it, then
 `finish_transfer_validation` or `finish_transfer_confirmation` under it. Desktop

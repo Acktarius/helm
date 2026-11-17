@@ -3433,19 +3433,8 @@ impl Engine {
 
     /// Prepare native projection and journal encoding on an off-lock caller.
     pub fn prepare_deferred_submission(&self, spec: JobSpec) -> Result<PreparedDeferredSubmission> {
-        if let JobRequest::TransferChildren { names, .. } = &spec.request {
-            if names.iter().any(|name| {
-                let raw = name.as_os_str();
-                raw.is_empty()
-                    || raw == "."
-                    || raw == ".."
-                    || raw.as_encoded_bytes().contains(&b'/')
-                    || (cfg!(windows) && raw.as_encoded_bytes().contains(&b'\\'))
-            }) {
-                return Err(OpsError::InvalidRequest {
-                    message: "captured sources must be individual native entry names".into(),
-                });
-            }
+        if let JobRequest::TransferChildren { parent, names, .. } = &spec.request {
+            crate::plan::validate_transfer_children(&*self.shared.provider, parent, names)?;
         }
         if !matches!(&spec.request, JobRequest::TransferChildren { names, .. } if !names.is_empty())
             && !spec.request.has_exact_target()

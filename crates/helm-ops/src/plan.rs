@@ -30,6 +30,45 @@ use helm_vfs::{FileType, ListOptions, VPath, VfsName, VfsProvider};
 use crate::error::{OpsError, Result};
 use crate::job::{Collision, JobRequest, JobSpec, Plan, PlanItem, ScanError};
 
+pub(crate) fn validate_transfer_children(
+    provider: &dyn VfsProvider,
+    parent: &VPath,
+    names: &[VfsName],
+) -> Result<()> {
+    #[cfg(windows)]
+    let mut native_separator = false;
+    if names.is_empty() {
+        return Err(OpsError::InvalidRequest {
+            message: "captured sources must not be empty".into(),
+        });
+    }
+    for name in names {
+        if !crate::job::valid_transfer_leaf(name.as_os_str()) {
+            return Err(OpsError::InvalidRequest {
+                message: "captured sources must be individual native entry names".into(),
+            });
+        }
+        #[cfg(windows)]
+        {
+            native_separator |= name.as_os_str().as_encoded_bytes().contains(&b'\\');
+        }
+    }
+    #[cfg(windows)]
+    if native_separator
+        && !matches!(
+            provider.project_os_path(parent),
+            Err(helm_vfs::VfsError::Unsupported { .. })
+        )
+    {
+        return Err(OpsError::InvalidRequest {
+            message: "native Windows child names cannot contain path separators".into(),
+        });
+    }
+    #[cfg(not(windows))]
+    let _ = (provider, parent);
+    Ok(())
+}
+
 /// Build the plan for `spec` by walking the filesystem through `provider`.
 ///
 /// # Errors
@@ -62,6 +101,7 @@ pub fn scan_until(
             names,
             destination,
         } => {
+            validate_transfer_children(provider, parent, names)?;
             let sources = names
                 .iter()
                 .map(|name| {
