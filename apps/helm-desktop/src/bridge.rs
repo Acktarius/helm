@@ -573,7 +573,7 @@ pub(crate) async fn dispatch_async(
                     .map_err(ApiError::from)
             },
         )?;
-        let outcome = if prepared.requires_blocking_work() {
+        let outcome = if prepared.requires_provider_work() {
             tauri::async_runtime::spawn_blocking(move || prepared.perform())
                 .await
                 .map_err(|error| ApiError {
@@ -669,7 +669,7 @@ pub(crate) async fn ask_async(state: &ShellState, query: Query) -> BridgeResult<
                     .map_err(ApiError::from)
             },
         )?;
-        let outcome = if prepared.requires_blocking_work() {
+        let outcome = if prepared.requires_provider_work() {
             tauri::async_runtime::spawn_blocking(move || prepared.perform())
                 .await
                 .map_err(|error| ApiError {

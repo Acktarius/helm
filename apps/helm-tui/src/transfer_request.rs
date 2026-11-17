@@ -536,7 +536,7 @@ impl App {
             interpretation,
             receiver,
         });
-        if prepared.requires_blocking_work() {
+        if prepared.requires_provider_work() {
             std::thread::spawn(move || {
                 let _ = sender.send(prepared.perform());
             });
