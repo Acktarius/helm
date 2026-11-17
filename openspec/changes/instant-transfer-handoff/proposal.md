@@ -1,0 +1,26 @@
+## Why
+
+The November 17 desktop audit found that a 135k-file transfer spends 1.5 seconds checking the dialog and another 2 seconds confirming it. Folder refreshes also invalidate an otherwise unchanged choice. Phase 2 makes the handoff prompt while preserving exact source identity and durable queue acceptance.
+
+## What Changes
+
+- Keep transfer captures valid across unrelated listing updates, while refusing changed selections, cursor identities, tabs, folders and mount routing.
+- Validate shared source/destination folder evidence once, retaining conservative checks for nested mounts, aliases and cross-provider transfers.
+- Reuse the current successful destination validation at confirmation; prepare request encoding and bounded reconciliation before confirmation.
+- Accept a durable request promptly, then scan and journal its execution plan in the existing job worker, visible as Preparing.
+- Measure dialog readiness and Enter-to-close/job visibility in the real Windows release app with 135k selected files.
+
+## Capabilities
+
+### New Capabilities
+
+None.
+
+### Modified Capabilities
+
+- `workspace-session`: refresh-stable transfer captures, folder-group validation and revision-fenced confirmation reuse.
+- `queue-persistence`: prepared request encoding must preserve durable acceptance and worker-side planning.
+
+## Impact
+
+Core transfer/session/reconciliation, VFS routing, operation submission/journal, desktop bridge and headless CLI consumers. No wire shape or dependency change is intended. Engine throughput/progress, keyboard/cursor work and audit phases 3–6 remain separate.

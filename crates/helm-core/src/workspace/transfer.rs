@@ -566,7 +566,7 @@ impl Workspace {
                 CaptureMode::Recorded => true,
                 CaptureMode::Scoped(expected) => self
                     .capture_chosen_scope()
-                    .is_ok_and(|scope| scope == *expected),
+                    .is_ok_and(|scope| same_transfer_scope(&scope, expected)),
             }
     }
 
@@ -782,6 +782,33 @@ impl Workspace {
         self.release_transfer(capture.draft.capture);
         result.job = Some(job);
         Ok(result)
+    }
+}
+
+// Generation describes the view, not the chosen identities. ADR-0140 keeps
+// surviving ids stable across refreshes; source/epoch and choice fences remain.
+fn same_transfer_scope(current: &ChosenScope, expected: &ChosenScope) -> bool {
+    if current.pane != expected.pane || current.tab != expected.tab {
+        return false;
+    }
+    match (&current.source, &expected.source) {
+        (
+            ChosenSource::Directory {
+                source_id: a,
+                epoch: ae,
+                selection_revision: ar,
+                cursor_token: ac,
+                ..
+            },
+            ChosenSource::Directory {
+                source_id: b,
+                epoch: be,
+                selection_revision: br,
+                cursor_token: bc,
+                ..
+            },
+        ) => a == b && ae == be && ar == br && ac == bc,
+        (a, b) => a == b,
     }
 }
 

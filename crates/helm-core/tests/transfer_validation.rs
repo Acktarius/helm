@@ -90,6 +90,30 @@ fn validate(ws: &mut Workspace, capture: &Value, destination: &str) -> Value {
 }
 
 #[test]
+fn ux_d6_transfer_capture_survives_a_listing_generation_change() {
+    let (mut ws, _, _, _) = fixture(false);
+    let d = draft(&mut ws);
+    let session = ws
+        .column(PaneSide::Left)
+        .active()
+        .file()
+        .expect("file")
+        .session();
+    let generation = session.generation();
+    session.set_sort(helm_core::SortKey::Size, helm_core::SortDirection::Desc);
+    assert_ne!(session.generation(), generation);
+    assert_eq!(
+        validate(&mut ws, &d["capture"], "/out")["refusal"],
+        Value::Null
+    );
+    ws.clear_selection().expect("changed choice");
+    assert_eq!(
+        validate(&mut ws, &d["capture"], "/out")["refusal"],
+        "StaleCapture"
+    );
+}
+
+#[test]
 fn transfer_validation_interprets_targets_and_never_submits_or_writes() {
     let (mut ws, vfs, engine, temp) = fixture(false);
     for operation in [
