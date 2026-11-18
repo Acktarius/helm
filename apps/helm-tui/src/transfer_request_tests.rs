@@ -286,6 +286,11 @@ fn blocked_probe_case(confirming: bool) {
     let (mut app, vfs, engine, _tmp) = fixture();
     if confirming {
         app.route_resolved_command("file.copy".into(), serde_json::Value::Null);
+        // ADR-0141 reuses a proven directory preview. Exact targets still
+        // require a fresh check, so exercise that off-lock confirmation path.
+        for c in "/new leaf".chars() {
+            app.handle_key(press(KeyCode::Char(c)));
+        }
         wait_probe(&mut app);
     }
     let (rule, gate) = FaultRule::hang(OpKind::Metadata);
@@ -443,6 +448,20 @@ fn changed_interpretation_case(was_directory: bool) {
     }
     app.handle_key(press(KeyCode::Enter));
     wait_probe(&mut app);
+    if was_directory {
+        // ADR-0141 preserves the already displayed Directory interpretation.
+        // Acceptance closes the dialog; Preparing refuses the missing folder
+        // rather than silently reinterpreting it as an exact output filename.
+        assert!(app.transfer_dialog.is_none());
+        assert_eq!(jobs(&app), 1);
+        assert_eq!(
+            engine.wait(engine.jobs()[0].id),
+            Some(helm_api::JobState::Failed)
+        );
+        assert!(vfs.read(&destination).is_err());
+        assert_eq!(vfs.read(&source).unwrap().read_to_end().unwrap(), payload);
+        return;
+    }
     let text = render_transfer(&mut app);
     assert!(text.contains("meaning changed"), "{text}");
     assert!(
@@ -495,6 +514,6 @@ fn transfer_request_5_4_i1_exact_path_to_directory_second_confirmation() {
 }
 
 #[test]
-fn transfer_request_5_4_i1_directory_to_exact_path_second_confirmation() {
+fn transfer_request_5_4_i1_removed_directory_is_not_reinterpreted_after_acceptance() {
     changed_interpretation_case(true);
 }
