@@ -1,6 +1,6 @@
 ## Context
 
-The CLI reproduces the symptom, excluding a renderer-only delay. Native enumeration places folders at indices 127384?127389 and 135317. Manual `nav.refresh` currently creates a new empty listing; sorting can only place folders first after they arrive.
+The CLI reproduces the symptom, excluding a renderer-only delay. Native enumeration places folders at indices 127384-127389 and 135317. Manual `nav.refresh` currently creates a new empty listing; sorting can only place folders first after they arrive.
 
 ## Decisions
 

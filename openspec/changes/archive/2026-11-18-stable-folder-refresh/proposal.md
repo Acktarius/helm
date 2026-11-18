@@ -1,6 +1,6 @@
 ## Why
 
-Manual refresh replaces a settled listing with an empty streaming session. On the audited Windows directory, file rows appear at 43ms but folders arrive only around 507ms and entry 128,000 on a warm cache; the user reports 2?3 seconds. Refresh should keep known folders visible while storage is read again.
+Manual refresh replaces a settled listing with an empty streaming session. On the audited Windows directory, file rows appear at 43ms but folders arrive only around 507ms and entry 128,000 on a warm cache; the user reports 2-3 seconds. Refresh should keep known folders visible while storage is read again.
 
 ## What Changes
 
@@ -23,3 +23,7 @@ None.
 ## Impact
 
 Core listing/session and workspace opening paths, regression tests, headless CLI verification and scoped documentation. No API fields, frontend logic, dependency or provider enumeration changes. First navigation into an uncached folder remains a streaming read.
+
+## Decision record
+
+This change is recorded as [ADR-0143](../../../../docs/adr/0143-manual-refresh-keeps-cache-under-a-fresh-source.md): retain known core rows during refresh while retiring the previous source's action authority.

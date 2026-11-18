@@ -1,5 +1,5 @@
 {
-  "status": "inProgress",
+  "status": "passed",
   "platform": "Native Windows / VMware; Cargo jobs 2 and test threads 2",
   "regression": {
     "test": "refresh_keeps_cached_folders_visible_until_replacement_is_complete",
@@ -55,13 +55,31 @@
       "evidence": "docs/reports/folder-refresh-2026-11-18/after.json"
     },
     "desktop": {
-      "status": "pending",
-      "reason": "The running Helm window locks target/release/helm-desktop.exe; user close-window request is pending."
+      "status": "buildPassed",
+      "evidence": "docs/reports/folder-refresh-2026-11-18/desktop-build.json",
+      "sha256": "7acc53ecb629279b5d32bbde3ebe06e5613621bc117a754128cd8a1391889d9e",
+      "wiring": "Desktop Refresh button -> paneChromeController Execute(nav.refresh) -> ordinary bridge registry -> shared core refresh. TUI uses the same command.",
+      "uiAutomation": {
+        "status": "notApplicable",
+        "reason": "No frontend, API shape or input-forwarding code changed. Core behavior is verified through the public CLI; the native desktop executable is rebuilt. GUI automation was not repeated."
+      }
     }
   },
   "limits": [
     "Warm-cache VM measurements only; no cold-cache, Linux or macOS evidence.",
     "Uncached first navigation remains streaming.",
-    "Desktop executable has not yet been rebuilt."
-  ]
+    "No repeated desktop GUI automation; core behavior and native desktop build are verified separately."
+  ],
+  "implementationCommit": "668d9a7f",
+  "specSync": {
+    "status": "passed",
+    "capabilities": 2,
+    "requirementsAdded": 2,
+    "unrelatedContentPreserved": true,
+    "mainSpecValidation": {
+      "passed": 81,
+      "failed": 0,
+      "notes": "Existing Purpose placeholder/long-requirement warnings remain unchanged."
+    }
+  }
 }

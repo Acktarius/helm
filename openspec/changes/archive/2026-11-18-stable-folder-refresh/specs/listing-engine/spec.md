@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Explicit refresh retains its visible cached listing
-A same-folder explicit refresh SHALL keep the previously known rows queryable while its replacement enumeration runs. The replacement snapshot SHALL publish only after a complete successful read, in the active directories-first view. Failed or cancelled replacement reads SHALL NOT publish a partial replacement or an empty success. Read state, cancellation, errors and deadline reporting SHALL remain observable through existing listing facts. Uncached navigation SHALL retain streaming partial results.
+A same-folder explicit refresh using the same resolved provider instance and provider-relative path SHALL keep the previously known rows queryable while its replacement enumeration runs. The replacement snapshot SHALL publish only after a complete successful read, in the active directories-first view. Failed or cancelled replacement reads SHALL NOT publish a partial replacement or an empty success. Read state, cancellation, errors and deadline reporting SHALL remain observable through existing listing facts. Uncached navigation and refresh through a changed provider instance SHALL retain streaming partial results.
 
 #### Scenario: Folders arrive late in the replacement stream
 - **WHEN** refreshing a known folder while the provider delays or returns file entries before its subfolders
