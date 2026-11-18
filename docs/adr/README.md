@@ -145,3 +145,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0139 | Favorite identity is an explicit, confined relocation hint | Accepted | 2026-11-15 |
 | 0140 | A watch rescan reconciles the listing in place and keeps surviving ids | Accepted | 2026-11-17 |
 | 0141 | Accepted transfers commit a compact intent before acknowledgement | Accepted | 2026-11-17 |
+| 0142 | Measure transfer jobs and separate skipped work | Accepted | 2026-11-18 |

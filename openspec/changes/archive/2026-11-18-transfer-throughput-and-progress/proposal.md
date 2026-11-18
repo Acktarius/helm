@@ -28,3 +28,7 @@ None.
 ## Impact
 
 helm-ops, helm-api's additive observation/progress data and deliberate schema snapshot update, core adapters, CLI product/benchmark paths, desktop and TUI queue presentation, tests and scoped docs. No new dependency is planned. Existing journal shapes remain readable; no accepted intent or mutation may be acknowledged ahead of its durability boundary. Phases 4-6, conflict-layout redesign, undo policy changes and general listing work remain out of scope.
+
+## Decision record
+
+This change is recorded as [ADR-0142](../../../../docs/adr/0142-measure-transfer-jobs-and-separate-skipped-work.md): job-wide transfer measurements, separate skipped work and durable non-mutating skip batches.

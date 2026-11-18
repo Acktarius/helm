@@ -21,6 +21,6 @@
 - [x] 4.1 Alternate native before/after/reference runs on the audited dataset, verify exact output and record minimum/median/range and skip improvement.
 - [x] 4.2 Verify desktop progress and Skip All through the existing native harness; record the explicit product-loop outcome and limits.
 - [x] 4.3 Run scoped tests, lint/format and OpenSpec validation; inspect downstream consumers and retain explicit pre-existing findings.
-- [ ] 4.4 Record evidence and reviewed implementation, complete the implementation tasks and commit the coherent change; do not push.
+- [x] 4.4 Record evidence and reviewed implementation, complete the implementation tasks and commit the coherent change; do not push.
 
 After implementation is complete, follow AGENTS.md to archive the change, perform ADR judgment and commit the archive.
