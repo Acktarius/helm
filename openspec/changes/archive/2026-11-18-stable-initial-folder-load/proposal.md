@@ -25,3 +25,7 @@ None.
 ## Impact
 
 Rust listing sessions and API schema, generated desktop bindings, SolidJS file panel, scoped regression tests and headless/native product checks. CLI and TUI retain bounded streaming access. No dependencies or breaking command changes.
+
+## Decision record
+
+This change is recorded as ADR-0144 ([Desktop initial reads wait for a complete sorted snapshot](../../../../docs/adr/0144-desktop-initial-reads-wait-for-a-complete-sorted-snapshot.md)).
