@@ -3258,7 +3258,7 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `nav.enter` | `Ctrl+PgDn` | Enter the directory under the cursor, or mount+enter an allowlisted archive (`.zip` / `.tar` / `.tar.gz` / `.tgz` / `.7z`; `.rar` only with `--features unrar`) after magic sniff. Navigation-only: a regular file is a no-op |
 | `nav.parent` | `Backspace` `Ctrl+PgUp` | Parent directory; leaving an unused archive mount root unmounts it |
 | `nav.root` | `Ctrl+\` | Mount root |
-| `nav.refresh` | `Ctrl+R` | Re-read the directory |
+| `nav.refresh` | `Ctrl+R` | Re-read the directory; known rows stay visible until the replacement read completes |
 | `nav.open_in_other_pane` | `Ctrl+Left` `Ctrl+Right` | Takes `{"pane":"left"\|"right"}` |
 | `ui.quick_filter_open` | `Ctrl+F` | Desktop focuses the active pane's live filter input without changing its committed filter |
 | `nav.quick_filter` | — | Headless/programmatic filter command; takes `{"pattern":"…"}` |

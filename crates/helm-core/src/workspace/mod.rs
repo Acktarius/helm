@@ -240,6 +240,16 @@ fn open_session(
     clock: &Arc<dyn Clock>,
     locations: &[Location],
 ) -> Result<ListingSession> {
+    open_session_with_refresh_cache(mounts, path, clock, locations, None)
+}
+
+fn open_session_with_refresh_cache(
+    mounts: &MountedProvider,
+    path: &VPath,
+    clock: &Arc<dyn Clock>,
+    locations: &[Location],
+    previous: Option<&ListingSession>,
+) -> Result<ListingSession> {
     let (provider, relative) = mounts.resolve(path)?;
     let class = crate::listing_deadline::classify_listing_budget(provider.kind(), path, locations);
     let policy = crate::ListingBudgets::default().for_class(class);
@@ -251,7 +261,17 @@ fn open_session(
             }));
         }
     }
-    open_resolved_session(provider, relative, clock, policy)
+    if let Some(previous) = previous {
+        ListingSession::open_refresh_with_watch(
+            provider,
+            relative,
+            Arc::clone(clock),
+            policy,
+            previous,
+        )
+    } else {
+        open_resolved_session(provider, relative, clock, policy)
+    }
 }
 
 /// [`crate::ListingBudgets`]'s local or network [`ListingDeadlinePolicy`]

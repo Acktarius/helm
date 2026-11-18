@@ -19,7 +19,7 @@ use crate::listing::{SortDirection, SortKey};
 
 use super::history::HistoryMode;
 use super::tab::{PendingCursor, Tab};
-use super::{open_session, side_label, Workspace};
+use super::{side_label, Workspace};
 
 /// Directory `nav.parent` opens from `path`, or `None` when that command
 /// would not move.
@@ -252,7 +252,24 @@ impl Workspace {
             .into_iter()
             .map(|(location, _)| location)
             .collect();
-        let new_session = open_session(&self.mounts, &target, &self.clock, &locations)?;
+        let previous = if matches!(mode, HistoryMode::Refresh) {
+            Some(
+                self.column(side)
+                    .tab(index)
+                    .ok_or(CoreError::FolderTargetStale)?
+                    .file()?
+                    .session(),
+            )
+        } else {
+            None
+        };
+        let new_session = super::open_session_with_refresh_cache(
+            &self.mounts,
+            &target,
+            &self.clock,
+            &locations,
+            previous,
+        )?;
         // A navigated tab gets a fresh session at the engine's defaults, so
         // configured `[panel]` defaults must be applied here just as for a
         // created tab (soft-fail on an unreadable store — see `new_tab`).
@@ -959,6 +976,207 @@ mod tests {
         wait_tab_complete(&ws, PaneSide::Left);
         wait_tab_complete(&ws, PaneSide::Right);
         ws
+    }
+
+    fn cached_refresh_fixture() -> (Workspace, Arc<FakeVfs>) {
+        let vfs = Arc::new(
+            FakeVfs::builder()
+                .dir("/a")
+                .dir("/a/old-folder")
+                .file("/a/file.txt", 1)
+                .dir("/b")
+                .build(),
+        );
+        let mut mounts = helm_vfs::MountTable::new();
+        mounts.mount(vp("/"), vfs.clone());
+        let ws = Workspace::new(mounts, vp("/a"), vp("/b")).expect("workspace");
+        wait_tab_complete(&ws, PaneSide::Left);
+        wait_tab_complete(&ws, PaneSide::Right);
+        (ws, vfs)
+    }
+
+    #[test]
+    fn refresh_failure_retains_cached_rows_and_reports_the_error() {
+        use helm_testkit::{FaultRule, OpKind};
+        let (mut ws, vfs) = cached_refresh_fixture();
+        vfs.schedule(
+            FaultRule::fail(
+                OpKind::List,
+                helm_vfs::VfsError::Other {
+                    message: "refresh failed".into(),
+                },
+            )
+            .on_path(&vp("/a")),
+        );
+        ws.refresh().expect("asynchronous refresh");
+        wait_tab_complete(&ws, PaneSide::Left);
+        let session = ws
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file")
+            .session();
+        assert_eq!(
+            session.enumeration_phase(),
+            crate::listing_deadline::EnumerationPhase::Failed
+        );
+        assert!(session.first_error().is_some());
+        assert_eq!(session.query_window(0, 10).rows[0].name, "old-folder");
+    }
+
+    #[test]
+    fn refresh_cancel_and_retry_keep_cache_and_use_new_source_authority() {
+        use helm_testkit::{FaultRule, OpKind};
+        use helm_vfs::VfsProvider;
+        let (mut ws, vfs) = cached_refresh_fixture();
+        let (rule, gate) = FaultRule::hang(OpKind::List);
+        vfs.schedule(rule.on_path(&vp("/a")));
+        ws.refresh().expect("refresh");
+        assert!(gate.wait_until_entered(Duration::from_secs(5)));
+        let session = ws
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file")
+            .session();
+        let cancelled_source = session.source_id();
+        session.cancel_enumeration();
+        let cancelled = session.query_window(0, 10);
+        assert_eq!(
+            session.enumeration_phase(),
+            crate::listing_deadline::EnumerationPhase::Cancelled
+        );
+        assert_eq!(cancelled.rows[0].name, "old-folder");
+        vfs.mkdir(&vp("/a/new-folder")).expect("new folder");
+        ws.refresh()
+            .expect("retry while the old provider is still blocked");
+        assert!(gate.wait_until_waiting(2, Duration::from_secs(5)));
+        let retry = ws
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file")
+            .session()
+            .query_window(0, 10);
+        assert_ne!(retry.source_id, cancelled_source);
+        assert_eq!(retry.rows[0].name, "old-folder");
+        gate.release();
+        wait_tab_complete(&ws, PaneSide::Left);
+        let done = ws
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file")
+            .session()
+            .query_window(0, 10);
+        assert_ne!(done.source_id, cancelled_source);
+        assert_eq!(
+            done.rows.iter().filter(|r| r.name == "new-folder").count(),
+            1
+        );
+        assert_eq!(done.rows.len(), 3);
+    }
+
+    #[test]
+    fn refresh_does_not_inherit_rows_from_a_remounted_provider() {
+        use helm_testkit::{FaultRule, OpKind};
+        let (mut ws, _old) = cached_refresh_fixture();
+        let new = Arc::new(FakeVfs::builder().dir("/a").dir("/a/new-provider").build());
+        let (rule, gate) = FaultRule::hang(OpKind::List);
+        new.schedule(rule.on_path(&vp("/a")));
+        ws.mounts.mount(vp("/"), new);
+        ws.refresh().expect("remounted refresh");
+        assert!(gate.wait_until_entered(Duration::from_secs(5)));
+        let pending = ws
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file")
+            .session()
+            .query_window(0, 10);
+        gate.release();
+        assert!(
+            pending.rows.is_empty(),
+            "a new provider cannot inherit old rows"
+        );
+        wait_tab_complete(&ws, PaneSide::Left);
+        assert_eq!(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file")
+                .session()
+                .query_window(0, 10)
+                .rows[0]
+                .name,
+            "new-provider"
+        );
+    }
+
+    #[test]
+    fn refresh_keeps_cached_folders_visible_until_replacement_is_complete() {
+        use helm_testkit::{FaultRule, OpKind};
+        use helm_vfs::VfsProvider;
+        let vfs = Arc::new(
+            FakeVfs::builder()
+                .dir("/a")
+                .dir("/a/old-folder")
+                .file("/a/file.txt", 1)
+                .dir("/b")
+                .build(),
+        );
+        let mut table = helm_vfs::MountTable::new();
+        table.mount(vp("/"), vfs.clone());
+        let mut ws = Workspace::new(table, vp("/a"), vp("/b")).expect("workspace");
+        wait_tab_complete(&ws, PaneSide::Left);
+        wait_tab_complete(&ws, PaneSide::Right);
+        let old_source = ws
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file")
+            .session()
+            .source_id();
+        let (rule, gate) = FaultRule::hang(OpKind::List);
+        vfs.schedule(rule.on_path(&vp("/a")));
+        ws.refresh().expect("refresh");
+        assert!(gate.wait_until_entered(Duration::from_secs(5)));
+        let pending = ws
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file")
+            .session()
+            .query_window(0, 10);
+        vfs.delete(&vp("/a/old-folder"), helm_vfs::DeleteMode::Single)
+            .expect("remove old folder");
+        vfs.mkdir(&vp("/a/new-folder")).expect("create new folder");
+        gate.release();
+        assert!(
+            pending.rows.iter().any(|row| row.name == "old-folder"),
+            "L1: refresh must keep the known folder while the fresh read is blocked: {:?}",
+            pending.rows
+        );
+        assert!(!pending.complete);
+        assert_ne!(
+            pending.source_id, old_source,
+            "refresh still invalidates old rendered actions"
+        );
+        wait_tab_complete(&ws, PaneSide::Left);
+        let done = ws
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file")
+            .session()
+            .query_window(0, 10);
+        assert_eq!(
+            done.rows
+                .iter()
+                .map(|r| r.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["new-folder", "file.txt"]
+        );
     }
 
     /// workspace-session spec scenario: a tab at `/a` navigating to `/a/sub`

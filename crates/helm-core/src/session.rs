@@ -490,6 +490,9 @@ struct Shared {
     source_id: u64,
     initial_outcome: Arc<OnceLock<(u64, EnumerationTerminal)>>,
     table: Mutex<ListingTable>,
+    /// A refresh keeps its cached table visible until this replacement is complete.
+    refresh_entries: Mutex<Option<Vec<DirEntry>>>,
+    cached_refresh: bool,
     /// Bumped after each landed batch and after every view mutation
     /// (`set_sort`/`set_filter`/`clear_filter`/`set_show_hidden`) — sort,
     /// filter and hidden-entry visibility changes are view changes too, so
@@ -539,6 +542,8 @@ struct Shared {
     /// builds; production behavior and watch-path cost stay unchanged.
     #[cfg(test)]
     test_watch_events_received: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    test_watch_waiting_for_refresh: AtomicBool,
 
     /// Test-only: make this session's rescans replace the table and start a
     /// new enumeration epoch, as every rescan did before the 2026-11-17
@@ -571,6 +576,14 @@ struct Shared {
 }
 
 impl Shared {
+    fn discard_refresh_entries(&self) {
+        if self.cached_refresh {
+            if let Some(entries) = lock_or_recover(&self.refresh_entries).as_mut() {
+                *entries = Vec::new();
+            }
+        }
+    }
+
     /// Bump the generation counter. Prefer [`Self::bump_and_emit`] at call
     /// sites that also need to notify subscribers (nearly all of them) —
     /// this bare bump exists only where a caller deliberately wants the
@@ -674,6 +687,7 @@ pub struct ListingSession {
     ///
     /// [`Query::ListWindow`]: helm_api::Query::ListWindow
     path: VPath,
+    provider: std::sync::Weak<dyn VfsProvider + Send + Sync>,
 }
 
 /// Read-only lifecycle handle for background successful-visit promotion.
@@ -737,11 +751,18 @@ pub(crate) fn next_source_id() -> u64 {
 /// `ListingUpdated` channel (Task 4.6), sender kept in `Shared`, receiver
 /// tucked behind a `Mutex<Option<_>>` for [`ListingSession::events`] to take.
 fn new_shared() -> Arc<Shared> {
+    new_shared_with_cache(None)
+}
+
+fn new_shared_with_cache(cache: Option<ListingTable>) -> Arc<Shared> {
+    let cached_refresh = cache.is_some();
     let (event_tx, event_rx) = mpsc::channel();
     Arc::new(Shared {
         source_id: next_source_id(),
         initial_outcome: Arc::new(OnceLock::new()),
-        table: Mutex::new(ListingTable::empty()),
+        table: Mutex::new(cache.unwrap_or_else(ListingTable::empty)),
+        refresh_entries: Mutex::new(cached_refresh.then(Vec::new)),
+        cached_refresh,
         generation: AtomicU64::new(0),
         enumeration_epoch: AtomicU64::new(0),
         cancel: AtomicBool::new(false),
@@ -754,6 +775,8 @@ fn new_shared() -> Arc<Shared> {
         project_watch: Mutex::new(None),
         #[cfg(test)]
         test_watch_events_received: std::sync::atomic::AtomicUsize::new(0),
+        #[cfg(test)]
+        test_watch_waiting_for_refresh: AtomicBool::new(false),
         #[cfg(test)]
         test_superseding_rescans: AtomicBool::new(SUPERSEDING_RESCANS.with(std::cell::Cell::get)),
         #[cfg(feature = "soak-diag")]
@@ -858,6 +881,7 @@ impl ListingSession {
         clock: Arc<dyn Clock>,
         policy: ListingDeadlinePolicy,
     ) -> Result<Self> {
+        let provider_ref = Arc::downgrade(&provider);
         let shared = new_shared();
         let worker_shared = Arc::clone(&shared);
         let worker_path = path.clone();
@@ -870,7 +894,11 @@ impl ListingSession {
                 policy,
             );
         });
-        Ok(Self { shared, path })
+        Ok(Self {
+            shared,
+            path,
+            provider: provider_ref,
+        })
     }
 
     /// Like [`Self::open`], plus watch-driven in-place patching (Task 4.5):
@@ -908,7 +936,53 @@ impl ListingSession {
         clock: Arc<dyn Clock>,
         policy: ListingDeadlinePolicy,
     ) -> Result<Self> {
-        let shared = new_shared();
+        Self::open_with_watch_cache(provider, path, clock, policy, None)
+    }
+
+    pub(crate) fn open_refresh_with_watch(
+        provider: Arc<dyn VfsProvider + Send + Sync>,
+        path: VPath,
+        clock: Arc<dyn Clock>,
+        policy: ListingDeadlinePolicy,
+        previous: &Self,
+    ) -> Result<Self> {
+        // A remounted path must not inherit another provider's rows.
+        let same_provider = previous.path == path
+            && previous
+                .provider
+                .upgrade()
+                .is_some_and(|old| Arc::ptr_eq(&old, &provider));
+        let cache = same_provider.then(|| {
+            previous.shared.cancel.store(true, Ordering::SeqCst);
+            previous.shared.discard_refresh_entries();
+            let mut table = std::mem::replace(
+                &mut *lock_or_recover(&previous.shared.table),
+                ListingTable::empty(),
+            );
+            // Refresh has the same fresh view defaults as ordinary navigation.
+            if table.filter().is_some() {
+                table.set_filter("");
+            }
+            if table.show_hidden() {
+                table.set_show_hidden(false);
+            }
+            if table.sort() != (crate::SortKey::Name, crate::SortDirection::Asc) {
+                table.set_sort(crate::SortKey::Name, crate::SortDirection::Asc);
+            }
+            table
+        });
+        Self::open_with_watch_cache(provider, path, clock, policy, cache)
+    }
+
+    fn open_with_watch_cache(
+        provider: Arc<dyn VfsProvider + Send + Sync>,
+        path: VPath,
+        clock: Arc<dyn Clock>,
+        policy: ListingDeadlinePolicy,
+        cache: Option<ListingTable>,
+    ) -> Result<Self> {
+        let provider_ref = Arc::downgrade(&provider);
+        let shared = new_shared_with_cache(cache);
 
         let worker_shared = Arc::clone(&shared);
         let worker_provider = Arc::clone(&provider);
@@ -952,7 +1026,11 @@ impl ListingSession {
             // an unsupported capability: no worker, no error surfaced here.
         }
 
-        Ok(Self { shared, path })
+        Ok(Self {
+            shared,
+            path,
+            provider: provider_ref,
+        })
     }
 
     /// Subscribe to [`ListingUpdated`] notifications.
@@ -2227,6 +2305,7 @@ impl Drop for ListingSession {
             Err(FavoriteFailureEvidence::Cancelled),
         ));
         self.shared.cancel.store(true, Ordering::SeqCst);
+        self.shared.discard_refresh_entries();
     }
 }
 
@@ -2546,12 +2625,18 @@ fn finish(shared: &Arc<Shared>, buffer: &mut Vec<DirEntry>) {
     if !buffer.is_empty() {
         land_batch(shared, buffer);
     }
-    let table = lock_or_recover(&shared.table);
+    let replacement = lock_or_recover(&shared.refresh_entries).take();
+    let mut table = lock_or_recover(&shared.table);
     if matches!(
         shared.phase(),
         EnumerationPhase::Failed | EnumerationPhase::Cancelled
     ) {
         return;
+    }
+    if let Some(entries) = replacement {
+        if !lock_or_recover(&shared.errors).initial_partial {
+            table.reconcile(entries);
+        }
     }
     shared.set_phase(EnumerationPhase::Complete);
     let initial = if lock_or_recover(&shared.errors).initial_partial {
@@ -2589,6 +2674,22 @@ fn finish(shared: &Arc<Shared>, buffer: &mut Vec<DirEntry>) {
 /// copies of the view and a much larger correctness surface, so it is
 /// deliberately not done here.
 fn land_batch(shared: &Arc<Shared>, buffer: &mut Vec<DirEntry>) {
+    if shared.cached_refresh {
+        let mut replacement = lock_or_recover(&shared.refresh_entries);
+        if let Some(entries) = replacement.as_mut() {
+            entries.append(buffer);
+            shared.progress.fetch_add(1, Ordering::SeqCst);
+            if matches!(
+                shared.phase(),
+                EnumerationPhase::Slow | EnumerationPhase::Stalled
+            ) {
+                shared.set_phase(EnumerationPhase::Streaming);
+            }
+            drop(replacement);
+            shared.bump_and_emit();
+            return;
+        }
+    }
     let mut table = lock_or_recover(&shared.table);
     table.insert_batch(buffer.drain(..));
     // This is the enumeration's progress signal (Task 2.7) — every landed
@@ -2662,6 +2763,17 @@ fn watch_worker_loop(
     loop {
         if shared.cancel.load(Ordering::SeqCst) {
             return;
+        }
+
+        // Preserve event order: apply queued changes after the replacement,
+        // never to cached rows that the snapshot would overwrite.
+        if shared.cached_refresh && !shared.complete.load(Ordering::SeqCst) {
+            #[cfg(test)]
+            shared
+                .test_watch_waiting_for_refresh
+                .store(true, Ordering::SeqCst);
+            thread::sleep(WATCH_POLL_TICK);
+            continue;
         }
 
         // Take everything already waiting, not one event per poll tick: one
@@ -6358,5 +6470,138 @@ mod tests {
             assert_eq!(names_in(&session), vec!["a.txt".to_owned()]);
             assert!(session.first_error().is_none());
         }
+    }
+}
+
+#[cfg(test)]
+mod cached_refresh_tests {
+    use super::*;
+    use helm_testkit::FakeVfs;
+
+    fn fixture() -> (Arc<FakeVfs>, Arc<Shared>, VPath) {
+        let provider = Arc::new(
+            FakeVfs::builder()
+                .dir("/a")
+                .dir("/a/old-folder")
+                .file("/a/file", 1)
+                .build(),
+        );
+        let path = VPath::parse("/a").expect("path");
+        let entries = provider
+            .list(&path, ListOptions::default())
+            .expect("list")
+            .collect::<helm_vfs::Result<Vec<_>>>()
+            .expect("entries");
+        let mut table = ListingTable::empty();
+        table.insert_batch(entries);
+        (provider, new_shared_with_cache(Some(table)), path)
+    }
+
+    #[test]
+    fn cached_refresh_watch_events_apply_after_the_replacement_snapshot() {
+        let (provider, shared, path) = fixture();
+        *lock_or_recover(&shared.refresh_entries) = Some(
+            provider
+                .list(&path, ListOptions::default())
+                .expect("list")
+                .collect::<helm_vfs::Result<Vec<_>>>()
+                .expect("snapshot"),
+        );
+        let script = provider.watch_script(&path);
+        let stream = provider.watch(&path).expect("watch");
+        script.emit(WatchEvent {
+            path: VPath::parse("/a/old-folder").expect("path"),
+            kind: WatchEventKind::Deleted,
+        });
+        script.close();
+        let worker_shared = Arc::clone(&shared);
+        let worker = thread::spawn(move || {
+            watch_worker_loop(
+                &worker_shared,
+                stream,
+                provider.as_ref(),
+                &path,
+                &SystemClock,
+            )
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !shared.test_watch_waiting_for_refresh.load(Ordering::SeqCst)
+            && Instant::now() < deadline
+        {
+            thread::yield_now();
+        }
+        assert!(
+            shared.test_watch_waiting_for_refresh.load(Ordering::SeqCst),
+            "worker must wait at the snapshot boundary"
+        );
+        assert_eq!(shared.test_watch_events_received.load(Ordering::SeqCst), 0);
+        finish(&shared, &mut Vec::new());
+        worker.join().expect("watch worker");
+        assert_eq!(shared.test_watch_events_received.load(Ordering::SeqCst), 1);
+        assert!(
+            !lock_or_recover(&shared.table)
+                .query_window(0, 10)
+                .rows
+                .iter()
+                .any(|r| r.name == "old-folder"),
+            "a newer deletion must not be overwritten by the snapshot"
+        );
+    }
+
+    #[test]
+    fn cached_refresh_partial_read_never_replaces_the_visible_snapshot() {
+        let (provider, shared, path) = fixture();
+        let metadata = provider.metadata(&path).expect("metadata");
+        let mut buffer = Vec::new();
+        let mut opened = None;
+        accept(
+            &shared,
+            Ok(DirEntry {
+                name: helm_vfs::VfsName::from("partial-new"),
+                metadata,
+            }),
+            &mut buffer,
+            &mut opened,
+        );
+        accept(
+            &shared,
+            Err(helm_vfs::VfsError::Other {
+                message: "partial read failed".into(),
+            }),
+            &mut buffer,
+            &mut opened,
+        );
+        finish(&shared, &mut buffer);
+        let rows = lock_or_recover(&shared.table).query_window(0, 10).rows;
+        assert!(rows.iter().any(|r| r.name == "old-folder"));
+        assert!(!rows.iter().any(|r| r.name == "partial-new"));
+        assert!(lock_or_recover(&shared.errors).first.is_some());
+    }
+
+    #[test]
+    fn cached_refresh_drop_releases_unpublished_entries() {
+        let (provider, shared, path) = fixture();
+        *lock_or_recover(&shared.refresh_entries) = Some(
+            provider
+                .list(&path, ListOptions::default())
+                .expect("list")
+                .collect::<helm_vfs::Result<Vec<_>>>()
+                .expect("snapshot"),
+        );
+        let erased: Arc<dyn VfsProvider + Send + Sync> = provider;
+        let session = ListingSession {
+            shared: Arc::clone(&shared),
+            path,
+            provider: Arc::downgrade(&erased),
+        };
+        drop(session);
+        assert!(shared.cancel.load(Ordering::SeqCst));
+        assert_eq!(
+            lock_or_recover(&shared.refresh_entries)
+                .as_ref()
+                .expect("pending buffer")
+                .capacity(),
+            0
+        );
     }
 }

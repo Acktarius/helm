@@ -1,0 +1,67 @@
+{
+  "status": "inProgress",
+  "platform": "Native Windows / VMware; Cargo jobs 2 and test threads 2",
+  "regression": {
+    "test": "refresh_keeps_cached_folders_visible_until_replacement_is_complete",
+    "before": "failed: held read yielded no cached folder rows",
+    "after": "passed"
+  },
+  "verification": [
+    {
+      "scope": "refresh_ library filter",
+      "passed": 12
+    },
+    {
+      "scope": "workspace::navigation::tests",
+      "passed": 42
+    },
+    {
+      "scope": "session::tests including watches, cancellation and deadlines",
+      "status": "passed"
+    },
+    {
+      "scope": "workspace::commands::tests including captured-action source changes",
+      "passed": 52
+    },
+    {
+      "scope": "recorded_transfer_confirmation",
+      "passed": 18
+    },
+    {
+      "scope": "transfer_commands",
+      "passed": 10
+    },
+    {
+      "scope": "core all-target Clippy",
+      "status": "passed"
+    },
+    {
+      "scope": "core rustfmt",
+      "status": "passed"
+    },
+    {
+      "scope": "strict OpenSpec change validation",
+      "status": "passed"
+    }
+  ],
+  "productLoop": {
+    "cli": {
+      "status": "passed",
+      "entries": 135318,
+      "refreshes": 3,
+      "allSevenFoldersAlwaysVisible": true,
+      "sourceIdentityChanged": true,
+      "sourceMetadataUnchanged": true,
+      "evidence": "docs/reports/folder-refresh-2026-11-18/after.json"
+    },
+    "desktop": {
+      "status": "pending",
+      "reason": "The running Helm window locks target/release/helm-desktop.exe; user close-window request is pending."
+    }
+  },
+  "limits": [
+    "Warm-cache VM measurements only; no cold-cache, Linux or macOS evidence.",
+    "Uncached first navigation remains streaming.",
+    "Desktop executable has not yet been rebuilt."
+  ]
+}

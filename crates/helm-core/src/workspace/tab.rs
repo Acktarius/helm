@@ -1399,8 +1399,9 @@ impl FileTab {
     /// [`ListingSession`]'s `Drop` impl; this method does not wait for that.
     ///
     /// # Cursor and selection reset (falls out of replacing the session)
-    /// A fresh session starts a fresh [`crate::listing::ListingTable`] whose
-    /// [`EntryId`]s are assigned from scratch, so an old cursor/selection id
+    /// Navigation assigns [`EntryId`]s from scratch. Refresh may retain cached
+    /// numeric ids, but still retires the previous source identity and uses
+    /// this same context reset. An old cursor/selection id
     /// would — if kept — silently alias whatever entry happens to reuse
     /// that same numeric slot in the new directory, rather than reporting
     /// "gone" the way a genuinely stale id should. Clearing both here is
