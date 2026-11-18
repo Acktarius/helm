@@ -22990,6 +22990,15 @@ expression: rendered
           "default": false,
           "type": "boolean"
         },
+        "initial_read_count": {
+          "description": "Landed entries before filtering/hidden-entry rules while a directory's first uncached read is active, including zero before the first batch. Absent for terminal reads, completed cached refreshes and Find results. Partial rows remain available to headless/streaming consumers.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
         "listing_error": {
           "description": "When [`Self::enumeration_phase`] is [`EnumerationPhase::Failed`], the wire error (listing timeout, VFS denial, …). `None` otherwise — including while still streaming/slow.",
           "anyOf": [

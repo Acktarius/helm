@@ -580,7 +580,12 @@ export function FilePanel(props: FilePanelProps) {
     glideTargetPx = null;
   }, { defer: true }));
 
-  const rows = () => window_()?.rows ?? [];
+  const initialReading = () => !fedPane()
+    && panelWorkingIndicator(panelState(failure(), window_()))
+    && (window_() == null || window_()?.initial_read_count != null);
+  const initialReadCount = () => window_()?.initial_read_count ?? 0;
+  const initialReadCopy = () => `${initialReadCount().toLocaleString()} ${initialReadCount() === 1 ? "entry" : "entries"} read`;
+  const rows = () => initialReading() ? [] : window_()?.rows ?? [];
   // The row the shell's inline rename editor is open on. Composed here, from
   // this pane's tab and the window's listing identity, so the markup below can
   // decide per row through `isRenameRow` rather than trusting an index.
@@ -859,7 +864,7 @@ export function FilePanel(props: FilePanelProps) {
   // the VIEW length: content plus the pinned parent row core emits for a
   // directory `nav.parent` can leave (`pane-parent-entry`). Indices the pane
   // sends back are view indices; the footer counts content only.
-  const listingTotal = () => viewLength(window_(), props.total);
+  const listingTotal = () => initialReading() ? 0 : viewLength(window_(), props.total);
   // Optimistic cursor preview (ADR-0079): while relative cursor steps are in
   // flight, this holds the chain of promised landings so held keys glide one
   // row per press instead of repainting in round-trip bursts. Render sugar
@@ -905,14 +910,22 @@ export function FilePanel(props: FilePanelProps) {
       : undefined;
   };
   const state = () => panelState(failure(), window_());
+  const initialReadStatus = () => {
+    const progress = `Reading folder… ${initialReadCopy()}`;
+    return state().kind === "slow" || state().kind === "stalled"
+      ? panelStatus(state(), progress)
+      : progress;
+  };
   createEffect(() => {
-    const changed = status.publish(panelStatus(state(), filterMatchStatus(chrome()?.filter ?? null, window_())));
+    const changed = status.publish(initialReading()
+      ? initialReadStatus()
+      : panelStatus(state(), filterMatchStatus(chrome()?.filter ?? null, window_())));
     if (changed) {
       setAnnouncementCount(status.workCount());
     }
   });
   onMount(() => {
-    onCleanup(registerFileSource(props.side, () => fileSourceOf(props.side, props.tab, window_())));
+    onCleanup(registerFileSource(props.side, () => fileSourceOf(props.side, props.tab, window_()), initialReading));
     publish();
     // A resize keeps a visible cursor row visible and re-reads the window the
     // new height needs (`pane-mouse-actions`). The scroller's own size is the
@@ -1726,7 +1739,14 @@ export function FilePanel(props: FilePanelProps) {
                 role="progressbar"
                 aria-label={`${paneLabel()} listing progress`}
               />
-              <Show when={state().kind === "stalled"}>
+              <Show when={initialReading()}>
+                <span>Reading folder…</span>
+                <span class="panel__listing-count">{initialReadCopy()}</span>
+                <Show when={state().kind === "slow" || state().kind === "stalled"}>
+                  <span>{panelStatus(state(), "")}</span>
+                </Show>
+              </Show>
+              <Show when={initialReading() || state().kind === "stalled"}>
                 <div class="panel__listing-actions">
                   <button
                     type="button"

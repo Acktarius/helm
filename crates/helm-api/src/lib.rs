@@ -4735,6 +4735,12 @@ pub struct WindowResult {
     /// [`Self::enumeration_phase`] / [`Self::listing_error`] to tell success
     /// from failure.
     pub complete: bool,
+    /// Landed entries before filtering/hidden-entry rules while a directory's
+    /// first uncached read is active, including zero before the first batch.
+    /// Absent for terminal reads, completed cached refreshes and Find results.
+    /// Partial rows remain available to headless/streaming consumers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_read_count: Option<u64>,
     /// Enumeration lifecycle — see [`EnumerationPhase`]. A bare
     /// `ListingTable` (no session) reports [`EnumerationPhase::Complete`].
     pub enumeration_phase: EnumerationPhase,
@@ -7076,6 +7082,7 @@ mod tests {
     #[test]
     fn window_result_serializes() {
         let result = WindowResult {
+            initial_read_count: None,
             source_id: 0,
             rows: vec![Row {
                 name: "readme.md".into(),
@@ -7116,6 +7123,7 @@ mod tests {
     #[test]
     fn window_result_cursor_index_absent_round_trips_as_none() {
         let result = WindowResult {
+            initial_read_count: None,
             source_id: 0,
             rows: Vec::new(),
             total: 0,
@@ -7140,6 +7148,7 @@ mod tests {
     fn window_result_complete_flag_round_trips_both_ways() {
         for complete in [true, false] {
             let result = WindowResult {
+                initial_read_count: None,
                 source_id: 0,
                 rows: Vec::new(),
                 total: 0,
@@ -7167,6 +7176,7 @@ mod tests {
     #[test]
     fn window_result_enumeration_phase_and_listing_error_round_trip() {
         let slow = WindowResult {
+            initial_read_count: None,
             source_id: 0,
             rows: Vec::new(),
             total: 0,
@@ -7185,6 +7195,7 @@ mod tests {
         assert!(back.listing_error.is_none());
 
         let failed = WindowResult {
+            initial_read_count: None,
             source_id: 0,
             rows: Vec::new(),
             total: 0,
@@ -8524,6 +8535,7 @@ mod tests {
                 len: 50,
             },
             query_result_window: QueryResult::Window(WindowResult {
+                initial_read_count: None,
                 source_id: 0,
                 rows: vec![Row {
                     name: "src".into(),
@@ -8974,6 +8986,7 @@ mod tests {
             }),
             query_result_find: QueryResult::Find(FindResult {
                 window: WindowResult {
+                    initial_read_count: None,
                     source_id: 0,
                     rows: vec![Row {
                         name: "/home/me/projects/readme.md".into(),
@@ -9297,6 +9310,7 @@ mod tests {
                 total: 1,
             },
             window_result: WindowResult {
+                initial_read_count: None,
                 source_id: 0,
                 rows: Vec::new(),
                 total: 0,
@@ -10270,6 +10284,7 @@ mod tests {
         }
 
         let stalled = WindowResult {
+            initial_read_count: None,
             source_id: 0,
             rows: vec![],
             total: 0,
@@ -10290,6 +10305,7 @@ mod tests {
         );
 
         let cancelled = WindowResult {
+            initial_read_count: None,
             source_id: 0,
             rows: vec![],
             total: 0,

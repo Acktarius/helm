@@ -9,11 +9,8 @@ describe("FilePanel cancel-listing control wiring", () => {
     expect(source).toContain("sortOrchestrator.cancel(request)");
   });
 
-  it("renders the control only when the state is 'stalled' — not 'slow', not 'streaming'", () => {
-    // The exact gate expression already carries this claim in full: it is
-    // `state().kind === "stalled"` and nothing else, so no "slow" or
-    // "streaming" comparison can be part of it.
-    const cancelShow = source.indexOf('when={state().kind === "stalled"}');
+  it("renders Cancel during initial reading or a stalled read", () => {
+    const cancelShow = source.indexOf('when={initialReading() || state().kind === "stalled"}');
     expect(cancelShow).toBeGreaterThanOrEqual(0);
     const nextButton = source.indexOf("paneCancelTestId(props.side)", cancelShow);
     expect(nextButton).toBeGreaterThan(cancelShow);

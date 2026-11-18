@@ -712,6 +712,7 @@ impl ListingTable {
         let start = offset as usize;
         if start >= active.len() || len == 0 {
             let result = WindowResult {
+                initial_read_count: None,
                 source_id: 0,
                 rows: Vec::new(),
                 total,
@@ -740,6 +741,7 @@ impl ListingTable {
             }
         }
         let result = WindowResult {
+            initial_read_count: None,
             source_id: 0,
             rows,
             total,

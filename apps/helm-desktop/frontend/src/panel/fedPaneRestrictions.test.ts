@@ -154,6 +154,6 @@ describe("file tools follow what the pane shows", () => {
 
   it("FilePanel registers exactly that source for its pane", () => {
     const panel = readFileSync(new URL("./FilePanel.tsx", import.meta.url), "utf8");
-    expect(panel).toMatch(/registerFileSource\(props\.side, \(\) => fileSourceOf\(props\.side, props\.tab, window_\(\)\)\)/);
+    expect(panel).toMatch(/registerFileSource\(props\.side, \(\) => fileSourceOf\(props\.side, props\.tab, window_\(\)\), initialReading\)/);
   });
 });

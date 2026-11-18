@@ -1,7 +1,8 @@
 import { createReconciledPaneRefresh, observeClipboardOwnership } from "./clipboard/ownership";
 import { ClipboardController, isClipboardCommand } from "./clipboard/controller";
 import { clipboardNative } from "./clipboard/native";
-import { renderedFileSource } from "./panel/fileSource";
+import { paneInitialReading, renderedFileSource } from "./panel/fileSource";
+import { guardInitialReadDispatch } from "./panel/initialReadGuard";
 import { closedTabIsActive } from "./panel/findResultsExit";
 import { fedPaneRestrictionFor, guardFedPaneDispatch } from "./panel/fedPaneRestrictions";
 import type { FileSource, FileDestination, FileToolPurpose, ProviderKind } from "./generated/api";
@@ -1393,7 +1394,11 @@ function App(props: AppProps) {
     return guardFedPaneDispatch(
       activeListingKind,
       (text) => setMessage(text),
-      captureClipboardAction(source),
+      guardInitialReadDispatch(
+        () => paneInitialReading(resolveActiveSide()),
+        (text) => setMessage(text),
+        captureClipboardAction(source),
+      ),
     );
   }
   const resolver = new ChordResolver({

@@ -61,6 +61,13 @@ right pane. **Ctrl+R** refreshes. **Ctrl+D** opens Favorites & folders (Total
 Commander's directory hotlist). Search saved places, recent folders and open
 tabs, or enter a folder path. **Alt+Down** is per-pane history. **Ctrl+H** toggles hidden files.
 
+On desktop, opening a folder shows **Reading folder…** with the number of entries
+read, then reveals the complete sorted list with folders first. You can navigate
+away or choose **Cancel** while reading. A cancelled or failed read keeps any
+partial results with an explicit stopped or error message. Refreshing a folder
+that has already finished loading keeps its existing rows visible while reading
+the replacement list.
+
 On desktop, a plain row click places the cursor without changing selection;
 clicking in the inactive pane activates that pane first. **Ctrl+click** toggles
 that row, **Shift+click** replaces the selection with the inclusive range from

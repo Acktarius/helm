@@ -14084,6 +14084,7 @@ mod tests {
     fn task_5_2_format_listing_status_renders_every_enumeration_phase() {
         fn window(phase: EnumerationPhase, error: Option<ApiError>) -> WindowResult {
             WindowResult {
+                initial_read_count: None,
                 source_id: 0,
                 rows: Vec::new(),
                 total: 0,
@@ -14161,6 +14162,7 @@ mod tests {
     #[test]
     fn format_window_filters_the_parent_flag_not_the_name() {
         let window = WindowResult {
+            initial_read_count: None,
             source_id: 0,
             rows: vec![
                 sample_row("..", 0, true),

@@ -37,7 +37,7 @@ export function auditFilePanelQuickFilterWiring(panelSource: string, orchestrato
   const roleAttrs = liveNodes.filter((node): node is ts.JsxAttribute => ts.isJsxAttribute(node) && node.name.getText(panel) === "role").map((node) => node.initializer?.getText(panel));
   if (roleAttrs.filter((value) => value === '"status"').length !== 1) issues.push("duplicate polite/status region");
   const panelBody = compact(live.body?.getText(panel) ?? "");
-  if (!panelBody.includes("status.publish(panelStatus(state(),filterMatchStatus(chrome()?.filter??null,window_())));")) issues.push("status total must derive from exact current WindowResult and committed chrome filter");
+  if (!panelBody.includes("status.publish(initialReading()?initialReadStatus():panelStatus(state(),filterMatchStatus(chrome()?.filter??null,window_())));")) issues.push("status total must derive from initial read progress or exact current WindowResult and committed chrome filter");
   if (!panelBody.includes("projectionState.publish(projection.tab,projection.chrome,projection.window,request,chromeFresh);")) issues.push("projection and draft must reconcile through tab-bound state");
   const clear = live.body?.statements.find((item): item is ts.FunctionDeclaration => ts.isFunctionDeclaration(item) && item.name?.text === "clearFilter");
   const clearBody = compact(clear?.body?.getText(panel) ?? "");

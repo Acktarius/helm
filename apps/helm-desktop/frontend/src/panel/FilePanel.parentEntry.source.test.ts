@@ -10,7 +10,7 @@ const compact = source.replace(/\s+/g, "");
 
 describe("FilePanel parent entry wiring", () => {
   it("sizes the virtualized view as content plus the parent row", () => {
-    expect(source).toContain("const listingTotal = () => viewLength(window_(), props.total);");
+    expect(source).toContain("const listingTotal = () => initialReading() ? 0 : viewLength(window_(), props.total);");
   });
 
   it("keeps the footer item count to content entries", () => {

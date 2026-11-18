@@ -952,7 +952,10 @@ impl ListingSession {
                 .provider
                 .upgrade()
                 .is_some_and(|old| Arc::ptr_eq(&old, &provider));
-        let cache = same_provider.then(|| {
+        let has_complete_snapshot = previous.shared.cached_refresh
+            || (previous.enumeration_phase() == EnumerationPhase::Complete
+                && previous.first_error().is_none());
+        let cache = (same_provider && has_complete_snapshot).then(|| {
             previous.shared.cancel.store(true, Ordering::SeqCst);
             previous.shared.discard_refresh_entries();
             let mut table = std::mem::replace(
@@ -1077,6 +1080,8 @@ impl ListingSession {
         result.source_id = self.shared.source_id;
         result.generation = self.generation();
         result.complete = self.is_complete();
+        result.initial_read_count =
+            (!result.complete && !self.shared.cached_refresh).then_some(table.len() as u64);
         self.decorate_enumeration_observability(&mut result);
         drop(table);
         result
@@ -1130,6 +1135,8 @@ impl ListingSession {
         result.source_id = self.shared.source_id;
         result.generation = self.generation();
         result.complete = self.is_complete();
+        result.initial_read_count =
+            (!result.complete && !self.shared.cached_refresh).then_some(table.len() as u64);
         self.decorate_enumeration_observability(&mut result);
         drop(table);
         (result, ids)
@@ -6478,6 +6485,96 @@ mod cached_refresh_tests {
     use super::*;
     use helm_testkit::FakeVfs;
 
+    #[test]
+    fn initial_folder_loading_count_is_unfiltered_and_clears_on_terminal_states() {
+        let (provider, _, path) = fixture();
+        let entries = provider
+            .list(&path, ListOptions::default())
+            .expect("list")
+            .collect::<helm_vfs::Result<Vec<_>>>()
+            .expect("entries");
+        let provider: Arc<dyn VfsProvider + Send + Sync> = provider;
+        for phase in [
+            EnumerationPhase::Complete,
+            EnumerationPhase::Cancelled,
+            EnumerationPhase::Failed,
+        ] {
+            let session = ListingSession {
+                shared: new_shared(),
+                path: path.clone(),
+                provider: Arc::downgrade(&provider),
+            };
+            let empty = serde_json::to_value(session.query_window(0, 1)).expect("window");
+            assert_eq!(
+                empty["initial_read_count"], 0,
+                "initial loading must report zero before the first batch"
+            );
+            land_batch(&session.shared, &mut entries.clone());
+            session.set_filter("no-match");
+            let window = session.query_window(0, 1);
+            assert_eq!(window.total, 0);
+            assert_eq!(
+                serde_json::to_value(&window).expect("window")["initial_read_count"],
+                2
+            );
+            assert_eq!(
+                session
+                    .query_window_with_ids(0, 1, None)
+                    .0
+                    .initial_read_count,
+                Some(2)
+            );
+            session.set_filter("");
+            let window = session.query_window(0, 1);
+            assert_eq!(
+                window.rows.len(),
+                1,
+                "headless partial rows stay bounded and queryable"
+            );
+            session.shared.set_phase(EnumerationPhase::Stalled);
+            assert_eq!(
+                serde_json::to_value(session.query_window(0, 1)).expect("window")
+                    ["initial_read_count"],
+                2
+            );
+            session.shared.set_phase(phase);
+            session.shared.complete.store(true, Ordering::SeqCst);
+            assert!(serde_json::to_value(session.query_window(0, 1))
+                .expect("window")
+                .get("initial_read_count")
+                .is_none());
+        }
+    }
+
+    #[test]
+    fn initial_folder_loading_refresh_does_not_promote_a_partial_first_read_to_a_cache() {
+        let (provider, _, path) = fixture();
+        let provider: Arc<dyn VfsProvider + Send + Sync> = provider;
+        let previous = ListingSession {
+            shared: new_shared(),
+            path: path.clone(),
+            provider: Arc::downgrade(&provider),
+        };
+        let entries = provider
+            .list(&path, ListOptions::default())
+            .expect("list")
+            .collect::<helm_vfs::Result<Vec<_>>>()
+            .expect("entries");
+        land_batch(&previous.shared, &mut entries.clone());
+        let refresh = ListingSession::open_refresh_with_watch(
+            Arc::clone(&provider),
+            path,
+            Arc::new(SystemClock),
+            ListingDeadlinePolicy::default(),
+            &previous,
+        )
+        .expect("refresh");
+        assert!(
+            !refresh.shared.cached_refresh,
+            "a first read has no completed snapshot to keep visible"
+        );
+    }
+
     fn fixture() -> (Arc<FakeVfs>, Arc<Shared>, VPath) {
         let provider = Arc::new(
             FakeVfs::builder()
@@ -6495,6 +6592,28 @@ mod cached_refresh_tests {
         let mut table = ListingTable::empty();
         table.insert_batch(entries);
         (provider, new_shared_with_cache(Some(table)), path)
+    }
+
+    #[test]
+    fn initial_folder_loading_is_absent_while_a_complete_cache_refreshes() {
+        let (provider, shared, path) = fixture();
+        let provider: Arc<dyn VfsProvider + Send + Sync> = provider;
+        let session = ListingSession {
+            shared,
+            path,
+            provider: Arc::downgrade(&provider),
+        };
+        let window = session.query_window(0, 10);
+        assert!(!window.complete);
+        assert_eq!(window.rows.len(), 2);
+        assert_eq!(window.initial_read_count, None);
+        assert_eq!(
+            session
+                .query_window_with_ids(0, 10, None)
+                .0
+                .initial_read_count,
+            None
+        );
     }
 
     #[test]

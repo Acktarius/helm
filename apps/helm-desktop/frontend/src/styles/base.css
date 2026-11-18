@@ -1828,6 +1828,10 @@ body {
   font-size: var(--text-xs);
 }
 
+.panel__listing-count {
+  font-variant-numeric: tabular-nums;
+}
+
 .panel__listing-spinner {
   box-sizing: border-box;
   width: 1rem;

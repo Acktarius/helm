@@ -5,7 +5,7 @@ const source = readFileSync(new URL("./FilePanel.tsx", import.meta.url), "utf8")
 
 describe("FilePanel bounded lifecycle wiring", () => {
   it("renders lifecycle, rows, and exact total from the one current window", () => {
-    expect(source).toContain("const rows = () => window_()?.rows ?? [];");
+    expect(source).toContain("const rows = () => initialReading() ? [] : window_()?.rows ?? [];");
     expect(source).toContain("const state = () => panelState(failure(), window_());");
     expect(source).toContain("panelStatus(state(), filterMatchStatus(chrome()?.filter ?? null, window_()))");
   });

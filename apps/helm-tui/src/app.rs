@@ -12843,6 +12843,7 @@ mod tests {
                             filter: None,
                             active,
                             window: Some(WindowResult {
+                                initial_read_count: None,
                                 source_id: 0,
                                 rows: rows.clone(),
                                 total: rows.len() as u64,
@@ -20312,6 +20313,7 @@ theme = \"dark\"
                 chrome: None,
                 summary: None,
                 window: Some(WindowResult {
+                    initial_read_count: None,
                     source_id: 0,
                     total: rows.len() as u64,
                     rows,
@@ -21006,6 +21008,7 @@ theme = \"dark\"
             summary: None,
             catalogue: None,
             window: Some(WindowResult {
+                initial_read_count: None,
                 source_id: 0,
                 rows: Vec::new(),
                 total: 0,
@@ -26892,6 +26895,7 @@ theme = \"dark\"
             })
             .collect();
         let window = WindowResult {
+            initial_read_count: None,
             source_id: 0,
             rows,
             total: 60,
@@ -26930,6 +26934,7 @@ theme = \"dark\"
     #[test]
     fn pane_rows_show_typed_listing_failure() {
         let window = WindowResult {
+            initial_read_count: None,
             source_id: 0,
             rows: Vec::new(),
             total: 0,

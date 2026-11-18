@@ -47,7 +47,8 @@ describe("FilePanel responsive presentation contract", () => {
     expect(panel.match(/role="status"/g)).toHaveLength(1);
     expect(panel).toContain('aria-live="polite"');
     expect(panel).toContain('data-announcement-count={announcementCount()}');
-    expect(panel).toContain('const changed = status.publish(panelStatus(state(), filterMatchStatus(chrome()?.filter ?? null, window_())));');
+    expect(panel).toContain('const changed = status.publish(initialReading()');
+    expect(panel).toContain(': panelStatus(state(), filterMatchStatus(chrome()?.filter ?? null, window_())));');
     expect(panel).toContain('role="alert"');
     expect(panel).toContain('role="listbox"');
     expect(panel).toContain('aria-multiselectable="true"');
