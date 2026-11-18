@@ -492,6 +492,12 @@ jobs:
           HELM_BENCH_MULTIPLIER: "3"
         run: cargo run --release -p helm-cli -- bench --check
 
+      - name: Small-file transfer budget (verified durable copy)
+        if: matrix.os == 'ubuntu-latest'
+        env:
+          HELM_BENCH_MULTIPLIER: "3"
+        run: cargo run --release -p helm-cli --jobs 2 -- bench --small-files --entries 10000 --iterations 3 --check
+
       # -- `--no-default-features` gate: `dev-fixtures` is helm-cli's default
       # feature (bench/fixture-driven ls/watch), but the crate must still
       # build and lint clean without it - the shape of the feature-gating

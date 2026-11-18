@@ -143,6 +143,7 @@ export function headline(
     case "AwaitingDecision":
       return conflictReason(job) ?? "Waiting on a decision";
     case "CompletedWithErrors":
+      if (job.failure_count === 0) return `Finished · ${job.skipped} skipped`;
       return job.failure_count === 1
         ? "Finished with 1 error"
         : `Finished with ${job.failure_count} errors`;
@@ -155,6 +156,16 @@ export function headline(
   }
 }
 
+/** Resolved byte work, distinct from measured transferred bytes. */
+export function processedBytes(job: JobInfo): number | undefined {
+  if (job.skipped > 0 && job.progress.bytes_skipped == null) return undefined;
+  return job.progress.bytes_done + (job.progress.bytes_skipped ?? 0);
+}
+
+export function hasJobErrors(job: JobInfo): boolean {
+  return job.state === "Failed" || (job.state === "CompletedWithErrors" && job.failure_count > 0);
+}
+
 export function track(job: JobInfo, observation?: Observation): RowTrack {
   // Fresh queued work — never a stray leftover percentage.
   if (job.state === "Queued" && !job.awaiting_resume) return { kind: "not-started" };
@@ -163,33 +174,31 @@ export function track(job: JobInfo, observation?: Observation): RowTrack {
     if (observation.total === "Unknown") return { kind: "indeterminate" };
     const total = observation.total.Known;
     if (total <= 0) return { kind: "indeterminate" };
-    const done = observation.unit === "Bytes" ? job.progress.bytes_done : job.progress.items_done;
+    const done = observation.unit === "Bytes" ? processedBytes(job) : job.progress.items_done;
+    if (done == null) return job.progress.items_total > 0 ? { kind: "known", percent: Math.min(100, Math.round(job.progress.items_done / job.progress.items_total * 100)) } : { kind: "indeterminate" };
     return { kind: "known", percent: Math.min(100, Math.round((done / total) * 100)) };
   }
 
   // Observation not loaded yet — best-effort from the bounded JobInfo
   // counters, same honesty rule: no total means indeterminate, not zero.
-  if (job.progress.bytes_total > 0) {
+  if (job.progress.bytes_total > 0 && processedBytes(job) != null) {
     return {
       kind: "known",
-      percent: Math.min(100, Math.round((job.progress.bytes_done / job.progress.bytes_total) * 100)),
+      percent: Math.min(100, Math.round((processedBytes(job)! / job.progress.bytes_total) * 100)),
     };
   }
   return { kind: "indeterminate" };
 }
 
 export function bytesText(job: JobInfo, observation?: Observation): string | undefined {
-  if (observation) {
-    if (observation.total === "Unknown") return "Size unknown";
-    if (observation.unit === "Bytes") {
-      return `${formatBytes(job.progress.bytes_done)} of ${formatBytes(observation.total.Known)}`;
-    }
-    return `${job.progress.items_done} of ${job.progress.items_total} items`;
-  }
-  if (job.progress.bytes_total > 0) {
-    return `${formatBytes(job.progress.bytes_done)} of ${formatBytes(job.progress.bytes_total)}`;
-  }
-  return undefined;
+  if (observation?.total === "Unknown") return "Size unknown";
+  if (observation?.unit === "Items") return `${job.progress.items_done} of ${job.progress.items_total} items`;
+  const total = observation?.total.Known ?? job.progress.bytes_total;
+  const done = processedBytes(job);
+  if (done == null) return `${job.progress.items_done} of ${job.progress.items_total} items · ${job.skipped} skipped`;
+  if (total <= 0 && !observation) return undefined;
+  const text = `${formatBytes(done)} of ${formatBytes(total)}`;
+  return job.skipped > 0 ? `${text} processed · ${formatBytes(job.progress.bytes_skipped ?? 0)} skipped` : text;
 }
 
 /**
@@ -224,9 +233,10 @@ export function speedEtaText(job: JobInfo, observation?: Observation): string | 
   // decision 3: "bytes/rate/ETA do not progress during wait").
   if (waitingRef(observation)) return undefined;
   if (!observation) return undefined;
-  const { rate_bytes_per_sec, eta_ms } = observation.timing;
+  const { rate_bytes_per_sec, rate_files_per_sec, eta_ms } = observation.timing;
   const parts: string[] = [];
   if (rate_bytes_per_sec != null) parts.push(`${formatBytes(rate_bytes_per_sec)}/s`);
+  if (rate_files_per_sec != null) parts.push(`${rate_files_per_sec} files/s`);
   if (eta_ms != null) parts.push(formatEta(eta_ms));
   if (parts.length > 0) return parts.join(" · ");
   // Rate and ETA are measured in bytes; an item-counted job never gets one.

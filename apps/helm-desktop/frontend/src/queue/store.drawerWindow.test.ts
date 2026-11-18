@@ -158,6 +158,9 @@ describe("onJobUpdated — open drawer windows follow Pause and progress", () =>
     expect(queueWindows.some((q) => typeof q === "object" && "QueueWindow" in q && q.QueueWindow.view === "History")).toBe(
       true,
     );
+    // UX audit E5: a one-row initial result must not shrink later refreshes
+    // to a one-row page, hiding newly completed jobs behind Load More.
+    expect(queueWindows).toContainEqual({ QueueWindow: { view: "History", offset: 0, len: 50 } });
     expect(details).toHaveLength(1);
     expect(details[0]).toEqual({ TransferDetail: { job: 7 } });
   });

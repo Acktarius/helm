@@ -12082,11 +12082,10 @@ fn failure_controls(job: &JobInfo) -> String {
 }
 
 fn job_detail_text(job: &JobInfo) -> String {
-    let progress = if job.progress.bytes_total > 0 {
-        format!(
-            "{}/{} bytes",
-            job.progress.bytes_done, job.progress.bytes_total
-        )
+    let progress = if let Some(done) =
+        crate::transfer::processed_bytes(job).filter(|_| job.progress.bytes_total > 0)
+    {
+        format!("{}/{} bytes processed", done, job.progress.bytes_total)
     } else if job.progress.items_total > 0 {
         format!(
             "{}/{} items",
@@ -25052,8 +25051,8 @@ theme = \"dark\"
             "overall includes settled file: {text}"
         );
         assert!(
-            text.contains(&format!("Current file: 0 / {} bytes (0%)", second.len())),
-            "separately measured current file: {text}"
+            text.contains("Processed: 1 / 2 files") && text.contains("/dst/second.bin"),
+            "small files use real file counts instead of an empty byte track: {text}"
         );
         assert!(
             text.contains("Rate: unknown") && text.contains("ETA: unknown"),

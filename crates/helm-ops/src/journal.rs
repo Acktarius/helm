@@ -885,6 +885,8 @@ impl Serialize for RequestRef<'_> {
 /// An append-only journal file.
 pub struct Journal {
     file: File,
+    #[cfg(test)]
+    writes: usize,
     path: PathBuf,
     /// What replaying this journal produced, taken once by the engine.
     ///
@@ -1060,6 +1062,8 @@ impl Journal {
             .map_err(|err| Self::io(&path, "open", &err))?;
         let mut journal = Journal {
             file,
+            #[cfg(test)]
+            writes: 0,
             path,
             recovered: None,
             format: read.format_version.max(DEFERRED_FORMAT_VERSION),
@@ -1236,8 +1240,16 @@ impl Journal {
             self.format = DECISION_FORMAT_VERSION;
         }
         line.push(b'\n');
+        self.write_data(&line)
+    }
+
+    fn write_data(&mut self, bytes: &[u8]) -> Result<()> {
+        #[cfg(test)]
+        {
+            self.writes += 1;
+        }
         self.file
-            .write_all(&line)
+            .write_all(bytes)
             .map_err(|err| Self::io(&self.path, "write to", &err))
     }
 
@@ -1292,17 +1304,7 @@ impl Journal {
             conflict,
             error,
         })?;
-        for item in items {
-            self.write_record(&Record::Item {
-                job: job.get(),
-                action: item.action(),
-                source: item.source().map(PathRecord::of),
-                target: PathRecord::of(item.target()),
-                bytes: item.bytes(),
-                guarded: item.is_guarded(),
-                is_dir: item.is_directory_step(),
-            })?;
-        }
+        self.write_plan_items(job, items)?;
         self.scan_coverage(job, errors)?;
         self.write_record(&Record::Planned { job: job.get() })?;
         self.sync()
@@ -1336,8 +1338,22 @@ impl Journal {
             error: spec.error_policy,
         })?;
         if let Some(items) = items {
-            for item in items {
-                self.write_record(&Record::Item {
+            self.write_plan_items(job, items)?;
+            self.scan_coverage(job, errors)?;
+            self.write_record(&Record::Planned { job: job.get() })?;
+        }
+        self.sync()
+    }
+
+    /// A plan is committed only after all Item records and Planned are synced.
+    /// Bound temporary encoding storage rather than issuing one syscall per item.
+    fn write_plan_items(&mut self, job: JobId, items: &[PlanItem]) -> Result<()> {
+        let mut buffer = Vec::with_capacity(64 * 1024);
+        for item in items {
+            let start = buffer.len();
+            serde_json::to_writer(
+                &mut buffer,
+                &Record::Item {
                     job: job.get(),
                     action: item.action(),
                     source: item.source().map(PathRecord::of),
@@ -1345,12 +1361,31 @@ impl Journal {
                     bytes: item.bytes(),
                     guarded: item.is_guarded(),
                     is_dir: item.is_directory_step(),
-                })?;
+                },
+            )
+            .map_err(|err| OpsError::Journal {
+                message: format!("cannot encode plan item: {err}"),
+            })?;
+            if self.format < DECISION_FORMAT_VERSION
+                && crate::native_path::encoded_overlay(&buffer[start..])
+            {
+                if start > 0 {
+                    self.write_data(&buffer[..start])?;
+                }
+                self.write_record(&Record::Version(DECISION_FORMAT_VERSION))?;
+                self.format = DECISION_FORMAT_VERSION;
+                buffer.drain(..start);
             }
-            self.scan_coverage(job, errors)?;
-            self.write_record(&Record::Planned { job: job.get() })?;
+            buffer.push(b'\n');
+            if buffer.len() >= 64 * 1024 {
+                self.write_data(&buffer)?;
+                buffer.clear();
+            }
         }
-        self.sync()
+        if !buffer.is_empty() {
+            self.write_data(&buffer)?;
+        }
+        Ok(())
     }
 
     fn declare_request(&mut self, request: &JobRequest, error: ErrorPolicy) -> Result<()> {
@@ -1530,6 +1565,33 @@ impl Journal {
             effects: effects.to_vec(),
             unavailable_reasons: unavailable_reasons.to_vec(),
         })
+    }
+
+    /// Bounded non-mutating checkpoints: unchanged per-item wire records,
+    /// one write and one durability fence before the engine publishes them.
+    pub(crate) fn finished_skips(&mut self, job: JobId, indices: &[usize]) -> Result<()> {
+        let mut bytes = Vec::new();
+        for &index in indices {
+            serde_json::to_writer(
+                &mut bytes,
+                &Record::Finished {
+                    job: job.get(),
+                    index,
+                    outcome: ItemOutcome::Skipped,
+                    bytes: 0,
+                    effects: Vec::new(),
+                    unavailable_reasons: Vec::new(),
+                },
+            )
+            .map_err(|err| OpsError::Journal {
+                message: format!("cannot encode skip checkpoint: {err}"),
+            })?;
+            bytes.push(b'\n');
+        }
+        self.file
+            .write_all(&bytes)
+            .map_err(|err| Self::io(&self.path, "write skip checkpoints to", &err))?;
+        self.sync()
     }
 
     /// Durably checkpoint one inverse item before the next guard can run.
@@ -1811,6 +1873,7 @@ pub struct RecoveredJob {
     pub bytes_done: u64,
     pub failures: u64,
     pub skipped: u64,
+    pub bytes_skipped: Option<u64>,
     pub for_the_rest: Option<ConflictDecision>,
     /// Named item still pending, run serially under Ask after explicit resume.
     pub named_once: Option<usize>,
@@ -1852,6 +1915,8 @@ pub struct RetiredTotals {
     pub bytes_total: u64,
     pub files_total: u64,
     pub files_settled: u64,
+    #[serde(default)]
+    pub bytes_skipped: Option<u64>,
 }
 
 /// Replay `path` into the queue it describes.
@@ -2235,6 +2300,7 @@ fn fold(records: Vec<Record>) -> Recovered {
                         bytes_done: 0,
                         failures: 0,
                         skipped: 0,
+                        bytes_skipped: Some(0),
                         for_the_rest: None,
                         named_once: None,
                         parked: None,
@@ -2283,6 +2349,7 @@ fn fold(records: Vec<Record>) -> Recovered {
                         bytes_done,
                         failures,
                         skipped,
+                        bytes_skipped: totals.bytes_skipped.or((skipped == 0).then_some(0)),
                         for_the_rest: None,
                         named_once: None,
                         parked: None,
@@ -2524,7 +2591,20 @@ fn fold(records: Vec<Record>) -> Recovered {
                     entry.undo_unavailable_reasons.extend(unavailable_reasons);
                     match outcome {
                         ItemOutcome::Done => {}
-                        ItemOutcome::Skipped => entry.skipped += 1,
+                        ItemOutcome::Skipped => {
+                            entry.skipped += 1;
+                            entry.bytes_skipped = entry.bytes_skipped.and_then(|sum| {
+                                entry
+                                    .items
+                                    .get(index)
+                                    .and_then(|item| match item.known_bytes() {
+                                        crate::WorkTotal::Known(bytes) => {
+                                            Some(sum.saturating_add(bytes))
+                                        }
+                                        crate::WorkTotal::Unknown => None,
+                                    })
+                            });
+                        }
                         ItemOutcome::Failed => entry.failures += 1,
                     }
                 }
@@ -3095,6 +3175,7 @@ fn retire(records: Vec<Record>) -> Option<Record> {
                 .fold(0u64, |sum, item| sum.saturating_add(item.bytes())),
             files_total: crate::engine::count_file_items(items),
             files_settled,
+            bytes_skipped: job.bytes_skipped,
         },
         items_done: job.items_done,
         bytes_done: job.bytes_done,
@@ -3681,5 +3762,52 @@ mod tests {
             .find(|job| job.id == new)
             .expect("new job");
         assert_eq!((new_job.items.len(), new_job.items_done), (2, 1));
+    }
+}
+
+#[cfg(test)]
+mod phase3_plan_write_tests {
+    use super::*;
+    use helm_testkit::FakeVfs;
+
+    #[test]
+    fn phase3_plan_writes_are_bounded_by_bytes_not_file_count() {
+        let mut builder = FakeVfs::builder().dir("/src").dir("/dst");
+        let mut sources = Vec::new();
+        for index in 0..500 {
+            let source = format!("/src/{index:03}");
+            builder = builder.file_with_content(&source, vec![1; 500]);
+            sources.push(helm_vfs::VPath::parse(&source).expect("source"));
+        }
+        let request = JobRequest::Copy {
+            sources,
+            destination: helm_vfs::VPath::parse("/dst").expect("destination"),
+        };
+        let plan = crate::scan(
+            &builder.build(),
+            &crate::JobSpec::new(request.clone(), ConflictPolicy::Fail),
+        )
+        .expect("scan");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("queue.jsonl");
+        let mut journal = Journal::open(&path).expect("journal");
+        let before = journal.writes;
+        journal
+            .submitted(
+                JobId::new(1),
+                &request,
+                ConflictPolicy::Fail,
+                ErrorPolicy::Continue,
+                plan.items(),
+            )
+            .expect("durable plan");
+        assert!(
+            journal.writes - before < 20,
+            "500 files must not require 500 journal writes: {}",
+            journal.writes - before
+        );
+        let recovered = replay(&path).expect("replay after return");
+        assert_eq!(recovered.jobs[0].items.len(), 500);
+        assert!(!recovered.jobs[0].deferred_scan);
     }
 }

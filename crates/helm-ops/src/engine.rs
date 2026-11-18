@@ -111,12 +111,26 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// How far a job has got.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Progress {
     pub items_done: u64,
     pub items_total: u64,
     pub bytes_done: u64,
     pub bytes_total: u64,
+    /// Planned byte work resolved by skipping; unavailable in legacy retired history.
+    pub bytes_skipped: Option<u64>,
+}
+
+impl Default for Progress {
+    fn default() -> Self {
+        Self {
+            items_done: 0,
+            items_total: 0,
+            bytes_done: 0,
+            bytes_total: 0,
+            bytes_skipped: Some(0),
+        }
+    }
 }
 
 impl Progress {
@@ -129,6 +143,10 @@ impl Progress {
         self.items_total = self.items_total.saturating_add(other.items_total);
         self.bytes_done = self.bytes_done.saturating_add(other.bytes_done);
         self.bytes_total = self.bytes_total.saturating_add(other.bytes_total);
+        self.bytes_skipped = self
+            .bytes_skipped
+            .zip(other.bytes_skipped)
+            .map(|(a, b)| a.saturating_add(b));
     }
 }
 
@@ -366,10 +384,8 @@ pub struct QueueSummary {
     pub order_generation: u64,
 }
 
-/// A bounded description of how many paths a request named, plus one
-/// representative — never the whole list. `representative` is the first
-/// path in submission order, which is deterministic and cheap; it is a
-/// sample for display, not a claim about significance.
+/// A bounded description of the accepted sources. Captured direct children
+/// name their parent; other requests use one representative path.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SourceSummary {
     pub count: u64,
@@ -740,15 +756,13 @@ impl Clock for SystemClock {
     }
 }
 
-/// One retained byte/time sample, feeding [`Engine::observation`]'s rate/ETA
-/// math. Bytes are cumulative *within the current sample window* — reset
-/// alongside [`JobRecord::current_item`] on every item/provider transition,
-/// resume and recovery (see `run_job`'s per-item setup block, the single
-/// reset point that covers all three).
+/// Cumulative measured stream bytes and settled streamed files, independent
+/// of the currently displayed file. Retained only for one live interval.
 #[derive(Debug, Clone, Copy)]
 struct TimingSample {
     at: Instant,
     bytes: u64,
+    files: u64,
 }
 
 /// Elapsed time since a job's execution first started **in this process** —
@@ -776,6 +790,8 @@ pub struct Timing {
     /// [`MIN_RATE_SAMPLE_SPAN`], or after [`RATE_FRESHNESS`] without a new
     /// transfer sample.
     pub rate_bytes_per_sec: Option<u64>,
+    /// Settled streamed files per second; never rename or skip estimates.
+    pub rate_files_per_sec: Option<u64>,
     /// Approximate remaining time. `None` under the same conditions as
     /// [`Self::rate_bytes_per_sec`], or when the byte total is unknown (no
     /// ETA without a denominator).
@@ -1054,14 +1070,11 @@ struct JobRecord {
     /// from the journal that has not yet resumed running here: pre-recovery
     /// elapsed time is explicitly unavailable, never a fabricated zero.
     execution_started_at: Option<Instant>,
-    /// Bounded ring of recent byte/time samples, capped at
-    /// [`MAX_TIMING_SAMPLES`] over [`TIMING_SAMPLE_WINDOW`] — the rate/ETA
-    /// math's only storage. Reset (cleared) exactly where `current_item` is
-    /// reassigned to a new item: that single point covers resume (a redone
-    /// item reassigns fresh), item/provider transition (a new item always
-    /// does) and recovery (the first item taken after resuming reassigns for
-    /// the first time in this process).
+    /// Time-spaced job measurements, bounded by count and age.
     samples: VecDeque<TimingSample>,
+    measured_bytes: u64,
+    measured_files: u64,
+    sample_scope: Option<(u64, u64)>,
 }
 
 /// Where a job sits for queue-ordering purposes: the five non-terminal
@@ -1287,15 +1300,8 @@ fn record_undo_facts(record: &mut JobRecord, index: usize, facts: &JobUndoFacts)
         .extend(facts.unavailable_reasons.iter().cloned());
 }
 
-/// Name item `index` as current: it is the most recently started item in
-/// flight. An item already named, still running in the same batch, keeps its
-/// own track in [`JobRecord::other_in_flight`]. A new current item is a new
-/// sample window (task 2.6): this one reset point covers resume (the redone
-/// item is named fresh here), item/provider transition (every new item is)
-/// and recovery (the first item taken after resuming is named for the first
-/// time in this process). Seeded with a real zero-byte sample rather than
-/// left empty, so a rate can appear as soon as one more qualifying sample
-/// lands, instead of always needing two post-item-start chunk events.
+/// Name the latest in-flight item without discarding the job's measurements.
+/// Pause/conflict claims and changed provider scopes reset the interval.
 fn start_in_flight(
     record: &mut JobRecord,
     index: usize,
@@ -1310,9 +1316,13 @@ fn start_in_flight(
     }
     record.current_item = Some(item);
     record.current_index = Some(index);
-    record.samples.clear();
-    if streams_bytes {
-        push_timing_sample(&mut record.samples, now, 0);
+    if streams_bytes && record.samples.is_empty() {
+        push_timing_sample(
+            &mut record.samples,
+            now,
+            record.measured_bytes,
+            record.measured_files,
+        );
     }
 }
 
@@ -1329,19 +1339,12 @@ fn in_flight_entry_mut(record: &mut JobRecord, index: usize) -> Option<&mut Curr
         .map(|(_, item)| item)
 }
 
-/// Item `index` is no longer in flight. When it was the current item — or
-/// nothing was named, as for a guarded step that never ran — the most
-/// recently started item still running takes the name, with a fresh sample
-/// window seeded from its own progress, or nothing does.
-fn settle_in_flight(record: &mut JobRecord, index: usize, now: Instant) {
+/// Retire an item's independent track; a running sibling can take its place.
+fn settle_in_flight(record: &mut JobRecord, index: usize, _now: Instant) {
     if record.current_index == Some(index) || record.current_index.is_none() {
         record.current_item = None;
         record.current_index = None;
         if let Some((next_index, next)) = record.other_in_flight.pop() {
-            record.samples.clear();
-            if let WorkTotal::Known(so_far) = next.transferred {
-                push_timing_sample(&mut record.samples, now, so_far);
-            }
             record.current_item = Some(next);
             record.current_index = Some(next_index);
         }
@@ -1457,6 +1460,7 @@ fn evict_global_outcomes(shared: &Shared, jobs: &mut BTreeMap<u64, JobRecord>) {
 /// keeps counting from its first process-local start, which is what
 /// "elapsed... including pauses" (`operation-engine` spec) means.
 fn mark_execution_started(shared: &Shared, record: &mut JobRecord) {
+    record.samples.clear();
     if record.execution_started_at.is_none() {
         record.execution_started_at = Some(shared.clock.now());
     }
@@ -1471,11 +1475,18 @@ fn mark_execution_started(shared: &Shared, record: &mut JobRecord) {
 /// once warm-up happens to fill the ring — no growth, no reallocation, no
 /// allocation at all on this hot-path (the budget this task's
 /// chunk-accounting site must hold to).
-fn push_timing_sample(samples: &mut VecDeque<TimingSample>, at: Instant, bytes: u64) {
+fn push_timing_sample(samples: &mut VecDeque<TimingSample>, at: Instant, bytes: u64, files: u64) {
+    // Keep enough temporal history even at thousands of updates per second.
+    if samples
+        .back()
+        .is_some_and(|last| at.saturating_duration_since(last.at) < Duration::from_millis(100))
+    {
+        return;
+    }
     if samples.len() >= MAX_TIMING_SAMPLES {
         samples.pop_front();
     }
-    samples.push_back(TimingSample { at, bytes });
+    samples.push_back(TimingSample { at, bytes, files });
     while let Some(front) = samples.front() {
         if at.saturating_duration_since(front.at) > TIMING_SAMPLE_WINDOW {
             samples.pop_front();
@@ -1522,7 +1533,7 @@ fn rate_and_eta(
     let eta = match total {
         WorkTotal::Known(total_bytes) => {
             let remaining = total_bytes.saturating_sub(bytes_done);
-            Some(Duration::from_secs_f64(remaining as f64 / rate))
+            Duration::try_from_secs_f64(remaining as f64 / rate).ok()
         }
         WorkTotal::Unknown => None,
     };
@@ -1539,14 +1550,60 @@ fn timing_snapshot(shared: &Shared, record: &JobRecord, phase: Phase, total: Wor
         Some(started) => ElapsedTime::Known(now.saturating_duration_since(started)),
         None => ElapsedTime::Unavailable,
     };
-    let (rate_bytes_per_sec, eta) = if phase == Phase::Transferring {
-        rate_and_eta(&record.samples, now, record.progress.bytes_done, total)
+    let eta_total = if record.skipped > 0 && record.progress.bytes_skipped.is_none() {
+        WorkTotal::Unknown
+    } else {
+        total
+    };
+    let (rate_bytes_per_sec, mut eta) = if phase == Phase::Transferring {
+        rate_and_eta(
+            &record.samples,
+            now,
+            record
+                .progress
+                .bytes_done
+                .saturating_add(record.progress.bytes_skipped.unwrap_or(0)),
+            eta_total,
+        )
     } else {
         (None, None)
     };
+    let rate_files_per_sec = if phase == Phase::Transferring {
+        record
+            .samples
+            .front()
+            .zip(record.samples.back())
+            .and_then(|(first, last)| {
+                let span = last.at.saturating_duration_since(first.at);
+                (span >= MIN_RATE_SAMPLE_SPAN
+                    && now.saturating_duration_since(last.at) <= RATE_FRESHNESS
+                    && last.files > first.files)
+                    .then(|| ((last.files - first.files) as f64 / span.as_secs_f64()) as u64)
+            })
+    } else {
+        None
+    };
+    if eta.is_none()
+        && rate_files_per_sec.is_some()
+        && record.progress.bytes_total == 0
+        && !record.needs_scan
+    {
+        if let Some((first, last)) = record.samples.front().zip(record.samples.back()) {
+            let rate = last.files.saturating_sub(first.files) as f64
+                / last.at.saturating_duration_since(first.at).as_secs_f64();
+            eta = Duration::try_from_secs_f64(
+                record
+                    .files_total
+                    .saturating_sub(record.files_settled_total) as f64
+                    / rate,
+            )
+            .ok();
+        }
+    }
     Timing {
         elapsed,
         rate_bytes_per_sec,
+        rate_files_per_sec,
         eta,
     }
 }
@@ -1637,14 +1694,7 @@ fn route_summary(request: &JobRequest) -> RouteSummary {
         } => RouteSummary::Transfer {
             sources: SourceSummary {
                 count: names.len() as u64,
-                representative: names
-                    .first()
-                    .map(|name| {
-                        let mut path = parent.clone();
-                        path.push(name.clone());
-                        path.display()
-                    })
-                    .unwrap_or_default(),
+                representative: parent.display(),
             },
             destination: destination.display(),
         },
@@ -1873,6 +1923,7 @@ impl JobRecord {
                 items_total,
                 bytes_done: job.bytes_done,
                 bytes_total,
+                bytes_skipped: job.bytes_skipped,
             },
             failures,
             skipped: job.skipped,
@@ -1956,6 +2007,9 @@ impl JobRecord {
             // field's own docs on `JobRecord`.
             execution_started_at: None,
             samples: VecDeque::with_capacity(MAX_TIMING_SAMPLES),
+            measured_bytes: 0,
+            measured_files: 0,
+            sample_scope: None,
         }
     }
 
@@ -2192,11 +2246,30 @@ fn remember_backup_checkpoint(
     }
 }
 
-fn bind_item_mutations(
-    provider_identity: std::result::Result<&ProviderIdentity, ProviderIdentityIssue>,
+fn bind_item_mutations<'identity>(
+    provider_identity: impl FnOnce() -> std::result::Result<
+        &'identity ProviderIdentity,
+        ProviderIdentityIssue,
+    >,
     mutations: Vec<ItemMutation>,
 ) -> JobUndoFacts {
     let mut facts = JobUndoFacts::default();
+    // Irreversible outcomes bind no storage identity. Do not re-resolve/hash
+    // the mount set for every file when there is no effect to authorize.
+    if mutations
+        .iter()
+        .all(|mutation| matches!(mutation, ItemMutation::Irreversible { .. }))
+    {
+        facts.unavailable_reasons = mutations
+            .into_iter()
+            .filter_map(|mutation| match mutation {
+                ItemMutation::Irreversible { reason } => Some(reason),
+                _ => None,
+            })
+            .collect();
+        return facts;
+    }
+    let provider_identity = provider_identity();
     for mutation in mutations {
         let identity = match provider_identity {
             Ok(identity) => identity.clone(),
@@ -2447,6 +2520,7 @@ fn reverse_job_record(
             items_total: items.len() as u64,
             bytes_done: 0,
             bytes_total: 0,
+            bytes_skipped: Some(0),
         },
         failures: Vec::new(),
         skipped: 0,
@@ -2485,6 +2559,9 @@ fn reverse_job_record(
         file_outcome_rows: VecDeque::new(),
         execution_started_at: None,
         samples: VecDeque::with_capacity(MAX_TIMING_SAMPLES),
+        measured_bytes: 0,
+        measured_files: 0,
+        sample_scope: None,
     }
 }
 
@@ -3510,6 +3587,7 @@ impl Engine {
                 items_total: plan.item_count(),
                 bytes_done: 0,
                 bytes_total: plan.total_bytes(),
+                bytes_skipped: Some(0),
             },
             // Scan failures are the job's failures: a source that could not be
             // read is work the job will not do, and hiding it until the run
@@ -3561,6 +3639,9 @@ impl Engine {
             file_outcome_rows: VecDeque::new(),
             execution_started_at: None,
             samples: VecDeque::with_capacity(MAX_TIMING_SAMPLES),
+            measured_bytes: 0,
+            measured_files: 0,
+            sample_scope: None,
         };
 
         journal_write(&self.shared, |journal| {
@@ -4930,6 +5011,7 @@ fn run_job(shared: Arc<Shared>, id: u64) {
     // avoidable per-item mount work.
     let durable_undo_provider =
         lock(&shared.journal).is_some() && validated_provider_identity(&shared).is_ok();
+    let mut workers = crate::workers::JobWorkers::default();
     loop {
         // Drained sibling failures remain parked while the explicitly chosen
         // retry alone runs. They must be answered before normal dispatch.
@@ -5015,37 +5097,44 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                         })
                     } else {
                         let policy = effective_policy(record, cursor);
-                        match parallel_batch(&shared, record, cursor) {
-                            Some((indices, width)) => {
-                                let items = indices
-                                    .iter()
-                                    .map(|&index| record.items[index].clone())
-                                    .collect();
-                                Some(Step::Batch {
-                                    indices,
-                                    items,
-                                    width,
-                                    policy,
-                                })
-                            }
-                            None => match trash_group(record, cursor) {
-                                Some(indices) => Some(Step::TrashGroup {
-                                    items: indices
+                        if let Some(items) = skip_batch(record, cursor) {
+                            Some(Step::Skips {
+                                items,
+                                index: cursor,
+                            })
+                        } else {
+                            match parallel_batch(&shared, record, cursor) {
+                                Some((indices, width)) => {
+                                    let items = indices
                                         .iter()
                                         .map(|&index| record.items[index].clone())
-                                        .collect(),
-                                    indices,
-                                    policy,
-                                }),
-                                None => {
-                                    let end = pack_batch_end(&record.items, cursor);
-                                    Some(Step::Serial {
-                                        members: record.items[cursor..end].to_vec(),
+                                        .collect();
+                                    Some(Step::Batch(ItemBatch {
+                                        indices,
+                                        items,
+                                        width,
                                         policy,
-                                        index: cursor,
-                                    })
+                                    }))
                                 }
-                            },
+                                None => match trash_group(record, cursor) {
+                                    Some(indices) => Some(Step::TrashGroup {
+                                        items: indices
+                                            .iter()
+                                            .map(|&index| record.items[index].clone())
+                                            .collect(),
+                                        indices,
+                                        policy,
+                                    }),
+                                    None => {
+                                        let end = pack_batch_end(&record.items, cursor);
+                                        Some(Step::Serial {
+                                            members: record.items[cursor..end].to_vec(),
+                                            policy,
+                                            index: cursor,
+                                        })
+                                    }
+                                },
+                            }
                         }
                     }
                 }
@@ -5058,25 +5147,17 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                 finish(&shared, id);
                 return;
             }
+            Some(Step::Skips { items, index }) => {
+                skip_step(&shared, id, &items, index, durable_undo_provider)
+            }
             Some(Step::Serial {
                 members,
                 policy,
                 index,
             }) => serial_step(&shared, id, &members, policy, index, durable_undo_provider),
-            Some(Step::Batch {
-                indices,
-                items,
-                width,
-                policy,
-            }) => batch_step(
-                &shared,
-                id,
-                &indices,
-                &items,
-                width,
-                policy,
-                durable_undo_provider,
-            ),
+            Some(Step::Batch(batch)) => {
+                batch_step(&mut workers, &shared, id, batch, durable_undo_provider)
+            }
             Some(Step::TrashGroup {
                 indices,
                 items,
@@ -5092,6 +5173,10 @@ fn run_job(shared: Arc<Shared>, id: u64) {
 /// What `run_job` does next: one barrier item (or one pack batch) alone, or a
 /// run of independent small items concurrently (design D6).
 enum Step {
+    Skips {
+        items: Vec<PlanItem>,
+        index: usize,
+    },
     Serial {
         /// The item at `index` — and, for a pack batch, every consecutive
         /// member sharing its archive target.
@@ -5100,14 +5185,7 @@ enum Step {
         /// The cursor, or the item a one-shot decision answers.
         index: usize,
     },
-    Batch {
-        /// Plan indices, ascending, none of them finished ahead.
-        indices: Vec<usize>,
-        /// `items[n]` is the plan item at `indices[n]`.
-        items: Vec<PlanItem>,
-        width: usize,
-        policy: ConflictPolicy,
-    },
+    Batch(ItemBatch),
     /// Consecutive trash items handed to the OS trash in one call (see
     /// [`trash_group`]).
     TrashGroup {
@@ -5117,6 +5195,109 @@ enum Step {
         items: Vec<PlanItem>,
         policy: ConflictPolicy,
     },
+}
+
+struct ItemBatch {
+    /// Plan indices, ascending, none of them finished ahead.
+    indices: Vec<usize>,
+    /// `items[n]` is the plan item at `indices[n]`.
+    items: Vec<PlanItem>,
+    width: usize,
+    policy: ConflictPolicy,
+}
+
+/// Only planned collisions can bypass the normal copy attempt. Recovered
+/// in-flight items must first recognise their own publication in the runner.
+fn skip_batch(record: &JobRecord, cursor: usize) -> Option<Vec<PlanItem>> {
+    if effective_policy(record, cursor) != ConflictPolicy::Skip {
+        return None;
+    }
+    let items: Vec<_> = record
+        .items
+        .iter()
+        .enumerate()
+        .skip(cursor)
+        .take(MAX_BATCH_ITEMS)
+        .take_while(|(index, item)| {
+            !record.finished_ahead.contains(index)
+                && !record.recovered_in_flight.contains(index)
+                && !item.is_guarded()
+                && item.action() == crate::ItemAction::CopyFile
+                && item.collision().is_some()
+                && !item.has_named_target()
+        })
+        .map(|(_, item)| item.clone())
+        .collect();
+    (!items.is_empty()).then_some(items)
+}
+
+/// Confirm outside the jobs lock. This path performs no filesystem mutation,
+/// so it needs no staging tag. Uncertain/absent collisions retain the runner's
+/// normal checks and durability fences. Publish only after the group is durable.
+fn skip_step(
+    shared: &Arc<Shared>,
+    id: u64,
+    items: &[PlanItem],
+    start: usize,
+    durable_undo_provider: bool,
+) -> bool {
+    let control = match lock(&shared.jobs).get(&id) {
+        Some(r) => r.control.clone(),
+        None => return false,
+    };
+    let mut count = 0;
+    for item in items {
+        if control.state() != ControlState::Run
+            || !crate::runner::confirmed_collision(&*shared.provider, item.target())
+        {
+            break;
+        }
+        count += 1;
+    }
+    if count == 0 {
+        if control.state() != ControlState::Run {
+            finish(shared, id);
+            return false;
+        }
+        return serial_step(
+            shared,
+            id,
+            &items[..1],
+            ConflictPolicy::Skip,
+            start,
+            durable_undo_provider,
+        );
+    }
+    let indices: Vec<_> = (start..start + count).collect();
+    if let Err(error) = journal_write(shared, |journal| {
+        journal.finished_skips(JobId::new(id), &indices)
+    }) {
+        fail_job(shared, id, &error);
+        return false;
+    }
+    let event = {
+        let mut jobs = lock(&shared.jobs);
+        let Some(record) = jobs.get_mut(&id) else {
+            return false;
+        };
+        for (offset, item) in items[..count].iter().enumerate() {
+            checkpoint_item(
+                shared,
+                record,
+                start + offset,
+                std::slice::from_ref(item),
+                Executed::Skipped,
+                0,
+            );
+        }
+        evict_global_outcomes(shared, &mut jobs);
+        shared.touch(&mut jobs, id)
+    };
+    if let Some(event) = event {
+        (shared.sink)(event);
+    }
+    shared.changed.notify_all();
+    true
 }
 
 /// Most trash items one OS trash call takes. The OS trash costs tens of
@@ -5297,10 +5478,20 @@ fn run_item(
     } else {
         item.known_bytes()
     };
+    let scope = (
+        shared
+            .provider
+            .transfer_scope(item.source().unwrap_or(item.target())),
+        shared.provider.transfer_scope(item.target()),
+    );
     let mut recovered_in_flight = false;
     {
         let mut jobs = lock(&shared.jobs);
         if let Some(record) = jobs.get_mut(&id) {
+            if record.sample_scope != Some(scope) {
+                record.samples.clear();
+                record.sample_scope = Some(scope);
+            }
             recovered_in_flight = record.recovered_in_flight.contains(&index);
             start_in_flight(
                 record,
@@ -5331,6 +5522,12 @@ fn run_item(
         let shared = Arc::clone(shared);
         let announced = Arc::clone(&announced);
         move |bytes: u64| {
+            // Small copies settle their measured bytes with the item below.
+            // Avoid a second queue lock/update immediately before checkpoint.
+            // Pack still needs each read boundary to enter Finalizing truthfully.
+            if !is_pack_member && bytes < crate::PROGRESS_STEP {
+                return;
+            }
             let delta = {
                 let mut last = lock(&announced);
                 let delta = bytes.saturating_sub(*last);
@@ -5345,9 +5542,8 @@ fn run_item(
                     // above — the current-file track this feeds is the whole
                     // point of task 2.3/2.4, and it costs no extra lock
                     // acquisition to keep in step. Addressed by item index: in
-                    // a batch several items stream at once, and only the one
-                    // `current_item` names feeds the rate samples.
-                    let is_current = record.current_index == Some(index);
+                    // a batch several items stream at once, and every actual stream feeds the job-wide rate samples.
+
                     let mut updated_transferred = None;
                     // A pack batch's sink fires once per member, with the
                     // cumulative total read so far — the same number
@@ -5376,8 +5572,14 @@ fn run_item(
                     // allocation, no lock beyond the one already held, no lock
                     // held across provider I/O (this closure only runs after a
                     // chunk already landed).
-                    if let (true, Some(so_far)) = (is_current, updated_transferred) {
-                        push_timing_sample(&mut record.samples, shared.clock.now(), so_far);
+                    if updated_transferred.is_some() {
+                        record.measured_bytes = record.measured_bytes.saturating_add(delta);
+                        push_timing_sample(
+                            &mut record.samples,
+                            shared.clock.now(),
+                            record.measured_bytes,
+                            record.measured_files,
+                        );
                     }
                 }
                 shared.touch(&mut jobs, id)
@@ -5389,14 +5591,14 @@ fn run_item(
     };
     // A target that cannot hold an undo backup (e.g. a local disk off
     // Linux) still overwrites; the runner records it as irreversible.
-    let backup_ownership = if let (true, true, Ok(provider_identity)) = (
-        lock(&shared.journal).is_some(),
-        shared
+    let backup_identity = (lock(&shared.journal).is_some()
+        && shared
             .provider
             .capabilities_at(item.target())
-            .is_ok_and(|caps| caps.undo_backup),
-        validated_provider_identity(shared).cloned(),
-    ) {
+            .is_ok_and(|caps| caps.undo_backup))
+    .then(|| validated_provider_identity(shared).cloned())
+    .and_then(std::result::Result::ok);
+    let backup_ownership = if let Some(provider_identity) = backup_identity {
         let backup_tag = UndoBackupTag::new(format!("j{id}-i{index}")).map_err(OpsError::Vfs)?;
         Some(BackupOwnership::new(
             JobId::new(id),
@@ -5471,7 +5673,7 @@ fn run_item(
             }
             _ => Vec::new(),
         };
-        let mut facts = bind_item_mutations(validated_provider_identity(shared), mutations);
+        let mut facts = bind_item_mutations(|| validated_provider_identity(shared), mutations);
         facts
             .unavailable_reasons
             .push("a backup checkpoint failed; filesystem state requires recovery".to_owned());
@@ -5696,7 +5898,7 @@ fn checkpoint_item(
     }
     match outcome {
         Executed::Done { bytes, mutations } => {
-            let facts = bind_item_mutations(validated_provider_identity(shared), mutations);
+            let facts = bind_item_mutations(|| validated_provider_identity(shared), mutations);
             record_undo_facts(record, index, &facts);
             settled
                 .finished
@@ -5724,7 +5926,6 @@ fn checkpoint_item(
             // `item.bytes()` too (the pre-scanned estimate), and topping that
             // up here would be exactly the fabricated "copied bytes" the
             // no-invented-throughput scenario forbids.
-            let is_current = record.current_index == Some(index);
             let mut had_stream = false;
             if let Some(current) = in_flight_entry_mut(record, index) {
                 if let WorkTotal::Known(_) = current.transferred {
@@ -5732,8 +5933,19 @@ fn checkpoint_item(
                     had_stream = true;
                 }
             }
-            if had_stream && is_current {
-                push_timing_sample(&mut record.samples, shared.clock.now(), bytes);
+            if had_stream {
+                record.measured_bytes = record
+                    .measured_bytes
+                    .saturating_add(bytes.saturating_sub(announced_bytes));
+                if count_as_file {
+                    record.measured_files = record.measured_files.saturating_add(batch_len as u64);
+                }
+                push_timing_sample(
+                    &mut record.samples,
+                    shared.clock.now(),
+                    record.measured_bytes,
+                    record.measured_files,
+                );
             }
             if count_as_file {
                 // `bytes` is a *measured* amount for exactly one shape of
@@ -5777,6 +5989,17 @@ fn checkpoint_item(
             }
         }
         Executed::Skipped => {
+            let planned = members
+                .iter()
+                .try_fold(0u64, |sum, member| match member.known_bytes() {
+                    WorkTotal::Known(bytes) => Some(sum.saturating_add(bytes)),
+                    WorkTotal::Unknown => None,
+                });
+            record.progress.bytes_skipped = record
+                .progress
+                .bytes_skipped
+                .zip(planned)
+                .map(|(sum, bytes)| sum.saturating_add(bytes.saturating_sub(announced_bytes)));
             for offset in 0..batch_len {
                 settled.finished.push((
                     index + offset,
@@ -5861,7 +6084,7 @@ fn checkpoint_item(
             );
         }
         Executed::FailedWithMutations { error, mutations } => {
-            let facts = bind_item_mutations(validated_provider_identity(shared), mutations);
+            let facts = bind_item_mutations(|| validated_provider_identity(shared), mutations);
             record_undo_facts(record, index, &facts);
             settle_failure(
                 shared,
@@ -6369,17 +6592,21 @@ fn trash_group_step(
 /// answers, serially (see [`parallel_batch`]) — or ends `Failed` exactly as a
 /// serial stop-on-error failure does.
 fn batch_step(
+    workers: &mut crate::workers::JobWorkers,
     shared: &Arc<Shared>,
     id: u64,
-    indices: &[usize],
-    items: &[PlanItem],
-    width: usize,
-    policy: ConflictPolicy,
+    batch: ItemBatch,
     durable_undo_provider: bool,
 ) -> bool {
+    let ItemBatch {
+        indices,
+        items,
+        width,
+        policy,
+    } = batch;
     let tags: Vec<(usize, StagingTag, &helm_vfs::VPath)> = indices
         .iter()
-        .zip(items)
+        .zip(&items)
         .filter_map(|(&index, item)| {
             staging_tag_for(id, index).map(|tag| (index, tag, item.target()))
         })
@@ -6403,20 +6630,22 @@ fn batch_step(
     };
 
     let next = AtomicUsize::new(0);
-    // Set when the batch must dispatch nothing more: an item parked or failed
-    // under a stop-on-error policy, or a journal write failed.
-    let halt = AtomicBool::new(false);
-    let parks: Mutex<Vec<(usize, crate::ParkedConflict)>> = Mutex::new(Vec::new());
-    let failed_stop = AtomicBool::new(false);
-    let fatal: Mutex<Option<OpsError>> = Mutex::new(None);
-    let fail = |err: OpsError| {
-        halt.store(true, Ordering::SeqCst);
-        lock(&fatal).get_or_insert(err);
-    };
-
-    thread::scope(|scope| {
-        for _ in 0..width {
-            scope.spawn(|| loop {
+    let halt = Arc::new(AtomicBool::new(false));
+    let parks = Arc::new(Mutex::new(Vec::new()));
+    let failed_stop = Arc::new(AtomicBool::new(false));
+    let fatal = Arc::new(Mutex::new(None));
+    let operation = {
+        let shared = Arc::clone(shared);
+        let halt = Arc::clone(&halt);
+        let parks = Arc::clone(&parks);
+        let failed_stop = Arc::clone(&failed_stop);
+        let fatal = Arc::clone(&fatal);
+        move || {
+            let fail = |err: OpsError| {
+                halt.store(true, Ordering::SeqCst);
+                lock(&fatal).get_or_insert(err);
+            };
+            loop {
                 if halt.load(Ordering::SeqCst) || control.state() != ControlState::Run {
                     break;
                 }
@@ -6427,7 +6656,7 @@ fn batch_step(
                 };
                 let members = std::slice::from_ref(item);
                 let (outcome, announced_bytes) = match run_item(
-                    shared,
+                    &shared,
                     id,
                     index,
                     members,
@@ -6458,7 +6687,7 @@ fn batch_step(
                     other => other,
                 };
                 let Some((settled, event)) =
-                    checkpoint_locked(shared, id, index, members, outcome, announced_bytes)
+                    checkpoint_locked(&shared, id, index, members, outcome, announced_bytes)
                 else {
                     halt.store(true, Ordering::SeqCst);
                     break;
@@ -6478,16 +6707,26 @@ fn batch_step(
                     lock(&parks).push(parked);
                     halt.store(true, Ordering::SeqCst);
                 }
-                if let Err(err) = journal_settled(shared, id, index, &settled) {
+                if let Err(err) = journal_settled(&shared, id, index, &settled) {
                     fail(err);
                 }
                 if let Some(event) = event {
                     (shared.sink)(event);
                 }
                 shared.changed.notify_all();
-            });
+            }
         }
-    });
+    };
+    if let Err(error) = workers.run(width, operation) {
+        fail_job(
+            shared,
+            id,
+            &OpsError::Vfs(VfsError::Other {
+                message: format!("cannot run item workers: {error}"),
+            }),
+        );
+        return false;
+    }
 
     let fatal = lock(&fatal).take();
     if let Some(err) = fatal {
@@ -7308,6 +7547,7 @@ mod samples_capacity_tests {
             state: JobState::Completed,
             items_done: 0,
             bytes_done: 0,
+            bytes_skipped: Some(0),
             failures: 0,
             skipped: 0,
             for_the_rest: None,
@@ -7724,3 +7964,106 @@ mod decision_durability_tests {
 #[cfg(test)]
 #[path = "failure_parking_tests.rs"]
 mod failure_parking_tests;
+
+#[cfg(test)]
+mod phase3_skip_boundary_tests {
+    use super::*;
+    use helm_testkit::{FakeVfs, FaultRule, OpKind};
+
+    fn vp(path: &str) -> helm_vfs::VPath {
+        helm_vfs::VPath::parse(path).expect("path")
+    }
+
+    #[test]
+    fn phase3_captured_children_name_source_parent() {
+        let request = JobRequest::TransferChildren {
+            operation: helm_api::TransferOperation::Copy,
+            parent: vp("/src"),
+            names: vec![
+                helm_vfs::VfsName::from("first"),
+                helm_vfs::VfsName::from("second"),
+            ]
+            .into(),
+            destination: vp("/dst"),
+        };
+        let RouteSummary::Transfer { sources, .. } = route_summary(&request) else {
+            panic!("transfer route");
+        };
+        assert_eq!(sources.count, 2);
+        assert_eq!(sources.representative, "/src");
+    }
+    fn fixture() -> Arc<FakeVfs> {
+        let mut builder = FakeVfs::builder().dir("/src").dir("/dst");
+        for index in 0..10 {
+            builder = builder
+                .file_with_content(&format!("/src/{index}"), vec![1; 500])
+                .file_with_content(&format!("/dst/{index}"), vec![2; 50]);
+        }
+        Arc::new(builder.build())
+    }
+    fn request() -> JobSpec {
+        JobSpec::new(
+            JobRequest::Copy {
+                sources: (0..10).map(|index| vp(&format!("/src/{index}"))).collect(),
+                destination: vp("/dst"),
+            },
+            ConflictPolicy::Skip,
+        )
+    }
+
+    #[test]
+    fn phase3_skip_checkpoint_failure_never_publishes_settled_work() {
+        let vfs = fixture();
+        let (rule, gate) = FaultRule::hang(OpKind::Metadata);
+        vfs.schedule(rule.on_path(&vp("/dst/0")).after_calls(1));
+        let dir = tempfile::tempdir().expect("tempdir");
+        let engine = Engine::open(
+            vfs.clone() as Arc<_>,
+            Journal::open(dir.path().join("queue.jsonl")).expect("journal"),
+            |_| {},
+        )
+        .expect("engine");
+        let id = engine.submit_deferred(request()).expect("submit");
+        assert!(gate.wait_until_entered(Duration::from_secs(10)));
+        lock(&engine.shared.journal)
+            .as_mut()
+            .expect("journal")
+            .make_read_only_for_test();
+        gate.release();
+        assert_eq!(engine.wait(id), Some(JobState::Failed));
+        let job = engine.job(id).expect("job");
+        assert_eq!(job.progress.items_done, 0);
+        assert_eq!(job.progress.bytes_skipped, Some(0));
+        assert_eq!(job.skipped, 0);
+        assert_eq!(vfs.metadata(&vp("/dst/9")).expect("untouched").size, 50);
+    }
+
+    #[test]
+    fn phase3_cancel_during_skip_confirmation_stops_new_dispatch() {
+        let vfs = fixture();
+        let (rule, gate) = FaultRule::hang(OpKind::Metadata);
+        vfs.schedule(rule.on_path(&vp("/dst/0")).after_calls(1));
+        vfs.schedule(
+            FaultRule::fail(
+                OpKind::Metadata,
+                VfsError::Other {
+                    message: "unreachable fault".into(),
+                },
+            )
+            .on_path(&vp("/dst/9"))
+            .after_calls(1000),
+        );
+        let engine = Engine::new(vfs.clone() as Arc<_>, |_| {});
+        let id = engine.submit_deferred(request()).expect("submit");
+        assert!(gate.wait_until_entered(Duration::from_secs(10)));
+        engine.cancel(id).expect("cancel");
+        gate.release();
+        assert_eq!(engine.wait(id), Some(JobState::Cancelled));
+        assert!(engine.job(id).expect("job").skipped <= 1);
+        assert_eq!(
+            vfs.fault_reports()[1].calls_seen,
+            1,
+            "only the initial scan can inspect the final target"
+        );
+    }
+}

@@ -3454,6 +3454,7 @@ fn to_api_job_progress(progress: helm_ops::Progress) -> JobProgress {
         items_total: progress.items_total,
         bytes_done: progress.bytes_done,
         bytes_total: progress.bytes_total,
+        bytes_skipped: progress.bytes_skipped,
     }
 }
 
@@ -3645,6 +3646,7 @@ fn to_api_timing(timing: helm_ops::Timing) -> ApiTiming {
     ApiTiming {
         elapsed: to_api_elapsed_time(timing.elapsed),
         rate_bytes_per_sec: timing.rate_bytes_per_sec,
+        rate_files_per_sec: timing.rate_files_per_sec,
         eta_ms: timing.eta.map(duration_as_ms),
     }
 }

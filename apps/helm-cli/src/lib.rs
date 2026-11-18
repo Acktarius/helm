@@ -89,6 +89,8 @@ mod dynamic_bench;
 mod dynamic_cli;
 mod hotlist;
 mod project_places;
+#[cfg(feature = "dev-fixtures")]
+mod small_file_bench;
 mod suggestions;
 pub use suggestions::SuggestionsAction;
 #[cfg(test)]
@@ -1233,11 +1235,22 @@ pub enum Commands {
         /// comparisons with 150/100/50 ms targets; never gates slow numbers.
         #[arg(long, conflicts_with = "check", group = "bench_measurement")]
         dynamic_targets: bool,
+        /// Measure durable native copies of 5KB files, verifying every output.
+        #[arg(long, group = "bench_measurement")]
+        small_files: bool,
+        /// Existing parent for an owned temporary small-file fixture.
+        #[arg(long, requires = "small_files")]
+        small_files_root: Option<PathBuf>,
         /// Distinct stored dynamic favorites for `--dynamic-targets`.
         #[arg(long, default_value_t = 1000, requires = "dynamic_targets")]
         favorites: usize,
         /// Timed passes for `--newest-file` or `--dynamic-targets`.
-        #[arg(long, default_value_t = 20, requires = "bench_measurement")]
+        #[arg(
+            long,
+            default_value_t = 20,
+            default_value_if("small_files", "true", "3"),
+            requires = "bench_measurement"
+        )]
         iterations: usize,
     },
     /// Release-gate soak scenarios (`copy-tree`/`watch-storm`/`nav-leak`/
@@ -2109,6 +2122,26 @@ fn run_main_inner() -> Result<(), CliError> {
             case,
         ),
         Commands::Watch { path, take } => run_watch_local(&path, take),
+        Commands::Bench {
+            small_files: true,
+            entries,
+            iterations,
+            check,
+            small_files_root,
+            ..
+        } => {
+            #[cfg(feature = "dev-fixtures")]
+            {
+                small_file_bench::run(entries, iterations, check, small_files_root.as_deref())
+            }
+            #[cfg(not(feature = "dev-fixtures"))]
+            {
+                let _ = (entries, iterations, check, small_files_root);
+                Err(CliError::Msg(
+                    "`bench --small-files` requires the `dev-fixtures` feature".into(),
+                ))
+            }
+        }
         Commands::Bench {
             dynamic_targets: true,
             entries,
@@ -14172,6 +14205,7 @@ mod tests {
             timing: helm_api::Timing {
                 elapsed: ElapsedTime::KnownMs(10),
                 rate_bytes_per_sec: None,
+                rate_files_per_sec: None,
                 eta_ms: None,
             },
             waiting,

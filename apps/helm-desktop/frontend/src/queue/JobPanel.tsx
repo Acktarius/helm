@@ -47,6 +47,7 @@ import { createDrawerResizeInteraction } from "./DrawerResizeInteraction";
 import { resolveDrawerAnchor } from "./drawerAnchor";
 import { ACTIVE_PAGE_SIZE, HISTORY_PAGE_SIZE, hasMore, loadedOfTotalText, type QueueWindowState } from "./drawerPaging";
 import { MIN_DRAWER_HEIGHT_PX, defaultDrawerHeight, clampDrawerHeight, maxDrawerHeight } from "./drawerResize";
+import { hasJobErrors } from "./bandText";
 import { historyRowPresentation } from "./historyRow";
 import { operationTitle } from "./operationTitle";
 import { routeDestination } from "./routeDestination";
@@ -427,7 +428,7 @@ function HistoryRow(props: {
         </button>
         <span
           class="job-panel__state"
-          classList={{ "job-panel__state--danger": props.job.state === "Failed" || props.job.state === "CompletedWithErrors" }}
+          classList={{ "job-panel__state--danger": hasJobErrors(props.job) }}
         >
           {presentation().headline}
         </span>

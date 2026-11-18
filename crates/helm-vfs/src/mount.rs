@@ -492,6 +492,18 @@ impl MountedProvider {
 }
 
 impl VfsProvider for MountedProvider {
+    fn transfer_scope(&self, path: &VPath) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let (revision, resolved) = self.with_table(|table| (table.revision, table.resolve(path)));
+        let mut scope = std::collections::hash_map::DefaultHasher::new();
+        revision.hash(&mut scope);
+        if let Ok((provider, relative)) = resolved {
+            (Arc::as_ptr(&provider) as *const () as usize).hash(&mut scope);
+            provider.transfer_scope(&relative).hash(&mut scope);
+        }
+        scope.finish()
+    }
+
     fn stable_undo_identity(&self) -> Option<String> {
         self.mounted_undo_identity()
     }
@@ -830,6 +842,24 @@ impl VfsProvider for MountedProvider {
 mod tests {
     use super::*;
     use crate::provider::Capabilities;
+
+    #[test]
+    fn phase3_transfer_scope_follows_routes_without_metadata_io() {
+        let mounted = MountedProvider::new(MountTable::new());
+        mounted.mount(vp("/"), stub());
+        let original = mounted.transfer_scope(&vp("/src/a"));
+        assert_eq!(original, mounted.transfer_scope(&vp("/src/b")));
+        let nested = Arc::new(MountedProvider::new(MountTable::new()));
+        nested.mount(vp("/"), stub());
+        mounted.mount(vp("/remote"), nested.clone());
+        let remote = mounted.transfer_scope(&vp("/remote/a"));
+        assert_ne!(remote, mounted.transfer_scope(&vp("/src/a")));
+        nested.mount(vp("/a"), stub());
+        assert_ne!(remote, mounted.transfer_scope(&vp("/remote/a")));
+        let changed = mounted.transfer_scope(&vp("/src/a"));
+        mounted.unmount(&vp("/remote"));
+        assert_ne!(changed, mounted.transfer_scope(&vp("/src/a")));
+    }
 
     #[test]
     fn routing_revision_fences_shared_mount_unmount_and_archive_removal() {

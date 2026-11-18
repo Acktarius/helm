@@ -1444,6 +1444,14 @@ pub trait VfsProvider {
         ProviderKind::Unknown
     }
 
+    /// Process-local fingerprint for transfer-rate intervals. Static leaf
+    /// providers need no override. Routers include their serving provider and
+    /// routing revision, without filesystem I/O. Never a mutation/Undo proof.
+    fn transfer_scope(&self, path: &VPath) -> u64 {
+        let _ = path;
+        0
+    }
+
     /// Bounded, read-only reference to a live, provider-owned recovery
     /// attempt affecting `path` right now — `None` when nothing is
     /// retrying. Reading this must never start, extend or cancel anything

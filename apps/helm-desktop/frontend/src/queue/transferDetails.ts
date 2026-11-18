@@ -8,7 +8,7 @@
  */
 import type { JobInfo, Observation, RouteSummary } from "../generated/api";
 import { formatBytes } from "../panel/format";
-import { bytesText, headline, waitingCopy, waitingRef, type WaitingCopy } from "./bandText";
+import { bytesText, headline, processedBytes, waitingCopy, waitingRef, type WaitingCopy } from "./bandText";
 import { operationTitle } from "./operationTitle";
 
 export const OVERALL_PROGRESS_LABEL = "Overall progress";
@@ -59,7 +59,8 @@ export function overallPercent(job: JobInfo, observation: Observation | undefine
   if (!observation || observation.total === "Unknown") return undefined;
   const total = observation.total.Known;
   if (total <= 0) return undefined;
-  const done = observation.unit === "Bytes" ? job.progress.bytes_done : job.progress.items_done;
+  const done = observation.unit === "Bytes" ? processedBytes(job) : job.progress.items_done;
+  if (done == null) return job.progress.items_total > 0 ? Math.min(100, Math.round(job.progress.items_done / job.progress.items_total * 100)) : undefined;
   return Math.min(100, Math.round((done / total) * 100));
 }
 
@@ -112,6 +113,10 @@ function outcomeCountsText(job: JobInfo, observation: Observation): string | und
   const outcomes = observation.file_outcomes;
   if (!outcomes.split_known) return "Unavailable";
   const total = outcomes.succeeded + outcomes.skipped + outcomes.failed + outcomes.pending;
+  if (outcomes.skipped > 0 || outcomes.failed > 0) {
+    const success = job.verb === "copy" ? "copied" : job.verb === "move" ? "moved" : "succeeded";
+    return `${outcomes.succeeded} ${success} · ${outcomes.skipped} skipped · ${outcomes.failed} failed · ${outcomes.pending} remaining`;
+  }
   const noun = job.verb === "copy" || job.verb === "move" ? "files copied" : "items";
   return `${outcomes.succeeded} of ${total} ${noun}`;
 }
@@ -161,6 +166,23 @@ export function detailsPresentation(
     phaseNote: finalizing ? "Finalizing…" : undefined,
   };
 
+  const item = observation?.current_item;
+  const smallFile = !finalizing && job.progress.items_total > 1 && observation != null
+    && (job.verb === "copy" || job.verb === "move")
+    && (item ? item.total !== "Unknown" && item.total.Known <= 1024 * 1024
+      && item.transferred !== "Unknown" && (item.transferred.Known === 0 || item.transferred.Known >= item.total.Known)
+      : job.progress.bytes_total / job.progress.items_total <= 1024 * 1024);
+  if (smallFile) {
+    const outcomes = observation.file_outcomes;
+    const fileCountsKnown = outcomes.split_known;
+    const processed = fileCountsKnown ? outcomes.succeeded + outcomes.skipped + outcomes.failed : job.progress.items_done;
+    const total = fileCountsKnown ? processed + outcomes.pending : job.progress.items_total;
+    currentFile.label = fileCountsKnown ? "Files processed" : "Items processed";
+    currentFile.kind = total > 0 ? "known" : "omitted";
+    currentFile.percent = total > 0 ? Math.min(100, Math.round(processed / total * 100)) : undefined;
+    currentFile.bytesText = `${processed} of ${total} ${fileCountsKnown ? "files" : "items"}`;
+  }
+
   let speed: string | undefined;
   let remaining: string | undefined;
   let elapsed: string | undefined;
@@ -170,11 +192,15 @@ export function detailsPresentation(
     elapsed = observation.timing.elapsed === "Unavailable"
       ? "Unavailable"
       : formatClock(observation.timing.elapsed.KnownMs);
-    if (!suppressSpeedEta(job, observation) && observation.unit === "Bytes") {
+    if (!suppressSpeedEta(job, observation) && (observation.unit === "Bytes" || observation.timing.rate_files_per_sec != null)) {
       if (observation.timing.rate_bytes_per_sec != null) {
         speed = `${formatBytes(observation.timing.rate_bytes_per_sec)}/s`;
       } else if (job.state === "Running") {
         speed = "Calculating…";
+      }
+      if (observation.timing.rate_files_per_sec != null) {
+        const filesRate = `${observation.timing.rate_files_per_sec} files/s`;
+        speed = speed && speed !== "Calculating…" ? `${speed} · ${filesRate}` : filesRate;
       }
       if (observation.timing.eta_ms != null) {
         remaining = `About ${formatClock(observation.timing.eta_ms)}`;

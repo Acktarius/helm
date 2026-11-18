@@ -21,7 +21,7 @@ const statsBlock = component.slice(
   component.indexOf("</dl>"),
 );
 const currentFileSection = component.slice(
-  component.indexOf('aria-label="Current file"'),
+  component.indexOf('aria-label={presented().currentFile.label}'),
   component.indexOf("transfer-details__tabs-block"),
 );
 const tabsBlock = component.slice(

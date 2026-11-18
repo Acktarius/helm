@@ -59,6 +59,25 @@ fn work_total_known_and_unknown_both_round_trip_and_stay_distinct() {
 }
 
 #[test]
+fn phase3_additive_transfer_facts_preserve_legacy_unknowns() {
+    let legacy: helm_api::JobProgress = serde_json::from_value(json!({
+        "items_done": 10, "items_total": 10, "bytes_done": 0, "bytes_total": 5000
+    }))
+    .expect("legacy progress");
+    assert_eq!(legacy.bytes_skipped, None);
+    let timing: Timing = serde_json::from_value(json!({
+        "elapsed": { "KnownMs": 1000 }, "rate_bytes_per_sec": null, "eta_ms": null
+    }))
+    .expect("legacy timing");
+    assert_eq!(timing.rate_files_per_sec, None);
+    let known = helm_api::JobProgress {
+        bytes_skipped: Some(5000),
+        ..legacy
+    };
+    assert_eq!(round_trip(&known).bytes_skipped, Some(5000));
+}
+
+#[test]
 fn file_outcome_row_pending_settled_and_expired_all_round_trip_in_one_window() {
     let window = FileOutcomeWindow {
         rows: vec![
@@ -147,6 +166,7 @@ fn observation_with_absent_current_item_round_trips_as_explicit_null() {
         timing: Timing {
             elapsed: ElapsedTime::KnownMs(120),
             rate_bytes_per_sec: None,
+            rate_files_per_sec: None,
             eta_ms: None,
         },
         waiting: None,
@@ -191,6 +211,7 @@ fn observation_generation_is_wire_visible_and_distinguishes_two_snapshots() {
             timing: Timing {
                 elapsed: ElapsedTime::KnownMs(50),
                 rate_bytes_per_sec: None,
+                rate_files_per_sec: None,
                 eta_ms: None,
             },
             waiting: None,

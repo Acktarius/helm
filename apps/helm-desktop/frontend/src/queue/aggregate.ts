@@ -5,6 +5,7 @@
  * `JobUpdated` payloads. Active jobs contribute; terminal jobs do not.
  */
 import type { JobInfo, JobState } from "../generated/api";
+import { processedBytes } from "./bandText";
 
 /** Strip state derived from current job summaries. */
 export type AggregateProgress =
@@ -26,7 +27,7 @@ export function isActiveJob(state: JobState): boolean {
 }
 
 function hasByteTotal(job: JobInfo): boolean {
-  return job.progress.bytes_total > 0;
+  return job.progress.bytes_total > 0 && processedBytes(job) != null;
 }
 
 function hasItemTotal(job: JobInfo): boolean {
@@ -49,7 +50,7 @@ export function aggregateProgress(jobs: readonly JobInfo[]): AggregateProgress {
   if (active.every(hasByteTotal)) {
     return {
       kind: "bytes",
-      done: active.reduce((sum, j) => sum + j.progress.bytes_done, 0),
+      done: active.reduce((sum, j) => sum + (processedBytes(j) ?? 0), 0),
       total: active.reduce((sum, j) => sum + j.progress.bytes_total, 0),
     };
   }

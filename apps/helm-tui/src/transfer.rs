@@ -22,24 +22,71 @@ fn progress(done: WorkTotal, total: WorkTotal, unit: &str) -> String {
     format!("{} / {} {unit}{percentage}", amount(done), amount(total))
 }
 
+pub(crate) fn state_label(job: &JobInfo) -> String {
+    if job.state == helm_api::JobState::CompletedWithErrors && job.failure_count == 0 {
+        format!("Finished ({} skipped)", job.skipped)
+    } else {
+        format!("{:?}", job.state)
+    }
+}
+
+pub(crate) fn processed_bytes(job: &JobInfo) -> Option<u64> {
+    match job.progress.bytes_skipped {
+        Some(skipped) => Some(job.progress.bytes_done.saturating_add(skipped)),
+        None if job.skipped == 0 => Some(job.progress.bytes_done),
+        None => None,
+    }
+}
+
 pub(crate) fn overview(job: &JobInfo, observation: &Observation) -> Vec<String> {
     let unit = match observation.unit {
-        WorkUnit::Bytes => "bytes",
+        WorkUnit::Bytes if processed_bytes(job).is_some() => "bytes",
+        WorkUnit::Bytes => "items",
         WorkUnit::Items => "items",
     };
     let done = match observation.unit {
-        WorkUnit::Bytes => job.progress.bytes_done,
+        WorkUnit::Bytes => processed_bytes(job).unwrap_or(job.progress.items_done),
         WorkUnit::Items => job.progress.items_done,
     };
+    let total = if observation.unit == WorkUnit::Bytes && processed_bytes(job).is_none() {
+        WorkTotal::Known(job.progress.items_total)
+    } else {
+        observation.total
+    };
     let mut lines = vec![
-        format!("{} [{:?}], {:?}", job.verb, job.state, observation.phase),
         format!(
-            "Overall: {}",
-            progress(WorkTotal::Known(done), observation.total, unit)
+            "{} [{}], {:?}",
+            job.verb,
+            state_label(job),
+            observation.phase
         ),
+        format!("Overall: {}", progress(WorkTotal::Known(done), total, unit)),
         observation.current_item.as_ref().map_or_else(
             || "Current file: unavailable".into(),
             |item| {
+                if let (WorkTotal::Known(total), WorkTotal::Known(done)) =
+                    (item.total, item.transferred)
+                {
+                    if total <= 1024 * 1024
+                        && (done == 0 || done >= total)
+                        && job.progress.items_total > 1
+                    {
+                        let files = observation.file_outcomes;
+                        let (done, total, unit) = if files.split_known {
+                            let done = files
+                                .succeeded
+                                .saturating_add(files.skipped)
+                                .saturating_add(files.failed);
+                            (done, done.saturating_add(files.pending), "files")
+                        } else {
+                            (job.progress.items_done, job.progress.items_total, "items")
+                        };
+                        return format!(
+                            "Current file: {}\nProcessed: {done} / {total} {unit}",
+                            crate::presentation::escape(item.path.as_str())
+                        );
+                    }
+                }
                 format!(
                     "Current file: {}\nPath: {}",
                     progress(item.transferred, item.total, "bytes"),
@@ -118,6 +165,18 @@ pub(crate) fn overview(job: &JobInfo, observation: &Observation) -> Vec<String> 
         || "Rate: unknown".into(),
         |rate| format!("Rate: {rate} bytes/s"),
     ));
+    if let Some(rate) = observation.timing.rate_files_per_sec {
+        lines.push(format!("Files: {rate}/s"));
+    }
+    if job.skipped > 0 {
+        lines.push(format!(
+            "Skipped: {} files; byte work {}",
+            job.skipped,
+            job.progress
+                .bytes_skipped
+                .map_or_else(|| "unavailable".into(), |bytes| bytes.to_string())
+        ));
+    }
     lines.push(observation.timing.eta_ms.map_or_else(
         || "ETA: unknown".into(),
         |ms| format!("ETA: approximately {ms} ms"),

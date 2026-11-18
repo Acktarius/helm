@@ -1665,6 +1665,63 @@ fn clocked_engine(vfs: &Arc<FakeVfs>, clock: &Arc<SteppedClock>) -> Engine {
     Engine::new(Arc::clone(vfs) as Arc<_>, |_| {}).with_clock(Arc::clone(clock) as Arc<dyn Clock>)
 }
 
+/// UX audit E2: each file is faster than the qualifying interval, but the
+/// job has measured work spanning that interval. No wall-clock assertion.
+fn small_files_sample(bytes: usize) -> Observation {
+    let mut builder = FakeVfs::builder().dir("/src").dir("/dst");
+    let mut sources = Vec::new();
+    for index in 0..20 {
+        let path = format!("/src/{index:02}.bin");
+        builder = builder.file_with_content(&path, vec![7; bytes]);
+        sources.push(vp(&path));
+    }
+    let vfs = Arc::new(builder.build());
+    let mut gates = Vec::new();
+    for index in 0..20 {
+        let (rule, gate) = FaultRule::hang(OpKind::Write);
+        vfs.schedule(rule.on_path(&vp(&format!("/dst/{index:02}.bin"))));
+        gates.push(gate);
+    }
+    let clock = SteppedClock::new();
+    let engine = clocked_engine(&vfs, &clock);
+    let id = engine
+        .submit(JobSpec::new(
+            JobRequest::Copy {
+                sources,
+                destination: vp("/dst"),
+            },
+            ConflictPolicy::Fail,
+        ))
+        .expect("submit");
+    for gate in &gates[..19] {
+        assert!(gate.wait_until_entered(Duration::from_secs(10)));
+        clock.advance(Duration::from_millis(25));
+        gate.release();
+    }
+    assert!(gates[19].wait_until_entered(Duration::from_secs(10)));
+    let observation = engine.observation(id).expect("observation");
+    // Release before asserting so a red regression cannot leave a worker held.
+    gates[19].release();
+    assert_eq!(engine.wait(id), Some(JobState::Completed));
+    observation
+}
+
+#[test]
+fn phase3_small_files_retain_job_wide_rate() {
+    let observation = small_files_sample(5000);
+    assert_eq!(observation.timing.rate_bytes_per_sec, Some(200_000));
+    assert_eq!(observation.timing.rate_files_per_sec, Some(40));
+    assert!(observation.timing.eta.is_some());
+}
+
+#[test]
+fn phase3_empty_files_have_file_rate_and_eta_without_invented_byte_rate() {
+    let observation = small_files_sample(0);
+    assert_eq!(observation.timing.rate_bytes_per_sec, None);
+    assert_eq!(observation.timing.rate_files_per_sec, Some(40));
+    assert!(observation.timing.eta.is_some());
+}
+
 fn gated_clocked_engine(
     vfs: &Arc<FakeVfs>,
     clock: &Arc<SteppedClock>,

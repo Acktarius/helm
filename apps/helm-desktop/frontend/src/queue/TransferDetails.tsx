@@ -352,9 +352,9 @@ export function TransferDetails(props: TransferDetailsProps) {
           </dl>
         </section>
 
-        <section class="transfer-details__block" aria-label="Current file">
+        <section class="transfer-details__block" aria-label={presented().currentFile.label}>
           <div class="transfer-details__block-head">
-            <h3 class="transfer-details__block-title">Current file</h3>
+            <h3 class="transfer-details__block-title">{presented().currentFile.label}</h3>
           </div>
           <div class="transfer-details__current-line">
             <Show when={presented().currentFile.phaseNote}>
@@ -371,7 +371,7 @@ export function TransferDetails(props: TransferDetailsProps) {
             class="transfer-details__track"
             classList={{ "transfer-details__track--indeterminate": presented().currentFile.kind === "indeterminate" }}
             role="progressbar"
-            aria-label="Current file"
+            aria-label={presented().currentFile.label}
             aria-valuemin={0}
             aria-valuemax={100}
             aria-valuenow={presented().currentFile.kind === "known" ? trackPercent(presented().currentFile) : undefined}

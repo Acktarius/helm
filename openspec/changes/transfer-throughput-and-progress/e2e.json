@@ -1,0 +1,134 @@
+{
+  "status": "passed",
+  "platform": "Native Windows / VMware, 12 logical processors; Cargo jobs 2 and test threads 2",
+  "verification": [
+    {
+      "scope": "helm-api library and observation wire contracts",
+      "status": "passed",
+      "tests": 86
+    },
+    {
+      "scope": "helm-core observation, recorded confirmation and transfer command integration targets",
+      "status": "passed",
+      "tests": 48
+    },
+    {
+      "scope": "helm-ops unit, observation, parallel stop/Undo, crash/replay, journal batching/compaction and phase3 regressions",
+      "status": "passed",
+      "note": "Crash child is invoked by parent tests rather than run independently."
+    },
+    {
+      "scope": "helm-tui library",
+      "status": "passed",
+      "tests": 671
+    },
+    {
+      "scope": "helm-cli small_file_bench and copy_move_dialog integration targets",
+      "status": "passed",
+      "tests": 12
+    },
+    {
+      "scope": "desktop queue presentation",
+      "status": "passed",
+      "note": "57-file queue suite plus focused folder-only regression; frontend build/typecheck pass."
+    },
+    {
+      "scope": "clippy affected crates/all targets",
+      "status": "passed"
+    },
+    {
+      "scope": "scoped rustfmt and strict OpenSpec change validation",
+      "status": "passed"
+    },
+    {
+      "scope": "CLI no-default-features all-target Clippy",
+      "status": "blockedByPreExistingIssue",
+      "note": "Additional Clippy check fails on unconditional serde::Serialize references in unchanged hotlist.rs, project_places.rs and lib.rs; parent Cargo.toml makes serde optional under dev-fixtures. Normal-feature affected-crate Clippy passes."
+    }
+  ],
+  "compatibility": {
+    "api": "Additive optional bytes_skipped and rate_files_per_sec fields; absent legacy fields deserialize as unavailable. API v2 remains compatible.",
+    "journal": "Existing record tags and versions 1-7 remain readable. Retired skipped work is an optional fact, unknown when legacy evidence is absent."
+  },
+  "preExisting": {
+    "tuiTests": "Stale phase-2 directory-preview assumptions aligned with ADR-0141 in test-only commit 5a89bb89.",
+    "frontendBuild": "Existing mixed static/dynamic import and chunk-size warnings remain.",
+    "cliNoDefaultFeatures": "Additional Clippy check fails on unconditional serde::Serialize references in unchanged hotlist.rs, project_places.rs and lib.rs; parent Cargo.toml makes serde optional under dev-fixtures. Normal-feature affected-crate Clippy passes."
+  },
+  "limits": [
+    "No Linux/WSL verification requested or run.",
+    "No soak suite run.",
+    "Median updated copy time is slower than both the old binary and robocopy in this sample; no claim of consistent copy acceleration.",
+    "The approximately 1350 files/s target remains unmet."
+  ],
+  "productLoop": {
+    "cli": {
+      "status": "passed",
+      "evidence": "docs/reports/ux-audit-2026-11-18-phase3/comparison.json",
+      "copies": 9,
+      "skipAllPasses": 6,
+      "allNamesAndSizesPerCopy": true,
+      "contentSha256PairsPerCopy": 64,
+      "sourceUnchanged": true,
+      "minimumTimeReferenceGate": "passed",
+      "summary": {
+        "before": {
+          "minimumSeconds": 186.98661280004308,
+          "medianSeconds": 189.51631810003892,
+          "maximumSeconds": 211.5344277000404,
+          "filesPerSecond": 723.6400401813622,
+          "skipAll": {
+            "minimumSeconds": 107.71850580000319,
+            "medianSeconds": 114.97533399995882,
+            "maximumSeconds": 121.38015109999105
+          }
+        },
+        "after": {
+          "minimumSeconds": 178.039474899997,
+          "medianSeconds": 200.43390749994433,
+          "maximumSeconds": 204.57091989996843,
+          "filesPerSecond": 760.005611542063,
+          "skipAll": {
+            "minimumSeconds": 12.357955300016329,
+            "medianSeconds": 13.138378800009377,
+            "maximumSeconds": 14.34912590001477
+          }
+        },
+        "robocopy": {
+          "minimumSeconds": 194.2388136999798,
+          "medianSeconds": 194.64304160000756,
+          "maximumSeconds": 198.25240290001966,
+          "filesPerSecond": 696.6218410343085
+        }
+      },
+      "medianCopyImproved": false
+    },
+    "desktop": {
+      "status": "passed",
+      "evidence": "docs/reports/ux-audit-2026-11-18-phase3/native-progress.json",
+      "files": 135311,
+      "allNamesAndSizes": true,
+      "contentSha256Pairs": 64,
+      "checks": [
+        "live byte/file rates",
+        "advancing Files processed",
+        "source parent",
+        "copy and skipped work reach 100 percent",
+        "zero copied bytes for Skip All",
+        "neutral skipped-only history",
+        "History refresh retains both jobs",
+        "1024x768 screenshots visually inspected; no horizontal overflow"
+      ],
+      "harnessNote": "Resumed the same owned jobs after correcting driver selectors/readiness. Native skip stopwatch omitted; elapsed measurements use CLI."
+    },
+    "smallFileBenchmark": {
+      "status": "passed",
+      "evidence": "docs/reports/ux-audit-2026-11-18-phase3/small-file-benchmark.json",
+      "entries": 10000,
+      "iterations": 3,
+      "verifiedFilesPerIteration": 10000,
+      "filesPerSecond": 1081.5066802666852,
+      "strictFloorFilesPerSecond": 705
+    }
+  }
+}

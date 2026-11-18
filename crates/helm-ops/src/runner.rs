@@ -853,6 +853,12 @@ fn occupant(provider: &dyn VfsProvider, path: &VPath) -> Option<Collision> {
     })
 }
 
+/// Same fresh occupant test as the check-first copy. Failure is uncertain,
+/// never permission for the non-mutating batch shortcut.
+pub(crate) fn confirmed_collision(provider: &dyn VfsProvider, path: &VPath) -> bool {
+    occupant(provider, path).is_some()
+}
+
 fn collision_facts(meta: &helm_vfs::Metadata) -> helm_api::CollisionFacts {
     use helm_api::FileInformationKind as Kind;
     helm_api::CollisionFacts {

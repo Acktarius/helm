@@ -101,6 +101,37 @@ slow number. It does fail if the pass picks the wrong file or compares a differe
 Numbers and hardware are recorded in
 `design/workspace-refresh/evidence/favorite-places/README.md` (about 0.5 ms median on a Xeon E5-2680 v4 VMware guest).
 
+## Small-file transfer
+
+Run `helm-cli bench --small-files --entries 10000 --iterations 3 --check` in a
+release build. `--small-files-root <existing-parent>` places the benchmark's
+fresh, owned temporary tree on the intended volume. Only that temporary tree is
+removed on completion. Each file contains 5,000 deterministic bytes; every output
+is compared in full. Fixture creation and verification are outside the timer;
+durable acceptance, planning and execution are inside it.
+
+The strict floor is **705 files/s**, with `HELM_BENCH_MULTIPLIER` dividing that
+floor for shared runners (3 in CI). Checking requires at least 10,000 files and
+three samples. The fastest elapsed sample judges the gate; JSON also reports
+the median, maximum and individual durations. This supplements the existing
+listing gate and leaves the large-file copy ratio unchanged.
+
+Calibration on 2026-11-18: Windows / VMware, 12 logical processors, native NTFS.
+A fresh single-threaded robocopy of the 135,311 audited files measured 703.30
+files/s; the rounded-up gate is 705. The final release CLI benchmark passed at
+1,081.51 files/s (9.246 s minimum, 9.567 s median, 10.185 s maximum). These are VM
+results, not physical-hardware or Linux verification. The full audit workload
+also requires interleaved before/after/reference measurements in one session;
+the smaller generated fixture does not replace that acceptance check. Final
+full-workload minimums were 178.039s updated versus 194.239s robocopy, so the
+minimum-time reference gate passed. Updated median copy time was 200.434s versus
+194.643s robocopy and 189.516s before; consistent median acceleration is not
+established. The improvement target remains about 1,350 files/s.
+
+Evidence and reproducible drivers: [phase 3 report](reports/ux-audit-2026-11-18-phase3/README.md).
+Unit regressions count plan writes, staging fences, worker identities and exact
+recovered work; they do not compare elapsed time.
+
 ## Methodology
 
 Read this before adding a number to the table above.

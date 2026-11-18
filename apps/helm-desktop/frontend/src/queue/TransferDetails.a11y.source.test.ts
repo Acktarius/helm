@@ -23,7 +23,7 @@ describe("TransferDetails — accessible names, values, and state announcements"
     expect(component).toContain("aria-valuenow=");
     expect(component).toContain("aria-valuetext=");
     expect(component).toContain("OVERALL_PROGRESS_LABEL");
-    expect(component).toContain("Current file");
+    expect(component).toContain("presented().currentFile.label");
     const bars = component.match(/role="progressbar"/g) ?? [];
     expect(bars.length).toBeGreaterThanOrEqual(2);
   });

@@ -8,6 +8,7 @@ import {
   conflictReason,
   currentFileName,
   headline,
+  hasJobErrors,
   operationIcon,
   percentText,
   rowPresentation,
@@ -16,6 +17,14 @@ import {
   track,
   waitingCopy,
 } from "./bandText";
+
+describe("phase 3 skipped outcomes", () => {
+  it("uses a neutral tone for chosen skips and retains real failures", () => {
+    expect(hasJobErrors(job("CompletedWithErrors", { skipped: 100, failure_count: 0 }))).toBe(false);
+    expect(hasJobErrors(job("CompletedWithErrors", { skipped: 100, failure_count: 1 }))).toBe(true);
+    expect(hasJobErrors(job("Failed", { failure_count: 0 }))).toBe(true);
+  });
+});
 
 function job(state: JobState, extras: Partial<JobInfo> = {}): JobInfo {
   return {

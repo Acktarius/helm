@@ -100,6 +100,14 @@ Budgets are measured on mid-range hardware, release builds, warm OS cache unless
 
 Rules of engagement:
 
+The named small-file case (`helm-cli bench --small-files --entries 10000
+--iterations 3 --check`) has a strict floor of **705 files/s**, using 5KB files,
+the durable production engine and complete output verification. The shared-runner
+multiplier applies as for the listing gates. This is a Windows VM calibration;
+the full 135,311-file audit comparison must additionally match a contemporaneous
+single-threaded robocopy run. About 1,350 files/s remains the improvement target.
+See [small-file measurements](benchmarks.md#small-file-transfer).
+
 - Budgets may be tightened at any time; loosening one requires the same rigor as changing a founding principle.
 - Every new subsystem ships with its benchmark. No benchmark, no merge.
 - Perceived latency beats raw throughput where they conflict: the UI must never block on I/O. All filesystem work is async or on worker threads; the panel shows partial results immediately when enumeration is slow (network mounts, cold spinning disks).

@@ -25,6 +25,7 @@ import type {
   UndoInfo,
 } from "../generated/api";
 import { isActiveJob } from "./aggregate";
+import { ACTIVE_PAGE_SIZE, HISTORY_PAGE_SIZE } from "./drawerPaging";
 import { createConflictFocus, remainingParkedCount, resolveConflictCommand } from "./conflict";
 import { commandForAction, type JobAction } from "./controls";
 import { mergeQueueWindowPage, type QueueWindowState } from "./drawerPaging";
@@ -382,11 +383,11 @@ export function createQueueStore(deps: {
     if (panelOpen()) {
       const active = activeWindow();
       if (active !== undefined) {
-        tasks.push(refreshQueueWindow("Active", 0, Math.max(active.jobs.length, 1)));
+        tasks.push(refreshQueueWindow("Active", 0, Math.max(active.jobs.length, ACTIVE_PAGE_SIZE)));
       }
       const history = historyWindow();
       if (history !== undefined) {
-        tasks.push(refreshQueueWindow("History", 0, Math.max(history.jobs.length, 1)));
+        tasks.push(refreshQueueWindow("History", 0, Math.max(history.jobs.length, HISTORY_PAGE_SIZE)));
       }
       // Featured (closed band) plus already-cached observations for jobs
       // actually in the loaded windows. A Details-only cache for a job that

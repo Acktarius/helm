@@ -117,7 +117,7 @@ pub(crate) fn activity_queue(
                 QueueKind::Active
             };
             let state = if job.state.is_terminal() {
-                format!("{:?}", job.state)
+                crate::transfer::state_label(job)
             } else if job.awaiting_resume {
                 "Recovered: resume required".into()
             } else if job.state == JobState::AwaitingDecision {
@@ -136,9 +136,20 @@ pub(crate) fn activity_queue(
                         |observation| match observation.total {
                             helm_api::WorkTotal::Unknown => "Calculating".into(),
                             helm_api::WorkTotal::Known(total) => {
-                                let (unit, done) = match observation.unit {
-                                    helm_api::WorkUnit::Bytes => ("bytes", job.progress.bytes_done),
-                                    helm_api::WorkUnit::Items => ("items", job.progress.items_done),
+                                let (unit, done, total) = match observation.unit {
+                                    helm_api::WorkUnit::Bytes => {
+                                        match crate::transfer::processed_bytes(job) {
+                                            Some(done) => ("bytes", done, total),
+                                            None => (
+                                                "items",
+                                                job.progress.items_done,
+                                                job.progress.items_total,
+                                            ),
+                                        }
+                                    }
+                                    helm_api::WorkUnit::Items => {
+                                        ("items", job.progress.items_done, total)
+                                    }
                                 };
                                 let amount = if total == 0 {
                                     format!("0 {unit}")
@@ -297,6 +308,7 @@ mod tests {
                     timing: helm_api::Timing {
                         elapsed: helm_api::ElapsedTime::Unavailable,
                         rate_bytes_per_sec: None,
+                        rate_files_per_sec: None,
                         eta_ms: None,
                     },
                     waiting: None,
@@ -319,6 +331,97 @@ mod tests {
 
     fn with_undo_status(summary: QueueSummary, undo: &UndoInfo) -> QueueSummary {
         super::with_undo_status(summary, undo, Some("Ctrl+Z"))
+    }
+
+    #[test]
+    fn phase3_small_file_details_use_file_counts_and_engine_rate() {
+        let job = job(
+            5,
+            JobState::Running,
+            JobProgress {
+                items_done: 4,
+                items_total: 102,
+                bytes_done: 10000,
+                bytes_total: 500000,
+                bytes_skipped: Some(0),
+            },
+            0,
+        );
+        let mut observation = helm_api::Observation {
+            route: helm_api::RouteSummary::Transfer {
+                sources: helm_api::SourceSummary {
+                    count: 100,
+                    representative: "/src".into(),
+                },
+                destination: "/dst".into(),
+            },
+            phase: helm_api::Phase::Transferring,
+            unit: helm_api::WorkUnit::Bytes,
+            total: helm_api::WorkTotal::Known(500000),
+            current_item: Some(helm_api::CurrentItem {
+                path: "/dst/file".into(),
+                total: helm_api::WorkTotal::Known(5000),
+                transferred: helm_api::WorkTotal::Known(0),
+            }),
+            file_outcomes: helm_api::FileOutcomes {
+                succeeded: 2,
+                skipped: 0,
+                failed: 0,
+                pending: 98,
+                split_known: true,
+            },
+            timing: helm_api::Timing {
+                elapsed: helm_api::ElapsedTime::KnownMs(500),
+                rate_bytes_per_sec: Some(200000),
+                rate_files_per_sec: Some(40),
+                eta_ms: Some(2500),
+            },
+            waiting: None,
+            generation: job.generation,
+        };
+        let text = crate::transfer::overview(&job, &observation).join("\n");
+        assert!(text.contains("Processed: 2 / 100 files"), "{text}");
+        assert!(text.contains("Files: 40/s"), "{text}");
+        assert!(!text.contains("0 / 5000 bytes"), "{text}");
+        observation
+            .current_item
+            .as_mut()
+            .expect("current item")
+            .transferred = helm_api::WorkTotal::Known(2500);
+        let partial = crate::transfer::overview(&job, &observation).join("\n");
+        assert!(
+            partial.contains("Current file: 2500 / 5000 bytes (50%)"),
+            "{partial}"
+        );
+    }
+
+    #[test]
+    fn phase3_skipped_work_is_processed_without_a_failure_label() {
+        let mut skipped = job(
+            5,
+            JobState::CompletedWithErrors,
+            JobProgress {
+                items_done: 10,
+                items_total: 10,
+                bytes_done: 0,
+                bytes_total: 5000,
+                bytes_skipped: Some(5000),
+            },
+            0,
+        );
+        skipped.skipped = 10;
+        assert_eq!(crate::transfer::processed_bytes(&skipped), Some(5000));
+        assert_eq!(
+            crate::transfer::state_label(&skipped),
+            "Finished (10 skipped)"
+        );
+        skipped.progress.bytes_skipped = None;
+        assert_eq!(crate::transfer::processed_bytes(&skipped), None);
+        skipped.failure_count = 1;
+        assert_eq!(
+            crate::transfer::state_label(&skipped),
+            "CompletedWithErrors"
+        );
     }
 
     #[test]
@@ -347,6 +450,7 @@ mod tests {
             timing: helm_api::Timing {
                 elapsed: helm_api::ElapsedTime::Unavailable,
                 rate_bytes_per_sec: None,
+                rate_files_per_sec: None,
                 eta_ms: None,
             },
             waiting: None,

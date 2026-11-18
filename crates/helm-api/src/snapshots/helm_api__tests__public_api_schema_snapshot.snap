@@ -14562,6 +14562,16 @@ expression: rendered
           "format": "uint64",
           "minimum": 0.0
         },
+        "bytes_skipped": {
+          "description": "Planned byte work resolved by skipping; None for unavailable legacy facts.",
+          "default": null,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
         "bytes_total": {
           "type": "integer",
           "format": "uint64",
@@ -21780,6 +21790,15 @@ expression: rendered
           "minimum": 0.0
         },
         "rate_bytes_per_sec": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "rate_files_per_sec": {
+          "default": null,
           "type": [
             "integer",
             "null"

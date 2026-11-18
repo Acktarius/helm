@@ -42,6 +42,7 @@ mod plan;
 mod reverse;
 mod runner;
 mod undo;
+mod workers;
 
 pub use engine::{
     BackupCleanupFailure, BackupCleanupFailureKind, Clock, CurrentItem, ElapsedTime, Engine,

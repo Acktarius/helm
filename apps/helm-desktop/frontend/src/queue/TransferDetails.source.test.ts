@@ -35,7 +35,7 @@ describe("TransferDetails — two separately labelled tracks", () => {
   it("renders overall and current-file progressbars with distinct labels", () => {
     expect(component).toContain('role="progressbar"');
     expect(component).toMatch(/Overall progress|OVERALL/);
-    expect(component).toMatch(/Current file/);
+    expect(component).toMatch(/presented\(\)\.currentFile\.label/);
     const bars = component.match(/role="progressbar"/g) ?? [];
     expect(bars.length).toBeGreaterThanOrEqual(2);
   });

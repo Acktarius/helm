@@ -52,6 +52,61 @@ function observation(partial: Partial<Observation> = {}): Observation {
   };
 }
 
+describe("phase 3 small-file work", () => {
+  it("does not label a skipped move or delete as copied work", () => {
+    const obs = observation({ file_outcomes: { succeeded: 2, skipped: 1, failed: 0, pending: 0, split_known: true } });
+    expect(detailsPresentation(job("CompletedWithErrors", { verb: "move", skipped: 1 }), obs).outcomeCounts).toBe("2 moved · 1 skipped · 0 failed · 0 remaining");
+    expect(detailsPresentation(job("CompletedWithErrors", { verb: "delete", skipped: 1 }), obs).outcomeCounts).toBe("2 succeeded · 1 skipped · 0 failed · 0 remaining");
+  });
+  it("never gives a folder-only transfer a file percentage", () => {
+    const folders = job("Completed", { progress: { items_done: 2, items_total: 2, bytes_done: 0, bytes_total: 0 } });
+    const obs = observation({ phase: "Settled", unit: "Items", total: { Known: 2 }, current_item: null,
+      file_outcomes: { succeeded: 0, skipped: 0, failed: 0, pending: 0, split_known: true },
+    });
+    const view = detailsPresentation(folders, obs);
+    expect(view.currentFile.kind).toBe("omitted");
+    expect(view.currentFile.percent).toBeUndefined();
+  });
+
+  it("shows measured file rate and ETA for empty files without a byte rate", () => {
+    const running = job("Running", { progress: { items_done: 2, items_total: 100, bytes_done: 0, bytes_total: 0 } });
+    const obs = observation({ unit: "Items", total: { Known: 100 },
+      current_item: { path: "/dst/empty", total: { Known: 0 }, transferred: { Known: 0 } },
+      file_outcomes: { succeeded: 2, skipped: 0, failed: 0, pending: 98, split_known: true },
+      timing: { elapsed: { KnownMs: 500 }, rate_bytes_per_sec: null, rate_files_per_sec: 40, eta_ms: 2450 },
+    });
+    const view = detailsPresentation(running, obs);
+    expect(view.speed).toBe("40 files/s");
+    expect(view.currentFile.bytesText).toBe("2 of 100 files");
+    expect(view.remaining).toBe("About 2 sec");
+  });
+
+  it("shows file progress and job-owned rates for short files", () => {
+    // Two directory steps belong to item progress, not the file denominator.
+    const running = job("Running", { progress: { items_done: 4, items_total: 102, bytes_done: 10_000, bytes_total: 500_000 } });
+    const obs = observation({
+      total: { Known: 500_000 },
+      file_outcomes: { succeeded: 2, skipped: 0, failed: 0, pending: 98, split_known: true },
+      current_item: { path: "/dst/small.txt", total: { Known: 5_000 }, transferred: { Known: 0 } },
+      timing: { elapsed: { KnownMs: 500 }, rate_bytes_per_sec: 200_000, rate_files_per_sec: 40, eta_ms: 2450 },
+    });
+    const view = detailsPresentation(running, obs);
+    expect(view.currentFile.label).toBe("Files processed");
+    expect(view.currentFile.percent).toBe(2);
+    expect(view.currentFile.bytesText).toBe("2 of 100 files");
+    expect(view.speed).toBe(`${formatBytes(200_000)}/s · 40 files/s`);
+  });
+
+  it("includes skipped work without claiming it was copied", () => {
+    const skipped = job("CompletedWithErrors", { skipped: 100, progress: { items_done: 100, items_total: 100, bytes_done: 0, bytes_total: 500_000, bytes_skipped: 500_000 } });
+    const obs = observation({ total: { Known: 500_000 }, current_item: null });
+    expect(overallPercent(skipped, obs)).toBe(100);
+    const view = detailsPresentation(skipped, obs);
+    expect(view.stateLabel).toBe("Finished · 100 skipped");
+    expect(view.overall.bytesText).toContain("skipped");
+  });
+});
+
 describe("overall vs current-file percent — two tracks, two numbers", () => {
   it("derives each percent from its own Observation fields, and they differ on a discriminating fixture", () => {
     const running = job();

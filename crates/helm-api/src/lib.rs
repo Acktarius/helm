@@ -5479,6 +5479,9 @@ pub struct JobProgress {
     pub items_total: u64,
     pub bytes_done: u64,
     pub bytes_total: u64,
+    /// Planned byte work resolved by skipping; None for unavailable legacy facts.
+    #[serde(default)]
+    pub bytes_skipped: Option<u64>,
 }
 
 /// Facts captured for one side of a collision. None means unavailable.
@@ -5854,6 +5857,8 @@ pub struct Timing {
     pub elapsed: ElapsedTime,
     pub rate_bytes_per_sec: Option<u64>,
     pub eta_ms: Option<u64>,
+    #[serde(default)]
+    pub rate_files_per_sec: Option<u64>,
 }
 
 /// The engine-owned observation snapshot: route, phase and work-total facts
@@ -8710,6 +8715,7 @@ mod tests {
                     items_total: 10,
                     bytes_done: 4096,
                     bytes_total: 40960,
+                    bytes_skipped: Some(0),
                 },
                 generation: 9,
                 failure_count: 0,
@@ -8763,6 +8769,7 @@ mod tests {
                         items_total: 4,
                         bytes_done: 1024,
                         bytes_total: 4096,
+                        bytes_skipped: Some(0),
                     },
                     generation: 3,
                     failure_count: 0,
@@ -8820,6 +8827,7 @@ mod tests {
                 timing: Timing {
                     elapsed: ElapsedTime::KnownMs(1_500),
                     rate_bytes_per_sec: Some(2_048),
+                    rate_files_per_sec: None,
                     eta_ms: Some(750),
                 },
                 waiting: None,
@@ -9452,6 +9460,7 @@ mod tests {
                 items_total: 10,
                 bytes_done: 4096,
                 bytes_total: 40960,
+                bytes_skipped: Some(0),
             },
             generation: 17,
             failure_count: 2,
