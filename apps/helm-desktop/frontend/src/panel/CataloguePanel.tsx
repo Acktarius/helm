@@ -15,6 +15,7 @@
 import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js";
 
 import { ContextMenu } from "../context-menu/ContextMenu";
+import { catalogueKeyAction, moveCatalogueKeyCursor, registerCatalogueKeys, type CatalogueKeyAction } from "./catalogueKeys";
 import type { CoreCommandGateway } from "../coreCommandGateway";
 import type {
   CatalogueMount,
@@ -46,7 +47,6 @@ import {
   createCatalogueController,
   discoveryPresentation,
   type CatalogueControllerDeps,
-  moveCatalogueCursor,
   nearbyFooter,
   resolveCatalogueCursor,
   shareRowAriaLabel,
@@ -309,21 +309,6 @@ export function CataloguePanel(props: CataloguePanelProps) {
     void controller.commitFilter(value, props.route).then(routeChanged).catch(fail);
   }
 
-  function moveCursor(delta: number): void {
-    if (props.route.kind === "server") {
-      const list = serverShares();
-      const index = list.findIndex((share) => share.address === cursor());
-      const next = list[Math.min(list.length - 1, Math.max(0, (index < 0 ? 0 : index) + delta))];
-      if (next) { setCursor(next.address); focusRowById(next.address); }
-      return;
-    }
-    const next = moveCatalogueCursor(rows(), cursor(), delta);
-    if (next == null) return;
-    setCursor(next);
-    focusRowById(next);
-    void controller.setCursor(next).catch(fail);
-  }
-
   function closeMenu(): void {
     const id = returnFocusId;
     setMenuId(null);
@@ -340,7 +325,14 @@ export function CataloguePanel(props: CataloguePanelProps) {
     else if (outcome.kind === "navigated") await routeChanged();
     else if (outcome.kind === "choose-mount") props.onChooseMount(props.side, row, outcome.candidates);
     else if (outcome.kind === "connect-setup") {
-      props.onNetworkLocation({ ...defaultSftpNetworkLocationDraft(), host: row.host });
+      // A row backed by exactly one saved connection opens with that
+      // connection's own user, port and folder (review 2026-11-19, NW2).
+      const saved = row.saved_nicknames.length === 1 ? row.saved_nicknames[0] : undefined;
+      props.onNetworkLocation({
+        ...defaultSftpNetworkLocationDraft(),
+        host: row.host,
+        ...(saved ? { savedNickname: saved } : {}),
+      });
     } else if (outcome.kind === "unsupported") {
       setDetailId(row.id);
     }
@@ -447,6 +439,48 @@ export function CataloguePanel(props: CataloguePanelProps) {
     return items;
   }
 
+  const cursorIds = (): string[] =>
+    props.route.kind === "server"
+      ? serverShares().map((share) => share.address)
+      : rows().map((row) => row.id);
+
+  /** Focus the cursor row, or the list itself when it has no rows. */
+  function focusList(): void {
+    const id = cursor() ?? cursorIds()[0] ?? null;
+    if (id == null) { root?.focus(); return; }
+    if (cursor() == null) setCursor(id);
+    queueMicrotask(() => focusRowById(id));
+  }
+
+  /**
+   * One list action, from a key pressed inside the list or handed over by
+   * the shell while this pane is active (review 2026-11-19, NW3).
+   */
+  function runKeyAction(action: CatalogueKeyAction): void {
+    if (action === "back") {
+      if (props.route.kind === "server") props.onBack();
+      return;
+    }
+    if (action === "activate") {
+      const id = cursor() ?? cursorIds()[0] ?? null;
+      if (props.route.kind === "server") {
+        const share = serverShares().find((item) => item.address === id);
+        if (share) openShare(share);
+      } else {
+        const row = rows().find((item) => item.id === id);
+        if (row) activate(row);
+      }
+      return;
+    }
+    const next = moveCatalogueKeyCursor(cursorIds(), cursor(), action);
+    if (next == null) { root?.focus(); return; }
+    setCursor(next);
+    queueMicrotask(() => focusRowById(next));
+    if (props.route.kind !== "server") void controller.setCursor(next).catch(fail);
+  }
+
+  onCleanup(registerCatalogueKeys(props.side, { run: runKeyAction, focus: focusList }));
+
   function onKeyDown(event: KeyboardEvent): void {
     if (event.target instanceof HTMLInputElement) return;
     if (event.target instanceof HTMLButtonElement
@@ -465,19 +499,9 @@ export function CataloguePanel(props: CataloguePanelProps) {
     if (event.key === "Escape" && errorsOpen()) {
       event.preventDefault(); event.stopPropagation(); setErrorsOpen(false); return;
     }
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      event.preventDefault(); event.stopPropagation(); moveCursor(event.key === "ArrowDown" ? 1 : -1); return;
-    }
-    if (event.key === "Enter") {
-      event.preventDefault(); event.stopPropagation();
-      if (props.route.kind === "server") {
-        const share = serverShares().find((item) => item.address === cursor());
-        if (share) openShare(share);
-      } else {
-        const row = rows().find((item) => item.id === cursor());
-        if (row) activate(row);
-      }
-      return;
+    const action = catalogueKeyAction(event);
+    if (action != null) {
+      event.preventDefault(); event.stopPropagation(); runKeyAction(action); return;
     }
     if (event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey)) {
       event.preventDefault(); event.stopPropagation();
@@ -530,6 +554,7 @@ export function CataloguePanel(props: CataloguePanelProps) {
       ref={root}
       data-testid={`catalogue-${props.side}`}
       data-route-kind={props.route.kind}
+      tabIndex={-1}
       onKeyDown={onKeyDown}
     >
       <header class="catalogue__header">

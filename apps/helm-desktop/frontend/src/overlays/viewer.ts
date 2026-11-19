@@ -7,6 +7,7 @@
  * the viewer autorun still asserts with.
  */
 import type { PaneSide } from "../generated/api";
+import { focusCatalogue } from "../panel/catalogueKeys";
 import { paneRowsTestId } from "../panel/paneTestIds";
 
 /**
@@ -48,5 +49,8 @@ export function focusPaneRows(side: PaneSide, root: ParentNode = document): void
   const el = root.querySelector<HTMLElement>(
     `[data-testid="${paneRowsTestId(side)}"]`,
   );
-  el?.focus();
+  // A pane showing the Network list has no file rows; its list takes the
+  // focus instead of leaving it on the page body (review 2026-11-19, NW3).
+  if (el != null) el.focus();
+  else focusCatalogue(side);
 }

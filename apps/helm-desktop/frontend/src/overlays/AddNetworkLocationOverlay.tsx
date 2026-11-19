@@ -601,6 +601,19 @@ export function AddNetworkLocationOverlay(
                 </p>
               )}
             </Show>
+            {/* A failed, settled attempt always offers the way back (NW1). */}
+            <Show when={surface()?.connectionFailure && !snap().attempt?.pending}>
+              <div class="shell-overlay__actions">
+                <button
+                  type="button"
+                  class="shell-overlay__btn shell-overlay__btn--primary"
+                  data-testid="network-location-connect-failure-back"
+                  onClick={abortAuth}
+                >
+                  Back
+                </button>
+              </div>
+            </Show>
             <Show when={surface()?.folderDenied}>
               {(denied) => (
                 <>

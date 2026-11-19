@@ -190,6 +190,7 @@ import {
   type NetworkingAutorunObservation,
 } from "./networking-autorun";
 import { dismissViewer, focusPaneRows, VIEW_WINDOW_LEN } from "./overlays/viewer";
+import { routeCatalogueKey } from "./panel/catalogueKeys";
 import { FilePanel, type RowActivateTarget } from "./panel/FilePanel";
 import { CataloguePanel, type OpenTarget } from "./panel/CataloguePanel.tsx";
 import { UnavailablePanel } from "./panel/UnavailablePanel";
@@ -4966,7 +4967,21 @@ function App(props: AppProps) {
   });
   const commandKeyHold = new CommandKeyHold();
   async function onKeyDown(event: KeyboardEvent) {
-    const list = event.target instanceof HTMLElement && event.target.matches(".panel__scroller[data-source-id]") ? event.target : null;
+    // The active pane shows the Network list: its navigation keys belong to
+    // that list even when focus sits on the page body. Without this they went
+    // to core and answered "this action requires a file route" (NW3). A key
+    // pressed on a button or field keeps its own meaning.
+    const keyTarget = event.target;
+    if (
+      activeCatalogueRouteKind() != null &&
+      !shouldSuppressChords(overlayChordState()) &&
+      !(keyTarget instanceof HTMLElement && keyTarget.closest("button, a, input, select, textarea, [contenteditable]") != null) &&
+      routeCatalogueKey(resolveActiveSide(), event)
+    ) {
+      event.preventDefault();
+      return;
+    }
+    const list =event.target instanceof HTMLElement && event.target.matches(".panel__scroller[data-source-id]") ? event.target : null;
     const candidate = list ? filenameSearchInput(event, filenameSearchMode(), list.dataset.searchActive === "true") : null;
     const searchTarget = list && candidate ? { pane: list.dataset.pane as PaneSide, tab: Number(list.dataset.tab), source_id: Number(list.dataset.sourceId) } : null;
     if (candidate) event.preventDefault();

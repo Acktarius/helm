@@ -121,11 +121,12 @@ describe("server share view", () => {
 
 describe("stable keyboard focus", () => {
   it("routes arrow keys, Enter, Shift+F10 and Escape through the stable row id", () => {
-    expect(panel).toContain("moveCatalogueCursor(");
+    // Arrows, Home/End, Enter and Backspace are named in catalogueKeys.ts
+    // (unit-tested there) so the shell can hand them over too (NW3).
+    expect(panel).toContain("catalogueKeyAction(event)");
+    expect(panel).toContain("moveCatalogueKeyCursor(");
+    expect(panel).toContain("registerCatalogueKeys(props.side");
     expect(panel).toContain("resolveCatalogueCursor(");
-    expect(panel).toContain('event.key === "ArrowDown"');
-    expect(panel).toContain('event.key === "ArrowUp"');
-    expect(panel).toContain('event.key === "Enter"');
     expect(panel).toContain('event.key === "F10" && event.shiftKey');
     expect(panel).toContain('event.key === "ContextMenu"');
     expect(panel).toContain('event.key === "Escape"');

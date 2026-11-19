@@ -335,6 +335,11 @@ export function createAddNetworkLocationDialogController(
   let announcement = "";
   const savedNickname =
     initialDraft.intent === "edit" ? initialDraft.savedNickname : undefined;
+  /** Saved SFTP record a plain connect draft was opened from, if any. */
+  const connectPrefillNickname =
+    initialDraft.intent !== "edit" && initialDraft.type === "sftp"
+      ? initialDraft.savedNickname
+      : undefined;
   /** Stable record id an edit draft addresses; null for a new record. */
   const savedId =
     initialDraft.intent === "edit" ? initialDraft.savedId : undefined;
@@ -777,6 +782,32 @@ export function createAddNetworkLocationDialogController(
       if (!save) draft = { ...draft, auto_reconnect: false };
     },
     loadSaved: async () => {
+      // A connect draft opened from a saved SFTP row names the record it came
+      // from. Take that record's user, port and folder: the row itself only
+      // knows the host, which opened the form on port 22 with no user
+      // (review 2026-11-19, NW2). A record that is gone leaves the draft as is.
+      if (connectPrefillNickname && deps.connections.refresh) {
+        try {
+          await deps.connections.refresh();
+          const record = deps.connections.snapshot?.()?.connections.find(
+            (entry) =>
+              entry.kind !== "smb" &&
+              entry.nickname === connectPrefillNickname &&
+              entry.host === draft.host,
+          );
+          if (alive && record && draft.type === "sftp") {
+            draft = {
+              ...draft,
+              port: record.port,
+              username: record.username,
+              remote_root: record.remote_root ?? "/",
+            };
+          }
+        } catch {
+          // Prefill is a convenience; the editor still works without it.
+        }
+        return;
+      }
       if ((!savedId && !savedNickname) || !deps.connections.refresh) return;
       saving = true;
       try {
@@ -921,6 +952,11 @@ export function createAddNetworkLocationDialogController(
       // step so the poll cannot immediately re-open it.
       attemptAuthDismissed = true;
       attemptPasswordTried = false;
+      // A settled attempt has nothing left to show but its failure. Leaving
+      // it up put the dialog on a "Connecting · Finished" step with no
+      // buttons that Escape could not close (review 2026-11-19, NW1), so the
+      // editor comes back; the next connect starts a fresh attempt.
+      if (attemptObservation()?.pending !== true) attemptDismissed = true;
       deps.connections.abortHostKey?.();
       deps.connections.abortPassword?.();
       formError = null;
