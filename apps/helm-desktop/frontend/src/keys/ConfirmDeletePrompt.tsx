@@ -23,6 +23,8 @@
  *   "Enter" would mean two different things depending on where focus had got
  *   to. For the same reason the Enter handler steps aside when a button really
  *   is focused (a Tab-and-Enter user), leaving the native activation to speak.
+ * - Left/Right cycle the action buttons in display order, starting from the
+ *   default Delete action when focus is still on the dialog or target list.
  * - The scrolling target region is a Tab stop, so the arrow keys can reach the
  *   rest of a long list. Chords are suppressed while this is open
  *   (`overlays/suppress.ts`), so those arrows cannot also drive the panes.
@@ -95,6 +97,22 @@ export function ConfirmDeletePrompt(props: ConfirmDeletePromptProps) {
   }
 
   function onKeyDown(event: KeyboardEvent) {
+    if (
+      (event.key === "ArrowLeft" || event.key === "ArrowRight") &&
+      !event.ctrlKey && !event.altKey && !event.metaKey && !event.isComposing
+    ) {
+      const buttons = Array.from(dialogRef?.querySelectorAll<HTMLButtonElement>(
+        ".shell-overlay__actions button:not(:disabled)",
+      ) ?? []);
+      if (buttons.length === 0) return;
+      const focused = buttons.indexOf(document.activeElement as HTMLButtonElement);
+      const current = focused === -1 ? buttons.length - 1 : focused;
+      const direction = event.key === "ArrowLeft" ? -1 : 1;
+      event.preventDefault();
+      event.stopPropagation();
+      buttons[(current + direction + buttons.length) % buttons.length]?.focus();
+      return;
+    }
     if (event.key !== "Enter") {
       return;
     }
@@ -125,7 +143,7 @@ export function ConfirmDeletePrompt(props: ConfirmDeletePromptProps) {
       <header class="shell-overlay__header">
         <h2 class="shell-overlay__title">{wording().title}</h2>
         <p class="confirm-delete__warning">{wording().warning}</p>
-        <p class="shell-overlay__hint">Enter to delete, Esc to cancel.</p>
+        <p class="shell-overlay__hint">Left/Right to choose, Enter to activate, Esc to cancel.</p>
       </header>
       <div
         class="shell-overlay__body"

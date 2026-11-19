@@ -16,6 +16,7 @@
 - [x] 3.1 Run affected Rust/frontend tests, format/lint, API generation and native release builds; record exact results and downstream coverage.
 - [x] 3.2 Complete CLI and native desktop product loops, retain receipts, update docs/specs, and commit the implementation.
 - [ ] 3.3 Once every acceptance check passes, archive the change, perform ADR judgment, and commit the archive.
+- [x] 3.4 Follow up on F8 feedback: reproduce and fix arrow navigation between delete-confirmation actions; verify native Cancel/permanent/trash outcomes and update the desktop build.
 
 ## Product loop outcome
 
@@ -27,3 +28,8 @@ structured e2e receipt. Native Undo setup uses the real shared Rename API; a
 pre-existing inline-editor readiness case is recorded separately, not claimed
 fixed. Storage-cold verification and archive remain pending. Main specs have
 been synced; do not archive or mark the entire phase complete before task 2.4.
+
+F8 follow-up: 67 focused tests and the updated native Windows build pass.
+Actual arrow/Enter Cancel, permanent-delete and trash outcomes are recorded
+in the report's delete-keyboard-result.json receipt. No headless contract
+changed in this follow-up; shared deletion semantics remain in core.

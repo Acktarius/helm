@@ -1051,6 +1051,11 @@ use Left/Right, Home/End, Backspace/Delete to edit, and Ctrl+U to clear the path
 Other jobs keep running while the request is open. Desktop pane drops and paste
 transfers retain their direct submission behavior.
 
+In a delete confirmation, Left/Right cycles through the action buttons. From
+the initial focus, Left selects **Delete permanently** on a trash prompt;
+another Left selects **Cancel**. Enter activates the focused action and Esc
+cancels. Tab still reaches the target list, where Up/Down scroll long contents.
+
 Both delete confirmations can be turned off independently in Settings → General
 ("Ask before sending to the trash" / "Ask before a permanent (non-trash)
 delete"). One case always asks regardless of that setting: an item the OS

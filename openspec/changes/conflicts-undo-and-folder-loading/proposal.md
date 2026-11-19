@@ -10,6 +10,7 @@ Audit Phase 5 found that conflict questions leave keyboard focus in the file pan
 - Expose short, truthful Windows Undo reasons and suppress unavailable keyboard activation using the shared status query. Keep strong identity requirements; do not infer safe reversal from size/time.
 - Prevent window-only refreshes from pairing a new listing source with old chrome; verify initial reading/count/full sorted reveal and path coherence.
 - Record native large-directory measurements, distinguishing process-cold starts from proven storage-cold reads.
+- Follow-up from F8 feedback: cycle delete-confirmation actions with Left/Right while preserving native Enter, Escape and target-list scrolling.
 
 ## Capabilities
 
@@ -24,6 +25,7 @@ None.
 - `operation-undo`: concise unavailable reasons without weakening inverse guards.
 - `file-panel`: publish matching path and rows across listing-source changes.
 - `frontend-api`: additive conditional answer/availability and bounded chrome source identity.
+- `desktop-config-ui`: arrow navigation between trash/permanent-delete confirmation actions.
 
 ## Impact
 

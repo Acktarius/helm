@@ -13,6 +13,7 @@ Preserve durable job ownership, modeless pane access and bounded frontend state.
 - Keep unsupported Windows rename/trash Undo unavailable, with short recovery guidance. Query authoritative Undo status before shell activation regardless of binding, and consume unavailable activation without submitting file.undo. Ready activation still uses the registered command.
 - Add optional source identity to bounded pane chrome. A full pair must agree on source; a hot-path window crossing sources rereads chrome before publishing. This avoids refreshing chrome on every streaming update while preventing old breadcrumbs/new rows. Retry incoherent pairs a bounded number of times.
 - Reuse existing deterministic DOM/FakeVfs tests and native CDP drivers. Record actual bytes/order/path effects. Describe cache state honestly: a fresh process is not proof of a cold disk.
+- Delete-confirmation follow-up: keep initial dialog focus and its existing Enter default. Left/Right cycles enabled action buttons relative to Delete in display order, without answering. Focused buttons retain native Enter activation; vertical keys still scroll the target list.
 
 ## Risks / Trade-offs
 
