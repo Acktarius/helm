@@ -4050,6 +4050,7 @@ img.row__icon {
   align-items: center;
   gap: var(--space-1);
   min-width: 0;
+  max-width: 100%;
   overflow: hidden;
   color: var(--text-secondary);
   text-overflow: ellipsis;
@@ -4382,7 +4383,16 @@ img.row__icon {
 /* ---- hybrid conflict card ---- */
 
 .conflict-card {
-  border-top: 1px solid var(--border-strong);
+  position: fixed;
+  z-index: 40;
+  right: var(--space-3);
+  bottom: calc(var(--control-height) * 2 + var(--space-3));
+  width: min(42rem, calc(100vw - var(--space-3) * 2));
+  max-height: min(65vh, calc(100vh - var(--control-height) * 3));
+  overflow: auto;
+  box-sizing: border-box;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
   background: var(--surface-raised);
   padding: var(--space-3);
   display: flex;

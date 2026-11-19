@@ -368,6 +368,16 @@ effects and their counts. A Move whose copy landed but source removal failed
 has no safe item Retry. A stale displayed answer is refused; inspect the new
 question before answering again.
 
+`--on-conflict overwrite-older` and `queue resolve --decision overwrite-older
+[--all]` use the same core policy. For regular-file copy/move collisions with
+known provider timestamps, only strictly older destinations are replaced.
+Equal/newer destinations are skipped; unavailable timestamps or unsupported
+types never authorize replacement. Each collision is checked again by the
+worker, including after apply-to-all or queue recovery. `queue show` reports
+whether this answer is available for the current question. New decision values
+require the updated CLI/TUI/desktop when reopening that queue; existing values
+retain their meaning.
+
 To inspect and answer in one engine lifetime, keep `helm-cli workspace --root
 /tmp/src --queue /tmp/demo-queue` running and use its stdin directives. With
 real source `/tmp/src/a.txt` and existing destination directory `/tmp/dst`, this

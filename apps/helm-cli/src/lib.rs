@@ -846,6 +846,8 @@ pub enum CliConflictPolicy {
     Ask,
     /// Replace the existing destination.
     Overwrite,
+    /// Replace only regular files whose destination timestamp is older.
+    OverwriteOlder,
     /// Leave it alone and record the item as skipped.
     Skip,
     /// Write beside it under a derived name (`a.txt` → `a (2).txt`).
@@ -860,6 +862,7 @@ impl From<CliConflictPolicy> for ConflictPolicy {
         match policy {
             CliConflictPolicy::Ask => ConflictPolicy::Ask,
             CliConflictPolicy::Overwrite => ConflictPolicy::Overwrite,
+            CliConflictPolicy::OverwriteOlder => ConflictPolicy::OverwriteOlder,
             CliConflictPolicy::Skip => ConflictPolicy::Skip,
             CliConflictPolicy::Rename => ConflictPolicy::Rename,
             CliConflictPolicy::Fail => ConflictPolicy::Fail,
@@ -871,12 +874,12 @@ impl From<CliConflictPolicy> for ConflictPolicy {
 ///
 /// Mirrors [`helm_api::ConflictDecision`], which is deliberately *not*
 /// [`ConflictPolicy`]: `ask` is not an answer, and a type that could carry it
-/// would let a caller resolve a parked job by parking it again. So this enum
-/// has four variants where [`CliConflictPolicy`] has five, and there is no
+/// would let a caller resolve a parked job by parking it again. There is no
 /// default — a resolution nobody stated is a resolution nobody made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum CliConflictDecision {
     Overwrite,
+    OverwriteOlder,
     Skip,
     Rename,
     Fail,
@@ -886,6 +889,7 @@ impl From<CliConflictDecision> for ConflictDecision {
     fn from(decision: CliConflictDecision) -> Self {
         match decision {
             CliConflictDecision::Overwrite => ConflictDecision::Overwrite,
+            CliConflictDecision::OverwriteOlder => ConflictDecision::OverwriteOlder,
             CliConflictDecision::Skip => ConflictDecision::Skip,
             CliConflictDecision::Rename => ConflictDecision::Rename,
             CliConflictDecision::Fail => ConflictDecision::Fail,

@@ -518,7 +518,7 @@ fn execute_pack_members_inner(items: &[PlanItem], ctx: &ItemContext<'_>) -> Exec
     }
 
     if let Some(found) = occupant(ctx.provider, &target) {
-        match resolve(ctx, &target, found) {
+        match resolve(ctx, &target, found, None) {
             Resolution::Proceed => overwrite = true,
             Resolution::Skip => return Executed::Skipped,
             Resolution::Park(found) => return Executed::Parked(found),
@@ -662,7 +662,7 @@ fn execute_create_file(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
 
     if let Some(found) = occupant(ctx.provider, &target) {
         let occupied_by_directory = matches!(found.existing, FileType::Dir);
-        match resolve(ctx, &target, found) {
+        match resolve(ctx, &target, found, None) {
             Resolution::Skip => return Executed::Skipped,
             Resolution::Park(found) => return Executed::Parked(found),
             Resolution::Refuse => {
@@ -936,9 +936,31 @@ enum Resolution {
     Refuse,
 }
 
-fn resolve(ctx: &ItemContext<'_>, target: &VPath, found: Collision) -> Resolution {
+fn resolve(
+    ctx: &ItemContext<'_>,
+    target: &VPath,
+    found: Collision,
+    source: Option<&VPath>,
+) -> Resolution {
     match ctx.policy {
         ConflictPolicy::Overwrite => Resolution::Proceed,
+        ConflictPolicy::OverwriteOlder => {
+            // Re-read on the worker for every collision, including after an
+            // apply-to-all answer or journal recovery. Unknown is not older.
+            let facts = source.and_then(|source| {
+                let incoming = ctx.provider.metadata(source).ok()?;
+                let existing = ctx.provider.metadata(target).ok()?;
+                if incoming.file_type != FileType::File || existing.file_type != FileType::File {
+                    return None;
+                }
+                Some((incoming.mtime?, existing.mtime?))
+            });
+            match facts {
+                Some((incoming, existing)) if existing < incoming => Resolution::Proceed,
+                Some(_) => Resolution::Skip,
+                None => Resolution::Refuse,
+            }
+        }
         ConflictPolicy::Skip => Resolution::Skip,
         ConflictPolicy::Ask => Resolution::Park(found),
         ConflictPolicy::Fail => {
@@ -1006,7 +1028,7 @@ fn execute_create_dir(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
     // collision, including another directory. The user asked for a *new* one.
     if let Some(found) = occupant(ctx.provider, item.target()) {
         let occupied_by_directory = matches!(found.existing, FileType::Dir);
-        return match resolve(ctx, item.target(), found) {
+        return match resolve(ctx, item.target(), found, None) {
             Resolution::Skip => Executed::Skipped,
             Resolution::Park(found) => Executed::Parked(found),
             Resolution::Refuse => Executed::ConflictFailed(VfsError::AlreadyExists {
@@ -1082,7 +1104,7 @@ fn execute_ensure_dir(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
         },
         // A *file* in the way cannot be satisfied without destroying it, so it
         // goes through the policy like any other collision.
-        Some(found) => match resolve(ctx, item.target(), found) {
+        Some(found) => match resolve(ctx, item.target(), found, None) {
             Resolution::Skip => Executed::Skipped,
             Resolution::Park(found) => Executed::Parked(found),
             Resolution::Refuse => Executed::ConflictFailed(VfsError::AlreadyExists {
@@ -1386,7 +1408,7 @@ fn settle_collision(
     beside_no_replace: bool,
     allow_no_replace_fallback: bool,
 ) -> Executed {
-    match resolve(ctx, target, found) {
+    match resolve(ctx, target, found, Some(source)) {
         Resolution::Proceed => {
             publish_copy(ctx, source, target, true, false, allow_no_replace_fallback)
         }
@@ -1828,7 +1850,7 @@ fn execute_move(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
                 Err(errors) => Executed::RetryableScanFailed(errors),
             };
         }
-        match resolve(ctx, &target, found) {
+        match resolve(ctx, &target, found, Some(source)) {
             Resolution::Proceed => overwrite = true,
             Resolution::Skip => return Executed::Skipped,
             Resolution::Park(found) => return Executed::Parked(found),
@@ -1882,10 +1904,7 @@ fn execute_move(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
                     identity,
                 }),
                 None => mutations.push(ItemMutation::Irreversible {
-                    reason: format!(
-                        "provider relocated {} but did not return a stable entry identity",
-                        source.display()
-                    ),
+                    reason: "Move/rename Undo is unavailable on this provider".to_owned(),
                 }),
             }
             Executed::Done {

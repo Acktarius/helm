@@ -112,6 +112,10 @@ impl Workspace {
             });
 
         Ok(PaneChromeSnapshot {
+            source_id: Some(find_session.map_or_else(
+                || tab.file().map(|file| file.session().source_id()),
+                |session| Ok(session.source_id()),
+            )?),
             path: VPathRepr::from(path.display()),
             breadcrumbs: breadcrumbs(
                 &path,

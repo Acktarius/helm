@@ -197,10 +197,18 @@ export function auditFilePanelChromeWiring(panelSource: string, orchestratorSour
   const navigation = compact(callableBody(controller, "navigatePaneBreadcrumb"));
   if (!navigation.includes("{Navigate:{path:target}}") || navigation.includes("split(")) issues.push("navigation must preserve the typed target without parsing");
 
-  const hotPath = compact(returnedMethodBody(orchestrator, "createFilePanelSortOrchestrator", "fetchWindow"));
+  const hotBody = returnedMethodBody(orchestrator, "createFilePanelSortOrchestrator", "fetchWindow");
+  const hotPath = compact(hotBody);
+  const hotTree = parse("hot.ts", `async function hot() ${hotBody}`, ts.ScriptKind.TS);
+  const sourceGuards = nodes(hotTree).filter((node): node is ts.IfStatement => ts.isIfStatement(node)
+    && compact(node.expression.getText(hotTree)) === "!matchingPanelSource(chrome,result.window)");
+  const projectionCalls = nodes(hotTree).filter((node): node is ts.CallExpression => ts.isCallExpression(node)
+    && node.expression.getText(hotTree) === "fetchPanelProjection");
+  const guardedProjection = projectionCalls.length === 1 && sourceGuards.length === 1
+    && nodes(sourceGuards[0]!.thenStatement).includes(projectionCalls[0]!);
   if (!hotPath.includes("fetchPanelWindow(options.queryCore,tab,request)")
-    || hotPath.includes("fetchPanelProjection") || hotPath.includes("options.queryCore(")) {
-    issues.push("production scroll method must delegate only to the one-window loader");
+    || !guardedProjection || hotPath.includes("options.queryCore(")) {
+    issues.push("production scroll method must use one window except for a guarded listing-source transition");
   }
   return issues;
 }

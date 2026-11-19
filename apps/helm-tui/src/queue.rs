@@ -40,6 +40,7 @@ pub(crate) fn conflict_job_command(job: &JobInfo, key: char) -> Option<Command> 
     }
     let decision = match key {
         'o' | '1' => ConflictDecision::Overwrite,
+        'u' | '5' => ConflictDecision::OverwriteOlder,
         's' | '2' => ConflictDecision::Skip,
         'r' | '3' => ConflictDecision::Rename,
         'f' | '4' => ConflictDecision::Fail,
@@ -48,6 +49,7 @@ pub(crate) fn conflict_job_command(job: &JobInfo, key: char) -> Option<Command> 
     if let Some(helm_api::ParkedDecisions::Collision(choices)) = &job.decisions {
         let available = match decision {
             ConflictDecision::Overwrite => &choices.overwrite,
+            ConflictDecision::OverwriteOlder => choices.overwrite_older.as_ref()?,
             ConflictDecision::Skip => &choices.skip,
             ConflictDecision::Rename => &choices.rename,
             ConflictDecision::Fail => &choices.fail,
@@ -55,6 +57,8 @@ pub(crate) fn conflict_job_command(job: &JobInfo, key: char) -> Option<Command> 
         if *available != helm_api::DecisionAvailability::Available {
             return None;
         }
+    } else if decision == ConflictDecision::OverwriteOlder {
+        return None;
     }
     Some(Command::ResolveConflict {
         job: job.id,

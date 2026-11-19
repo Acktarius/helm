@@ -2,6 +2,11 @@
 //!
 //! Versioned Command / Query / Event contract for all frontends.
 //!
+//! Phase 5 adds OverwriteOlder policy/decision values and optional collision
+//! availability and pane source identity. Existing values/journals remain
+//! readable; queues using the new enum value require matching updated clients.
+//! This extends API v2 / crate 0.2.0 without a new negotiation constant.
+//!
 //! # Favorites interchange compatibility (favorites-import-export)
 //!
 //! Bounded import preview, apply, cancellation and export extend API v2 /
@@ -5016,6 +5021,10 @@ pub enum SavedFolderState {
 /// lifecycle deliberately remain in the exact [`WindowResult`] being rendered.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PaneChromeSnapshot {
+    /// Listing/find source identity paired with WindowResult.source_id.
+    /// Absent only in legacy projections; never a listing generation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_id: Option<u64>,
     /// Full logical path, not a provider-relative listing-session path. In
     /// [`ListingKind::FindResults`] mode this stays the tab's real directory
     /// (the listing underneath the overlay).
@@ -5254,6 +5263,8 @@ pub enum ConflictPolicy {
     Ask,
     /// Replace the existing destination.
     Overwrite,
+    /// Replace a regular file only when the destination is strictly older.
+    OverwriteOlder,
     /// Leave it alone and record the item as skipped.
     Skip,
     /// Write beside it under a deterministically derived name.
@@ -5270,6 +5281,7 @@ pub enum ConflictPolicy {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum ConflictDecision {
     Overwrite,
+    OverwriteOlder,
     Skip,
     Rename,
     Fail,
@@ -5298,6 +5310,9 @@ pub enum DecisionAvailability {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ConflictDecisions {
     pub overwrite: DecisionAvailability,
+    /// Absent from older observations, which cannot offer this decision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overwrite_older: Option<DecisionAvailability>,
     pub skip: DecisionAvailability,
     pub rename: DecisionAvailability,
     pub fail: DecisionAvailability,
@@ -5435,6 +5450,7 @@ impl ConflictDecision {
     pub fn as_policy(self) -> ConflictPolicy {
         match self {
             Self::Overwrite => ConflictPolicy::Overwrite,
+            Self::OverwriteOlder => ConflictPolicy::OverwriteOlder,
             Self::Skip => ConflictPolicy::Skip,
             Self::Rename => ConflictPolicy::Rename,
             Self::Fail => ConflictPolicy::Fail,
@@ -8672,6 +8688,7 @@ quick_search: None,
                 },
             }),
             query_result_pane_chrome: QueryResult::PaneChrome(PaneChromeSnapshot {
+                source_id: None,
                 path: VPathRepr::from("/docs"),
                 breadcrumbs: vec![BreadcrumbItem {
                     label: "/".into(),
@@ -9657,6 +9674,15 @@ quick_search: None,
             serde_json::from_str::<ConflictDecision>("\"Ask\"").is_err(),
             "`Ask` must not even deserialise into a decision"
         );
+    }
+
+    #[test]
+    fn phase5_overwrite_older_is_a_serializable_conditional_policy() {
+        let decision: ConflictDecision =
+            serde_json::from_str("\"OverwriteOlder\"").expect("conditional answer");
+        let policy: ConflictPolicy =
+            serde_json::from_str("\"OverwriteOlder\"").expect("conditional policy");
+        assert_eq!(decision.as_policy(), policy);
     }
 
     /// Every job command and query is plain data with no process-local

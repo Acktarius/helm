@@ -46,17 +46,27 @@ export async function fetchPanelProjection(
   tab: number,
   request: WindowRequest,
 ): Promise<{ tab: number; chrome: PaneChromeSnapshot; window: WindowResult }> {
-  const [chromeResult, windowResult] = await Promise.all([
-    queryCore({ PaneChrome: { tab } }),
-    queryCore({ ListWindow: { tab, offset: request.offset, len: request.len } }),
-  ]);
-  if (!("PaneChrome" in chromeResult)) {
-    throw new Error(`expected a PaneChrome result, got ${Object.keys(chromeResult)[0]}`);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const [chromeResult, windowResult] = await Promise.all([
+      queryCore({ PaneChrome: { tab } }),
+      queryCore({ ListWindow: { tab, offset: request.offset, len: request.len } }),
+    ]);
+    if (!("PaneChrome" in chromeResult)) {
+      throw new Error(`expected a PaneChrome result, got ${Object.keys(chromeResult)[0]}`);
+    }
+    if (!("Window" in windowResult)) {
+      throw new Error(`expected a Window result, got ${Object.keys(windowResult)[0]}`);
+    }
+    if (matchingPanelSource(chromeResult.PaneChrome, windowResult.Window)) {
+      return { tab, chrome: chromeResult.PaneChrome, window: windowResult.Window };
+    }
   }
-  if (!("Window" in windowResult)) {
-    throw new Error(`expected a Window result, got ${Object.keys(windowResult)[0]}`);
-  }
-  return { tab, chrome: chromeResult.PaneChrome, window: windowResult.Window };
+  throw new Error("Folder changed while reading its display; retrying on the next update");
+}
+
+/** Legacy chrome has no source; current core always supplies it. */
+export function matchingPanelSource(chrome: PaneChromeSnapshot, window: WindowResult): boolean {
+  return chrome.source_id == null || chrome.source_id === window.source_id;
 }
 
 /** Scroll/stream hot path: exactly one bounded ListWindow query. */

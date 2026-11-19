@@ -1,4 +1,4 @@
-import type { UndoInfo } from "../generated/api";
+import type { Query, QueryResult, UndoInfo } from "../generated/api";
 
 export interface UndoPresentation {
   enabled: boolean;
@@ -42,4 +42,22 @@ export function undoPresentation(undo: UndoInfo | undefined): UndoPresentation {
 
 export function canActivateUndo(undo: UndoInfo | undefined): boolean {
   return undo?.state === "Ready";
+}
+
+/** The resolved command, including custom bindings, shares button readiness. */
+export async function suppressUnavailableUndo(
+  id: string,
+  query: (query: Query) => Promise<QueryResult>,
+  explain: (text: string) => void,
+): Promise<boolean> {
+  if (id !== "file.undo") return false;
+  try {
+    const result = await query("Undo");
+    if (!("Undo" in result)) throw new Error("Missing Undo status");
+    if (canActivateUndo(result.Undo)) return false;
+    explain(undoPresentation(result.Undo).explanation);
+  } catch {
+    explain("Undo status is unavailable; try again");
+  }
+  return true;
 }

@@ -240,9 +240,17 @@ struct ConflictDialog {
 
 impl ConflictDialog {
     fn available(&self, decision: ConflictDecision) -> bool {
+        if decision == ConflictDecision::OverwriteOlder && self.decisions.is_none() {
+            return false;
+        }
         self.decisions.as_ref().is_none_or(|choices| {
             let choice = match decision {
                 ConflictDecision::Overwrite => &choices.overwrite,
+                ConflictDecision::OverwriteOlder => {
+                    return choices.overwrite_older.as_ref().is_some_and(|choice| {
+                        matches!(choice, helm_api::DecisionAvailability::Available)
+                    })
+                }
                 ConflictDecision::Skip => &choices.skip,
                 ConflictDecision::Rename => &choices.rename,
                 ConflictDecision::Fail => &choices.fail,
@@ -257,6 +265,7 @@ impl ConflictDialog {
             2 => self.available(ConflictDecision::Overwrite),
             3 => self.available(ConflictDecision::Rename),
             4 => self.available(ConflictDecision::Fail),
+            5 => self.available(ConflictDecision::OverwriteOlder),
             _ => true,
         }
     }
@@ -7034,9 +7043,9 @@ impl App {
             }
             KeyCode::Tab | KeyCode::BackTab => {
                 if let Some(dialog) = &mut self.conflict_dialog {
-                    for _ in 0..5 {
+                    for _ in 0..6 {
                         dialog.focus =
-                            (dialog.focus + if event.code == KeyCode::Tab { 1 } else { 4 }) % 5;
+                            (dialog.focus + if event.code == KeyCode::Tab { 1 } else { 5 }) % 6;
                         if dialog.focus_available(dialog.focus) {
                             break;
                         }
@@ -7053,6 +7062,7 @@ impl App {
                             2 => Some(ConflictDecision::Overwrite),
                             3 => Some(ConflictDecision::Rename),
                             4 => Some(ConflictDecision::Fail),
+                            5 => Some(ConflictDecision::OverwriteOlder),
                             _ => None,
                         });
                 decision.map_or(FeedOutcome::Ignored, |decision| {
@@ -7061,6 +7071,9 @@ impl App {
             }
             KeyCode::Char('o') | KeyCode::Char('1') => {
                 self.resolve_conflict(job, ConflictDecision::Overwrite)
+            }
+            KeyCode::Char('u') | KeyCode::Char('5') => {
+                self.resolve_conflict(job, ConflictDecision::OverwriteOlder)
             }
             KeyCode::Char('s') | KeyCode::Char('2') => {
                 self.resolve_conflict(job, ConflictDecision::Skip)
@@ -7692,6 +7705,8 @@ impl App {
                 choice(0, "Esc Keep", "Esc Keep"),
                 Span::raw(" "),
                 choice(2, "o/1 Overwrite", "1 Overwrite"),
+                Span::raw(" "),
+                choice(5, "u/5 Older", "5 Older"),
             ])),
             Rect::new(outer.x, outer.bottom() - 2, width, 1),
         );
@@ -28525,7 +28540,7 @@ theme = \"dark\"
     #[test]
     fn conflict_dialog_all_shortcuts_drive_real_work_and_pin_sibling_jobs() {
         use crossterm::event::{KeyCode, KeyEvent};
-        for key in ['o', '1', 's', '2', 'r', '3', 'f', '4'] {
+        for key in ['o', '1', 'u', '5', 's', '2', 'r', '3', 'f', '4'] {
             let root = tempfile::tempdir().expect("root");
             let destination = root.path().join("destination");
             let queue = root.path().join("queue");
@@ -28539,6 +28554,18 @@ theme = \"dark\"
             std::fs::write(&target, b"chosen old").expect("target");
             std::fs::write(&sibling_source, b"other new").expect("sibling");
             std::fs::write(&sibling_target, b"other old").expect("sibling target");
+            if matches!(key, 'u' | '5') {
+                for (path, seconds) in [(&source, 1_700_000_100), (&target, 1_700_000_000)] {
+                    std::fs::File::options()
+                        .write(true)
+                        .open(path)
+                        .expect("time fixture")
+                        .set_times(std::fs::FileTimes::new().set_modified(
+                            std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds),
+                        ))
+                        .expect("set modification time");
+                }
+            }
             let mut app = crate::test_support::open_isolated_app_with_queue(root.path(), &queue);
             let id = submit_copy_job(&app, &source, &destination);
             wait_for_job(&app, id, |s| s == JobState::AwaitingDecision);
@@ -28564,7 +28591,7 @@ theme = \"dark\"
             );
             let terminal = wait_for_job(&app, id, JobState::is_terminal);
             match key {
-                'o' | '1' => {
+                'o' | '1' | 'u' | '5' => {
                     assert_eq!(terminal.state, JobState::Completed);
                     assert_eq!(std::fs::read(&target).expect("overwrite"), b"chosen new");
                 }

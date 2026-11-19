@@ -31,10 +31,12 @@ async function mount(failure: boolean, dispatch?: (command: Command) => Promise<
   dispose = render(() => createComponent(QueueConflictCard, { get job() { return queue.jobs().find((j) => j.id === queue.focusedConflictId()) ?? null; }, queue }), host);
   return { host, pane, queue, job, sent };
 }
-it.each([false, true])("6.4 automatic presentation keeps pane keys usable and Escape/dismiss does not decide (failure=%s)", async (failure) => {
+it.each([false, true])("phase5 automatic presentation focuses Skip while pane access and dismissal remain available (failure=%s)", async (failure) => {
   const { host, pane, queue, job, sent } = await mount(failure);
-  expect(document.activeElement).toBe(pane);
+  await Promise.resolve();
+  expect(document.activeElement).toBe(host.querySelector('[data-decision="Skip"]'));
   expect(host.querySelector('[role="dialog"]')?.getAttribute("aria-modal")).toBe("false");
+  pane.focus();
   query.mockResolvedValue({ ChordResolution: { Command: { id: "cursor.down", args: {} } } }); execute.mockResolvedValue(undefined);
   const resolver = new ChordResolver();
   const noop = () => {};
@@ -52,6 +54,80 @@ it.each([false, true])("6.4 automatic presentation keeps pane keys usable and Es
   const action = host.querySelector<HTMLButtonElement>('[data-decision="Skip"]')!; action.click();
   await vi.waitFor(() => expect(sent).toHaveLength(1));
 });
+
+it("phase5 cycles Tab locally, answers by letter, and restores focus only while owned", async () => {
+  const { host, pane, sent } = await mount(false);
+  await Promise.resolve();
+  const controls = [...host.querySelectorAll<HTMLButtonElement | HTMLInputElement>("button, input")];
+  controls.at(-1)!.focus();
+  expect(document.activeElement).toBe(controls.at(-1));
+  const tab = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
+  controls.at(-1)!.dispatchEvent(tab);
+  expect(tab.defaultPrevented).toBe(true);
+  expect(document.activeElement).toBe(controls[0]);
+  controls[0]!.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true }));
+  expect(document.activeElement).toBe(controls.at(-1));
+  controls[0]!.dispatchEvent(new KeyboardEvent("keydown", { key: "o", bubbles: true, cancelable: true }));
+  await vi.waitFor(() => expect(sent).toHaveLength(1));
+  expect(sent[0]).toEqual({ ResolveConflict: { job: 4, expected_generation: 10, decision: "Overwrite", apply_to_all: false } });
+  await vi.waitFor(() => expect(document.activeElement).toBe(pane));
+});
+
+it("phase5 Skip all sends one job-scoped answer and dismissal preserves outside focus", async () => {
+  const { host, pane, queue, sent } = await mount(false);
+  await Promise.resolve();
+  pane.focus();
+  host.querySelector<HTMLButtonElement>('[aria-label="Dismiss conflict card"]')!.click();
+  await Promise.resolve();
+  expect(document.activeElement).toBe(pane);
+  queue.reopenConflict(4);
+  await Promise.resolve();
+  [...host.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent?.startsWith("Skip all"))!.click();
+  await vi.waitFor(() => expect(sent).toHaveLength(1));
+  expect(sent[0]).toEqual({ ResolveConflict: { job: 4, expected_generation: 10, decision: "Skip", apply_to_all: true } });
+});
+it("phase5 an existing modal keeps focus when a conflict arrives", async () => {
+  const dialog = document.createElement("dialog"); dialog.setAttribute("open", "");
+  const input = document.createElement("input"); dialog.append(input); document.body.append(dialog);
+  const { host } = await mount(false);
+  input.focus(); await Promise.resolve();
+  expect(document.activeElement).toBe(input);
+  expect(host.querySelector('.conflict-card')).not.toBeNull();
+});
+it("phase5 successive questions retain the original focus return target", async () => {
+  const pane = document.createElement("button"); document.body.append(pane); pane.focus();
+  const first = parked(false);
+  const [shown, setShown] = createSignal<JobInfo | null>(first);
+  const queue = createQueueStore({ query: async () => ({ Jobs: [first] }), dispatch: async () => null });
+  await queue.refreshJobs();
+  const host = document.createElement("div"); document.body.append(host);
+  dispose = render(() => createComponent(QueueConflictCard, { get job() { return shown(); }, queue }), host);
+  await Promise.resolve();
+  expect(document.activeElement).toBe(host.querySelector('[data-decision="Skip"]'));
+  setShown({ ...first, generation: 11, parked_on: { ...first.parked_on!, target: "/out/next" } });
+  await Promise.resolve();
+  expect(document.activeElement).toBe(host.querySelector('[data-decision="Skip"]'));
+  setShown(null);
+  await vi.waitFor(() => expect(document.activeElement).toBe(pane));
+});
+it("phase5 card owns browser accelerators without forwarding file commands", async () => {
+  const { host, sent } = await mount(false); await Promise.resolve();
+  const skip = host.querySelector<HTMLButtonElement>('[data-decision="Skip"]')!;
+  for (const options of [{ key: "F5" }, { key: "r", ctrlKey: true }]) {
+    const event = new KeyboardEvent("keydown", { ...options, bubbles: true, cancelable: true });
+    skip.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+  }
+  expect(sent).toEqual([]);
+});
+it("phase5 a conflict takes focus after its opening transfer dialog closes", async () => {
+  const transfer = document.createElement("dialog"); transfer.className = "transfer-request";
+  transfer.setAttribute("open", ""); document.body.append(transfer);
+  const { host, pane } = await mount(false); await Promise.resolve();
+  expect(document.activeElement).toBe(pane);
+  transfer.remove();
+  await vi.waitFor(() => expect(document.activeElement).toBe(host.querySelector('[data-decision="Skip"]')));
+});
 it("6.4 ordinary answers stay pending once and report refusal on the original question", async () => {
   let refuse!: (reason: Error) => void;
   const { host, sent } = await mount(false, () => new Promise((_resolve, reject) => { refuse = reject; }));
@@ -62,12 +138,13 @@ it("6.4 ordinary answers stay pending once and report refusal on the original qu
   expect(sent).toHaveLength(1);
 });
 it("6.4 real editable name events cannot feed workspace chords", async () => {
-  const job = parked(false); job.decisions = { Collision: { skip: "Available", overwrite: "Available", rename: "Available", fail: "Available", supplied_name: "Available" } };
+  const job = parked(false); job.decisions = { Collision: { skip: "Available", overwrite: "Available", overwrite_older: null, rename: "Available", fail: "Available", supplied_name: "Available" } };
   const [shown] = createSignal(job); const sent: Command[] = [];
   const queue = createQueueStore({ query: async () => ({ Jobs: [job] }), dispatch: async (c) => { sent.push(c); return null; } });
   await queue.refreshJobs();
   const host = document.createElement("div"); document.body.append(host);
   dispose = render(() => createComponent(QueueConflictCard, { get job() { return shown(); }, queue }), host);
+  expect(host.querySelector('[data-decision="OverwriteOlder"]')).toBeNull();
   [...host.querySelectorAll("button")].find((b) => b.textContent === "Use another name")!.click();
   const input = host.querySelector<HTMLInputElement>('input[aria-label="Replacement name"]')!;
   await Promise.resolve();

@@ -2,14 +2,18 @@
  * Hybrid conflict card — one focused park at a time.
  * Dismiss sends no ResolveConflict; decisions + apply-to-all do.
  */
-import { For, Show, createMemo, createSignal } from "solid-js";
+import { For, Show, createMemo, createSignal, onCleanup, onMount } from "solid-js";
 
 import type { ConflictDecision, FailureDecision, JobInfo } from "../generated/api";
+import { claimsBrowserAccelerator } from "../keys/keyboardRoute";
 import { formatConflictBody } from "./conflict";
 import { CollisionComparison } from "./CollisionComparison";
 import { FailureQuestion } from "./FailureQuestion";
 
-const DECISIONS: ConflictDecision[] = ["Skip", "Overwrite", "Rename", "Fail"];
+const DECISIONS: ConflictDecision[] = ["Skip", "Overwrite", "OverwriteOlder", "Rename", "Fail"];
+const LABELS: Record<ConflictDecision, string> = { Skip: "Skip", Overwrite: "Overwrite", OverwriteOlder: "Overwrite older", Rename: "Rename automatically", Fail: "Leave as error" };
+const ANSWER_KEYS: Record<string, string> = { s: "Skip", o: "Overwrite", u: "OverwriteOlder", r: "Rename", f: "Fail", a: "SkipAll", n: "Name" };
+const CHOICE_LABELS: Record<string, string> = { skip: "Skip", overwrite: "Overwrite", overwrite_older: "Overwrite older", rename: "Rename automatically", fail: "Leave as error", supplied_name: "Use another name" };
 
 export interface ConflictCardProps {
   job: JobInfo | null | undefined;
@@ -20,6 +24,9 @@ export interface ConflictCardProps {
 }
 
 export function ConflictCard(props: ConflictCardProps) {
+  // Keep the return target across replacement questions. A button from the
+  // previous question is disconnected when the next question closes.
+  let returnFocus: HTMLElement | undefined;
   // Poll responses are new objects. Only a different question owns a new form.
   const observation = createMemo(() => props.job?.state === "AwaitingDecision" && (props.job.parked_on || props.job.parked_failure) ? props.job : null,
     null, { equals: (a, b) => JSON.stringify([a?.id, a?.generation, a?.parked_on, a?.parked_failure, a?.decisions]) === JSON.stringify([b?.id, b?.generation, b?.parked_on, b?.parked_failure, b?.decisions]) });
@@ -27,6 +34,42 @@ export function ConflictCard(props: ConflictCardProps) {
   return (
     <Show when={observation()} keyed>
       {(job) => {
+        let card: HTMLDivElement | undefined;
+        let ownedFocus = false;
+        let transferObserver: MutationObserver | undefined;
+        const active = document.activeElement;
+        if (active instanceof HTMLElement && active !== document.body && !active.closest(".conflict-card")) returnFocus = active;
+        const focusDefault = () => {
+          if (card?.isConnected && !document.querySelector("dialog[open]")) {
+            (card.querySelector<HTMLElement>('[data-decision="Skip"]:not(:disabled)') ?? card).focus();
+          }
+        };
+        onMount(() => queueMicrotask(() => {
+          const dialog = document.querySelector("dialog[open]");
+          if (!dialog) { focusDefault(); return; }
+          if (!dialog.matches(".transfer-request")) return;
+          // A small job can park before its opening transfer dialog unmounts.
+          // Let that dialog close and restore pane focus before taking over.
+          transferObserver = new MutationObserver(() => {
+            if (dialog.isConnected && dialog.hasAttribute("open")) return;
+            transferObserver?.disconnect();
+            queueMicrotask(() => {
+              const active = document.activeElement;
+              if (active instanceof HTMLElement && active !== document.body && !active.closest("dialog, .conflict-card")) returnFocus = active;
+              focusDefault();
+            });
+          });
+          transferObserver.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["open"] });
+        }));
+        onCleanup(() => {
+          transferObserver?.disconnect();
+          const previousFocus = returnFocus;
+          const owned = ownedFocus && (document.activeElement === document.body || card?.contains(document.activeElement));
+          queueMicrotask(() => {
+            if (owned && previousFocus instanceof HTMLElement && previousFocus.isConnected
+              && (document.activeElement === document.body || card?.contains(document.activeElement))) previousFocus.focus();
+          });
+        });
         const [applyToAll, setApplyToAll] = createSignal(false);
         const [naming, setNaming] = createSignal(false);
         const [name, setName] = createSignal("");
@@ -34,32 +77,64 @@ export function ConflictCard(props: ConflictCardProps) {
         const [error, setError] = createSignal<string>();
         const collision = () => job.parked_on;
         const choices = job.decisions && "Collision" in job.decisions ? job.decisions.Collision : undefined;
-        const available = (decision: ConflictDecision) => !choices || choices[decision.toLowerCase() as "skip" | "overwrite" | "rename" | "fail"] === "Available";
+        const available = (decision: ConflictDecision) => !choices ? decision !== "OverwriteOlder"
+          : choices[decision === "OverwriteOlder" ? "overwrite_older" : decision.toLowerCase() as "skip" | "overwrite" | "rename" | "fail"] === "Available";
+        function keepFocusWhilePending() {
+          if (card?.contains(document.activeElement)) card.focus();
+        }
         async function useName() {
           if (busy() || !name() || !props.onResolveNamed) return;
+          keepFocusWhilePending();
           setBusy(true); setError(undefined);
           try { await props.onResolveNamed(name(), job); }
           catch (err) { setError(err instanceof Error ? err.message : String(err)); }
           finally { setBusy(false); }
         }
-        async function useDecision(decision: ConflictDecision) {
+        async function useDecision(decision: ConflictDecision, all = applyToAll()) {
           if (busy()) return;
+          keepFocusWhilePending();
           setBusy(true); setError(undefined);
-          try { await props.onResolve(decision, applyToAll(), job); }
+          try { await props.onResolve(decision, all, job); }
           catch (err) { setError(err instanceof Error ? err.message : String(err)); }
           finally { setBusy(false); }
         }
         return (
           <div
             class="conflict-card"
+            ref={card}
+            tabindex="-1"
             role="dialog"
             aria-modal="false"
             aria-label={job.parked_failure ? "Failure decision" : "Conflict decision"}
             data-job-id={job.id}
+            onFocusIn={() => { ownedFocus = true; }}
+            onFocusOut={event => {
+              // Disabling a pending button may drop focus to body. A real
+              // move to another control gives ownership away immediately.
+              if (event.relatedTarget instanceof Node && !card?.contains(event.relatedTarget)) ownedFocus = false;
+            }}
             onKeyDown={(e) => {
-              // Only keys owned by the focused card. Tab remains native focus travel.
-              if (["Escape", "Enter", "Tab", " "].includes(e.key)) e.stopPropagation();
-              if (e.key === "Escape" && !e.isComposing) { e.preventDefault(); props.onDismiss(); }
+              e.stopPropagation();
+              if (claimsBrowserAccelerator(e)) e.preventDefault();
+              if (e.isComposing) return;
+              if (e.key === "Escape") { e.preventDefault(); props.onDismiss(); return; }
+              if (e.key === "Tab") {
+                const controls = [...e.currentTarget.querySelectorAll<HTMLElement>('button, input, [tabindex]')]
+                  .filter(control => control.tabIndex >= 0 && !control.matches(":disabled"));
+                const first = controls[0]; const last = controls.at(-1);
+                if (e.shiftKey ? document.activeElement === first : document.activeElement === last) {
+                  e.preventDefault(); (e.shiftKey ? last : first)?.focus();
+                }
+                return;
+              }
+              if (e.target instanceof HTMLInputElement && e.target.type !== "checkbox") return;
+              if (e.repeat || e.ctrlKey || e.altKey || e.metaKey || naming()) return;
+              const answer = ANSWER_KEYS[e.key.toLowerCase()];
+              if (answer) {
+                const selector = answer === "SkipAll" ? '[data-skip-all]' : answer === "Name" ? '[data-name-choice]' : `[data-decision="${answer}"]`;
+                const button = e.currentTarget.querySelector<HTMLButtonElement>(selector);
+                if (button && !button.disabled) { e.preventDefault(); button.click(); }
+              }
             }}
           >
             <header class="conflict-card__header">
@@ -78,7 +153,7 @@ export function ConflictCard(props: ConflictCardProps) {
             <Show when={collision()}>{(facts) => <CollisionComparison collision={facts()} />}</Show>
             <For each={choices ? Object.entries(choices) : []}>{([decision, choice]) =>
               <Show when={choice !== "Available"}>
-                <p class="conflict-card__body">{decision === "supplied_name" ? "Supplied name" : decision}: {typeof choice === "object" ? choice.Unavailable.reason : "Unavailable"}</p>
+                <p class="conflict-card__body">{CHOICE_LABELS[decision] ?? decision}: {choice != null && typeof choice === "object" ? choice.Unavailable.reason : "Unavailable"}</p>
               </Show>
             }</For>
             <Show when={naming()} fallback={<>
@@ -102,14 +177,18 @@ export function ConflictCard(props: ConflictCardProps) {
                     aria-busy={busy()}
                     onClick={() => void useDecision(decision)}
                   >
-                    {decision}
+                    {LABELS[decision]}
                   </button>
                 )}
               </For>
+              <Show when={available("Skip")}>
+                <button type="button" class="conflict-card__btn" data-skip-all disabled={busy()} onClick={() => void useDecision("Skip", true)}>Skip all</button>
+              </Show>
               <Show when={choices?.supplied_name === "Available" && props.onResolveNamed}>
-                <button type="button" class="conflict-card__btn" disabled={busy()} onClick={() => { setApplyToAll(false); setNaming(true); }}>Use another name</button>
+                <button type="button" class="conflict-card__btn" data-name-choice disabled={busy()} onClick={() => { setApplyToAll(false); setNaming(true); }}>Use another name</button>
               </Show>
             </div>
+            <p class="conflict-card__body">S Skip · A Skip all · O Overwrite · U Overwrite older · R Rename · N Name · F Leave as error · Esc Dismiss</p>
             </>}>
               <label class="conflict-card__name">Replacement name
                 <input class="name-prompt__input" aria-label="Replacement name" value={name()} disabled={busy()}
@@ -126,7 +205,7 @@ export function ConflictCard(props: ConflictCardProps) {
             </Show>
             <Show when={error()}>{(text) => <p class="conflict-card__body" role="alert">{text()}</p>}</Show>
             </>}>
-              <FailureQuestion job={job} onResolve={props.onResolveFailure} />
+              <FailureQuestion job={job} onResolve={props.onResolveFailure} onPending={keepFocusWhilePending} />
             </Show>
           </div>
         );

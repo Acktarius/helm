@@ -123,7 +123,8 @@ fn breadcrumbs_include_root_and_cumulative_typed_targets_and_shape_has_no_listin
             "provider_kind",
             "provider_label",
             "sort_direction",
-            "sort_key"
+            "sort_key",
+            "source_id"
         ]
     );
     fn assert_no_listing_fields(value: &serde_json::Value) {
@@ -145,6 +146,31 @@ fn breadcrumbs_include_root_and_cumulative_typed_targets_and_shape_has_no_listin
     }
     assert_no_listing_fields(&json);
     assert!(!json.to_string().contains("row-that-must-not-leak"));
+}
+
+#[test]
+fn phase5_pane_chrome_source_changes_with_navigation_and_matches_its_window() {
+    let mut workspace = fake_workspace();
+    let tab = workspace.column(PaneSide::Left).active().id();
+    let old = workspace.pane_chrome(tab).expect("initial chrome");
+    workspace
+        .navigate(PaneSide::Left, vp("/alpha/deep"))
+        .expect("navigate");
+    let new = workspace.pane_chrome(tab).expect("navigated chrome");
+    assert_ne!(old.source_id, new.source_id);
+    assert_eq!(
+        new.source_id,
+        Some(
+            workspace
+                .column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file tab")
+                .session()
+                .query_window(0, 1)
+                .source_id
+        )
+    );
 }
 
 struct CountingProbe {

@@ -10,6 +10,7 @@ const ACTIONS: [FailureDecision, string, "retry" | "skip" | "skip_all" | "abort"
 export function FailureQuestion(props: {
   job: JobInfo;
   onResolve?: (decision: FailureDecision, observed: JobInfo) => Promise<void>;
+  onPending?: () => void;
 }) {
   const observation = createMemo(() => props.job.state === "AwaitingDecision" && props.job.parked_failure ? props.job : null,
     null, { equals: (a, b) => JSON.stringify([a?.id, a?.generation, a?.parked_failure, a?.decisions]) === JSON.stringify([b?.id, b?.generation, b?.parked_failure, b?.decisions]) });
@@ -20,6 +21,7 @@ export function FailureQuestion(props: {
     const [error, setError] = createSignal<string>();
     async function answer(decision: FailureDecision) {
       if (busy() || !props.onResolve) return;
+      props.onPending?.();
       setBusy(true); setError(undefined);
       try { await props.onResolve(decision, job); }
       catch (err) { setError(err instanceof Error ? err.message : String(err)); }

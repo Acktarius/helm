@@ -1,0 +1,29 @@
+## 1. Conflict behavior
+
+- [x] 1.1 Reproduce focus, Tab, Escape and source/chrome gaps with failing regression tests.
+- [x] 1.2 Implement the modeless bounded conflict overlay, safe default, answer keys, Skip all, focus return and Operations Escape; verify queue DOM and layout checks.
+- [x] 1.3 Add OverwriteOlder in the API/engine and every frontend, with fresh timestamp/type checks and journal-safe apply-to-all; verify FakeVfs cases and CLI file contents.
+
+## 2. Undo and listing coherence
+
+- [x] 2.1 Keep unsupported Windows inverse operations unavailable with concise reasons and no shell keyboard submission; verify status, DOM and native rename/trash behavior.
+- [x] 2.2 Publish matching chrome and window source identities while retaining the same-source hot path; verify overtaken navigation and streaming tests.
+- [x] 2.3 Measure native initial/open/refresh behavior on the large read-only source and record count, sorted reveal, bounded rows, breadcrumb coherence and cache conditions.
+- [ ] 2.4 Obtain a proven storage-cold S:/Archive baseline after restart or verified cache eviction and record enumeration versus UI timing; do not substitute a warm/process-cold run.
+
+## 3. Delivery
+
+- [x] 3.1 Run affected Rust/frontend tests, format/lint, API generation and native release builds; record exact results and downstream coverage.
+- [x] 3.2 Complete CLI and native desktop product loops, retain receipts, update docs/specs, and commit the implementation.
+- [ ] 3.3 Once every acceptance check passes, archive the change, perform ADR judgment, and commit the archive.
+
+## Product loop outcome
+
+CLI and native Windows desktop loops passed on the final release builds. File
+contents, zero unavailable-Undo submissions, retained folders and coherent
+source/path observations are recorded in
+[the report](../../../docs/reports/ux-audit-2026-11-19-phase5/README.md) and its
+structured e2e receipt. Native Undo setup uses the real shared Rename API; a
+pre-existing inline-editor readiness case is recorded separately, not claimed
+fixed. Storage-cold verification and archive remain pending. Main specs have
+been synced; do not archive or mark the entire phase complete before task 2.4.

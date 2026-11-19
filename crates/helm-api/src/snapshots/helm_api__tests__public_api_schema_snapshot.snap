@@ -4061,6 +4061,7 @@ expression: rendered
       "type": "string",
       "enum": [
         "Overwrite",
+        "OverwriteOlder",
         "Skip",
         "Rename",
         "Fail"
@@ -4082,6 +4083,17 @@ expression: rendered
         },
         "overwrite": {
           "$ref": "#/definitions/DecisionAvailability"
+        },
+        "overwrite_older": {
+          "description": "Absent from older observations, which cannot offer this decision.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/DecisionAvailability"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "rename": {
           "$ref": "#/definitions/DecisionAvailability"
@@ -4109,6 +4121,13 @@ expression: rendered
           "type": "string",
           "enum": [
             "Overwrite"
+          ]
+        },
+        {
+          "description": "Replace a regular file only when the destination is strictly older.",
+          "type": "string",
+          "enum": [
+            "OverwriteOlder"
           ]
         },
         {
@@ -15858,6 +15877,15 @@ expression: rendered
         },
         "sort_key": {
           "$ref": "#/definitions/SortKey"
+        },
+        "source_id": {
+          "description": "Listing/find source identity paired with WindowResult.source_id. Absent only in legacy projections; never a listing generation.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
         }
       }
     },

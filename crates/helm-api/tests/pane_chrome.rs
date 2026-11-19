@@ -8,6 +8,7 @@ use helm_api::{
 #[test]
 fn pane_chrome_dto_round_trips_as_bounded_metadata_only() {
     let snapshot = PaneChromeSnapshot {
+        source_id: None,
         path: VPathRepr::from("/one"),
         breadcrumbs: vec![
             BreadcrumbItem {
@@ -56,6 +57,7 @@ fn pane_chrome_query_and_result_round_trip_on_the_wire() {
         available_bytes: 3 * 1024 * 1024,
     };
     let snapshot = PaneChromeSnapshot {
+        source_id: Some(71),
         path: VPathRepr::from("/opaque/background"),
         breadcrumbs: vec![BreadcrumbItem {
             label: "/".into(),
@@ -77,6 +79,7 @@ fn pane_chrome_query_and_result_round_trip_on_the_wire() {
         result_json,
         serde_json::json!({
             "PaneChrome": {
+                "source_id": 71,
                 "path": "/opaque/background",
                 "breadcrumbs": [{"label": "/", "target": "/"}],
                 "provider_kind": "Virtual",

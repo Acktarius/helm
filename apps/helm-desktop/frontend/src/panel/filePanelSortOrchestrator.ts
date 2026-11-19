@@ -1,6 +1,6 @@
 import type { AddressedOutcome, CoreCommandGateway } from "../coreCommandGateway";
 import type { PaneChromeSnapshot, PaneSide, SortKey, WindowResult, WorkspaceSnapshot } from "../generated/api";
-import { cancelPaneListing, fetchPaneChrome, fetchPanelProjection, fetchPanelWindow, historyBackPane, navigatePaneBreadcrumb, refreshPane, sortPaneByHeader, type CoreQuery, type PaneChromeActionIntent } from "./paneChromeController";
+import { cancelPaneListing, fetchPaneChrome, fetchPanelProjection, fetchPanelWindow, historyBackPane, matchingPanelSource, navigatePaneBreadcrumb, refreshPane, sortPaneByHeader, type CoreQuery, type PaneChromeActionIntent } from "./paneChromeController";
 import { viewLength } from "./parentEntry";
 import type { WindowRequest } from "./window";
 
@@ -62,7 +62,8 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
         // A newer capacity revision supersedes this result. Its queued query
         // will publish the newer cache snapshot instead.
         if (revision === latestCapacityRevision()) {
-          options.publishChrome?.(tab, result.chrome);
+          const window = options.window?.();
+          if (!window || matchingPanelSource(result.chrome, window)) options.publishChrome?.(tab, result.chrome);
         }
         settleCapacityThrough(revision);
       }
@@ -158,6 +159,16 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
         options.recordRoundtrip?.(now() - started);
         const chrome = options.chrome?.();
         if (seq === windowSequence && tab === options.tab() && result.tab === options.tab() && chrome != null) {
+          if (!matchingPanelSource(chrome, result.window)) {
+            const fullSequence = ++sequence;
+            const projection = await fetchPanelProjection(options.queryCore, tab, held);
+            if (seq === windowSequence && tab === options.tab()) {
+              // A source transition owns chrome and rows together. Ordinary
+              // same-source streaming still uses the single-window path.
+              publish(fullSequence, tab, held, projection);
+            }
+            return;
+          }
           options.publish({ tab: result.tab, chrome, window: result.window }, held, false);
         }
       } catch (error) { failWindow(seq, tab, error); }

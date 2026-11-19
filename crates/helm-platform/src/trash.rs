@@ -41,7 +41,8 @@ use thiserror::Error;
 
 const TRASH_RECEIPT_VERSION: u16 = 1;
 const MAX_UNAVAILABLE_REASON_BYTES: usize = 256;
-const WINDOWS_TRASH_UNDO_UNAVAILABLE: &str = "native trash moved the item, but exact safe programmatic restore is unavailable on Windows; recover it through the Recycle Bin";
+const WINDOWS_TRASH_UNDO_UNAVAILABLE: &str =
+    "Undo is unavailable here; restore this item from the Recycle Bin";
 static NEXT_FAKE_BACKEND_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1956,7 +1957,7 @@ mod tests {
         };
 
         assert!(
-            reason.contains("exact safe programmatic restore is unavailable"),
+            reason.contains("Undo is unavailable"),
             "reason must explain why Helm cannot undo: {reason}"
         );
         assert!(
@@ -1964,7 +1965,7 @@ mod tests {
             "reason must point to manual recovery: {reason}"
         );
         assert!(
-            reason.len() <= MAX_UNAVAILABLE_REASON_BYTES,
+            reason.len() <= 90 && reason.len() <= MAX_UNAVAILABLE_REASON_BYTES,
             "reason must remain bounded: {reason}"
         );
     }

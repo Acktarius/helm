@@ -548,7 +548,12 @@ function JobPanelOpen(props: JobPanelProps) {
   }
 
   return (
-    <aside id="job-panel" class="job-panel" aria-label="Operations" style={{ height: `${heightPx()}px` }}>
+    <aside id="job-panel" class="job-panel" aria-label="Operations" style={{ height: `${heightPx()}px` }}
+      onKeyDown={event => {
+        if (event.key === "Escape" && !event.isComposing) {
+          event.preventDefault(); event.stopPropagation(); props.onClose();
+        }
+      }}>
       <div
         class="job-panel__resize-handle"
         role="separator"

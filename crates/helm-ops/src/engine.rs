@@ -4807,13 +4807,29 @@ fn conflict_availability(
             return unavailable("derived Rename cannot retarget this directory's planned descendants; supply a name instead");
         }
     }
-    if decision == Some(ConflictDecision::Overwrite)
-        && record
-            .parked_on
-            .as_ref()
-            .is_some_and(|parked| parked.collision.existing == helm_vfs::FileType::Dir)
+    if matches!(
+        decision,
+        Some(ConflictDecision::Overwrite | ConflictDecision::OverwriteOlder)
+    ) && record
+        .parked_on
+        .as_ref()
+        .is_some_and(|parked| parked.collision.existing == helm_vfs::FileType::Dir)
     {
         return unavailable("this operation cannot replace an existing directory");
+    }
+    if decision == Some(ConflictDecision::OverwriteOlder) {
+        let comparable = matches!(item.action(), ItemAction::CopyFile | ItemAction::MoveEntry)
+            && record.parked_on.as_ref().is_some_and(|parked| {
+                let facts = &parked.collision;
+                [&facts.incoming, &facts.observed].into_iter().all(|side| {
+                    side.as_ref().is_some_and(|side| {
+                        side.kind == helm_api::FileInformationKind::File && side.modified.is_some()
+                    })
+                })
+            });
+        if !comparable {
+            return unavailable("Overwrite older needs modification times for two regular files");
+        }
     }
     DecisionAvailability::Available
 }
@@ -4832,6 +4848,11 @@ fn internal_move_stage(record: &JobRecord, index: usize) -> bool {
 fn conflict_decisions(record: &JobRecord, index: usize) -> ConflictDecisions {
     ConflictDecisions {
         overwrite: conflict_availability(record, index, Some(ConflictDecision::Overwrite)),
+        overwrite_older: Some(conflict_availability(
+            record,
+            index,
+            Some(ConflictDecision::OverwriteOlder),
+        )),
         skip: conflict_availability(record, index, Some(ConflictDecision::Skip)),
         rename: conflict_availability(record, index, Some(ConflictDecision::Rename)),
         fail: conflict_availability(record, index, Some(ConflictDecision::Fail)),

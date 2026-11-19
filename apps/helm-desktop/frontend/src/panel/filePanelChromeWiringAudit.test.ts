@@ -37,6 +37,9 @@ describe("FilePanel breadcrumb/location production AST audit", () => {
   it("retains hot-path window query mutations", () => {
     expect(audit(panel, unit.replace('fetchPanelWindow(options.queryCore, tab, request)', 'fetchPanelProjection(options.queryCore, tab, request)'))).not.toEqual([]);
   });
+  it("allows a full projection only at a source transition", () => {
+    expect(audit(panel, unit.replace("!matchingPanelSource(chrome, result.window)", "true"))).not.toEqual([]);
+  });
   it("pins every live FilePanel window trigger to the local window-only route", () => {
     expect(audit(panel.replace("await sortOrchestrator.fetchWindow(request);", "await sortOrchestrator.initial(request);"))).not.toEqual([]);
     expect(audit(panel.replace('onScroll={() => void fetchWindow()}', 'onScroll={() => void sortOrchestrator.initial(windowFor(currentViewport(), props.total))}'))).not.toEqual([]);

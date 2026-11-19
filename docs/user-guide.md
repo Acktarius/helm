@@ -1188,6 +1188,7 @@ recovered, queued, waiting for a decision). **History** is a separate
 newest-finished-first list of completed, cancelled, and failed work. Opening
 Queue never dumps you into old history; finishing the last job does not switch
 tabs. The drawer replaces the band while it is open.
+Escape closes the drawer while one of its controls has focus.
 
 **Details** is a separate dialog for that job — route, overall and current-file
 progress, timing, and bounded Files / Issues tabs. Close or Escape leaves the
@@ -1200,9 +1201,17 @@ Reopen it from the activity band's **Review**, or open **Queue**, find the job
 on **Active**, and choose **Review** or **Details**. A parked failure counts as
 awaiting a decision, even when its card is closed.
 
+On desktop the card floats above the workspace instead of reducing pane height.
+It focuses **Skip** when it opens; Enter activates that focused choice. Tab and
+Shift+Tab cycle its controls. While the card has focus, **S** skips, **A** skips
+all remaining collisions in this job, **O** overwrites, **U** overwrites older,
+**R** chooses an automatic name, **N** opens the name field, and **F** leaves the
+item as an error. Only available answers act. Letters remain normal text while
+editing a replacement name. Dismiss or click a pane to continue other work.
+
 A collision shows the incoming and existing paths, kinds, sizes and modification
 times when reported. Missing facts read **Unavailable**; directories are not
-recursively sized. Only the choices available for that item appear. **Rename**
+recursively sized. Only the choices available for that item appear. **Rename automatically**
 uses a derived name such as `report (2).txt`; **Use another name** lets you type
 one replacement basename, preserving its spaces. It must be a name, not a path:
 empty names, `.` / `..`, separators and provider-invalid names are refused.
@@ -1210,6 +1219,14 @@ Choose **Use name** to answer this collision only. There is no apply-to-all for
 a typed name, and an occupied alternative parks again without overwriting
 either occupant. The ordinary **Apply to all remaining in this job** applies
 only to later collisions in that job.
+
+**Overwrite older** applies only to regular-file copy/move collisions with known
+modification times. Helm rereads both sides for each collision and replaces only
+a strictly older destination. Equal or newer destinations are skipped; unknown
+times or unsupported types never authorize replacement. **Skip all** is an
+explicit shortcut for Skip with apply-to-all. **Leave as error** keeps the
+destination and reports this item as failed. In the TUI, **U** or **5** chooses
+Overwrite older when the current question supports it.
 
 For an item failure, Helm shows its reason and source/destination, with these
 choices when available:
@@ -1262,6 +1279,8 @@ change an already-accepted copy’s source or destination.
 global activity row run the same `file.undo` command. The row sits above the
 function-key bar and outside both panes. Hover or focus the arrow to see the
 pending action, the shortcut, or the reason undo is unavailable.
+An unavailable desktop shortcut shows that same explanation without submitting
+an Undo command. Text fields retain their ordinary editing Undo.
 
 Undo is workspace-global, not pane-owned. It targets the latest completed
 file job by submission order even if you switch panes, tabs, or frontends after
@@ -1284,6 +1303,11 @@ provider cannot prove the result; or Trash cannot restore the exact item.
 Permanent delete and trash that fell back to provider delete are never
 recoverable in Helm. A refusal preserves the current files and does not offer a
 force-overwrite path.
+
+Native Windows move/rename Undo remains unavailable where the provider lacks
+guarded relocation. Native Windows trash must be restored through the **Recycle
+Bin**. The disabled Undo control explains these limits; successful rename or
+trash remains successful, and Helm does not substitute weaker safety checks.
 
 ## Archives
 

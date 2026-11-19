@@ -258,6 +258,7 @@ import {
 } from "./panel/cursorPreview";
 import { focusQuickFilter } from "./panel/quickFilterFocus";
 import { QueueConflictCard } from "./queue/QueueConflictCard";
+import { suppressUnavailableUndo } from "./queue/activityRow";
 import { JobPanel } from "./queue/JobPanel";
 import { ActivityRow } from "./queue/ActivityRow.tsx";
 import { TransferDetails } from "./queue/TransferDetails.tsx";
@@ -1394,7 +1395,7 @@ function App(props: AppProps) {
    * clipboard commands run on the shell's clipboard.
    */
   function captureShellAction(source: FileSource | null = renderedFileSource(resolveActiveSide())) {
-    return guardFedPaneDispatch(
+    const next = guardFedPaneDispatch(
       activeListingKind,
       (text) => setMessage(text),
       guardInitialReadDispatch(
@@ -1403,6 +1404,11 @@ function App(props: AppProps) {
         captureClipboardAction(source),
       ),
     );
+    return async (id: string) => {
+      if (id === "file.undo") setMessage(null);
+      if (await suppressUnavailableUndo(id, query, text => setMessage(text))) return true;
+      return next(id);
+    };
   }
   const resolver = new ChordResolver({
     captureShellAction: captureShellAction,
@@ -4373,7 +4379,8 @@ function App(props: AppProps) {
     pane?: ExecutedPane,
     options: { refresh?: boolean } = {},
   ) {
-    if (isClipboardCommand(id)) return;
+    // Undo owns its status feedback; its job events refresh affected panes.
+    if (isClipboardCommand(id) || id === "file.undo") return;
     setMessage(null);
     // Any executed command may have moved the cursor or the selection, and so
     // what a permanent delete would resolve to. The chord path witnesses this
