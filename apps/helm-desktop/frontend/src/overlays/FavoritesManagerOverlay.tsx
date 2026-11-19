@@ -3,7 +3,7 @@ import { query } from "../api";
 import { onFavoritesInvalidated } from "../events";
 import type { ConnectionInfo, FavoriteGroup, FolderOpenContext, HotlistEntry } from "../generated/api";
 import type { FavoriteMutationResult } from "../generated/api";
-import { closeShellDialog } from "./dialog";
+import { closeShellDialog, restoreDialogFocus } from "./dialog";
 import { trapTabFocus } from "./focusTrap";
 import { folderDisplayPath } from "./folderPicker";
 import { FavoritesManagerController, groupMove, placeErrorPart, type DraftTargetDetail, type FavoriteDraft, type FavoriteSideDraft, type FavoritesManagerState, type ViewDraft } from "./favoritesManager";
@@ -43,6 +43,20 @@ export function FavoritesManagerOverlay(props: FavoritesManagerOverlayProps) {
   const draft = () => state().draft!;
   const errorFor = (field: string) => state().errorField === field;
   const editable = () => !state().busy && !shortcutBusy() && state().metadata?.mutations_available !== false;
+  // Save, Add path, Move and Remove disable themselves while they run, which
+  // drops focus to the page body. When the action settles, Add path gets the
+  // new entry's Name field and anything else the list search (FV1).
+  let wasBusy = false, nameNext = false;
+  createEffect(() => {
+    const busy = state().busy;
+    if (wasBusy && !busy) {
+      const toName = nameNext;
+      nameNext = false;
+      queueMicrotask(() => restoreDialogFocus(dialog, () =>
+        (toName ? dialog?.querySelector<HTMLElement>("#favorite-name") : null) ?? search));
+    }
+    wasBusy = busy;
+  });
   let reportedRevision: string | undefined;
   createEffect(() => {
     const result = state().feedback;
@@ -133,7 +147,7 @@ export function FavoritesManagerOverlay(props: FavoritesManagerOverlayProps) {
             <span>{state().page!.offset + 1}–{state().page!.offset + state().page!.entries.length} of {state().page!.total}</span>
             <button type="button" disabled={state().busy || state().page!.offset + state().page!.entries.length >= state().page!.total} onClick={() => void controller.search(filter(), state().page!.offset + 50)}>Next</button>
           </div></Show>
-          <button type="button" class="shell-overlay__btn" disabled={!editable()} onClick={() => void controller.addPath()}>Add path</button>
+          <button type="button" class="shell-overlay__btn" disabled={!editable()} onClick={() => { nameNext = true; void controller.addPath(); }}>Add path</button>
           <button type="button" class="favorites-picker__link" disabled={!editable() || state().dirty} onClick={() => setGroupsOpen(true)}>Manage groups</button>
           <button type="button" class="shell-overlay__btn" disabled={!editable() || state().dirty} onClick={event => openInterchange("import", event.currentTarget)}>Import…</button>
           <button type="button" class="shell-overlay__btn" disabled={state().busy || state().dirty} onClick={event => openInterchange("export", event.currentTarget)}>Export…</button>

@@ -9,7 +9,7 @@ import { AddNetworkLocationOverlay } from "./AddNetworkLocationOverlay";
 import type { NetworkLocationDraft } from "./addNetworkLocation";
 import { FavoritesManagerOverlay } from "./FavoritesManagerOverlay";
 import type { FavoriteDraft } from "./favoritesManager";
-import { closeShellDialog } from "./dialog";
+import { closeShellDialog, restoreDialogFocus } from "./dialog";
 import { trapTabFocus } from "./focusTrap";
 import { FolderPickerController, folderSources, folderDisplayPath, folderRowAction, folderRowSources, isSuggestion, suggestedHeadId, suggestionsVisible, type FolderPickerState } from "./folderPicker";
 import { aliasErrorText } from "./aliasPath";
@@ -122,6 +122,12 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
     ? (pathIndex() >= 0 ? optionId("complete-" + pathIndex()) : path() ? optionId("path") : undefined)
     : (state().selectedId ? optionId(state().selectedId!) : undefined);
   const busy = () => !!state().creationPrompt || !!state().relocation?.visible || !!state().relocation?.submitting || state().opening || saving() || transferPending() || transferOpen();
+  // Buttons here disable themselves while their action runs, which drops
+  // focus to the page body; hand it back to the search field when the action
+  // settles, unless something inside the dialog already took it (FV1).
+  createEffect(on(busy, (now, before) => {
+    if (before && !now) queueMicrotask(() => { if (alive) restoreDialogFocus(dialog, () => search); });
+  }));
   const relocationCandidate = () => { const observation = state().relocation?.observation; return observation?.status === "offered" ? observation.candidate : undefined; };
   const relocationPane = () => ["other", "other_new_tab"].includes(state().relocation?.mode ?? "current") ? context()?.other.pane : context()?.source.pane;
   createEffect(() => {
