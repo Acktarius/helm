@@ -28,12 +28,15 @@ import type {
   PaneSide,
 } from "../generated/api";
 import { PHOSPHOR_VIEWBOX, phosphorPaths } from "../icons/phosphor";
+import { editLocationDraft } from "../overlays/savedLocationDrafts";
 import { providerGlyph } from "./paneLocations";
 import {
   defaultSftpNetworkLocationDraft,
   type NetworkLocationDraft,
 } from "../overlays/addNetworkLocation";
 import {
+  catalogueRowActions,
+  readSavedRecord,
   catalogueRowAriaLabel,
   catalogueRowMenuTestId,
   catalogueRowSecondary,
@@ -126,6 +129,9 @@ export function CataloguePanel(props: CataloguePanelProps) {
   const [notice, setNotice] = createSignal<string | null>(null);
   const [draftFilter, setDraftFilter] = createSignal<string | null>(null);
   const [toolsOpen, setToolsOpen] = createSignal(false);
+  /** The saved record a row asked to forget; nothing goes until confirmed. */
+  const [forgetTarget, setForgetTarget] = createSignal<{ id: string; nickname: string; rowId: string } | null>(null);
+  let forgetButton: HTMLButtonElement | undefined;
   let root: HTMLDivElement | undefined;
   let returnFocusId: string | null = null;
   /**
@@ -383,6 +389,67 @@ export function CataloguePanel(props: CataloguePanelProps) {
     }
   }
 
+  /** The one saved record behind a row, read fresh so its id is current. */
+  async function savedRecord(row: CatalogueRow) {
+    return readSavedRecord(row.saved_nicknames[0] ?? "", props.queryCore);
+  }
+
+  /** Save a server that is not saved yet, through the shared connect form. */
+  function saveDraft(row: CatalogueRow): NetworkLocationDraft {
+    return row.protocol === "smb"
+      ? { type: "smb", intent: "save", host: row.host, share: row.share ?? "" }
+      : { ...defaultSftpNetworkLocationDraft(), intent: "save", host: row.host };
+  }
+
+  function confirmForget(): void {
+    const target = forgetTarget();
+    if (target == null || busy()) return;
+    setBusy(true);
+    setError(null);
+    void props.commandGateway.execute("connections.forget", { id: target.id })
+      .then(async () => {
+        if (!alive) return;
+        setForgetTarget(null);
+        setNotice(`Forgot "${target.nickname}".`);
+        await reload();
+        focusList();
+      })
+      .catch(fail)
+      .finally(() => alive && setBusy(false));
+  }
+
+  function cancelForget(): void {
+    const rowId = forgetTarget()?.rowId ?? null;
+    setForgetTarget(null);
+    focusRowById(rowId);
+  }
+
+  /** Connect, Edit, Forget and Save on the row itself (review 2026-11-19, NW6). */
+  function savedActionItems(row: CatalogueRow): MenuItem[] {
+    return catalogueRowActions(row).map((action): MenuItem => {
+      if (action === "connect") {
+        return { id: "connect", label: "Connect…", run: () => { setMenuId(null); activate(row); } };
+      }
+      if (action === "save") {
+        return { id: "save", label: "Save…", run: () => { setMenuId(null); props.onNetworkLocation(saveDraft(row)); } };
+      }
+      if (action === "edit") {
+        return { id: "edit", label: "Edit…", run: () => {
+          setMenuId(null);
+          void savedRecord(row).then((record) => props.onNetworkLocation(editLocationDraft(record))).catch(fail);
+        } };
+      }
+      return { id: "forget", label: "Forget…", run: () => {
+        setMenuId(null);
+        void savedRecord(row).then((record) => {
+          if (!alive) return;
+          setForgetTarget({ id: record.id, nickname: record.nickname, rowId: row.id });
+          queueMicrotask(() => forgetButton?.focus());
+        }).catch(fail);
+      } };
+    });
+  }
+
   function rowMenuItems(row: CatalogueRow): MenuItem[] {
     const items: MenuItem[] = [];
     for (const mount of row.mounts) {
@@ -414,12 +481,16 @@ export function CataloguePanel(props: CataloguePanelProps) {
         },
       });
     }
+    // Connect leads; changing or removing the saved entry comes last.
+    const own = savedActionItems(row);
+    items.push(...own.filter((item) => item.id === "connect"));
     items.push({
       id: "details",
       label: "Details",
       run: () => { setMenuId(null); setDetailId(row.id); },
     });
     items.push({ id: "copy", label: "Copy address", run: () => void copyAddress(row.address) });
+    items.push(...own.filter((item) => item.id !== "connect"));
     return items;
   }
 
@@ -490,8 +561,16 @@ export function CataloguePanel(props: CataloguePanelProps) {
       event.stopPropagation();
       return;
     }
+    if (event.target instanceof HTMLButtonElement && event.key === "Enter") {
+      // Enter on a button presses that button; it never opens the cursor row.
+      event.stopPropagation();
+      return;
+    }
     if (event.key === "Escape" && menuId() != null) {
       event.preventDefault(); event.stopPropagation(); closeMenu(); return;
+    }
+    if (event.key === "Escape" && forgetTarget() != null) {
+      event.preventDefault(); event.stopPropagation(); cancelForget(); return;
     }
     if (event.key === "Escape" && detailId() != null) {
       event.preventDefault(); event.stopPropagation(); setDetailId(null); return;
@@ -788,6 +867,7 @@ export function CataloguePanel(props: CataloguePanelProps) {
                         aria-label={shareRowAriaLabel(share)}
                         onFocus={() => { lastFocusedRowId = share.address; setCursor(share.address); }}
                         onDblClick={() => openShare(share)}
+                        onContextMenu={(event) => { event.preventDefault(); setCursor(share.address); openMenu(share.address); }}
                       >
                         <td class="catalogue__share-name">
                           <svg class="catalogue__row-glyph" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
@@ -861,6 +941,7 @@ export function CataloguePanel(props: CataloguePanelProps) {
                     setDetailId(unsupportedRowDetail(row) == null ? null : row.id);
                   }}
                   onDblClick={() => activate(row)}
+                  onContextMenu={(event) => { event.preventDefault(); setCursor(row.id); openMenu(row.id); }}
                 >
                   <td class="catalogue__name-cell">
                     <svg class="catalogue__row-glyph" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
@@ -960,6 +1041,24 @@ export function CataloguePanel(props: CataloguePanelProps) {
                 </svg>
                 Copy address
               </button>
+            </section>
+          )}
+        </Show>
+
+        <Show when={forgetTarget()}>
+          {(target) => (
+            <section class="catalogue__detail" role="alertdialog" data-testid="catalogue-forget"
+              aria-label={`Forget ${target().nickname}`}>
+              <h3 class="catalogue__detail-title">Forget "{target().nickname}"?</h3>
+              <p class="catalogue__detail-reason">
+                Only the saved entry is removed. Files on the server and an open connection are not touched.
+              </p>
+              <div class="catalogue__empty-actions">
+                <button type="button" ref={forgetButton} class="catalogue__tool catalogue__tool--primary"
+                  data-testid="catalogue-forget-confirm" disabled={busy()} onClick={confirmForget}>Forget</button>
+                <button type="button" class="catalogue__tool" data-testid="catalogue-forget-cancel"
+                  onClick={cancelForget}>Cancel</button>
+              </div>
             </section>
           )}
         </Show>

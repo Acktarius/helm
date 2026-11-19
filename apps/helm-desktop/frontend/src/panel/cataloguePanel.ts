@@ -18,6 +18,7 @@ import type {
   CatalogueMount,
   CatalogueResult,
   CatalogueRow,
+  ConnectionInfo,
   DiscoveryError,
   DiscoveryStatusSnapshot,
   NetworkRouteView,
@@ -26,6 +27,8 @@ import type {
   NetworkShares,
   PaneRoute,
   PaneSide,
+  Query,
+  QueryResult,
 } from "../generated/api";
 import {
   isServerBrowsing,
@@ -650,6 +653,40 @@ export interface UnsupportedRowDetail {
  * Derived only from the row's capability facts: no Connect is offered, and
  * nothing is launched. `null` whenever Helm can actually browse or connect.
  */
+/** The saved record with this name, read fresh so its id is current. */
+export async function readSavedRecord(
+  nickname: string,
+  queryCore: (value: Query) => Promise<QueryResult> = query,
+): Promise<ConnectionInfo> {
+  const result = await queryCore("Connections");
+  const record = "Connections" in result
+    ? result.Connections.find((entry) => entry.nickname === nickname)
+    : undefined;
+  if (record == null) throw new Error("This saved location no longer exists.");
+  return record;
+}
+
+export type CatalogueRowAction = "connect" | "edit" | "forget" | "save";
+
+/**
+ * What a row's menu offers beyond Open, Browse, Details and Copy address
+ * (review 2026-11-19, NW6).
+ *
+ * Connect only where activating the row would open the connect form. Edit and
+ * Forget only when the row stands for exactly one saved record, so the menu
+ * never guesses which one. Save for a server Helm can use that is not saved.
+ */
+export function catalogueRowActions(row: CatalogueRow): CatalogueRowAction[] {
+  const actions: CatalogueRowAction[] = [];
+  const { connect_supported, browsable_server } = row.capabilities;
+  if (row.mounts.length === 0 && connect_supported && !browsable_server) actions.push("connect");
+  if (row.saved_nicknames.length === 1) actions.push("edit", "forget");
+  else if (row.saved_nicknames.length === 0 && (row.protocol === "sftp" || row.protocol === "smb")) {
+    actions.push("save");
+  }
+  return actions;
+}
+
 export function unsupportedRowDetail(row: CatalogueRow): UnsupportedRowDetail | null {
   if (row.capabilities.connect_supported || row.capabilities.browsable_server) return null;
   return {

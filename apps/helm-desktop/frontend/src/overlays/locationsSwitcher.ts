@@ -194,6 +194,30 @@ export function composeSwitcherGroups(input: {
     .filter((group) => group.rows.length > 0);
 }
 
+export type SwitcherActionId = "browse" | "favorites" | "connect" | "manage";
+
+/** The menu's own actions, in the order the menu draws them. */
+const SWITCHER_ACTIONS: readonly { id: SwitcherActionId; label: string }[] = [
+  { id: "browse", label: "Browse network" },
+  { id: "favorites", label: "Favorites…" },
+  { id: "connect", label: "Connect to server…" },
+  { id: "manage", label: "Manage saved…" },
+];
+
+/**
+ * The actions the typed filter leaves on offer.
+ *
+ * They are filtered like any row, so typing "conn" reaches Connect to server
+ * and a filter that matches nothing leaves Enter with nothing to open
+ * (review 2026-11-19, NW4).
+ */
+export function matchSwitcherActions(filter: string): SwitcherActionId[] {
+  const needle = filter.trim().toLocaleLowerCase();
+  return SWITCHER_ACTIONS
+    .filter((action) => action.label.toLocaleLowerCase().includes(needle))
+    .map((action) => action.id);
+}
+
 /** The full, untruncated name plus the facts the row shows beside it. */
 export function switcherRowAriaLabel(row: SwitcherRow): string {
   const parts = [row.detail, row.capacityCopy, row.state].filter((part): part is string => part != null && part !== "");

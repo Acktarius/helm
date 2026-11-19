@@ -23,6 +23,7 @@ import { providerGlyph } from "../panel/paneLocations";
 import { paneDriveMenuTestId } from "../panel/paneTestIds";
 import { coreCommands } from "../coreCommandGateway";
 import { closeShellDialog } from "./dialog";
+import { trapTabFocus } from "./focusTrap";
 import {
   clampLocationsIndex,
   handleManualNetworkLocationKey,
@@ -34,9 +35,11 @@ import {
   browseNetworkInPane,
   composeSwitcherGroups,
   loadSwitcherSnapshot,
+  matchSwitcherActions,
   openSwitcherRow,
   switcherBoundsCopy,
   switcherRowAriaLabel,
+  type SwitcherActionId,
   type SwitcherBounds,
   type SwitcherRow,
   type SwitcherSnapshot,
@@ -96,8 +99,49 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
     return { ...current.bounds, matchedTotal: rows().length };
   }
 
+  /** The menu's own actions the filter leaves on offer (NW4). */
+  function actions(): SwitcherActionId[] {
+    return matchSwitcherActions(needle()).filter((id) => id !== "favorites" || props.onFavorites != null);
+  }
+
+  /** Rows first, then the actions, in the order they are drawn. */
+  function itemCount(): number {
+    return rows().length + actions().length;
+  }
+
   function highlight(): number {
-    return clampLocationsIndex(selected(), rows().length);
+    return clampLocationsIndex(selected(), itemCount());
+  }
+
+  function actionIndex(id: SwitcherActionId): number {
+    return rows().length + actions().indexOf(id);
+  }
+
+  const actionActive = (id: SwitcherActionId) => actions().includes(id) && actionIndex(id) === highlight();
+  const itemId = (index: number) => `locations-item-${props.pane}-${index}`;
+
+  function openFavorites() {
+    if (busy()) return;
+    favoritesRequested = true;
+    requestClose();
+  }
+
+  function runAction(id: SwitcherActionId) {
+    if (id === "browse") browseNetwork();
+    else if (id === "connect") addNetworkLocation();
+    else if (id === "manage") manageSaved();
+    else openFavorites();
+  }
+
+  /** Enter opens the highlighted item, and nothing when nothing matches. */
+  function activateHighlighted() {
+    const index = highlight();
+    const row = rows()[index];
+    if (row != null) void pick(row);
+    else {
+      const action = actions()[index - rows().length];
+      if (action != null) runAction(action);
+    }
   }
 
   function requestClose() {
@@ -188,20 +232,26 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
     });
   }
 
+  /**
+   * Focus stays in the filter field: the arrows move a highlight, so typing
+   * keeps filtering after an arrow, and Tab stays inside the menu
+   * (review 2026-11-19, NW5).
+   */
   function onKeyDown(event: KeyboardEvent) {
     event.stopPropagation();
     if (event.defaultPrevented) return;
     if (event.key === "Escape") { event.preventDefault(); requestClose(); return; }
-    const targets = Array.from(dialogRef?.querySelectorAll<HTMLElement>("[data-location-focus]:not(:disabled):not([aria-disabled=true])") ?? [])
-      .filter((element) => element.getClientRects().length > 0);
-    const index = targets.indexOf(document.activeElement as HTMLElement);
+    if (trapTabFocus(dialogRef, event)) return;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
-      targets[clampLocationsIndex(index + (event.key === "ArrowDown" ? 1 : -1), targets.length)]?.focus();
-    } else if ((event.key === "Enter" || (event.key === " " && index >= 0)) && !(event.target instanceof HTMLButtonElement)) {
+      setSelected(clampLocationsIndex(highlight() + (event.key === "ArrowDown" ? 1 : -1), itemCount()));
+      queueMicrotask(() => {
+        const active = dialogRef?.querySelector<HTMLElement>("[data-location-active]");
+        if (typeof active?.scrollIntoView === "function") active.scrollIntoView({ block: "nearest" });
+      });
+    } else if (event.key === "Enter" && !(event.target instanceof HTMLButtonElement)) {
       event.preventDefault();
-      if (index >= 0) targets[index]?.click();
-      else targets.find((target) => target.classList.contains("locations-menu__row"))?.click();
+      activateHighlighted();
     }
   }
 
@@ -254,6 +304,8 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
           type="search"
           placeholder="Go to a location…"
           aria-label="Filter locations"
+          aria-controls={`locations-list-${props.pane}`}
+          aria-activedescendant={itemCount() > 0 ? itemId(highlight()) : undefined}
           value={needle()}
           onInput={(event) => {
             setNeedle(event.currentTarget.value);
@@ -273,14 +325,15 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
             <p class="locations-menu__empty">Loading locations…</p>
           </Show>
         }>
-          <ul class="locations-menu__list" aria-label="Known locations">
+          <ul class="locations-menu__list" id={`locations-list-${props.pane}`} aria-label="Known locations">
             <For each={sections()}>
               {(section) => (
                 <>
                   <li class="locations-menu__section" role="presentation">{section.title}</li>
                   <For each={section.rows}>
                     {(row) => {
-                      const index = () => rows().indexOf(row);
+                      // By key: every read composes fresh row objects.
+                      const index = () => rows().findIndex((candidate) => candidate.key === row.key);
                       return (
                         <li
                           class="locations-menu__row"
@@ -289,11 +342,12 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
                             "locations-menu__row--inert": row.action.kind === "none",
                           }}
                           role="button"
-                          tabIndex={row.action.kind === "none" ? -1 : 0}
+                          id={itemId(index())}
+                          tabIndex={-1}
                           aria-disabled={row.action.kind === "none"}
                           data-location-focus
+                          data-location-active={index() === highlight() ? "" : undefined}
                           data-row-key={row.key}
-                          onFocus={() => setSelected(index())}
                           aria-label={switcherRowAriaLabel(row)}
                           onClick={() => {
                             setSelected(index());
@@ -342,14 +396,17 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
                 </>
               )}
             </For>
+            <Show when={actions().includes("browse")}>
             <li
               class="locations-menu__row locations-menu__row--action"
+              classList={{ "locations-menu__row--active": actionActive("browse") }}
               role="button"
-              tabIndex={0}
+              id={itemId(actionIndex("browse"))}
+              tabIndex={-1}
               data-location-focus
+              data-location-active={actionActive("browse") ? "" : undefined}
               data-testid="switcher-browse-network"
               aria-label="Browse network"
-              onKeyDown={(event) => handleManualNetworkLocationKey(event, browseNetwork)}
               onClick={browseNetwork}
             >
               <svg class="locations-menu__provider-icon" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
@@ -362,8 +419,9 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
                 <path d={phosphorPaths.caretRight} />
               </svg>
             </li>
+            </Show>
           </ul>
-          <Show when={rows().length === 0}>
+          <Show when={itemCount() === 0}>
             <p class="locations-menu__status" role="status">No known location matches.</p>
           </Show>
           <Show when={switcherBoundsCopy(bounds(), needle())}>
@@ -372,12 +430,17 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
         </Show>
       </div>
       <div class="locations-menu__footer">
-        <Show when={props.onFavorites}><button type="button" class="locations-menu__link"
+        <Show when={actions().includes("favorites")}><button type="button" class="locations-menu__link"
+          classList={{ "locations-menu__link--active": actionActive("favorites") }}
+          id={itemId(actionIndex("favorites"))}
           data-testid="locations-favorites" data-location-focus disabled={busy()}
-          onClick={() => { favoritesRequested = true; requestClose(); }}>Favorites…</button></Show>
+          onClick={openFavorites}>Favorites…</button></Show>
+        <Show when={actions().includes("connect")}>
         <button
           type="button"
           class="locations-menu__link"
+          classList={{ "locations-menu__link--active": actionActive("connect") }}
+          id={itemId(actionIndex("connect"))}
           disabled={busy()}
           data-testid="add-network-location-action"
           data-location-focus
@@ -386,9 +449,13 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
         >
           Connect to server…
         </button>
+        </Show>
+        <Show when={actions().includes("manage")}>
         <button
           type="button"
           class="locations-menu__link"
+          classList={{ "locations-menu__link--active": actionActive("manage") }}
+          id={itemId(actionIndex("manage"))}
           disabled={busy()}
           data-testid="switcher-manage-saved"
           data-location-focus
@@ -397,6 +464,7 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
         >
           Manage saved…
         </button>
+        </Show>
       </div>
       {/* The reference closes the menu with its keyboard legend. It names the
           keys this dialog actually handles; it is decoration for the reader,

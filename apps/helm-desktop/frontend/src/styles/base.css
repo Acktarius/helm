@@ -10143,6 +10143,14 @@ td.catalogue__name-cell {
   cursor: pointer;
 }
 
+/* The arrow-key highlight on a footer action; focus stays in the filter. */
+.locations-menu__link--active {
+  border-radius: 2px;
+  background: var(--surface-hover);
+  box-shadow: 0 0 0 3px var(--surface-hover);
+  text-decoration: underline;
+}
+
 .locations-menu__link:disabled {
   color: var(--text-secondary);
   cursor: default;

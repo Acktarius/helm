@@ -100,6 +100,12 @@ export function AddNetworkLocationOverlay(
   let trustButtonRef: HTMLButtonElement | undefined;
   // The editor's primary action, i.e. the invoker a trust/sign-in step returns to.
   let connectButtonRef: HTMLButtonElement | undefined;
+  let closeButtonRef: HTMLButtonElement | undefined;
+  /**
+   * Save only has saved. "Cancel" would then read as undoing the save, so the
+   * button says Close and takes focus (review 2026-11-19, NW7).
+   */
+  const savedOnly = () => snap().announcement.startsWith("Saved");
   const bump = () => setTick((value) => value + 1);
   const snap = () => {
     tick();
@@ -207,6 +213,14 @@ export function AddNetworkLocationOverlay(
       });
     });
   }
+  function saveOnly() {
+    const pending = dialogController.saveOnly();
+    bump();
+    void pending.finally(() => {
+      bump();
+      queueMicrotask(() => { if (savedOnly()) closeButtonRef?.focus(); });
+    });
+  }
   function abortAuth() {
     setPassword("");
     dialogController.abortAuth();
@@ -253,6 +267,14 @@ export function AddNetworkLocationOverlay(
         <Show when={step() === "editor"}>
         <form
           id="network-location-form"
+          onKeyDown={(event) => {
+            // Enter in a field connects when the form is complete, like the
+            // primary button (review 2026-11-19, NW8).
+            if (event.key !== "Enter" || !(event.target instanceof HTMLInputElement)) return;
+            if (event.target.type === "checkbox") return;
+            event.preventDefault();
+            if (!locked() && snap().validation == null) run(() => dialogController.connectOpen());
+          }}
           onSubmit={(event) => {
             event.preventDefault();
             if (!locked()) run(() => dialogController.connectOpen());
@@ -956,17 +978,18 @@ export function AddNetworkLocationOverlay(
           <button
             type="button"
             class="shell-overlay__btn"
+            ref={closeButtonRef}
             data-testid="network-location-close"
             onClick={() => closeShellDialog(dialogRef)}
           >
-            Cancel
+            {savedOnly() ? "Close" : "Cancel"}
           </button>
           <button
             type="button"
             class="shell-overlay__btn"
             data-testid="network-location-save-only"
             disabled={locked() || !snap().saveLocation}
-            onClick={() => run(() => dialogController.saveOnly())}
+            onClick={() => saveOnly()}
           >
             Save only
           </button>

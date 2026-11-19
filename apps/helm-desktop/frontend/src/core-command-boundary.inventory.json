@@ -1865,21 +1865,21 @@
       "file": "overlays/LocationsOverlay.tsx",
       "imported": "coreCommands",
       "local": "coreCommands",
-      "line": 111,
+      "line": 155,
       "column": 67
     },
     {
       "file": "overlays/LocationsOverlay.tsx",
       "imported": "coreCommands",
       "local": "coreCommands",
-      "line": 126,
+      "line": 170,
       "column": 62
     },
     {
       "file": "overlays/LocationsOverlay.tsx",
       "imported": "coreCommands",
       "local": "coreCommands",
-      "line": 154,
+      "line": 198,
       "column": 42
     },
     {
