@@ -337,15 +337,14 @@ fn cursor_to_a_valid_index_moves_the_cursor_to_that_entry() {
     assert_eq!(stdout.trim_end(), "cursor: alpha.txt");
 }
 
-/// `query cursor` on a freshly opened tab (no movement yet) reports absent,
-/// not some default row.
+/// Phase 4: a fresh child-directory tab is usable without an Arrow key.
 #[test]
-fn cursor_query_before_any_movement_reports_none() {
+fn cursor_query_before_any_movement_reports_the_parent() {
     let dir = sample_dir();
     let output = run_workspace_script(dir.path(), "query cursor left\n");
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert_eq!(stdout.trim_end(), "cursor: (none)");
+    assert_eq!(stdout.trim_end(), "cursor: ..");
 }
 
 /// The shipping CLI accepts the opaque startup id allocated to the right
@@ -440,4 +439,80 @@ fn quick_filter_ui_entry_is_a_no_op_but_functional_command_changes_rows() {
         rows,
         ["..", "beta.txt", "..", "beta.txt", "..", "alpha.txt",]
     );
+}
+
+#[test]
+fn filename_quick_search_changes_the_persisted_cursor_without_filtering_rows() {
+    let dir = sample_dir();
+    let output = run_workspace_script(dir.path(), "wait\nexec select.pattern {\"pattern\":\"alpha\"}\nexec cursor.quick_search {\"action\":\"text\",\"text\":\"B\"}\nquery session\nquery window left\nexec cursor.quick_search {\"action\":\"text\",\"text\":\"z\"}\nquery session\n");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).expect("UTF-8");
+    let session_lines = stdout
+        .lines()
+        .filter(|line| line.starts_with("session: "))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let sessions = parsed_sessions(&session_lines);
+    assert_eq!(sessions.len(), 2);
+    for session in sessions {
+        assert_eq!(session.left.tabs[0].cursor.as_deref(), Some("beta.txt"));
+        assert_eq!(session.left.tabs[0].selected, ["alpha.txt"]);
+    }
+    let names = stdout
+        .lines()
+        .filter_map(|line| line.split_once('\t').map(|(name, _)| name))
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["..", "sub", "alpha.txt", "beta.txt", "gamma.log"]);
+}
+
+#[test]
+fn filename_quick_search_settings_round_trip_through_the_real_cli() {
+    let fixture = tempfile::tempdir().expect("isolated settings");
+    let store = helm_core::SettingsStore::at(fixture.path().join("settings.toml"));
+    for (value, expected) in [
+        ("typing", helm_api::QuickSearchMode::Typing),
+        ("ctrl_alt", helm_api::QuickSearchMode::CtrlAlt),
+        ("off", helm_api::QuickSearchMode::Off),
+    ] {
+        let result = helm_cli()
+            .args(["settings", "--store"])
+            .arg(store.path())
+            .args(["set", "keymap.quick_search", value])
+            .output()
+            .expect("set mode");
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(
+            store.load().expect("stored settings").keymap.quick_search,
+            expected
+        );
+        let shown = helm_cli()
+            .args(["settings", "--store"])
+            .arg(store.path())
+            .output()
+            .expect("show settings");
+        assert!(
+            shown.status.success(),
+            "{}",
+            String::from_utf8_lossy(&shown.stderr)
+        );
+        assert!(String::from_utf8_lossy(&shown.stdout)
+            .contains(&format!("keymap.quick_search={value}")));
+    }
+    let before = fs::read(store.path()).expect("saved bytes");
+    let invalid = helm_cli()
+        .args(["settings", "--store"])
+        .arg(store.path())
+        .args(["set", "keymap.quick_search", "invalid"])
+        .output()
+        .expect("refuse invalid mode");
+    assert!(!invalid.status.success());
+    assert_eq!(fs::read(store.path()).expect("unchanged bytes"), before);
 }

@@ -17,6 +17,12 @@ import {
   type SettingsSearchEntry,
 } from "./settingsSearch";
 
+it("finds the filename typing mode by its user-facing terms", () => {
+  for (const text of ["type-to-jump", "ctrl+alt", "Find filenames by typing"]) {
+    expect(searchSettings(text).map(entry => entry.id)).toContain("keymap.quick_search");
+  }
+});
+
 /** Shape-complete `SettingsSnapshot` fixture — copied from
  *  `setting-controls.test.ts`, not imported from it (that file is guarded). */
 function settingsFixture(overrides: Partial<SettingsSnapshot> = {}): SettingsSnapshot {
@@ -41,6 +47,7 @@ const CONTRACT_CONTROLS: readonly {
   { id: "appearance.density", section: "appearance", label: "Density" },
   { id: "appearance.icon-size", section: "appearance", label: "Icon size" },
   { id: "keymap.preset", section: "keymap", label: "Keymap preset" },
+  { id: "keymap.quick_search", section: "keymap", label: "Find filenames by typing" },
   { id: "keymap.commands", section: "keymap", label: "Filter commands" },
   { id: "tools.editor", section: "tools", label: "External editor command" },
   { id: "tools.viewer-mode", section: "tools", label: "Viewer default mode" },

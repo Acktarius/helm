@@ -47,11 +47,12 @@ pub use args::{
     FindSavedSaveArgs, FindSetCursorArgs, FindStartArgs, FindTargetArg, HotlistTargetArgs,
     JobIdArgs, LocationsBrowseSharesArgs, LocationsConnectArgs, LocationsDisconnectArgs,
     LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs, LocationsOpenSmbAssistArgs,
-    MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PaneSide, PatternArgs, RenameArgs,
-    SelectContextPrepareArgs, SelectContextValidateArgs, SelectRangeMoveArgs, SelectRangePageArgs,
-    SelectRangeToArgs, SelectToggleAtArgs, SortArgs, TabActivateArgs, TabCloseArgs, TransferArgs,
-    TrashArgs, ViewGotoArgs, ViewGotoLineArgs, ViewModeArg, ViewOpenArgs, ViewSearchArgs,
-    ViewSearchNavigateArgs, ViewSetModeArgs, ViewTarget, ViewTargetArgs,
+    MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PaneSide, PatternArgs, QuickSearchArgs,
+    RenameArgs, SelectContextPrepareArgs, SelectContextValidateArgs, SelectRangeMoveArgs,
+    SelectRangePageArgs, SelectRangeToArgs, SelectToggleAtArgs, SortArgs, TabActivateArgs,
+    TabCloseArgs, TransferArgs, TrashArgs, ViewGotoArgs, ViewGotoLineArgs, ViewModeArg,
+    ViewOpenArgs, ViewSearchArgs, ViewSearchNavigateArgs, ViewSetModeArgs, ViewTarget,
+    ViewTargetArgs,
 };
 pub use catalog::phase2a_commands;
 pub use find_criteria::FindCriteria;

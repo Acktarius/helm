@@ -695,6 +695,7 @@ mod tests {
         settings
             .save(&crate::settings::Settings {
                 keymap: crate::settings::KeymapSettings {
+                    quick_search: Default::default(),
                     preset: crate::settings::KeymapPreset::VanillaTc,
                 },
                 ..crate::settings::Settings::default()
@@ -736,6 +737,7 @@ mod tests {
         settings
             .save(&crate::settings::Settings {
                 keymap: crate::settings::KeymapSettings {
+                    quick_search: Default::default(),
                     preset: crate::settings::KeymapPreset::VanillaTc,
                 },
                 ..crate::settings::Settings::default()
@@ -955,6 +957,7 @@ mod tests {
         settings
             .save(&crate::settings::Settings {
                 keymap: crate::settings::KeymapSettings {
+                    quick_search: Default::default(),
                     preset: crate::settings::KeymapPreset::VanillaTc,
                 },
                 ..crate::settings::Settings::default()
@@ -1034,6 +1037,7 @@ mod tests {
         store
             .save(&crate::settings::Settings {
                 keymap: crate::settings::KeymapSettings {
+                    quick_search: Default::default(),
                     preset: crate::settings::KeymapPreset::VanillaTc,
                 },
                 ..crate::settings::Settings::default()
@@ -1069,6 +1073,7 @@ mod tests {
         store
             .save(&crate::settings::Settings {
                 keymap: crate::settings::KeymapSettings {
+                    quick_search: Default::default(),
                     preset: crate::settings::KeymapPreset::VanillaTc,
                 },
                 ..crate::settings::Settings::default()

@@ -82,6 +82,9 @@ import {
 import { ConfirmDeletePrompt } from "./keys/ConfirmDeletePrompt";
 import { ConfirmDeleteGate, type ConfirmDeleteRequest } from "./keys/confirmDelete";
 import { CommandKeyHold, routeKeyDown } from "./keys/keyboardRoute";
+import { applyFilenameSearchMode, filenameSearchInput, filenameSearchMode } from "./keys/quickSearchInput";
+import { routeFilenameSearch } from "./keys/filenameSearchRoute";
+import { previewSelectionCommand } from "./panel/selectionPreview";
 import { NamePrompt } from "./keys/NamePromptDialog";
 import { TransferRequestDialog } from "./keys/TransferRequestDialog";
 import { confirmedNameArgs, requiresInlineRename } from "./keys/namePrompt";
@@ -203,6 +206,7 @@ import { restoreSummaryText, summarizeRestore } from "./overlays/restoreSummary"
 import { MountChoiceOverlay } from "./overlays/MountChoiceOverlay";
 import { ambiguousMountCandidates } from "./overlays/mountChoice";
 import { inlineRenameTestId, isRenameRow, parentRenameRefusal, type RenameTarget } from "./panel/inlineRename";
+import { readCursorRenameTarget } from "./panel/cursorRenameTarget";
 import {
   applyPaneRenameKey,
   beginPaneRename,
@@ -405,6 +409,7 @@ async function loadAndApplyTheme(): Promise<SettingsSnapshot | null> {
       applyTheme(result.Settings.ui.theme);
       applyDensity(result.Settings.ui.density ?? "default");
       applyIconSize(result.Settings.ui.icon_size ?? "medium");
+      applyFilenameSearchMode(result.Settings.keymap.quick_search ?? "typing");
       return result.Settings;
     }
     // The bridge answered a different query than the one asked (see
@@ -479,9 +484,9 @@ function Pane(props: {
   /** Tabstrip + — new tab in this pane, addressed through the active tab. */
   onNewTab: (tab: number) => void;
   /** Row single click: route its index and native selection modifiers. */
-  onRowClick: (side: PaneSide, index: number, modifiers: PointerModifiers) => void;
+  onRowClick: (side: PaneSide, index: number, modifiers: PointerModifiers) => void | Promise<boolean>;
   /** Row checkbox: toggle exactly that row through core. */
-  onRowToggle: (side: PaneSide, index: number) => void;
+  onRowToggle: (side: PaneSide, index: number) => void | Promise<boolean>;
   /** Row double-click: shared `file.activate` with the clicked row's identity. */
   onRowActivate: (target: RowActivateTarget) => void;
   /** Row right-click / Shift+F10: shell owns cursor placement and popup state. */
@@ -982,10 +987,8 @@ function App(props: AppProps) {
   const [renameRow, setRenameRow] = createSignal<RenameTarget | null | undefined>(undefined);
   /**
    * The active pane's cursor row, as last reported by the panel that renders
-   * it. The chord path needs a captured identity before it can open the
-   * editor; this is that identity, and it is replaced on every cursor move.
-   * A signal because the draft's validity is derived from it: the panel only
-   * renders the editor while the captured row still resolves.
+   * it. Its source scope fences a fresh core capture before opening a rename;
+   * its cached cursor position and name never choose the editor's target.
    */
   const [cursorRenameTarget, setCursorRenameTarget] = createSignal<RenameTarget | null>(null);
   /** The captured target whose Resume is mid-flight (double-Resume guard). */
@@ -1414,7 +1417,7 @@ function App(props: AppProps) {
     // highlight before the round trip so held keys glide. Resolution just
     // named the command; nothing has been dispatched yet, and a failed
     // dispatch is reconciled away by the next authoritative window.
-    onWillExecute: (id, rows, discardQueued, inFlight, pane) => {
+    onWillExecute: (id, rows, discardQueued, inFlight, pane, args) => {
       const side = pane ?? resolveActiveSide();
       const inFlightPreview =
         inFlight?.id === "cursor.up" || inFlight?.id === "cursor.page_up"
@@ -1435,6 +1438,7 @@ function App(props: AppProps) {
       } else if (id === "cursor.last") {
         void previewCursorAbsolute(side, "last", discardQueued ?? false, inFlightPreview);
       }
+      return previewSelectionCommand(side,id,args,rows,discardQueued ?? false);
     },
   });
   // Raised by core's typed `ConfirmationRequired` refusal of a permanent
@@ -2726,13 +2730,30 @@ function App(props: AppProps) {
 
   /**
    * `file.rename` reached the shell chrome. Open on the row the menu was
-   * invoked on when there is one; otherwise on the cursor row as the panel
-   * last reported it.
+   * invoked on when there is one; otherwise capture core's current cursor
+   * row in command order.
    */
-  function openInlineRenameFromChrome() {
+  async function openInlineRenameFromChrome() {
     const requested = renameTargetToOpen;
     renameTargetToOpen = null;
-    openInlineRename(requested ?? cursorRenameTarget());
+    if (requested != null) { openInlineRename(requested); return; }
+    const pane = resolveActiveSide();
+    const tab = activeTabId();
+    if (tab == null) return;
+    const current = () => workspaceShowsTab(pane, tab) === true;
+    try {
+      const target = await coreCommands.capture(() => readCursorRenameTarget(pane, tab, async (offset, len) => {
+        const result = await query({ ListWindow: { tab, offset, len } });
+        return "Window" in result ? result.Window : null;
+      }, current));
+      if (target == null || !current()) return;
+      const rendered = cursorRenameTarget();
+      if (rendered != null && rendered.pane === pane && rendered.tab === tab && rendered.source_id !== target.source_id) return;
+      setStale(tab, (n) => n + 1);
+      openInlineRename(target);
+    } catch (error) {
+      if (current()) setMessage(error instanceof Error ? error.message : String(error));
+    }
   }
 
   /** Register (or clear) one pane/tab's row resolver and revealer. */
@@ -4938,6 +4959,10 @@ function App(props: AppProps) {
   });
   const commandKeyHold = new CommandKeyHold();
   async function onKeyDown(event: KeyboardEvent) {
+    const list = event.target instanceof HTMLElement && event.target.matches(".panel__scroller[data-source-id]") ? event.target : null;
+    const candidate = list ? filenameSearchInput(event, filenameSearchMode(), list.dataset.searchActive === "true") : null;
+    const searchTarget = list && candidate ? { pane: list.dataset.pane as PaneSide, tab: Number(list.dataset.tab), source_id: Number(list.dataset.sourceId) } : null;
+    if (candidate) event.preventDefault();
     await routeKeyDown(event, {
       hold: commandKeyHold,
       // A key typed before the copy/move dialog appeared belongs to it:
@@ -4952,7 +4977,12 @@ function App(props: AppProps) {
       overlays: overlayChordState,
       activeTab: activeTabId,
       gate: confirmDeleteGate,
-      feed: (keyEvent) => resolver.feed(keyEvent),
+      feed: (keyEvent) => routeFilenameSearch(candidate, searchTarget, {
+        feed: () => resolver.feed(keyEvent),
+        executed: pane => ({ kind: "executed", id: "cursor.quick_search", pane }),
+        current: () => list === document.activeElement && list?.dataset.sourceId === String(searchTarget?.source_id) && list?.dataset.tab === String(searchTarget?.tab) && !shouldSuppressChords(overlayChordState()),
+        execute: args => execute("cursor.quick_search", args),
+      }),
       confirmationReason: () => resolver.lastConfirmationReason,
       allowEditableTarget: (keyEvent) =>
         quickViewEnabled() && isQuickViewEditableShortcut(keyEvent),
@@ -4974,8 +5004,8 @@ function App(props: AppProps) {
         setMessage(null);
         setNamePromptId(id);
       },
-      // Shift+F6 opens the row's inline editor on the cursor row the panel
-      // last reported — a captured identity, not an index looked up later.
+      // Shift+F6 captures the current core row after queued input, then opens
+      // its editor. A rendered preview never chooses the operation target.
       onNeedsRename: () => {
         setMessage(null);
         openInlineRenameFromChrome();
@@ -5424,9 +5454,9 @@ function App(props: AppProps) {
                   onCloseTab={(tab) => void closeTab(tab)}
                   onNewTab={(tab) => void newTab(tab)}
                   onRowClick={(side, index, modifiers) =>
-                    void routePointerFromMouse(side, index, modifiers)
+                    routePointerFromMouse(side, index, modifiers)
                   }
-                  onRowToggle={(side, index) => void routeCheckboxFromMouse(side, index)}
+                  onRowToggle={(side, index) => routeCheckboxFromMouse(side, index)}
                   onRowActivate={(target) => void activateRowFromMouse(target)}
                   onContextMenu={(intent) => void openContextMenu(intent)}
                   onBackgroundClick={(side) => void routeBackgroundClickFromMouse(side)}
@@ -5478,9 +5508,9 @@ function App(props: AppProps) {
                   onCloseTab={(tab) => void closeTab(tab)}
                   onNewTab={(tab) => void newTab(tab)}
                   onRowClick={(side, index, modifiers) =>
-                    void routePointerFromMouse(side, index, modifiers)
+                    routePointerFromMouse(side, index, modifiers)
                   }
-                  onRowToggle={(side, index) => void routeCheckboxFromMouse(side, index)}
+                  onRowToggle={(side, index) => routeCheckboxFromMouse(side, index)}
                   onRowActivate={(target) => void activateRowFromMouse(target)}
                   onContextMenu={(intent) => void openContextMenu(intent)}
                   onBackgroundClick={(side) => void routeBackgroundClickFromMouse(side)}
@@ -5729,6 +5759,7 @@ function App(props: AppProps) {
             setKeymapTargetCommandId(null);
             // The General section may have toggled fn_bar_hidden — reflect it live.
             void refreshFnBarHidden();
+            void loadAndApplyTheme();
             // Done ends a contextual visit: the workspace, not Help, is what
             // the user asked to get back to.
             if (contextual) helpKeymapHandoff.done();

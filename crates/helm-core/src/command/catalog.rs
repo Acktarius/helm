@@ -220,6 +220,12 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Category::Cursor,
             None,
         ),
+        CommandMeta::new::<super::QuickSearchArgs>(
+            CommandId::new("cursor.quick_search"),
+            "Find Filename by Typing",
+            Category::Cursor,
+            None,
+        ),
         // --- Tabs --------------------------------------------------------
         CommandMeta::new::<NoArgs>(
             CommandId::new("tab.new"),
@@ -1037,7 +1043,7 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
         ),
         CommandMeta::new::<NoArgs>(
             CommandId::new("view.quick_search_open"),
-            "Open Quick View Search",
+            "Search in Preview",
             Category::File,
             Some("Ctrl+Shift+F"),
         ),

@@ -78,6 +78,7 @@ mod favorite_health;
 #[cfg(test)]
 mod favorite_observation_tests;
 mod health_settings;
+mod quick_search;
 pub use health_settings::{FavoriteHealthSettingsOutcome, PreparedFavoriteHealthSettings};
 mod favorite_relocation;
 pub use favorite_relocation::{FavoriteRelocationCompletion, FavoriteRelocationPreparation};
@@ -514,6 +515,8 @@ pub struct Workspace {
     /// True when live state may be ahead of the last successful session
     /// write (debounce pending or unsaved mutation).
     session_dirty: bool,
+    #[cfg(test)]
+    session_capture_count: Arc<std::sync::atomic::AtomicU64>,
     /// Soft-fail reason when the session store could not be loaded at open
     /// (corrupt / unsupported version). Missing file is not an error.
     session_load_error: Option<String>,
@@ -909,6 +912,8 @@ impl Workspace {
             keymap_variant: crate::KeymapVariant::Base,
             session_writer: None,
             session_dirty: false,
+            #[cfg(test)]
+            session_capture_count: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             session_load_error: None,
             find_session: None,
             find_time: find::FindTime::system(),
@@ -1297,6 +1302,9 @@ impl Workspace {
             .find(|side| self.column(*side).tabs().iter().any(|tab| tab.id() == id))
     }
 }
+
+#[cfg(test)]
+mod phase4_tests;
 
 #[cfg(test)]
 mod tests {

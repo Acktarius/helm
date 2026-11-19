@@ -89,6 +89,9 @@ pub struct FileTab {
     /// same file). Kept in lockstep with `cursor` by [`Self::record_cursor`]
     /// and cleared wherever `cursor` is.
     cursor_basename: Option<String>,
+    /// An early automatic fallback may yield to the queued arrival preset;
+    /// explicit user placement clears this through `write_cursor`.
+    provisional_cursor: bool,
     selection: HashSet<EntryId>,
     /// Bumped on every selection mutation so summary queries can key a cache.
     selection_revision: u64,
@@ -150,6 +153,7 @@ pub struct FileTab {
     /// Last context-menu scope, validated by `select.context_validate`.
     context_scope: Option<CapturedContextScope>,
     context_token: u64,
+    pub(super) quick_search: super::quick_search::QuickSearchState,
 }
 
 /// A tab owns exactly one live route. Catalogue and Unavailable routes have
@@ -653,7 +657,7 @@ pub(super) struct KeyboardRangeSession {
     pub(super) anchor: KeyboardRangeAnchor,
     pub(super) epoch: u64,
     pub(super) additive: bool,
-    pub(super) baseline: HashSet<EntryId>,
+    pub(super) baseline: std::sync::Arc<HashSet<EntryId>>,
 }
 
 struct CachedSelectionSummary {
@@ -697,8 +701,7 @@ pub(super) enum PendingCursor {
 }
 
 impl FileTab {
-    /// Build a freshly opened tab at `path` with no history, no cursor, and
-    /// no selection.
+    /// Build a freshly opened tab with a first-row arrival and no selection.
     pub(super) fn new(id: TabId, path: VPath, session: ListingSession) -> Self {
         let enumeration_epoch = session.enumeration_epoch();
         Self {
@@ -708,6 +711,7 @@ impl FileTab {
             has_parent: false,
             cursor: None,
             cursor_basename: None,
+            provisional_cursor: false,
             selection: HashSet::new(),
             selection_revision: 0,
             context_revision: 0,
@@ -716,12 +720,13 @@ impl FileTab {
             newest_file_visits: 0,
             recovery_arrival: None,
             enumeration_epoch,
-            pending_cursor: None,
+            pending_cursor: Some(PendingCursor::FirstRow),
             pending_selected_names: None,
             find_view: None,
             keyboard_range: None,
             context_scope: None,
             context_token: 0,
+            quick_search: super::quick_search::QuickSearchState::default(),
         }
     }
 
@@ -740,8 +745,15 @@ impl FileTab {
         cursor_name: Option<String>,
         selected_names: Vec<String>,
     ) {
-        self.pending_cursor = cursor_name.map(PendingCursor::Name);
-        self.pending_selected_names = Some(selected_names);
+        self.pending_cursor =
+            Some(cursor_name.map_or(PendingCursor::FirstRow, PendingCursor::Name));
+        self.pending_selected_names = Some(
+            if selected_names.len() <= super::session_persist::MAX_PERSISTED_SELECTED_NAMES {
+                selected_names
+            } else {
+                Vec::new()
+            },
+        );
     }
 
     /// Queue a navigation cursor landing for after the listing settles —
@@ -824,6 +836,17 @@ impl FileTab {
             return;
         }
         if !self.session.is_complete() {
+            // The parent is usable before any content arrives. Named restore
+            // and newest-file intent still wait for a complete view, avoiding
+            // a full basename scan after every growing batch.
+            if self.cursor.is_none()
+                && (self.has_parent || matches!(self.pending_cursor, Some(PendingCursor::FirstRow)))
+            {
+                let landed = self.land_first_available();
+                if landed && matches!(self.pending_cursor, Some(PendingCursor::FirstRow)) {
+                    self.pending_cursor = None;
+                }
+            }
             return;
         }
         let cursor = self.pending_cursor.take();
@@ -840,7 +863,7 @@ impl FileTab {
             let newest = matches!(position, PendingCursor::NewestFile);
             let settled =
                 !newest || self.session.enumeration_phase() == crate::EnumerationPhase::Complete;
-            if settled && self.cursor.is_none() {
+            if settled && (self.cursor.is_none() || (newest && self.provisional_cursor)) {
                 if !newest && self.has_parent {
                     // View index 0 is the parent entry. It has no id.
                     let epoch = self.session.enumeration_epoch();
@@ -888,11 +911,29 @@ impl FileTab {
         let mut ids = ids.into_iter();
         if cursor_name.is_some() {
             self.record_cursor(ids.next().flatten().map(TabCursor::Entry));
+            if self.cursor.is_none() {
+                self.land_first_available();
+            }
         }
         if selected_names.is_some() {
             self.touch_selection();
             self.selection = ids.flatten().collect();
         }
+    }
+
+    fn land_first_available(&mut self) -> bool {
+        let (id, epoch) = self.session.resolve_id_at(0);
+        if !self.has_parent && id.is_none() {
+            return false;
+        }
+        self.adopt_epoch_of(epoch);
+        self.record_cursor(if self.has_parent {
+            Some(TabCursor::Parent)
+        } else {
+            id.map(TabCursor::Entry)
+        });
+        self.provisional_cursor = true;
+        true
     }
 
     /// Record that this tab's ids now belong to `epoch`, clearing whatever
@@ -982,6 +1023,8 @@ impl FileTab {
         self.adopt_epoch_of(epoch);
         match ids.first().copied().flatten() {
             Some(id) => {
+                self.pending_cursor = None;
+                self.provisional_cursor = false;
                 self.cursor = Some(TabCursor::Entry(id));
                 self.cursor_basename = Some(name.to_owned());
                 self.touch_context();
@@ -1041,6 +1084,7 @@ impl FileTab {
 
     pub(super) fn set_has_parent(&mut self, has_parent: bool) {
         self.has_parent = has_parent;
+        self.try_rebind_pending();
     }
 
     /// True when the cursor rests on the parent entry.
@@ -1076,11 +1120,13 @@ impl FileTab {
     /// This never places the cursor on the parent entry. That state is
     /// [`Self::set_parent_cursor`].
     pub fn set_cursor(&mut self, id: Option<EntryId>) {
+        self.pending_cursor = None;
         self.record_cursor(id.map(TabCursor::Entry));
     }
 
     /// Rest the cursor on the parent entry.
     pub(super) fn set_parent_cursor(&mut self) {
+        self.pending_cursor = None;
         self.record_cursor(Some(TabCursor::Parent));
     }
 
@@ -1112,6 +1158,7 @@ impl FileTab {
     /// A parent cursor has no basename: a rescan keeps it by the variant,
     /// not by rebinding a name.
     fn write_cursor(&mut self, cursor: Option<TabCursor>) {
+        self.provisional_cursor = false;
         self.cursor = cursor;
         self.cursor_basename = match cursor {
             Some(TabCursor::Entry(id)) => self.session.entry(id).map(|row| row.name),
@@ -1242,6 +1289,36 @@ impl FileTab {
         // first content row still reports the parent entry.
         window.has_parent_entry = self.has_parent;
         window.cursor_index = self.cursor_view_index();
+        window.quick_search = self.quick_search.status();
+        window.selection_context = fresh.then(|| {
+            let range = self
+                .keyboard_range
+                .as_ref()
+                .filter(|range| range.epoch == self.enumeration_epoch)
+                .and_then(|range| {
+                    let anchor_index = match range.anchor {
+                        KeyboardRangeAnchor::Parent if self.has_parent => Some(0),
+                        KeyboardRangeAnchor::Parent => None,
+                        KeyboardRangeAnchor::Entry(id) => self
+                            .session
+                            .position_of(id)
+                            .map(|index| shape.to_view(index)),
+                    }?;
+                    Some(helm_api::SelectionRangeWindow {
+                        anchor_index,
+                        additive: range.additive,
+                        baseline_selected: ids
+                            .iter()
+                            .map(|id| id.is_some_and(|id| range.baseline.contains(&id)))
+                            .collect(),
+                    })
+                });
+            helm_api::SelectionWindowContext {
+                revision: self.selection_revision,
+                context_revision: self.context_revision,
+                range,
+            }
+        });
         (window, ids)
     }
 
@@ -1354,6 +1431,20 @@ impl FileTab {
         Some(result)
     }
 
+    pub(super) fn clear_selection_proof(
+        &mut self,
+        epoch: u64,
+        proof: &crate::session::SelectionProof,
+    ) -> Option<HashSet<EntryId>> {
+        let cleared = self
+            .session
+            .clear_selection_proof(epoch, proof, &mut self.selection)?;
+        if !cleared.is_empty() {
+            self.touch_selection();
+        }
+        Some(cleared)
+    }
+
     /// Walk selected entries into a bounded summary, or return the
     /// revision-keyed cache when the selection and listing generation are
     /// unchanged.
@@ -1418,12 +1509,14 @@ impl FileTab {
         self.has_parent = false;
         self.cursor = None;
         self.cursor_basename = None;
+        self.provisional_cursor = false;
         self.touch_selection();
         self.selection.clear();
-        self.pending_cursor = None;
+        self.pending_cursor = Some(PendingCursor::FirstRow);
         self.pending_selected_names = None;
         self.keyboard_range = None;
         self.recovery_arrival = None;
+        self.quick_search = super::quick_search::QuickSearchState::default();
         // Every navigation (enter/parent/root/refresh/swap/history/
         // breadcrumb) funnels through here, so this is the single place that
         // exits a find-results overlay: the pane goes back to showing a real

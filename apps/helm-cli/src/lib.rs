@@ -7711,7 +7711,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
     Ok(format!(
         "settings: ui.theme={} ui.first_run_seen={} ui.pane_split_percent={} \
          ui.fn_bar_hidden={} ui.density={} ui.icon_size={} \
-         keymap.preset={} tools.editor={:?} \
+         keymap.preset={} keymap.quick_search={} tools.editor={:?} \
          viewer.default_mode={} viewer.wrap_f3={} viewer.wrap_quick_view={} \
          viewer.maximized_f3={} \
          panel.show_hidden={} panel.sort_key={} \
@@ -7727,6 +7727,11 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
         density_choice_str(snapshot.ui.density),
         icon_size_choice_str(snapshot.ui.icon_size),
         keymap_preset_str(snapshot.keymap.preset),
+        match snapshot.keymap.quick_search {
+            helm_api::QuickSearchMode::Typing => "typing",
+            helm_api::QuickSearchMode::CtrlAlt => "ctrl_alt",
+            helm_api::QuickSearchMode::Off => "off",
+        },
         snapshot.tools.editor,
         viewer_default_mode_str(snapshot.viewer.default_mode),
         snapshot.viewer.wrap_f3,
@@ -7752,7 +7757,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
 const SETTINGS_FIELD_NAMES: &str =
     "ui.theme, ui.first_run_seen, ui.pane_split_percent, ui.fn_bar_hidden, ui.density, \
      ui.icon_size, \
-     keymap.preset, tools.editor, viewer.default_mode, viewer.wrap_f3, viewer.wrap_quick_view, \
+     keymap.preset, keymap.quick_search, tools.editor, viewer.default_mode, viewer.wrap_f3, viewer.wrap_quick_view, \
      viewer.maximized_f3, \
      panel.show_hidden, panel.sort_key, panel.sort_direction, safety.confirm_permanent_delete, \
      find.record_recent_searches, favorites.record_health, navigation.record_recent_folders, \
@@ -7863,6 +7868,7 @@ fn run_settings_set_with_suggestions(
     let mut pane_split_percent = None;
     let mut fn_bar_hidden = None;
     let mut preset = None;
+    let mut quick_search = None;
     let mut editor = None;
     let mut default_mode = None;
     let mut wrap_f3 = None;
@@ -7898,6 +7904,18 @@ fn run_settings_set_with_suggestions(
         }
         "ui.fn_bar_hidden" => fn_bar_hidden = Some(parse_settings_bool(field, value)?),
         "keymap.preset" => preset = Some(value.to_owned()),
+        "keymap.quick_search" => {
+            quick_search = Some(match value {
+                "typing" => helm_api::QuickSearchMode::Typing,
+                "ctrl_alt" => helm_api::QuickSearchMode::CtrlAlt,
+                "off" => helm_api::QuickSearchMode::Off,
+                _ => {
+                    return Err(CliError::Msg(
+                        "keymap.quick_search expects typing, ctrl_alt or off".into(),
+                    ))
+                }
+            })
+        }
         "tools.editor" => editor = Some(value.to_owned()),
         "viewer.default_mode" => default_mode = Some(value.to_owned()),
         "viewer.wrap_f3" => wrap_f3 = Some(parse_settings_bool(field, value)?),
@@ -7967,6 +7985,7 @@ fn run_settings_set_with_suggestions(
         &mut ws,
         &ctx.registry,
         Command::UpdateSettings {
+            quick_search,
             theme,
             first_run_seen,
             pane_split_percent,
@@ -11949,6 +11968,7 @@ mod tests {
             &mut ws,
             &ctx.registry,
             Command::UpdateSettings {
+                quick_search: None,
                 theme: Some("dark".to_owned()),
                 first_run_seen: Some(true),
                 pane_split_percent: None,
@@ -14084,6 +14104,8 @@ mod tests {
     fn task_5_2_format_listing_status_renders_every_enumeration_phase() {
         fn window(phase: EnumerationPhase, error: Option<ApiError>) -> WindowResult {
             WindowResult {
+                selection_context: None,
+                quick_search: None,
                 initial_read_count: None,
                 source_id: 0,
                 rows: Vec::new(),
@@ -14162,6 +14184,8 @@ mod tests {
     #[test]
     fn format_window_filters_the_parent_flag_not_the_name() {
         let window = WindowResult {
+            quick_search: None,
+            selection_context: None,
             initial_read_count: None,
             source_id: 0,
             rows: vec![

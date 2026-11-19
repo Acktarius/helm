@@ -640,11 +640,11 @@ impl Workspace {
         let baseline = match continuing {
             Some(session) => session.baseline,
             None => {
-                let captured = if additive {
+                let captured = Arc::new(if additive {
                     tab.file()?.selection().clone()
                 } else {
                     std::collections::HashSet::new()
-                };
+                });
                 if let Some(anchor) = anchor {
                     tab.file_mut()?
                         .set_keyboard_range(super::tab::KeyboardRangeSession {
@@ -1297,6 +1297,10 @@ mod tests {
             "/a",
             "/a",
         );
+        ws.active_tab_mut()
+            .file_mut()
+            .expect("file")
+            .set_cursor(None);
         assert!(
             ws.active_tab()
                 .file()

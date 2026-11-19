@@ -27,6 +27,7 @@ const SETTING_IDS = [
   "appearance.density",
   "appearance.icon-size",
   "keymap.preset",
+  "keymap.quick_search",
   "keymap.commands",
   "tools.editor",
   "tools.viewer-mode",

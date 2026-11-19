@@ -9,10 +9,11 @@
 //! (ADR-0054), so a tab that fell back drops them instead of resolving them
 //! against the listing it did open — see the guard in `open_restored_tab`.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+#[cfg(test)]
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use helm_vfs::{MountTable, MountedProvider, ProviderKind, VPath, VfsName};
 
@@ -31,6 +32,43 @@ use super::{
 
 /// Debounce window before a dirty session is written (~400 ms per design).
 pub const SESSION_DEBOUNCE: Duration = Duration::from_millis(400);
+
+/// Larger live selections remain usable but are not restored after restart.
+pub(super) const MAX_PERSISTED_SELECTED_NAMES: usize = 1000;
+
+struct SessionCapture {
+    snapshot: Session,
+    names: Vec<(PaneSide, usize, crate::session::ListingNameCapture)>,
+    #[cfg(test)]
+    count: Arc<AtomicU64>,
+}
+
+impl SessionCapture {
+    fn materialize(mut self) -> Session {
+        #[cfg(test)]
+        self.count.fetch_add(1, Ordering::SeqCst);
+        for (side, index, capture) in self.names {
+            let pane = match side {
+                PaneSide::Left => &mut self.snapshot.left,
+                PaneSide::Right => &mut self.snapshot.right,
+            };
+            let tab = &mut pane.tabs[index];
+            let mut names = capture.names().into_iter();
+            tab.cursor_name = names.next().flatten();
+            tab.selected_names = names.flatten().collect();
+            tab.selected_names.sort();
+        }
+        self.snapshot
+    }
+}
+
+#[derive(Default)]
+struct PendingWrite {
+    pending: Option<SessionCapture>,
+    generation: u64,
+    running: bool,
+    dirty: bool,
+}
 
 /// One saved remote tab that could not be restored through its provider.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,20 +129,22 @@ impl WorkspaceRestoreReport {
 /// Shared writer state so a debounce thread can save without `&mut Workspace`.
 pub(super) struct SessionWriter {
     store: SessionStore,
-    pending: Mutex<Option<Session>>,
-    generation: AtomicU64,
-    dirty: AtomicBool,
+    state: Mutex<PendingWrite>,
+    wake: Condvar,
     write: Mutex<()>,
+    #[cfg(test)]
+    worker_starts: AtomicU64,
 }
 
 impl SessionWriter {
     fn new(store: SessionStore) -> Self {
         Self {
             store,
-            pending: Mutex::new(None),
-            generation: AtomicU64::new(0),
-            dirty: AtomicBool::new(false),
+            state: Mutex::new(PendingWrite::default()),
+            wake: Condvar::new(),
             write: Mutex::new(()),
+            #[cfg(test)]
+            worker_starts: AtomicU64::new(0),
         }
     }
 
@@ -115,41 +155,105 @@ impl SessionWriter {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         // Cancel any in-flight debounce so it cannot overwrite this write
         // with a stale pending snapshot.
-        self.generation.fetch_add(1, Ordering::SeqCst);
+        let generation = {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.generation = state.generation.wrapping_add(1);
+            state.pending = None;
+            state.dirty = true;
+            state.generation
+        };
+        self.wake.notify_one();
         self.store.save(session)?;
-        if let Ok(mut pending) = self.pending.lock() {
-            *pending = None;
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.generation == generation {
+            state.dirty = false;
         }
-        self.dirty.store(false, Ordering::SeqCst);
         Ok(())
     }
 
-    fn schedule_debounced(self: &Arc<Self>, session: Session) {
-        if let Ok(mut pending) = self.pending.lock() {
-            *pending = Some(session);
+    fn is_dirty(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .dirty
+    }
+
+    fn schedule_debounced(self: &Arc<Self>, capture: SessionCapture) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.pending = Some(capture);
+        state.dirty = true;
+        state.generation = state.generation.wrapping_add(1);
+        self.wake.notify_one();
+        if state.running {
+            return;
         }
-        self.dirty.store(true, Ordering::SeqCst);
-        let gen = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        state.running = true;
+        #[cfg(test)]
+        self.worker_starts.fetch_add(1, Ordering::SeqCst);
+        drop(state);
         let writer = Arc::clone(self);
-        thread::spawn(move || {
-            thread::sleep(SESSION_DEBOUNCE);
-            let _guard = writer
+        thread::spawn(move || writer.run());
+    }
+
+    fn run(&self) {
+        loop {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if state.pending.is_none() {
+                state.running = false;
+                return;
+            }
+            let mut generation = state.generation;
+            let mut deadline = Instant::now() + SESSION_DEBOUNCE;
+            while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+                let (next, _) = self
+                    .wake
+                    .wait_timeout(state, remaining)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                state = next;
+                if state.generation != generation {
+                    generation = state.generation;
+                    deadline = Instant::now() + SESSION_DEBOUNCE;
+                }
+            }
+            let pending = state.pending.take();
+            drop(state);
+            let _guard = self
                 .write
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if writer.generation.load(Ordering::SeqCst) != gen {
-                return;
+            if self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .generation
+                != generation
+            {
+                continue;
             }
-            let session = match writer.pending.lock() {
-                Ok(mut pending) => pending.take(),
-                Err(poisoned) => poisoned.into_inner().take(),
-            };
-            if let Some(session) = session {
-                if writer.store.save(&session).is_ok() {
-                    writer.dirty.store(false, Ordering::SeqCst);
+            if let Some(capture) = pending {
+                if self.store.save(&capture.materialize()).is_ok() {
+                    let mut state = self
+                        .state
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if state.generation == generation {
+                        state.dirty = false;
+                    }
                 }
             }
-        });
+        }
     }
 }
 
@@ -331,6 +435,8 @@ impl Workspace {
             keymap_variant: crate::KeymapVariant::Base,
             session_writer: Some(Arc::new(SessionWriter::new(store))),
             session_dirty: false,
+            #[cfg(test)]
+            session_capture_count: Arc::new(AtomicU64::new(0)),
             session_load_error: load_error,
             find_session: None,
             find_time: super::find::FindTime::system(),
@@ -789,26 +895,34 @@ impl Workspace {
             return;
         };
         self.apply_pending_session_rebinds();
-        let snapshot = self.capture_session();
+        let snapshot = self.capture_session_intent();
         self.session_dirty = true;
         writer.schedule_debounced(snapshot);
     }
 
     fn capture_session(&self) -> Session {
-        Session {
+        self.capture_session_intent().materialize()
+    }
+
+    fn capture_session_intent(&self) -> SessionCapture {
+        let mut names = Vec::new();
+        let snapshot = Session {
             active_side: self.active_side,
             quick_view_enabled: self.quick_view_enabled,
-            left: capture_pane(self.column(PaneSide::Left)),
-            right: capture_pane(self.column(PaneSide::Right)),
+            left: capture_pane(self.column(PaneSide::Left), &mut names),
+            right: capture_pane(self.column(PaneSide::Right), &mut names),
+        };
+        SessionCapture {
+            snapshot,
+            names,
+            #[cfg(test)]
+            count: Arc::clone(&self.session_capture_count),
         }
     }
 
     fn flush_session_on_drop(&mut self) {
-        let dirty = self.session_dirty
-            || self
-                .session_writer
-                .as_ref()
-                .is_some_and(|w| w.dirty.load(Ordering::SeqCst));
+        let dirty =
+            self.session_dirty || self.session_writer.as_ref().is_some_and(|w| w.is_dirty());
         if !dirty {
             return;
         }
@@ -1320,10 +1434,24 @@ pub(super) fn resolve_remote_route(
     }
 }
 
-fn capture_pane(column: &PaneColumn) -> PaneSession {
+fn capture_pane(
+    column: &PaneColumn,
+    names: &mut Vec<(PaneSide, usize, crate::session::ListingNameCapture)>,
+) -> PaneSession {
     PaneSession {
         active_tab: column.active_index(),
-        tabs: column.tabs().iter().map(capture_tab).collect(),
+        tabs: column
+            .tabs()
+            .iter()
+            .enumerate()
+            .map(|(index, tab)| {
+                let (snapshot, capture) = capture_tab(tab);
+                if let Some(capture) = capture {
+                    names.push((column.side(), index, capture));
+                }
+                snapshot
+            })
+            .collect(),
     }
 }
 
@@ -1349,7 +1477,8 @@ fn capture_pane(column: &PaneColumn) -> PaneSession {
 /// Recording `None` / `[]` is the right refusal: a superseded id has no
 /// basename worth writing, and a restored tab with no cursor is exactly the
 /// state a freshly opened tab has.
-fn capture_tab(tab: &Tab) -> TabSession {
+fn capture_tab(tab: &Tab) -> (TabSession, Option<crate::session::ListingNameCapture>) {
+    let mut names = None;
     let mut snapshot = TabSession {
         route: tab.route(),
         history_back: tab.history().back().to_vec(),
@@ -1357,15 +1486,14 @@ fn capture_tab(tab: &Tab) -> TabSession {
         ..TabSession::default()
     };
     if let Ok(file) = tab.file() {
-        snapshot.cursor_name = file.cursor_row_within_epoch().map(|row| row.name);
-        let selection: Vec<_> = file.selection().iter().copied().collect();
-        snapshot.selected_names = file
-            .rows_within_epoch(&selection)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|row| row.name)
-            .collect();
-        snapshot.selected_names.sort();
+        let mut ids = vec![file.cursor()];
+        if file.selection().len() <= MAX_PERSISTED_SELECTED_NAMES {
+            ids.extend(file.selection().iter().copied().map(Some));
+        }
+        names = Some(
+            file.session()
+                .capture_names_within_epoch(file.enumeration_epoch(), &ids),
+        );
         let (key, direction) = file.session().sort();
         snapshot.sort_key = crate::dispatch::to_api_sort_key(key);
         snapshot.sort_direction = crate::dispatch::to_api_sort_direction(direction);
@@ -1376,9 +1504,11 @@ fn capture_tab(tab: &Tab) -> TabSession {
         // resolve against, so the retained basenames round-trip verbatim
         // instead of being dropped like a fallen-back tab's are.
         snapshot.cursor_name = unavailable.cursor_name().map(str::to_owned);
-        snapshot.selected_names = unavailable.selected_names().to_vec();
+        if unavailable.selected_names().len() <= MAX_PERSISTED_SELECTED_NAMES {
+            snapshot.selected_names = unavailable.selected_names().to_vec();
+        }
     }
-    snapshot
+    (snapshot, names)
 }
 
 #[cfg(test)]
@@ -1388,6 +1518,103 @@ mod tests {
     use crate::session::ListingSession;
     use helm_testkit::FakeVfs;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn phase4_dirty_input_does_not_materialize_session_names() {
+        let vfs = FakeVfs::builder().dir("/a").file("/a/file.txt", 1).build();
+        let mut ws = Workspace::new(mounts(vfs), vp("/a"), vp("/a")).expect("workspace");
+        wait_complete(ws.active_tab().file().expect("file").session());
+        let directory = tempfile::tempdir().expect("session directory");
+        ws.set_session_store(SessionStore::at(directory.path().join("session.toml")));
+        let writer = Arc::clone(ws.session_writer.as_ref().expect("writer"));
+        // Hold disk work, not command dispatch. A debounced background write
+        // cannot race this work-count assertion even on a loaded runner.
+        let writing = writer.write.lock().expect("write guard");
+        for _ in 0..20 {
+            ws.cursor_first().expect("first");
+            ws.cursor_down().expect("down");
+        }
+        let captures = ws.session_capture_count.load(Ordering::SeqCst);
+        assert_eq!(
+            writer.worker_starts.load(Ordering::SeqCst),
+            1,
+            "one worker handles an input burst"
+        );
+        drop(writing);
+        assert_eq!(
+            captures, 0,
+            "input must queue intent rather than build full session snapshots"
+        );
+        ws.flush_session().expect("flush current intent");
+    }
+
+    #[test]
+    fn phase4_explicit_flush_cancels_older_pending_session() {
+        let vfs = FakeVfs::builder().dir("/a").file("/a/file.txt", 1).build();
+        let mut ws = Workspace::new(mounts(vfs), vp("/a"), vp("/a")).expect("workspace");
+        wait_complete(ws.active_tab().file().expect("file").session());
+        let directory = tempfile::tempdir().expect("session directory");
+        let store = SessionStore::at(directory.path().join("session.toml"));
+        ws.set_session_store(store.clone());
+        ws.cursor_down().expect("queue older snapshot");
+        ws.cursor_first().expect("final parent cursor");
+        ws.flush_session().expect("explicit flush");
+        let writer = Arc::clone(ws.session_writer.as_ref().expect("writer"));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while writer.state.lock().expect("state").running {
+            assert!(
+                Instant::now() < deadline,
+                "worker must exit after cancellation"
+            );
+            thread::yield_now();
+        }
+        assert!(!writer.is_dirty());
+        assert!(store.load().expect("load").left.tabs[0]
+            .cursor_name
+            .is_none());
+        assert_eq!(
+            ws.session_capture_count.load(Ordering::SeqCst),
+            1,
+            "cancelled snapshots must not materialize"
+        );
+    }
+
+    #[test]
+    fn phase4_session_selection_limit_preserves_live_marks_without_a_partial_restore_set() {
+        let mut builder = FakeVfs::builder().dir("/a");
+        for index in 0..1001 {
+            builder = builder.file(&format!("/a/file-{index:04}"), 1);
+        }
+        let mut ws =
+            Workspace::new(mounts(builder.build()), vp("/a"), vp("/a")).expect("workspace");
+        wait_complete(ws.active_tab().file().expect("file").session());
+        ws.select_all().expect("select files");
+        let snapshot = ws.session_snapshot();
+        assert!(
+            snapshot.left.tabs[0].selected_names.is_empty(),
+            "oversized selection must not be persisted or truncated to an arbitrary subset"
+        );
+        assert_eq!(
+            ws.active_tab().file().expect("file").selection().len(),
+            1001
+        );
+        let first = ws
+            .active_tab()
+            .file()
+            .expect("file")
+            .session()
+            .id_at(0)
+            .expect("first");
+        ws.active_tab_mut()
+            .file_mut()
+            .expect("file")
+            .selection_mut()
+            .remove(&first);
+        assert_eq!(
+            ws.session_snapshot().left.tabs[0].selected_names.len(),
+            1000
+        );
+    }
 
     fn vp(s: &str) -> VPath {
         VPath::parse(s).expect("valid test path")

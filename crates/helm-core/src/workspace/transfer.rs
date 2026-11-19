@@ -23,11 +23,7 @@ struct Source {
     facts: Option<SourceFacts>,
 }
 
-struct SourceFacts {
-    directory: bool,
-    symlink: bool,
-    size: u64,
-}
+type SourceFacts = crate::listing::SelectionFacts;
 
 #[derive(Clone)]
 struct DirectorySources {
@@ -414,6 +410,8 @@ impl Workspace {
                             directory: entry.flags.is_dir(),
                             symlink: entry.flags.is_symlink(),
                             size: entry.size,
+                            mtime: entry.mtime,
+                            hidden: entry.flags.is_hidden(),
                         };
                         has_directory |= source.directory;
                         total_bytes = total_bytes.and_then(|total| {
@@ -447,6 +445,8 @@ impl Workspace {
                             directory: hit.is_dir,
                             symlink: hit.is_symlink,
                             size: hit.size,
+                            mtime: hit.mtime,
+                            hidden: false,
                         }),
                     }]
                     .into(),
@@ -625,6 +625,8 @@ impl Workspace {
                             directory: row.directory,
                             symlink: row.symlink,
                             size: row.size,
+                            mtime: None,
+                            hidden: false,
                         }),
                     })
                     .collect::<Vec<_>>();
@@ -888,7 +890,52 @@ impl Workspace {
     ) -> Option<super::reconcile::PendingCapture> {
         match &capture.sources {
             CapturedSources::Directory(directory) => {
-                self.plan_transfer_operation_capture(request, &directory.identities)
+                let pending =
+                    self.plan_transfer_operation_capture(request, &directory.identities)?;
+                let CaptureMode::Scoped(scope) = &capture.mode else {
+                    return Some(pending);
+                };
+                let ChosenSource::Directory {
+                    source_id,
+                    epoch,
+                    selection_revision,
+                    ..
+                } = &scope.source
+                else {
+                    return Some(pending);
+                };
+                // These buffers were built from the complete chosen set under
+                // its scope fence. Validate that fence and reuse the exact
+                // names carried by the request; confirmation does no full walk.
+                let whole_copy = matches!(request, helm_ops::JobRequest::TransferChildren { operation: TransferOperation::Copy, parent, names, .. }
+                    if parent == &directory.parent && Arc::ptr_eq(names, &directory.names))
+                    && directory.identities.len() > super::reconcile::MAX_CAPTURED_SOURCES
+                    && directory.facts.len() == directory.identities.len()
+                    && self
+                        .find_tab(scope.tab)
+                        .and_then(|tab| tab.file().ok())
+                        .is_some_and(|file| {
+                            file.selection().len() == directory.identities.len()
+                                && file.selection_revision() == *selection_revision
+                                && file.enumeration_epoch() == *epoch
+                                && file.session().enumeration_epoch() == *epoch
+                                && file.session().source_id() == *source_id
+                        });
+                Some(if whole_copy {
+                    pending.with_whole_selection(
+                        scope.tab,
+                        *epoch,
+                        *selection_revision,
+                        crate::session::SelectionProof {
+                            identities: Arc::clone(&directory.identities),
+                            facts: Arc::clone(&directory.facts),
+                            #[cfg(test)]
+                            checks: AtomicU64::new(0),
+                        },
+                    )
+                } else {
+                    pending
+                })
             }
             CapturedSources::Paths(_) => self.plan_operation_capture(request),
         }

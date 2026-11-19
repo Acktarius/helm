@@ -133,7 +133,9 @@ fn completed_directory_rename_and_overwrite_emit_their_exact_semantic_mutations(
         Executed::Done {
             mutations,
             ..
-        } if matches!(mutations.as_slice(), [ItemMutation::Created { target, .. }] if target == &path("/created-dir"))
+        } if matches!(mutations.as_slice(), [ItemMutation::Created { target, .. }, ItemMutation::ObservedEntry { target: observed, identity }]
+            if target == &path("/created-dir") && observed == target
+                && Some(*identity) == vfs.metadata(target).expect("created identity").object_identity)
     ));
 
     let relocated = execute(

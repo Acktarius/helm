@@ -1,0 +1,53 @@
+{
+  "status": "passed",
+  "evidenceRoot": "docs/reports/ux-audit-2026-11-18-phase4",
+  "report": "docs/reports/ux-audit-2026-11-18-phase4/e2e.json",
+  "binary": {
+    "desktopSha256": "0bd5f867bbfdf60846ee4e24d65ed056a562e9112ea4b9a66b202b662838e48c",
+    "cliSha256": "df8b3deac1efdc1e4890f5080d09f3c3865042c0098cf9ab37c97ff6119d417c",
+    "frontendAsset": "index-Bu0jALyz.js",
+    "assetEmbedded": true
+  },
+  "headless": {
+    "outcome": "passed",
+    "entryPoint": "actual helm-cli workspace/settings processes",
+    "checks": [
+      "filename search changes cursor but not rows or marks",
+      "typing/ctrl_alt/off persist and invalid mode preserves the file",
+      "rename/new-folder arrivals follow actual filesystem results"
+    ]
+  },
+  "desktop": {
+    "outcome": "passed",
+    "receipts": [
+      "cursor-result.json",
+      "input-result.json",
+      "large-result.json",
+      "session-input.json",
+      "session-large.json"
+    ],
+    "checks": [
+      "startup cursor, empty parent, filter focus, rename and mkdir",
+      "typing modes and Settings search",
+      "click/checkbox/Insert/Space/Shift feedback while command IPC is held",
+      "queued click then Rename uses current core row",
+      "4097-file clean copy clears and Restore returns all marks",
+      "135318-entry read-only source retains seven folders through a completed refresh",
+      "135317 live marks survive filename typing; 102 DOM rows",
+      "oversized choices save zero names in 917-byte and 483-byte profiles"
+    ]
+  },
+  "notApplicable": [
+    {
+      "surface": "Linux/macOS native and physical TUI terminal",
+      "reason": "This session ran natively on Windows; WSL was not requested. Shared TUI/core behavior is covered by native Windows tests."
+    }
+  ],
+  "limits": [
+    "No Linux/macOS native run or physical TUI terminal run was performed.",
+    "The Linux-only undo work-count target has no tests on Windows.",
+    "Cold storage timing and further copy-throughput work remain outside phase 4.",
+    "Native window started with an isolated profile; input checks explicitly focus the file list.",
+    "Source S:/Archive was read and marked only; mutations stayed in marker-owned fixtures."
+  ]
+}

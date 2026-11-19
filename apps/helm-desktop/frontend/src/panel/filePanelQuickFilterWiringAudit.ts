@@ -30,7 +30,7 @@ export function auditFilePanelQuickFilterWiring(panelSource: string, orchestrato
     if (attr(panel, input, "id") !== "{`pane-${props.side}-quick-filter`}" || attr(panel, input, "aria-label") !== "{`${paneLabel()} quick filter`}") issues.push("search identity and pane label must be exact");
     const onInput = compact(attr(panel, input, "onInput") ?? "");
     if (onInput !== "{(event)=>{projectionState.editDraft(event.currentTarget.value);voidapplyFilter(event.currentTarget.value);}}") issues.push("live input must draft and apply currentTarget.value exactly");
-    if (compact(attr(panel, input, "onKeyDown") ?? "") !== "{(event)=>voidclearFilter(event)}") issues.push("live input must own local Escape route");
+    if (compact(attr(panel, input, "onKeyDown") ?? "") !== "{(event)=>voidhandleFilterKey(event)}") issues.push("live input must own filter commit and Escape routes");
   }
   const statuses = liveNodes.filter((node): node is ts.JsxOpeningLikeElement => (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) && attr(panel, node, "role") === '"status"');
   if (statuses.length !== 1 || attr(panel, statuses[0]!, "aria-live") !== '"polite"' || attr(panel, statuses[0]!, "aria-atomic") !== '"true"') issues.push("one exact always-mounted polite atomic status is required");
@@ -42,6 +42,11 @@ export function auditFilePanelQuickFilterWiring(panelSource: string, orchestrato
   const clear = live.body?.statements.find((item): item is ts.FunctionDeclaration => ts.isFunctionDeclaration(item) && item.name?.text === "clearFilter");
   const clearBody = compact(clear?.body?.getText(panel) ?? "");
   if (clearBody !== '{if(event.key!=="Escape")return;event.preventDefault();event.stopPropagation();projectionState.editDraft("");constoutcome=awaitapplyFilter("");if(outcome==="published")scroller?.focus();}') issues.push("Escape must stop, clear its tab-bound draft, and focus rows only after publish");
+  const keys = live.body?.statements.find((item): item is ts.FunctionDeclaration => ts.isFunctionDeclaration(item) && item.name?.text === "handleFilterKey");
+  const keyBody = compact(keys?.body?.getText(panel) ?? "");
+  for (const required of ['if(event.isComposing)return;', 'awaitclearFilter(event);', 'event.preventDefault();', 'event.stopPropagation();', 'voidcommitFilter();', 'props.tab===tab', 'window_()?.source_id===source']) {
+    if (!keyBody.includes(required)) issues.push(`filter result key routing missing ${required}`);
+  }
   if (!panelBody.includes('role="alert"') || !panelBody.includes('tabindex="0"')) issues.push("separate alert and focusable row scroller are required");
   if (!panelBody.includes("onCleanup(registerQuickFilter(props.side,()=>({focus:focusFilter})));")) issues.push("per-pane input registration cleanup is required");
 

@@ -728,6 +728,7 @@ fn handle_command_core(
         // [`Workspace::update_settings`] — `ui.theme_cycle`'s registry
         // handler writes through that same path rather than duplicating it.
         Command::UpdateSettings {
+            quick_search,
             record_health: _,
             theme,
             first_run_seen,
@@ -755,6 +756,7 @@ fn handle_command_core(
             project_places,
         } => {
             let report = workspace.update_settings(
+                quick_search,
                 theme,
                 first_run_seen,
                 pane_split_percent,
@@ -2081,6 +2083,7 @@ fn to_api_settings_snapshot(settings: &crate::Settings) -> helm_api::SettingsSna
         },
         keymap: helm_api::KeymapSettingsSnapshot {
             preset: to_api_keymap_preset(settings.keymap.preset),
+            quick_search: settings.keymap.quick_search,
         },
         tools: helm_api::ToolsSettingsSnapshot {
             editor: settings.tools.editor.clone(),
@@ -4634,14 +4637,14 @@ mod dispatch_tests {
             .expect("file fixture")
             .set_cursor(Some(drop_id));
 
-        handle_command(
-            &mut ws,
-            &registry,
-            Command::SetFilter {
-                pattern: "keep".into(),
-            },
-        )
-        .expect("SetFilter dispatch should succeed");
+        // Isolate window projection from user filter placement: SetFilter
+        // now intentionally moves to a matching row (UX audit phase 4).
+        ws.column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file")
+            .session()
+            .set_filter("keep");
 
         let window = expect_window(
             handle_query(
@@ -5730,16 +5733,6 @@ mod dispatch_tests {
         let registry = build_registry().expect("registry must build");
         let keymap = test_keymap();
 
-        handle_command(
-            &mut ws,
-            &registry,
-            Command::Execute {
-                binding_chord: None,
-                id: "cursor.down".into(),
-                args: serde_json::Value::Null,
-            },
-        )
-        .expect("cursor.down onto the parent entry");
         handle_command(
             &mut ws,
             &registry,
@@ -7563,6 +7556,7 @@ mod dispatch_tests {
     /// settings test uses.
     fn update_settings_command(theme: Option<&str>, first_run_seen: Option<bool>) -> Command {
         Command::UpdateSettings {
+            quick_search: None,
             theme: theme.map(str::to_owned),
             first_run_seen,
             pane_split_percent: None,
@@ -7648,7 +7642,10 @@ mod dispatch_tests {
                 density: helm_api::DensityChoice::Default,
                 icon_size: helm_api::IconSizeChoice::Medium,
             },
-            keymap: helm_api::KeymapSettingsSnapshot { preset },
+            keymap: helm_api::KeymapSettingsSnapshot {
+                quick_search: Default::default(),
+                preset,
+            },
             tools: helm_api::ToolsSettingsSnapshot {
                 editor: editor.to_owned(),
             },
@@ -7801,6 +7798,7 @@ mod dispatch_tests {
             &mut ws,
             &registry,
             Command::UpdateSettings {
+                quick_search: None,
                 theme: None,
                 first_run_seen: None,
                 pane_split_percent: Some(i64::from(fixture_percent)),
@@ -7901,6 +7899,7 @@ mod dispatch_tests {
             &mut ws,
             &registry,
             Command::UpdateSettings {
+                quick_search: None,
                 theme: None,
                 first_run_seen: None,
                 pane_split_percent: None,
@@ -7994,6 +7993,7 @@ mod dispatch_tests {
             &mut ws,
             &registry,
             Command::UpdateSettings {
+                quick_search: None,
                 theme: None,
                 first_run_seen: None,
                 pane_split_percent: None,
@@ -8038,6 +8038,7 @@ mod dispatch_tests {
             &mut ws,
             &registry,
             Command::UpdateSettings {
+                quick_search: None,
                 theme: None,
                 first_run_seen: None,
                 pane_split_percent: None,
@@ -8104,6 +8105,7 @@ mod dispatch_tests {
             &mut ws,
             &registry,
             Command::UpdateSettings {
+                quick_search: None,
                 theme: None,
                 first_run_seen: None,
                 pane_split_percent: None,
@@ -8151,6 +8153,7 @@ mod dispatch_tests {
             &mut ws,
             &registry,
             Command::UpdateSettings {
+                quick_search: None,
                 theme: None,
                 first_run_seen: None,
                 pane_split_percent: None,
@@ -8219,6 +8222,7 @@ mod dispatch_tests {
             &mut ws,
             &registry,
             Command::UpdateSettings {
+                quick_search: None,
                 theme: None,
                 first_run_seen: None,
                 pane_split_percent: None,
@@ -8272,6 +8276,7 @@ mod dispatch_tests {
         for (command, expected_key) in [
             (
                 Command::UpdateSettings {
+                    quick_search: None,
                     theme: None,
                     first_run_seen: None,
                     pane_split_percent: None,
@@ -8302,6 +8307,7 @@ mod dispatch_tests {
             ),
             (
                 Command::UpdateSettings {
+                    quick_search: None,
                     theme: None,
                     first_run_seen: None,
                     pane_split_percent: None,
@@ -8332,6 +8338,7 @@ mod dispatch_tests {
             ),
             (
                 Command::UpdateSettings {
+                    quick_search: None,
                     theme: None,
                     first_run_seen: None,
                     pane_split_percent: None,
@@ -8362,6 +8369,7 @@ mod dispatch_tests {
             ),
             (
                 Command::UpdateSettings {
+                    quick_search: None,
                     theme: None,
                     first_run_seen: None,
                     pane_split_percent: None,

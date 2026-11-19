@@ -1,5 +1,8 @@
 //! Dual-pane TUI: draw loop state and key/command dispatch.
 
+#[path = "filename_search.rs"]
+mod filename_search;
+
 use helm_api::{
     ApiError, ChordResolution, Command, ConflictDecision, EnumerationPhase, Event as ApiEvent,
     FileOutcomeWindow, JobErrorWindow, JobId, JobInfo, JobState, Observation, PaneSide, Query,
@@ -516,6 +519,7 @@ fn reveal_find_error(search: &mut SearchState, error: ApiError) {
 
 /// The TUI application shell: owns [`ShellState`], mode, and viewport scroll.
 pub struct App {
+    filename_search_mode: std::cell::Cell<helm_api::QuickSearchMode>,
     dynamic_work: Option<dynamic_targets::PendingCommand>,
     dynamic_missing: Option<dynamic_targets::MissingPrompt>,
     field_resolution: Option<dynamic_targets::FieldResolution>,
@@ -693,7 +697,8 @@ impl PaneRender {
 
 impl App {
     pub fn new(shell: ShellState) -> Self {
-        Self {
+        let app = Self {
+            filename_search_mode: std::cell::Cell::new(helm_api::QuickSearchMode::Typing),
             dynamic_work: None,
             dynamic_missing: None,
             field_resolution: None,
@@ -781,7 +786,11 @@ impl App {
             last_locations_open_id: None,
             #[cfg(test)]
             job_command_interleave: None,
+        };
+        if let Ok(settings) = app.query_settings() {
+            app.filename_search_mode.set(settings.keymap.quick_search);
         }
+        app
     }
 
     #[cfg(test)]
@@ -2624,6 +2633,7 @@ impl App {
         snapshot: helm_api::SettingsSnapshot,
         answer: Option<&helm_api::QueryResult>,
     ) {
+        self.filename_search_mode.set(snapshot.keymap.quick_search);
         if let Some(screen) = self.settings.as_mut() {
             screen.confirm(snapshot);
             if let Some(message) = suggestion_actions::settings_outcome_message(answer) {
@@ -3057,7 +3067,7 @@ impl App {
         }
         if event.code == KeyCode::Char('c')
             && event.modifiers.contains(KeyModifiers::CONTROL)
-            && !(matches!(self.mode, UiMode::Search) && event.modifiers.contains(KeyModifiers::ALT))
+            && !event.modifiers.contains(KeyModifiers::ALT)
         {
             self.clear_pending_connect();
             self.should_quit = true;
@@ -3163,10 +3173,23 @@ impl App {
             }
         }
 
-        match crate::chord::chord_from_key(event) {
+        let search = self.filename_search_input(event);
+        if search.as_ref().is_some_and(|args| {
+            matches!(
+                args.action,
+                helm_api::QuickSearchAction::Backspace | helm_api::QuickSearchAction::Clear
+            )
+        }) {
+            return self.execute_filename_search(search);
+        }
+        let outcome = match crate::chord::chord_from_key(event) {
             Some(chord) => self.handle_chord(chord),
             None => FeedOutcome::Ignored,
+        };
+        if matches!(outcome, FeedOutcome::Unbound) && search.is_some() {
+            return self.execute_filename_search(search);
         }
+        outcome
     }
 
     fn handle_palette_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
@@ -11612,7 +11635,10 @@ impl App {
     fn query_theme(&self) -> Result<ThemeChoice, ApiError> {
         self.shell.with_workspace(|ws, reg, km| {
             match handle_query(Some(ws), reg, km, Query::Settings)? {
-                QueryResult::Settings(settings) => Ok(settings.ui.theme),
+                QueryResult::Settings(settings) => {
+                    self.filename_search_mode.set(settings.keymap.quick_search);
+                    Ok(settings.ui.theme)
+                }
                 other => Err(api_internal(format!("expected Settings, got {other:?}"))),
             }
         })
@@ -11765,6 +11791,17 @@ impl App {
         }
         if self.folder_open.is_some() {
             return Some(("Opening folder…".into(), theme.muted));
+        }
+        if let Some(status) = self.filename_search_status() {
+            let suffix = if status.matched {
+                "Ctrl+Up/Down matches; Esc clears"
+            } else {
+                "No match; Backspace edits; Esc clears"
+            };
+            return Some((
+                format!("Jump to: {} — {suffix}", status.prefix),
+                theme.muted,
+            ));
         }
         if let Some(notice) = &self.place_notice {
             return Some((notice.clone(), theme.muted));
@@ -12843,6 +12880,8 @@ mod tests {
                             filter: None,
                             active,
                             window: Some(WindowResult {
+                                selection_context: None,
+                                quick_search: None,
                                 initial_read_count: None,
                                 source_id: 0,
                                 rows: rows.clone(),
@@ -20313,6 +20352,8 @@ theme = \"dark\"
                 chrome: None,
                 summary: None,
                 window: Some(WindowResult {
+                    selection_context: None,
+                    quick_search: None,
                     initial_read_count: None,
                     source_id: 0,
                     total: rows.len() as u64,
@@ -21008,6 +21049,8 @@ theme = \"dark\"
             summary: None,
             catalogue: None,
             window: Some(WindowResult {
+                selection_context: None,
+                quick_search: None,
                 initial_read_count: None,
                 source_id: 0,
                 rows: Vec::new(),
@@ -26895,6 +26938,8 @@ theme = \"dark\"
             })
             .collect();
         let window = WindowResult {
+            selection_context: None,
+            quick_search: None,
             initial_read_count: None,
             source_id: 0,
             rows,
@@ -26934,6 +26979,8 @@ theme = \"dark\"
     #[test]
     fn pane_rows_show_typed_listing_failure() {
         let window = WindowResult {
+            selection_context: None,
+            quick_search: None,
             initial_read_count: None,
             source_id: 0,
             rows: Vec::new(),
@@ -27094,8 +27141,8 @@ theme = \"dark\"
         render_buffer(&mut app, size.0, size.1);
         let page = u64::from(app.page_rows.get().max(1));
 
-        app.execute_command("cursor.down", serde_json::Value::Null)
-            .expect("cursor.down");
+        app.execute_command("cursor.first", serde_json::Value::Null)
+            .expect("cursor.first");
         render_buffer(&mut app, size.0, size.1);
         assert_eq!(app.left_scroll.top, 0);
         assert_eq!(
@@ -27415,18 +27462,24 @@ theme = \"dark\"
     fn cursor_down_moves_cursor_index() {
         let fixture = fixture();
         let mut app = open_app(fixture.path());
+        assert_eq!(
+            app.shell
+                .with_workspace(active_cursor)
+                .expect("initial cursor"),
+            0
+        );
         app.execute_command("cursor.down", serde_json::Value::Null)
             .expect("first cursor.down");
         assert_eq!(
             app.shell.with_workspace(active_cursor).expect("cursor"),
-            0,
-            "absent cursor + down lands on first row"
+            1,
+            "down advances from the initial first row"
         );
         app.execute_command("cursor.down", serde_json::Value::Null)
             .expect("second cursor.down");
         assert_eq!(
             app.shell.with_workspace(active_cursor).expect("cursor"),
-            1,
+            2,
             "second down must advance the cursor"
         );
         let text = buffer_text(&render_buffer(&mut app, 100, 24));

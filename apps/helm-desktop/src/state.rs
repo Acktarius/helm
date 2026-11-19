@@ -1160,6 +1160,7 @@ mod tests {
         crate::bridge::dispatch(
             &state,
             helm_api::Command::UpdateSettings {
+                quick_search: None,
                 theme: Some("dark".to_owned()),
                 first_run_seen: None,
                 pane_split_percent: None,

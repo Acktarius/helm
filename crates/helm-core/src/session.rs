@@ -255,6 +255,41 @@ pub(crate) fn take_window_snapshot_lock_held() -> bool {
 /// Number of removed marks and their surviving submission identities.
 pub(crate) type ClearedSourceMarks = (u64, Vec<(EntryId, Row, u64)>);
 
+/// Whole accepted selection, shared with transfer capture rather than rebuilt
+/// from every selected filename at confirmation or on later input.
+pub(crate) struct SelectionProof {
+    pub identities: Arc<Vec<(EntryId, u64)>>,
+    pub facts: Arc<Vec<crate::listing::SelectionFacts>>,
+    #[cfg(test)]
+    pub checks: AtomicU64,
+}
+
+impl SelectionProof {
+    pub(crate) fn from_rows(rows: &[(EntryId, Row, u64)]) -> Self {
+        Self {
+            identities: Arc::new(rows.iter().map(|(id, _, stamp)| (*id, *stamp)).collect()),
+            facts: Arc::new(
+                rows.iter()
+                    .map(|(_, row, _)| crate::listing::SelectionFacts::from_row(row))
+                    .collect(),
+            ),
+            #[cfg(test)]
+            checks: AtomicU64::new(0),
+        }
+    }
+
+    fn matching<'a>(&'a self, table: &'a ListingTable) -> impl Iterator<Item = EntryId> + 'a {
+        self.identities
+            .iter()
+            .zip(self.facts.iter())
+            .filter_map(|((id, stamp), facts)| {
+                (table.slot_stamp(*id) == Some(*stamp)
+                    && table.get(*id).is_some_and(|row| facts.matches(&row)))
+                .then_some(*id)
+            })
+    }
+}
+
 /// Build the wire [`Row`] for one live [`crate::listing::RowRef`], shared by
 /// [`ListingSession::entry`] and [`ListingSession::rows_within_epoch`] so the
 /// single-id and batch paths cannot answer differently about the same entry.
@@ -490,6 +525,7 @@ struct Shared {
     source_id: u64,
     initial_outcome: Arc<OnceLock<(u64, EnumerationTerminal)>>,
     table: Mutex<ListingTable>,
+    identity_probes: Mutex<HashMap<(u64, EntryId, u64, u64), bool>>,
     /// A refresh keeps its cached table visible until this replacement is complete.
     refresh_entries: Mutex<Option<Vec<DirEntry>>>,
     cached_refresh: bool,
@@ -690,6 +726,32 @@ pub struct ListingSession {
     provider: std::sync::Weak<dyn VfsProvider + Send + Sync>,
 }
 
+/// Bounded session-save intent. Slot stamps prevent deferred name lookup
+/// from persisting a replacement that recycled an earlier selected slot.
+pub(crate) struct ListingNameCapture {
+    shared: Arc<Shared>,
+    epoch: u64,
+    slots: Vec<Option<(EntryId, u64)>>,
+}
+
+impl ListingNameCapture {
+    pub(crate) fn names(self) -> Vec<Option<String>> {
+        let table = lock_or_recover(&self.shared.table);
+        if self.shared.enumeration_epoch.load(Ordering::SeqCst) != self.epoch {
+            return vec![None; self.slots.len()];
+        }
+        self.slots
+            .into_iter()
+            .map(|slot| {
+                let (id, stamp) = slot?;
+                (table.slot_stamp(id) == Some(stamp))
+                    .then(|| table.get(id).map(|entry| entry.name().to_owned()))
+                    .flatten()
+            })
+            .collect()
+    }
+}
+
 /// Read-only lifecycle handle for background successful-visit promotion.
 /// It owns no workers and dropping it never cancels the listing.
 #[derive(Clone)]
@@ -761,6 +823,7 @@ fn new_shared_with_cache(cache: Option<ListingTable>) -> Arc<Shared> {
         source_id: next_source_id(),
         initial_outcome: Arc::new(OnceLock::new()),
         table: Mutex::new(cache.unwrap_or_else(ListingTable::empty)),
+        identity_probes: Mutex::new(HashMap::new()),
         refresh_entries: Mutex::new(cached_refresh.then(Vec::new)),
         cached_refresh,
         generation: AtomicU64::new(0),
@@ -1642,6 +1705,42 @@ impl ListingSession {
         )
     }
 
+    pub(crate) fn capture_names_within_epoch(
+        &self,
+        epoch: u64,
+        ids: &[Option<EntryId>],
+    ) -> ListingNameCapture {
+        let table = lock_or_recover(&self.shared.table);
+        let current = self.shared.enumeration_epoch.load(Ordering::SeqCst) == epoch;
+        let slots = ids
+            .iter()
+            .map(|id| {
+                let id = (*id)?;
+                current
+                    .then(|| table.slot_stamp(id).map(|stamp| (id, stamp)))
+                    .flatten()
+            })
+            .collect();
+        ListingNameCapture {
+            shared: Arc::clone(&self.shared),
+            epoch,
+            slots,
+        }
+    }
+
+    pub(crate) fn find_prefix(
+        &self,
+        prefix: &str,
+        cursor: Option<EntryId>,
+        cycle: i8,
+    ) -> (Option<EntryId>, u64) {
+        let table = lock_or_recover(&self.shared.table);
+        (
+            table.find_prefix(prefix, cursor, cycle).0,
+            self.shared.enumeration_epoch.load(Ordering::SeqCst),
+        )
+    }
+
     /// Validate accepted source identities while clearing marks under the
     /// listing lock, so a concurrent watch insert cannot recycle a checked id.
     pub(crate) fn clear_matching_marks_within_epoch(
@@ -1671,6 +1770,80 @@ impl ListingSession {
             }
         }
         Some((cleared, surviving))
+    }
+
+    pub(crate) fn clear_selection_proof(
+        &self,
+        epoch: u64,
+        proof: &SelectionProof,
+        selected: &mut HashSet<EntryId>,
+    ) -> Option<HashSet<EntryId>> {
+        let table = lock_or_recover(&self.shared.table);
+        if self.shared.enumeration_epoch.load(Ordering::SeqCst) != epoch {
+            return None;
+        }
+        Some(
+            proof
+                .matching(&table)
+                .filter(|id| selected.remove(id))
+                .collect(),
+        )
+    }
+
+    pub(crate) fn selection_request_covers<'a>(
+        &self,
+        epoch: u64,
+        selected: &HashSet<EntryId>,
+        folder: &VPath,
+        sources: impl Iterator<Item = &'a VPath>,
+    ) -> bool {
+        let table = lock_or_recover(&self.shared.table);
+        if self.shared.enumeration_epoch.load(Ordering::SeqCst) != epoch {
+            return false;
+        }
+        let names: Option<HashSet<_>> = sources
+            .map(|path| {
+                let (name, parent) = path.segments().split_last()?;
+                (parent == folder.segments()).then_some(name)
+            })
+            .collect();
+        names.is_some_and(|names| {
+            names.len() == selected.len()
+                && selected
+                    .iter()
+                    .all(|id| table.raw_name(*id).is_some_and(|name| names.contains(name)))
+        })
+    }
+
+    pub(crate) fn restore_selection_proof(
+        &self,
+        epoch: u64,
+        proof: &SelectionProof,
+        eligible: &HashSet<EntryId>,
+    ) -> Option<HashSet<EntryId>> {
+        let table = lock_or_recover(&self.shared.table);
+        if self.shared.enumeration_epoch.load(Ordering::SeqCst) != epoch {
+            return None;
+        }
+        Some(
+            proof
+                .matching(&table)
+                .filter(|id| eligible.contains(id))
+                .collect(),
+        )
+    }
+
+    pub(crate) fn has_selection_proof(
+        &self,
+        epoch: u64,
+        proof: &SelectionProof,
+        eligible: &HashSet<EntryId>,
+    ) -> bool {
+        #[cfg(test)]
+        proof.checks.fetch_add(1, Ordering::SeqCst);
+        let table = lock_or_recover(&self.shared.table);
+        self.shared.enumeration_epoch.load(Ordering::SeqCst) == epoch
+            && proof.matching(&table).any(|id| eligible.contains(&id))
     }
 
     /// Everything cursor continuity has to record about the cursor at
@@ -1716,6 +1889,66 @@ impl ListingSession {
             index: index?,
             ordered_before,
         })
+    }
+
+    /// Start at most one off-lock identity probe per live slot. Only operation
+    /// arrivals call this; enumeration and ordinary panel polling do no extra I/O.
+    /// True means the probe is still pending. Unsupported providers fail closed.
+    pub(crate) fn ensure_entry_identity(&self, epoch: u64, id: EntryId) -> bool {
+        let (stamp, name, generation) = {
+            let table = lock_or_recover(&self.shared.table);
+            if self.enumeration_epoch() != epoch || table.object_identity(id).is_some() {
+                return false;
+            }
+            let (Some(stamp), Some(name)) = (table.slot_stamp(id), table.raw_name(id)) else {
+                return false;
+            };
+            (stamp, name.clone(), self.generation())
+        };
+        let key = (epoch, id, stamp, generation);
+        let mut probes = lock_or_recover(&self.shared.identity_probes);
+        if let Some(pending) = probes.get(&key) {
+            return *pending;
+        }
+        if probes.len() >= 16 {
+            let completed = probes
+                .iter()
+                .find_map(|(key, pending)| (!pending).then_some(*key));
+            if let Some(completed) = completed {
+                probes.remove(&completed);
+            } else {
+                return false;
+            }
+        }
+        let Some(provider) = self.provider.upgrade() else {
+            return false;
+        };
+        probes.insert(key, true);
+        let shared = Arc::clone(&self.shared);
+        let mut path = self.path.clone();
+        path.push(name);
+        drop(probes);
+        let failed = Arc::clone(&shared);
+        if thread::Builder::new()
+            .name("helm-arrival-identity".into())
+            .spawn(move || {
+                let identity = provider.observe_identity(&path).ok().flatten();
+                if let Some(identity) = identity {
+                    let mut table = lock_or_recover(&shared.table);
+                    if shared.enumeration_epoch.load(Ordering::SeqCst) == epoch
+                        && shared.generation.load(Ordering::SeqCst) == generation
+                        && table.bind_observed_identity(id, stamp, identity)
+                    {
+                        shared.bump_and_emit_locked(&table);
+                    }
+                }
+                lock_or_recover(&shared.identity_probes).insert(key, false);
+            })
+            .is_err()
+        {
+            lock_or_recover(&failed.identity_probes).insert(key, false);
+        }
+        true
     }
 
     pub(crate) fn object_identity_within_epoch(
@@ -4629,6 +4862,83 @@ mod tests {
                 session.resolve_basenames::<String>(&[]).0,
                 Vec::<Option<EntryId>>::new(),
                 "no names is not an error, it is an empty answer"
+            );
+        }
+
+        #[test]
+        fn phase4_deferred_names_refuse_recycled_slots_and_superseded_epochs() {
+            let vfs = FakeVfs::builder()
+                .dir("/")
+                .file("/old.txt", 1)
+                .file("/keep.txt", 1)
+                .build();
+            let session = ListingSession::open(Arc::new(vfs), root()).expect("open");
+            assert!(wait_for(|| session.is_complete(), POLL_TIMEOUT));
+            let (ids, epoch) = session.resolve_basenames(&["old.txt", "keep.txt"]);
+            let capture = session.capture_names_within_epoch(epoch, &ids);
+            let old = ids[0].expect("old id");
+            {
+                let mut table = lock_or_recover(&session.shared.table);
+                table.remove_by_name_sorted(&VfsName::from("old.txt"));
+                assert_eq!(table.insert_sorted(file_entry("replacement.txt")), old);
+            }
+            assert_eq!(capture.names(), vec![None, Some("keep.txt".into())]);
+            let capture = session.capture_names_within_epoch(epoch, &ids);
+            {
+                let _table = lock_or_recover(&session.shared.table);
+                session
+                    .shared
+                    .enumeration_epoch
+                    .fetch_add(1, Ordering::SeqCst);
+            }
+            assert_eq!(capture.names(), vec![None, None]);
+        }
+
+        #[test]
+        fn phase4_whole_selection_refuses_replacement_and_changed_metadata() {
+            let vfs = FakeVfs::builder()
+                .dir("/")
+                .file("/old.txt", 1)
+                .file("/keep.txt", 1)
+                .build();
+            let session = ListingSession::open(Arc::new(vfs), root()).expect("open");
+            assert!(wait_for(|| session.is_complete(), POLL_TIMEOUT));
+            let (ids, epoch) = session.resolve_basenames(&["old.txt", "keep.txt"]);
+            let ids = ids
+                .into_iter()
+                .map(|id| id.expect("id"))
+                .collect::<Vec<_>>();
+            let rows = session
+                .ids_and_rows_within_epoch(epoch, &ids)
+                .expect("rows");
+            let proof = SelectionProof::from_rows(&rows);
+            let mut selected = ids.iter().copied().collect::<HashSet<_>>();
+            {
+                let mut table = lock_or_recover(&session.shared.table);
+                table.remove_by_name_sorted(&VfsName::from("old.txt"));
+                assert_eq!(table.insert_sorted(file_entry("old.txt")), ids[0]);
+            }
+            let cleared = session
+                .clear_selection_proof(epoch, &proof, &mut selected)
+                .expect("same epoch");
+            assert_eq!(cleared, HashSet::from([ids[1]]));
+            assert_eq!(
+                selected,
+                HashSet::from([ids[0]]),
+                "same-name recycled slot must retain its mark"
+            );
+            assert_eq!(
+                session.restore_selection_proof(epoch, &proof, &cleared),
+                Some(cleared.clone())
+            );
+            {
+                let mut table = lock_or_recover(&session.shared.table);
+                table.set_size(ids[1], 99);
+            }
+            assert_eq!(
+                session.restore_selection_proof(epoch, &proof, &cleared),
+                Some(HashSet::new()),
+                "metadata remains part of the proof even with a surviving insert stamp"
             );
         }
 

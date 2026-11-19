@@ -33,6 +33,39 @@ function heldPress(key: string, code: string) {
   return { ...press(key), code };
 }
 
+it("settles a selection preview only after its actual command succeeds or refuses", async () => {
+  const settled = vi.fn(); const resolver = new ChordResolver({onWillExecute:() => settled});
+  let finish!: () => void;
+  executeMock.mockImplementationOnce(() => new Promise<void>(resolve => {finish=resolve;}));
+  resolves({Command:{id:"select.toggle",args:{}}});
+  const pending = resolver.feed(press("Insert"));
+  await vi.waitFor(() => expect(executeMock).toHaveBeenCalledTimes(1));
+  expect(settled).not.toHaveBeenCalled(); finish(); await pending;
+  expect(settled.mock.calls).toEqual([[true]]);
+  executeMock.mockRejectedValueOnce(new Error("fixture refusal"));
+  resolves({Command:{id:"select.toggle_size",args:{}}});
+  expect(await resolver.feed(press(" "))).toMatchObject({kind:"failed"});
+  expect(settled.mock.calls).toEqual([[true],[false]]);
+});
+
+it("settles every absorbed movement preview when its combined dispatch lands", async () => {
+  const completions: ReturnType<typeof vi.fn>[] = [];
+  const releases: Array<() => void> = [];
+  executeMock.mockImplementation(() => new Promise<void>(resolve => releases.push(resolve)));
+  const resolver = new ChordResolver({onWillExecute:() => { const done=vi.fn(); completions.push(done); return done; }});
+  resolves({Command:{id:"cursor.down",args:{}}});
+  const event = heldPress("ArrowDown","ArrowDown");
+  const first = resolver.feed(event);
+  await vi.waitFor(() => expect(releases).toHaveLength(1));
+  const second = resolver.feed(event), third = resolver.feed(event);
+  await vi.waitFor(() => expect(completions).toHaveLength(3));
+  releases[0]!(); await vi.waitFor(() => expect(releases).toHaveLength(2));
+  expect(completions[0]).toHaveBeenCalledWith(true);
+  expect(completions[1]).not.toHaveBeenCalled(); expect(completions[2]).not.toHaveBeenCalled();
+  releases[1]!(); await Promise.all([first,second,third]);
+  for (const done of completions) expect(done.mock.calls).toEqual([[true]]);
+});
+
 it("forwards the actual resolved candidate as binding origin before clearing its sequence", async () => {
   const resolver = new ChordResolver();
   resolves("Pending");

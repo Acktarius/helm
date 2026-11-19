@@ -32,6 +32,8 @@ pub struct PatternArgs {
     pub pattern: String,
 }
 
+pub use helm_api::QuickSearchArgs;
+
 /// Stable favorite ID, or an unambiguous legacy label, plus captured destination.
 pub use helm_api::HotlistGoArgs as HotlistTargetArgs;
 

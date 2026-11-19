@@ -55,6 +55,13 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     keywords: ["bindings", "shortcuts", "vanilla"],
   },
   {
+    id: "keymap.quick_search",
+    section: "keymap",
+    label: "Find filenames by typing",
+    description: "Move to a filename without filtering or changing marks.",
+    keywords: ["type-to-jump", "filename", "plain typing", "ctrl+alt", "quick search"],
+  },
+  {
     id: "keymap.commands",
     section: "keymap",
     label: "Filter commands",

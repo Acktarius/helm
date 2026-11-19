@@ -783,6 +783,16 @@ impl Workspace {
             .active_mut()
             .file_mut()?
             .touch_context();
+        let file = self.column_mut(side).active_mut().file_mut()?;
+        if file.cursor_view_index().is_none() || (!pattern.is_empty() && file.on_parent()) {
+            let (id, epoch) = file.session().resolve_id_at(0);
+            file.adopt_epoch_of(epoch);
+            if let Some(id) = id {
+                file.set_cursor(Some(id));
+            }
+        }
+        self.sync_quick_view();
+        self.mark_session_dirty();
         Ok(())
     }
 
@@ -1569,8 +1579,8 @@ mod tests {
             assert_eq!(tab.file().expect("file fixture").path(), &vp("/a"));
             assert_eq!(
                 tab.file().expect("file fixture").cursor_view_index(),
-                None,
-                "navigation clears the cursor; the landing is pending"
+                Some(0),
+                "the parent is available while the named return landing is pending"
             );
             wait_complete(tab.file().expect("file fixture").session());
         }
@@ -1670,8 +1680,8 @@ mod tests {
                 .file()
                 .expect("file fixture")
                 .cursor_view_index(),
-            Some(0),
-            "absent cursor + down lands on the first row"
+            Some(1),
+            "down from the initial parent cursor reaches the first content row"
         );
 
         ws.apply_pending_session_rebinds();
@@ -1682,7 +1692,7 @@ mod tests {
                 .file()
                 .expect("file fixture")
                 .cursor_view_index(),
-            Some(0),
+            Some(1),
             "the queued first-row landing must not move a live cursor"
         );
         // Discriminating: with the cursor on row 1 the landing must still
@@ -1700,7 +1710,7 @@ mod tests {
                 .file()
                 .expect("file fixture")
                 .cursor_view_index(),
-            Some(1),
+            Some(2),
             "a live cursor on row 1 must survive the queued landing"
         );
     }

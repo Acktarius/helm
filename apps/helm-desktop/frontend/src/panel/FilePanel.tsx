@@ -64,6 +64,7 @@ import type { PointerModifiers } from "./pointerRoute";
 import { createPaneBackgroundPointer } from "./backgroundPointer";
 import type { FolderContextMenuIntent } from "../context-menu/folderContextMenu";
 import { registerPageRows } from "./viewports";
+import { SelectionPreview, registerSelectionPreview, selectionIntent, type SelectionIntent } from "./selectionPreview";
 import {
   absolutePreview,
   previewAccountsFor,
@@ -244,9 +245,9 @@ export interface FilePanelProps {
   /** Refresh and publish Workspace so addressed activation can be confirmed. */
   refreshWorkspace: () => Promise<WorkspaceSnapshot>;
   /** Single click on a row: forward its position and native selection modifiers. */
-  onRowClick: (index: number, modifiers: PointerModifiers) => void;
+  onRowClick: (index: number, modifiers: PointerModifiers) => void | Promise<boolean>;
   /** Checkbox click: toggle exactly that row through core. */
-  onRowToggle: (index: number) => void;
+  onRowToggle: (index: number) => void | Promise<boolean>;
   /** Double-click on a row: shared `file.activate` with that row's identity. */
   onRowActivate: (target: RowActivateTarget) => void;
   /** Right-click or Shift+F10: report a shell-owned menu-open intent. */
@@ -872,8 +873,44 @@ export function FilePanel(props: FilePanelProps) {
   // cursor_index; landed windows consume the chain's confirmations in
   // dispatch order (`reconcilePreview`).
   const [preview, setPreview] = createSignal<CursorPreview | null>(null);
-  const displayedCursorIndex = () =>
-    previewDisplayIndex(preview()) ?? window_()?.cursor_index ?? null;
+  const [selectionPaint, setSelectionPaint] = createSignal(0);
+  const selectionPreview = new SelectionPreview(() => setSelectionPaint(value => value + 1));
+  const displayedCursorIndex = () => {
+    selectionPaint();
+    return selectionPreview.cursor ?? previewDisplayIndex(preview()) ?? window_()?.cursor_index ?? null;
+  };
+  const previewKey = (row: Row, index: number) => row.entry_token ?? `${index}:${row.name}`;
+  const displayedSelected = (row: Row, index: number) => {
+    selectionPaint();
+    return !isParentRow(row) && selectionPreview.selected(previewKey(row,index),row.selected);
+  };
+  createEffect(() => {
+    const window = window_(), context = window?.selection_context;
+    if (!window || !context || initialReading() || fedPane()) { selectionPreview.invalidate(); return; }
+    const offset = held()?.offset ?? 0;
+    selectionPreview.observe({ source:window.source_id ?? 0, generation:window.generation, offset,
+      total:viewLength(window,props.total), cursor:window.cursor_index ?? null,
+      revision:context.revision, context:context.context_revision,
+      rows:window.rows.map((row,index) => ({key:previewKey(row,offset+index),index:offset+index,parent:isParentRow(row),selected:row.selected})),
+      range:context.range ? {anchor:context.range.anchor_index,additive:context.range.additive,baseline:context.range.baseline_selected} : undefined,
+    });
+  });
+  function prepareSelection(intent: SelectionIntent) {
+    const settled = selectionPreview.prepare(intent, displayedCursorIndex());
+    if (settled) setPreview(null);
+    return settled;
+  }
+  function previewPointer(index: number, modifiers: PointerModifiers, checkbox = false) {
+    const intent: SelectionIntent = checkbox || modifiers.ctrl && !modifiers.shift ? {kind:"toggle",index}
+      : modifiers.shift ? {kind:"range",index,additive:modifiers.ctrl,keyboard:false} : {kind:"cursor",index};
+    const settled = prepareSelection(intent);
+    try {
+      const result = checkbox ? props.onRowToggle(index) : props.onRowClick(index,modifiers);
+      void Promise.resolve(result).then(accepted => settled?.(accepted !== false), () => settled?.(false));
+    } catch { settled?.(false); }
+    scroller?.focus();
+    return settled != null;
+  }
   // Cursor previews change at input rate. Row data changes only when a
   // bounded core window lands, so keep those object identities separate.
   const positioned = createMemo(() => placeRows(rows(), held()?.offset ?? 0, null));
@@ -953,6 +990,12 @@ export function FilePanel(props: FilePanelProps) {
     // signal. It is measured live, so the first page after a resize uses the
     // new capacity even before the coalesced correction has run.
     onCleanup(registerPageRows(props.side, () => viewportResize.pageRows()));
+    onCleanup(registerSelectionPreview(props.side,(id,args,rows,discardQueued) => {
+      if (discardQueued) selectionPreview.invalidate();
+      const intent = selectionIntent(id,args,rows);
+      if (!intent) { if (id.startsWith("select.")) selectionPreview.invalidate(); return null; }
+      return prepareSelection(intent);
+    }));
     onCleanup(
       registerPreviewStepper(props.side, {
         step: (delta, paging) => {
@@ -1027,6 +1070,13 @@ export function FilePanel(props: FilePanelProps) {
   };
   const listingBusy = () => ["loading", "streaming", "slow", "stalled"].includes(state().kind);
   const emptyCopy = () => panelEmptyCopy(chrome()?.filter ?? null);
+  const emptyState = () => (
+    <div class="empty-state" style={{ top: window_()?.has_parent_entry ? `${rowHeight()}px` : "0" }}>
+      <EmptyDirectoryIcon />
+      <p class="empty-state__title">{emptyCopy().title}</p>
+      <p class="empty-state__hint">{emptyCopy().hint}</p>
+    </div>
+  );
   const paneLabel = () => `${props.side === "left" ? "Left" : "Right"} pane`;
   const capacityPending = () => props.capacityPending || capacityRevision() !== settledCapacityRevision();
   const capacity = () => paneCapacityPresentation(chrome()?.capacity, capacityPending());
@@ -1060,16 +1110,43 @@ export function FilePanel(props: FilePanelProps) {
     const settled = new Promise<Awaited<ReturnType<typeof sortOrchestrator.filter>>>((resolve) =>
       filterWaiters.push(resolve),
     );
-    filterTimer = setTimeout(() => {
-      filterTimer = undefined;
-      const waiters = filterWaiters;
-      filterWaiters = [];
-      const request = held() ?? windowFor(currentViewport(), listingTotal());
-      void sortOrchestrator.filter(filterPattern, request).then((outcome) => {
-        for (const resolve of waiters) resolve(outcome);
-      });
-    }, FILTER_DEBOUNCE_MS);
+    filterTimer = setTimeout(() => void commitFilter(), FILTER_DEBOUNCE_MS);
     return settled;
+  }
+
+  function commitFilter() {
+    if (filterTimer !== undefined) clearTimeout(filterTimer);
+    filterTimer = undefined;
+    const waiters = filterWaiters;
+    filterWaiters = [];
+    const request = held() ?? windowFor(currentViewport(), listingTotal());
+    return sortOrchestrator.filter(filterPattern, request).then((outcome) => {
+      for (const resolve of waiters) resolve(outcome);
+      return outcome;
+    });
+  }
+
+  async function handleFilterKey(event: KeyboardEvent) {
+    if (event.isComposing) return;
+    if (event.key !== "Enter" && event.key !== "ArrowDown") {
+      await clearFilter(event);
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    const tab = props.tab;
+    const source = window_()?.source_id;
+    const pending = applyFilter((event.currentTarget as HTMLInputElement).value);
+    void commitFilter();
+    if (await pending === "published" && props.tab === tab && window_()?.source_id === source) scroller?.focus();
+  }
+
+  function handleListKey(event: KeyboardEvent) {
+    if (event.key === "Escape" && !window_()?.quick_search && (draft().length > 0 || (chrome()?.filter?.length ?? 0) > 0)) {
+      void clearFilter(event);
+      return;
+    }
+    openKeyboardContextMenu(event);
   }
 
   async function clearFilter(event: KeyboardEvent) {
@@ -1371,7 +1448,7 @@ export function FilePanel(props: FilePanelProps) {
               projectionState.editDraft(event.currentTarget.value);
               void applyFilter(event.currentTarget.value);
             }}
-            onKeyDown={(event) => void clearFilter(event)}
+            onKeyDown={(event) => void handleFilterKey(event)}
             onBlur={() => {
               if (draft().length === 0) setFilterOpen(false);
             }}
@@ -1385,6 +1462,13 @@ export function FilePanel(props: FilePanelProps) {
       {/* Provider-retry banner slot (N13) — between the chrome it belongs
           under and the listing it speaks about. */}
       {props.banner}
+      <Show when={window_()?.quick_search}>{search => (
+        <div class="panel__filename-search" aria-hidden="true">
+          <span>Jump to: {search().prefix}</span>
+          <Show when={!search().matched}><span>No match</span></Show>
+          <span>Ctrl+↑/↓ matches · Esc clears</span>
+        </div>
+      )}</Show>
       <p
         class="panel__status"
         classList={{
@@ -1396,7 +1480,9 @@ export function FilePanel(props: FilePanelProps) {
         role="status"
         aria-live="polite"
         aria-atomic="true"
-      >{statusMessage()}</p>
+      >{statusMessage()}<Show when={window_()?.quick_search}>{search => (
+        <span> Jump to: {search().prefix}. {search().matched ? "" : "No match. "}Ctrl+Up or Down finds another match; Escape clears.</span>
+      )}</Show></p>
       <div class="panel__sort" role="group" aria-label={`${paneLabel()} sort controls`}>
         <For each={headers()}>
           {(header) => (
@@ -1435,6 +1521,10 @@ export function FilePanel(props: FilePanelProps) {
       <div class="panel__listing-viewport">
         <div
           class="panel__scroller"
+          data-pane={props.side}
+          data-tab={props.tab}
+          data-source-id={window_()?.source_id}
+          data-search-active={Boolean(window_()?.quick_search?.prefix)}
           data-testid={paneRowsTestId(props.side)}
           role="listbox"
           aria-label={`${paneLabel()} files`}
@@ -1443,7 +1533,7 @@ export function FilePanel(props: FilePanelProps) {
           aria-activedescendant={renderedCursorOptionId()}
           ref={scroller}
           onScroll={() => void fetchWindow()}
-          onKeyDown={openKeyboardContextMenu}
+          onKeyDown={handleListKey}
           onMouseDown={handleBackgroundMouseDown}
           onMouseUp={(event) => backgroundPointer.mouseUp(event)}
           onClick={handleBackgroundClick}
@@ -1451,10 +1541,11 @@ export function FilePanel(props: FilePanelProps) {
           tabindex="0"
         >
           <Show
-            when={state().kind === "empty" && !props.incoming}
+            when={state().kind === "empty" && !props.incoming && !window_()?.has_parent_entry}
             fallback={
-              /* Full-height spacer: the scrollbar reflects the whole directory
-                 while only a window of rows exists in the DOM. */
+              <>
+              {/* Full-height spacer: the scrollbar reflects the whole directory
+                 while only a window of rows exists in the DOM. */}
               <div class="panel__spacer" style={{ height: `${listingTotal() * rowHeight()}px` }}>
                 <div
                   class="panel__rows"
@@ -1481,7 +1572,7 @@ export function FilePanel(props: FilePanelProps) {
                             ? String(entry().index)
                             : undefined
                         }
-                        aria-selected={entry().row.selected}
+                        aria-selected={displayedSelected(entry().row,entry().index)}
                         /* Pending-cut is NOT selection, so it must not touch
                            `aria-selected` or the row's own label. It gets its
                            own description instead, pointing at the badge
@@ -1504,7 +1595,7 @@ export function FilePanel(props: FilePanelProps) {
                         classList={{
                           [roleClass(entry().row)]: true,
                           "row--parent": isParentRow(entry().row),
-                          "row--selected": entry().row.selected,
+                          "row--selected": displayedSelected(entry().row,entry().index),
                           "row--pending-cut": entry().row.pending_cut,
                           "row--cursor": displayedCursorIndex() === entry().index,
                           "row--hidden": entry().row.is_hidden,
@@ -1527,7 +1618,7 @@ export function FilePanel(props: FilePanelProps) {
                         }}
                         onClick={(event) => {
                           if (event.button !== 0) return;
-                          props.onRowClick(entry().index, {
+                          previewPointer(entry().index, {
                             ctrl: event.ctrlKey,
                             shift: event.shiftKey,
                           });
@@ -1556,17 +1647,16 @@ export function FilePanel(props: FilePanelProps) {
                           <input
                             type="checkbox"
                             class="row__check"
-                            classList={{ "row__check--on": entry().row.selected }}
+                            classList={{ "row__check--on": displayedSelected(entry().row,entry().index) }}
                             name={`pane-${props.side}-select-${entry().index}`}
-                            checked={entry().row.selected}
+                            checked={displayedSelected(entry().row,entry().index)}
                             disabled={fedPane()}
                             title={fedPane() ? FED_SELECTION_REASON : undefined}
                             tabindex={-1}
                             aria-label={`Select ${entry().row.name}`}
                             onClick={(event) => {
-                              event.preventDefault();
                               event.stopPropagation();
-                              props.onRowToggle(entry().index);
+                              if (!previewPointer(entry().index,{ctrl:false,shift:false},true)) event.preventDefault();
                               scroller?.focus();
                             }}
                             onDblClick={(event) => {
@@ -1712,6 +1802,8 @@ export function FilePanel(props: FilePanelProps) {
                   </Index>
                 </div>
               </div>
+              <Show when={state().kind === "empty" && !props.incoming}>{emptyState()}</Show>
+              </>
             }
           >
             {/* Empty directory, enumeration complete: the shared empty-state
@@ -1720,11 +1812,7 @@ export function FilePanel(props: FilePanelProps) {
                 about a partial listing being indistinguishable from an empty
                 one is what this state resolves, now that it renders `complete`
                 instead of only reasoning about it in a comment. */}
-            <div class="empty-state">
-              <EmptyDirectoryIcon />
-              <p class="empty-state__title">{emptyCopy().title}</p>
-              <p class="empty-state__hint">{emptyCopy().hint}</p>
-            </div>
+            {emptyState()}
           </Show>
         </div>
         <Show when={panelWorkingIndicator(state())}>

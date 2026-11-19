@@ -227,6 +227,7 @@ fn try_update(
         ws,
         &registry,
         Command::UpdateSettings {
+            quick_search: None,
             theme: None,
             first_run_seen: None,
             pane_split_percent: None,

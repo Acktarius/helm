@@ -18,9 +18,11 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write;
+use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use helm_vfs::{ListOptions, LocalProvider, VPath, VfsProvider, ZipArchiveProvider};
 
@@ -445,4 +447,66 @@ fn a_script_with_no_file_operation_is_unchanged() {
         String::from_utf8_lossy(&output.stderr).is_empty(),
         "an empty queue must say nothing at all"
     );
+}
+
+#[test]
+fn phase4_real_cli_follows_rename_and_new_folder_after_watch_arrival() {
+    let fixture = tempfile::tempdir().expect("owned fixture");
+    fs::write(fixture.path().join("original.txt"), b"same object").expect("fixture file");
+    let profile = tempfile::tempdir().expect("isolated session");
+    let mut child = helm_cli()
+        .args(["workspace", "--root"])
+        .arg(fixture.path())
+        .arg("--session-store")
+        .arg(profile.path().join("session.toml"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("CLI");
+    let mut input = child.stdin.take().expect("stdin");
+    let output = child.stdout.take().expect("stdout");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        for line in BufReader::new(output).lines() {
+            if tx.send(line.expect("CLI line")).is_err() {
+                break;
+            }
+        }
+    });
+    writeln!(input, "exec cursor.quick_search {{\"action\":\"text\",\"text\":\"original\"}}\nexec file.rename {{\"name\":\"renamed.txt\"}}").expect("rename");
+    fn wait_cursor(
+        input: &mut std::process::ChildStdin,
+        rx: &std::sync::mpsc::Receiver<String>,
+        expected: &str,
+    ) {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            writeln!(input, "query cursor left").expect("poll cursor");
+            loop {
+                let line = rx
+                    .recv_timeout(Duration::from_secs(15))
+                    .expect("CLI responds");
+                if let Some(name) = line.strip_prefix("cursor: ") {
+                    if name == expected {
+                        return;
+                    }
+                    break;
+                }
+            }
+            assert!(Instant::now() < deadline, "cursor never reached {expected}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+    wait_cursor(&mut input, &rx, "renamed.txt");
+    assert_eq!(
+        fs::read(fixture.path().join("renamed.txt")).expect("renamed contents"),
+        b"same object"
+    );
+    writeln!(input, "exec file.mkdir {{\"name\":\"created\"}}").expect("mkdir");
+    wait_cursor(&mut input, &rx, "created");
+    assert!(fixture.path().join("created").is_dir());
+    drop(input);
+    assert!(child.wait().expect("CLI exited").success());
+    reader.join().expect("stdout reader");
 }

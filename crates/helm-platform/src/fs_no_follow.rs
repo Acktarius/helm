@@ -4,6 +4,56 @@ use std::fs::{self, File, Metadata};
 use std::io;
 use std::path::Path;
 
+/// A rename-stable identity for one explicitly observed Windows node.
+/// Attribute access and no-follow flags keep this usable for files, folders
+/// and links without reading contents. Listing enumeration does not call it.
+#[cfg(windows)]
+pub fn entry_identity(path: &Path) -> io::Result<[u64; 4]> {
+    use std::os::windows::{
+        fs::{MetadataExt, OpenOptionsExt},
+        io::AsRawHandle,
+    };
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{
+        FileIdInfo, GetFileInformationByHandleEx, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
+        FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+    let file = fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES.0)
+        .share_mode(FILE_SHARE_DELETE.0 | FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .open(path)?;
+    let mut info = FILE_ID_INFO::default();
+    // SAFETY: file owns a live handle; the output buffer matches FileIdInfo.
+    unsafe {
+        GetFileInformationByHandleEx(
+            HANDLE(file.as_raw_handle()),
+            FileIdInfo,
+            std::ptr::from_mut(&mut info).cast(),
+            std::mem::size_of::<FILE_ID_INFO>() as u32,
+        )
+    }
+    .map_err(|error| io::Error::from_raw_os_error(error.code().0 & 0xffff))?;
+    let birth = file.metadata()?.creation_time();
+    if birth == 0 || info.FileId.Identifier.iter().all(|byte| *byte == 0) {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "native entry identity is unavailable",
+        ));
+    }
+    let mut low = [0; 8];
+    low.copy_from_slice(&info.FileId.Identifier[..8]);
+    let mut high = [0; 8];
+    high.copy_from_slice(&info.FileId.Identifier[8..]);
+    Ok([
+        info.VolumeSerialNumber,
+        u64::from_le_bytes(low),
+        u64::from_le_bytes(high),
+        birth,
+    ])
+}
+
 /// Why a no-follow regular-file open was refused.
 #[derive(Debug, thiserror::Error)]
 pub enum OpenError {
@@ -135,4 +185,26 @@ fn windows_link(file: &File) -> io::Result<bool> {
     // ordinary files/directories. Symlinks, junctions and other redirectors have it.
     Ok(info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
         && info.ReparseTag & 0x2000_0000 != 0)
+}
+
+#[cfg(all(test, windows))]
+mod identity_tests {
+    #[test]
+    fn phase4_native_identity_survives_rename_and_rejects_replacement() {
+        let dir = tempfile::tempdir().expect("owned fixture");
+        let first = dir.path().join("first");
+        let second = dir.path().join("second");
+        std::fs::create_dir(&first).expect("mkdir");
+        let identity = super::entry_identity(&first).expect("identity");
+        std::fs::rename(&first, &second).expect("rename");
+        assert_eq!(
+            super::entry_identity(&second).expect("renamed identity"),
+            identity
+        );
+        std::fs::create_dir(&first).expect("replacement");
+        assert_ne!(
+            super::entry_identity(&first).expect("replacement identity"),
+            identity
+        );
+    }
 }

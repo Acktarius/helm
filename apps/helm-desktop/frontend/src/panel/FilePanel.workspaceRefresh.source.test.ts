@@ -67,7 +67,7 @@ describe("workspace-pane-redesign expected composition", () => {
 
 describe("workspace-pane-redesign protected contracts", () => {
   it("keeps cursor and selection as independent classes so both can apply at once", () => {
-    expect(panel).toContain('"row--selected": entry().row.selected');
+    expect(panel).toContain('"row--selected": displayedSelected(entry().row,entry().index)');
     expect(panel).toContain('"row--cursor": displayedCursorIndex() === entry().index');
     expect(styles).toMatch(/\.row--selected\s*\{[^}]*background:\s*var\(--selection-bg\)/s);
     expect(styles).toMatch(/\.row--cursor\s*\{[^}]*outline:\s*2px solid var\(--cursor-outline\)/s);

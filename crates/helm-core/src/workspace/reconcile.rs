@@ -111,6 +111,7 @@
 //! job record is gone or it has reconciled once.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
 
 use helm_api::{JobId, JobState, Row, TabId};
 use helm_ops::{FileOutcomeResult, FileOutcomeRow, MAX_FILE_OUTCOME_WINDOW};
@@ -175,13 +176,32 @@ pub(crate) struct PendingCapture {
     /// decision 3: "one previous **completed-copy** selection", not Move/
     /// Delete/Rename).
     is_copy: bool,
+    whole_selection: Option<Arc<crate::session::SelectionProof>>,
     sources: Vec<CapturedSource>,
     cursor: Option<CapturedCursor>,
+    created: Option<VPath>,
     /// The owned Cut offer this request carries rows of, if any, and those
     /// rows paired with their destinations — see [`CapturedOperation`] for
     /// why they are kept apart from [`Self::sources`].
     cut_offer: Option<u64>,
     cut_sources: Vec<CapturedSource>,
+}
+
+impl PendingCapture {
+    /// The caller owns a validated whole-selection transfer capture. Its
+    /// epoch/revision fences and exact shared request names establish membership.
+    pub(super) fn with_whole_selection(
+        mut self,
+        tab: TabId,
+        epoch: u64,
+        revision: u64,
+        proof: crate::session::SelectionProof,
+    ) -> Self {
+        if self.tab == tab && self.epoch == epoch && self.selection_revision == revision {
+            self.whole_selection = Some(Arc::new(proof));
+        }
+        self
+    }
 }
 
 /// The row the cursor was on when the operation was accepted, for the one
@@ -225,7 +245,8 @@ pub(super) struct PendingCursorContinuity {
     job: JobId,
     epoch: u64,
     context_revision: u64,
-    cursor: CapturedCursor,
+    cursor: Option<CapturedCursor>,
+    created: Option<(VPath, helm_vfs::ObjectIdentity)>,
 }
 
 /// Which cursor rule a completed operation's reconciliation applied — the
@@ -250,6 +271,8 @@ pub enum CursorReconciliation {
     /// The cursor followed a confirmed rename into the destination the
     /// capture recorded — never a name this module matched for itself.
     FollowedRename,
+    /// The originating tab followed its newly created, verified folder.
+    CreatedEntry,
     /// The removed row's nearest survivor took the cursor: the row now at its
     /// former ordered position, or the preceding survivor when the cursor was
     /// in a removed tail (which includes the synthetic parent row).
@@ -283,8 +306,10 @@ pub(super) struct CapturedOperation {
     context_revision: u64,
     cursor_index: Option<u64>,
     is_copy: bool,
+    whole_selection: Option<Arc<crate::session::SelectionProof>>,
     sources: Vec<CapturedSource>,
     cursor: Option<CapturedCursor>,
+    created: Option<VPath>,
     /// The [`super::interchange::PendingCut`] offer whose rows this request
     /// carries, and those rows paired with their destinations.
     ///
@@ -737,8 +762,10 @@ impl Workspace {
                     context_revision: tab.context_revision(),
                     cursor_index: tab.cursor_view_index(),
                     is_copy: true,
+                    whole_selection: None,
                     sources,
                     cursor: None,
+                    created: None,
                     cut_offer: None,
                     cut_sources: Vec::new(),
                 });
@@ -791,6 +818,23 @@ impl Workspace {
         request: &helm_ops::JobRequest,
         marked_ids: Option<&[EntryId]>,
     ) -> Option<PendingCapture> {
+        if let helm_ops::JobRequest::Mkdir { path } = request {
+            let tab = self.tab_showing(&parent_of(path)?)?.file().ok()?;
+            return Some(PendingCapture {
+                tab: tab.id(),
+                epoch: tab.enumeration_epoch(),
+                selection_revision: tab.selection_revision(),
+                context_revision: tab.context_revision(),
+                cursor_index: tab.cursor_view_index(),
+                is_copy: false,
+                whole_selection: None,
+                sources: Vec::new(),
+                cursor: None,
+                created: Some(path.clone()),
+                cut_offer: None,
+                cut_sources: Vec::new(),
+            });
+        }
         let is_copy = matches!(
             request,
             helm_ops::JobRequest::Copy { .. } | helm_ops::JobRequest::CopyTo { .. }
@@ -819,6 +863,25 @@ impl Workspace {
         let mut seen: HashSet<EntryId> = HashSet::new();
         let sources = RowsByName::new(tab.path(), &marked).capture(&pairs, &mut seen);
         let cursor = capture_cursor(tab, &pairs, &seen, is_copy);
+        // Explicit-path requests do not have the shared transfer capture.
+        // Prove exact source membership once at submission, not by count.
+        let whole_selection = if is_copy
+            && marked_ids.is_none()
+            && tab.selection().len() > MAX_CAPTURED_SOURCES
+            && marked.len() == tab.selection().len()
+            && pairs.len() == marked.len()
+        {
+            tab.session()
+                .selection_request_covers(
+                    tab.enumeration_epoch(),
+                    tab.selection(),
+                    tab.path(),
+                    pairs.iter().map(|(path, _)| *path),
+                )
+                .then(|| Arc::new(crate::session::SelectionProof::from_rows(&marked)))
+        } else {
+            None
+        };
         // A Cut staged with nothing marked pins the cursor's own row, so a
         // paste of it can carry pending rows with no marks and no captured
         // cursor at all. That is still worth capturing: its completion is
@@ -834,8 +897,10 @@ impl Workspace {
             context_revision: tab.context_revision(),
             cursor_index: tab.cursor_view_index(),
             is_copy,
+            whole_selection,
             sources,
             cursor,
+            created: None,
             cut_offer,
             cut_sources,
         })
@@ -910,8 +975,10 @@ impl Workspace {
             context_revision: pending.context_revision,
             cursor_index: pending.cursor_index,
             is_copy: pending.is_copy,
+            whole_selection: pending.whole_selection,
             sources: pending.sources,
             cursor: pending.cursor,
+            created: pending.created,
             cut_offer: pending.cut_offer,
             cut_sources: pending.cut_sources,
         });
@@ -1035,7 +1102,7 @@ impl Workspace {
             // and one that did but was refused by a guard was superseded.
             // The two `begin_cursor_continuity` calls overwrite it with the
             // rule that actually fired.
-            cursor_outcome: if capture.cursor.is_none() {
+            cursor_outcome: if capture.cursor.is_none() && capture.created.is_none() {
                 CursorReconciliation::Unaffected
             } else {
                 CursorReconciliation::Superseded
@@ -1084,6 +1151,26 @@ impl Workspace {
             report.outcome = ReconciliationOutcome::SupersededByContext;
             return report;
         }
+        if let (Proof::WholeJob, Some(whole)) = (proof, &capture.whole_selection) {
+            report.succeeded = whole.identities.len() as u64;
+            report.retained = 0;
+            if let Some(cleared) = tab.clear_selection_proof(capture.epoch, whole) {
+                report.cleared = cleared.len() as u64;
+                if !cleared.is_empty() {
+                    self.previous_selections.insert(
+                        capture.tab,
+                        PreviousSelection {
+                            epoch: capture.epoch,
+                            entries: Vec::new(),
+                            whole: Some((Arc::clone(whole), cleared)),
+                            availability: Mutex::new(None),
+                        },
+                    );
+                }
+            }
+            report.cursor_outcome = self.begin_cursor_continuity(&capture, proof);
+            return report;
+        }
         let proven_sources: Vec<_> = capture
             .sources
             .iter()
@@ -1101,6 +1188,8 @@ impl Workspace {
                     PreviousSelection {
                         epoch: capture.epoch,
                         entries,
+                        whole: None,
+                        availability: Mutex::new(None),
                     },
                 );
             }
@@ -1159,23 +1248,50 @@ impl Workspace {
         capture: &CapturedOperation,
         proof: &Proof,
     ) -> CursorReconciliation {
-        let Some(cursor) = capture.cursor.as_ref() else {
-            return CursorReconciliation::Unaffected;
+        let observed = |path: &VPath| {
+            self.engine
+                .as_ref()
+                .and_then(|engine| engine.observed_entry(capture.job, path))
         };
-        if !proof.proves(&cursor.destination) {
+        let created = capture.created.as_ref().and_then(|path| {
+            (matches!(proof, Proof::WholeJob))
+                .then(|| observed(path).map(|identity| (path.clone(), identity)))
+                .flatten()
+        });
+        let mut cursor = capture
+            .cursor
+            .clone()
+            .filter(|cursor| proof.proves(&cursor.destination));
+        if let Some(cursor) = cursor.as_mut() {
+            if cursor.object_identity.is_none() {
+                if let Some(name) = &cursor.renamed_to {
+                    if let Some(tab) = self.find_tab(capture.tab).and_then(|tab| tab.file().ok()) {
+                        let mut target = tab.path().clone();
+                        target.push(VfsName::from(name.as_str()));
+                        cursor.object_identity = observed(&target);
+                    }
+                }
+            }
+        }
+        if cursor.is_none() && created.is_none() {
             return CursorReconciliation::Unaffected;
         }
-        let outcome = self.apply_cursor_continuity(capture.tab, capture.epoch, cursor);
+        let outcome = if let Some((path, identity)) = &created {
+            self.apply_created_cursor(capture.tab, capture.epoch, path, *identity)
+        } else if let Some(cursor) = &cursor {
+            self.apply_cursor_continuity(capture.tab, capture.epoch, cursor)
+        } else {
+            CursorReconciliation::Unaffected
+        };
         if outcome.waiting() {
-            // At most one per tab, newest wins — the same bound, and the same
-            // reason, as the previous-copy selection snapshot beside it.
             self.pending_cursor_continuity.insert(
                 capture.tab,
                 PendingCursorContinuity {
                     job: capture.job,
                     epoch: capture.epoch,
                     context_revision: capture.context_revision,
-                    cursor: cursor.clone(),
+                    cursor,
+                    created,
                 },
             );
         }
@@ -1218,7 +1334,13 @@ impl Workspace {
                 self.revise_retained_cursor_outcome(tab_id, job, CursorReconciliation::Superseded);
                 continue;
             }
-            let outcome = self.apply_cursor_continuity(tab_id, intent.epoch, &intent.cursor);
+            let outcome = if let Some((path, identity)) = &intent.created {
+                self.apply_created_cursor(tab_id, intent.epoch, path, *identity)
+            } else if let Some(cursor) = &intent.cursor {
+                self.apply_cursor_continuity(tab_id, intent.epoch, cursor)
+            } else {
+                CursorReconciliation::Unaffected
+            };
             if outcome.waiting() {
                 waiting.insert(tab_id, intent);
             } else {
@@ -1262,6 +1384,42 @@ impl Workspace {
     /// Never activates a pane or a tab, and never reads or writes the *active*
     /// tab as such: everything goes through the originating [`TabId`], so
     /// reconciling a background tab moves that tab's cursor and nothing else.
+    fn apply_created_cursor(
+        &mut self,
+        tab_id: TabId,
+        epoch: u64,
+        path: &VPath,
+        identity: helm_vfs::ObjectIdentity,
+    ) -> CursorReconciliation {
+        let Some(tab) = self
+            .find_tab_mut(tab_id)
+            .and_then(|tab| tab.file_mut().ok())
+        else {
+            return CursorReconciliation::Superseded;
+        };
+        if tab.enumeration_epoch() != epoch || tab.session().enumeration_epoch() != epoch {
+            return CursorReconciliation::Superseded;
+        }
+        let Some(name) = path.segments().last() else {
+            return CursorReconciliation::Superseded;
+        };
+        let (ids, found_epoch) = tab.session().resolve_basenames(&[name.display()]);
+        if found_epoch != epoch {
+            return CursorReconciliation::Superseded;
+        }
+        let Some(id) = ids.into_iter().next().flatten() else {
+            return CursorReconciliation::Waiting;
+        };
+        if tab.session().ensure_entry_identity(epoch, id) {
+            return CursorReconciliation::Waiting;
+        }
+        if tab.session().object_identity_within_epoch(epoch, id) != Some(identity) {
+            return CursorReconciliation::Superseded;
+        }
+        tab.set_reconciled_cursor(Some(id));
+        CursorReconciliation::CreatedEntry
+    }
+
     fn apply_cursor_continuity(
         &mut self,
         tab_id: TabId,
@@ -1312,6 +1470,11 @@ impl Workspace {
             }
             return match ids.into_iter().next().flatten() {
                 Some(id) => {
+                    if cursor.object_identity.is_some()
+                        && tab.session().ensure_entry_identity(epoch, id)
+                    {
+                        return CursorReconciliation::Waiting;
+                    }
                     let destination_identity =
                         tab.session().object_identity_within_epoch(epoch, id);
                     if cursor.object_identity.is_none()
@@ -1398,12 +1561,38 @@ impl Workspace {
     /// carries, and the only thing about the snapshot that ever crosses the
     /// frontend API.
     ///
-    /// Runs the very same verification the command runs and throws the
-    /// result away, so the flag and the command cannot disagree about a tab.
-    /// Read-only: a pane asking whether to offer the action must not change
-    /// what the action would then do.
+    /// Caches availability for one source, epoch and listing generation.
+    /// The command still rechecks every restored identity. Observing this
+    /// flag never materializes the whole restored selection on each input.
     pub fn can_restore_previous_selection(&self, tab: TabId) -> bool {
-        self.verified_previous_selection(tab).is_ok()
+        let Some(snapshot) = self.previous_selections.get(&tab) else {
+            return false;
+        };
+        let Some(file) = self.find_tab(tab).and_then(|tab| tab.file().ok()) else {
+            return false;
+        };
+        let session = file.session();
+        if file.enumeration_epoch() != snapshot.epoch
+            || session.enumeration_epoch() != snapshot.epoch
+        {
+            return false;
+        }
+        let key = (session.source_id(), snapshot.epoch, session.generation());
+        let mut cache = snapshot
+            .availability
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((source, epoch, generation, available)) = *cache {
+            if (source, epoch, generation) == key {
+                return available;
+            }
+        }
+        let available = snapshot.whole.as_ref().map_or_else(
+            || self.verified_previous_selection(tab).is_ok(),
+            |(proof, eligible)| session.has_selection_proof(snapshot.epoch, proof, eligible),
+        );
+        *cache = Some((key.0, key.1, key.2, available));
+        available
     }
 
     /// The sources of `tab`'s previous completed-copy selection that can
@@ -1434,6 +1623,24 @@ impl Workspace {
             ));
         };
         let epoch = snapshot.epoch;
+        if let Some((proof, eligible)) = &snapshot.whole {
+            let file = self
+                .find_tab(tab_id)
+                .ok_or(CoreError::UnknownTab(tab_id.get()))?
+                .file()?;
+            if file.enumeration_epoch() == epoch {
+                if let Some(verified) = file
+                    .session()
+                    .restore_selection_proof(epoch, proof, eligible)
+                    .filter(|ids| !ids.is_empty())
+                {
+                    return Ok(verified);
+                }
+            }
+            return Err(CoreError::RestoreUnavailable(
+                "the copied source entries are no longer available".into(),
+            ));
+        }
         let captured = snapshot.entries.clone();
         let ids: Vec<EntryId> = captured.iter().map(|(id, _, _)| *id).collect();
 
@@ -1508,6 +1715,8 @@ pub(super) struct PreviousSelection {
     /// freed slot is recycled by the very next insert. See
     /// [`crate::ListingTable::slot_stamp`].
     entries: Vec<(EntryId, Row, u64)>,
+    whole: Option<(Arc<crate::session::SelectionProof>, HashSet<EntryId>)>,
+    availability: Mutex<Option<(u64, u64, u64, bool)>>,
 }
 
 /// Page through one terminal job's outcome rows for the destinations this
@@ -1947,6 +2156,53 @@ mod tab_lifetime_tests {
         ws
     }
 
+    #[test]
+    fn phase4_restore_availability_verifies_once_per_listing_observation() {
+        use std::sync::atomic::Ordering;
+        let mut ws = workspace_with_two_left_tabs();
+        let tab = ws.column(PaneSide::Left).active();
+        let file = tab.file().expect("file");
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !file.session().is_complete() {
+            assert!(std::time::Instant::now() < until);
+            std::thread::yield_now();
+        }
+        let (ids, epoch) = file.session().resolve_view_ids();
+        let rows = file
+            .session()
+            .ids_and_rows_within_epoch(epoch, &ids)
+            .expect("rows");
+        let proof = Arc::new(crate::session::SelectionProof::from_rows(&rows));
+        let tab_id = tab.id();
+        ws.previous_selections.insert(
+            tab_id,
+            PreviousSelection {
+                epoch,
+                entries: Vec::new(),
+                whole: Some((Arc::clone(&proof), ids.into_iter().collect())),
+                availability: Mutex::new(None),
+            },
+        );
+        for _ in 0..20 {
+            assert!(ws.can_restore_previous_selection(tab_id));
+        }
+        assert_eq!(proof.checks.load(Ordering::SeqCst), 1);
+        ws.column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file")
+            .session()
+            .set_filter("none");
+        for _ in 0..20 {
+            assert!(ws.can_restore_previous_selection(tab_id));
+        }
+        assert_eq!(
+            proof.checks.load(Ordering::SeqCst),
+            2,
+            "a changed observation must invalidate the availability cache"
+        );
+    }
+
     /// Fix round 1, finding 5: `previous_selections` documents itself as
     /// bounded by the number of open tabs, but `TabId`s are never reused — so
     /// a snapshot left behind by a closed tab would be retained for the
@@ -1969,6 +2225,8 @@ mod tab_lifetime_tests {
                     .session()
                     .enumeration_epoch(),
                 entries: Vec::new(),
+                whole: None,
+                availability: Mutex::new(None),
             },
         );
 
@@ -2016,6 +2274,8 @@ mod tab_lifetime_tests {
                 PreviousSelection {
                     epoch,
                     entries: Vec::new(),
+                    whole: None,
+                    availability: Mutex::new(None),
                 },
             );
         }

@@ -576,6 +576,7 @@ executable path/name and is not shell-parsed,
 | `ui.first_run_seen` | `true` \| `false` | `false` | First-run keymap intro |
 | `ui.pane_split_percent` | integer, inclusive `25`–`75` | `50` | Desktop pane geometry; persisted when a splitter interaction completes |
 | `keymap.preset` | `helm-default` \| `vanilla-tc` | `helm-default` | Keymap composition's preset layer |
+| `keymap.quick_search` | `typing` \| `ctrl_alt` \| `off` | `typing` | Filename type-to-jump in desktop and TUI file lists |
 | `tools.editor` | executable path/name; empty means automatic resolution | empty string (`""`) | `resolve_editor_command()`: attached setting, `VISUAL`, `EDITOR`, then Windows `notepad.exe`, macOS `open -e`, or Linux `xdg-open` — **not** consulted by `helm-cli edit` (see the note in §2) |
 | `viewer.default_mode` | `auto` \| `text` \| `hex` | `auto` | `view.open`'s mode, only when the command's own call omits one (an explicit mode always wins) — **not** consulted by `helm-cli view` (see the note in §2) |
 | `viewer.wrap_f3` | `true` \| `false` | `false` | Default line wrapping for the F3 viewer |
@@ -616,6 +617,21 @@ error instead of presenting the value as saved.
 `helm-cli workspace` session opens at startup, and any `tab.new` afterward — and again each time a
 tab navigates (navigation opens a new listing), but not retroactively to a tab already open, and not to a tab restored from a session file (which keeps the view it was saved
 with). See ADR-0059.
+
+Filename quick search is owned by core: `cursor.quick_search` accepts
+`action` (`text`, `backspace`, `clear`, `next`, `previous`), optional `text`, and
+optional `pane`/`tab`/`source_id` fences. It moves the cursor in the visible
+sorted view without changing marks or filtering. Prefixes are at most 256 UTF-8
+bytes and expire after one second. Desktop/TUI plain typing is the default;
+`helm-cli settings set keymap.quick_search ctrl_alt` selects Ctrl+Alt typing,
+and `off` disables the input route. Backspace/Escape edit an active prefix;
+unbound Ctrl+Up/Down cycles matches. Explicit bindings and editable/modal/IME
+input retain ownership. Quick View's Ctrl+Shift+F searches preview contents.
+
+Session dirty input records bounded capture intent. Names resolve on the save
+worker or explicit session query/flush. At most 1,000 selected basenames per tab
+are persisted; an oversized live selection saves no marks, preserving the live
+selection and avoiding an arbitrary partial restore.
 
 ### Keymap customization (Phase 7 slice 7-i — core/CLI)
 

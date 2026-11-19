@@ -87,6 +87,7 @@ pub(crate) enum SettingsAction {
 enum FieldId {
     Theme,
     Preset,
+    QuickSearch,
     Editor,
     Capture,
     Command,
@@ -103,6 +104,7 @@ enum FieldId {
 struct Edits {
     theme: Option<ThemeChoice>,
     preset: Option<KeymapPreset>,
+    quick_search: Option<helm_api::QuickSearchMode>,
     editor: Option<String>,
     folder_suggestions: Option<bool>,
     suggest_network_folders: Option<bool>,
@@ -315,6 +317,7 @@ impl SettingsScreen {
                 self.capture,
                 self.captured.as_deref(),
                 &self.command_target,
+                self.edits.quick_search,
             ),
             Section::Tools => tools_fields(snapshot, self.edits.editor.as_deref()),
             Section::General => general_fields(snapshot),
@@ -345,6 +348,7 @@ impl SettingsScreen {
         match self.focused_id() {
             Some(FieldId::Theme) => self.cycle_theme(),
             Some(FieldId::Preset) => self.cycle_preset(),
+            Some(FieldId::QuickSearch) => self.cycle_quick_search(),
             Some(FieldId::Capture) => {
                 self.capture = Capture::Armed;
                 self.saved = false;
@@ -434,6 +438,26 @@ impl SettingsScreen {
         self.edits.preset = Some(match current {
             KeymapPreset::HelmDefault => KeymapPreset::VanillaTc,
             KeymapPreset::VanillaTc => KeymapPreset::HelmDefault,
+        });
+        self.saved = false;
+        self.save_error = None;
+    }
+
+    fn cycle_quick_search(&mut self) {
+        use helm_api::QuickSearchMode;
+        let current = self
+            .edits
+            .quick_search
+            .or_else(|| {
+                self.loaded
+                    .as_ref()
+                    .map(|settings| settings.keymap.quick_search)
+            })
+            .unwrap_or_default();
+        self.edits.quick_search = Some(match current {
+            QuickSearchMode::Typing => QuickSearchMode::CtrlAlt,
+            QuickSearchMode::CtrlAlt => QuickSearchMode::Off,
+            QuickSearchMode::Off => QuickSearchMode::Typing,
         });
         self.saved = false;
         self.save_error = None;
@@ -559,6 +583,7 @@ fn keymap_fields(
     capture: Capture,
     captured: Option<&str>,
     command_target: &str,
+    quick_search: Option<helm_api::QuickSearchMode>,
 ) -> Vec<Field> {
     let preset = preset.unwrap_or(snapshot.keymap.preset);
     let capture_value = match capture {
@@ -588,6 +613,17 @@ fn keymap_fields(
                 command_target.to_string()
             },
             note: "",
+        },
+        Field {
+            id: FieldId::QuickSearch,
+            label: "Find filenames by typing",
+            value: match quick_search.unwrap_or(snapshot.keymap.quick_search) {
+                helm_api::QuickSearchMode::Typing => "Plain typing",
+                helm_api::QuickSearchMode::CtrlAlt => "Ctrl+Alt typing",
+                helm_api::QuickSearchMode::Off => "Off",
+            }
+            .into(),
+            note: "Moves cursor; keeps marks and filter",
         },
     ]
 }
@@ -1009,6 +1045,7 @@ impl SettingsScreen {
             return None;
         }
         Some(Command::UpdateSettings {
+            quick_search: self.edits.quick_search,
             theme: self.edits.theme.map(|theme| theme_id(theme).to_string()),
             first_run_seen: None,
             pane_split_percent: None,
@@ -1090,6 +1127,7 @@ impl SettingsScreen {
     fn has_edits(&self) -> bool {
         self.edits.theme.is_some()
             || self.edits.preset.is_some()
+            || self.edits.quick_search.is_some()
             || self.edits.editor.is_some()
             || self.edits.folder_suggestions.is_some()
             || self.edits.suggest_network_folders.is_some()

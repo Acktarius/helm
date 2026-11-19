@@ -35,6 +35,7 @@ density = "default"           # compact | default | comfortable
 icon_size = "medium"          # small | medium | large
 
 [keymap]
+quick_search = "typing" # typing | ctrl_alt | off; moves the cursor without filtering
 preset = "helm-default"
 
 [tools]

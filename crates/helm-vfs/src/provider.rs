@@ -1563,6 +1563,13 @@ pub trait VfsProvider {
         unsupported("metadata")
     }
 
+    /// Read a stable identity for one operation's cursor evidence. This may
+    /// perform provider I/O; never call it for every listing or copy row.
+    /// It is observation, not authorization for a filesystem mutation.
+    fn observe_identity(&self, path: &VPath) -> Result<Option<ObjectIdentity>> {
+        self.metadata(path).map(|metadata| metadata.object_identity)
+    }
+
     /// Sample the final node without following it or probing its link target.
     ///
     /// Links report [`FileType::Symlink`] with `target: None`. Parent links

@@ -491,6 +491,7 @@ struct StagedProvider {
     gate: Option<Arc<Gate>>,
     fail_writes_to: Vec<String>,
     omit_identity: bool,
+    explicit_identity: bool,
 }
 
 impl StagedProvider {
@@ -500,6 +501,7 @@ impl StagedProvider {
             gate: Some(Arc::clone(gate)),
             fail_writes_to: Vec::new(),
             omit_identity: false,
+            explicit_identity: false,
         })
     }
 
@@ -509,6 +511,7 @@ impl StagedProvider {
             gate: None,
             fail_writes_to: paths.iter().map(|path| (*path).to_owned()).collect(),
             omit_identity: false,
+            explicit_identity: false,
         })
     }
 }
@@ -523,6 +526,14 @@ impl VfsProvider for StagedProvider {
             metadata_no_follow: false,
             read_bounded_no_follow: false,
             ..self.inner.capabilities()
+        }
+    }
+
+    fn observe_identity(&self, path: &VPath) -> Result<Option<helm_vfs::ObjectIdentity>, VfsError> {
+        if self.explicit_identity {
+            self.inner.observe_identity(path)
+        } else {
+            self.metadata(path).map(|metadata| metadata.object_identity)
         }
     }
 
@@ -1252,6 +1263,132 @@ fn a_clean_copy_clears_a_marked_directorys_mark() {
         children.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>(),
         "the fixture must really have copied the directory it cleared the mark for"
     );
+}
+
+#[test]
+fn phase4_clean_large_copy_clears_and_restores_the_entire_selection() {
+    let count = helm_core::MAX_CAPTURED_SOURCES + 1;
+    let names = (0..count)
+        .map(|index| format!("file-{index:05}.txt"))
+        .collect::<Vec<_>>();
+    let refs = names.iter().map(String::as_str).collect::<Vec<_>>();
+    let vfs = tree(&refs);
+    let mut wire = Wire::plain(&vfs);
+    wire.settle(count);
+    wire.execute("select.all", serde_json::Value::Null);
+    let job = wire.copy(&refs, ConflictPolicy::Fail);
+    assert_eq!(wire.wait_terminal(job), JobState::Completed);
+    wire.reconcile();
+    assert_eq!(
+        wire.ws
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file")
+            .selection()
+            .len(),
+        0,
+        "phase4: clean copy must clear marks beyond the per-item outcome cap"
+    );
+    wire.execute("select.restore_previous", serde_json::Value::Null);
+    assert_eq!(
+        wire.ws
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file")
+            .selection()
+            .len(),
+        count
+    );
+    assert_eq!(
+        names_in(&vfs, DEST_DIR).len(),
+        count,
+        "the engine must really copy every source"
+    );
+}
+
+#[test]
+fn phase4_scoped_large_copy_clears_the_shared_captured_selection() {
+    let count = helm_core::MAX_CAPTURED_SOURCES + 1;
+    let names = (0..count)
+        .map(|index| format!("file-{index:05}.txt"))
+        .collect::<Vec<_>>();
+    let refs = names.iter().map(String::as_str).collect::<Vec<_>>();
+    let vfs = tree(&refs);
+    let mut wire = Wire::plain(&vfs);
+    wire.settle(count);
+    wire.execute("select.all", serde_json::Value::Null);
+    let draft = wire
+        .ws
+        .prepare_transfer(helm_api::TransferOperation::Copy)
+        .expect("whole captured selection");
+    let prepared = wire
+        .ws
+        .prepare_transfer_confirmation(draft.capture, DEST_DIR.into(), None)
+        .expect("confirmation");
+    let result = wire
+        .ws
+        .finish_transfer_confirmation(
+            prepared.perform(),
+            helm_api::TransferInterpretation::Directory,
+        )
+        .expect("accepted");
+    assert!(result.validation.refusal.is_none());
+    let job = result.job.expect("job");
+    assert_eq!(wire.wait_terminal(job), JobState::Completed);
+    wire.reconcile();
+    let file = wire
+        .ws
+        .column(PaneSide::Left)
+        .active()
+        .file()
+        .expect("file");
+    assert!(file.selection().is_empty());
+    wire.execute("select.restore_previous", serde_json::Value::Null);
+    assert_eq!(
+        wire.ws
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file")
+            .selection()
+            .len(),
+        count
+    );
+}
+
+#[test]
+fn phase4_large_partial_request_or_newer_choice_never_clears_unrelated_marks() {
+    let count = helm_core::MAX_CAPTURED_SOURCES + 1;
+    let names = (0..count)
+        .map(|index| format!("file-{index:05}.txt"))
+        .collect::<Vec<_>>();
+    let refs = names.iter().map(String::as_str).collect::<Vec<_>>();
+    for newer_choice in [false, true] {
+        let vfs = tree(&refs);
+        let mut wire = Wire::plain(&vfs);
+        wire.settle(count);
+        wire.execute("select.all", serde_json::Value::Null);
+        let carried = if newer_choice {
+            &refs[..]
+        } else {
+            &refs[..count - 1]
+        };
+        let job = wire.copy(carried, ConflictPolicy::Fail);
+        assert_eq!(wire.wait_terminal(job), JobState::Completed);
+        if newer_choice {
+            wire.execute("select.all", serde_json::Value::Null);
+        }
+        wire.reconcile();
+        let file = wire
+            .ws
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file");
+        assert_eq!(file.selection().len(), if newer_choice { count } else { 1 });
+    }
 }
 
 /// The other half of the same rule: once the job did **not** finish clean the
@@ -1994,6 +2131,12 @@ fn a_tab_that_navigated_away_while_the_job_ran_is_not_pulled_back() {
         .navigate(PaneSide::Left, elsewhere.clone())
         .expect("the user must be able to navigate away");
 
+    // The phase-4 navigation landing owns the new directory's initial cursor.
+    until("new directory cursor", || {
+        wire.poll();
+        wire.cursor_id().is_some()
+    });
+    let navigation_cursor = wire.cursor_id();
     gate.open();
     assert_eq!(wire.wait_terminal(job), JobState::Completed);
     // Navigation moves both revisions the capture recorded — it opens a fresh
@@ -2032,9 +2175,8 @@ fn a_tab_that_navigated_away_while_the_job_ran_is_not_pulled_back() {
     );
     assert_eq!(
         wire.cursor_id(),
-        None,
-        "navigation cleared this tab's cursor; a job finishing behind the user \
-         must not put one back, least of all in a directory it never touched"
+        navigation_cursor,
+        "the job must preserve the new directory's own initial cursor"
     );
 }
 
@@ -2751,6 +2893,7 @@ fn a_rename_without_provider_identity_never_claims_to_follow_its_destination() {
         gate: None,
         fail_writes_to: Vec::new(),
         omit_identity: true,
+        explicit_identity: false,
     });
     let provider: Arc<dyn VfsProvider + Send + Sync> = provider;
     let ws = Workspace::new(mounts(Arc::clone(&provider)), vp(SOURCE_DIR), vp(DEST_DIR))
@@ -2835,4 +2978,125 @@ fn context_menu_preparation_does_not_replace_the_previous_copy_selection() {
     assert_eq!(wire.marked_now(), ["bravo.txt"]);
     wire.execute("select.restore_previous", serde_json::Value::Null);
     assert_eq!(wire.marked_after_poll(), ["bravo.txt", "delta.txt"]);
+}
+
+// Phase 4: Windows-style fast listings omit IDs; one explicit arrival probe
+// supplies evidence without changing enumeration cost or accepting names alone.
+fn fast_listing_wire(vfs: &Arc<FakeVfs>) -> Wire {
+    let provider: Arc<dyn VfsProvider + Send + Sync> = Arc::new(StagedProvider {
+        inner: Arc::clone(vfs),
+        gate: None,
+        fail_writes_to: Vec::new(),
+        omit_identity: true,
+        explicit_identity: true,
+    });
+    let ws = Workspace::new(mounts(Arc::clone(&provider)), vp(SOURCE_DIR), vp(DEST_DIR)).unwrap();
+    let mut wire = Wire {
+        ws,
+        registry: build_registry().unwrap(),
+        keymap: default_keymap().unwrap(),
+    };
+    wire.ws.attach_engine(Arc::new(helm_ops::Engine::new(
+        provider,
+        wire.ws.job_event_sink(),
+    )));
+    wire
+}
+
+#[test]
+fn phase4_named_rename_follows_explicit_identity_from_a_fast_listing() {
+    let vfs = tree(&["a.txt", "b.txt"]);
+    let script = vfs.watch_script(&vp(SOURCE_DIR));
+    let mut wire = fast_listing_wire(&vfs);
+    wire.settle(2);
+    wire.cursor_to("a.txt");
+    let job = wire.submit(
+        JobSubmission::Rename {
+            from: rp(&source("a.txt")),
+            to: rp(&source("z.txt")),
+        },
+        ConflictPolicy::Fail,
+    );
+    assert_eq!(wire.wait_terminal(job), JobState::Completed);
+    wire.watch_created(&script, "z.txt");
+    wire.watch_removed(&script, "a.txt");
+    until("verified renamed arrival", || {
+        wire.poll();
+        wire.cursor_name().as_deref() == Some("z.txt")
+    });
+    assert_eq!(
+        wire.retained().unwrap().cursor_outcome,
+        CursorReconciliation::FollowedRename
+    );
+}
+
+#[test]
+fn phase4_new_folder_waits_for_its_watch_and_preserves_newer_input() {
+    for newer_input in [false, true] {
+        let vfs = tree(&["a.txt", "b.txt"]);
+        let script = vfs.watch_script(&vp(SOURCE_DIR));
+        let mut wire = fast_listing_wire(&vfs);
+        wire.settle(2);
+        wire.cursor_to("a.txt");
+        let job = wire.submit(
+            JobSubmission::Mkdir {
+                path: rp(&source("created")),
+            },
+            ConflictPolicy::Fail,
+        );
+        assert_eq!(wire.wait_terminal(job), JobState::Completed);
+        assert_eq!(
+            only(wire.reconcile()).cursor_outcome,
+            CursorReconciliation::Waiting
+        );
+        if newer_input {
+            wire.cursor_to("b.txt");
+        }
+        wire.watch_created(&script, "created");
+        until("folder arrival settlement", || {
+            wire.poll();
+            !matches!(
+                wire.retained().unwrap().cursor_outcome,
+                CursorReconciliation::Waiting
+            )
+        });
+        assert_eq!(
+            wire.cursor_name().as_deref(),
+            Some(if newer_input { "b.txt" } else { "created" })
+        );
+        assert_eq!(
+            wire.retained().unwrap().cursor_outcome,
+            if newer_input {
+                CursorReconciliation::Superseded
+            } else {
+                CursorReconciliation::CreatedEntry
+            }
+        );
+    }
+}
+
+#[test]
+fn phase4_new_folder_replacement_cannot_supply_its_own_arrival_evidence() {
+    let vfs = tree(&["a.txt"]);
+    let script = vfs.watch_script(&vp(SOURCE_DIR));
+    let mut wire = fast_listing_wire(&vfs);
+    wire.settle(1);
+    wire.cursor_to("a.txt");
+    let job = wire.submit(
+        JobSubmission::Mkdir {
+            path: rp(&source("created")),
+        },
+        ConflictPolicy::Fail,
+    );
+    assert_eq!(wire.wait_terminal(job), JobState::Completed);
+    vfs.delete(&vp(&source("created")), helm_vfs::DeleteMode::Single)
+        .unwrap();
+    vfs.mkdir(&vp(&source("created"))).unwrap();
+    wire.watch_created(&script, "created");
+    until("replacement refusal", || {
+        wire.poll();
+        wire.retained()
+            .is_some_and(|report| report.cursor_outcome == CursorReconciliation::Superseded)
+    });
+    assert_eq!(wire.cursor_name().as_deref(), Some("a.txt"));
 }

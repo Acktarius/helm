@@ -986,6 +986,7 @@ struct JobRecord {
     /// at a time while an earlier worker is already running.
     awaiting_resume: bool,
     undo_facts: JobUndoFacts,
+    entry_observations: Vec<(helm_vfs::VPath, helm_vfs::ObjectIdentity)>,
     /// The plan index each of `undo_facts.effects` came from, entry for
     /// entry. Effects are kept ordered by it — reverse execution walks them
     /// backwards and relies on a directory's creation preceding everything
@@ -1949,6 +1950,7 @@ impl JobRecord {
             // recovery — one a batch left unfinished below items it finished
             // out of order — merges into item order (`record_undo_facts`).
             undo_effect_items: job.undo_effect_items,
+            entry_observations: Vec::new(),
             undo_facts: JobUndoFacts {
                 effects: job.undo_effects,
                 unavailable_reasons: job.undo_unavailable_reasons,
@@ -2246,6 +2248,20 @@ fn remember_backup_checkpoint(
     }
 }
 
+// Runtime cursor evidence is deliberately absent from undo receipts and journals.
+fn take_entry_observations(record: &mut JobRecord, mutations: &mut Vec<ItemMutation>) {
+    mutations.retain(|mutation| {
+        if let ItemMutation::ObservedEntry { target, identity } = mutation {
+            if record.entry_observations.len() < 16 {
+                record.entry_observations.push((target.clone(), *identity));
+            }
+            false
+        } else {
+            true
+        }
+    });
+}
+
 fn bind_item_mutations<'identity>(
     provider_identity: impl FnOnce() -> std::result::Result<
         &'identity ProviderIdentity,
@@ -2271,6 +2287,9 @@ fn bind_item_mutations<'identity>(
     }
     let provider_identity = provider_identity();
     for mutation in mutations {
+        if matches!(mutation, ItemMutation::ObservedEntry { .. }) {
+            continue;
+        }
         let identity = match provider_identity {
             Ok(identity) => identity.clone(),
             Err(issue) => {
@@ -2279,6 +2298,7 @@ fn bind_item_mutations<'identity>(
                     | ItemMutation::Replaced { target, .. } => target,
                     ItemMutation::Relocated { to, .. } => to,
                     ItemMutation::Trashed { original, .. } => original,
+                    ItemMutation::ObservedEntry { .. } => continue,
                     ItemMutation::Irreversible { reason } => {
                         facts.unavailable_reasons.push(reason.clone());
                         continue;
@@ -2293,6 +2313,7 @@ fn bind_item_mutations<'identity>(
             }
         };
         let effect = match mutation {
+            ItemMutation::ObservedEntry { .. } => continue,
             ItemMutation::Created { target, proof } => crate::UndoEffect::Created {
                 target: EffectPath::new(identity, target),
                 proof,
@@ -2537,6 +2558,7 @@ fn reverse_job_record(
         running: false,
         awaiting_resume,
         undo_facts: JobUndoFacts::default(),
+        entry_observations: Vec::new(),
         undo_effect_items: Vec::new(),
         reverse_items: Some(items),
         order_group: active_group(JobState::Queued, awaiting_resume),
@@ -3621,6 +3643,7 @@ impl Engine {
             running: false,
             awaiting_resume: false,
             undo_facts: JobUndoFacts::default(),
+            entry_observations: Vec::new(),
             undo_effect_items: Vec::new(),
             reverse_items: None,
             order_group: ActiveGroup::Queued,
@@ -4052,6 +4075,19 @@ impl Engine {
     }
 
     /// One job's state, in a bounded payload.
+    /// Bounded runtime observation for a completed named mutation; never undo authority.
+    pub fn observed_entry(
+        &self,
+        id: JobId,
+        path: &helm_vfs::VPath,
+    ) -> Option<helm_vfs::ObjectIdentity> {
+        lock(&self.shared.jobs)
+            .get(&id.get())?
+            .entry_observations
+            .iter()
+            .find_map(|(target, identity)| (target == path).then_some(*identity))
+    }
+
     pub fn job(&self, id: JobId) -> Option<JobSummary> {
         lock(&self.shared.jobs)
             .get(&id.get())
@@ -5651,7 +5687,18 @@ fn run_item(
         trash: &*shared.trash,
         overwrite_backup,
     };
-    let outcome = if is_pack_member {
+    // An explicit rename observes its source before mutation. Bulk moves and
+    // copies do not open an identity handle per item.
+    let observe_arrival = lock(&shared.jobs)
+        .get(&id)
+        .is_some_and(|record| matches!(record.spec.request, JobRequest::Rename { .. }));
+    let arrival_identity = if observe_arrival {
+        item.source()
+            .and_then(|source| shared.provider.observe_identity(source).ok().flatten())
+    } else {
+        None
+    };
+    let mut outcome = if is_pack_member {
         // `record.finalizing` is set from inside `sink` above, the moment its
         // cumulative total reaches every member's summed bytes — the real
         // boundary between "still reading" and the archive encode-and-publish,
@@ -5666,13 +5713,22 @@ fn run_item(
     } else {
         execute_item(item, &ctx, recovered_in_flight)
     };
+    if let (Some(identity), Executed::Done { mutations, .. }) = (arrival_identity, &mut outcome) {
+        mutations.push(ItemMutation::ObservedEntry {
+            target: item.target().clone(),
+            identity,
+        });
+    }
     if let Some(message) = lock(&checkpoint_failure).take() {
-        let mutations = match outcome {
+        let mut mutations = match outcome {
             Executed::Done { mutations, .. } | Executed::FailedWithMutations { mutations, .. } => {
                 mutations
             }
             _ => Vec::new(),
         };
+        if let Some(record) = lock(&shared.jobs).get_mut(&id) {
+            take_entry_observations(record, &mut mutations);
+        }
         let mut facts = bind_item_mutations(|| validated_provider_identity(shared), mutations);
         facts
             .unavailable_reasons
@@ -5897,7 +5953,11 @@ fn checkpoint_item(
         record.named_once = None;
     }
     match outcome {
-        Executed::Done { bytes, mutations } => {
+        Executed::Done {
+            bytes,
+            mut mutations,
+        } => {
+            take_entry_observations(record, &mut mutations);
             let facts = bind_item_mutations(|| validated_provider_identity(shared), mutations);
             record_undo_facts(record, index, &facts);
             settled
@@ -6083,7 +6143,11 @@ fn checkpoint_item(
                 true,
             );
         }
-        Executed::FailedWithMutations { error, mutations } => {
+        Executed::FailedWithMutations {
+            error,
+            mut mutations,
+        } => {
+            take_entry_observations(record, &mut mutations);
             let facts = bind_item_mutations(|| validated_provider_identity(shared), mutations);
             record_undo_facts(record, index, &facts);
             settle_failure(

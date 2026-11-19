@@ -231,6 +231,8 @@ mod listing_tests {
         let path = VPath::parse("/").expect("root");
         let table = ListingTable::enumerate(&vfs, &path).expect("enumerate");
         let WindowResult {
+            selection_context: _,
+            quick_search: _,
             initial_read_count: _,
             source_id: _,
             rows,

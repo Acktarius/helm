@@ -445,6 +445,11 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
         |ws, args: CursorToArgs| ws.cursor_to_with_generation(args.index, args.generation),
     )?;
 
+    registry.attach_handler::<helm_api::QuickSearchArgs, _>(
+        CommandId::new("cursor.quick_search"),
+        |ws, args| ws.quick_search(args),
+    )?;
+
     registry.attach_handler::<NoArgs, _>(CommandId::new("tab.new"), |ws, NoArgs| {
         ws.new_tab(ws.active_side())
     })?;
@@ -1738,6 +1743,7 @@ impl Workspace {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn update_settings(
         &self,
+        quick_search: Option<helm_api::QuickSearchMode>,
         theme: Option<String>,
         first_run_seen: Option<bool>,
         pane_split_percent: Option<i64>,
@@ -1771,6 +1777,7 @@ impl Workspace {
         let mut settings = store.load().map_err(CoreError::from)?;
         let previous_navigation = settings.navigation.clone();
         let command = helm_api::Command::UpdateSettings {
+            quick_search,
             record_health: None,
             theme,
             first_run_seen,
@@ -1867,6 +1874,7 @@ impl Workspace {
             .ui
             .theme;
         self.update_settings(
+            None,
             Some(current.next().as_str().to_owned()),
             None,
             None,
@@ -2202,17 +2210,17 @@ mod tests {
         registry
             .dispatch(&mut ws, "cursor.down", serde_json::Value::Null)
             .expect("cursor.down dispatch must succeed");
-        assert_eq!(cursor_row_name(&ws), Some("..".to_owned()));
-
-        registry
-            .dispatch(&mut ws, "cursor.down", serde_json::Value::Null)
-            .expect("cursor.down dispatch must succeed");
         assert_eq!(cursor_row_name(&ws), Some("aaa.txt".to_owned()));
 
         registry
             .dispatch(&mut ws, "cursor.down", serde_json::Value::Null)
             .expect("cursor.down dispatch must succeed");
         assert_eq!(cursor_row_name(&ws), Some("bbb.txt".to_owned()));
+
+        registry
+            .dispatch(&mut ws, "cursor.down", serde_json::Value::Null)
+            .expect("cursor.down dispatch must succeed");
+        assert_eq!(cursor_row_name(&ws), Some("ccc.txt".to_owned()));
 
         registry
             .dispatch(&mut ws, "cursor.last", serde_json::Value::Null)
@@ -2250,7 +2258,7 @@ mod tests {
         registry
             .dispatch(&mut ws, "cursor.page_down", json!({}))
             .expect("cursor.page_down with an empty object must succeed");
-        assert_eq!(cursor_row_name(&ws), Some("..".to_owned()));
+        assert_eq!(cursor_row_name(&ws), Some("aaa.txt".to_owned()));
 
         registry
             .dispatch(&mut ws, "cursor.page_down", json!({"rows": 5}))
@@ -2831,8 +2839,12 @@ mod tests {
                     .session(),
             );
 
-            // A fresh tab has entries but no cursor yet, so nothing is chosen
-            // — the entry command owns that decision and must refuse.
+            // Explicitly remove the initial cursor to retain coverage of
+            // entry-command refusal when no item is chosen.
+            ws.active_tab_mut()
+                .file_mut()
+                .expect("file")
+                .set_cursor(None);
             assert_eq!(
                 cursor_row_name(&ws),
                 None,
@@ -3143,9 +3155,6 @@ mod tests {
             .build();
         let mut ws = workspace(vfs, "/a", "/a");
 
-        registry
-            .dispatch(&mut ws, "cursor.down", serde_json::Value::Null)
-            .expect("step onto the parent entry");
         registry
             .dispatch(&mut ws, "cursor.down", serde_json::Value::Null)
             .expect("position the cursor on aaa.txt first");
@@ -3463,6 +3472,10 @@ mod tests {
         let registry = build_registry().expect("registry must build");
         let vfs = FakeVfs::builder().dir("/a").file("/a/one.txt", 1).build();
         let mut ws = workspace(vfs, "/a", "/a");
+        ws.active_tab_mut()
+            .file_mut()
+            .expect("file")
+            .set_cursor(None);
         assert_eq!(
             cursor_row_name(&ws),
             None,

@@ -40,6 +40,13 @@ unsupported runnables refuse with a typed error instead of guessing a shell
 command. **Backspace** / **Ctrl+PgUp** go to the parent; **Ctrl+\\** jumps to
 the pane root.
 
+With a file list focused, type the start of a filename to jump to it. This
+moves the cursor and keeps your marks and filter. After a one-second pause,
+your next character starts a new prefix. Backspace edits it and Escape clears it. Ctrl+Down and
+Ctrl+Up cycle matching names. Explicitly assigned shortcuts still win. In
+Settings > Keymap, Filename quick search can use plain typing (the default),
+Ctrl+Alt typing, or Off. The terminal UI uses the same setting and matching.
+
 Every folder you can go up from shows a `..` row at the top. Enter or
 double-click on it goes up; the cursor starts on it when you enter a folder;
 it can't be selected and file operations ignore it; it doesn't appear at a
@@ -931,7 +938,9 @@ overrides can repair a malformed document.
 Each desktop pane also has Name, Ext, Size, and Modified sort buttons, typed
 provider/breadcrumb controls, a Location strip, and a live quick-filter field.
 Press **Ctrl+F** to focus the active pane's field, type to filter the displayed
-window, and press **Escape** to clear it and return focus to the file rows. The
+window, then press **Enter** or **Down** to focus its matching rows without
+opening a file. **Escape** in the field or results clears the filter (an active
+filename-jump prefix takes the first Escape). The
 shown match/lifecycle count is exact for the currently displayed bounded
 window, including a filtered empty result.
 
@@ -1089,8 +1098,9 @@ name is the original file.
 
 Move and Delete keep the current row on a nearby surviving item; Rename follows
 the renamed item in the sorted list when the provider supplies verified file
-identity. Cursor movement, selection changes or navigation during a job take
-precedence over its completion. A full rescan
+identity. New Folder follows its verified new folder in the originating tab.
+Cursor movement, sorting, filtering or navigation during a job take precedence
+over its cursor landing. A full rescan
 can invalidate this continuity, and an empty folder has no current file.
 
 Cut does not remove anything until a pasted move runs. Once accepted, that Cut
@@ -1693,7 +1703,9 @@ same values are scriptable as `viewer.wrap_f3` and
 
 - Installers may be **unsigned** until signing secrets are configured ([packaging.md](packaging.md)).
 - Session restore brings back panes, tabs, cursor, and view options. Local and catalogue
-  tabs become usable without waiting for remotes. A known remote tab that cannot open
+  tabs become usable without waiting for remotes. Up to 1,000 selected names per
+  tab are restored; larger live selections save no marks and remain intact while
+  Helm is open. A known remote tab that cannot open
   stays Unavailable on that destination (empty cache is valid; never invented rows).
   Local invalid paths and a corrupt store still use the safe local root. Missing
   credentials offer **Sign in**, not a `nickname=` log line. Native N13 retry-banner,

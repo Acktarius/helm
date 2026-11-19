@@ -1010,6 +1010,8 @@ impl FindSession {
         };
 
         WindowResult {
+            selection_context: None,
+            quick_search: None,
             initial_read_count: None,
             source_id: self.shared.source_id,
             rows,

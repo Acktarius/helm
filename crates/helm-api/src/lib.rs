@@ -999,6 +999,9 @@ pub enum Command {
         /// the transport with no typed error.
         #[serde(default)]
         preset: Option<String>,
+        /// Filename quick-search gesture: typing, ctrl_alt or off.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        quick_search: Option<QuickSearchMode>,
         /// `[tools] editor` — one executable path/name (not enumerated or
         /// shell-parsed); empty means automatic resolution.
         #[serde(default)]
@@ -4687,6 +4690,12 @@ pub enum EnumerationPhase {
 /// `rows.len()` MUST NOT exceed the requested `len` (enforced by core).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct WindowResult {
+    /// Bounded display acknowledgement and keyboard-range baseline for these rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection_context: Option<SelectionWindowContext>,
+    /// Bounded filename-search feedback; does not filter this listing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quick_search: Option<QuickSearchStatus>,
     /// Identity of the listing or find session, unique within this core process.
     /// Pair with generation when acting on rendered rows. Zero means a legacy
     /// or bare-table window and cannot authorize a file export.
@@ -6101,6 +6110,66 @@ pub enum KeymapPreset {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct KeymapSettingsSnapshot {
     pub preset: KeymapPreset,
+    #[serde(default)]
+    pub quick_search: QuickSearchMode,
+}
+
+/// Which typing gesture starts filename quick search in a file list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QuickSearchMode {
+    #[default]
+    Typing,
+    CtrlAlt,
+    Off,
+}
+
+/// One file tab's filename-search feedback. Prefixes contain at most 256 bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct QuickSearchStatus {
+    pub prefix: String,
+    pub matched: bool,
+}
+
+/// Core revisions acknowledge input; these facts never authorize a file action.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SelectionWindowContext {
+    pub revision: u64,
+    pub context_revision: u64,
+    pub range: Option<SelectionRangeWindow>,
+}
+
+/// The active keyboard gesture's original baseline, aligned with WindowResult.rows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SelectionRangeWindow {
+    pub anchor_index: u64,
+    pub additive: bool,
+    pub baseline_selected: Vec<bool>,
+}
+
+/// Editing and match cycling for `cursor.quick_search`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QuickSearchArgs {
+    pub action: QuickSearchAction,
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default)]
+    pub pane: Option<PaneSide>,
+    #[serde(default)]
+    pub tab: Option<TabId>,
+    #[serde(default)]
+    pub source_id: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QuickSearchAction {
+    Text,
+    Backspace,
+    Clear,
+    Next,
+    Previous,
 }
 
 /// The `[tools]` settings section, on the wire — part of [`SettingsSnapshot`].
@@ -6902,6 +6971,7 @@ pub struct PublicApiSurface {
     pub provider_kind: ProviderKind,
     pub error: ApiError,
     pub cursor_to_args: CursorToArgs,
+    pub quick_search_args: QuickSearchArgs,
     pub view_search_args: ViewSearchArgs,
     pub view_target_args: ViewTargetArgs,
     pub view_search_navigate_args: ViewSearchNavigateArgs,
@@ -7082,6 +7152,8 @@ mod tests {
     #[test]
     fn window_result_serializes() {
         let result = WindowResult {
+            selection_context: None,
+            quick_search: None,
             initial_read_count: None,
             source_id: 0,
             rows: vec![Row {
@@ -7123,6 +7195,8 @@ mod tests {
     #[test]
     fn window_result_cursor_index_absent_round_trips_as_none() {
         let result = WindowResult {
+            selection_context: None,
+            quick_search: None,
             initial_read_count: None,
             source_id: 0,
             rows: Vec::new(),
@@ -7148,6 +7222,8 @@ mod tests {
     fn window_result_complete_flag_round_trips_both_ways() {
         for complete in [true, false] {
             let result = WindowResult {
+                selection_context: None,
+                quick_search: None,
                 initial_read_count: None,
                 source_id: 0,
                 rows: Vec::new(),
@@ -7176,6 +7252,8 @@ mod tests {
     #[test]
     fn window_result_enumeration_phase_and_listing_error_round_trip() {
         let slow = WindowResult {
+            selection_context: None,
+            quick_search: None,
             initial_read_count: None,
             source_id: 0,
             rows: Vec::new(),
@@ -7195,6 +7273,8 @@ mod tests {
         assert!(back.listing_error.is_none());
 
         let failed = WindowResult {
+            selection_context: None,
+            quick_search: None,
             initial_read_count: None,
             source_id: 0,
             rows: Vec::new(),
@@ -8535,6 +8615,8 @@ mod tests {
                 len: 50,
             },
             query_result_window: QueryResult::Window(WindowResult {
+selection_context: None,
+quick_search: None,
                 initial_read_count: None,
                 source_id: 0,
                 rows: vec![Row {
@@ -8876,6 +8958,7 @@ mod tests {
                     icon_size: IconSizeChoice::Medium,
                 },
                 keymap: KeymapSettingsSnapshot {
+quick_search: Default::default(),
                     preset: KeymapPreset::VanillaTc,
                 },
                 tools: ToolsSettingsSnapshot {
@@ -8986,6 +9069,8 @@ mod tests {
             }),
             query_result_find: QueryResult::Find(FindResult {
                 window: WindowResult {
+selection_context: None,
+quick_search: None,
                     initial_read_count: None,
                     source_id: 0,
                     rows: vec![Row {
@@ -9309,7 +9394,10 @@ mod tests {
                 generation: 5,
                 total: 1,
             },
+            quick_search_args: QuickSearchArgs { action: QuickSearchAction::Text, text: Some("a".into()), pane: None, tab: None, source_id: None },
             window_result: WindowResult {
+selection_context: None,
+quick_search: None,
                 initial_read_count: None,
                 source_id: 0,
                 rows: Vec::new(),
@@ -9728,6 +9816,7 @@ mod tests {
         assert_eq!(
             empty,
             Command::UpdateSettings {
+                quick_search: None,
                 theme: None,
                 first_run_seen: None,
                 pane_split_percent: None,
@@ -9757,6 +9846,7 @@ mod tests {
         );
 
         let partial = Command::UpdateSettings {
+            quick_search: None,
             theme: None,
             first_run_seen: Some(true),
             pane_split_percent: None,
@@ -9833,6 +9923,7 @@ mod tests {
         // its schema default so a dropped-field bug can't hide behind
         // "happened to already be that value".
         let full = Command::UpdateSettings {
+            quick_search: None,
             theme: None,
             first_run_seen: None,
             pane_split_percent: None,
@@ -9948,6 +10039,7 @@ mod tests {
     fn pane_split_crosses_update_and_settings_snapshot_as_typed_data() {
         let fixture_percent = 25_u8 + 13;
         let command = Command::UpdateSettings {
+            quick_search: None,
             theme: None,
             first_run_seen: None,
             pane_split_percent: Some(i64::from(fixture_percent)),
@@ -10028,6 +10120,7 @@ mod tests {
                 icon_size: IconSizeChoice::Medium,
             },
             keymap: KeymapSettingsSnapshot {
+                quick_search: Default::default(),
                 preset: KeymapPreset::HelmDefault,
             },
             tools: ToolsSettingsSnapshot {
@@ -10084,6 +10177,7 @@ mod tests {
                 icon_size: IconSizeChoice::Medium,
             },
             keymap: KeymapSettingsSnapshot {
+                quick_search: Default::default(),
                 preset: KeymapPreset::VanillaTc,
             },
             tools: ToolsSettingsSnapshot {
@@ -10284,6 +10378,8 @@ mod tests {
         }
 
         let stalled = WindowResult {
+            selection_context: None,
+            quick_search: None,
             initial_read_count: None,
             source_id: 0,
             rows: vec![],
@@ -10305,6 +10401,8 @@ mod tests {
         );
 
         let cancelled = WindowResult {
+            selection_context: None,
+            quick_search: None,
             initial_read_count: None,
             source_id: 0,
             rows: vec![],

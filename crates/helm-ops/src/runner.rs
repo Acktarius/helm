@@ -169,6 +169,11 @@ const CHUNK: usize = 64 * 1024;
 /// What happened to one item.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ItemMutation {
+    /// Runtime-only entry evidence for cursor arrival, independent of Undo.
+    ObservedEntry {
+        target: VPath,
+        identity: helm_vfs::ObjectIdentity,
+    },
     /// A new entry was published with a proof derived by its provider.
     Created { target: VPath, proof: MutationProof },
     /// One exact entry moved between provider paths.
@@ -208,6 +213,17 @@ fn created_or_unavailable(
             ),
         }],
     }
+}
+
+fn created_directory_facts(target: &VPath, ctx: &ItemContext<'_>) -> Vec<ItemMutation> {
+    let mut facts = created_or_unavailable(target, ctx.provider.capture_mutation_proof(target));
+    if let Ok(Some(identity)) = ctx.provider.observe_identity(target) {
+        facts.push(ItemMutation::ObservedEntry {
+            target: target.clone(),
+            identity,
+        });
+    }
+    facts
 }
 
 fn published_mutation(
@@ -999,10 +1015,7 @@ fn execute_create_dir(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
             Resolution::Beside(alternative) => match ctx.provider.mkdir(&alternative) {
                 Ok(()) => Executed::Done {
                     bytes: 0,
-                    mutations: created_or_unavailable(
-                        &alternative,
-                        ctx.provider.capture_mutation_proof(&alternative),
-                    ),
+                    mutations: created_directory_facts(&alternative, ctx),
                 },
                 Err(err) => Executed::Failed(err),
             },
@@ -1024,17 +1037,28 @@ fn execute_create_dir(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
                         proof: crate::RetryProof::BeforeMutation,
                     };
                 }
-                replace_file_with_directory(item, ctx)
+                match replace_file_with_directory(item, ctx) {
+                    Executed::Done {
+                        bytes,
+                        mut mutations,
+                    } => {
+                        if let Ok(Some(identity)) = ctx.provider.observe_identity(item.target()) {
+                            mutations.push(ItemMutation::ObservedEntry {
+                                target: item.target().clone(),
+                                identity,
+                            });
+                        }
+                        Executed::Done { bytes, mutations }
+                    }
+                    outcome => outcome,
+                }
             }
         };
     }
     match ctx.provider.mkdir(item.target()) {
         Ok(()) => Executed::Done {
             bytes: 0,
-            mutations: created_or_unavailable(
-                item.target(),
-                ctx.provider.capture_mutation_proof(item.target()),
-            ),
+            mutations: created_directory_facts(item.target(), ctx),
         },
         Err(err @ VfsError::AlreadyExists { .. }) if ctx.policy == ConflictPolicy::Ask => {
             match occupant(ctx.provider, item.target()) {

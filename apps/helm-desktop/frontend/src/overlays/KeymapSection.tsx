@@ -54,7 +54,9 @@
 import { createEffect, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { onFavoritesInvalidated } from "../events";
 
-import type { CommandInfo, KeymapPreset } from "../generated/api";
+import type { CommandInfo, KeymapPreset, QuickSearchMode } from "../generated/api";
+import { loadSettingsSnapshot, updateSettings } from "./setting-controls";
+import { applyFilenameSearchMode } from "../keys/quickSearchInput";
 import { Glyph } from "./Glyph";
 import { FavoriteShortcutField } from "./FavoriteShortcutField";
 import { bindingDescription, commandBindingDetails, favoriteBindingId, favoriteBindingLabel, favoriteBindings } from "./favoriteBindings";
@@ -95,6 +97,8 @@ export function KeymapSection(props: KeymapSectionProps) {
   const [error, setError] = createSignal<string | null>(null);
   const [presetHighlight, setPresetHighlight] = createSignal(0);
   const [preset, setPreset] = createSignal<KeymapPreset | null>(null);
+  const [searchMode, setSearchMode] = createSignal<QuickSearchMode | null>(null);
+  const [searchSaving, setSearchSaving] = createSignal(false);
   const [filter, setFilter] = createSignal("");
   const [loaded, setLoaded] = createSignal(false);
   /** True once the handoff target has been looked for in a loaded registry. */
@@ -126,6 +130,8 @@ export function KeymapSection(props: KeymapSectionProps) {
   });
 
   onMount(() => {
+    void loadSettingsSnapshot().then(settings => setSearchMode(settings.keymap.quick_search ?? "typing"))
+      .catch(error => setError(String(error)));
     let alive = true, unlisten: (() => void) | undefined;
     void onFavoritesInvalidated(() => { if (alive) void controller.refresh().catch(error => setError(error instanceof Error ? error.message : String(error))); })
       .then(stop => { if (alive) unlisten = stop; else stop(); }).catch(() => {});
@@ -258,10 +264,31 @@ export function KeymapSection(props: KeymapSectionProps) {
     );
   }
 
+  const saveSearchMode = (props.trackWrite ?? (write => write))(async (value: QuickSearchMode) => {
+    setSearchSaving(true);
+    try {
+      const saved = await updateSettings({ quick_search: value });
+      setSearchMode(saved.keymap.quick_search ?? "typing");
+      applyFilenameSearchMode(saved.keymap.quick_search ?? "typing");
+    } catch (error) { setError(String(error)); }
+    finally { setSearchSaving(false); }
+  });
+
   return (
     <>
       <h3 class="settings-overlay__panel-title">Keymap</h3>
       <p class="settings-overlay__panel-copy">Choose a preset and rebind commands without leaving the keyboard.</p>
+      <label class="appearance-choice__label" for="filename-search-mode">
+        Find filenames by typing
+        <select id="filename-search-mode" class="shell-overlay__filter" data-setting-id="keymap.quick_search" value={searchMode() ?? ""} disabled={searchSaving() || searchMode() === null}
+          onChange={event => void saveSearchMode(event.currentTarget.value as QuickSearchMode)}>
+          <option value="" disabled>Loading…</option>
+          <option value="typing">Plain typing</option>
+          <option value="ctrl_alt">Ctrl+Alt typing</option>
+          <option value="off">Off</option>
+        </select>
+      </label>
+      <p class="settings-overlay__panel-copy">Moves the cursor without filtering files or changing marks.</p>
 
       <div class="appearance-group__head">
         <p class="appearance-group__label" id="keymap-preset-label">

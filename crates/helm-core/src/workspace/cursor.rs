@@ -412,7 +412,7 @@ mod tests {
     }
 
     #[test]
-    fn a_fresh_tab_has_no_cursor_so_up_and_down_land_on_the_first_row() {
+    fn a_fresh_tab_starts_on_parent_and_down_reaches_the_first_file() {
         let vfs = FakeVfs::builder()
             .dir("/a")
             .file("/a/aaa.txt", 1)
@@ -425,12 +425,12 @@ mod tests {
                 .active()
                 .file()
                 .expect("file fixture")
-                .cursor(),
-            None
+                .cursor_view_index(),
+            Some(0)
         );
 
         ws.cursor_down().expect("cursor_down must succeed");
-        assert_eq!(cursor_name(&ws).as_deref(), Some(".."));
+        assert_eq!(cursor_name(&ws).as_deref(), Some("aaa.txt"));
     }
 
     /// The other half of the deliberately uniform absent-cursor rule:
@@ -445,6 +445,10 @@ mod tests {
             .file("/a/bbb.txt", 1)
             .build();
         let mut ws = workspace(vfs, "/a", "/a");
+        ws.active_tab_mut()
+            .file_mut()
+            .expect("file")
+            .set_cursor(None);
 
         ws.cursor_up().expect("cursor_up must succeed");
         assert_eq!(cursor_name(&ws).as_deref(), Some(".."));
@@ -461,9 +465,8 @@ mod tests {
         let mut ws = workspace(vfs, "/a", "/a");
         assert_eq!(view_names(&ws), vec!["aaa.txt", "bbb.txt", "ccc.txt"]);
 
-        ws.cursor_down().expect("first down"); // absent -> parent
-        ws.cursor_down().expect("second down"); // parent -> aaa.txt
-        ws.cursor_down().expect("third down"); // aaa.txt -> bbb.txt
+        ws.cursor_down().expect("first down"); // parent -> aaa.txt
+        ws.cursor_down().expect("second down"); // aaa.txt -> bbb.txt
         assert_eq!(cursor_name(&ws).as_deref(), Some("bbb.txt"));
 
         ws.cursor_up().expect("up"); // bbb.txt -> aaa.txt
@@ -492,10 +495,9 @@ mod tests {
             "test assumption: name-desc reverses insertion order"
         );
 
-        ws.cursor_down().expect("first down"); // absent -> parent
-        ws.cursor_down().expect("second down"); // parent -> row 0 = ccc.txt
+        ws.cursor_down().expect("first down"); // parent -> row 0 = ccc.txt
         assert_eq!(cursor_name(&ws).as_deref(), Some("ccc.txt"));
-        ws.cursor_down().expect("third down"); // ccc.txt -> bbb.txt
+        ws.cursor_down().expect("second down"); // ccc.txt -> bbb.txt
         assert_eq!(
             cursor_name(&ws).as_deref(),
             Some("bbb.txt"),
@@ -522,10 +524,8 @@ mod tests {
         ws.quick_filter("keep").expect("filter");
         assert_eq!(view_names(&ws), vec!["keep1.txt", "keep2.txt"]);
 
-        ws.cursor_down().expect("first down"); // absent -> parent, which the filter keeps
-        ws.cursor_down().expect("second down");
         assert_eq!(cursor_name(&ws).as_deref(), Some("keep1.txt"));
-        ws.cursor_down().expect("third down");
+        ws.cursor_down().expect("down from first matching file");
         assert_eq!(
             cursor_name(&ws).as_deref(),
             Some("keep2.txt"),

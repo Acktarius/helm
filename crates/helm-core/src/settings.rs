@@ -21,6 +21,7 @@
 //! icon_size = "medium"          # small | medium | large
 //! [keymap]
 //! preset = "helm-default"     # helm-default | vanilla-tc
+//! quick_search = "typing"     # typing | ctrl_alt | off
 //! [tools]
 //! editor = ""                 # empty means automatic editor resolution
 //! [viewer]
@@ -346,6 +347,8 @@ pub struct KeymapSettings {
     /// Which binding preset the keymap loader starts from; default
     /// `helm-default`.
     pub preset: KeymapPreset,
+    /// Filename type-to-jump gesture. Plain typing is the default.
+    pub quick_search: helm_api::QuickSearchMode,
 }
 
 /// `[tools]` section.
@@ -705,6 +708,7 @@ impl SettingsStore {
             },
             keymap: RawKeymapSettingsOut {
                 preset: settings.keymap.preset.as_str(),
+                quick_search: settings.keymap.quick_search,
             },
             tools: RawToolsSettingsOut {
                 editor: &settings.tools.editor,
@@ -819,6 +823,8 @@ struct RawUiSettings {
 struct RawKeymapSettings {
     #[serde(default)]
     preset: Option<String>,
+    #[serde(default)]
+    quick_search: Option<helm_api::QuickSearchMode>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -920,6 +926,7 @@ struct RawUiSettingsOut<'a> {
 #[derive(Debug, Serialize)]
 struct RawKeymapSettingsOut<'a> {
     preset: &'a str,
+    quick_search: helm_api::QuickSearchMode,
 }
 
 #[derive(Debug, Serialize)]
@@ -1041,7 +1048,10 @@ fn parse_settings_toml(path: &Path, source: &str) -> Result<Settings, SettingsEr
             density,
             icon_size,
         },
-        keymap: KeymapSettings { preset },
+        keymap: KeymapSettings {
+            preset,
+            quick_search: doc.keymap.quick_search.unwrap_or_default(),
+        },
         tools: ToolsSettings {
             editor: doc.tools.editor.unwrap_or_default(),
         },
@@ -1509,6 +1519,33 @@ mod tests {
         );
     }
 
+    #[test]
+    fn phase4_quick_search_settings_default_and_round_trip_all_modes() {
+        use helm_api::QuickSearchMode;
+        let dir = tempfile::tempdir().expect("settings dir");
+        let store = SettingsStore::at(dir.path().join("settings.toml"));
+        assert_eq!(
+            store.load().expect("legacy default").keymap.quick_search,
+            QuickSearchMode::Typing
+        );
+        for mode in [
+            QuickSearchMode::Typing,
+            QuickSearchMode::CtrlAlt,
+            QuickSearchMode::Off,
+        ] {
+            let mut settings = Settings::default();
+            settings.keymap.quick_search = mode;
+            store.save(&settings).expect("save mode");
+            assert_eq!(store.load().expect("load mode").keymap.quick_search, mode);
+        }
+        std::fs::write(
+            store.path(),
+            "version = 1\n[keymap]\nquick_search = 'invalid'\n",
+        )
+        .expect("invalid fixture");
+        assert!(store.load().is_err());
+    }
+
     // ---------------------------------------------------------- phase-7 1.2 ---
 
     /// A file written before the new sections existed — only `version` and
@@ -1539,6 +1576,7 @@ mod tests {
         let store = SettingsStore::at(dir.path().join("settings.toml"));
         let settings = Settings {
             keymap: KeymapSettings {
+                quick_search: Default::default(),
                 preset: KeymapPreset::VanillaTc,
             },
             ..Settings::default()

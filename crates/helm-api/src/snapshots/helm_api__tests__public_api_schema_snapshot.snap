@@ -83,6 +83,7 @@ expression: rendered
     "query_result_view",
     "query_result_window",
     "query_result_workspace",
+    "quick_search_args",
     "row",
     "suggestion_contracts",
     "view_goto_line_args",
@@ -331,6 +332,9 @@ expression: rendered
     },
     "query_result_workspace": {
       "$ref": "#/definitions/QueryResult"
+    },
+    "quick_search_args": {
+      "$ref": "#/definitions/QuickSearchArgs"
     },
     "row": {
       "$ref": "#/definitions/Row"
@@ -3770,6 +3774,17 @@ expression: rendered
                   "type": [
                     "boolean",
                     "null"
+                  ]
+                },
+                "quick_search": {
+                  "description": "Filename quick-search gesture: typing, ctrl_alt or off.",
+                  "anyOf": [
+                    {
+                      "$ref": "#/definitions/QuickSearchMode"
+                    },
+                    {
+                      "type": "null"
+                    }
                   ]
                 },
                 "record_health": {
@@ -14894,6 +14909,14 @@ expression: rendered
       "properties": {
         "preset": {
           "$ref": "#/definitions/KeymapPreset"
+        },
+        "quick_search": {
+          "default": "typing",
+          "allOf": [
+            {
+              "$ref": "#/definitions/QuickSearchMode"
+            }
+          ]
         }
       }
     },
@@ -20061,6 +20084,90 @@ expression: rendered
         }
       }
     },
+    "QuickSearchAction": {
+      "type": "string",
+      "enum": [
+        "text",
+        "backspace",
+        "clear",
+        "next",
+        "previous"
+      ]
+    },
+    "QuickSearchArgs": {
+      "description": "Editing and match cycling for `cursor.quick_search`.",
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "$ref": "#/definitions/QuickSearchAction"
+        },
+        "pane": {
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/PaneSide"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source_id": {
+          "default": null,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "tab": {
+          "default": null,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "text": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "QuickSearchMode": {
+      "description": "Which typing gesture starts filename quick search in a file list.",
+      "type": "string",
+      "enum": [
+        "typing",
+        "ctrl_alt",
+        "off"
+      ]
+    },
+    "QuickSearchStatus": {
+      "description": "One file tab's filename-search feedback. Prefixes contain at most 256 bytes.",
+      "type": "object",
+      "required": [
+        "matched",
+        "prefix"
+      ],
+      "properties": {
+        "matched": {
+          "type": "boolean"
+        },
+        "prefix": {
+          "type": "string"
+        }
+      }
+    },
     "RecentSearchDraft": {
       "description": "One recent entry loaded as a draft ([`Query::RecentSearch`]) — nothing started.",
       "type": "object",
@@ -21173,6 +21280,31 @@ expression: rendered
         }
       ]
     },
+    "SelectionRangeWindow": {
+      "description": "The active keyboard gesture's original baseline, aligned with WindowResult.rows.",
+      "type": "object",
+      "required": [
+        "additive",
+        "anchor_index",
+        "baseline_selected"
+      ],
+      "properties": {
+        "additive": {
+          "type": "boolean"
+        },
+        "anchor_index": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "baseline_selected": {
+          "type": "array",
+          "items": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
     "SelectionSummary": {
       "description": "Bounded whole-selection aggregates for one opaque tab.\n\nThis is the footer/status contract: exact selected and hidden-selected counts, known bytes, and how many selected items still lack a size. It never carries names, ids, or listing rows.",
       "type": "object",
@@ -21206,6 +21338,36 @@ expression: rendered
           "minimum": 0.0
         },
         "unknown_size_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
+    "SelectionWindowContext": {
+      "description": "Core revisions acknowledge input; these facts never authorize a file action.",
+      "type": "object",
+      "required": [
+        "context_revision",
+        "revision"
+      ],
+      "properties": {
+        "context_revision": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "range": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SelectionRangeWindow"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "revision": {
           "type": "integer",
           "format": "uint64",
           "minimum": 0.0
@@ -23010,11 +23172,33 @@ expression: rendered
             }
           ]
         },
+        "quick_search": {
+          "description": "Bounded filename-search feedback; does not filter this listing.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/QuickSearchStatus"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "rows": {
           "type": "array",
           "items": {
             "$ref": "#/definitions/Row"
           }
+        },
+        "selection_context": {
+          "description": "Bounded display acknowledgement and keyboard-range baseline for these rows.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SelectionWindowContext"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "source_id": {
           "description": "Identity of the listing or find session, unique within this core process. Pair with generation when acting on rendered rows. Zero means a legacy or bare-table window and cannot authorize a file export.",

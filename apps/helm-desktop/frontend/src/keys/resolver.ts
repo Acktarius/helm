@@ -56,7 +56,8 @@ export interface ChordResolverOptions {
    * Absorbed movement calls it at absorption time; the later combined
    * dispatch does not call it again. `discardQueued` marks Home/End replacing
    * earlier queued movement, while `inFlight` names the one landing that can
-   * still arrive first. Must stay cheap and receives no success guarantee.
+   * still arrive first. An optional completion receives the dispatch outcome,
+   * including combined moves. Preview preparation must stay cheap.
    */
   onWillExecute?: (
     id: string,
@@ -64,7 +65,8 @@ export interface ChordResolverOptions {
     discardQueued?: boolean,
     inFlight?: MovementPreviewInFlight,
     pane?: ExecutedPane,
-  ) => void;
+    args?: unknown,
+  ) => unknown;
 }
 
 export interface MovementPreviewInFlight {
@@ -122,6 +124,7 @@ export type FeedOutcome =
 type MovementDispatch = CursorMovementDispatch & { bindingChord: string };
 
 interface QueuedMovement extends MovementDispatch {
+  previews: Array<(accepted: boolean) => void>;
   finish: (outcome: FeedOutcome) => void;
 }
 
@@ -139,15 +142,7 @@ export class ChordResolver {
   #folderOperation = 0;
   #sequence: string[] = [];
   #pageRows: ((pane?: ExecutedPane) => number | undefined) | undefined;
-  #onWillExecute:
-    | ((
-        id: string,
-        rows?: number,
-        discardQueued?: boolean,
-        inFlight?: MovementPreviewInFlight,
-        pane?: ExecutedPane,
-      ) => void)
-    | undefined;
+  #onWillExecute: ChordResolverOptions["onWillExecute"];
   #heldMovement = new Map<string, HeldResolution>();
   #holdGeneration = 0;
   #ordinaryBarrierGeneration = 0;
@@ -426,7 +421,10 @@ export class ChordResolver {
             id: combinedCursorMovementCommand(next.direction),
             args: { ...next.args, rows: next.rows ?? 0 },
           };
-    void this.#executeMovement(dispatch, false, next.id).then(next.finish);
+    void this.#executeMovement(dispatch, false, next.id).then(outcome => {
+      for (const settled of next.previews) settled(outcome.kind === "executed");
+      next.finish(outcome);
+    });
   }
 
   #queueOrExecuteMovement(
@@ -454,17 +452,20 @@ export class ChordResolver {
             ...(activePane === undefined ? {} : { pane: activePane }),
           }
         : undefined;
-    this.#onWillExecute?.(
+    const offered = this.#onWillExecute?.(
       movement.id,
       movement.rows,
       movement.direction === undefined,
       samePaneInFlight,
       movementPane,
+      movement.args,
     );
+    const settled = typeof offered === "function" ? offered as (accepted: boolean) => void : undefined;
     if (movement.direction === undefined) {
       const retained: QueuedMovement[] = [];
       for (const queued of this.#movementQueue) {
         if (sameMovementPane(queued.args, movement.args)) {
+          for (const settle of queued.previews) settle(false);
           queued.finish({ kind: "ignored" });
         } else {
           retained.push(queued);
@@ -479,12 +480,13 @@ export class ChordResolver {
       ) {
         last.rows = (last.rows ?? 0) + (movement.rows ?? 0);
         last.args = { ...last.args, rows: last.rows };
+        if (settled) last.previews.push(settled);
         return Promise.resolve({ kind: "ignored" });
       }
     }
 
     return new Promise<FeedOutcome>((finish) => {
-      this.#movementQueue.push({ ...movement, finish });
+      this.#movementQueue.push({ ...movement, finish, previews: settled ? [settled] : [] });
     });
   }
 
@@ -525,6 +527,7 @@ export class ChordResolver {
   ): Promise<FeedOutcome> {
     let favoriteArgs: HotlistGoArgs | undefined;
     let folderOperation: number | undefined;
+    let settlePreview: void | ((accepted: boolean) => void) = undefined;
     try {
       favoriteArgs = targetedFavoriteArgs(id, args);
       if (favoriteArgs) {
@@ -533,10 +536,13 @@ export class ChordResolver {
         folderOperation = ++this.#folderOperation;
       }
       if (preview) {
-        this.#onWillExecute?.(id, rows, false, undefined, paneFromArgs(isRecord(args) ? args : undefined));
+        const offered = this.#onWillExecute?.(id, rows, false, undefined, paneFromArgs(isRecord(args) ? args : undefined), args);
+        settlePreview = typeof offered === "function" ? offered as (accepted: boolean) => void : undefined;
       }
       const captured = favoriteArgs ? await executeFavoriteActivation(favoriteArgs, bindingChord) : undefined;
       const response = captured ? captured.response : await execute(id, args, bindingChord);
+      settlePreview?.(true);
+      settlePreview = undefined;
       // Dispatch owns the short queue turn; provider/connection polling stays
       // outside it so another key or modal can run while this intent is held.
       if (response && ("PairOpen" in response || "GroupOpen" in response || "UndoOpen" in response)) this.#onPlaceResult?.(response);
@@ -559,6 +565,7 @@ export class ChordResolver {
         ...(folderOpen ? { folderOpen } : {}),
       };
     } catch (err) {
+      settlePreview?.(false);
       const target = confirmableDeleteCommand(id) ? confirmationRequiredTarget(err) : null;
       if (target !== null) {
         this.#lastConfirmationReason = confirmationRequiredReason(err);

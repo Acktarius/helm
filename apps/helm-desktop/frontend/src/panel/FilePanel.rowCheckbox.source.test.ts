@@ -13,13 +13,13 @@ function checkboxMarkup(): string {
 }
 
 describe("FilePanel row checkbox", () => {
-  it("exposes a named checkbox whose checked state comes from core", () => {
+  it("exposes a named checkbox using bounded display feedback over core state", () => {
     const markup = checkboxMarkup();
     expect(markup).toContain("<input");
     expect(markup).toContain('type="checkbox"');
     expect(markup).toContain("name=");
     expect(markup).toContain("aria-label=");
-    expect(markup).toContain("checked={entry().row.selected}");
+    expect(markup).toContain("checked={displayedSelected(entry().row,entry().index)}");
     expect(markup).not.toContain('aria-hidden="true"');
   });
 
@@ -27,9 +27,10 @@ describe("FilePanel row checkbox", () => {
     const markup = checkboxMarkup();
     expect(markup).toContain("event.stopPropagation()");
     expect(markup).toContain("event.preventDefault()");
-    expect(markup).toContain("props.onRowToggle(entry().index)");
+    expect(markup).toContain("previewPointer(entry().index,{ctrl:false,shift:false},true)");
     expect(markup).toContain("scroller?.focus()");
-    expect(panel).toContain("onRowToggle: (index: number) => void");
+    expect(panel).toContain("onRowToggle: (index: number) => void | Promise<boolean>");
+    expect(panel).toContain("props.onRowToggle(index)");
     expect(main).toContain("pointerCheckboxPlan");
     expect(main).toContain("onRowToggle=");
     expect(main).toContain("routeCheckboxFromMouse");

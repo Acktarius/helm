@@ -69,6 +69,7 @@ fn draft_of(args: &Value) -> FindCriteriaDraft {
 
 fn update_settings(record_recent_searches: Option<bool>) -> Command {
     Command::UpdateSettings {
+        quick_search: None,
         theme: None,
         first_run_seen: None,
         pane_split_percent: None,

@@ -122,6 +122,37 @@ pub(crate) struct ChosenEntryRef<'a> {
     pub size: u64,
     pub flags: EntryFlags,
     pub stamp: u64,
+    pub mtime: Option<i64>,
+}
+
+/// Exact non-name facts used to verify shared transfer membership at completion.
+/// Slot insert stamps separately protect the basename and object assignment.
+pub(crate) struct SelectionFacts {
+    pub directory: bool,
+    pub symlink: bool,
+    pub hidden: bool,
+    pub size: u64,
+    pub mtime: Option<i64>,
+}
+
+impl SelectionFacts {
+    pub(crate) fn from_row(row: &Row) -> Self {
+        Self {
+            directory: row.is_dir,
+            symlink: row.is_symlink,
+            hidden: row.is_hidden,
+            size: row.size,
+            mtime: row.mtime,
+        }
+    }
+
+    pub(crate) fn matches(&self, row: &RowRef<'_>) -> bool {
+        self.directory == row.is_dir()
+            && self.symlink == row.is_symlink()
+            && self.hidden == row.is_hidden()
+            && self.size == row.size()
+            && self.mtime == row.mtime()
+    }
 }
 
 impl<'a> RowRef<'a> {
@@ -594,6 +625,7 @@ impl ListingTable {
             size: *self.columns.sizes.get(index)?,
             flags: *self.columns.flags.get(index)?,
             stamp: *self.columns.stamps.get(index)?,
+            mtime: *self.columns.mtimes.get(index)?,
         })
     }
 
@@ -615,6 +647,20 @@ impl ListingTable {
             return None;
         }
         self.columns.stamps.get(idx).copied()
+    }
+
+    /// Attach off-lock evidence only to the same live slot.
+    pub(crate) fn bind_observed_identity(
+        &mut self,
+        id: EntryId,
+        stamp: u64,
+        identity: helm_vfs::ObjectIdentity,
+    ) -> bool {
+        if self.slot_stamp(id) != Some(stamp) {
+            return false;
+        }
+        self.columns.object_identities[id.index()] = Some(identity);
+        true
     }
 
     /// The provider's [`helm_vfs::ObjectIdentity`] for the object `id` names,
@@ -712,6 +758,8 @@ impl ListingTable {
         let start = offset as usize;
         if start >= active.len() || len == 0 {
             let result = WindowResult {
+                selection_context: None,
+                quick_search: None,
                 initial_read_count: None,
                 source_id: 0,
                 rows: Vec::new(),
@@ -741,6 +789,8 @@ impl ListingTable {
             }
         }
         let result = WindowResult {
+            selection_context: None,
+            quick_search: None,
             initial_read_count: None,
             source_id: 0,
             rows,
@@ -774,6 +824,49 @@ impl ListingTable {
     /// untouched.
     pub fn view_ids(&self) -> Vec<EntryId> {
         self.active_view().to_vec()
+    }
+
+    /// Prefix search without copying the view or allocating one string per row.
+    /// Reports comparisons so regression tests can bound work independently of time.
+    pub(crate) fn find_prefix(
+        &self,
+        prefix: &str,
+        cursor: Option<EntryId>,
+        cycle: i8,
+    ) -> (Option<EntryId>, u64) {
+        let view = self.active_view();
+        if view.is_empty() {
+            return (None, 0);
+        }
+        let folded: Vec<_> = prefix.chars().flat_map(char::to_lowercase).collect();
+        let position = (cycle != 0)
+            .then(|| cursor.and_then(|cursor| view.iter().position(|id| *id == cursor)))
+            .flatten();
+        let start = match cycle {
+            1 => position.map_or(0, |index| (index + 1) % view.len()),
+            -1 => position.map_or(view.len() - 1, |index| {
+                (index + view.len() - 1) % view.len()
+            }),
+            _ => 0,
+        };
+        for offset in 0..view.len() {
+            let index = if cycle < 0 {
+                (start + view.len() - offset) % view.len()
+            } else {
+                (start + offset) % view.len()
+            };
+            let id = view[index];
+            if self.get(id).is_some_and(|row| {
+                row.name()
+                    .chars()
+                    .flat_map(char::to_lowercase)
+                    .take(folded.len())
+                    .eq(folded.iter().copied())
+            }) {
+                return (Some(id), offset as u64 + 1);
+            }
+        }
+        (None, view.len() as u64)
     }
 
     /// Ids in the active view (post sort and filter) matching `pattern`,

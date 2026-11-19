@@ -2072,6 +2072,19 @@ impl VfsProvider for LocalProvider {
         })
     }
 
+    fn observe_identity(&self, path: &VPath) -> Result<Option<crate::ObjectIdentity>> {
+        #[cfg(windows)]
+        {
+            helm_platform::fs_no_follow::entry_identity(&self.resolve(path)?)
+                .map(|identity| Some(crate::ObjectIdentity(identity)))
+                .map_err(|error| map_io_error(&error, path))
+        }
+        #[cfg(not(windows))]
+        {
+            self.metadata(path).map(|metadata| metadata.object_identity)
+        }
+    }
+
     fn metadata_no_follow(&self, path: &VPath) -> Result<Metadata> {
         let real = self.resolve(path)?;
         let (meta, link) = helm_platform::fs_no_follow::metadata(&real)

@@ -1,0 +1,194 @@
+/** @vitest-environment jsdom */
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createComponent, createSignal } from "solid-js";
+import { render } from "solid-js/web";
+import type { Command, PaneChromeSnapshot, Query, QueryResult, Row, WindowResult, WorkspaceSnapshot } from "../generated/api";
+import { CoreCommandGateway } from "../coreCommandGateway";
+import { previewSelectionCommand } from "./selectionPreview";
+
+const boundary = vi.hoisted(() => ({ query: vi.fn() }));
+vi.mock("../api", () => ({ query: boundary.query }));
+vi.mock("../events", () => ({ onFavoritesInvalidated: async () => () => {} }));
+const { FilePanel } = await import("./FilePanel");
+let dispose: (() => void) | undefined;
+const parent: Row = { name: "..", is_parent: true, is_dir: true, is_hidden: false, is_symlink: false, selected: false, size: 0 };
+const apple: Row = { ...parent, name: "apple.txt", is_parent: false, is_dir: false };
+const beta: Row = { ...apple, name: "beta.txt" };
+let current: WindowResult;
+let chrome: PaneChromeSnapshot;
+const settle = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); };
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  current = { source_id: 7, generation: 1, complete: true, enumeration_phase: "Complete", total: 0, has_parent_entry: true, cursor_index: 0, rows: [parent] };
+  chrome = { path: "/fixture", provider_kind: "Virtual", provider_label: "Fixture", breadcrumbs: [], sort_key: "Name", sort_direction: "Asc", filter: null };
+  boundary.query.mockImplementation(async (q: Query): Promise<QueryResult> => {
+    if (typeof q !== "string" && "PaneChrome" in q) return { PaneChrome: chrome };
+    return { Window: current };
+  });
+});
+afterEach(() => { dispose?.(); dispose = undefined; document.body.replaceChildren(); vi.unstubAllGlobals(); vi.useRealTimers(); });
+
+function mount(pointer?: { click?: () => Promise<boolean>; toggle?: () => Promise<boolean> }) {
+  const [revision, setRevision] = createSignal(0);
+  const activate = vi.fn();
+  const click = vi.fn(pointer?.click ?? (() => undefined));
+  const toggle = vi.fn(pointer?.toggle ?? (() => undefined));
+  const workspace = vi.fn(async () => ({ active_side: "right", left: { active_tab: 4 }, right: { active_tab: 3 } } as WorkspaceSnapshot));
+  const send = vi.fn(async (command: Command) => {
+    if (typeof command === "object" && "SetFilter" in command) {
+      const pattern = command.SetFilter.pattern;
+      chrome = { ...chrome, filter: pattern || null };
+      current = { ...current, generation: current.generation + 1, total: pattern ? 1 : 2, cursor_index: 1, rows: pattern ? [parent, beta] : [parent, apple, beta] };
+    }
+    return null;
+  });
+  const host = document.createElement("div"); document.body.append(host);
+  dispose = render(() => createComponent(FilePanel, {
+    tab: 3, total: 0, side: "right", chromeIdentity: "folder-a",
+    get revision() { return revision(); },
+    commandGateway: new CoreCommandGateway(send),
+    refreshWorkspace: workspace,
+    onDriveMenu: vi.fn(), onFavorites: vi.fn(), onRowClick: click, onRowToggle: toggle, onRowActivate: activate,
+    onContextMenu: vi.fn(), onBackgroundClick: vi.fn(), onBackgroundContextMenu: vi.fn(), onPointerDragDown: vi.fn(), onCursorRow: vi.fn(),
+  }), host);
+  return { host, activate, send, workspace, click, toggle, setRevision, list: () => host.querySelector<HTMLElement>(".panel__scroller")!, input: () => host.querySelector<HTMLInputElement>(".panel__quick-filter-input") ?? host.querySelector<HTMLInputElement>('input[type="search"]')! };
+}
+
+it("phase4 retains an actionable parent row above the empty-folder hint", async () => {
+  const panel = mount(); await settle();
+  const row = panel.host.querySelector<HTMLElement>(".row--parent");
+  expect(row).not.toBeNull();
+  expect(row?.querySelector('input[type="checkbox"]')).toBeNull();
+  expect(panel.host.textContent).toContain("This folder is empty");
+  row!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+  expect(panel.activate).toHaveBeenCalledWith(expect.objectContaining({ index: 0, source_id: 7, tab: 3 }));
+});
+
+it.each(["Enter", "ArrowDown"])("phase4 %s from quick filter commits the latest text and focuses its result without opening it", async key => {
+  current = { ...current, total: 2, rows: [parent, apple, beta] };
+  const panel = mount(); await settle();
+  panel.host.querySelector<HTMLButtonElement>(".panel__filter-toggle")!.click();
+  await settle();
+  const input = panel.input();
+  input.focus(); input.value = "beta"; input.dispatchEvent(new Event("input", { bubbles: true }));
+  const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+  input.dispatchEvent(event);
+  await vi.advanceTimersByTimeAsync(200); await settle();
+  expect(event.defaultPrevented).toBe(true);
+  expect(document.activeElement).toBe(panel.list());
+  expect(panel.host.querySelector(".row--cursor .row__name")?.textContent).toBe("beta.txt");
+  expect(panel.activate).not.toHaveBeenCalled();
+  expect(panel.send.mock.calls.filter(([command]) => typeof command === "object" && "SetFilter" in command)).toEqual([[{ SetFilter: { pattern: "beta" } }]]);
+});
+
+it("phase4 Escape in filtered results clears the filter and leaves focus on the list", async () => {
+  chrome = { ...chrome, filter: "beta" };
+  current = { ...current, total: 1, rows: [parent, beta], cursor_index: 1 };
+  const panel = mount(); await settle();
+  panel.list().focus();
+  const event = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+  panel.list().dispatchEvent(event);
+  await vi.advanceTimersByTimeAsync(200); await settle();
+  expect(event.defaultPrevented).toBe(true);
+  expect(chrome.filter).toBeNull();
+  expect(document.activeElement).toBe(panel.list());
+});
+
+it("phase4 composing Enter leaves filter ownership with the text input", async () => {
+  const panel = mount(); await settle();
+  panel.host.querySelector<HTMLButtonElement>(".panel__filter-toggle")!.click(); await settle();
+  const input = panel.input(); input.focus();
+  const event = new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true, cancelable: true });
+  input.dispatchEvent(event); await settle();
+  expect(event.defaultPrevented).toBe(false);
+  expect(panel.send).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(input);
+});
+
+it.each(["stale tab", "replaced source", "refused command"])("phase4 filter Enter cannot steal focus after a %s", async scenario => {
+  current = { ...current, total: 2, rows: [parent, apple, beta] };
+  const panel = mount(); await settle();
+  panel.host.querySelector<HTMLButtonElement>(".panel__filter-toggle")!.click(); await settle();
+  if (scenario === "stale tab") panel.workspace.mockResolvedValue({ active_side: "right", left: { active_tab: 4 }, right: { active_tab: 999 } } as WorkspaceSnapshot);
+  if (scenario === "refused command") panel.send.mockRejectedValueOnce(new Error("fixture refusal"));
+  if (scenario === "replaced source") current = { ...current, source_id: 8 };
+  const input = panel.input(); input.focus(); input.value = "beta";
+  input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  await vi.advanceTimersByTimeAsync(200); await settle();
+  expect(document.activeElement).toBe(input);
+  expect(panel.activate).not.toHaveBeenCalled();
+});
+
+function selectionFixture() {
+  current = { ...current, total: 2, rows: [parent, apple, beta], cursor_index: 1,
+    selection_context: { revision: 0, context_revision: 0, range: null } } as WindowResult;
+}
+function fileRow(host: HTMLElement, name: string) {
+  return [...host.querySelectorAll<HTMLElement>(".row")].find(row => row.querySelector(".row__name")?.textContent === name)!;
+}
+
+it("phase4 previews a click before core finishes and drops it on refusal", async () => {
+  selectionFixture();
+  let release!: (accepted: boolean) => void;
+  const panel = mount({ click: () => new Promise(resolve => { release = resolve; }) }); await settle();
+  fileRow(panel.host,"beta.txt").click();
+  expect(panel.host.querySelector(".row--cursor .row__name")?.textContent).toBe("beta.txt");
+  release(false); await settle();
+  expect(panel.host.querySelector(".row--cursor .row__name")?.textContent).toBe("apple.txt");
+});
+
+it("phase4 previews a checkbox mark immediately without changing authoritative rows", async () => {
+  selectionFixture();
+  let release!: (accepted: boolean) => void;
+  const panel = mount({ toggle: () => new Promise(resolve => { release = resolve; }) }); await settle();
+  const check = fileRow(panel.host,"beta.txt").querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+  check.click();
+  expect(check.checked).toBe(true);
+  expect(fileRow(panel.host,"beta.txt").classList.contains("row--selected")).toBe(true);
+  expect(current.rows[2]!.selected).toBe(false);
+  release(false); await settle();
+  expect(fileRow(panel.host,"beta.txt").classList.contains("row--selected")).toBe(false);
+});
+
+it("phase4 previews Insert and Shift range on rendered rows before dispatch settles", async () => {
+  selectionFixture(); const panel = mount(); await settle();
+  const inserted = previewSelectionCommand("right","select.toggle",null)!;
+  expect(fileRow(panel.host,"apple.txt").classList.contains("row--selected")).toBe(true);
+  expect(fileRow(panel.host,"beta.txt").classList.contains("row--cursor")).toBe(true);
+  inserted(false); await settle();
+  const ranged = previewSelectionCommand("right","select.range_down",{additive:false})!;
+  for (const name of ["apple.txt","beta.txt"]) expect(fileRow(panel.host,name).classList.contains("row--selected")).toBe(true);
+  expect(panel.host.querySelector(".row--parent")?.classList.contains("row--selected")).toBe(false);
+  ranged(false); await settle();
+  expect(panel.host.querySelectorAll(".row--selected")).toHaveLength(0);
+});
+
+it("phase4 does not repaint an older mark while two checkbox commands are acknowledged", async () => {
+  selectionFixture(); const releases: Array<(accepted:boolean)=>void> = [];
+  const panel = mount({toggle:() => new Promise(resolve => releases.push(resolve))}); await settle();
+  const check = fileRow(panel.host,"beta.txt").querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+  check.click(); check.click();
+  expect(check.checked).toBe(false);
+  releases[0]!(true); releases[1]!(true); await settle();
+  current = {...current,cursor_index:2,rows:[parent,apple,{...beta,selected:true}],selection_context:{revision:1,context_revision:1,range:null}};
+  panel.setRevision(1); await settle();
+  expect(fileRow(panel.host,"beta.txt").classList.contains("row--selected")).toBe(false);
+  current = {...current,rows:[parent,apple,beta],selection_context:{revision:2,context_revision:2,range:null}};
+  panel.setRevision(2); await settle();
+  expect(check.checked).toBe(false);
+});
+
+it("phase4 resets a click preview on source replacement and ignores an old refusal", async () => {
+  selectionFixture(); const releases: Array<(accepted:boolean)=>void> = [];
+  const panel = mount({click:() => new Promise(resolve => releases.push(resolve))}); await settle();
+  fileRow(panel.host,"beta.txt").click();
+  current = {...current,source_id:99}; panel.setRevision(1); await settle();
+  expect(fileRow(panel.host,"apple.txt").classList.contains("row--cursor")).toBe(true);
+  fileRow(panel.host,"beta.txt").click();
+  releases[0]!(false); await settle();
+  expect(fileRow(panel.host,"beta.txt").classList.contains("row--cursor")).toBe(true);
+  releases[1]!(false); await settle();
+  expect(fileRow(panel.host,"apple.txt").classList.contains("row--cursor")).toBe(true);
+});

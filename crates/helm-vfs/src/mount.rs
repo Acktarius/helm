@@ -614,6 +614,11 @@ impl VfsProvider for MountedProvider {
         provider.metadata(&relative)
     }
 
+    fn observe_identity(&self, path: &VPath) -> Result<Option<crate::ObjectIdentity>> {
+        let (provider, relative) = self.route(path)?;
+        provider.observe_identity(&relative)
+    }
+
     fn metadata_no_follow(&self, path: &VPath) -> Result<crate::provider::Metadata> {
         let (provider, relative) = self.route(path)?;
         provider

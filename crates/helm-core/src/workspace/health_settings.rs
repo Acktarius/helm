@@ -15,6 +15,7 @@ pub(super) fn merge(settings: &mut Settings, command: Command) -> Result<()> {
         pane_split_percent,
         fn_bar_hidden,
         preset,
+        quick_search,
         editor,
         default_mode,
         wrap_f3,
@@ -56,6 +57,9 @@ pub(super) fn merge(settings: &mut Settings, command: Command) -> Result<()> {
     }
     if let Some(preset) = preset {
         settings.keymap.preset = crate::KeymapPreset::parse(&preset).map_err(CoreError::from)?;
+    }
+    if let Some(mode) = quick_search {
+        settings.keymap.quick_search = mode;
     }
     if let Some(editor) = editor {
         settings.tools.editor = editor;
