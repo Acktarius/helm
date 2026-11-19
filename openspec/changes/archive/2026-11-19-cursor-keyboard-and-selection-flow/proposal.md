@@ -33,3 +33,9 @@ Phase 4 of the November 17 UX audit covers cursor continuity, keyboard access to
 ## Impact
 
 Core workspace/listing/operation reconciliation, session capture, typed settings and public API; desktop and TUI input/presentation; CLI product loops; targeted regression tests and native Windows evidence. Preserve ADR-0144's complete initial desktop reveal and ADR-0143's cached refresh. No new dependencies or file operations against the audit source.
+
+## Decision record
+
+- [ADR-0145: List input feedback is bounded and core-authoritative](../../../../docs/adr/0145-list-input-feedback-is-bounded-and-core-authoritative.md)
+- [ADR-0146: Materialize bounded session intent at write time](../../../../docs/adr/0146-materialize-bounded-session-intent-at-write-time.md)
+- [ADR-0147: Observe operation arrivals off the listing path](../../../../docs/adr/0147-observe-operation-arrivals-off-the-listing-path.md)

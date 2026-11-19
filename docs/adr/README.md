@@ -148,3 +148,6 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0142 | Measure transfer jobs and separate skipped work | Accepted | 2026-11-18 |
 | 0143 | Manual refresh keeps cache under a fresh source | Accepted | 2026-11-18 |
 | 0144 | Desktop initial reads wait for a complete sorted snapshot | Accepted | 2026-11-18 |
+| 0145 | List input feedback is bounded and core-authoritative | Accepted | 2026-11-19 |
+| 0146 | Materialize bounded session intent at write time | Accepted | 2026-11-19 |
+| 0147 | Observe operation arrivals off the listing path | Accepted | 2026-11-19 |

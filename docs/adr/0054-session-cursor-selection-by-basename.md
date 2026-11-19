@@ -7,6 +7,8 @@
 - **Amended**: 2026-08-06 — the rebind is conditional on the tab having opened
   its saved path (finding F66; see "Scope: only at the saved path" below)
 
+- **Amended**: 2026-11-19 — [ADR-0146](0146-materialize-bounded-session-intent-at-write-time.md) bounds saved marks and supplies a useful initial cursor when a saved cursor cannot bind.
+
 ## Context
 
 `EntryId` is stable only within one enumeration (ADR-0011). A restarted
@@ -18,9 +20,10 @@ the same rows after reopen.
 
 Persist cursor and selection in `session.toml` as **basenames** (lossy
 display names of entries). After a restored tab’s listing settles, rebind
-by first matching name; missing names drop to absent cursor / omitted
-selection entries. Do not persist EntryIds or full relative paths for
-v1 cursor/selection.
+by first matching name; missing selection names are omitted. A missing cursor
+falls back to the first available row when reading settles. Persist at most
+1,000 selected names per tab; larger live selections save no marks. Do not
+persist EntryIds or full relative paths for v1 cursor/selection.
 
 ### Scope: only at the saved path (amended 2026-08-06, finding F66)
 
@@ -35,8 +38,8 @@ name belongs to an unrelated file; such a tab discards the saved cursor and
 selection outright rather than resolving them there.
 
 Discarded, not deferred: the names are not held in case the tab later
-navigates to the saved path. A restored tab with no cursor is exactly the
-state a freshly opened tab has; a cursor that jumped to a remembered row on
+navigates to the saved path. A restored tab with no saved cursor uses the
+freshly opened tab's own initial-row rule; a cursor that jumped to a remembered row on
 some later navigation would be a surprise nobody asked for.
 
 History, sort and hidden-entry visibility are unaffected by the fallback and
@@ -63,11 +66,9 @@ preferences. Only the basenames name entries, and only they are dropped.
 ### Negative
 - Duplicate basenames in one directory make rebind ambiguous (first match
   wins; rare for MVP).
-- A tab whose saved directory is temporarily unreachable comes back with no
-  cursor and no selection. That is the deliberate trade: the alternative is
-  a cursor on whatever file in the fallback root happens to share the name,
-  at the moment of launch, where `Shift+Del` acts on what the cursor names
-  (F66).
+- A tab whose saved directory is temporarily unreachable loses its remembered
+  cursor and selection names. The fallback directory uses its own initial row;
+  a same-name file there is not adopted as the remembered object (F66).
 
 ### Neutral
 - Rebind may be pending until snapshot/flush/dirty after listing settles.
