@@ -4,6 +4,10 @@
  *
  * Same D8 / IntroOverlay dismiss path as the other shell overlays: Esc,
  * Cancel, and successful Go call `.close()`; parent reacts to `onClose`.
+ *
+ * Opens with keyboard focus on the list, its highlight on the folder Back
+ * would open, so Enter goes there (UX-15a). `showModal()` alone put focus on
+ * Cancel.
  */
 import { createMemo, createResource, createSignal, For, onMount, Show } from "solid-js";
 
@@ -25,7 +29,7 @@ export interface HistoryOverlayProps {
 
 export function HistoryOverlay(props: HistoryOverlayProps) {
   const [history] = createResource(loadTabHistory);
-  const [selected, setSelected] = createSignal(0);
+  const [selected, setSelected] = createSignal<number | null>(null);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   let dialogRef: HTMLDialogElement | undefined;
@@ -39,7 +43,24 @@ export function HistoryOverlay(props: HistoryOverlayProps) {
 
   onMount(() => {
     dialogRef?.showModal();
+    // Not Cancel (the UA's first focusable): the list takes focus once the
+    // history has loaded; until then the dialog itself holds it.
+    dialogRef?.focus();
   });
+
+  /** The nearest previous folder (what Back opens), else the first row. */
+  function defaultIndex(): number {
+    const h = history();
+    return h && h.back.length > 0 ? h.back.length - 1 : 0;
+  }
+
+  function focusList(list: HTMLUListElement) {
+    queueMicrotask(() => {
+      const active = document.activeElement;
+      if (!list.isConnected) return;
+      if (active == null || active === document.body || active === dialogRef) list.focus();
+    });
+  }
 
   function clamp(index: number): number {
     const count = rows().length;
@@ -50,7 +71,7 @@ export function HistoryOverlay(props: HistoryOverlayProps) {
   }
 
   function highlight(): number {
-    return clamp(selected());
+    return clamp(selected() ?? defaultIndex());
   }
 
   function requestClose() {
@@ -100,6 +121,8 @@ export function HistoryOverlay(props: HistoryOverlayProps) {
       return;
     }
     if (event.key === "Enter") {
+      // A focused button (Cancel / Go) keeps its own native activation.
+      if (event.target instanceof HTMLButtonElement) return;
       event.preventDefault();
       event.stopPropagation();
       confirmSelected();
@@ -114,13 +137,14 @@ export function HistoryOverlay(props: HistoryOverlayProps) {
     <dialog
       ref={dialogRef}
       class="shell-overlay"
+      tabIndex={-1}
       aria-label="Directory history"
       onClose={onDialogClose}
       onKeyDown={onKeyDown}
     >
       <header class="shell-overlay__header">
         <h2 class="shell-overlay__title">History</h2>
-        <p class="shell-overlay__hint">Back and forward stacks for the active tab.</p>
+        <p class="shell-overlay__hint">Folders you visited in this tab. Enter opens the highlighted one.</p>
       </header>
       <div class="shell-overlay__body">
         <Show when={history.error} fallback={
@@ -130,10 +154,19 @@ export function HistoryOverlay(props: HistoryOverlayProps) {
                 when={rows().length > 0}
                 fallback={<p class="shell-overlay__loading">No history yet.</p>}
               >
-                <ul class="shell-overlay__list" role="listbox">
+                <ul
+                  class="shell-overlay__list"
+                  role="listbox"
+                  tabIndex={0}
+                  aria-label="Visited folders"
+                  data-testid="history-list"
+                  aria-activedescendant={`history-row-${highlight()}`}
+                  ref={focusList}
+                >
                   <For each={rows()}>
                     {(row, index) => (
                       <li
+                        id={`history-row-${index()}`}
                         class="shell-overlay__row"
                         classList={{ "shell-overlay__row--active": index() === highlight() }}
                         role="option"

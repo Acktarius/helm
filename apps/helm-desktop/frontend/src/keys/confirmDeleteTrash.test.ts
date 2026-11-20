@@ -90,6 +90,11 @@ describe("the reason the prompt shows", () => {
     expect(confirmDeleteReasonText("file.trash", FALLBACK_REASON)).toBe(FALLBACK_REASON);
   });
 
+  it("hides core's internal ordinary-trash refusal sentence (UX-14)", () => {
+    expect(confirmDeleteReasonText("file.trash", "delete to trash of `/C/Users/me/a.txt` requires confirmation")).toBeNull();
+    expect(confirmDeleteReasonText("file.trash", "delete to trash of `/C/a, /C/b` requires confirmation")).toBeNull();
+  });
+
   it("shows nothing for an absent reason on file.trash", () => {
     expect(confirmDeleteReasonText("file.trash", undefined)).toBeNull();
   });

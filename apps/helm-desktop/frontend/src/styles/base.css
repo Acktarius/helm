@@ -8561,11 +8561,27 @@ img.row__icon {
    irreversibility warning and the target list, which is rendered whole and
    scrolls (inside `.shell-overlay__body`) rather than being truncated. */
 
+/* Focus starts on the Delete button, which carries the ring; the dialog
+   itself never draws one around everything (UX-14). */
+.confirm-delete:focus-visible {
+  outline: none;
+}
+
+/* Calm for the recoverable trash prompt; danger only when it is permanent. */
 .confirm-delete__warning {
   margin: 0;
-  color: var(--danger);
+  color: var(--text-secondary);
   font-size: var(--text-sm);
+}
+
+.confirm-delete__warning--danger {
+  color: var(--danger);
   font-weight: 600;
+}
+
+/* "Delete permanently" stands apart from Cancel / Delete on a trash prompt. */
+.confirm-delete__permanent {
+  margin-inline-end: auto;
 }
 
 .confirm-delete__targets {

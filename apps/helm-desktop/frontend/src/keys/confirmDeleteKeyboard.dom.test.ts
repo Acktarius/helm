@@ -41,11 +41,14 @@ it("F8 delete prompt arrows reach every action from the default and wrap without
   const { dialog, button, callbacks } = mount();
   const escaped = vi.fn();
   window.addEventListener("keydown", escaped);
-  expect(document.activeElement).toBe(dialog);
+  // UX-14: the default action holds the focus ring, not the whole dialog.
+  expect(document.activeElement).toBe(button("accept"));
+  expect(dialog.contains(document.activeElement)).toBe(true);
+  // Display order: Delete permanently (apart, left) · Cancel · Delete.
   for (const [arrow, action] of [
-    ["ArrowLeft", "permanent"], ["ArrowLeft", "cancel"],
-    ["ArrowRight", "permanent"], ["ArrowRight", "accept"],
-    ["ArrowRight", "cancel"], ["ArrowLeft", "accept"],
+    ["ArrowLeft", "cancel"], ["ArrowLeft", "permanent"],
+    ["ArrowRight", "cancel"], ["ArrowRight", "accept"],
+    ["ArrowRight", "permanent"], ["ArrowLeft", "accept"],
   ] as const) {
     expect(key(arrow).defaultPrevented).toBe(true);
     expect(document.activeElement).toBe(button(action));
@@ -67,7 +70,7 @@ it("permanent-delete prompt arrows cycle only its two actions", () => {
 
 it.each(["cancel", "permanent", "accept"])("arrow-selected %s keeps native button activation and answers once", action => {
   const { button, callbacks } = mount();
-  for (let step = 0; step < { permanent: 1, cancel: 2, accept: 3 }[action]!; step++) key("ArrowLeft");
+  for (let step = 0; step < { cancel: 1, permanent: 2, accept: 3 }[action]!; step++) key("ArrowLeft");
   expect(document.activeElement).toBe(button(action));
   // jsdom does not synthesize the native Enter click; leave Enter unconsumed
   // and exercise the click callback separately. Native acceptance covers both.
@@ -94,4 +97,22 @@ it("retains long-list scrolling, Tab, modified arrows and initial Enter", () => 
   expect(callbacks.onAccept).toHaveBeenCalledOnce();
   expect(callbacks.onAcceptPermanent).not.toHaveBeenCalled();
   expect(callbacks.onDismiss).not.toHaveBeenCalled();
+});
+
+it("UX-14: permanent delete is danger-styled; trash stays calm with Delete permanently set apart", () => {
+  const permanent = mount("file.delete_permanent");
+  expect(permanent.button("accept").classList.contains("shell-overlay__btn--danger")).toBe(true);
+  expect(permanent.button("accept").classList.contains("shell-overlay__btn--primary")).toBe(false);
+  expect(permanent.host.querySelector(".confirm-delete__warning--danger")).not.toBeNull();
+  dispose?.();
+  document.body.innerHTML = "";
+
+  const trash = mount("file.trash");
+  expect(trash.button("accept").classList.contains("shell-overlay__btn--primary")).toBe(true);
+  expect(trash.host.querySelector(".confirm-delete__warning--danger")).toBeNull();
+  const actions = [...trash.host.querySelectorAll(".shell-overlay__actions button")];
+  expect(actions.map(b => b.getAttribute("data-testid"))).toEqual([
+    "confirm-delete-permanent", "confirm-delete-cancel", "confirm-delete-accept",
+  ]);
+  expect(trash.button("permanent").classList.contains("confirm-delete__permanent")).toBe(true);
 });

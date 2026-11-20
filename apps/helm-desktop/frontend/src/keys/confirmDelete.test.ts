@@ -211,6 +211,12 @@ describe("opening the prompt's dialog", () => {
     expect(calls).toEqual(["showModal", "focus"]);
   });
 
+  it("focuses the default action instead of the dialog when one is given (UX-14)", () => {
+    const { calls, dialog } = fakeDialog();
+    openConfirmDeletePrompt(dialog, { focus: () => calls.push("focus-default") });
+    expect(calls).toEqual(["showModal", "focus-default"]);
+  });
+
   it("is inert when the dialog has not mounted", () => {
     expect(() => openConfirmDeletePrompt(undefined)).not.toThrow();
   });

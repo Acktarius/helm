@@ -18,13 +18,15 @@
  *
  * - **Enter** confirms, **Esc** (native `cancel` → `close`) dismisses, and the
  *   dialog takes focus on mount so both work with no pointer and no Tab.
- * - Focus lands on the dialog element itself, not on a button: a focused
- *   button would make Enter *also* fire that button's native activation, so
- *   "Enter" would mean two different things depending on where focus had got
- *   to. For the same reason the Enter handler steps aside when a button really
- *   is focused (a Tab-and-Enter user), leaving the native activation to speak.
+ * - Focus lands on the default Delete button, so the visible focus ring is on
+ *   the action Enter will take rather than around the whole dialog (UX-14).
+ *   Enter therefore still means Delete. The Enter handler steps aside when a
+ *   button is focused, leaving the native activation to speak; on the dialog
+ *   or the target list it accepts, as before.
  * - Left/Right cycle the action buttons in display order, starting from the
  *   default Delete action when focus is still on the dialog or target list.
+ *   On a trash prompt "Delete permanently" stands apart, at the far left, so
+ *   it is never the button next to Delete (UX-14).
  * - The scrolling target region is a Tab stop, so the arrow keys can reach the
  *   rest of a long list. Chords are suppressed while this is open
  *   (`overlays/suppress.ts`), so those arrows cannot also drive the panes.
@@ -61,6 +63,7 @@ export interface ConfirmDeletePromptProps {
 
 export function ConfirmDeletePrompt(props: ConfirmDeletePromptProps) {
   let dialogRef: HTMLDialogElement | undefined;
+  let acceptRef: HTMLButtonElement | undefined;
   /** Set before `.close()` so the single `onClose` path can tell an
    *  acceptance from a dismissal — same idiom as `LocationsOverlay`. */
   let accepted: "no" | "yes" | "permanent" = "no";
@@ -73,8 +76,8 @@ export function ConfirmDeletePrompt(props: ConfirmDeletePromptProps) {
     // Modal *and* focused, as one tested decision (`confirmDelete.ts`) rather
     // than two lines here that `environment: "node"` cannot see. Focus is
     // explicit, not left to the UA's "first focusable descendant" rule — that
-    // would put it on a button and give Enter two meanings.
-    openConfirmDeletePrompt(dialogRef);
+    // would put it on Cancel or Delete permanently.
+    openConfirmDeletePrompt(dialogRef, acceptRef);
   });
 
   function answer(accept: "no" | "yes" | "permanent") {
@@ -133,7 +136,7 @@ export function ConfirmDeletePrompt(props: ConfirmDeletePromptProps) {
   return (
     <dialog
       ref={dialogRef}
-      class="shell-overlay"
+      class="shell-overlay confirm-delete"
       data-testid="confirm-delete-prompt"
       tabIndex={-1}
       aria-label={wording().title}
@@ -142,7 +145,12 @@ export function ConfirmDeletePrompt(props: ConfirmDeletePromptProps) {
     >
       <header class="shell-overlay__header">
         <h2 class="shell-overlay__title">{wording().title}</h2>
-        <p class="confirm-delete__warning">{wording().warning}</p>
+        <p
+          class="confirm-delete__warning"
+          classList={{ "confirm-delete__warning--danger": wording().danger }}
+        >
+          {wording().warning}
+        </p>
         <p class="shell-overlay__hint">Left/Right to choose, Enter to activate, Esc to cancel.</p>
       </header>
       <div
@@ -171,18 +179,10 @@ export function ConfirmDeletePrompt(props: ConfirmDeletePromptProps) {
           otherwise use — Esc — is a native `<dialog>` cancel, i.e. a default
           action no synthetic event can trigger (see that spec's header). */}
       <div class="shell-overlay__actions">
-        <button
-          type="button"
-          class="shell-overlay__btn"
-          data-testid="confirm-delete-cancel"
-          onClick={() => answer("no")}
-        >
-          Cancel
-        </button>
         <Show when={offersPermanentDelete(props.request.commandId)}>
           <button
             type="button"
-            class="shell-overlay__btn"
+            class="shell-overlay__btn shell-overlay__btn--danger confirm-delete__permanent"
             data-testid="confirm-delete-permanent"
             onClick={() => answer("permanent")}
           >
@@ -191,7 +191,20 @@ export function ConfirmDeletePrompt(props: ConfirmDeletePromptProps) {
         </Show>
         <button
           type="button"
-          class="shell-overlay__btn shell-overlay__btn--primary"
+          class="shell-overlay__btn"
+          data-testid="confirm-delete-cancel"
+          onClick={() => answer("no")}
+        >
+          Cancel
+        </button>
+        <button
+          ref={acceptRef}
+          type="button"
+          class="shell-overlay__btn"
+          classList={{
+            "shell-overlay__btn--primary": !wording().danger,
+            "shell-overlay__btn--danger": wording().danger,
+          }}
           data-testid="confirm-delete-accept"
           onClick={() => answer("yes")}
         >

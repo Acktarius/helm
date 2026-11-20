@@ -237,8 +237,16 @@ export function confirmDeleteTargetText(target: string): string {
  */
 export function confirmDeleteReasonText(commandId: string, reason: string | undefined): string | null {
   if (commandId !== "file.trash") return null;
-  return typeof reason === "string" && reason.length > 0 ? reason : null;
+  if (typeof reason !== "string" || reason.length === 0) return null;
+  // Core's ordinary setting-gated refusal (`ConfirmationSubject::Trash`) is an
+  // internal sentence — "delete to trash of `/C/…` requires confirmation" —
+  // that only restates the prompt itself (UX-14). Only a reason that adds
+  // something (a permanent fallback, a large set) is shown.
+  if (ORDINARY_TRASH_REFUSAL.test(reason)) return null;
+  return reason;
 }
+
+const ORDINARY_TRASH_REFUSAL = /^delete to trash of `[\s\S]*` requires confirmation$/;
 
 /** The prompt's title and its permanence line, keyed on the command id the
  *  gate is confirming. */
@@ -247,6 +255,9 @@ export interface ConfirmDeleteWording {
   title: string;
   /** The line under the heading describing what accepting does. */
   warning: string;
+  /** True only for the irreversible prompt: its warning and accept are
+   *  styled as danger. A trash prompt is recoverable and stays calm (UX-14). */
+  danger: boolean;
 }
 
 /**
@@ -265,11 +276,13 @@ export function confirmDeleteWording(commandId: string): ConfirmDeleteWording {
     return {
       title: "Delete to Trash?",
       warning: "This sends the selected items to the trash.",
+      danger: false,
     };
   }
   return {
     title: "Delete permanently?",
     warning: "This does not go to the trash and cannot be undone.",
+    danger: true,
   };
 }
 
@@ -296,11 +309,18 @@ export interface ConfirmDeleteDialog {
  * Both halves matter and both live here rather than in the component: the user
  * reached this prompt with the keyboard, so a modal that appears without focus
  * is one they cannot answer without a mouse.
+ *
+ * Focus goes to the default action (`Delete`) when it is given, so the focus
+ * ring sits on the button Enter will press rather than around the whole
+ * dialog (UX-14). Enter keeps its one meaning: it activates Delete.
  */
-export function openConfirmDeletePrompt(dialog: ConfirmDeleteDialog | undefined | null): void {
+export function openConfirmDeletePrompt(
+  dialog: ConfirmDeleteDialog | undefined | null,
+  defaultAction?: { focus: () => void } | null,
+): void {
   if (!dialog) return;
   dialog.showModal();
-  dialog.focus();
+  (defaultAction ?? dialog).focus();
 }
 
 /** Callbacks the gate reports through — solid signals in `main.tsx`, plain

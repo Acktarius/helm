@@ -286,10 +286,18 @@ SHALL NOT reach workspace shortcuts. Enter on a focused button SHALL activate
 that action exactly once. Tab, Escape cancellation and vertical target-list
 scrolling SHALL retain their native behavior.
 
-#### Scenario: F8 reaches permanent delete and Cancel by arrow
+Initial focus SHALL be on the default Delete button, which shows the focus
+ring; the dialog itself SHALL NOT draw a focus ring around its whole surface.
+On a trash confirmation, Delete permanently SHALL stand apart from Cancel and
+Delete (first in display order, separated by space), never directly beside
+Delete. A permanent-delete confirmation SHALL style its Delete action as danger;
+a trash confirmation SHALL keep a calm subtitle and SHALL NOT show core's
+internal "requires confirmation" sentence.
+
+#### Scenario: F8 reaches Cancel and permanent delete by arrow
 
 - **WHEN** a trash confirmation opens and the user presses Left twice
-- **THEN** focus moves first to Delete permanently and then to Cancel, with no
+- **THEN** focus moves first to Cancel and then to Delete permanently, with no
   job submitted or target changed
 - **AND** Enter on Cancel dismisses the prompt without deleting anything
 
