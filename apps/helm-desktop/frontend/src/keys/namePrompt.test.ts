@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  argumentPromptKind,
   confirmedNameArgs,
   namePromptTitle,
   requiresInlineRename,
@@ -11,6 +12,20 @@ describe("name prompt gate", () => {
   it("requires a dialog name before dispatching mkdir and create", () => {
     expect(requiresNamePrompt("file.mkdir")).toBe(true);
     expect(requiresNamePrompt("file.create")).toBe(true);
+  });
+
+  // UX-02: Alt+F5, Num + and Num - did nothing — no dialog collected their
+  // argument, so the shell dispatched nothing.
+  it("prompts for file.pack and the pattern selection commands, each in its own dialog", () => {
+    expect(requiresNamePrompt("file.pack")).toBe(true);
+    expect(requiresNamePrompt("select.pattern")).toBe(true);
+    expect(requiresNamePrompt("select.pattern_deselect")).toBe(true);
+    expect(argumentPromptKind("file.mkdir")).toBe("name");
+    expect(argumentPromptKind("file.create")).toBe("name");
+    expect(argumentPromptKind("file.pack")).toBe("pack");
+    expect(argumentPromptKind("select.pattern")).toBe("pattern");
+    expect(argumentPromptKind("select.pattern_deselect")).toBe("pattern");
+    expect(argumentPromptKind("select.invert")).toBeNull();
   });
 
   it("routes file.rename to the inline editor instead of the name dialog", () => {

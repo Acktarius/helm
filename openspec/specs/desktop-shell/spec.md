@@ -182,6 +182,39 @@ MUST fall back to the workspace `active_side` when pane is omitted.
 - **WHEN** `panel.drive_menu` executes successfully with `pane=right`
 - **THEN** the locations overlay is shown targeting the right pane
 
+### Requirement: Shell prompts for Pack and pattern selection arguments
+
+`file.pack` (Alt+F5), `select.pattern` (Num +) and `select.pattern_deselect`
+(Num -) carry no argument when reached by chord, the command palette, the
+function-key bar or the row menu's Pack… entry. The shell SHALL open a dialog
+for each instead of dispatching nothing, and SHALL dispatch only the
+confirmed argument through the workspace command gateway.
+
+The Pack dialog SHALL prefill an archive name (the cursor row's name when
+nothing is marked, else the active folder's name, with `.zip`), SHALL offer
+only the formats core packs (`.zip`, `.tar.gz`, `.tar`) and SHALL show the
+other pane's folder as the destination core writes to. The pattern dialog
+SHALL prefill the last applied pattern, else `*.*`, with the text selected,
+and SHALL offer this session's recent patterns (shared by select and
+deselect). Both dialogs SHALL focus their text field, apply on Enter, cancel
+on Escape, keep workspace chords from executing behind them, and return
+focus to the active pane's list when closed.
+
+#### Scenario: Num + selects by a typed pattern
+
+- **WHEN** Num + is pressed, `*.txt` is typed and Enter is pressed
+- **THEN** `select.pattern {"pattern":"*.txt"}` is dispatched once and the next Num + prefills `*.txt`
+
+#### Scenario: Alt+F5 packs into the other pane
+
+- **WHEN** Alt+F5 is pressed, `out` is typed with ZIP picked and Enter is pressed
+- **THEN** `file.pack {"name":"out.zip"}` is dispatched once
+
+#### Scenario: Escape cancels a prompted command
+
+- **WHEN** Escape is pressed in the Pack or pattern dialog
+- **THEN** nothing is dispatched and focus returns to the active pane's list
+
 ### Requirement: The shell restores and persists the session store
 
 The desktop shell SHALL resolve the platform `session.toml` and `connections.toml`

@@ -30,8 +30,10 @@ describe("shared shell command route", () => {
     expect(deps.onExecuted).toHaveBeenCalledWith("view.open");
   });
 
-  it.each(["file.mkdir", "file.create"])(
-    "opens the existing name dialog without dispatching %s",
+  // UX-02: Pack… (context menu), the palette and the fn-bar open the Pack and
+  // pattern dialogs; dispatching these without an argument did nothing.
+  it.each(["file.mkdir", "file.create", "file.pack", "select.pattern", "select.pattern_deselect"])(
+    "opens the argument dialog without dispatching %s",
     async (id) => {
       const deps = dependencies();
       await expect(routeShellCommand(id, deps)).resolves.toEqual({ kind: "needsName" });

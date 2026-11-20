@@ -300,6 +300,22 @@ describe("name-requiring file commands", () => {
     expect(executeMock).not.toHaveBeenCalled();
   });
 
+  // UX-02: Alt+F5 / Num + / Num - carry no argument; they open a dialog.
+  it.each([
+    ["file.pack", press("F5", { altKey: true })],
+    ["select.pattern", heldPress("+", "NumpadAdd")],
+    ["select.pattern_deselect", heldPress("-", "NumpadSubtract")],
+  ] as const)("returns needsName for %s without executing", async (id, event) => {
+    resolves({ Command: { id, args: {} } });
+    const resolver = new ChordResolver();
+
+    const outcome = await resolver.feed(event);
+
+    expect(outcome).toEqual({ kind: "needsName", id });
+    expect(executeMock).not.toHaveBeenCalled();
+    expect(resolver.sequence).toEqual([]);
+  });
+
   it("returns needsName for file.create without executing", async () => {
     resolves({ Command: { id: "file.create", args: {} } });
     const resolver = new ChordResolver();

@@ -2,7 +2,8 @@
  * Gate for file commands that need a UI-collected name before Execute.
  *
  * Core's `file.mkdir` / `file.create` take `NameArgs { name }`. Chord bindings
- * omit the name — the shell must prompt.
+ * omit the name — the shell must prompt. `file.pack` and the pattern
+ * selection commands are prompted the same way, each by its own dialog.
  *
  * `file.rename` is deliberately **not** in that set any more
  * (`pane-inline-rename`): it opens the row's inline editor, whose draft is the
@@ -18,11 +19,35 @@
  * This module never carries a policy field.
  */
 
-const NAME_REQUIRING = new Set(["file.mkdir", "file.create"]);
+import { requiresPatternPrompt } from "../overlays/patternPrompt";
 
-/** True when the resolved command id must collect a name in the name dialog. */
+/**
+ * Which argument dialog a prompted command opens. `file.pack` (`NameArgs`)
+ * gets the Pack dialog (archive name + format, destination = other pane);
+ * `select.pattern` / `select.pattern_deselect` (`PatternArgs`) get the
+ * pattern dialog (UX-02). Their chords and palette rows carry no argument,
+ * so — like mkdir/create — the shell must prompt before Execute.
+ */
+export type ArgumentPromptKind = "name" | "pack" | "pattern";
+
+const PROMPT_KIND: Readonly<Record<string, ArgumentPromptKind>> = {
+  "file.mkdir": "name",
+  "file.create": "name",
+  "file.pack": "pack",
+};
+
+/** The dialog `id` opens, or null when it needs none. */
+export function argumentPromptKind(id: string): ArgumentPromptKind | null {
+  if (requiresPatternPrompt(id)) return "pattern";
+  return PROMPT_KIND[id] ?? null;
+}
+
+/**
+ * True when the resolved command id must collect its argument in a dialog
+ * (name, pack or pattern — see {@link argumentPromptKind}) before Execute.
+ */
 export function requiresNamePrompt(id: string): boolean {
-  return NAME_REQUIRING.has(id);
+  return argumentPromptKind(id) != null;
 }
 
 /**

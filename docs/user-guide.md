@@ -974,7 +974,9 @@ taller. The same setting is available through
 
 Selection works like Total Commander: **Insert** toggles and advances; **Space**
 toggles (and on a directory, starts a size calculation); **Num+/−/\*** and
-**Ctrl+A** for pattern select / deselect / invert / select all.
+**Ctrl+A** for pattern select / deselect / invert / select all. On desktop,
+**Num+** and **Num−** open a pattern field prefilled with the last pattern (or
+`*.*`); **Up**/**Down** in the field recall this session's recent patterns.
 
 | Chord | Action |
 | ----- | ------ |
@@ -987,7 +989,7 @@ toggles (and on a directory, starts a size calculation); **Num+/−/\*** and
 | **Shift+Delete** | Permanent delete (desktop asks for confirmation by default) |
 | **Shift+F4** | Create a new empty file (create-only; does not open an editor) |
 | **F4** | Open in your external editor (Settings → Tools, `VISUAL`, `EDITOR`, then Windows `notepad.exe`, macOS `open -e`, or Linux `xdg-open`) |
-| **Alt+F5** | Pack selection into a zip/tar/tar.gz in the other pane |
+| **Alt+F5** | Pack selection into a zip/tar/tar.gz in the other pane (desktop asks for the archive name and format) |
 | **Ctrl+Z** | Undo the latest safely reversible file job, regardless of pane focus |
 
 On desktop and TUI, Copy and Move first show an editable full destination path,

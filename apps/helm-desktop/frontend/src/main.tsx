@@ -28,7 +28,7 @@ import type { DropTargetFeedback } from "./panel/dropTargetFeedback";
  */
 import { render } from "solid-js/web";
 import { createStore } from "solid-js/store";
-import { createEffect, createResource, createSignal, ErrorBoundary, For, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createResource, createSignal, ErrorBoundary, For, Match, onCleanup, onMount, Show, Switch } from "solid-js";
 
 import { hydratePaneCapacity, query, queueStatus, CoreError } from "./api";
 import { coreCommands, dispatch, execute } from "./coreCommandGateway";
@@ -88,8 +88,12 @@ import { applyFilenameSearchMode, filenameSearchInput, filenameSearchMode } from
 import { routeFilenameSearch } from "./keys/filenameSearchRoute";
 import { previewSelectionCommand } from "./panel/selectionPreview";
 import { NamePrompt } from "./keys/NamePromptDialog";
+import { PackPrompt } from "./keys/PackPromptDialog";
+import { PatternPrompt } from "./overlays/PatternPromptDialog";
+import { defaultPackName } from "./keys/packPrompt";
+import { recordPattern } from "./overlays/patternPrompt";
 import { TransferRequestDialog } from "./keys/TransferRequestDialog";
-import { confirmedNameArgs, requiresInlineRename } from "./keys/namePrompt";
+import { argumentPromptKind, confirmedNameArgs, requiresInlineRename } from "./keys/namePrompt";
 import { isCursorOrSelectionOnly } from "./refreshClass";
 import { createSingleFlightTrailingRequest } from "./listingRefreshGate";
 import { ChordResolver, type ExecutedPane } from "./keys/resolver";
@@ -957,10 +961,14 @@ function App(props: AppProps) {
   // The diagnostics *read* failing is its own fact, distinct from any store
   // having failed to load — see the catch in `onMount`.
   const [diagnosticsError, setDiagnosticsError] = createSignal<string | null>(null);
-  // Pending mkdir/create command id while the name modal is open; null = closed.
+  // Pending prompted command id while its argument dialog is open; null =
+  // closed. mkdir/create use the name dialog, file.pack the Pack dialog and
+  // select.pattern[_deselect] the pattern dialog (`argumentPromptKind`).
   // `file.rename` never lands here — its name comes from the row's inline
   // editor (`paneRenameDraft.ts`), reached through `onNeedsRename` below.
   const [namePromptId, setNamePromptId] = createSignal<string | null>(null);
+  /** Prefill for the Pack dialog, captured when it opens. */
+  const [packPromptDefaults, setPackPromptDefaults] = createSignal<{ name: string; destination: string | null }>({ name: "archive.zip", destination: null });
   /**
    * The workspace's ONE inline rename draft. Held here, not in a row: rows are
    * keyed positionally by `<Index>`, so a draft that lived on one would move to
@@ -3185,11 +3193,53 @@ function App(props: AppProps) {
     setRenameDraft(outcome.draft);
   }
 
+  /**
+   * Open the argument dialog of a prompted command (UX-02). Chords, the
+   * palette, the fn-bar and the context menu all arrive here through
+   * `onNeedsName`. The Pack dialog is prefilled from core's mark count, the
+   * active pane's rendered cursor row and folder, and shows the other pane's
+   * folder — where core's `file.pack` writes the archive.
+   */
+  async function openArgumentPrompt(id: string) {
+    if (argumentPromptKind(id) === "pack") setPackPromptDefaults(await packPromptDefaultsNow());
+    setNamePromptId(id);
+  }
+
+  async function packPromptDefaultsNow(): Promise<{ name: string; destination: string | null }> {
+    const side = resolveActiveSide();
+    const tab = activeTabId();
+    const ws = workspace.error == null ? workspace() : undefined;
+    const folderOf = (column: { active_tab: number; tabs: readonly { tab: number; path?: string | null }[] } | undefined) =>
+      column?.tabs.find((candidate) => candidate.tab === column.active_tab)?.path ?? null;
+    let selectedCount = 0;
+    if (tab != null) {
+      try {
+        const result = await query({ SelectionSummary: { tab } });
+        if ("SelectionSummary" in result) selectedCount = result.SelectionSummary.selected_count;
+      } catch {
+        // Unreadable count: name the archive after the cursor row.
+      }
+    }
+    const cursor = cursorRenameTarget();
+    return {
+      name: defaultPackName({
+        selectedCount,
+        cursor: cursor != null && cursor.pane === side && cursor.tab === tab ? cursor : null,
+        folderPath: folderOf(side === "left" ? ws?.left : ws?.right),
+      }),
+      destination: folderOf(side === "left" ? ws?.right : ws?.left),
+    };
+  }
+
   async function submitNamedCommand(commandId: string, rawName: string) {
-    const args = confirmedNameArgs(rawName);
+    // The dialogs hand over a validated value; only its argument field differs.
+    const args = argumentPromptKind(commandId) === "pattern"
+      ? (rawName.length > 0 ? { pattern: rawName } : null)
+      : confirmedNameArgs(rawName);
     if (args == null) {
       return;
     }
+    if ("pattern" in args) recordPattern(args.pattern);
     setNamePromptId(null);
     // A prompt opened from a folder menu creates in that captured folder only.
     const folderPrompt = folderNamePrompt;
@@ -4486,7 +4536,7 @@ function App(props: AppProps) {
     activeTab: activeTabId,
     confirmDelete: confirmDeleteGate,
     onExecuted: handleExecutedCommand,
-    onNeedsName: setNamePromptId,
+    onNeedsName: (id) => void openArgumentPrompt(id),
     onNeedsRename: () => openInlineRenameFromChrome(),
     onNeedsHotlist: () => openShellOverlayFor("hotlist.go"),
     onFailed: setMessage,
@@ -5052,7 +5102,7 @@ function App(props: AppProps) {
       },
       onNeedsName: (id) => {
         setMessage(null);
-        setNamePromptId(id);
+        void openArgumentPrompt(id);
       },
       // Shift+F6 captures the current core row after queued input, then opens
       // its editor. A rendered preview never chooses the operation target.
@@ -5646,16 +5696,36 @@ function App(props: AppProps) {
       </Show>
       <Show when={namePromptId()}>
         {(id) => (
-          <NamePrompt
-            commandId={id()}
-            onConfirm={(name) => {
-              void submitNamedCommand(id(), name);
-            }}
-            onCancel={() => {
-              folderNamePrompt = null;
-              setNamePromptId(null);
-            }}
-          />
+          <Switch
+            fallback={
+              <NamePrompt
+                commandId={id()}
+                onConfirm={(name) => {
+                  void submitNamedCommand(id(), name);
+                }}
+                onCancel={() => {
+                  folderNamePrompt = null;
+                  setNamePromptId(null);
+                }}
+              />
+            }
+          >
+            <Match when={argumentPromptKind(id()) === "pack"}>
+              <PackPrompt
+                initialName={packPromptDefaults().name}
+                destination={packPromptDefaults().destination}
+                onConfirm={(name) => void submitNamedCommand(id(), name)}
+                onCancel={() => setNamePromptId(null)}
+              />
+            </Match>
+            <Match when={argumentPromptKind(id()) === "pattern"}>
+              <PatternPrompt
+                commandId={id()}
+                onConfirm={(pattern) => void submitNamedCommand(id(), pattern)}
+                onCancel={() => setNamePromptId(null)}
+              />
+            </Match>
+          </Switch>
         )}
       </Show>
       <Show when={confirmDelete()}>

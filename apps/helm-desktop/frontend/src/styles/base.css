@@ -4585,6 +4585,12 @@ img.row__icon {
   justify-content: flex-end;
 }
 
+/* Recent patterns in the Select/Deselect by pattern dialog read as a list. */
+.name-prompt__recent {
+  justify-content: flex-start;
+  font-family: var(--font-mono);
+}
+
 .name-prompt__btn--primary,
 .name-prompt__btn--primary:hover,
 .intro-overlay__btn--primary,
