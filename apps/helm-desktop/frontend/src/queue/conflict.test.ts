@@ -30,7 +30,7 @@ function job(id: number, state: JobState, parked = false): JobInfo {
 }
 
 describe("formatConflictBody", () => {
-  it("names colliding source and destination", () => {
+  it("names the item once and the folder it collides in (UX-25)", () => {
     expect(
       formatConflictBody({
         source: "/src/a.txt",
@@ -38,15 +38,7 @@ describe("formatConflictBody", () => {
         existing_is_dir: false,
         existing_size: 9,
       }),
-    ).toContain("/src/a.txt");
-    expect(
-      formatConflictBody({
-        source: "/src/a.txt",
-        target: "/dst/a.txt",
-        existing_is_dir: false,
-        existing_size: 9,
-      }),
-    ).toContain("/dst/a.txt");
+    ).toBe("An item named “a.txt” already exists in /dst.");
   });
 
   it("still describes destination-only parks", () => {
@@ -57,7 +49,7 @@ describe("formatConflictBody", () => {
         existing_is_dir: true,
         existing_size: 0,
       }),
-    ).toContain("/dst/new");
+    ).toBe("A folder named “new” already exists in /dst.");
   });
 });
 

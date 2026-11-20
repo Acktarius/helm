@@ -6,7 +6,7 @@ import { For, Show, createMemo, createSignal, onCleanup, onMount } from "solid-j
 
 import type { ConflictDecision, FailureDecision, JobInfo } from "../generated/api";
 import { claimsBrowserAccelerator } from "../keys/keyboardRoute";
-import { formatConflictBody } from "./conflict";
+import { conflictQuestionOpen, formatConflictBody } from "./conflict";
 import { CollisionComparison } from "./CollisionComparison";
 import { FailureQuestion } from "./FailureQuestion";
 
@@ -28,7 +28,7 @@ export function ConflictCard(props: ConflictCardProps) {
   // previous question is disconnected when the next question closes.
   let returnFocus: HTMLElement | undefined;
   // Poll responses are new objects. Only a different question owns a new form.
-  const observation = createMemo(() => props.job?.state === "AwaitingDecision" && (props.job.parked_on || props.job.parked_failure) ? props.job : null,
+  const observation = createMemo(() => conflictQuestionOpen(props.job) ? props.job : null,
     null, { equals: (a, b) => JSON.stringify([a?.id, a?.generation, a?.parked_on, a?.parked_failure, a?.decisions]) === JSON.stringify([b?.id, b?.generation, b?.parked_on, b?.parked_failure, b?.decisions]) });
 
   return (
@@ -98,6 +98,45 @@ export function ConflictCard(props: ConflictCardProps) {
           catch (err) { setError(err instanceof Error ? err.message : String(err)); }
           finally { setBusy(false); }
         }
+        function onCardKey(e: KeyboardEvent, root: HTMLElement) {
+          e.stopPropagation();
+          if (claimsBrowserAccelerator(e)) e.preventDefault();
+          if (e.isComposing) return;
+          if (e.key === "Escape") { e.preventDefault(); props.onDismiss(); return; }
+          if (e.key === "Tab") {
+            const controls = [...root.querySelectorAll<HTMLElement>('button, input, [tabindex]')]
+              .filter(control => control.tabIndex >= 0 && !control.matches(":disabled"));
+            const first = controls[0]; const last = controls.at(-1);
+            if (e.shiftKey ? document.activeElement === first : document.activeElement === last) {
+              e.preventDefault(); (e.shiftKey ? last : first)?.focus();
+            }
+            return;
+          }
+          if (e.target instanceof HTMLInputElement && e.target.type !== "checkbox") return;
+          if (e.repeat || e.ctrlKey || e.altKey || e.metaKey || naming()) return;
+          const answer = ANSWER_KEYS[e.key.toLowerCase()];
+          if (answer) {
+            const selector = answer === "SkipAll" ? '[data-skip-all]' : answer === "Name" ? '[data-name-choice]' : `[data-decision="${answer}"]`;
+            const button = root.querySelector<HTMLButtonElement>(selector);
+            if (button && !button.disabled) { e.preventDefault(); button.click(); }
+          }
+        }
+        // UX-05: while the question is open it owns the keyboard. Workspace
+        // chords are gated in the shell (`conflictOpen`); a key pressed with
+        // focus outside the card (after a click on a pane) is brought back
+        // here, so the answer letters and Esc keep working.
+        onMount(() => {
+          const redirect = (e: KeyboardEvent) => {
+            if (card == null || card.contains(e.target as Node) || document.querySelector("dialog[open]")) return;
+            if (e.target instanceof HTMLElement && e.target.closest("input, textarea, select, [contenteditable]")) return;
+            focusDefault();
+            if (!card.contains(document.activeElement)) return;
+            if (e.key === "Tab") { e.preventDefault(); e.stopPropagation(); return; }
+            onCardKey(e, card);
+          };
+          window.addEventListener("keydown", redirect, true);
+          onCleanup(() => window.removeEventListener("keydown", redirect, true));
+        });
         return (
           <div
             class="conflict-card"
@@ -113,29 +152,7 @@ export function ConflictCard(props: ConflictCardProps) {
               // move to another control gives ownership away immediately.
               if (event.relatedTarget instanceof Node && !card?.contains(event.relatedTarget)) ownedFocus = false;
             }}
-            onKeyDown={(e) => {
-              e.stopPropagation();
-              if (claimsBrowserAccelerator(e)) e.preventDefault();
-              if (e.isComposing) return;
-              if (e.key === "Escape") { e.preventDefault(); props.onDismiss(); return; }
-              if (e.key === "Tab") {
-                const controls = [...e.currentTarget.querySelectorAll<HTMLElement>('button, input, [tabindex]')]
-                  .filter(control => control.tabIndex >= 0 && !control.matches(":disabled"));
-                const first = controls[0]; const last = controls.at(-1);
-                if (e.shiftKey ? document.activeElement === first : document.activeElement === last) {
-                  e.preventDefault(); (e.shiftKey ? last : first)?.focus();
-                }
-                return;
-              }
-              if (e.target instanceof HTMLInputElement && e.target.type !== "checkbox") return;
-              if (e.repeat || e.ctrlKey || e.altKey || e.metaKey || naming()) return;
-              const answer = ANSWER_KEYS[e.key.toLowerCase()];
-              if (answer) {
-                const selector = answer === "SkipAll" ? '[data-skip-all]' : answer === "Name" ? '[data-name-choice]' : `[data-decision="${answer}"]`;
-                const button = e.currentTarget.querySelector<HTMLButtonElement>(selector);
-                if (button && !button.disabled) { e.preventDefault(); button.click(); }
-              }
-            }}
+            onKeyDown={(e) => onCardKey(e, e.currentTarget)}
           >
             <header class="conflict-card__header">
               <h2 class="conflict-card__title">{job.parked_failure ? "Failure" : "Conflict"} — job #{job.id}</h2>
@@ -150,7 +167,7 @@ export function ConflictCard(props: ConflictCardProps) {
             </header>
             <Show when={job.parked_failure} fallback={<>
             <p class="conflict-card__body">{formatConflictBody(collision())}</p>
-            <Show when={collision()}>{(facts) => <CollisionComparison collision={facts()} />}</Show>
+            <Show when={collision()}>{(facts) => <CollisionComparison collision={facts()} compact />}</Show>
             <For each={choices ? Object.entries(choices) : []}>{([decision, choice]) =>
               <Show when={choice !== "Available"}>
                 <p class="conflict-card__body">{CHOICE_LABELS[decision] ?? decision}: {choice != null && typeof choice === "object" ? choice.Unavailable.reason : "Unavailable"}</p>

@@ -53,8 +53,9 @@ async function fixture(controlledObservation = true) {
     expect(queue.jobs().find((job) => job.id === displayed.id)?.generation).toBe(latest.generation);
   }
   expect(host.querySelector("[role=dialog]")?.getAttribute("data-job-id")).toBe(String(displayed.id));
-  expect(host.textContent).toContain(displayed.parked_on!.target);
-  expect(host.textContent).not.toContain(latest.parked_on!.target);
+  // The card names the item once, not its full path (UX-25).
+  expect(host.textContent).toContain("“displayed.txt”");
+  expect(host.textContent).not.toContain("next.txt");
   return { displayed, other, latest, queue, sent, host, setShown };
 }
 
@@ -93,7 +94,7 @@ describe("KF18 desktop rendered conflict ownership", () => {
     } }]);
     expect(queue.focusedConflictId()).toBe(other.id);
     expect(host.querySelector("[role=dialog]")?.getAttribute("data-job-id")).toBe(String(other.id));
-    expect(host.textContent).toContain(other.parked_on!.target);
+    expect(host.textContent).toContain("“other.txt”");
     host.querySelector<HTMLButtonElement>('button[data-decision="Skip"]')!.click();
     await Promise.resolve();
     expect(sent).toEqual([
@@ -120,7 +121,7 @@ describe("KF18 desktop rendered conflict ownership", () => {
     for (const shown of [latest, other]) {
       setShown(shown);
       expect(host.querySelector("[role=dialog]")?.getAttribute("data-job-id")).toBe(String(shown.id));
-      expect(host.textContent).toContain(shown.parked_on!.target);
+      expect(host.textContent).toContain(`“${shown.parked_on!.target.split("/").pop()}”`);
       host.querySelector<HTMLButtonElement>('button[data-decision="Rename"]')!.click();
       await Promise.resolve();
       expect(sent.at(-1)).toEqual({ ResolveConflict: {

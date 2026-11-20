@@ -18,17 +18,36 @@ export interface ConflictFocus {
   canReopen: (jobId: number) => boolean;
 }
 
-/** Human-readable collision line for the Ask card (source + destination). */
+/** Last path segment of a VFS path (`/out/report` → `report`). */
+export function conflictName(path: string): string {
+  const trimmed = path.replace(/[\\/]+$/, "");
+  const at = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+  return at < 0 ? trimmed : trimmed.slice(at + 1);
+}
+
+/** Folder holding a VFS path (`/out/report` → `/out`, `/report` → `/`). */
+export function conflictFolder(path: string): string {
+  const trimmed = path.replace(/[\\/]+$/, "");
+  const at = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+  return at <= 0 ? "/" : trimmed.slice(0, at);
+}
+
+/**
+ * The card's one collision line (UX-25): the name once and the folder it
+ * collides in — the full source and target paths used to be repeated three
+ * times across the card.
+ */
 export function formatConflictBody(collision: JobConflict | null | undefined): string {
   if (!collision) {
     return "Destination already exists.";
   }
-  const kind = collision.existing_is_dir ? " (directory)" : "";
-  const dest = `destination ${collision.target}${kind}`;
-  if (collision.source) {
-    return `Source ${collision.source} collides with ${dest}.`;
-  }
-  return `Destination ${collision.target}${kind} already exists.`;
+  const what = collision.existing_is_dir ? "A folder" : "An item";
+  return `${what} named “${conflictName(collision.target)}” already exists in ${conflictFolder(collision.target)}.`;
+}
+
+/** Whether the card shows a question for `job` — the same rule the card renders by. */
+export function conflictQuestionOpen(job: JobInfo | null | undefined): boolean {
+  return job?.state === "AwaitingDecision" && (job.parked_on != null || job.parked_failure != null);
 }
 
 export function createConflictFocus(): ConflictFocus {

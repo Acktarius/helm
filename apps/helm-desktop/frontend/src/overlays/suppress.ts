@@ -58,6 +58,10 @@ export interface OverlayChordState {
   transferDetailsOpen?: boolean;
   /** Hypothetical copy/move request owns the destination field and keys. */
   transferRequestOpen?: boolean;
+  /** A copy/move conflict (or failure) question is on screen. It answers
+   *  with its own letters; Tab, F8, Shift+Delete, F5/F6 and every other
+   *  workspace chord must not act on the panes behind it (UX-05). */
+  conflictOpen?: boolean;
 }
 
 /** True when workspace chords must not reach the resolver. */
@@ -83,6 +87,7 @@ export function shouldSuppressChords(state: OverlayChordState): boolean {
     state.settingsMenuOpen === true ||
     state.helpHandoffActive === true ||
     state.transferDetailsOpen === true ||
-    state.transferRequestOpen === true
+    state.transferRequestOpen === true ||
+    state.conflictOpen === true
   );
 }

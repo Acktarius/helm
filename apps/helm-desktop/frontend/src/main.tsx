@@ -260,6 +260,7 @@ import {
 } from "./panel/cursorPreview";
 import { focusQuickFilter } from "./panel/quickFilterFocus";
 import { QueueConflictCard } from "./queue/QueueConflictCard";
+import { conflictQuestionOpen } from "./queue/conflict";
 import { suppressUnavailableUndo } from "./queue/activityRow";
 import { JobPanel } from "./queue/JobPanel";
 import { ActivityRow } from "./queue/ActivityRow.tsx";
@@ -4965,6 +4966,7 @@ function App(props: AppProps) {
     contextMenuOpen: contextMenuIntent() != null,
     transferDetailsOpen: queue.detailsJobId() != null,
     transferRequestOpen: coreCommands.transfers.state() != null,
+    conflictOpen: conflictQuestionOpen(focusedConflictJob()),
   });
   // UX-01: the one place that returns DOM focus to the active pane's list
   // (startup, Tab, any overlay that closed without handing focus elsewhere).

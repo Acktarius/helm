@@ -253,7 +253,10 @@ A surface presenting a collision SHALL show identifying information for the
 existing destination and for the incoming source — at minimum size and, where
 the provider reports it, modification time — so that overwrite, skip and rename
 are an informed choice. Information the engine cannot report SHALL be shown as
-unavailable rather than blank or zero.
+unavailable rather than blank or zero. The conflict card SHALL name the colliding
+item once (with the folders involved) rather than repeating full paths, and SHALL
+visibly mark which side is newer and which is larger when both values are known
+and differ.
 
 Choosing between two files without knowing which is newer or larger is guessing.
 This is the one clear advantage the modern file managers hold over the orthodox
@@ -263,6 +266,10 @@ ones, and the data is largely already recorded on the parked job.
 - **WHEN** a job parks on a collision and the user is presented with it
 - **THEN** the existing destination's size and the incoming source's size are
   both shown
+
+#### Scenario: The newer and the larger side are marked
+- **WHEN** both sides report a modification time and a size and they differ
+- **THEN** the newer side and the larger side each carry a visible mark
 
 #### Scenario: An unreportable field is explicit
 - **WHEN** the provider cannot report a modification time for one side
@@ -309,9 +316,11 @@ visible reason. Offering a retry the engine will refuse is the failure mode
   awaiting-decision state
 
 ### Requirement: Parked work never blocks the workspace
-Presenting a collision or a failure SHALL NOT prevent the user from working in
-the panes, opening other surfaces, or letting other jobs run, and dismissing the
-presentation SHALL leave the job parked and resolvable.
+Presenting a collision or a failure SHALL NOT stop other jobs from running or
+prevent the user from returning to the panes: one Esc dismisses the presentation,
+leaves the job parked and resolvable, and gives the panes the keyboard back. While
+the question is on screen, workspace keyboard chords are held back so they cannot
+act behind it (see "Conflict review owns its local keyboard flow").
 
 This is already the engine's model and the reason Helm's conflict handling is
 better than a modal that freezes the window. Adding failure decisions must not
@@ -319,7 +328,7 @@ quietly introduce a blocking prompt.
 
 #### Scenario: The workspace stays usable
 - **WHEN** a job is parked and its presentation is on screen
-- **THEN** the panes remain navigable and other jobs continue to run
+- **THEN** other jobs continue to run, and after Esc the panes are navigable again while the job stays parked
 
 #### Scenario: Dismissal does not decide
 - **WHEN** the presentation is dismissed without a decision
@@ -344,7 +353,7 @@ Opening History SHALL request its configured bounded first page rather than reta
 - **THEN** its normal first page shows them without requiring a one-row Load More sequence
 
 ### Requirement: Conflict review owns its local keyboard flow without shrinking panes
-A newly presented conflict SHALL focus its available Skip action unless another modal owns focus. Its modeless overlay SHALL have bounded height and scrollable content without consuming pane layout height. Tab and Shift+Tab SHALL cycle within its available controls; Escape SHALL dismiss without deciding. Labelled single-letter answers SHALL act only while focus is inside the card and outside text editing. Skip all SHALL explicitly send Skip with apply-to-all. Unsupported answers SHALL remain unavailable. Closing SHALL restore a connected previous control only if the card still owned focus. Pane interaction and other jobs SHALL remain available.
+A newly presented conflict SHALL focus its available Skip action unless another modal owns focus. Its overlay SHALL be centred over the panes with bounded height and scrollable content, without consuming pane layout height and without covering the activity progress bar, the footer or the History and Undo controls. While the question is on screen it SHALL own the keyboard: workspace chords (Tab, F5, F6, F8, Shift+Delete and every other pane command) SHALL NOT reach the panes, and a key pressed while focus is outside the card SHALL return focus to the card and be handled there. Tab and Shift+Tab SHALL cycle within its available controls; Escape SHALL dismiss without deciding. Labelled single-letter answers SHALL act only while focus is inside the card and outside text editing. Skip all SHALL explicitly send Skip with apply-to-all. Unsupported answers SHALL remain unavailable. Closing SHALL restore a connected previous control only if the card still owned focus, and otherwise focus returns to the active pane. Pointer interaction outside the card and other jobs SHALL remain available.
 
 #### Scenario: The safe default has focus
 - **WHEN** a collision opens while a pane owns focus
@@ -358,9 +367,13 @@ A newly presented conflict SHALL focus its available Skip action unless another 
 - **WHEN** Tab, Shift+Tab or an answer letter is pressed in the card
 - **THEN** focus stays in its controls and the letter answers the displayed job without feeding pane commands; replacement-name typing remains text
 
+#### Scenario: Workspace chords do not act behind the question
+- **WHEN** Tab, F8 or Shift+Delete is pressed while a conflict question is on screen
+- **THEN** no pane command runs and no second dialog opens; S, O, U, Enter and Esc still answer or dismiss the displayed question
+
 #### Scenario: Dismiss and continue file work
 - **WHEN** the user dismisses the card or clicks a pane
-- **THEN** no implicit answer is sent and the parked job remains reviewable
+- **THEN** no implicit answer is sent, the parked job remains reviewable, and after dismissal or an answer the keyboard returns to the active pane
 
 #### Scenario: Operations closes from its controls
 - **WHEN** Escape is pressed inside Operations without another dialog owning it

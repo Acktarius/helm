@@ -50,7 +50,7 @@ it.each([false, true])("phase5 automatic presentation focuses Skip while pane ac
   const dismiss = host.querySelector<HTMLButtonElement>('button[aria-label="Dismiss conflict card"]')!;
   dismiss.focus(); dismiss.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   expect(queue.focusedConflictId()).toBeNull(); expect(sent).toEqual([]); expect(queue.jobs()[0]).toBe(job);
-  queue.reopenConflict(job.id); expect(host.textContent).toContain(failure ? "Read failed" : "/out/a");
+  queue.reopenConflict(job.id); expect(host.textContent).toContain(failure ? "Read failed" : "“a”");
   const action = host.querySelector<HTMLButtonElement>('[data-decision="Skip"]')!; action.click();
   await vi.waitFor(() => expect(sent).toHaveLength(1));
 });

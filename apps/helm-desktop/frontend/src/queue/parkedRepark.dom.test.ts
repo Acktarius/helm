@@ -50,7 +50,7 @@ function name(host: HTMLElement, value: string) {
 it("KF54 automatically presents a fast supplied-name repark and answers its displayed generation", async () => {
   const first = parked();
   const { host, queue, sent, poll } = await mount([first]);
-  expect(host.textContent).toContain("/dst/a");
+  expect(host.textContent).toContain("“a”");
   name(host, "occupied");
   await vi.waitFor(() => expect(queue.focusedConflictId()).toBeNull());
   expect(host.querySelector(".conflict-card")).toBeNull();
@@ -63,7 +63,7 @@ it("KF54 automatically presents a fast supplied-name repark and answers its disp
   await poll([next]); // No intermediate Running observation.
   expect(queue.focusedConflictId()).toBe(next.id);
   expect(host.querySelectorAll(".conflict-card")).toHaveLength(1);
-  expect(host.textContent).toContain(next.parked_on!.target);
+  expect(host.textContent).toContain("“occupied”");
   name(host, "fresh-name");
   expect(sent).toEqual([
     { ResolveConflictNamed: { job: first.id, name: "occupied", expected_generation: 7 } },
@@ -111,7 +111,7 @@ it.each([false, true])("KF54 dismissal survives identical polls without resolvin
   const next = parked(failure, 8, "/dst/new-question");
   await poll([next]);
   expect(queue.focusedConflictId()).toBe(next.id);
-  expect(host.textContent).toContain("/dst/new-question");
+  expect(host.textContent).toContain("new-question");
   expect(sent).toEqual([]);
 });
 
@@ -125,14 +125,14 @@ it.each([false, true])("KF54 a new parked generation does not steal another card
   await poll([next, structuredClone(other)]);
   expect(queue.focusedConflictId()).toBe(other.id);
   expect(host.querySelectorAll(".conflict-card")).toHaveLength(1);
-  expect(host.textContent).toContain("/dst/other");
-  expect(host.textContent).not.toContain("/dst/new-question");
+  expect(host.textContent).toContain("“other”");
+  expect(host.textContent).not.toContain("new-question");
   expect(queue.remainingParked()).toBe(1);
 
   await poll([structuredClone(next), { ...other, state: "Completed", parked_on: null }]);
   expect(queue.focusedConflictId()).toBe(next.id);
   expect(host.querySelectorAll(".conflict-card")).toHaveLength(1);
-  expect(host.textContent).toContain("/dst/new-question");
+  expect(host.textContent).toContain("new-question");
   expect(sent).toEqual([]);
 });
 
@@ -157,12 +157,12 @@ it.each([false, true])("KF54 a late accepted old answer cannot clear the newer f
   const next = parked(failure, 8, "/dst/new-question");
   await poll([next]);
   expect(queue.focusedConflictId()).toBe(next.id);
-  expect(host.textContent).toContain("/dst/new-question");
+  expect(host.textContent).toContain("new-question");
   finish(null);
   // The store and card both finish their asynchronous answer handlers.
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(queue.focusedConflictId()).toBe(next.id);
   expect(host.querySelectorAll(".conflict-card")).toHaveLength(1);
-  expect(host.textContent).toContain("/dst/new-question");
+  expect(host.textContent).toContain("new-question");
   expect(sent).toHaveLength(1);
 });

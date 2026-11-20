@@ -40,8 +40,14 @@ it.each(["card", "details"] as const)("%s renders both captured sides including 
   expect(existing?.textContent ?? "").toContain(`${destinationPayload.length} B`);
   expect(incoming?.querySelector("time")?.getAttribute("datetime")).toBe(new Date(sourceModified * 1000).toISOString());
   expect(existing?.querySelector("time")?.getAttribute("datetime")).toBe(new Date(destinationModified * 1000).toISOString());
-  expect(host.textContent).toContain("/source/report");
-  expect(host.textContent).toContain("/out/report");
+  // Details shows both full paths; the card names the item once (UX-25).
+  if (surface === "details") {
+    expect(host.textContent).toContain("/source/report");
+    expect(host.textContent).toContain("/out/report");
+  } else {
+    expect(host.textContent).toContain("“report” already exists in /out");
+    expect(host.textContent).toContain("From /source");
+  }
 });
 it.each(["card", "details"] as const)("%s states unavailable for absent facts", (surface) => {
   const host = mount(surface, false);
