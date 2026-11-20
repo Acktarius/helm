@@ -86,9 +86,9 @@ fn desktop_file_tools_cli_exports_imports_and_undoes_real_files() {
             )
             .unwrap()
         );
-        // Local undo (stash / mutation proofs) is Linux-only; see
-        // `LocalProvider::strong_path_geometry`.
-        if !cfg!(target_os = "linux") {
+        // Local undo (stash / mutation proofs) needs Linux or Windows NTFS
+        // identity; see `LocalProvider::strong_path_geometry`.
+        if !cfg!(any(target_os = "linux", windows)) {
             continue;
         }
         let undo = Command::new(env!("CARGO_BIN_EXE_helm-cli"))

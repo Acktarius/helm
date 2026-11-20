@@ -148,9 +148,9 @@ struct Hold {
 /// a write outside the allowed set.
 ///
 /// It also supplies the strong mutation proofs undo needs, as content hashes
-/// ([`proof_of`]): `LocalProvider` claims them only on Linux, where its root
-/// is bound through `/proc/self/fd`, so on this Windows host a receipt would
-/// otherwise hold no effects and "undo after the resume" would test nothing.
+/// ([`proof_of`]): `LocalProvider` claims them only on Linux and Windows NTFS,
+/// so on any other host a receipt would hold no effects and "undo after the
+/// resume" would test nothing.
 /// A content hash is deterministic across processes, so a proof the child
 /// recorded before the kill is checked by the parent after it — which is
 /// what the receipt of a resumed job depends on. The same hashes are used on

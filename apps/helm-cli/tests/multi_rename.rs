@@ -3,8 +3,8 @@
 //! Asserts domain side effects on the real filesystem (new basenames present,
 //! originals gone / restored), not mere exit 0.
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
-// Linux-only tests use some imports; they idle elsewhere.
-#![cfg_attr(not(target_os = "linux"), allow(unused_imports))]
+// Linux/Windows-only tests use some imports; they idle elsewhere.
+#![cfg_attr(not(any(target_os = "linux", windows)), allow(unused_imports))]
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -33,7 +33,7 @@ fn set(names: &[&str]) -> BTreeSet<String> {
     names.iter().map(|name| (*name).to_owned()).collect()
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn run_workspace_script(root: &Path, script: &str) -> Output {
     // Unique non-existent store path per spawn so a later process on the same
     // --root does not restore tabs from an earlier flush, and so we take the
@@ -103,9 +103,9 @@ fn multi_rename_cli_renames_two_files() {
 }
 
 /// Workspace exec apply + undo: originals restored with content.
-// Local undo (stash / mutation proofs) is Linux-only; see
+// Local undo (stash / mutation proofs) needs Linux or Windows NTFS identity; see
 // `LocalProvider::strong_path_geometry`.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn workspace_multi_rename_apply_and_undo_restores_originals() {
     let dir = tempfile::tempdir().expect("tempdir");

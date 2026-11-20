@@ -197,6 +197,12 @@ pub enum ItemMutation {
     Irreversible { reason: String },
 }
 
+/// Undo-status reasons are shown to the user as-is (UX-03): short, plain,
+/// and free of internal paths and error text.
+const UNPROVEN_RESULT_REASON: &str =
+    "Undo is unavailable here: this location cannot prove the new item is unchanged";
+const UNKEPT_REPLACEMENT_REASON: &str = "Undo is unavailable: the replaced item could not be kept";
+
 fn created_or_unavailable(
     target: &VPath,
     proof: Result<MutationProof, VfsError>,
@@ -206,11 +212,8 @@ fn created_or_unavailable(
             target: target.clone(),
             proof,
         }],
-        Err(err) => vec![ItemMutation::Irreversible {
-            reason: format!(
-                "provider completed {} but did not return a strong mutation proof: {err}",
-                target.display()
-            ),
+        Err(_) => vec![ItemMutation::Irreversible {
+            reason: UNPROVEN_RESULT_REASON.to_owned(),
         }],
     }
 }
@@ -234,10 +237,7 @@ fn published_mutation(
 ) -> Vec<ItemMutation> {
     let Some(proof) = proof else {
         return vec![ItemMutation::Irreversible {
-            reason: format!(
-                "provider published {} without a strong mutation proof",
-                target.display()
-            ),
+            reason: UNPROVEN_RESULT_REASON.to_owned(),
         }];
     };
     if !overwrite {
@@ -253,10 +253,7 @@ fn published_mutation(
             proof,
         }],
         None => vec![ItemMutation::Irreversible {
-            reason: format!(
-                "{} was overwritten without durable backup ownership",
-                target.display()
-            ),
+            reason: UNKEPT_REPLACEMENT_REASON.to_owned(),
         }],
     }
 }
@@ -2178,6 +2175,58 @@ mod tests {
                 execute_item(&item, &ctx, false),
                 Executed::Failed(_)
             ));
+        }
+    }
+
+    /// UX-03: an unprovable result's Undo reason is shown verbatim in the
+    /// desktop tooltip, so it must not carry the internal path or Rust error
+    /// text ("provider published /C/... without a strong mutation proof").
+    #[test]
+    fn unavailable_undo_reasons_are_short_and_carry_no_path_or_error_text() {
+        let vfs = FakeVfs::builder().build();
+        let trash = FakeTrash::new();
+        let ctx = ItemContext {
+            provider: &vfs,
+            policy: ConflictPolicy::Fail,
+            control: Control::default(),
+            progress: None,
+            staging_tag: None,
+            on_copy_path: None,
+            force_generic_copy: false,
+            require_copy_proof: false,
+            trash: &trash,
+            overwrite_backup: None,
+        };
+        let target = VPath::parse("/C/Users/someone/new.txt").expect("path");
+        let reasons: Vec<String> = [
+            published_mutation(&ctx, &target, false, None),
+            published_mutation(
+                &ctx,
+                &target,
+                true,
+                Some(MutationProof::new(1, [0; MutationProof::TOKEN_LEN])),
+            ),
+            created_or_unavailable(
+                &target,
+                Err(VfsError::Unsupported {
+                    op: "capture_mutation_proof",
+                }),
+            ),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|mutation| match mutation {
+            ItemMutation::Irreversible { reason } => reason,
+            other => panic!("expected an unavailable reason, got {other:?}"),
+        })
+        .collect();
+        assert_eq!(reasons.len(), 3);
+        for reason in reasons {
+            assert!(reason.starts_with("Undo is unavailable"), "{reason}");
+            assert!(reason.len() <= 90, "{reason}");
+            assert!(!reason.contains("/C/"), "{reason}");
+            assert!(!reason.contains("proof"), "{reason}");
+            assert!(!reason.contains("capture_mutation_proof"), "{reason}");
         }
     }
 }

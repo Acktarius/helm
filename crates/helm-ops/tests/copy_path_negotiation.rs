@@ -297,7 +297,7 @@ fn force_generic_flag_uses_generic_even_when_fast_advertised() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn proof_required_local_copy_negotiates_generic_streaming_before_publication() {
     let dir = tempfile::tempdir().expect("tempdir");
     std::fs::write(dir.path().join("a.bin"), b"proof-producing stream").expect("source");

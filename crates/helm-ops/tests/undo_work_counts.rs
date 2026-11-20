@@ -1,4 +1,4 @@
-#![cfg(all(debug_assertions, target_os = "linux"))]
+#![cfg(all(debug_assertions, any(target_os = "linux", windows)))]
 #![allow(clippy::expect_used, clippy::panic)]
 
 use std::sync::atomic::{AtomicUsize, Ordering};

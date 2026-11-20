@@ -67,11 +67,11 @@ fn assert_reopened_copy_undo(
     let info = session.undo_status().unwrap();
     assert_eq!(info.source_job_id, Some(answered_job));
     assert_eq!(info.operation_label.as_deref(), Some("copy"));
-    // LocalProvider currently supplies strong identities only on Linux.
-    // Windows must retain an honest durable Unavailable barrier for this job.
+    // LocalProvider supplies strong identities on Linux and Windows NTFS
+    // (ADR-0150); elsewhere an honest durable Unavailable barrier remains.
     assert_eq!(
         info.state,
-        if cfg!(target_os = "linux") {
+        if cfg!(any(target_os = "linux", windows)) {
             helm_api::UndoState::Ready
         } else {
             helm_api::UndoState::Unavailable

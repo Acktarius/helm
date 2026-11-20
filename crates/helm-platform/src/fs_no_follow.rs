@@ -54,6 +54,119 @@ pub fn entry_identity(path: &Path) -> io::Result<[u64; 4]> {
     ])
 }
 
+/// What a Windows mutation proof records about one node, read from one open
+/// handle: identity (volume serial number plus the 128-bit file ID), the
+/// attribute bits, the length, and the NTFS last-write and change times in
+/// 100 ns ticks since 1601. The change time moves on every content, attribute
+/// or name change, the way POSIX `ctime` does.
+#[cfg(windows)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NodeInfo {
+    pub volume_serial: u64,
+    pub file_id: u128,
+    pub attributes: u32,
+    pub length: u64,
+    pub last_write_time: i64,
+    pub change_time: i64,
+}
+
+/// Open `path` for attribute reads only, sharing everything, so the handle
+/// never blocks another rename or delete. `follow == false` opens a link or
+/// junction itself rather than its target.
+#[cfg(windows)]
+pub fn open_node(path: &Path, follow: bool) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+    let mut flags = FILE_FLAG_BACKUP_SEMANTICS.0;
+    if !follow {
+        flags |= FILE_FLAG_OPEN_REPARSE_POINT.0;
+    }
+    fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES.0)
+        .share_mode(FILE_SHARE_DELETE.0 | FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
+        .custom_flags(flags)
+        .open(path)
+}
+
+/// The file-system name of the volume holding an open handle (`"NTFS"`,
+/// `"ReFS"`, `"FAT32"`, `"exFAT"`, …).
+#[cfg(windows)]
+pub fn volume_file_system(file: &File) -> io::Result<String> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::GetVolumeInformationByHandleW;
+
+    let mut name = [0_u16; 64];
+    // SAFETY: file owns a live handle; the only buffer passed is `name`,
+    // whose length the binding passes alongside it.
+    unsafe {
+        GetVolumeInformationByHandleW(
+            HANDLE(file.as_raw_handle()),
+            None,
+            None,
+            None,
+            None,
+            Some(&mut name),
+        )
+    }
+    .map_err(|error| io::Error::from_raw_os_error(error.code().0 & 0xffff))?;
+    let len = name
+        .iter()
+        .position(|unit| *unit == 0)
+        .unwrap_or(name.len());
+    Ok(String::from_utf16_lossy(&name[..len]))
+}
+
+/// Read [`NodeInfo`] from an open handle. A volume that reports no file ID
+/// (all zero) is refused as unsupported rather than given a fake identity.
+#[cfg(windows)]
+pub fn node_info(file: &File) -> io::Result<NodeInfo> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{
+        FileBasicInfo, FileIdInfo, FileStandardInfo, GetFileInformationByHandleEx, FILE_BASIC_INFO,
+        FILE_ID_INFO, FILE_INFO_BY_HANDLE_CLASS, FILE_STANDARD_INFO,
+    };
+
+    fn query<T: Default>(file: &File, class: FILE_INFO_BY_HANDLE_CLASS) -> io::Result<T> {
+        let mut info = T::default();
+        // SAFETY: file owns a live handle, and the buffer is a `T` of the size
+        // passed, which is the structure `class` fills.
+        unsafe {
+            GetFileInformationByHandleEx(
+                HANDLE(file.as_raw_handle()),
+                class,
+                std::ptr::from_mut(&mut info).cast(),
+                std::mem::size_of::<T>() as u32,
+            )
+        }
+        .map_err(|error| io::Error::from_raw_os_error(error.code().0 & 0xffff))?;
+        Ok(info)
+    }
+
+    let id: FILE_ID_INFO = query(file, FileIdInfo)?;
+    let basic: FILE_BASIC_INFO = query(file, FileBasicInfo)?;
+    let standard: FILE_STANDARD_INFO = query(file, FileStandardInfo)?;
+    let file_id = u128::from_le_bytes(id.FileId.Identifier);
+    if file_id == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "this volume reports no file ID",
+        ));
+    }
+    Ok(NodeInfo {
+        volume_serial: id.VolumeSerialNumber,
+        file_id,
+        attributes: basic.FileAttributes,
+        length: u64::try_from(standard.EndOfFile).unwrap_or(0),
+        last_write_time: basic.LastWriteTime,
+        change_time: basic.ChangeTime,
+    })
+}
+
 /// Why a no-follow regular-file open was refused.
 #[derive(Debug, thiserror::Error)]
 pub enum OpenError {
@@ -189,6 +302,42 @@ fn windows_link(file: &File) -> io::Result<bool> {
 
 #[cfg(all(test, windows))]
 mod identity_tests {
+    #[test]
+    fn node_info_keeps_identity_across_rename_and_tracks_content_changes() {
+        use std::io::Write;
+
+        let dir = tempfile::tempdir().expect("owned fixture");
+        let first = dir.path().join("first.txt");
+        let second = dir.path().join("second.txt");
+        std::fs::write(&first, b"one").expect("write");
+        let info = |path: &std::path::Path| {
+            super::node_info(&super::open_node(path, false).expect("open")).expect("info")
+        };
+        let before = info(&first);
+        assert_eq!(before.length, 3);
+        let volume = super::open_node(dir.path(), true).expect("open directory");
+        assert!(!super::volume_file_system(&volume)
+            .expect("file system name")
+            .is_empty());
+        std::fs::rename(&first, &second).expect("rename");
+        let renamed = info(&second);
+        assert_eq!(
+            (renamed.volume_serial, renamed.file_id),
+            (before.volume_serial, before.file_id)
+        );
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&second)
+            .expect("append");
+        file.write_all(b"two").expect("append bytes");
+        drop(file);
+        let changed = info(&second);
+        assert_eq!(changed.file_id, before.file_id);
+        assert_eq!(changed.length, 6);
+        std::fs::write(&first, b"one").expect("replacement");
+        assert_ne!(info(&first).file_id, before.file_id);
+    }
+
     #[test]
     fn phase4_native_identity_survives_rename_and_rejects_replacement() {
         let dir = tempfile::tempdir().expect("owned fixture");

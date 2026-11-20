@@ -98,3 +98,14 @@ A completed rename or trash action without safe inverse support SHALL replace Un
 #### Scenario: Unsupported rename remains successful
 - **WHEN** a rename completes on a provider without guarded relocation support
 - **THEN** the new name exists, Undo is unavailable with a concise explanation, and no older action is offered instead
+
+### Requirement: Local undo identity is native and strong on Linux and Windows NTFS
+The local provider SHALL claim strong mutation proofs, undo backups and guarded relocation only where the platform proves object identity from the file system itself: device and inode on Linux, and volume serial number plus file ID read from an open handle on Windows (ADR-0150). Proofs SHALL also cover content (or a directory's direct child names) and the platform change time, so a same-size edit or a replacement under the same name is detected. A Windows relocation token SHALL be the volume serial, file ID and creation time, which survive a same-volume rename and content edits but not a replacement. A Windows volume whose file system is not NTFS, a volume that reports no file ID, a file ID wider than 64 bits, a reparse-point ancestor or a path on another volume SHALL report the capabilities unavailable. Size and modification time alone SHALL NOT arm Undo. Any other result the provider cannot prove SHALL leave a short plain reason with no internal path or error text.
+
+#### Scenario: Windows copy, new folder and rename are undoable
+- **WHEN** Copy, Mkdir, New file, Rename, Move within one NTFS volume or Multi-rename completes on Windows and the user invokes global undo
+- **THEN** the reverse job removes the created item or moves the entry back, guarded by its recorded proof or relocation token
+
+#### Scenario: Unprovable result explains itself without internals
+- **WHEN** a local result is published where no strong proof can be captured
+- **THEN** Undo is unavailable with a short reason that contains no provider path and no proof terminology

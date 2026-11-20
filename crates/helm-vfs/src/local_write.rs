@@ -711,10 +711,9 @@ impl StagedFile {
         {
             return Ok(None);
         }
-        Ok(file
-            .metadata()
-            .ok()
-            .and_then(|metadata| crate::local_undo::streamed_file_proof(hasher, &metadata)))
+        Ok(crate::local_undo::streamed_file_proof(
+            hasher, file, &self.dest,
+        ))
     }
 }
 

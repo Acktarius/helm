@@ -102,7 +102,7 @@ pub(crate) fn recovery_directory_visits() -> usize {
     RECOVERY_DIRECTORY_VISITS.with(std::cell::Cell::get)
 }
 
-#[cfg(all(debug_assertions, target_os = "linux"))]
+#[cfg(all(debug_assertions, any(target_os = "linux", windows)))]
 pub(crate) fn record_recovery_directory_visit() {
     RECOVERY_DIRECTORY_VISITS.with(|count| count.set(count.get() + 1));
 }
@@ -112,7 +112,7 @@ pub(crate) fn set_recovery_budget_override(value: Option<usize>) {
     RECOVERY_BUDGET_OVERRIDE.with(|budget| budget.set(value));
 }
 
-#[cfg(all(debug_assertions, target_os = "linux"))]
+#[cfg(all(debug_assertions, any(target_os = "linux", windows)))]
 pub(crate) fn recovery_budget_override() -> Option<usize> {
     RECOVERY_BUDGET_OVERRIDE.with(std::cell::Cell::get)
 }
@@ -152,8 +152,10 @@ pub(crate) fn record_content_read() {
     record_lock_held_work(0, 1, 0);
 }
 
+/// Linux proves identity with device + inode, Windows with the volume serial
+/// number + NTFS file ID read from an open handle (ADR-0150).
 pub(crate) const fn stable_identity_supported() -> bool {
-    cfg!(target_os = "linux")
+    cfg!(any(target_os = "linux", windows))
 }
 
 pub(crate) struct EntryState {
@@ -187,10 +189,11 @@ pub(crate) fn capture_entry_state(
             op: "capture_mutation_proof",
         });
     }
-    let before = fs::symlink_metadata(real).map_err(|err| map_io_error(&err, path))?;
-    let before_fingerprint = metadata_fingerprint(&before).ok_or(VfsError::Unsupported {
+    let observed = observe(real).map_err(|err| map_io_error(&err, path))?;
+    let before_fingerprint = observed.fingerprint.ok_or(VfsError::Unsupported {
         op: "capture_mutation_proof",
     })?;
+    let before = observed.metadata;
     let mut hasher = blake3::Hasher::new();
     hasher.update(b"helm-local-stable-entry-v2\0");
 
@@ -203,8 +206,8 @@ pub(crate) fn capture_entry_state(
         let mut file = fs::File::open(real).map_err(|err| map_io_error(&err, path))?;
         #[cfg(debug_assertions)]
         record_content_open();
-        let opened_before = file.metadata().map_err(|err| map_io_error(&err, path))?;
-        ensure_same_observation(path, &before_fingerprint, &opened_before)?;
+        let opened_before = open_fingerprint(&file).map_err(|err| map_io_error(&err, path))?;
+        ensure_same_observation(path, &before_fingerprint, opened_before)?;
         let mut buffer = [0_u8; 64 * 1024];
         let mut first_chunk = true;
         loop {
@@ -222,8 +225,8 @@ pub(crate) fn capture_entry_state(
                 hook();
             }
         }
-        let opened_after = file.metadata().map_err(|err| map_io_error(&err, path))?;
-        ensure_same_observation(path, &before_fingerprint, &opened_after)?;
+        let opened_after = open_fingerprint(&file).map_err(|err| map_io_error(&err, path))?;
+        ensure_same_observation(path, &before_fingerprint, opened_after)?;
     } else if before.is_dir() {
         hasher.update(b"directory\0");
         let entries = fs::read_dir(real).map_err(|err| map_io_error(&err, path))?;
@@ -244,8 +247,8 @@ pub(crate) fn capture_entry_state(
         });
     }
 
-    let after = fs::symlink_metadata(real).map_err(|err| map_io_error(&err, path))?;
-    ensure_same_observation(path, &before_fingerprint, &after)?;
+    let after = observe(real).map_err(|err| map_io_error(&err, path))?;
+    ensure_same_observation(path, &before_fingerprint, after.fingerprint)?;
     let mut proof_hasher = hasher.clone();
     before_fingerprint.update_stable_identity(&mut hasher);
     if before.is_dir() {
@@ -266,14 +269,40 @@ pub(crate) fn file_proof_hasher() -> blake3::Hasher {
     hasher
 }
 
+/// Finish a proof whose content `hasher` streamed while `file` was written,
+/// after `file` was published at `published`.
+///
+/// Linux reads the identity from the still-open handle. Windows closes the
+/// handle first, because NTFS may settle the last-write time only at close,
+/// and then observes `published`, accepting it only as the same file (volume
+/// and file ID) with the length that was written. A writer that slips in
+/// between changes the content, so a later recapture does not match and Undo
+/// refuses.
 pub(crate) fn streamed_file_proof(
     mut hasher: blake3::Hasher,
-    metadata: &fs::Metadata,
+    file: fs::File,
+    published: &Path,
 ) -> Option<MutationProof> {
     if !stable_identity_supported() {
         return None;
     }
-    let fingerprint = metadata_fingerprint(metadata)?;
+    let written = open_fingerprint(&file).ok()??;
+    #[cfg(windows)]
+    let fingerprint = {
+        drop(file);
+        let current = observe(published).ok()?.fingerprint?;
+        if (current.device, current.inode, current.length)
+            != (written.device, written.inode, written.length)
+        {
+            return None;
+        }
+        current
+    };
+    #[cfg(not(windows))]
+    let fingerprint = {
+        let _ = (file, published);
+        written
+    };
     fingerprint.update_full_identity(&mut hasher);
     let finalized = hasher.finalize();
     let mut token = [0_u8; MutationProof::TOKEN_LEN];
@@ -284,7 +313,9 @@ pub(crate) fn streamed_file_proof(
 pub(crate) fn capture_marker_fingerprint(real: &Path, path: &VPath) -> Result<[u8; 32]> {
     #[cfg(debug_assertions)]
     BACKUP_FINGERPRINT_COUNT.with(|count| count.set(count.get() + 1));
-    let metadata = fs::symlink_metadata(real).map_err(|err| map_io_error(&err, path))?;
+    let metadata = observe(real)
+        .map_err(|err| map_io_error(&err, path))?
+        .metadata;
     if !metadata.is_dir() {
         let mut no_hook = || {};
         return capture_entry_state(real, path, &mut no_hook).map(|state| state.fingerprint);
@@ -309,10 +340,11 @@ fn hash_recursive_entry(
 ) -> Result<()> {
     #[cfg(debug_assertions)]
     record_recursive_work();
-    let before = fs::symlink_metadata(real).map_err(|err| map_io_error(&err, path))?;
-    let before_fingerprint = metadata_fingerprint(&before).ok_or(VfsError::Unsupported {
+    let observed = observe(real).map_err(|err| map_io_error(&err, path))?;
+    let before_fingerprint = observed.fingerprint.ok_or(VfsError::Unsupported {
         op: "stash_undo_backup",
     })?;
+    let before = observed.metadata;
     hasher.update(&(relative.len() as u64).to_le_bytes());
     for segment in relative.iter() {
         hasher.update(&(segment.len() as u64).to_le_bytes());
@@ -328,8 +360,8 @@ fn hash_recursive_entry(
         let mut file = fs::File::open(real).map_err(|err| map_io_error(&err, path))?;
         #[cfg(debug_assertions)]
         record_content_open();
-        let opened_before = file.metadata().map_err(|err| map_io_error(&err, path))?;
-        ensure_same_observation(path, &before_fingerprint, &opened_before)?;
+        let opened_before = open_fingerprint(&file).map_err(|err| map_io_error(&err, path))?;
+        ensure_same_observation(path, &before_fingerprint, opened_before)?;
         let mut buffer = [0_u8; 64 * 1024];
         loop {
             let read = file
@@ -342,8 +374,8 @@ fn hash_recursive_entry(
             record_content_read();
             hasher.update(&buffer[..read]);
         }
-        let opened_after = file.metadata().map_err(|err| map_io_error(&err, path))?;
-        ensure_same_observation(path, &before_fingerprint, &opened_after)?;
+        let opened_after = open_fingerprint(&file).map_err(|err| map_io_error(&err, path))?;
+        ensure_same_observation(path, &before_fingerprint, opened_after)?;
     } else if before.is_dir() {
         hasher.update(b"directory\0");
         let mut children = Vec::new();
@@ -365,8 +397,8 @@ fn hash_recursive_entry(
         });
     }
 
-    let after = fs::symlink_metadata(real).map_err(|err| map_io_error(&err, path))?;
-    ensure_same_observation(path, &before_fingerprint, &after)?;
+    let after = observe(real).map_err(|err| map_io_error(&err, path))?;
+    ensure_same_observation(path, &before_fingerprint, after.fingerprint)?;
     before_fingerprint.update_stable_identity(hasher);
     Ok(())
 }
@@ -407,6 +439,25 @@ impl MetadataFingerprint {
         hasher.update(&self.ctime_nanoseconds.to_le_bytes());
     }
 
+    /// `device, inode, mode`: the identity bytes persisted in markers.
+    fn stable_bytes(self) -> [u8; STABLE_ENTRY_IDENTITY_LEN] {
+        let mut identity = [0_u8; STABLE_ENTRY_IDENTITY_LEN];
+        identity[..8].copy_from_slice(&self.device.to_le_bytes());
+        identity[8..16].copy_from_slice(&self.inode.to_le_bytes());
+        identity[16..].copy_from_slice(&self.mode.to_le_bytes());
+        identity
+    }
+
+    /// [`Self::stable_bytes`] plus length and modification time.
+    fn cheap_bytes(self) -> [u8; CHEAP_IDENTITY_LEN] {
+        let mut identity = [0_u8; CHEAP_IDENTITY_LEN];
+        identity[..STABLE_ENTRY_IDENTITY_LEN].copy_from_slice(&self.stable_bytes());
+        identity[20..28].copy_from_slice(&self.length.to_le_bytes());
+        identity[28..36].copy_from_slice(&self.mtime_seconds.to_le_bytes());
+        identity[36..44].copy_from_slice(&self.mtime_nanoseconds.to_le_bytes());
+        identity
+    }
+
     fn update_directory_proof_identity(self, hasher: &mut blake3::Hasher) {
         hasher.update(&self.device.to_le_bytes());
         hasher.update(&self.inode.to_le_bytes());
@@ -430,17 +481,124 @@ fn metadata_fingerprint(metadata: &fs::Metadata) -> Option<MetadataFingerprint> 
     })
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 fn metadata_fingerprint(_metadata: &fs::Metadata) -> Option<MetadataFingerprint> {
     None
+}
+
+/// NTFS identity mapped onto the POSIX-shaped fingerprint: volume serial as
+/// the device, the file ID as the inode, attribute bits (less ARCHIVE) as the
+/// mode, and the last-write and change times (100 ns ticks) as mtime and
+/// ctime. A 128-bit file ID that does not fit 64 bits (ReFS) is refused
+/// rather than truncated.
+#[cfg(windows)]
+fn node_fingerprint(info: helm_platform::fs_no_follow::NodeInfo) -> Option<MetadataFingerprint> {
+    const TICKS_PER_SECOND: i64 = 10_000_000;
+    const FILE_ATTRIBUTE_ARCHIVE: u32 = 0x20;
+    let inode = u64::try_from(info.file_id).ok()?;
+    let split = |ticks: i64| {
+        (
+            ticks.div_euclid(TICKS_PER_SECOND),
+            ticks.rem_euclid(TICKS_PER_SECOND) * 100,
+        )
+    };
+    let (mtime_seconds, mtime_nanoseconds) = split(info.last_write_time);
+    let (ctime_seconds, ctime_nanoseconds) = split(info.change_time);
+    Some(MetadataFingerprint {
+        device: info.volume_serial,
+        inode,
+        // NTFS sets FILE_ATTRIBUTE_ARCHIVE on a rename; it is a backup-tool
+        // hint, not identity, and would make every quarantine look changed.
+        mode: info.attributes & !FILE_ATTRIBUTE_ARCHIVE,
+        length: info.length,
+        mtime_seconds,
+        mtime_nanoseconds,
+        ctime_seconds,
+        ctime_nanoseconds,
+    })
+}
+
+/// One no-follow observation of a node: std metadata for its kind and, where
+/// the platform can prove identity, its fingerprint. On Windows both come from
+/// one open handle, so the kind and the identity describe the same object.
+pub(crate) struct Observed {
+    pub(crate) metadata: fs::Metadata,
+    fingerprint: Option<MetadataFingerprint>,
+}
+
+pub(crate) fn observe(real: &Path) -> std::io::Result<Observed> {
+    observe_node(real, false)
+}
+
+/// Like [`observe`], but resolving a final link (`fs::metadata`).
+fn observe_following(real: &Path) -> std::io::Result<Observed> {
+    observe_node(real, true)
+}
+
+fn observe_node(real: &Path, follow: bool) -> std::io::Result<Observed> {
+    #[cfg(windows)]
+    {
+        let file = helm_platform::fs_no_follow::open_node(real, follow)?;
+        let metadata = file.metadata()?;
+        let fingerprint = helm_platform::fs_no_follow::node_info(&file)
+            .ok()
+            .and_then(node_fingerprint);
+        Ok(Observed {
+            metadata,
+            fingerprint,
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let metadata = if follow {
+            fs::metadata(real)?
+        } else {
+            fs::symlink_metadata(real)?
+        };
+        let fingerprint = metadata_fingerprint(&metadata);
+        Ok(Observed {
+            metadata,
+            fingerprint,
+        })
+    }
+}
+
+/// The fingerprint of an already-open file.
+fn open_fingerprint(file: &fs::File) -> std::io::Result<Option<MetadataFingerprint>> {
+    #[cfg(windows)]
+    {
+        Ok(helm_platform::fs_no_follow::node_info(file)
+            .ok()
+            .and_then(node_fingerprint))
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(metadata_fingerprint(&file.metadata()?))
+    }
+}
+
+/// `(device, inode, mode)` of a no-follow observation of `real`; `Ok(None)`
+/// when the node exists but its identity cannot be proved.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn observe_identity(real: &Path) -> std::io::Result<Option<(u64, u64, u32)>> {
+    Ok(observe(real)?
+        .fingerprint
+        .map(|fingerprint| (fingerprint.device, fingerprint.inode, fingerprint.mode)))
+}
+
+/// `(device, inode, mode)` of `real`, resolving a final link when `follow`.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn node_identity(real: &Path, follow: bool) -> Option<(u64, u64, u32)> {
+    let fingerprint = observe_node(real, follow).ok()?.fingerprint?;
+    Some((fingerprint.device, fingerprint.inode, fingerprint.mode))
 }
 
 fn ensure_same_observation(
     path: &VPath,
     expected: &MetadataFingerprint,
-    actual: &fs::Metadata,
+    actual: Option<MetadataFingerprint>,
 ) -> Result<()> {
-    if metadata_fingerprint(actual).as_ref() == Some(expected) {
+    if actual.as_ref() == Some(expected) {
         return Ok(());
     }
     Err(VfsError::InvalidInput {
@@ -682,9 +840,7 @@ pub(crate) fn publish_cleanup_marker(
     }
     fs::rename(&temp, actual_marker).map_err(|err| map_io_error(&err, path))?;
     if let Some(parent) = actual_marker.parent() {
-        fs::File::open(parent)
-            .and_then(|directory| directory.sync_all())
-            .map_err(|err| map_io_error(&err, path))?;
+        sync_directory(parent).map_err(|err| map_io_error(&err, path))?;
     }
     Ok(ValidatedCleanup {
         content,
@@ -760,9 +916,7 @@ fn rewrite_cleanup_marker(
     }
     fs::rename(&temp, marker).map_err(|err| map_io_error(&err, path))?;
     if let Some(parent) = marker.parent() {
-        fs::File::open(parent)
-            .and_then(|directory| directory.sync_all())
-            .map_err(|err| map_io_error(&err, path))?;
+        sync_directory(parent).map_err(|err| map_io_error(&err, path))?;
     }
     cleanup.content = next;
     Ok(())
@@ -783,7 +937,7 @@ pub(crate) fn valid_cleanup_marker(
     {
         return None;
     }
-    let backup_present = match fs::symlink_metadata(actual_backup) {
+    let backup_present = match observe(actual_backup) {
         Ok(_) => true,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
         Err(_) => return None,
@@ -821,8 +975,8 @@ pub(crate) fn remove_validated_cleanup(
             return Err(cleanup_changed(path));
         };
         let entry_path = cleanup_entry_path(root, &entry.relative)?;
-        let metadata = fs::symlink_metadata(&entry_path).map_err(|err| map_io_error(&err, path))?;
-        if expected.kind != entry.kind || !cleanup_entry_matches(expected, &metadata) {
+        let observed = observe(&entry_path).map_err(|err| map_io_error(&err, path))?;
+        if expected.kind != entry.kind || !cleanup_entry_matches(expected, &observed) {
             return Err(cleanup_changed(path));
         }
     }
@@ -839,12 +993,12 @@ pub(crate) fn remove_validated_cleanup(
     let mut checkpointed = false;
     for entry in &entries {
         let entry_path = cleanup_entry_path(root, &entry.relative)?;
-        let metadata = match fs::symlink_metadata(&entry_path) {
-            Ok(metadata) => metadata,
+        let observed = match observe(&entry_path) {
+            Ok(observed) => observed,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
             Err(err) => return Err(map_io_error(&err, path)),
         };
-        if !cleanup_entry_matches(entry, &metadata) {
+        if !cleanup_entry_matches(entry, &observed) {
             return Err(cleanup_changed(path));
         }
         if entry.kind == CLEANUP_KIND_DIRECTORY {
@@ -858,7 +1012,7 @@ pub(crate) fn remove_validated_cleanup(
             descendant_removed()?;
         }
     }
-    let root_metadata = fs::symlink_metadata(root).map_err(|err| map_io_error(&err, path))?;
+    let root_observed = observe(root).map_err(|err| map_io_error(&err, path))?;
     let Some(root_entry) = cleanup
         .manifest
         .iter()
@@ -868,7 +1022,7 @@ pub(crate) fn remove_validated_cleanup(
         return Err(cleanup_changed(path));
     };
     if stable_entry_identity(root) != Some(cleanup.root_identity)
-        || !cleanup_entry_matches(&root_entry, &root_metadata)
+        || !cleanup_entry_matches(&root_entry, &root_observed)
     {
         return Err(cleanup_changed(path));
     }
@@ -881,9 +1035,9 @@ pub(crate) fn remove_validated_cleanup(
 }
 
 fn capture_cleanup_manifest(root: &Path, path: &VPath) -> Result<Vec<CleanupManifestEntry>> {
-    let metadata = fs::symlink_metadata(root).map_err(|err| map_io_error(&err, path))?;
+    let observed = observe(root).map_err(|err| map_io_error(&err, path))?;
     let (kind, phase, identity) =
-        cleanup_identity_for_metadata(&metadata).ok_or(VfsError::Unsupported {
+        cleanup_identity_for_metadata(&observed).ok_or(VfsError::Unsupported {
             op: "discard_undo_backup",
         })?;
     let mut manifest = vec![CleanupManifestEntry {
@@ -915,9 +1069,9 @@ fn capture_cleanup_directory(
     }
     entries.sort_by(|left, right| left.0.cmp(&right.0));
     for (name, entry_path) in entries {
-        let metadata = fs::symlink_metadata(&entry_path).map_err(|err| map_io_error(&err, path))?;
+        let observed = observe(&entry_path).map_err(|err| map_io_error(&err, path))?;
         let (kind, phase, identity) =
-            cleanup_identity_for_metadata(&metadata).ok_or(VfsError::Unsupported {
+            cleanup_identity_for_metadata(&observed).ok_or(VfsError::Unsupported {
                 op: "discard_undo_backup",
             })?;
         relative.push(name);
@@ -935,10 +1089,8 @@ fn capture_cleanup_directory(
     Ok(())
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-fn cleanup_identity_for_metadata(metadata: &fs::Metadata) -> Option<(u8, u8, Vec<u8>)> {
-    use std::os::unix::fs::MetadataExt;
-
+fn cleanup_identity_for_metadata(observed: &Observed) -> Option<(u8, u8, Vec<u8>)> {
+    let metadata = &observed.metadata;
     let kind = if metadata.is_dir() {
         CLEANUP_KIND_DIRECTORY
     } else if metadata.is_file() {
@@ -948,56 +1100,39 @@ fn cleanup_identity_for_metadata(metadata: &fs::Metadata) -> Option<(u8, u8, Vec
     } else {
         return None;
     };
-    let mut stable = [0_u8; STABLE_ENTRY_IDENTITY_LEN];
-    stable[..8].copy_from_slice(&metadata.dev().to_le_bytes());
-    stable[8..16].copy_from_slice(&metadata.ino().to_le_bytes());
-    stable[16..].copy_from_slice(&metadata.mode().to_le_bytes());
+    let fingerprint = observed.fingerprint?;
     if kind == CLEANUP_KIND_DIRECTORY {
-        return Some((kind, CLEANUP_PHASE_PENDING_CHILDREN, stable.to_vec()));
+        return Some((
+            kind,
+            CLEANUP_PHASE_PENDING_CHILDREN,
+            fingerprint.stable_bytes().to_vec(),
+        ));
     }
-    let mut cheap = [0_u8; CHEAP_IDENTITY_LEN];
-    cheap[..20].copy_from_slice(&stable);
-    cheap[20..28].copy_from_slice(&metadata.size().to_le_bytes());
-    cheap[28..36].copy_from_slice(&metadata.mtime().to_le_bytes());
-    cheap[36..44].copy_from_slice(&metadata.mtime_nsec().to_le_bytes());
-    Some((kind, CLEANUP_PHASE_NOT_DIRECTORY, cheap.to_vec()))
+    Some((
+        kind,
+        CLEANUP_PHASE_NOT_DIRECTORY,
+        fingerprint.cheap_bytes().to_vec(),
+    ))
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-fn full_entry_identity(metadata: &fs::Metadata) -> Option<Vec<u8>> {
-    use std::os::unix::fs::MetadataExt;
-
+fn full_entry_identity(observed: &Observed) -> Option<Vec<u8>> {
+    let fingerprint = observed.fingerprint?;
     let mut identity = [0_u8; FULL_ENTRY_IDENTITY_LEN];
-    identity[..8].copy_from_slice(&metadata.dev().to_le_bytes());
-    identity[8..16].copy_from_slice(&metadata.ino().to_le_bytes());
-    identity[16..20].copy_from_slice(&metadata.mode().to_le_bytes());
-    identity[20..28].copy_from_slice(&metadata.size().to_le_bytes());
-    identity[28..36].copy_from_slice(&metadata.mtime().to_le_bytes());
-    identity[36..44].copy_from_slice(&metadata.mtime_nsec().to_le_bytes());
-    identity[44..52].copy_from_slice(&metadata.ctime().to_le_bytes());
-    identity[52..60].copy_from_slice(&metadata.ctime_nsec().to_le_bytes());
+    identity[..CHEAP_IDENTITY_LEN].copy_from_slice(&fingerprint.cheap_bytes());
+    identity[44..52].copy_from_slice(&fingerprint.ctime_seconds.to_le_bytes());
+    identity[52..60].copy_from_slice(&fingerprint.ctime_nanoseconds.to_le_bytes());
     Some(identity.to_vec())
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn full_entry_identity(_metadata: &fs::Metadata) -> Option<Vec<u8>> {
-    None
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn cleanup_identity_for_metadata(_metadata: &fs::Metadata) -> Option<(u8, u8, Vec<u8>)> {
-    None
-}
-
-fn cleanup_entry_matches(entry: &CleanupManifestEntry, metadata: &fs::Metadata) -> bool {
-    let Some((kind, _, pending_identity)) = cleanup_identity_for_metadata(metadata) else {
+fn cleanup_entry_matches(entry: &CleanupManifestEntry, observed: &Observed) -> bool {
+    let Some((kind, _, pending_identity)) = cleanup_identity_for_metadata(observed) else {
         return false;
     };
     if kind != entry.kind {
         return false;
     }
     if kind == CLEANUP_KIND_DIRECTORY && entry.phase == CLEANUP_PHASE_READY_TO_REMOVE {
-        return full_entry_identity(metadata).as_deref() == Some(entry.identity.as_slice());
+        return full_entry_identity(observed).as_deref() == Some(entry.identity.as_slice());
     }
     entry.phase
         == if kind == CLEANUP_KIND_DIRECTORY {
@@ -1021,7 +1156,7 @@ fn prepare_directory_removal(
         Some(Ok(_)) => return Err(cleanup_changed(path)),
         Some(Err(err)) => return Err(map_io_error(&err, path)),
     }
-    let metadata = fs::symlink_metadata(directory).map_err(|err| map_io_error(&err, path))?;
+    let observed = observe(directory).map_err(|err| map_io_error(&err, path))?;
     let index = cleanup
         .manifest
         .iter()
@@ -1030,12 +1165,12 @@ fn prepare_directory_removal(
     if cleanup.manifest[index].phase == CLEANUP_PHASE_PENDING_CHILDREN {
         cleanup.manifest[index].phase = CLEANUP_PHASE_READY_TO_REMOVE;
         cleanup.manifest[index].identity =
-            full_entry_identity(&metadata).ok_or(VfsError::Unsupported {
+            full_entry_identity(&observed).ok_or(VfsError::Unsupported {
                 op: "discard_undo_backup",
             })?;
         rewrite_cleanup_marker(marker, path, cleanup)?;
     }
-    let current = fs::symlink_metadata(directory).map_err(|err| map_io_error(&err, path))?;
+    let current = observe(directory).map_err(|err| map_io_error(&err, path))?;
     if !cleanup_entry_matches(&cleanup.manifest[index], &current) {
         return Err(cleanup_changed(path));
     }
@@ -1053,11 +1188,47 @@ fn cleanup_entry_path(root: &Path, relative: &[Vec<u8>]) -> Result<PathBuf> {
     Ok(path)
 }
 
-#[cfg(not(unix))]
+/// Inverse of the Windows [`os_str_bytes`]: little-endian UTF-16 code units.
+#[cfg(windows)]
+fn cleanup_entry_path(root: &Path, relative: &[Vec<u8>]) -> Result<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+
+    let mut path = root.to_path_buf();
+    for segment in relative {
+        if segment.len() % 2 != 0 {
+            return Err(VfsError::InvalidInput {
+                message: "undo cleanup manifest has an invalid name".to_owned(),
+            });
+        }
+        let wide: Vec<u16> = segment
+            .chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .collect();
+        path.push(std::ffi::OsString::from_wide(&wide));
+    }
+    Ok(path)
+}
+
+#[cfg(not(any(unix, windows)))]
 fn cleanup_entry_path(_root: &Path, _relative: &[Vec<u8>]) -> Result<PathBuf> {
     Err(VfsError::Unsupported {
         op: "discard_undo_backup",
     })
+}
+
+/// Make a rename inside `directory` durable. `std` cannot open a Windows
+/// directory for flushing (that needs backup semantics and write access);
+/// NTFS journals the rename itself.
+fn sync_directory(directory: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        let _ = directory;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        fs::File::open(directory).and_then(|directory| directory.sync_all())
+    }
 }
 
 fn cleanup_changed(path: &VPath) -> VfsError {
@@ -1195,57 +1366,20 @@ fn parse_internal_name(name: &OsStr) -> Option<(InternalKind, &str)> {
     valid.then_some((kind, suffix))
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn parent_directory_identity(path: &Path) -> Option<[u8; 16]> {
-    use std::os::unix::fs::MetadataExt;
-
-    let metadata = fs::metadata(path.parent()?).ok()?;
+    let fingerprint = observe_following(path.parent()?).ok()?.fingerprint?;
     let mut identity = [0_u8; 16];
-    identity[..8].copy_from_slice(&metadata.dev().to_le_bytes());
-    identity[8..].copy_from_slice(&metadata.ino().to_le_bytes());
+    identity[..8].copy_from_slice(&fingerprint.device.to_le_bytes());
+    identity[8..].copy_from_slice(&fingerprint.inode.to_le_bytes());
     Some(identity)
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn parent_directory_identity(_path: &Path) -> Option<[u8; 16]> {
-    None
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn stable_entry_identity(path: &Path) -> Option<[u8; STABLE_ENTRY_IDENTITY_LEN]> {
-    use std::os::unix::fs::MetadataExt;
-
-    let metadata = fs::symlink_metadata(path).ok()?;
-    let mut identity = [0_u8; STABLE_ENTRY_IDENTITY_LEN];
-    identity[..8].copy_from_slice(&metadata.dev().to_le_bytes());
-    identity[8..16].copy_from_slice(&metadata.ino().to_le_bytes());
-    identity[16..].copy_from_slice(&metadata.mode().to_le_bytes());
-    Some(identity)
+    Some(observe(path).ok()?.fingerprint?.stable_bytes())
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn stable_entry_identity(_path: &Path) -> Option<[u8; STABLE_ENTRY_IDENTITY_LEN]> {
-    None
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn cheap_entry_identity(path: &Path) -> Option<[u8; CHEAP_IDENTITY_LEN]> {
-    use std::os::unix::fs::MetadataExt;
-
-    let metadata = fs::symlink_metadata(path).ok()?;
-    let mut identity = [0_u8; CHEAP_IDENTITY_LEN];
-    identity[..8].copy_from_slice(&metadata.dev().to_le_bytes());
-    identity[8..16].copy_from_slice(&metadata.ino().to_le_bytes());
-    identity[16..20].copy_from_slice(&metadata.mode().to_le_bytes());
-    identity[20..28].copy_from_slice(&metadata.size().to_le_bytes());
-    identity[28..36].copy_from_slice(&metadata.mtime().to_le_bytes());
-    identity[36..44].copy_from_slice(&metadata.mtime_nsec().to_le_bytes());
-    Some(identity)
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-pub(crate) fn cheap_entry_identity(_path: &Path) -> Option<[u8; CHEAP_IDENTITY_LEN]> {
-    None
+    Some(observe(path).ok()?.fingerprint?.cheap_bytes())
 }
 
 fn marker_content(
@@ -1516,11 +1650,12 @@ fn backup_basename(tag: &str, destination_basename: &[u8]) -> Vec<u8> {
     hasher.update(&(destination_basename.len() as u64).to_le_bytes());
     hasher.update(destination_basename);
     let digest = hasher.finalize();
-    format!(
+    // Encoded like every other recorded name (`os_str_bytes`): UTF-16LE on
+    // Windows, so it compares with the basename read back from disk.
+    os_str_bytes(OsStr::new(&format!(
         "{BACKUP_PREFIX}{tag}.{}",
         hex(&digest.as_bytes()[..MutationProof::TOKEN_LEN])
-    )
-    .into_bytes()
+    )))
 }
 
 fn hex(bytes: &[u8]) -> String {

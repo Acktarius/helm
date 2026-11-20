@@ -23551,9 +23551,9 @@ theme = \"dark\"
         assert!(!text.contains("[IDLE]"));
     }
 
-    // Local undo (stash / mutation proofs) is Linux-only; see
-    // `LocalProvider::strong_path_geometry`.
-    #[cfg(target_os = "linux")]
+    // Local undo (stash / mutation proofs) needs Linux or Windows NTFS
+    // identity; see `LocalProvider::strong_path_geometry`.
+    #[cfg(any(target_os = "linux", windows))]
     #[test]
     fn ctrl_z_key_event_submits_one_visible_reverse_job_and_updates_live_undo_status() {
         let workspace = tempfile::tempdir().expect("workspace");
@@ -23722,9 +23722,9 @@ theme = \"dark\"
         assert!(!victim.exists());
     }
 
-    // Local undo (stash / mutation proofs) is Linux-only; see
-    // `LocalProvider::strong_path_geometry`.
-    #[cfg(target_os = "linux")]
+    // Local undo (stash / mutation proofs) needs Linux or Windows NTFS
+    // identity; see `LocalProvider::strong_path_geometry`.
+    #[cfg(any(target_os = "linux", windows))]
     #[test]
     fn ctrl_z_stale_refusal_names_and_preserves_the_changed_output() {
         let workspace = tempfile::tempdir().expect("workspace");
@@ -23741,7 +23741,18 @@ theme = \"dark\"
         std::fs::write(&changed, b"keep this edit").expect("change created output");
 
         let outcome = app.handle_key(ctrl_z_key_event());
-        let target = changed.display().to_string();
+        // Windows names the target in its VPath spelling (`/C/...`, UX-21),
+        // so match the path below the drive there.
+        let target = if cfg!(windows) {
+            changed
+                .strip_prefix(workspace.path().ancestors().last().expect("drive"))
+                .expect("path below the drive")
+                .display()
+                .to_string()
+                .replace('\\', "/")
+        } else {
+            changed.display().to_string()
+        };
         assert!(
             matches!(
                 outcome,

@@ -1,13 +1,18 @@
 //! Real-filesystem checks for local mutation proofs and private undo backups.
 
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", windows))]
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use std::ffi::OsString;
 use std::fs;
-use std::io::{BufRead, Read, Seek, SeekFrom, Write};
+#[cfg(unix)]
+use std::io::BufRead;
+use std::io::{Read, Seek, SeekFrom, Write};
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
+#[cfg(unix)]
 use std::path::PathBuf;
+#[cfg(unix)]
 use std::process::{Command, Stdio};
 use std::sync::{mpsc, Arc, Barrier};
 use std::thread;
@@ -2137,9 +2142,55 @@ fn changed_backup_directory_shape_is_public_and_never_restored() {
 #[test]
 fn local_capabilities_match_the_stable_identity_platform_contract() {
     let provider = LocalProvider::new(std::path::PathBuf::from("unused-capability-root"));
-    let expected = cfg!(target_os = "linux");
+    let expected = cfg!(any(target_os = "linux", windows));
 
     assert_eq!(provider.capabilities().strong_mutation_proof, expected);
+    assert_eq!(provider.capabilities().undo_backup, expected);
+}
+
+/// UX-03: Windows NTFS identity is volume serial + file ID (ADR-0150). The
+/// provider names its namespace by the root's identity, a rename keeps a
+/// file's relocation token and proof-relevant identity, and the ARCHIVE bit
+/// NTFS sets on rename does not make a quarantined entry look changed.
+#[cfg(windows)]
+#[test]
+fn windows_ntfs_identity_backs_undo_proofs_and_relocation_tokens() {
+    let (provider, dir) = provider();
+    let namespace = provider
+        .stable_undo_identity()
+        .expect("a bound NTFS root names its namespace");
+    assert!(namespace.starts_with("local-windows-v1:"), "{namespace}");
+
+    let path = vp("/moved.txt");
+    write_file(&provider, &path, b"bytes");
+    let token = provider
+        .capture_relocation_identity(&path)
+        .expect("NTFS relocation token");
+    assert!(token.starts_with("local-windows-fileid-v1:"), "{token}");
+    fs::rename(dir.path().join("moved.txt"), dir.path().join("renamed.txt")).expect("rename");
+    assert_eq!(
+        provider
+            .capture_relocation_identity(&vp("/renamed.txt"))
+            .expect("token after rename"),
+        token
+    );
+
+    let created = vp("/created.txt");
+    write_file(&provider, &created, b"new");
+    let proof = provider.capture_mutation_proof(&created).expect("proof");
+    assert_eq!(
+        provider
+            .delete_if_proof_matches(&created, DeleteMode::Single, &proof, &tag("ntfs-delete"))
+            .expect("guarded delete through an NTFS quarantine rename"),
+        GuardedDeleteOutcome::Deleted
+    );
+    assert!(!dir.path().join("created.txt").exists());
+}
+
+#[test]
+fn local_capabilities_undo_backup_matches_strong_proof() {
+    let provider = LocalProvider::new(std::path::PathBuf::from("unused-capability-root"));
+    let expected = cfg!(any(target_os = "linux", windows));
     assert_eq!(provider.capabilities().undo_backup, expected);
 }
 
@@ -2154,6 +2205,7 @@ fn global_namespace_lock_creates_no_provider_visible_or_real_artifact() {
     assert!(real_names(&dir).is_empty());
 }
 
+#[cfg(unix)]
 #[derive(Debug, PartialEq, Eq)]
 enum DestructiveAliasEvent {
     Contended,
@@ -2162,6 +2214,7 @@ enum DestructiveAliasEvent {
 
 #[cfg(debug_assertions)]
 #[test]
+#[cfg(unix)]
 fn restore_holds_global_lock_during_deep_backup_validation() {
     let (provider, dir) = provider();
     let deep = dir.path().join("tree/deep");
@@ -2231,6 +2284,7 @@ fn restore_holds_global_lock_during_deep_backup_validation() {
 
 #[cfg(debug_assertions)]
 #[test]
+#[cfg(unix)]
 fn discard_holds_global_lock_through_deep_backup_removal() {
     let (provider, dir) = provider();
     let deep = dir.path().join("tree/deep");
@@ -2420,6 +2474,7 @@ fn partial_recursive_discard_is_durably_retryable() {
 
 #[cfg(debug_assertions)]
 #[test]
+#[cfg(unix)]
 fn cleanup_retry_refuses_and_preserves_a_post_crash_new_file() {
     let (provider, dir) = provider();
     let dest = vp("/manifest-tree");
@@ -2471,6 +2526,7 @@ fn cleanup_retry_refuses_and_preserves_a_post_crash_new_file() {
 }
 
 #[cfg(debug_assertions)]
+#[cfg(unix)]
 fn cleanup_manifest_crash_fixture(
     tag_text: &str,
 ) -> (
@@ -2521,6 +2577,7 @@ fn cleanup_manifest_crash_fixture(
 
 #[cfg(debug_assertions)]
 #[test]
+#[cfg(unix)]
 fn cleanup_retry_refuses_and_preserves_a_staged_same_name_replacement() {
     let (provider, _dir, dest, backup_tag, _alias, alias_path) =
         cleanup_manifest_crash_fixture("manifest-replacement");
@@ -2543,6 +2600,7 @@ fn cleanup_retry_refuses_and_preserves_a_staged_same_name_replacement() {
 
 #[cfg(debug_assertions)]
 #[test]
+#[cfg(unix)]
 fn cleanup_retry_refuses_and_preserves_a_new_nested_tree() {
     let (provider, _dir, dest, backup_tag, _alias, alias_path) =
         cleanup_manifest_crash_fixture("manifest-new-tree");
@@ -2565,6 +2623,7 @@ fn cleanup_retry_refuses_and_preserves_a_new_nested_tree() {
 
 #[cfg(debug_assertions)]
 #[test]
+#[cfg(unix)]
 fn cleanup_retry_refuses_and_preserves_a_symlink_replacement() {
     let (provider, _dir, dest, backup_tag, _alias, alias_path) =
         cleanup_manifest_crash_fixture("manifest-symlink");
@@ -2587,6 +2646,7 @@ fn cleanup_retry_refuses_and_preserves_a_symlink_replacement() {
 
 #[cfg(debug_assertions)]
 #[test]
+#[cfg(unix)]
 fn cleanup_retry_refuses_a_recreated_directory_even_after_inode_reuse() {
     use std::os::unix::fs::MetadataExt;
 
@@ -2653,6 +2713,7 @@ fn cleanup_retry_refuses_a_recreated_directory_even_after_inode_reuse() {
 
 #[cfg(debug_assertions)]
 #[test]
+#[cfg(unix)]
 fn cleanup_ready_directory_refuses_every_replacement_kind_and_preserves_bytes() {
     for replacement_kind in ["directory", "file", "symlink"] {
         let (provider, _dir) = provider();
@@ -2720,6 +2781,7 @@ fn cleanup_ready_directory_refuses_every_replacement_kind_and_preserves_bytes() 
 }
 
 #[test]
+#[cfg(unix)]
 fn descendant_symlink_path_reports_no_strong_local_safety_and_methods_refuse() {
     let (provider, dir) = provider();
     fs::create_dir(dir.path().join("real-parent")).expect("real parent");
@@ -2769,6 +2831,7 @@ fn descendant_symlink_path_reports_no_strong_local_safety_and_methods_refuse() {
 }
 
 #[test]
+#[cfg(unix)]
 fn ordinary_parent_provider_root_alias_and_target_symlink_keep_strong_safety() {
     let real_root = tempfile::tempdir().expect("real root");
     let alias_parent = tempfile::tempdir().expect("root alias parent");
@@ -2805,6 +2868,7 @@ fn ordinary_parent_provider_root_alias_and_target_symlink_keep_strong_safety() {
 }
 
 #[test]
+#[cfg(unix)]
 fn retargeted_ancestor_after_capability_query_refuses_every_strong_mutation() {
     let (provider, dir) = provider();
     fs::create_dir(dir.path().join("parent")).expect("original parent");
@@ -2868,6 +2932,7 @@ fn retargeted_ancestor_after_capability_query_refuses_every_strong_mutation() {
 }
 
 #[test]
+#[cfg(unix)]
 fn descendant_symlink_to_another_device_reports_unsupported_when_available() {
     use std::os::unix::fs::MetadataExt;
 
@@ -2912,6 +2977,7 @@ fn descendant_symlink_to_another_device_reports_unsupported_when_available() {
 }
 
 #[test]
+#[cfg(unix)]
 fn mounted_provider_forwards_local_path_aware_capabilities_and_refusal() {
     let (local, dir) = provider();
     fs::create_dir(dir.path().join("real")).expect("real directory");
@@ -2943,6 +3009,7 @@ fn mounted_provider_forwards_local_path_aware_capabilities_and_refusal() {
 }
 
 #[test]
+#[cfg(unix)]
 fn descendant_symlink_to_an_outside_target_is_unsupported_for_strong_undo() {
     let root = tempfile::tempdir().expect("provider root");
     let outside = tempfile::tempdir().expect("outside target");
@@ -2971,6 +3038,7 @@ fn descendant_symlink_to_an_outside_target_is_unsupported_for_strong_undo() {
 }
 
 #[test]
+#[cfg(unix)]
 fn streamed_and_fast_copy_publish_through_descendant_alias_without_strong_proof() {
     let (provider, dir) = provider();
     fs::create_dir(dir.path().join("real")).expect("real directory");
@@ -3051,6 +3119,7 @@ fn direct_restore_and_discard_do_zero_recovery_directory_visits() {
 
 #[cfg(debug_assertions)]
 #[test]
+#[cfg(unix)]
 fn direct_pair_ignores_an_unreadable_unrelated_recovery_branch() {
     use std::os::unix::fs::PermissionsExt;
 
@@ -3126,6 +3195,7 @@ fn bounded_recovery_refuses_budget_exhaustion_and_preserves_the_pair() {
 
 #[cfg(debug_assertions)]
 #[test]
+#[cfg(unix)]
 fn descendant_symlink_cycle_is_unsupported_without_recovery_scanning() {
     let (provider, dir) = provider();
     std::os::unix::fs::symlink(".", dir.path().join("loop")).expect("root cycle");
@@ -3147,6 +3217,7 @@ fn descendant_symlink_cycle_is_unsupported_without_recovery_scanning() {
 
 #[cfg(debug_assertions)]
 #[test]
+#[cfg(unix)]
 fn scoped_recovery_permission_error_is_typed_and_preserves_everything() {
     use std::os::unix::fs::PermissionsExt;
 
@@ -3199,6 +3270,7 @@ fn scoped_recovery_permission_error_is_typed_and_preserves_everything() {
 
 #[cfg(debug_assertions)]
 #[test]
+#[cfg(unix)]
 fn direct_mountpoint_device_transition_reports_unsupported_and_preserves_data() {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
@@ -3263,6 +3335,7 @@ fn direct_mountpoint_device_transition_reports_unsupported_and_preserves_data() 
 
 #[cfg(debug_assertions)]
 #[test]
+#[cfg(unix)]
 fn descendant_same_device_bind_mount_reports_unsupported_when_available() {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
@@ -3654,7 +3727,7 @@ fn unchanged_recursive_directory_backup_can_be_discarded() {
     assert!(real_names(&dir).is_empty());
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 #[test]
 fn unsupported_local_safety_methods_fail_before_paths_locks_or_recursive_checks() {
     let provider = LocalProvider::new(std::path::PathBuf::from(

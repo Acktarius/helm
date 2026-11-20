@@ -733,9 +733,9 @@ fn a_rename_moves_the_cursor_into_its_new_sort_position_and_up_continues() {
 
 /// UNDO. The global slot restores the original name **and the original
 /// bytes** after a captured-identity rename.
-// Local undo (stash / mutation proofs) is Linux-only; see
+// Local undo (stash / mutation proofs) needs Linux or Windows NTFS identity; see
 // `LocalProvider::strong_path_geometry`.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn undo_after_a_captured_rename_restores_the_original_name_and_bytes() {
     let dir = fixture(&FILES);

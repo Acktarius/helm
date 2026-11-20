@@ -21,7 +21,7 @@ fn read_all(provider: &dyn VfsProvider, path: &VPath) -> Vec<u8> {
         .expect("read published file")
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn local_streamed_write_returns_a_matching_proof_that_a_same_size_edit_invalidates() {
     let root = tempfile::tempdir().expect("temporary local root");
@@ -208,7 +208,7 @@ fn platform_fast_copy_reports_no_proof_without_rereading_the_destination() {
     assert_eq!(read_all(&provider, &dest), bytes);
 }
 
-#[cfg(all(debug_assertions, target_os = "linux"))]
+#[cfg(all(debug_assertions, any(target_os = "linux", windows)))]
 #[test]
 fn local_streamed_proof_opens_and_reads_the_published_path_zero_times() {
     let root = tempfile::tempdir().expect("temporary local root");
@@ -238,7 +238,7 @@ fn local_streamed_proof_opens_and_reads_the_published_path_zero_times() {
     );
 }
 
-#[cfg(all(debug_assertions, target_os = "linux"))]
+#[cfg(all(debug_assertions, any(target_os = "linux", windows)))]
 #[test]
 fn post_publication_edit_never_becomes_the_streamed_proof_or_a_failed_write() {
     let root = tempfile::tempdir().expect("temporary local root");

@@ -1,6 +1,6 @@
 #![allow(clippy::expect_used, clippy::panic)]
-// Linux-only tests use some imports; they idle elsewhere.
-#![cfg_attr(not(target_os = "linux"), allow(unused_imports))]
+// Linux/Windows-only tests use some imports; they idle elsewhere.
+#![cfg_attr(not(any(target_os = "linux", windows)), allow(unused_imports))]
 
 use helm_api::JobId;
 use helm_ops::{
@@ -486,7 +486,7 @@ fn created_tree_removes_its_known_child_before_its_original_empty_directory() {
     assert!(vfs.metadata(&directory).is_err());
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn local_created_tree_proof_returns_to_its_created_state_after_known_children_are_removed() {
     let root = tempfile::tempdir().expect("local provider root");
@@ -680,7 +680,7 @@ fn provider_identity_mismatch_refuses_without_touching_the_created_output() {
     assert_eq!(read_bytes(&vfs, &target), b"keep");
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn local_guard_boundary_never_deletes_a_new_public_occupant() {
     use std::sync::{Arc, Barrier};

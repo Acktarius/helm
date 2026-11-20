@@ -4,8 +4,12 @@
 //! is checked only where it is part of the command's useful status report.
 
 #![allow(clippy::expect_used, clippy::panic)]
-// Most tests here are Linux-only; their helpers and imports idle elsewhere.
-#![cfg_attr(not(target_os = "linux"), allow(unused_imports, dead_code))]
+// Most tests here need Linux or Windows NTFS undo identity; their helpers
+// and imports idle elsewhere.
+#![cfg_attr(
+    not(any(target_os = "linux", windows)),
+    allow(unused_imports, dead_code)
+)]
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -211,7 +215,7 @@ fn permanent_delete_reports_unsupported_and_never_undoes_an_older_copy() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn changed_copied_output_returns_stale_and_preserves_external_bytes() {
     let (dir, queue) = fixture();
     let source = dir.path().join("source.txt");
@@ -291,7 +295,7 @@ fn failed_reverse_job_exits_nonzero_and_remains_queryable_as_failed_work() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn copy_then_undo_removes_output_preserves_source_and_records_reverse_job() {
     let (dir, queue) = fixture();
     let source = dir.path().join("source/report.txt");
@@ -338,7 +342,7 @@ fn copy_then_undo_removes_output_preserves_source_and_records_reverse_job() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn move_then_restart_and_undo_returns_the_entry_to_its_source() {
     let (dir, queue) = fixture();
     let source = dir.path().join("source/report.txt");
@@ -364,7 +368,7 @@ fn move_then_restart_and_undo_returns_the_entry_to_its_source() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn rename_then_undo_restores_the_original_name() {
     let (dir, queue) = fixture();
     let from = dir.path().join("before.txt");
@@ -379,7 +383,7 @@ fn rename_then_undo_restores_the_original_name() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn create_file_and_mkdir_each_undo_through_the_same_global_command() {
     let (dir, queue) = fixture();
     let file = dir.path().join("created.txt");
@@ -412,7 +416,7 @@ fn create_file_and_mkdir_each_undo_through_the_same_global_command() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn overwrite_undo_restores_exact_prior_bytes() {
     let (dir, queue) = fixture();
     let source = dir.path().join("source/report.txt");
@@ -468,7 +472,7 @@ fn supported_trash_receipt_survives_queue_reopen_and_restores_exact_item() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn workspace_multi_rename_persists_receipt_for_later_cli_undo() {
     let (dir, queue) = fixture();
     put(&dir.path().join("alpha.txt"), b"alpha");
@@ -501,6 +505,9 @@ fn workspace_multi_rename_persists_receipt_for_later_cli_undo() {
     assert!(!dir.path().join("beta-2.txt").exists());
 }
 
+// Linux-only for now: the script navigates by row index, and on Windows the
+// second pane does not land in `outbox` (NothingChosen at `file.pack`) — a
+// fixture navigation difference, not an undo-identity one.
 #[test]
 #[cfg(target_os = "linux")]
 fn workspace_pack_persists_receipt_and_undo_removes_the_archive() {
@@ -539,7 +546,7 @@ fn workspace_pack_persists_receipt_and_undo_removes_the_archive() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn occupied_move_source_refuses_and_preserves_both_entries_without_reach_back() {
     let (dir, queue) = fixture();
     let older_source = dir.path().join("older.txt");
@@ -628,7 +635,7 @@ fn trash_without_exact_receipt_is_a_barrier_and_preserves_older_output() {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn partial_original_copy_undoes_only_the_successful_effect() {
     let (dir, queue) = fixture();
     let good = dir.path().join("source/good.txt");

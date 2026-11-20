@@ -15,7 +15,7 @@ use helm_vfs::{
     ZipArchiveProvider,
 };
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 use helm_vfs::LocalProvider;
 
 const COMPLETE_LOOKALIKE: &str = "/.helm-undo-v1.0123456789abcdefabcd";
@@ -177,9 +177,9 @@ fn assert_complete_lookalike_is_public(provider: &dyn VfsProvider) {
         .expect("delete renamed lookalike");
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 #[test]
-fn non_linux_local_provider_reports_strong_undo_unavailable_and_fails_closed() {
+fn local_provider_without_stable_identity_reports_strong_undo_unavailable_and_fails_closed() {
     let root = tempfile::tempdir().expect("temporary local root");
     let provider = LocalProvider::new(root.path().to_path_buf());
     assert_false_and_fail_closed(&provider);

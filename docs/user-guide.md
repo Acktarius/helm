@@ -372,9 +372,9 @@ Helm creates one segment at a time as ordinary New folder jobs, starting each
 after the previous succeeds. It opens the captured destination only after all
 succeed and the capture is still current. Failure, cancellation or a stale pane
 stops the chain and reports created segments; it does not silently roll them back.
-Queue/Undo follow the provider's ordinary support. Native Windows LocalProvider
-currently reports **UndoUnavailable** for these jobs; successful creation does
-not promise Undo on that provider.
+Queue/Undo follow the provider's ordinary support: on Linux and on local
+Windows NTFS volumes these New folder jobs can be undone; elsewhere Undo may be
+unavailable, and successful creation does not promise it.
 
 **Saved remote targets.** Choose a saved connection and a Dynamic target relative
 to its configured root/share, for example `var/log/{yyyy-mm-dd}`. Only date tokens,
@@ -1314,9 +1314,11 @@ Permanent delete and trash that fell back to provider delete are never
 recoverable in Helm. A refusal preserves the current files and does not offer a
 force-overwrite path.
 
-Native Windows move/rename Undo remains unavailable where the provider lacks
-guarded relocation. Native Windows trash must be restored through the **Recycle
-Bin**. The disabled Undo control explains these limits; successful rename or
+On local Windows NTFS volumes, Copy, Move, Rename, Multi-rename, New folder and
+New file can be undone: Helm recognises the exact file by its volume and file ID
+(ADR-0150). Undo stays unavailable on volumes without file IDs (FAT/exFAT,
+network shares) and for moves between volumes. Native Windows trash must be
+restored through the **Recycle Bin**. The disabled Undo control explains these limits; successful rename or
 trash remains successful, and Helm does not substitute weaker safety checks.
 
 ## Archives

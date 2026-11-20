@@ -1,11 +1,11 @@
 #![allow(clippy::expect_used)]
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 use std::fs;
 use std::sync::Arc;
 
 use helm_testkit::FakeVfs;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 use helm_vfs::LocalProvider;
 use helm_vfs::{
     GuardedRelocationOutcome, MountTable, MountedProvider, UndoBackupTag, VPath, VfsError,
@@ -28,7 +28,7 @@ fn write(provider: &dyn VfsProvider, target: &VPath, bytes: &[u8]) {
     writer.finish().expect("publish bytes");
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn local_guarded_relocation_carries_later_file_edits_back_without_overwrite() {
     let root = tempfile::tempdir().expect("provider root");
@@ -54,7 +54,7 @@ fn local_guarded_relocation_carries_later_file_edits_back_without_overwrite() {
     assert!(!root.path().join("moved.txt").exists());
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn local_guarded_relocation_refuses_recreated_source_and_occupied_destination() {
     let root = tempfile::tempdir().expect("provider root");
@@ -97,7 +97,7 @@ fn local_guarded_relocation_refuses_recreated_source_and_occupied_destination() 
     );
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn local_directory_identity_carries_later_nested_edits_back() {
     let root = tempfile::tempdir().expect("provider root");
@@ -122,7 +122,7 @@ fn local_directory_identity_carries_later_nested_edits_back() {
     );
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn local_guarded_relocation_quarantines_before_identity_check_and_rolls_back_races() {
     let root = tempfile::tempdir().expect("provider root");
@@ -161,7 +161,7 @@ fn local_guarded_relocation_quarantines_before_identity_check_and_rolls_back_rac
     assert!(!root.path().join("original.txt").exists());
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn local_guarded_relocation_rolls_back_destination_race_and_preserves_exact_quarantine_on_collision(
 ) {

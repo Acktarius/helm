@@ -155,6 +155,8 @@ pub mod launcher;
 pub mod legacy_text;
 pub mod local_time;
 #[cfg(windows)]
+pub mod namespace_lock;
+#[cfg(windows)]
 pub mod native_copy;
 pub mod native_names;
 pub mod opener;

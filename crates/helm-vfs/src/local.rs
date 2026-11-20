@@ -103,11 +103,11 @@ pub struct LocalProvider {
     mutation_lock: MutationLock,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 const RELOCATE_BEFORE_QUARANTINE: u8 = 0;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 const RELOCATE_AFTER_QUARANTINE: u8 = 1;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 const RELOCATE_BEFORE_PUBLISH: u8 = 2;
 
 pub(crate) struct RootMutationLock {
@@ -181,11 +181,11 @@ fn discard_quarantine_paths(paths: &BackupPaths) -> Result<DiscardQuarantine> {
 const LOCAL_PARALLEL_ITEMS: usize = 8;
 
 /// Recovery is exceptional, but remains bounded even on hostile directory trees.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 const RECOVERY_SCAN_BUDGET: usize = 100_000;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 type PhysicalEntryIdentity = (u64, u64);
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 type PhysicalCandidateKey = (PhysicalEntryIdentity, Option<PhysicalEntryIdentity>);
 
 #[cfg(target_os = "linux")]
@@ -204,7 +204,7 @@ fn path_exists(path: &Path, dest: &VPath) -> Result<bool> {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn consume_recovery_budget(budget: &mut usize, dest: &VPath) -> Result<()> {
     if *budget == 0 {
         return Err(VfsError::InvalidInput {
@@ -285,6 +285,41 @@ fn physical_candidate_key(candidate: &LocatedBackup, dest: &VPath) -> Result<Phy
     ))
 }
 
+#[cfg(windows)]
+fn physical_candidate_key(candidate: &LocatedBackup, dest: &VPath) -> Result<PhysicalCandidateKey> {
+    let identity = |path: &Path| -> Result<PhysicalEntryIdentity> {
+        match crate::local_undo::observe_identity(path).map_err(|err| map_io_error(&err, dest))? {
+            Some((device, inode, _)) => Ok((device, inode)),
+            None => Err(VfsError::Unsupported {
+                op: "local_undo_recovery",
+            }),
+        }
+    };
+    let marker = match &candidate.position {
+        DiscardPosition::Original(_) | DiscardPosition::BackupQuarantined(_) => {
+            &candidate.original.marker
+        }
+        DiscardPosition::Quarantined(_) | DiscardPosition::Cleanup(_) => {
+            &candidate.quarantine.marker
+        }
+    };
+    let backup = match &candidate.position {
+        DiscardPosition::Original(_) => Some(&candidate.original.backup),
+        DiscardPosition::BackupQuarantined(_) | DiscardPosition::Quarantined(_) => {
+            Some(&candidate.quarantine.backup)
+        }
+        DiscardPosition::Cleanup(cleanup) if cleanup.backup_present => {
+            Some(&candidate.quarantine.backup)
+        }
+        DiscardPosition::Cleanup(_) => None,
+    };
+    let backup_identity = match backup {
+        Some(path) => Some(identity(path)?),
+        None => None,
+    };
+    Ok((identity(marker)?, backup_identity))
+}
+
 pub(crate) struct BoundRoot {
     #[cfg(target_os = "linux")]
     _descriptor: fs::File,
@@ -294,11 +329,24 @@ pub(crate) struct BoundRoot {
     accepted_directory: RootIdentity,
     #[cfg(target_os = "linux")]
     accepted_mount_id: Option<u64>,
+    /// Held without delete sharing, so the root cannot be renamed or
+    /// removed while bound; NTFS also refuses to rename an ancestor of an
+    /// open handle, which pins the whole textual path.
+    #[cfg(windows)]
+    _handle: fs::File,
+    #[cfg(windows)]
+    accepted_entry: RootIdentity,
+    #[cfg(windows)]
+    accepted_directory: RootIdentity,
+    /// Only NTFS keeps a file ID stable across rename and unique while the
+    /// file lives; FAT/exFAT derive it from the directory entry position.
+    #[cfg(windows)]
+    ntfs: bool,
     textual_root: PathBuf,
     base: PathBuf,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct RootIdentity {
     device: u64,
@@ -309,7 +357,7 @@ struct RootIdentity {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum StrongPathGeometry {
     Stable,
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    #[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
     Missing,
     Unsupported,
 }
@@ -460,6 +508,47 @@ fn relocation_identity_text(token: [u8; 16]) -> String {
     format!("local-linux-xattr-v1:{encoded}")
 }
 
+/// The entry's current relocation token, or `None` when it carries none.
+#[cfg(target_os = "linux")]
+fn current_relocation_identity(path: &Path, vpath: &VPath) -> Result<Option<String>> {
+    Ok(read_relocation_identity(path, vpath)?.map(relocation_identity_text))
+}
+
+/// NTFS keeps a file ID across a same-volume rename and never reuses it with
+/// the same creation time, so the token is intrinsic: volume serial, 128-bit
+/// file ID and creation time, read without following a final link. Content
+/// changes keep it; a replacement (a new object under the name) does not.
+#[cfg(windows)]
+fn current_relocation_identity(path: &Path, vpath: &VPath) -> Result<Option<String>> {
+    match helm_platform::fs_no_follow::entry_identity(path) {
+        Ok([volume, low, high, birth]) => Ok(Some(format!(
+            "local-windows-fileid-v1:{volume:016x}:{high:016x}{low:016x}:{birth:016x}"
+        ))),
+        Err(error) if error.kind() == io::ErrorKind::Unsupported => Err(VfsError::Unsupported {
+            op: "capture_relocation_identity",
+        }),
+        Err(error) => Err(map_io_error(&error, vpath)),
+    }
+}
+
+#[cfg(windows)]
+fn windows_root_identity(path: &Path, follow: bool) -> Option<RootIdentity> {
+    crate::local_undo::node_identity(path, follow).map(|(device, inode, mode)| RootIdentity {
+        device,
+        inode,
+        mode,
+    })
+}
+
+/// `FILE_ATTRIBUTE_DIRECTORY` set and `FILE_ATTRIBUTE_REPARSE_POINT` clear:
+/// a plain directory, not a junction, mount point or symlink.
+#[cfg(windows)]
+fn windows_plain_directory(mode: u32) -> bool {
+    const DIRECTORY: u32 = 0x10;
+    const REPARSE_POINT: u32 = 0x400;
+    mode & DIRECTORY != 0 && mode & REPARSE_POINT == 0
+}
+
 impl BoundRoot {
     pub(crate) fn open(root: &Path) -> Result<Self> {
         #[cfg(target_os = "linux")]
@@ -513,7 +602,50 @@ impl BoundRoot {
                 base,
             })
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+
+            let cannot_bind = |err: io::Error| VfsError::Io {
+                message: format!("cannot bind local provider root {}: {err}", root.display()),
+            };
+            let accepted_entry = windows_root_identity(root, false).ok_or_else(|| {
+                cannot_bind(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "the root has no stable identity",
+                ))
+            })?;
+            // FILE_SHARE_READ | FILE_SHARE_WRITE, deliberately not
+            // FILE_SHARE_DELETE; FILE_FLAG_BACKUP_SEMANTICS opens a directory.
+            let handle = fs::OpenOptions::new()
+                .access_mode(0x80) // FILE_READ_ATTRIBUTES
+                .share_mode(0x1 | 0x2)
+                .custom_flags(0x0200_0000)
+                .open(root)
+                .map_err(cannot_bind)?;
+            let accepted = windows_root_identity(root, true).ok_or_else(|| {
+                cannot_bind(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "the root has no stable identity",
+                ))
+            })?;
+            if accepted.mode & 0x10 == 0 {
+                return Err(VfsError::NotADirectory {
+                    path: root.display().to_string(),
+                });
+            }
+            let ntfs = helm_platform::fs_no_follow::volume_file_system(&handle)
+                .is_ok_and(|name| name == "NTFS");
+            Ok(Self {
+                _handle: handle,
+                accepted_entry,
+                accepted_directory: accepted,
+                ntfs,
+                textual_root: root.to_path_buf(),
+                base: root.to_path_buf(),
+            })
+        }
+        #[cfg(not(any(target_os = "linux", windows)))]
         {
             Ok(Self {
                 textual_root: root.to_path_buf(),
@@ -556,7 +688,20 @@ impl BoundRoot {
                 });
             }
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(windows)]
+        {
+            if windows_root_identity(&self.textual_root, false) != Some(self.accepted_entry)
+                || windows_root_identity(&self.textual_root, true) != Some(self.accepted_directory)
+            {
+                return Err(VfsError::InvalidInput {
+                    message: format!(
+                        "local provider root {} changed while waiting for the mutation lock",
+                        self.textual_root.display()
+                    ),
+                });
+            }
+        }
+        #[cfg(not(any(target_os = "linux", windows)))]
         let _ = &self.textual_root;
         Ok(())
     }
@@ -589,7 +734,32 @@ impl BoundRoot {
             }
             StrongPathGeometry::Stable
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(windows)]
+        {
+            if !self.ntfs || !windows_plain_directory(self.accepted_directory.mode) {
+                return StrongPathGeometry::Unsupported;
+            }
+            let mut current = self.base.clone();
+            for segment in path
+                .segments()
+                .iter()
+                .take(path.segments().len().saturating_sub(1))
+            {
+                current.push(segment.as_os_str());
+                match crate::local_undo::observe_identity(&current) {
+                    Ok(Some((device, _, mode)))
+                        if windows_plain_directory(mode)
+                            && device == self.accepted_directory.device => {}
+                    Ok(_) => return StrongPathGeometry::Unsupported,
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                        return StrongPathGeometry::Missing;
+                    }
+                    Err(_) => return StrongPathGeometry::Unsupported,
+                }
+            }
+            StrongPathGeometry::Stable
+        }
+        #[cfg(not(any(target_os = "linux", windows)))]
         {
             let _ = path;
             StrongPathGeometry::Unsupported
@@ -633,7 +803,10 @@ impl RootMutationLock {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = hook;
     }
 
-    #[cfg(all(debug_assertions, any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(
+        debug_assertions,
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
     fn report_contention(&self) {
         if let Some(hook) = self
             .contention_hook
@@ -650,6 +823,8 @@ pub(crate) struct MutationGuard<'a> {
     _thread_guard: MutexGuard<'a, ()>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     _namespace_anchor: fs::File,
+    #[cfg(windows)]
+    _namespace_lock: helm_platform::namespace_lock::NamespaceLock,
     #[cfg(debug_assertions)]
     _work_scope: MutationWorkScope,
 }
@@ -689,10 +864,20 @@ pub(crate) fn acquire_mutation_lock(lock: &RootMutationLock) -> Result<MutationG
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let namespace_anchor = lock_local_namespace(lock)?;
+    #[cfg(windows)]
+    let namespace_lock = helm_platform::namespace_lock::acquire(|| {
+        #[cfg(debug_assertions)]
+        lock.report_contention();
+    })
+    .map_err(|error| VfsError::Io {
+        message: format!("cannot acquire Helm local namespace lock: {error}"),
+    })?;
     Ok(MutationGuard {
         _thread_guard: thread_guard,
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         _namespace_anchor: namespace_anchor,
+        #[cfg(windows)]
+        _namespace_lock: namespace_lock,
         #[cfg(debug_assertions)]
         _work_scope: MutationWorkScope::enter(),
     })
@@ -937,7 +1122,7 @@ impl LocalProvider {
         self.delete_if_proof_matches_prevalidated(&bound_root, path, proof, tag, hook)
     }
 
-    #[cfg(all(debug_assertions, target_os = "linux"))]
+    #[cfg(all(debug_assertions, any(target_os = "linux", windows)))]
     #[doc(hidden)]
     pub fn relocate_if_identity_matches_with_test_hook(
         &self,
@@ -950,7 +1135,7 @@ impl LocalProvider {
         self.relocate_if_identity_matches_impl(from, to, identity, guard_tag, hook)
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     fn relocate_if_identity_matches_impl(
         &self,
         from: &VPath,
@@ -997,10 +1182,8 @@ impl LocalProvider {
                 error,
             ));
         }
-        let matches = match read_relocation_identity(&quarantine, from) {
-            Ok(current) => {
-                current.is_some_and(|current| relocation_identity_text(current) == identity)
-            }
+        let matches = match current_relocation_identity(&quarantine, from) {
+            Ok(current) => current.is_some_and(|current| current == identity),
             Err(error) => {
                 return Err(self.rollback_relocation_quarantine(
                     &quarantine,
@@ -1056,7 +1239,7 @@ impl LocalProvider {
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     fn rollback_relocation_quarantine(
         &self,
         quarantine: &Path,
@@ -1639,7 +1822,80 @@ impl LocalProvider {
         Ok(matches)
     }
 
-    #[cfg(not(target_os = "linux"))]
+    /// Windows recovery: the backup was not where its destination says, so
+    /// look for its exact marker anywhere under the bound root, on the root's
+    /// volume, never through a junction or link, within the same budget as
+    /// Linux. Physical entries are de-duplicated by volume serial + file ID.
+    #[cfg(windows)]
+    fn collect_recovery_candidates(
+        &self,
+        bound_root: &BoundRoot,
+        dest: &VPath,
+        logical: &BackupPaths,
+        original_name: &OsStr,
+        quarantine_name: &OsStr,
+    ) -> Result<Vec<LocatedBackup>> {
+        use std::collections::HashSet;
+
+        let root = bound_root.resolve(&VPath::root())?;
+        let device = bound_root.accepted_directory.device;
+        let mut budget = {
+            #[cfg(debug_assertions)]
+            {
+                crate::local_undo::recovery_budget_override().unwrap_or(RECOVERY_SCAN_BUDGET)
+            }
+            #[cfg(not(debug_assertions))]
+            {
+                RECOVERY_SCAN_BUDGET
+            }
+        };
+        let mut visited = HashSet::new();
+        let mut physical_candidates = HashSet::new();
+        let mut matches = Vec::new();
+        let mut stack = vec![root];
+        while let Some(directory) = stack.pop() {
+            consume_recovery_budget(&mut budget, dest)?;
+            let Some((dir_device, dir_inode, dir_mode)) =
+                crate::local_undo::observe_identity(&directory)
+                    .map_err(|err| map_io_error(&err, dest))?
+            else {
+                continue;
+            };
+            if dir_device != device
+                || !windows_plain_directory(dir_mode)
+                || !visited.insert((dir_device, dir_inode))
+            {
+                continue;
+            }
+            #[cfg(debug_assertions)]
+            crate::local_undo::record_recovery_directory_visit();
+            let entries = fs::read_dir(&directory).map_err(|err| map_io_error(&err, dest))?;
+            for entry in entries {
+                consume_recovery_budget(&mut budget, dest)?;
+                let entry = entry.map_err(|err| map_io_error(&err, dest))?;
+                let path = entry.path();
+                let file_type = entry.file_type().map_err(|err| map_io_error(&err, dest))?;
+                if file_type.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                if entry.file_name() != original_name && entry.file_name() != quarantine_name {
+                    continue;
+                }
+                if let Some(candidate) =
+                    self.located_candidate_at(logical, &path, original_name, dest)?
+                {
+                    let key = physical_candidate_key(&candidate, dest)?;
+                    if physical_candidates.insert(key) {
+                        matches.push(candidate);
+                    }
+                }
+            }
+        }
+        Ok(matches)
+    }
+
+    #[cfg(not(any(target_os = "linux", windows)))]
     fn collect_recovery_candidates(
         &self,
         _bound_root: &BoundRoot,
@@ -1964,7 +2220,19 @@ impl VfsProvider for LocalProvider {
                 identity.device, identity.inode, identity.mode
             ))
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(windows)]
+        {
+            let bound = BoundRoot::open(&self.root).ok()?;
+            if !bound.ntfs {
+                return None;
+            }
+            let identity = bound.accepted_directory;
+            Some(format!(
+                "local-windows-v1:{:016x}:{:016x}:{:08x}",
+                identity.device, identity.inode, identity.mode
+            ))
+        }
+        #[cfg(not(any(target_os = "linux", windows)))]
         {
             None
         }
@@ -2011,8 +2279,9 @@ impl VfsProvider for LocalProvider {
             // implemented (linux/macos/windows).
             fast_copy: cfg!(any(target_os = "linux", target_os = "macos", windows)),
             // Linux strong paths stay bound to an accepted root descriptor
-            // through `/proc/self/fd`. macOS and Windows remain ordinary local
-            // providers but do not claim undo safety without that binding.
+            // through `/proc/self/fd`; Windows holds the root open without
+            // delete sharing and proves identity by volume serial + file ID
+            // (ADR-0150). macOS does not claim undo safety without a binding.
             strong_mutation_proof: crate::local_undo::stable_identity_supported(),
             undo_backup: crate::local_undo::stable_identity_supported()
                 && helm_platform::rename_no_replace_supported(),
@@ -2353,7 +2622,19 @@ impl VfsProvider for LocalProvider {
             bound_root.require_strong_path(path, "capture_relocation_identity", false)?;
             Ok(identity)
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(windows)]
+        {
+            let bound_root =
+                self.bind_strong_path(path, "capture_relocation_identity", false, false)?;
+            let identity = current_relocation_identity(&bound_root.resolve(path)?, path)?.ok_or(
+                VfsError::Unsupported {
+                    op: "capture_relocation_identity",
+                },
+            )?;
+            bound_root.require_strong_path(path, "capture_relocation_identity", false)?;
+            Ok(identity)
+        }
+        #[cfg(not(any(target_os = "linux", windows)))]
         {
             let _ = path;
             Err(VfsError::Unsupported {
@@ -2399,12 +2680,12 @@ impl VfsProvider for LocalProvider {
         identity: &str,
         guard_tag: &UndoBackupTag,
     ) -> Result<GuardedRelocationOutcome> {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         {
             let mut no_hook = |_| Ok(());
             self.relocate_if_identity_matches_impl(from, to, identity, guard_tag, &mut no_hook)
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", windows)))]
         {
             let _ = (from, to, identity, guard_tag);
             Err(VfsError::Unsupported {
@@ -2428,7 +2709,21 @@ impl VfsProvider for LocalProvider {
                     .and_then(|path| read_relocation_identity(&path, from).ok().flatten())
                     .is_some()
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(windows)]
+        {
+            let Ok(bound_root) = self.bind_root() else {
+                return false;
+            };
+            helm_platform::rename_no_replace_supported()
+                && bound_root.strong_path_supported(from)
+                && bound_root.strong_path_supported(to)
+                && bound_root
+                    .resolve(from)
+                    .ok()
+                    .and_then(|path| current_relocation_identity(&path, from).ok().flatten())
+                    .is_some()
+        }
+        #[cfg(not(any(target_os = "linux", windows)))]
         {
             let _ = (from, to);
             false

@@ -90,11 +90,12 @@ fn local_provider_passes_the_write_side_conformance_suite() {
     let report = conformance::run(&under_test);
 
     // Every capability is implemented, so every case must actually run —
-    // except strong undo, which `LocalProvider` only offers on Linux.
+    // except strong undo, which `LocalProvider` offers only on Linux and
+    // Windows (ADR-0150).
     // `assert_conformant_with_skips` refuses any other skip as well as a
     // failure, which is what stops this from passing by quietly covering less
     // than `FakeVfs` does.
-    let expected_skips: &[&str] = if cfg!(target_os = "linux") {
+    let expected_skips: &[&str] = if cfg!(any(target_os = "linux", windows)) {
         &[]
     } else {
         NON_LINUX_UNDO_SKIPS

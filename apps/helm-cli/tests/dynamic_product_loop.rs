@@ -763,7 +763,7 @@ fn confirmed_missing_creation_runs_ordered_ordinary_jobs_and_normal_provider_und
     let undo = cli.query(json!("Undo"))["Undo"].clone();
     assert_eq!(undo["source_job_id"], created.last().unwrap()["job"]);
     assert_eq!(undo["operation_label"], "mkdir");
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     {
         assert_eq!(undo["state"], "Ready", "{undo}");
         cli.send("exec file.undo");
@@ -778,9 +778,9 @@ fn confirmed_missing_creation_runs_ordered_ordinary_jobs_and_normal_provider_und
             "earlier Mkdir is retained"
         );
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
-        // F100: native Windows LocalProvider does not supply strong mutation proof.
+        // F100: a LocalProvider without stable identity supplies no strong proof.
         assert_eq!(
             undo["state"], "Unavailable",
             "normal provider policy: {undo}"

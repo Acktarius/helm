@@ -1,8 +1,8 @@
 //! Queue-level execution of one durable global undo receipt.
 
 #![allow(clippy::expect_used, clippy::panic)]
-// Linux-only tests use some imports; they idle elsewhere.
-#![cfg_attr(not(target_os = "linux"), allow(unused_imports))]
+// Linux/Windows-only tests use some imports; they idle elsewhere.
+#![cfg_attr(not(any(target_os = "linux", windows)), allow(unused_imports))]
 
 use std::sync::{Arc, Barrier, Mutex};
 use std::time::Duration;
@@ -24,7 +24,7 @@ fn path(value: &str) -> VPath {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn durable_local_copy_earns_a_proof_and_can_be_undone() {
     let root = tempfile::tempdir().expect("local root");
     std::fs::write(root.path().join("source.txt"), b"copied bytes").expect("source");
@@ -154,7 +154,7 @@ fn replace_bytes(provider: &dyn VfsProvider, target: &VPath, bytes: &[u8]) {
 }
 
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn changing_the_live_mount_map_disables_existing_and_new_undo() {
     let queue = tempfile::tempdir().expect("queue directory");
     let original_root = tempfile::tempdir().expect("original root");
@@ -480,9 +480,9 @@ fn concurrent_undo_callers_submit_the_ready_receipt_once() {
     assert!(vfs.metadata(&path("/once.txt")).is_err());
 }
 
-// Strong local undo (stash / mutation proofs) is Linux-only; see
+// Strong local undo (stash / mutation proofs) needs Linux or Windows NTFS; see
 // `LocalProvider::strong_path_geometry`.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn one_mixed_receipt_runs_every_guarded_inverse_in_reverse_order() {
     let root = tempfile::tempdir().expect("provider root");
@@ -524,7 +524,11 @@ fn one_mixed_receipt_runs_every_guarded_inverse_in_reverse_order() {
         .expect("stash lookalike");
 
     let trash = Arc::new(FakeTrash::new());
-    let trash_path = root.path().join("trashed.txt");
+    // The receipt must name the path the provider projects (verbatim
+    // extended-length form on Windows), exactly as a real trash job records it.
+    let trash_path = provider
+        .to_os_path(&path("/trashed.txt"))
+        .expect("trash os path");
     std::fs::write(&trash_path, b"trashed bytes").expect("seed trash");
     let trash_receipt = match trash.move_to_trash(&trash_path).expect("trash fixture") {
         TrashMoveOutcome::Restorable(receipt) => receipt,
