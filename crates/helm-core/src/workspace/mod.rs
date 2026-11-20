@@ -416,7 +416,7 @@ pub struct Workspace {
     /// Outstanding `select.toggle_size` jobs, keyed by the tab they were
     /// started against. [`navigation::navigate_tab`] removes a tab's entry
     /// on every navigation, and [`cursor::Workspace::active_tab_mut`] on a
-    /// reconciled `Rescan`, dropping the handle and cancelling the job —
+    /// reconciled `Rescan`, dropping the handle and cancelling its jobs —
     /// see [`selection::SizeJobHandle`]'s doc comment.
     size_jobs: HashMap<TabId, selection::SizeJobHandle>,
     /// Source of `now()` for every session this workspace opens

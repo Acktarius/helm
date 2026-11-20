@@ -47,11 +47,12 @@
 //! [`Workspace::size_jobs`], keyed by [`TabId`]; [`super::navigation::navigate_tab`]
 //! — the single choke point every navigation (enter/parent/root/refresh/
 //! swap/history/open-in-other-pane) funnels through — drops that tab's
-//! entry on every call, which is what cancels a job whose tab has navigated
-//! away (dropping [`SizeJobHandle`] sets its shared cancel flag). Starting a
-//! second job on the same tab before the first finishes implicitly cancels
-//! the first too (`HashMap::insert` drops the old value), which is a free
-//! consequence of the same mechanism, not a separately tested requirement.
+//! entry on every call, which is what cancels every job whose tab has
+//! navigated away (dropping [`SizeJobHandle`] sets all of its cancel flags).
+//! Starting a second job on the same tab — `Space` on another folder while
+//! the first is still being walked — ADDS to the tab's handle and leaves the
+//! first job running (UX-04 follow-up: replacing it used to cancel the first
+//! folder's walk, which then stayed "unknown size" forever).
 //!
 //! # Rescan and the directory-size job (watch follow-up; id-aliasing hazard
 //! closed by the group-7 fix round)
@@ -95,23 +96,36 @@ enum KeyboardRangeTarget {
     Last,
 }
 
-/// Handle to a live, cancellable `select.toggle_size` job. Dropping it sets
-/// its shared cancel flag, which [`crate::selection::compute_dir_size`]
-/// polls between directory listings and once per entry — see the module
-/// docs for who drops this and when.
+/// Handle to a tab's live, cancellable `select.toggle_size` jobs — one
+/// cancel flag per folder being sized. Dropping it sets every flag, which
+/// [`crate::selection::compute_dir_size`] polls between directory listings
+/// and once per entry — see the module docs for who drops this and when.
 pub(super) struct SizeJobHandle {
-    cancel: Arc<AtomicBool>,
+    cancels: Vec<Arc<AtomicBool>>,
 }
 
 impl SizeJobHandle {
     pub(super) fn new(cancel: Arc<AtomicBool>) -> Self {
-        Self { cancel }
+        Self {
+            cancels: vec![cancel],
+        }
+    }
+
+    /// Add another job to this tab's set (UX-04 follow-up: a second folder
+    /// sized in the same tab must not cancel the first). Flags whose job
+    /// already finished — the walk thread dropped its clone — are pruned
+    /// here, so the set holds only jobs still running.
+    pub(super) fn push(&mut self, cancel: Arc<AtomicBool>) {
+        self.cancels.retain(|flag| Arc::strong_count(flag) > 1);
+        self.cancels.push(cancel);
     }
 }
 
 impl Drop for SizeJobHandle {
     fn drop(&mut self) {
-        self.cancel.store(true, Ordering::SeqCst);
+        for cancel in &self.cancels {
+            cancel.store(true, Ordering::SeqCst);
+        }
     }
 }
 
@@ -881,7 +895,14 @@ impl Workspace {
                 size_handle.apply(id, size);
             }
         });
-        self.size_jobs.insert(tab_id, SizeJobHandle::new(cancel));
+        // Another folder's walk in this tab keeps running: jobs are added
+        // to the tab's set, never replace it.
+        match self.size_jobs.get_mut(&tab_id) {
+            Some(jobs) => jobs.push(cancel),
+            None => {
+                self.size_jobs.insert(tab_id, SizeJobHandle::new(cancel));
+            }
+        }
 
         Ok(())
     }
@@ -2057,6 +2078,61 @@ mod tests {
             ),
             "the computed size must become queryable even though its event was never consumed"
         );
+    }
+
+    /// UX-04 follow-up: `Space` on a second folder while the first folder's
+    /// walk is still running must not cancel the first one. The first walk
+    /// is held on the gate while the second job starts, then released; both
+    /// totals must land. Before the fix the second job's handle replaced the
+    /// first in `size_jobs`, which dropped (and so cancelled) it — the first
+    /// folder stayed "unknown size" forever.
+    #[test]
+    fn a_second_toggle_size_in_the_same_tab_keeps_the_first_job_running() {
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .dir("/a/big")
+            .file("/a/big/x.txt", 3)
+            .file("/a/big/y.txt", 4)
+            .dir("/a/small")
+            .file("/a/small/z.txt", 5)
+            .build();
+        let (mut ws, gate_tx) = gated_workspace("/a", "/a", "/a/big", vfs);
+        let id_of = |ws: &Workspace| {
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .cursor()
+                .expect("cursor set")
+        };
+        cursor_to_name(&mut ws, "big");
+        let big_id = id_of(&ws);
+        ws.toggle_selection_and_size().expect("size big");
+        cursor_to_name(&mut ws, "small");
+        let small_id = id_of(&ws);
+        ws.toggle_selection_and_size().expect("size small");
+        gate_tx.send(()).expect("release the gate");
+
+        let sized = |ws: &Workspace, id| {
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session()
+                .entry(id)
+                .filter(|row| row.dir_size_computed)
+                .map(|row| row.size)
+        };
+        assert!(
+            wait_for(
+                || sized(&ws, big_id) == Some(7) && sized(&ws, small_id) == Some(5),
+                Duration::from_secs(5),
+            ),
+            "both folders must get their computed size (big = {:?}, small = {:?})",
+            sized(&ws, big_id),
+            sized(&ws, small_id),
+        );
+        assert_eq!(selected_names(&ws).len(), 2, "both folders stay marked");
     }
 
     /// The mutation-testing guard the group brief calls out by name: a
