@@ -888,9 +888,7 @@ impl Workspace {
             remote_locations: HashMap::new(),
             remote_route_identities: HashMap::new(),
             credentials: Arc::new(helm_platform::credentials::OsKeychain),
-            sftp_connector: Arc::new(connection_attempts::StubSftpConnector::new(
-                connection_attempts::StubSftpConnector::connect,
-            )),
+            sftp_connector: Arc::new(connection_attempts::StubSftpConnector::production()),
             discovery: Arc::new(helm_platform::discovery::LanDiscoveryProbe::new()),
             smb_network: Arc::new(helm_platform::smb_network::OsSmbNetwork::new()),
             share_browses: Default::default(),

@@ -532,10 +532,11 @@ fn saved_sftp_connections_connect_routes_through_the_coordinator() {
     );
 
     // A missing credential is still the typed refusal, and it comes from the
-    // same coordinator route rather than a second code path.
+    // same coordinator route rather than a second code path. The host must be
+    // one that answers: an unreachable host fails as itself first (NW10).
     let miss_dir = tempfile::tempdir().expect("tmpdir");
     let miss_store = ConnectionStore::at(miss_dir.path().join("connections.toml"));
-    saved_sftp(&miss_store, "no-secret", "127.0.0.1", 2222, "nobody");
+    saved_sftp(&miss_store, "no-secret", &host, port, "nobody");
     let mut miss_ws = Workspace::new(fake_mounts(), vp("/"), vp("/")).expect("workspace");
     miss_ws.set_credential_store(Arc::new(FakeCredentialStore::new()));
     miss_ws.set_connection_store(miss_store);
@@ -550,7 +551,7 @@ fn saved_sftp_connections_connect_routes_through_the_coordinator() {
         matches!(
             &error,
             CoreError::CredentialMissing(account)
-                if account == &sftp_account("nobody", "127.0.0.1", 2222)
+                if account == &sftp_account("nobody", &host, port)
         ),
         "a missing credential stays typed, got {error:?}"
     );
@@ -561,7 +562,7 @@ fn saved_sftp_connections_connect_routes_through_the_coordinator() {
             .iter()
             .any(|attempt| {
                 attempt.endpoint.kind == ConnectionAttemptKind::Sftp
-                    && attempt.endpoint.host == "127.0.0.1"
+                    && attempt.endpoint.host == host
             }),
         "the typed refusal is a coordinator attempt too"
     );

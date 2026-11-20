@@ -2280,6 +2280,9 @@ pub(crate) struct StubSftpConnector(
             + Send
             + Sync,
     >,
+    /// The host check run before a password is asked for. A wrapped test
+    /// connect has no server to check, so only production verifies.
+    fn(&SftpConnectOptions) -> helm_vfs::Result<()>,
 );
 
 impl std::fmt::Debug for StubSftpConnector {
@@ -2298,13 +2301,23 @@ impl StubSftpConnector {
     }
 
     /// Wrap any connect function of the same shape.
+    #[cfg(test)]
     pub(crate) fn new(
         connect: impl Fn(SftpConnectOptions) -> helm_vfs::Result<Box<dyn VfsProvider + Send + Sync>>
             + Send
             + Sync
             + 'static,
     ) -> Self {
-        Self(Arc::new(connect))
+        Self(Arc::new(connect), |_| Ok(()))
+    }
+
+    /// The production connector: a real connect and a real host check.
+    pub(crate) fn production() -> Self {
+        Self(Arc::new(Self::connect), helm_vfs::verify_sftp_host)
+    }
+
+    fn verify_host(&self, options: &SftpConnectOptions) -> helm_vfs::Result<()> {
+        (self.1)(options)
     }
 
     fn connect_with(
@@ -3240,6 +3253,15 @@ fn run_attempt(
                 match credentials.get(SFTP_SERVICE, &account) {
                     Ok(secret) => options.password = secret,
                     Err(helm_platform::credentials::CredentialError::NotFound { .. }) => {
+                        // Nothing to sign in with yet: make sure the host
+                        // answers and its key is trusted before asking for a
+                        // password (review 2026-11-19, NW10).
+                        if let Err(err) = sftp.verify_host(&options) {
+                            finish(AttemptDone::Failed(
+                                ConnectionAttemptFailure::ProviderTyped(err),
+                            ));
+                            return;
+                        }
                         stage(ConnectionAttemptStage::CredentialsRequired);
                         finish(AttemptDone::Failed(
                             ConnectionAttemptFailure::CredentialsRequired {
@@ -6865,6 +6887,53 @@ mod tests {
         assert!(
             err.to_string().contains("no shortcut"),
             "the refusal must name the missing save intent: {err}"
+        );
+    }
+
+    /// NW10 (review 2026-11-19): with no credential, the host is checked
+    /// before a password is asked for. A dead address fails as itself; only a
+    /// host that answers reaches the sign-in request.
+    #[test]
+    fn connection_attempt_checks_the_host_before_asking_for_a_password() {
+        let server = helm_vfs::sftp_fixture::FixtureServer::start(&[]);
+        let host = server.addr().ip().to_string();
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")
+            .expect("bind")
+            .local_addr()
+            .expect("addr")
+            .port();
+        let mut ws = empty_workspace();
+        ws.set_credential_store(Arc::new(FakeCredentialStore::new()));
+
+        ws.begin_connection_attempt(sftp_args(31, &host, closed, FIXTURE_USER, ""))
+            .expect("admitted");
+        ws.begin_connection_attempt(sftp_args(32, &host, server.addr().port(), FIXTURE_USER, ""))
+            .expect("admitted");
+        ws.settle_pending_attempts(Duration::from_secs(10));
+
+        let dead = ws
+            .connection_attempts()
+            .terminal_attempt(31)
+            .expect("terminal");
+        assert!(
+            matches!(
+                dead.connection,
+                Err(ConnectionAttemptFailure::ProviderTyped(_))
+            ),
+            "a host that does not answer is a connection failure, not a sign-in request: {:?}",
+            dead.connection
+        );
+        let live = ws
+            .connection_attempts()
+            .terminal_attempt(32)
+            .expect("terminal");
+        assert!(
+            matches!(
+                live.connection,
+                Err(ConnectionAttemptFailure::CredentialsRequired { .. })
+            ),
+            "a host that answers asks for the password: {:?}",
+            live.connection
         );
     }
 

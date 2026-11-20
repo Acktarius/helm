@@ -1127,7 +1127,33 @@ impl russh::client::Handler for HostKeyHandler {
     }
 }
 
-async fn connect_sftp(opts: SftpConnectOptions) -> Result<SftpSessionState> {
+/// Reach the server and check its host key, without signing in.
+///
+/// Lets a caller that has no credential yet tell "this host does not answer"
+/// or "this key is not trusted" apart from "a password is needed" before it
+/// asks for one (review 2026-11-19, NW10). Honors `accept_new_host_key` the
+/// same way a connect does.
+///
+/// # Errors
+/// The same connect and host-key errors as [`SftpConnection::connect`].
+pub fn verify_sftp_host(opts: &SftpConnectOptions) -> Result<()> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|err| VfsError::Other {
+            message: format!("failed to create SFTP runtime: {err}"),
+        })?;
+    rt.block_on(async {
+        let ssh = ssh_handshake(opts).await?;
+        let _ = ssh
+            .disconnect(russh::Disconnect::ByApplication, "", "en")
+            .await;
+        Ok(())
+    })
+}
+
+/// TCP connect, key exchange and the host-key decision; no authentication.
+async fn ssh_handshake(opts: &SftpConnectOptions) -> Result<russh::client::Handle<HostKeyHandler>> {
     let insecure_accept_any =
         resolve_insecure_accept_any_host_key(opts.insecure_accept_any_host_key)?;
     let host = opts.host.clone();
@@ -1142,12 +1168,18 @@ async fn connect_sftp(opts: SftpConnectOptions) -> Result<SftpSessionState> {
         refusal: Arc::clone(&refusal),
     };
     let config = Arc::new(russh::client::Config::default());
-    let mut ssh = russh::client::connect(config, (opts.host.as_str(), opts.port), handler)
+    russh::client::connect(config, (opts.host.as_str(), opts.port), handler)
         .await
         .map_err(|err| {
             let taken = refusal.lock().unwrap_or_else(|e| e.into_inner()).take();
             map_ssh_connect_err(err, &host, port, taken)
-        })?;
+        })
+}
+
+async fn connect_sftp(opts: SftpConnectOptions) -> Result<SftpSessionState> {
+    let mut ssh = ssh_handshake(&opts).await?;
+    let host = opts.host.clone();
+    let port = opts.port;
 
     let auth = ssh
         .authenticate_password(opts.username, opts.password)
@@ -1843,6 +1875,47 @@ mod tests {
         assert!(
             conn.observe_retry().is_none(),
             "after both waiters settle, the stopped attempt must not still be scheduled"
+        );
+    }
+
+    /// NW10 (review 2026-11-19): the host is checked before any credential is
+    /// asked for, so a dead address or an unknown key is reported as itself.
+    #[test]
+    fn verify_sftp_host_checks_reachability_and_trust_without_signing_in() {
+        let server = crate::sftp_fixture::FixtureServer::start(&[]);
+        let dir = tempfile::tempdir().expect("trust dir");
+        let pinned = dir.path().join("pinned");
+        let empty = dir.path().join("empty");
+        server.write_known_hosts(&pinned);
+        std::fs::write(&empty, b"").expect("empty known_hosts");
+        let opts = |known: &std::path::Path, port: u16| SftpConnectOptions {
+            host: server.addr().ip().to_string(),
+            port,
+            username: "nobody".to_owned(),
+            password: String::new(),
+            remote_root: "/".to_owned(),
+            insecure_accept_any_host_key: false,
+            accept_new_host_key: false,
+            known_hosts_path: Some(known.to_path_buf()),
+        };
+        let port = server.addr().port();
+
+        crate::verify_sftp_host(&opts(&pinned, port)).expect("a trusted, reachable host verifies");
+        assert!(matches!(
+            crate::verify_sftp_host(&opts(&empty, port)),
+            Err(VfsError::HostKeyUntrusted { .. })
+        ));
+
+        // A port nothing listens on: bind, read the port, close.
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")
+            .expect("bind")
+            .local_addr()
+            .expect("addr")
+            .port();
+        let err = crate::verify_sftp_host(&opts(&pinned, closed)).expect_err("nothing answers");
+        assert!(
+            matches!(&err, VfsError::Other { message } if message.contains("connect failed")),
+            "an unreachable host is a connect failure, got {err:?}"
         );
     }
 

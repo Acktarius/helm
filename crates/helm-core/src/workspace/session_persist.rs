@@ -411,9 +411,7 @@ impl Workspace {
             remote_locations: std::collections::HashMap::new(),
             remote_route_identities: std::collections::HashMap::new(),
             credentials: Arc::new(helm_platform::credentials::OsKeychain),
-            sftp_connector: Arc::new(super::connection_attempts::StubSftpConnector::new(
-                super::connection_attempts::StubSftpConnector::connect,
-            )),
+            sftp_connector: Arc::new(super::connection_attempts::StubSftpConnector::production()),
             discovery: Arc::new(helm_platform::discovery::LanDiscoveryProbe::new()),
             smb_network: Arc::new(helm_platform::smb_network::OsSmbNetwork::new()),
             share_browses: Default::default(),

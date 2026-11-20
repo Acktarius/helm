@@ -206,3 +206,14 @@ describe("semantic themes and reduced motion", () => {
     );
   });
 });
+
+describe("NW11 — the connection manager has room for two panes", () => {
+  it("is wider than the shared dialog and gives the form the larger share", () => {
+    expect(css).toMatch(/\.shell-overlay\.connections-overlay\s*\{[^}]*width:\s*min\(56rem,/);
+    expect(css).toMatch(/\.connections-manager\s*\{[^}]*grid-template-columns:\s*minmax\(0, 2fr\) minmax\(0, 3fr\)/);
+  });
+
+  it("puts a saved row's actions on their own line, never beside its text", () => {
+    expect(css).toMatch(/\.connections-overlay \.shell-overlay__row\s*\{[^}]*flex-direction:\s*column/);
+  });
+});

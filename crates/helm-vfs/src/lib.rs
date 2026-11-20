@@ -47,7 +47,8 @@ pub use provider::{
 pub use sftp::SftpProvider;
 pub use sftp_conn::{
     insecure_accept_any_host_key_permitted, reject_insecure_accept_any_host_key_in_production,
-    resolve_insecure_accept_any_host_key, SftpConnectOptions, SftpConnection, SftpReconnectPolicy,
+    resolve_insecure_accept_any_host_key, verify_sftp_host, SftpConnectOptions, SftpConnection,
+    SftpReconnectPolicy,
 };
 pub use vpath::{VPath, VPathError};
 

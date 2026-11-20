@@ -3210,6 +3210,12 @@ fn attempt_failure_reason(failure: &ConnectionAttemptFailure) -> String {
             port,
             ..
         }) => format!("the SSH host key for {host}:{port} changed relative to known_hosts"),
+        // A plain provider message is shown as written, not as a debug dump
+        // (`Other { message: ".." }`): a host that does not answer is now the
+        // first thing a connect can report (review 2026-11-19, NW10).
+        ConnectionAttemptFailure::ProviderTyped(helm_vfs::VfsError::Other { message }) => {
+            message.clone()
+        }
         ConnectionAttemptFailure::ProviderTyped(err) => format!("{err:?}"),
         ConnectionAttemptFailure::OsMount(message) => message.clone(),
         ConnectionAttemptFailure::OsMountMissing { host, share, .. } => {
@@ -3784,6 +3790,19 @@ mod dispatch_tests {
 
     use super::*;
     use crate::workspace::commands::build_registry;
+
+    /// NW10 (review 2026-11-19): an unreachable host is reported in plain
+    /// words, not as a debug dump of the error value.
+    #[test]
+    fn a_plain_provider_failure_reads_as_its_message() {
+        let failure = ConnectionAttemptFailure::ProviderTyped(helm_vfs::VfsError::Other {
+            message: "SFTP TCP/SSH connect failed: No such host is known.".to_owned(),
+        });
+        assert_eq!(
+            attempt_failure_reason(&failure),
+            "SFTP TCP/SSH connect failed: No such host is known."
+        );
+    }
     use crate::workspace::Workspace;
 
     fn vp(s: &str) -> VPath {

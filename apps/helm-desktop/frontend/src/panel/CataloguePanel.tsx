@@ -55,6 +55,7 @@ import {
   shareRowAriaLabel,
   shareRowState,
   shareViewState,
+  shouldAutoBrowseShares,
   unsupportedRowDetail,
   type CatalogueActivation,
   type CatalogueProjection,
@@ -143,6 +144,8 @@ export function CataloguePanel(props: CataloguePanelProps) {
    * live control inside the pane is never taken away from it.
    */
   let lastFocusedRowId: string | null = null;
+  /** Hosts this pane already listed by itself; one ask per host. */
+  const autoBrowsed = new Set<string>();
   let alive = true;
 
   const controller = createCatalogueController({
@@ -239,6 +242,16 @@ export function CataloguePanel(props: CataloguePanelProps) {
       restoreLostRowFocus();
     } else if (route.kind === "server") {
       await controller.readShares().then((snapshot) => alive && setShares(snapshot)).catch(fail);
+      // A server nobody has listed yet is listed now, with the current
+      // sign-in; the user should not have to find a button for it (NW9).
+      if (alive && !autoBrowsed.has(route.host) && shouldAutoBrowseShares(route.host, shares())) {
+        autoBrowsed.add(route.host);
+        const target = server() ?? {
+          host: route.host, label: route.host, address: `smb://${route.host}`, shares: [], truncated: false,
+        };
+        await controller.browseShares(target).catch(fail);
+        await controller.readShares().then((snapshot) => alive && setShares(snapshot)).catch(fail);
+      }
       if (alive && cursor() == null) setCursor(serverShares()[0]?.address ?? null);
       restoreLostRowFocus();
     }

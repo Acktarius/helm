@@ -57,7 +57,12 @@ const windowOf = (rows: CatalogueRow[], view: "saved_connected" | "nearby" = "ne
   retained_total: rows.length, matched_total: rows.length, truncated: false,
 });
 
-const shares = (error?: string): NetworkShares => ({
+const shares = (error?: string, neverBrowsed = false): NetworkShares => neverBrowsed ? ({
+  browse_supported: true,
+  browse_reason: null,
+  truncated: false,
+  servers: [{ host: "atheneum.local", label: "atheneum.local", address: "smb://atheneum.local", truncated: false, shares: [] }],
+}) : ({
   browse_supported: true,
   browse_reason: null,
   truncated: false,
@@ -85,6 +90,8 @@ function mountPanel(options: {
   outcomes?: OpenAttempt[];
   discovery?: DiscoveryStatusSnapshot;
   browseError?: string;
+  /** Core has never listed this server's shares. */
+  neverBrowsed?: boolean;
 }): Mounted {
   const commands: Command[] = [];
   // The shell's own route, as core would report it back through `Workspace`.
@@ -114,7 +121,7 @@ function mountPanel(options: {
           ?? { status: { state: "idle" }, observations: [], round: 0, truncated: false, completion: null },
       };
     }
-    if (value === "NetworkShares") return { NetworkShares: shares(options.browseError) };
+    if (value === "NetworkShares") return { NetworkShares: shares(options.browseError, options.neverBrowsed) };
     if (value === "OpenOutcomes") return { OpenOutcomes: options.outcomes ?? [] };
     throw new Error(`unexpected query ${JSON.stringify(value)}`);
   };
@@ -485,6 +492,29 @@ describe("N03 — the Server route's approved composition", () => {
   });
 });
 
+
+describe("NW9 — a server page lists its shares by itself", () => {
+  const serverRoute: PaneRoute = { kind: "server", host: "atheneum.local", filter: "", cursor: null };
+  const browses = (panel: Mounted) => panel.commands.filter((command) =>
+    typeof command !== "string" && "Execute" in command && command.Execute.id === "locations.browse_shares");
+
+  it("asks core for the shares once when the server was never listed", async () => {
+    const panel = mountPanel({ route: serverRoute, neverBrowsed: true });
+    await settle();
+    expect(browses(panel)).toHaveLength(1);
+    expect(browses(panel)[0]).toMatchObject({ Execute: { args: { host: "atheneum.local" } } });
+    // A later re-read of the same never-listed answer must not ask again.
+    panel.bumpRevision();
+    await settle();
+    expect(browses(panel)).toHaveLength(1);
+  });
+
+  it("leaves a server that was already listed alone", async () => {
+    const panel = mountPanel({ route: serverRoute });
+    await settle();
+    expect(browses(panel)).toHaveLength(0);
+  });
+});
 
 describe("N04 — the empty state's approved composition", () => {
   function emptyPanel() {

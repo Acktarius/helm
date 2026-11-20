@@ -620,6 +620,21 @@ export function shareViewState(
 }
 
 /**
+ * Whether opening a server page should list its shares without being asked.
+ *
+ * Only for a server core has never listed: a finished, failed or running
+ * listing is left as it is, so the page never loops on a refusal (review
+ * 2026-11-19, NW9).
+ */
+export function shouldAutoBrowseShares(
+  host: string,
+  snapshot: NetworkShares | null,
+): boolean {
+  if (snapshot == null || !snapshot.browse_supported) return false;
+  return snapshot.servers.find((item) => item.host === host)?.browse == null;
+}
+
+/**
  * The Nearby footer.
  *
  * Every number here is counted from the rows' own `observation`; none is
