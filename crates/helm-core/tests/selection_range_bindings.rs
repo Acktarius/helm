@@ -49,6 +49,28 @@ fn default_map_binds_shift_navigation_to_range_commands() {
     );
 }
 
+/// UX-13: Shift ranges keep existing Insert/Space marks (Total Commander),
+/// so every shipped Shift chord sends `additive = true`.
+#[test]
+fn shift_variants_are_additive() {
+    let keymap = default_keymap().expect("default keymap loads");
+    for chord in [
+        "Shift+Up",
+        "Shift+Down",
+        "Shift+Home",
+        "Shift+End",
+        "Shift+PgUp",
+        "Shift+PgDn",
+    ] {
+        let resolution = resolve(&keymap, chord);
+        assert_eq!(
+            args(&resolution).get("additive"),
+            Some(&json!(true)),
+            "{chord} must send additive=true"
+        );
+    }
+}
+
 #[test]
 fn ctrl_shift_variants_are_additive() {
     let keymap = default_keymap().expect("default keymap loads");

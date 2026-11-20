@@ -61,6 +61,10 @@ The shipped default keymap SHALL implement the Total Commander bindings for the 
 
 It SHALL additionally bind the file operations the engine backs, at the chords `ARCHITECTURE.md` §7.1 names: `F5` copy, `F6` move, `Shift+F6` rename in place, `F7` new directory, `Shift+F4` create new file, and `Shift+Delete` permanent delete.
 
+It SHALL also bind `F2` to `file.rename` as a secondary rename alias (Explorer, Directory Opus and Double Commander habit; a documented deviation from TC, whose `F2` re-reads the panel — the `vanilla-tc` preset restores that as `nav.refresh`). `Shift+F6` stays the primary rename chord.
+
+Shift+`Up`/`Down`/`Home`/`End`/`PgUp`/`PgDn` SHALL bind the keyboard range commands with `additive = true`, so a Shift range keeps marks made with `Insert`/`Space` (Total Commander behaviour); `Ctrl+Shift` variants stay additive too. A user keymap may rebind them with `additive = false` for the replacing (Explorer-style) range.
+
 The permanent-delete chord SHALL be spelled `Shift+Delete`. §7.1 writes it informally as `Shift+Del`, and the chord grammar names that key `Delete`; the short form is rejected as an unrecognised key name and the binding would fail to load rather than fail loudly.
 
 #### Scenario: TC navigation bindings resolve
@@ -74,6 +78,14 @@ The permanent-delete chord SHALL be spelled `Shift+Delete`. §7.1 writes it info
 #### Scenario: TC file operation bindings resolve
 - **WHEN** `F5`, `F6`, `Shift+F6`, `F7`, `Shift+F4`, and `Shift+Delete` are resolved against the default map
 - **THEN** each yields its corresponding file operation command
+
+#### Scenario: F2 is a rename alias
+- **WHEN** `F2` and `Shift+F6` are resolved against the default map
+- **THEN** both yield `file.rename`
+
+#### Scenario: Shift ranges keep existing marks
+- **WHEN** `Shift+Down` is resolved against the default map
+- **THEN** it yields `select.range_down` with `{"additive": true}`
 
 #### Scenario: The default map loads without an unrecognised chord
 - **WHEN** the shipped default keymap is loaded
@@ -143,7 +155,7 @@ User bindings and explicit masks SHALL take priority, including pane inspection.
 
 #### Scenario: Base map is unchanged by the terminal entry point
 - **WHEN** F2 is resolved against the base default map without the terminal variant
-- **THEN** it does not resolve to `queue.panel_open`
+- **THEN** it does not resolve to `queue.panel_open`; it stays the base map's `file.rename` alias
 
 #### Scenario: User override can replace the terminal binding
 - **WHEN** a user keymap layer rebinds or masks F2 after the terminal variant

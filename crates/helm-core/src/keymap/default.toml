@@ -2,11 +2,12 @@
 # `docs/ARCHITECTURE.md` §7.1, for every command Phase 2A registers
 # (`crates/helm-core/src/command/catalog.rs`).
 #
-# Three chords deviate from TC on purpose, per §7.2 (rationale lives there,
+# These chords deviate from TC on purpose, per §7.2 (rationale lives there,
 # not here — this file is data, not narrative):
 #   - Ctrl+F  -> ui.quick_filter_open (TC: FTP connect)
 #   - Ctrl+Shift+F -> view.quick_search_open (keeps Ctrl+F pane filtering)
 #   - Ctrl+P  -> palette.open     (TC: copy path to command line)
+#   - F2      -> file.rename      (TC: re-read panel; UX-13 rename alias)
 #
 # Everything else below is TC's own binding, including the three §7.1
 # chords that are *alternates* for a command already bound elsewhere:
@@ -155,30 +156,39 @@ chord = "PgDn"
 command = "cursor.page_down"
 
 # Keyboard range sessions: Shift extends/contracts around a core-owned
-# anchor; Ctrl+Shift is additive against the pre-gesture selection.
+# anchor. Like Total Commander, Shift ranges keep Insert/Space marks: they
+# are additive against the pre-gesture selection (UX-13), exactly like the
+# Ctrl+Shift alternates below. The replacing (Explorer-style) range stays
+# reachable by binding `{ additive = false }` in a user keymap.
 [[binding]]
 chord = "Shift+Up"
 command = "select.range_up"
+args = { additive = true }
 
 [[binding]]
 chord = "Shift+Down"
 command = "select.range_down"
+args = { additive = true }
 
 [[binding]]
 chord = "Shift+Home"
 command = "select.range_first"
+args = { additive = true }
 
 [[binding]]
 chord = "Shift+End"
 command = "select.range_last"
+args = { additive = true }
 
 [[binding]]
 chord = "Shift+PgUp"
 command = "select.range_page_up"
+args = { additive = true }
 
 [[binding]]
 chord = "Shift+PgDn"
 command = "select.range_page_down"
+args = { additive = true }
 
 [[binding]]
 chord = "Ctrl+Shift+Up"
@@ -350,6 +360,14 @@ command = "file.move"
 
 [[binding]]
 chord = "Shift+F6"
+command = "file.rename"
+
+# Secondary rename alias (UX-13) — a deviation: TC's F2 re-reads the panel
+# (Helm keeps that on Ctrl+R), but F2 is the rename key in Explorer,
+# Directory Opus and Double Commander. The terminal variant
+# (`terminal.toml`) rebinds F2 to the job panel.
+[[binding]]
+chord = "F2"
 command = "file.rename"
 
 [[binding]]

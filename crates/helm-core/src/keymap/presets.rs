@@ -139,4 +139,21 @@ mod tests {
             "vanilla-tc's Ctrl+P must resolve to TC's 'copy path to command line' meaning"
         );
     }
+
+    /// UX-13: the default map binds F2 to rename (Explorer/DOpus/DC habit);
+    /// TC's own F2 re-reads the panel, so vanilla-tc restores that.
+    #[test]
+    fn vanilla_tc_restores_f2_to_its_tc_meaning() {
+        let default = default_keymap().expect("shipped default must load");
+        assert_eq!(command_id(&resolve_one(&default, "F2")), "file.rename");
+
+        let overlay = preset_keymap(KeymapPreset::VanillaTc)
+            .expect("vanilla-tc must resolve without error")
+            .expect("vanilla-tc must contribute an overlay");
+        assert_eq!(
+            command_id(&resolve_one(&overlay, "F2")),
+            "nav.refresh",
+            "vanilla-tc's F2 must resolve to TC's 're-read panel' meaning"
+        );
+    }
 }

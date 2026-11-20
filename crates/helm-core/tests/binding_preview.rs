@@ -95,7 +95,11 @@ fn preview_uses_both_real_compositions_and_never_writes_or_rereads_favorites() {
         );
     }
     let f2 = preview(&mut ws, "F2", json!({"id":first}), Value::Null);
-    assert_eq!(f2["compositions"][0]["displaced_bindings"], json!([]));
+    // UX-13: the base map's F2 is the rename alias.
+    assert_eq!(
+        f2["compositions"][0]["displaced_bindings"][0]["command"],
+        "file.rename"
+    );
     assert_eq!(
         f2["compositions"][1]["displaced_bindings"][0]["command"],
         "queue.panel_open"
@@ -499,7 +503,7 @@ fn actual_rebind_details_follow_the_workspaces_active_variant() {
         assert_eq!(
             receipt["KeymapRebound"]["displaced"],
             if index == 0 {
-                json!([])
+                json!(["file.rename"])
             } else {
                 json!(["queue.panel_open"])
             }

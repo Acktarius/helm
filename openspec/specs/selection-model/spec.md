@@ -152,14 +152,14 @@ Core SHALL return exact selected and hidden-selected counts, known selected byte
 
 ### Requirement: Keyboard ranges use a core-owned persistent anchor
 
-Core SHALL support inclusive anchored Shift+Up/Down/PageUp/PageDown/Home/End ranges in current visible order. Reversal SHALL contract the range around its original anchor; Ctrl+Shift SHALL add the range to the selection captured before the gesture. Non-additive ranges SHALL replace visible marks while preserving hidden marks. Plain cursor movement, pointer selection, or sort/filter/session changes SHALL end the range session; a watch `Rescan` SHALL NOT, since it keeps the anchor's id. Page steps SHALL use current viewport capacity, clamp at boundaries and omit synthetic parent rows from marks. Source/epoch resolution SHALL be atomic and stale intent SHALL mutate nothing.
+Core SHALL support inclusive anchored Shift+Up/Down/PageUp/PageDown/Home/End ranges in current visible order. Reversal SHALL contract the range around its original anchor. Following Total Commander, the shipped Shift chords and their Ctrl+Shift alternates SHALL be additive: the range is added to the selection captured before the gesture, so marks made with Insert/Space survive a Shift range (UX-13). Non-additive ranges (a user keymap binding `additive = false`, the Explorer convention) SHALL replace visible marks while preserving hidden marks. Plain cursor movement, pointer selection, or sort/filter/session changes SHALL end the range session; a watch `Rescan` SHALL NOT, since it keeps the anchor's id. Page steps SHALL use current viewport capacity, clamp at boundaries and omit synthetic parent rows from marks. Source/epoch resolution SHALL be atomic and stale intent SHALL mutate nothing.
 
 #### Scenario: Extend and reverse offscreen
 - **WHEN** Shift+Down is followed by Shift+PageDown and then Shift+PageUp
 - **THEN** the range remains anchored to the original current item and contracts using the current page step, including offscreen entries
 
 #### Scenario: Additive range preserves earlier marks
-- **WHEN** Ctrl+Shift navigation starts with independent marks
+- **WHEN** Shift or Ctrl+Shift navigation starts with independent marks
 - **THEN** the inclusive range is added to the pre-gesture marks and reversing does not erase those marks
 
 #### Scenario: Empty or changed view refuses stale indices
@@ -169,6 +169,22 @@ Core SHALL support inclusive anchored Shift+Up/Down/PageUp/PageDown/Home/End ran
 #### Scenario: A rescan does not end the range
 - **WHEN** Shift+Down has marked two entries, a watch `Rescan` lands, and Shift+Down is pressed again
 - **THEN** three entries are marked, including the two marked before the rescan
+
+### Requirement: Escape in an active pane clears transient state, then the selection
+
+In a desktop pane list, `Escape` SHALL act on the first of these that applies and do nothing else: (1) close the Quick Filter bar when it is open and empty; (2) clear an active Type-to-Jump prefix; (3) clear a non-empty committed quick filter (closing its bar); (4) clear the selection through core's `select.clear` when it is non-empty. With none of these, `Escape` SHALL do nothing. An empty Quick Filter bar SHALL also close when the pane's folder changes. Modal chrome keeps its own `Escape` (cancel); the pane rule applies only while the pane list owns the keyboard. `select.clear` stays reachable from `helm-cli` and the palette.
+
+#### Scenario: Escape closes an empty filter bar before touching marks
+- **WHEN** the Quick Filter bar is open and empty, entries are marked, and Escape is pressed in the list
+- **THEN** the bar closes and the marks are unchanged
+
+#### Scenario: Escape clears the selection
+- **WHEN** no filter bar is open, no Type-to-Jump prefix is active, entries are marked and Escape is pressed
+- **THEN** `select.clear` runs once and no entry stays marked
+
+#### Scenario: Folder change closes an empty filter bar
+- **WHEN** the Quick Filter bar is open and empty and the pane navigates to another folder
+- **THEN** the bar is closed in the new folder
 
 ### Requirement: Context selection matches the pointed target
 

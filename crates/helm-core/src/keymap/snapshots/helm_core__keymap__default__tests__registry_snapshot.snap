@@ -2187,6 +2187,7 @@ expression: rendered
     },
     "binding_args_schema": null,
     "bindings": [
+      "F2",
       "Shift+F6"
     ]
   },

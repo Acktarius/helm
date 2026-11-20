@@ -80,7 +80,10 @@ clicking in the inactive pane activates that pane first. **Ctrl+click** toggles
 that row, **Shift+click** replaces the selection with the inclusive range from
 the cursor anchor, and **Ctrl+Shift+click** adds that range. **Shift+Up / Down /
 Home / End / PageUp / PageDown** extend the same anchored range from the
-keyboard. A double-click runs the same `file.activate` as Enter, with the clicked row's
+keyboard; as in Total Commander, the range is added to marks you already made
+with **Insert** or **Space** instead of replacing them. **Esc** in a file list
+first closes an empty quick filter bar, then clears a Type-to-Jump prefix or
+the quick filter, and otherwise clears the selection. A double-click runs the same `file.activate` as Enter, with the clicked row's
 identity so core can refuse a stale listing. Tab labels
 are native controls: click a background label to activate its opaque tab, or use
 its separately named close button to close it without activating it first.
@@ -983,7 +986,7 @@ toggles (and on a directory, starts a size calculation); **Num+/−/\*** and
 | **Ctrl+C / Ctrl+X / Ctrl+V** | Desktop file clipboard: Copy / Cut / Paste into the active directory |
 | **F5** | Open Copy with the other pane as the proposed destination |
 | **F6** | Open Move with the other pane as the proposed destination |
-| **Shift+F6** | Rename in place |
+| **Shift+F6** / **F2** | Rename in place (F2 on desktop; the terminal keeps F2 for Jobs) |
 | **F7** | New directory |
 | **F8** / **Delete** | Send to OS trash (desktop asks for confirmation by default) |
 | **Shift+Delete** | Permanent delete (desktop asks for confirmation by default) |

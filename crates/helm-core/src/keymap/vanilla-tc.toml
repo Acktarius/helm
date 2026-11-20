@@ -6,6 +6,7 @@
 #
 #   - Ctrl+F -> connections.connect  (TC: connect to a saved remote)
 #   - Ctrl+P -> file.copy_path       (TC: copy path to command line)
+#   - F2     -> nav.refresh          (TC: re-read the source panel)
 
 [[binding]]
 chord = "Ctrl+F"
@@ -14,3 +15,7 @@ command = "connections.connect"
 [[binding]]
 chord = "Ctrl+P"
 command = "file.copy_path"
+
+[[binding]]
+chord = "F2"
+command = "nav.refresh"

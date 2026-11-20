@@ -20,7 +20,7 @@ helm-cli keymap list
 | Ctrl+F4 | Sort by extension | Sort by the Ext column |
 | F5 | Copy | Confirm Copy with an editable destination, initially the other pane; one item can receive a new name |
 | F6 | Move / rename | Confirm Move with an editable destination, initially the other pane; one item can receive a new name |
-| Shift+F6 | Rename | Rename in place |
+| Shift+F6 | Rename | Rename in place (desktop also binds **F2**, the Explorer rename key; TC's F2 re-read is Ctrl+R, or F2 under the `vanilla-tc` preset) |
 | F7 | Mkdir | New directory |
 | F8 / Del | Delete | Trash (OS recycle, confirm by default) |
 | Shift+Del | Delete permanently | Permanent delete (confirm on desktop) |
@@ -36,7 +36,7 @@ helm-cli keymap list
 | Ctrl+D | Directory hotlist | Favorites & folders: search saved places, recents and tabs, or enter a path. In the terminal, Ctrl+D opens the Favorites picker; the manager is a separate screen |
 | Alt+Down | History | Pane history |
 | Insert | Select + advance | Select + advance |
-| Shift+Up / Down / Home / End / PgUp / PgDn | Range select | Inclusive range from the keyboard anchor (Ctrl+Shift adds) |
+| Shift+Up / Down / Home / End / PgUp / PgDn | Range select | Inclusive range from the keyboard anchor, added to existing Insert/Space marks as in TC |
 | Space | Select (+ dir size) | Select (+ async dir size) |
 | Num + / − / \* | Pattern select | Same |
 | Ctrl+A | Select all | Select all |

@@ -243,7 +243,11 @@ fn preview_is_read_only_reports_both_maps_and_same_command_displacements() {
         &success(f.run(&["keymap", "preview", "F2", "hotlist.quick_menu"])),
         "binding-preview: ",
     );
-    assert_eq!(f2["compositions"][0]["displaced_bindings"], json!([]));
+    // UX-13: the desktop composition's F2 is the default rename alias.
+    assert_eq!(
+        f2["compositions"][0]["displaced_bindings"][0]["command"],
+        "file.rename"
+    );
     assert_eq!(
         f2["compositions"][1]["displaced_bindings"][0]["command"],
         "queue.panel_open"

@@ -503,6 +503,8 @@ function Pane(props: {
   onContextMenu: (intent: ContextMenuIntent) => void;
   /** Plain click on blank pane space: activate that pane and clear its marks. */
   onBackgroundClick: (side: PaneSide) => void;
+  /** Escape in a pane list with nothing transient to close: clear its marks. */
+  onEscapeClearSelection: (side: PaneSide) => void;
   /** Right-click on blank pane space: open the captured folder menu. */
   onBackgroundContextMenu: (intent: FolderContextMenuIntent) => void;
   /**
@@ -756,6 +758,7 @@ function Pane(props: {
                 onRowActivate={props.onRowActivate}
                 onContextMenu={props.onContextMenu}
                 onBackgroundClick={() => props.onBackgroundClick(props.pane.side)}
+                onEscapeClearSelection={() => props.onEscapeClearSelection(props.pane.side)}
                 onBackgroundContextMenu={props.onBackgroundContextMenu}
                 onPointerDragDown={props.onPointerDragDown}
                 renaming={props.renaming}
@@ -4719,6 +4722,20 @@ function App(props: AppProps) {
     }
   }
 
+  /**
+   * Escape in the active pane's list, once no empty filter bar, Type-to-Jump
+   * prefix or quick filter is left to clear (UX-13): core's `select.clear`.
+   */
+  async function clearSelectionFromEscape(side: PaneSide): Promise<void> {
+    if (side !== resolveActiveSide()) return;
+    try {
+      await execute("select.clear");
+      handleExecutedCommand("select.clear");
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   function contextMenuIdentityIsCurrent(
     identity: Pick<ContextMenuIntent, "side" | "tab">,
   ): boolean {
@@ -5560,6 +5577,7 @@ function App(props: AppProps) {
                   onRowActivate={(target) => void activateRowFromMouse(target)}
                   onContextMenu={(intent) => void openContextMenu(intent)}
                   onBackgroundClick={(side) => void routeBackgroundClickFromMouse(side)}
+                  onEscapeClearSelection={(side) => void clearSelectionFromEscape(side)}
                   onBackgroundContextMenu={(intent) => void openFolderContextMenu(intent)}
                   renaming={paneRenameEditorFor(renameDraft())}
                   onRenameText={renameTextChanged}
@@ -5614,6 +5632,7 @@ function App(props: AppProps) {
                   onRowActivate={(target) => void activateRowFromMouse(target)}
                   onContextMenu={(intent) => void openContextMenu(intent)}
                   onBackgroundClick={(side) => void routeBackgroundClickFromMouse(side)}
+                  onEscapeClearSelection={(side) => void clearSelectionFromEscape(side)}
                   onBackgroundContextMenu={(intent) => void openFolderContextMenu(intent)}
                   renaming={paneRenameEditorFor(renameDraft())}
                   onRenameText={renameTextChanged}

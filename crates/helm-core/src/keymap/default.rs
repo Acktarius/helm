@@ -368,6 +368,8 @@ mod tests {
             ("Alt+F5", "file.pack"),
             ("F6", "file.move"),
             ("Shift+F6", "file.rename"),
+            // UX-13: secondary rename alias (Explorer/DOpus/DC muscle memory).
+            ("F2", "file.rename"),
             ("Ctrl+M", "file.multi_rename.preview"),
             ("F7", "file.mkdir"),
             ("Alt+F7", "find.start"),

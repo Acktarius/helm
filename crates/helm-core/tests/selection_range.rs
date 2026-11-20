@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use helm_api::{Command, PaneSide, SortDirection, SortKey, WindowResult};
-use helm_core::{build_registry, handle_command, Registry, Workspace};
+use helm_core::{build_registry, default_keymap, handle_command, Registry, Resolution, Workspace};
 use helm_testkit::{FakeVfs, TestClock};
 use helm_vfs::{MountTable, VPath, VfsProvider, WatchEvent, WatchEventKind};
 use serde_json::{json, Value};
@@ -217,6 +217,48 @@ fn extend_and_reverse_offscreen_page_range() {
         "the original anchor must remain marked through reversal"
     );
     assert_eq!(reverse_cursor, order[reverse_end]);
+}
+
+/// UX-13 (Total Commander behaviour): the shipped Shift+Down / Shift+Up
+/// chords keep Insert/Space marks made before the gesture — they extend and
+/// contract the range around them instead of replacing the selection.
+#[test]
+fn default_shift_chords_keep_insert_marks() {
+    let registry = build_registry().expect("registry");
+    let keymap = default_keymap().expect("default keymap");
+    let press = |workspace: &mut Workspace, chord: &str| {
+        let parsed = chord.parse().expect("chord parses");
+        match keymap.resolver().feed(parsed) {
+            Resolution::Command { id, args } => exec(workspace, &registry, &id, args),
+            other => panic!("{chord} must resolve to a command, got {other:?}"),
+        }
+    };
+    let mut workspace = open_workspace(range_fixture());
+    let order = visible_names(&workspace);
+    let marked = order[1].clone();
+    cursor_to(&mut workspace, &registry, &marked);
+    press(&mut workspace, "Insert");
+    assert_eq!(selected_names(&workspace), names([&marked]));
+    cursor_to(&mut workspace, &registry, &order[4]);
+
+    press(&mut workspace, "Shift+Down");
+    press(&mut workspace, "Shift+Down");
+    let mut expected = names_slice(&order, 4, 6);
+    expected.insert(marked.clone());
+    assert_eq!(
+        selected_names(&workspace),
+        expected,
+        "Shift+Down must add the range and keep the Insert mark"
+    );
+
+    press(&mut workspace, "Shift+Up");
+    let mut contracted = names_slice(&order, 4, 5);
+    contracted.insert(marked);
+    assert_eq!(
+        selected_names(&workspace),
+        contracted,
+        "reversing the Shift range contracts it and still keeps the Insert mark"
+    );
 }
 
 /// Ctrl+Shift adds the inclusive range onto marks captured before the gesture;

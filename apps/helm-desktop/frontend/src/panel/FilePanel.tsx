@@ -40,6 +40,7 @@ import {
   isFedPane,
   visibleFilterText,
 } from "./fedPaneRestrictions";
+import { paneEscapeAction } from "./paneEscape";
 import { createFilePanelForcedRefreshEffect } from "./filePanelForcedRefresh";
 import { createStatusController, filterMatchStatus } from "./quickFilter";
 import { registerQuickFilter } from "./quickFilterFocus";
@@ -254,6 +255,8 @@ export interface FilePanelProps {
   onContextMenu: (intent: ContextMenuIntent) => void;
   /** Plain click on blank pane space: the shell activates the pane and clears marks. */
   onBackgroundClick: () => void;
+  /** Escape in the list with nothing transient left to close: clear the marks (UX-13). */
+  onEscapeClearSelection?: () => void;
   /** Right-click on blank pane space: report a folder menu-open intent. */
   onBackgroundContextMenu: (intent: FolderContextMenuIntent) => void;
   onPointerDragDown: (source: FileSource, kind: ProviderKind, x: number, y: number) => void;
@@ -384,6 +387,11 @@ export function FilePanel(props: FilePanelProps) {
     setFilterOpen(true);
     queueMicrotask(() => filterInput?.focus());
   }
+  // UX-13: an empty filter bar the user left open does not follow the pane
+  // into another folder.
+  createEffect(on(() => chrome()?.path, () => {
+    if (draft().length === 0 && document.activeElement !== filterInput) setFilterOpen(false);
+  }, { defer: true }));
   const status = createStatusController(setStatusMessage);
   // The acceptance run needs a scroller to drive and a row count to check.
   // Registration is a no-op unless the run turned instrumentation on.
@@ -1128,6 +1136,13 @@ export function FilePanel(props: FilePanelProps) {
 
   async function handleFilterKey(event: KeyboardEvent) {
     if (event.isComposing) return;
+    if (event.key === "Escape" && visibleFilterText(chrome(), draft()).length === 0) {
+      // UX-13: Escape in an empty filter closes the bar and returns to rows.
+      claimPaneKey(event);
+      setFilterOpen(false);
+      scroller?.focus();
+      return;
+    }
     if (event.key !== "Enter" && event.key !== "ArrowDown") {
       await clearFilter(event);
       return;
@@ -1142,9 +1157,27 @@ export function FilePanel(props: FilePanelProps) {
   }
 
   function handleListKey(event: KeyboardEvent) {
-    if (event.key === "Escape" && !window_()?.quick_search && (draft().length > 0 || (chrome()?.filter?.length ?? 0) > 0)) {
-      void clearFilter(event);
-      return;
+    if (event.key === "Escape" && !event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey) {
+      // UX-13: empty filter bar, then Type-to-Jump, then filter, then marks.
+      const action = paneEscapeAction({
+        filterBarOpen: filterExpanded(),
+        filterText: visibleFilterText(chrome(), draft()),
+        jumpActive: Boolean(window_()?.quick_search?.prefix),
+        selectedCount: fedPane() ? null : (coreSelectionSummary()?.selected_count ?? null),
+      });
+      if (action === "closeFilterBar" || action === "clearSelection") {
+        claimPaneKey(event);
+        if (action === "closeFilterBar") setFilterOpen(false);
+        else props.onEscapeClearSelection?.();
+        return;
+      }
+      if (action === "clearFilter") {
+        // The bar would otherwise stay open, empty, once the filter clears.
+        setFilterOpen(false);
+        void clearFilter(event);
+        return;
+      }
+      // "clearJump": the shell's filename-search route owns this Escape.
     }
     openKeyboardContextMenu(event);
   }
@@ -1156,6 +1189,12 @@ export function FilePanel(props: FilePanelProps) {
     projectionState.editDraft("");
     const outcome = await applyFilter("");
     if (outcome === "published") scroller?.focus();
+  }
+
+  /** This panel handled the key: no browser default, no shell chord. */
+  function claimPaneKey(event: KeyboardEvent) {
+    event.preventDefault();
+    event.stopPropagation();
   }
 
   /**

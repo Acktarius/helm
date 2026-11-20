@@ -105,16 +105,17 @@ mod tests {
             );
         }
 
-        /// The base map deliberately leaves F2 free. The terminal layer owns
-        /// that one binding, and the user layer still has final say over it.
+        /// The base map binds F2 as a rename alias (UX-13); the terminal
+        /// layer replaces it with the job panel, and the user layer still
+        /// has final say over it.
         #[test]
         fn terminal_variant_adds_user_overridable_f2_queue_binding() {
             let base = default_keymap().expect("load base");
             let variant = terminal_keymap().expect("load terminal variant");
 
             assert_eq!(
-                resolve_one(&base, "F2"),
-                Resolution::Unbound,
+                command_id(&resolve_one(&base, "F2")),
+                "file.rename",
                 "the base map must not acquire the terminal-only F2 binding"
             );
 

@@ -20,6 +20,7 @@ file.mkdir -> F7
 file.move -> F6
 file.multi_rename.preview -> Ctrl+M
 file.pack -> Alt+F5
+file.rename -> F2
 file.rename -> Shift+F6
 file.trash -> Delete
 file.trash -> F8
@@ -47,17 +48,17 @@ select.invert -> Num *
 select.pattern -> Num +
 select.pattern_deselect -> Num -
 select.range_down -> Ctrl+Shift+Down {"additive":true}
-select.range_down -> Shift+Down
+select.range_down -> Shift+Down {"additive":true}
 select.range_first -> Ctrl+Shift+Home {"additive":true}
-select.range_first -> Shift+Home
+select.range_first -> Shift+Home {"additive":true}
 select.range_last -> Ctrl+Shift+End {"additive":true}
-select.range_last -> Shift+End
+select.range_last -> Shift+End {"additive":true}
 select.range_page_down -> Ctrl+Shift+PgDn {"additive":true}
-select.range_page_down -> Shift+PgDn
+select.range_page_down -> Shift+PgDn {"additive":true}
 select.range_page_up -> Ctrl+Shift+PgUp {"additive":true}
-select.range_page_up -> Shift+PgUp
+select.range_page_up -> Shift+PgUp {"additive":true}
 select.range_up -> Ctrl+Shift+Up {"additive":true}
-select.range_up -> Shift+Up
+select.range_up -> Shift+Up {"additive":true}
 select.toggle -> Insert
 select.toggle_size -> Space
 shell.open_terminal -> F9
