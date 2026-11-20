@@ -1,0 +1,25 @@
+{
+  "status": "passed",
+  "headless": {
+    "outcome": "passed",
+    "entryPoint": "actual helm-cli processes against `helm-cli sftp-fixture` (apps/helm-cli/tests/sftp_key_agent_sign_in.rs)",
+    "checks": [
+      "key-file connect lists the remote folder with no password",
+      "agent connect (SSH_AUTH_SOCK = fixture agent) lists the remote folder",
+      "key connect without a key file is refused before any connect",
+      "`connections save --auth key` persists the method without a secret and the saved record reconnects"
+    ]
+  },
+  "desktop": {
+    "outcome": "notRun",
+    "reason": "The connect form's method choice is covered by jsdom tests of the real overlay (sftpAttempt.dom.test.ts): the dispatched `connections.attempt.begin` carries `auth` / `key_file`, and a key connect's sign-in step asks for a passphrase. The packaged app was not driven against a live SSH server in this change.",
+    "checks": [
+      "agent sign-in begins with auth=agent and no secret or consent",
+      "key sign-in needs the key file, sends it, and asks for a passphrase"
+    ]
+  },
+  "tui": {
+    "outcome": "notRun",
+    "reason": "Form model covered by a unit test (form_offers_the_sftp_sign_in_method); the PTY loop is Linux-only and was not run."
+  }
+}

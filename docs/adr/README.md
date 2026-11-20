@@ -151,3 +151,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0145 | List input feedback is bounded and core-authoritative | Accepted | 2026-11-19 |
 | 0146 | Materialize bounded session intent at write time | Accepted | 2026-11-19 |
 | 0147 | Observe operation arrivals off the listing path | Accepted | 2026-11-19 |
+| 0148 | SFTP signs in with one chosen method: password, key file or agent | Accepted | 2026-11-20 |
