@@ -235,6 +235,7 @@ import {
 } from "./panel/dragDropOrchestrator";
 import { PaneSplitter } from "./panel/PaneSplitter";
 import { paneDriveMenuTestId, paneRowsTestId, paneTestId } from "./panel/paneTestIds";
+import { createActivePaneFocus } from "./panel/activePaneFocus";
 import {
   completePaneSplit as completePaneSplitPersistence,
   createPaneSplitPersistence,
@@ -4964,6 +4965,18 @@ function App(props: AppProps) {
     contextMenuOpen: contextMenuIntent() != null,
     transferDetailsOpen: queue.detailsJobId() != null,
     transferRequestOpen: coreCommands.transfers.state() != null,
+  });
+  // UX-01: the one place that returns DOM focus to the active pane's list
+  // (startup, Tab, any overlay that closed without handing focus elsewhere).
+  createActivePaneFocus({
+    activeSide: () => {
+      if (workspace.error != null) return null;
+      const side = workspace()?.active_side;
+      return side === "left" || side === "right" ? side : null;
+    },
+    overlayOwnsFocus: () => shouldSuppressChords(overlayChordState()),
+    revision: () => (workspace.error == null ? workspace() : undefined),
+    focusPane: focusPaneRows,
   });
   const commandKeyHold = new CommandKeyHold();
   async function onKeyDown(event: KeyboardEvent) {

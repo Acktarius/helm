@@ -682,6 +682,21 @@ export function FindOverlay(props: FindOverlayProps) {
       return;
     }
     if (after.error == null) showSearchState("search", "results");
+    keepFocusInside();
+  }
+
+  /**
+   * Starting a search disables the form while it is accepted, which drops a
+   * focused field to the page body (UX-01). Focus stays in the dialog: on
+   * the result list when it is shown, else back on the name field.
+   */
+  function keepFocusInside() {
+    queueMicrotask(() => {
+      const active = document.activeElement;
+      if (active != null && active !== document.body && active !== dialogRef && dialogRef?.contains(active)) return;
+      if (listRef != null && !listRef.hidden && listRef.isConnected) listRef.focus();
+      else nameInputRef?.focus();
+    });
   }
 
   /** The refusal message when it is about `field`, else null. */
