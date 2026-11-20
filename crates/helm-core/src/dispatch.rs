@@ -2573,7 +2573,13 @@ fn connections_snapshot(workspace: &Workspace) -> Result<Vec<ConnectionInfo>> {
                     sftp_location_id(&conn.username, &conn.host, conn.port, root_for_id);
                 let connected = remote_ids.contains(&location_id);
 
-                let account = sftp_account(&conn.username, &conn.host, conn.port);
+                // A key record's stored secret is its key file's passphrase.
+                let account = match conn.auth.key_file() {
+                    Some(key_file) => {
+                        helm_platform::credentials::sftp_key_account(std::path::Path::new(key_file))
+                    }
+                    None => sftp_account(&conn.username, &conn.host, conn.port),
+                };
                 let credential_present = match workspace.credentials().has(SFTP_SERVICE, &account) {
                     Ok(present) => present,
                     Err(err) => {
@@ -2597,6 +2603,8 @@ fn connections_snapshot(workspace: &Workspace) -> Result<Vec<ConnectionInfo>> {
                     connected,
                     availability: crate::connection_availability(connected),
                     credential_present,
+                    auth: conn.auth.method(),
+                    key_file: conn.auth.key_file().map(str::to_owned),
                 }
             }
             CoreConnectionKind::Smb => {
@@ -2625,6 +2633,8 @@ fn connections_snapshot(workspace: &Workspace) -> Result<Vec<ConnectionInfo>> {
                     connected,
                     availability: crate::connection_availability(connected),
                     credential_present: false,
+                    auth: Default::default(),
+                    key_file: None,
                 }
             }
         };
@@ -5210,6 +5220,7 @@ mod dispatch_tests {
                 remote_root: Some("/".to_owned()),
                 share: None,
                 auto_reconnect: false,
+                auth: Default::default(),
             })
             .expect("save live");
         conn_store
@@ -5223,6 +5234,7 @@ mod dispatch_tests {
                 remote_root: Some("/srv".to_owned()),
                 share: None,
                 auto_reconnect: true,
+                auth: Default::default(),
             })
             .expect("save cold");
 
@@ -5509,6 +5521,7 @@ mod dispatch_tests {
                 remote_root: None,
                 share: Some(share.to_owned()),
                 auto_reconnect: false,
+                auth: Default::default(),
             })
             .expect("save connected smb");
         conn_store
@@ -5522,6 +5535,7 @@ mod dispatch_tests {
                 remote_root: None,
                 share: Some(cold_share.to_owned()),
                 auto_reconnect: false,
+                auth: Default::default(),
             })
             .expect("save cold smb");
 

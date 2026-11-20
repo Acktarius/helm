@@ -305,6 +305,7 @@ fn remote_copy_path_roundtrip_open_tabs_retains_the_usable_saved_address() {
             remote_root: None,
             share: Some("Team".into()),
             auto_reconnect: false,
+            auth: Default::default(),
         })
         .expect("saved connection");
     workspace.set_connection_store(store);

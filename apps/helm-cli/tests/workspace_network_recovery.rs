@@ -470,6 +470,7 @@ fn save_auto_reconnect_record(
             remote_root: Some("/".to_owned()),
             share: None,
             auto_reconnect: true,
+            auth: Default::default(),
         })
         .expect("seed auto-reconnect record");
 }

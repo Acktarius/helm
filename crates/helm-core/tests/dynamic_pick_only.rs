@@ -684,6 +684,7 @@ fn remote_date_pick_retains_saved_identity_without_connection_admission() {
             remote_root: Some("/base".into()),
             share: None,
             auto_reconnect: false,
+            auth: Default::default(),
         })
         .expect("test fixture");
     f.ws.set_connection_store(store);

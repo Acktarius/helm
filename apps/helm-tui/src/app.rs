@@ -8990,13 +8990,20 @@ impl App {
         );
 
         if let Some(prompt) = connections.prompt.as_ref() {
+            let key_sign_in = connections
+                .auth_record
+                .as_ref()
+                .is_some_and(|record| record.auth == helm_api::SftpAuthMethod::Key);
             let (body_text, hints, style) = match prompt {
                 NestedPrompt::Password { nickname, input } => (
                     format!(
-                        "Password for {}: {}\n[{}] Remember password (Tab changes consent)",
+                        "{0} for {1}: {2}\n[{3}] Remember {4} (Tab changes consent)",
+                        // A key sign-in asks for the key's passphrase.
+                        if key_sign_in { "Passphrase" } else { "Password" },
                         presentation::escape(nickname),
                         "*".repeat(input.chars().count()),
-                        if connections.remember_secret {"x"} else {" "}
+                        if connections.remember_secret {"x"} else {" "},
+                        if key_sign_in { "passphrase" } else { "password" }
                     ),
                     if area.width<48 {"Enter Connect\nEsc Cancel"}else {"Enter Connect | Esc Cancel"}.to_owned(),
                     theme.warning,
@@ -9184,6 +9191,17 @@ impl App {
                     "Share",
                     connections.form_share.clone().unwrap_or_default(),
                 ),
+                field(
+                    ConnectionField::Auth,
+                    "Sign in (Space)",
+                    match form.auth {
+                        helm_api::SftpAuthMethod::Password => "Password",
+                        helm_api::SftpAuthMethod::Key => "Key file",
+                        helm_api::SftpAuthMethod::Agent => "SSH agent",
+                    }
+                    .into(),
+                ),
+                field(ConnectionField::KeyFile, "Key file", form.key_file.clone()),
             ];
             let error_height = if projection.error.is_some() {
                 body.height.saturating_sub(1).min(2)
@@ -9215,6 +9233,8 @@ impl App {
                 ConnectionField::AutoReconnect => 5,
                 ConnectionField::Kind => 6,
                 ConnectionField::Share => 7,
+                ConnectionField::Auth => 8,
+                ConnectionField::KeyFile => 9,
             };
             let visible = usize::from(fields_area.height);
             let focus_start = lines.iter().take(focus_index).map(Vec::len).sum::<usize>();
@@ -13524,6 +13544,8 @@ mod tests {
             username: "updated-user".into(),
             remote_root: Some("/updated".into()),
             auto_reconnect: false,
+            auth: Default::default(),
+            key_file: String::new(),
         });
         assert_eq!(
             app.handle_key(KeyEvent::from(KeyCode::Enter)),
@@ -13604,6 +13626,8 @@ mod tests {
             username: "fixture-user".into(),
             remote_root: None,
             auto_reconnect: false,
+            auth: Default::default(),
+            key_file: String::new(),
         });
         let failed = app.handle_key(KeyEvent::from(KeyCode::Enter));
 
@@ -13655,6 +13679,8 @@ mod tests {
                 username: username.into(),
                 remote_root: None,
                 auto_reconnect: false,
+                auth: Default::default(),
+                key_file: String::new(),
             });
             let failed = app.handle_key(KeyEvent::from(KeyCode::Enter));
             assert!(matches!(
@@ -13679,6 +13705,8 @@ mod tests {
             username: " user ".into(),
             remote_root: Some("/root".into()),
             auto_reconnect: false,
+            auth: Default::default(),
+            key_file: String::new(),
         });
         assert!(matches!(
             app.handle_key(KeyEvent::from(KeyCode::Enter)),
@@ -15113,6 +15141,8 @@ id = "c{id:016x}"
                 helm_api::LocationAvailability::Unknown
             },
             credential_present,
+            auth: Default::default(),
+            key_file: None,
         }
     }
 

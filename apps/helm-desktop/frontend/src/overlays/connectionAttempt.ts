@@ -211,7 +211,11 @@ export interface AttemptBeginRequest {
   host: string;
   port?: number;
   username?: string;
+  /** Session password, or the key's passphrase when `auth` is `key`. */
   password?: string;
+  /** SFTP sign-in method; omitted means password. */
+  auth?: "password" | "key" | "agent";
+  key_file?: string;
   remote_root?: string;
   share?: string;
   pane?: PaneSide;
@@ -286,6 +290,8 @@ function beginArgs(
   if (request.port !== undefined) args.port = request.port;
   if (request.username !== undefined) args.username = request.username;
   if (request.password !== undefined) args.password = request.password;
+  if (request.auth !== undefined) args.auth = request.auth;
+  if (request.key_file !== undefined) args.key_file = request.key_file;
   if (request.remote_root !== undefined) args.remote_root = request.remote_root;
   if (request.share !== undefined) args.share = request.share;
   if (request.store_secret !== undefined) args.store_secret = request.store_secret;

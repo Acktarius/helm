@@ -426,6 +426,7 @@ fn fixture(mounted: &[&str], mounts_at: Option<&str>, held: bool) -> (Fixture, A
             remote_root: None,
             share: Some(SHARE.into()),
             auto_reconnect: false,
+            auth: Default::default(),
         })
         .expect("saved connection")
         .id;
@@ -757,6 +758,7 @@ fn pair_whose_second_remote_side_is_ambiguous_starts_no_attempt() {
             remote_root: None,
             share: Some("Docs".into()),
             auto_reconnect: false,
+            auth: Default::default(),
         })
         .expect("saved")
         .id;

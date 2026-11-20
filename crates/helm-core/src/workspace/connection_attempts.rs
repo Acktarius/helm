@@ -55,7 +55,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use helm_platform::credentials::{sftp_account, CredentialStore, SFTP_SERVICE};
+use helm_platform::credentials::{sftp_account, sftp_key_account, CredentialStore, SFTP_SERVICE};
 use helm_platform::opener::{OpenerError, SystemOpener, SMB_INTERACTIVE_MOUNT_WAIT};
 use helm_platform::smb_mount::plan_smb_mount;
 use helm_vfs::{SftpConnectOptions, SftpProvider, VPath, VfsProvider};
@@ -63,7 +63,7 @@ use helm_vfs::{SftpConnectOptions, SftpProvider, VPath, VfsProvider};
 use super::open_system::{smb_share_did_not_appear, OpenIntent};
 use super::Workspace;
 use crate::command::PaneSide;
-use crate::connections::{ConnectionKind, SavedConnection};
+use crate::connections::{ConnectionKind, SavedAuth, SavedConnection};
 use crate::error::{CoreError, Result};
 use crate::locations::Location;
 
@@ -262,9 +262,10 @@ impl ConnectionAttemptStage {
 /// Why an attempt cannot proceed, as data rather than a message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConnectionAttemptFailure {
-    /// No explicit password and no keychain entry for the SFTP account.
+    /// No explicit password (or key passphrase) and no keychain entry for it.
     CredentialsRequired {
-        /// `user@host:port` (never a password).
+        /// `user@host:port`, or `key:<path>` for a key passphrase (never a
+        /// secret).
         account: String,
     },
     /// The provider refused the connection (auth, trust, transport, …).
@@ -482,6 +483,8 @@ pub enum ConnectionAttemptOpen {
 /// authenticates. The password itself is never part of a key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct AttemptAuthContext {
+    method: helm_api::SftpAuthMethod,
+    key_file: Option<String>,
     explicit_password: bool,
     accept_new_host_key: bool,
     insecure_accept_any_host_key: bool,
@@ -491,6 +494,8 @@ struct AttemptAuthContext {
 impl AttemptAuthContext {
     fn from_args(args: &ConnectionAttemptBeginArgs) -> Self {
         Self {
+            method: args.auth,
+            key_file: args.key_file.clone(),
             explicit_password: args
                 .password
                 .as_deref()
@@ -503,11 +508,15 @@ impl AttemptAuthContext {
 
     /// The key-safe spelling: no secret ever reaches a coalescing key.
     fn tag(&self) -> String {
+        // The method and key path are not secrets; a begin that signs in
+        // differently must never share another begin's worker.
         format!(
-            "p{}n{}i{}",
+            "p{}n{}i{}m{:?}k{}",
             u8::from(self.explicit_password),
             u8::from(self.accept_new_host_key),
-            u8::from(self.insecure_accept_any_host_key)
+            u8::from(self.insecure_accept_any_host_key),
+            self.method,
+            self.key_file.as_deref().unwrap_or_default()
         )
     }
 }
@@ -1863,9 +1872,16 @@ pub struct ConnectionAttemptBeginArgs {
     /// SFTP username.
     #[serde(default)]
     pub username: Option<String>,
-    /// Session password. Secret; never echoed.
+    /// Session password, or the key file's passphrase when `auth` is `key`.
+    /// Secret; never echoed.
     #[serde(default)]
     pub password: Option<String>,
+    /// SFTP sign-in method: `password` (default), `key` or `agent`.
+    #[serde(default)]
+    pub auth: helm_api::SftpAuthMethod,
+    /// Private key file path; required when `auth` is `key`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_file: Option<String>,
     /// SFTP start folder (defaults to `/`).
     #[serde(default)]
     pub remote_root: Option<String>,
@@ -1925,6 +1941,8 @@ impl std::fmt::Debug for ConnectionAttemptBeginArgs {
             .field("port", &self.port)
             .field("username", &self.username)
             .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .field("auth", &self.auth)
+            .field("key_file", &self.key_file)
             .field("remote_root", &self.remote_root)
             .field("share", &self.share)
             .field("pane", &self.pane)
@@ -2014,7 +2032,7 @@ pub struct ConnectionAttemptSaveIntent {
 }
 
 impl ConnectionAttemptSaveIntent {
-    fn into_saved(self, kind: ConnectionKind) -> SavedConnection {
+    fn into_saved(self, kind: ConnectionKind, auth: SavedAuth) -> SavedConnection {
         SavedConnection {
             id: String::new(),
             nickname: self.nickname,
@@ -2025,6 +2043,7 @@ impl ConnectionAttemptSaveIntent {
             remote_root: self.remote_root,
             share: self.share,
             auto_reconnect: self.auto_reconnect,
+            auth,
         }
     }
 }
@@ -2604,13 +2623,15 @@ impl Workspace {
         };
         let endpoint = endpoint_from_args(kind, &args, handoff_budget)?;
         let auth = AttemptAuthContext::from_args(&args);
+        // The shortcut signs in the way this attempt does.
+        let saved_auth = SavedAuth::from_wire(args.auth, args.key_file.clone())?;
         let save_intent = args.save.clone().map(|save| {
             let saved_kind = save
                 .kind
                 .as_deref()
                 .and_then(|raw| ConnectionKind::parse(raw).ok())
                 .unwrap_or_else(|| kind.connection_kind());
-            save.into_saved(saved_kind)
+            save.into_saved(saved_kind, saved_auth.clone())
         });
         // Save only is persistence with no connection: it is admitted and
         // settled here, spawns no worker and never touches a pane.
@@ -2711,7 +2732,18 @@ impl Workspace {
                     host: args.host.trim().to_owned(),
                     port: args.port.unwrap_or(22),
                     username: args.username.clone().unwrap_or_default(),
-                    password: args.password.clone().unwrap_or_default(),
+                    auth: match args.auth {
+                        helm_api::SftpAuthMethod::Password => {
+                            helm_vfs::SftpAuth::Password(args.password.clone().unwrap_or_default())
+                        }
+                        helm_api::SftpAuthMethod::Key => helm_vfs::SftpAuth::KeyFile {
+                            path: args.key_file.clone().unwrap_or_default().into(),
+                            passphrase: args.password.clone().filter(|s| !s.is_empty()),
+                        },
+                        helm_api::SftpAuthMethod::Agent => {
+                            helm_vfs::SftpAuth::Agent { socket: None }
+                        }
+                    },
                     remote_root: args.remote_root.clone().unwrap_or_else(|| "/".to_owned()),
                     insecure_accept_any_host_key: args.insecure_accept_any_host_key,
                     accept_new_host_key: args.accept_new_host_key,
@@ -2936,18 +2968,19 @@ impl Workspace {
                 ),
             )
         })?;
-        let account = self.credential_account(&terminal.endpoint).ok_or_else(|| {
+        self.credential_account(&terminal.endpoint).ok_or_else(|| {
             begin_argument_error(
                 "connections.attempt.retry_keychain",
                 "only SFTP attempts store a Helm credential; SMB delegates to the operating system",
             )
         })?;
         // The credential the session authenticated with, never one re-read
-        // from a store whose first write is exactly what failed.
-        let secret = self
+        // from a store whose first write is exactly what failed. Its account
+        // travels with it: a key passphrase is filed under the key, not the
+        // host.
+        let (account, secret) = self
             .connection_attempts
             .held_secret(attempt)
-            .map(|(_, secret)| secret)
             .ok_or_else(|| {
                 begin_argument_error(
                     "connections.attempt.retry_keychain",
@@ -3182,6 +3215,15 @@ fn endpoint_from_args(
             "connection attempt host must not carry credentials or a scheme",
         ));
     }
+    if kind == ConnectionAttemptKind::Sftp
+        && args.auth == helm_api::SftpAuthMethod::Key
+        && args.key_file.as_deref().is_none_or(|p| p.trim().is_empty())
+    {
+        return Err(begin_argument_error(
+            "connections.attempt.begin",
+            "key sign-in needs a key file",
+        ));
+    }
     let share = args.share.clone().unwrap_or_default();
     if kind == ConnectionAttemptKind::Smb && share.trim().is_empty() {
         return Err(begin_argument_error(
@@ -3249,13 +3291,44 @@ fn run_attempt(
             let port = request.port;
             let account = sftp_account(&username, &host, port);
             let mut options = request;
-            if options.password.is_empty() {
-                match credentials.get(SFTP_SERVICE, &account) {
-                    Ok(secret) => options.password = secret,
-                    Err(helm_platform::credentials::CredentialError::NotFound { .. }) => {
+            // Which stored secret this sign-in would use, and whether one is
+            // still missing. A password is filed under the endpoint, a key
+            // passphrase under the key file; the agent needs neither.
+            let secret_account = match &options.auth {
+                helm_vfs::SftpAuth::Password(_) => Some(account),
+                helm_vfs::SftpAuth::KeyFile { path, .. } => Some(sftp_key_account(path)),
+                helm_vfs::SftpAuth::Agent { .. } => None,
+            };
+            let missing = match &options.auth {
+                helm_vfs::SftpAuth::Password(password) => password.is_empty(),
+                helm_vfs::SftpAuth::KeyFile { passphrase, .. } => passphrase.is_none(),
+                helm_vfs::SftpAuth::Agent { .. } => false,
+            };
+            if let (true, Some(secret_account)) = (missing, &secret_account) {
+                let stored = match credentials.get(SFTP_SERVICE, secret_account) {
+                    Ok(secret) => Some(secret),
+                    Err(helm_platform::credentials::CredentialError::NotFound { .. }) => None,
+                    Err(err) => {
+                        finish(AttemptDone::Failed(ConnectionAttemptFailure::Provider(
+                            format!("credential store error: {err}"),
+                        )));
+                        return;
+                    }
+                };
+                // An unencrypted key signs in with no passphrase at all.
+                let needed = match (&stored, &options.auth) {
+                    (Some(_), _) => Ok(false),
+                    (None, helm_vfs::SftpAuth::KeyFile { path, .. }) => {
+                        helm_vfs::sftp_key_needs_passphrase(path)
+                    }
+                    (None, _) => Ok(true),
+                };
+                match needed {
+                    Ok(false) => {}
+                    Ok(true) => {
                         // Nothing to sign in with yet: make sure the host
                         // answers and its key is trusted before asking for a
-                        // password (review 2026-11-19, NW10).
+                        // password or passphrase (review 2026-11-19, NW10).
                         if let Err(err) = sftp.verify_host(&options) {
                             finish(AttemptDone::Failed(
                                 ConnectionAttemptFailure::ProviderTyped(err),
@@ -3265,20 +3338,41 @@ fn run_attempt(
                         stage(ConnectionAttemptStage::CredentialsRequired);
                         finish(AttemptDone::Failed(
                             ConnectionAttemptFailure::CredentialsRequired {
-                                account: account.clone(),
+                                account: secret_account.clone(),
                             },
                         ));
                         return;
                     }
                     Err(err) => {
-                        finish(AttemptDone::Failed(ConnectionAttemptFailure::Provider(
-                            format!("credential store error: {err}"),
-                        )));
+                        finish(AttemptDone::Failed(
+                            ConnectionAttemptFailure::ProviderTyped(err),
+                        ));
                         return;
                     }
                 }
+                match (&mut options.auth, stored) {
+                    (helm_vfs::SftpAuth::Password(password), Some(secret)) => *password = secret,
+                    (helm_vfs::SftpAuth::KeyFile { passphrase, .. }, stored) => {
+                        *passphrase = stored;
+                    }
+                    _ => {}
+                }
             }
-            let password = options.password.clone();
+            // The secret the session signs in with, held for a consented
+            // keychain write. A passphrase-less key and the agent have none.
+            let credential = match (&options.auth, secret_account) {
+                (helm_vfs::SftpAuth::Password(password), Some(account)) => {
+                    Some((account, password.clone()))
+                }
+                (
+                    helm_vfs::SftpAuth::KeyFile {
+                        passphrase: Some(passphrase),
+                        ..
+                    },
+                    Some(account),
+                ) => Some((account, passphrase.clone())),
+                _ => None,
+            };
             // A saved-connect route labels its mount with the record's
             // nickname; every other route keeps the deterministic user@host
             // label.
@@ -3295,7 +3389,6 @@ fn run_attempt(
                 root: options.remote_root.clone(),
                 relative_path: String::new(),
             };
-            let credential = Some((account, password));
             let root = options.remote_root.clone();
             match sftp.connect_with(options) {
                 Ok(provider) => {
@@ -3360,7 +3453,7 @@ mod tests {
     use super::*;
     use crate::connections::ConnectionStore;
     use crate::locations::LocationKind;
-    use helm_platform::credentials::{FakeCredentialStore, SFTP_SERVICE};
+    use helm_platform::credentials::{sftp_key_account, FakeCredentialStore, SFTP_SERVICE};
     use helm_platform::drives::{
         DriveAccess, DriveCache, DriveEntry, DriveProbe, DriveSnapshot, VolumeKind,
     };
@@ -3729,6 +3822,8 @@ mod tests {
             port: None,
             username: None,
             password: None,
+            auth: Default::default(),
+            key_file: None,
             remote_root: None,
             share: Some(share.to_owned()),
             pane: None,
@@ -3759,6 +3854,8 @@ mod tests {
             port: Some(port),
             username: Some(user.to_owned()),
             password: Some(password.to_owned()),
+            auth: Default::default(),
+            key_file: None,
             remote_root: Some("/".to_owned()),
             share: None,
             pane: None,
@@ -5374,6 +5471,7 @@ mod tests {
                 remote_root: Some("/".to_owned()),
                 share: None,
                 auto_reconnect: false,
+                auth: Default::default(),
             })
             .expect("seed the saved record");
         ws.set_connection_store(store);
@@ -5462,6 +5560,7 @@ mod tests {
                 remote_root: None,
                 share: Some("Public".to_owned()),
                 auto_reconnect: false,
+                auth: Default::default(),
             })
             .expect("seed the saved record");
         ws.set_connection_store(store);
@@ -6935,6 +7034,209 @@ mod tests {
             "a host that answers asks for the password: {:?}",
             live.connection
         );
+    }
+
+    fn key_args(
+        attempt: u64,
+        server: &helm_vfs::sftp_fixture::FixtureServer,
+        key_file: &std::path::Path,
+        passphrase: Option<&str>,
+    ) -> ConnectionAttemptBeginArgs {
+        let mut args = sftp_args(
+            attempt,
+            &server.addr().ip().to_string(),
+            server.addr().port(),
+            FIXTURE_USER,
+            passphrase.unwrap_or(""),
+        );
+        args.auth = helm_api::SftpAuthMethod::Key;
+        args.key_file = Some(key_file.to_string_lossy().into_owned());
+        args
+    }
+
+    /// `sftp-key-agent-sign-in`: a key file signs in with no password and
+    /// leaves nothing to store.
+    #[test]
+    fn connection_attempt_signs_in_with_a_key_file() {
+        let server = helm_vfs::sftp_fixture::FixtureServer::start(&[]);
+        let mut ws = empty_workspace();
+        let credentials = Arc::new(FakeCredentialStore::new());
+        ws.set_credential_store(Arc::clone(&credentials) as Arc<dyn CredentialStore>);
+
+        ws.begin_connection_attempt(key_args(41, &server, &server.client_key_path(), None))
+            .expect("admitted");
+        ws.settle_pending_attempts(Duration::from_secs(10));
+
+        let terminal = ws
+            .connection_attempts()
+            .terminal_attempt(41)
+            .expect("terminal");
+        assert!(terminal.connection.is_ok(), "{:?}", terminal.connection);
+        assert!(ws.connection_attempts.held_secret(41).is_none());
+        let password_account = sftp_account(
+            FIXTURE_USER,
+            &server.addr().ip().to_string(),
+            server.addr().port(),
+        );
+        assert!(!credentials
+            .has(SFTP_SERVICE, &password_account)
+            .expect("credential state"));
+
+        // A key begin without its file is refused before any work.
+        let mut missing = key_args(42, &server, &server.client_key_path(), None);
+        missing.key_file = None;
+        assert!(ws.begin_connection_attempt(missing).is_err());
+    }
+
+    /// An encrypted key asks for its passphrase only after the host answered,
+    /// stores it under the key (never the host) on consent, and then signs in
+    /// from the store.
+    #[test]
+    fn connection_attempt_resolves_a_key_passphrase_like_a_password() {
+        let server = helm_vfs::sftp_fixture::FixtureServer::start(&[]);
+        let key = server.encrypted_client_key_path();
+        let key_account = sftp_key_account(&key);
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")
+            .expect("bind")
+            .local_addr()
+            .expect("addr")
+            .port();
+        let mut ws = empty_workspace();
+        let credentials = Arc::new(FakeCredentialStore::new());
+        ws.set_credential_store(Arc::clone(&credentials) as Arc<dyn CredentialStore>);
+
+        let mut dead = key_args(51, &server, &key, None);
+        dead.port = Some(closed);
+        ws.begin_connection_attempt(dead).expect("admitted");
+        ws.begin_connection_attempt(key_args(52, &server, &key, None))
+            .expect("admitted");
+        ws.settle_pending_attempts(Duration::from_secs(10));
+        let terminal = |ws: &Workspace, attempt| {
+            ws.connection_attempts()
+                .terminal_attempt(attempt)
+                .expect("terminal")
+                .connection
+        };
+        assert!(
+            matches!(
+                terminal(&ws, 51),
+                Err(ConnectionAttemptFailure::ProviderTyped(_))
+            ),
+            "a dead host fails as itself before any passphrase prompt"
+        );
+        assert!(
+            matches!(
+                terminal(&ws, 52),
+                Err(ConnectionAttemptFailure::CredentialsRequired { ref account })
+                    if *account == key_account
+            ),
+            "a host that answers asks for the key's passphrase"
+        );
+
+        let mut wrong = key_args(53, &server, &key, Some("not it"));
+        wrong.store_secret = true;
+        ws.begin_connection_attempt(wrong).expect("admitted");
+        ws.settle_pending_attempts(Duration::from_secs(10));
+        assert!(matches!(
+            terminal(&ws, 53),
+            Err(ConnectionAttemptFailure::ProviderTyped(
+                helm_vfs::VfsError::AuthenticationFailed { .. }
+            ))
+        ));
+        assert!(
+            !credentials
+                .has(SFTP_SERVICE, &key_account)
+                .expect("credential state"),
+            "a failed sign-in stores nothing"
+        );
+
+        let mut right = key_args(
+            54,
+            &server,
+            &key,
+            Some(helm_vfs::sftp_fixture::FIXTURE_KEY_PASSPHRASE),
+        );
+        right.store_secret = true;
+        ws.begin_connection_attempt(right).expect("admitted");
+        ws.settle_pending_attempts(Duration::from_secs(10));
+        assert!(terminal(&ws, 54).is_ok(), "{:?}", terminal(&ws, 54));
+        assert_eq!(
+            credentials
+                .get(SFTP_SERVICE, &key_account)
+                .expect("stored passphrase"),
+            helm_vfs::sftp_fixture::FIXTURE_KEY_PASSPHRASE,
+            "the passphrase is filed under the key file"
+        );
+
+        ws.begin_connection_attempt(key_args(55, &server, &key, None))
+            .expect("admitted");
+        ws.settle_pending_attempts(Duration::from_secs(10));
+        assert!(terminal(&ws, 55).is_ok(), "the stored passphrase signs in");
+    }
+
+    /// Agent sign-in carries no secret: the worker hands the connector an
+    /// agent request and never touches the credential store.
+    #[test]
+    fn connection_attempt_signs_in_through_the_agent() {
+        let server = helm_vfs::sftp_fixture::FixtureServer::start(&[]);
+        let agent = server.start_agent();
+        let socket = agent.socket().to_path_buf();
+        let mut ws = empty_workspace();
+        let credentials = Arc::new(FakeCredentialStore::new());
+        ws.set_credential_store(Arc::clone(&credentials) as Arc<dyn CredentialStore>);
+        // Core leaves the agent endpoint to the environment; the test names
+        // the fixture agent instead of touching process environment.
+        ws.set_sftp_connector(Arc::new(StubSftpConnector::new(move |mut options| {
+            assert_eq!(options.auth, helm_vfs::SftpAuth::Agent { socket: None });
+            options.auth = helm_vfs::SftpAuth::Agent {
+                socket: Some(socket.clone()),
+            };
+            StubSftpConnector::connect(options)
+        })));
+
+        let mut args = sftp_args(
+            61,
+            &server.addr().ip().to_string(),
+            server.addr().port(),
+            FIXTURE_USER,
+            "",
+        );
+        args.auth = helm_api::SftpAuthMethod::Agent;
+        ws.begin_connection_attempt(args).expect("admitted");
+        ws.settle_pending_attempts(Duration::from_secs(10));
+
+        let terminal = ws
+            .connection_attempts()
+            .terminal_attempt(61)
+            .expect("terminal");
+        assert!(terminal.connection.is_ok(), "{:?}", terminal.connection);
+        assert!(ws.connection_attempts.held_secret(61).is_none());
+        let password_account = sftp_account(
+            FIXTURE_USER,
+            &server.addr().ip().to_string(),
+            server.addr().port(),
+        );
+        assert!(!credentials
+            .has(SFTP_SERVICE, &password_account)
+            .expect("credential state"));
+    }
+
+    /// Begins that sign in differently never share one worker.
+    #[test]
+    fn connection_attempt_auth_method_is_part_of_the_coalescing_key() {
+        let password = sftp_args(0, "coalesce.example", 22, "alice", "");
+        let mut agent = password.clone();
+        agent.auth = helm_api::SftpAuthMethod::Agent;
+        let mut key = password.clone();
+        key.auth = helm_api::SftpAuthMethod::Key;
+        key.key_file = Some("/keys/a".to_owned());
+        let mut other_key = key.clone();
+        other_key.key_file = Some("/keys/b".to_owned());
+        let tags: std::collections::HashSet<String> = [&password, &agent, &key, &other_key]
+            .into_iter()
+            .map(|args| AttemptAuthContext::from_args(args).tag())
+            .collect();
+        assert_eq!(tags.len(), 4);
     }
 
     /// Retry keychain does not reconnect: it writes the credential the live

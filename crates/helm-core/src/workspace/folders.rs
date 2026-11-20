@@ -1645,6 +1645,7 @@ mod destination_tests {
             remote_root: None,
             share: Some("Team".into()),
             auto_reconnect: false,
+            auth: Default::default(),
         };
         workspace
             .folder_work
@@ -2327,6 +2328,7 @@ mod destination_tests {
             remote_root: Some("/".into()),
             share: Some("Team".into()),
             auto_reconnect: false,
+            auth: Default::default(),
         };
         workspace
             .folder_work

@@ -121,7 +121,7 @@ use crate::command::{
     TrashArgs, ViewGotoArgs, ViewGotoLineArgs, ViewModeArg, ViewOpenArgs, ViewSearchArgs,
     ViewSearchNavigateArgs, ViewSetModeArgs, ViewTarget, ViewTargetArgs,
 };
-use crate::connections::{ConnectionKind, SavedConnection};
+use crate::connections::{ConnectionKind, SavedAuth, SavedConnection};
 use crate::error::{ConfirmationSubject, CoreError, Result, LARGE_TRASH_TARGETS};
 use crate::view_shape::ViewShape;
 use crate::viewer::{ResolvedMode, SearchCriteria, ViewerMode};
@@ -722,6 +722,8 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
                     port: Some(args.port),
                     username: Some(args.username),
                     password: Some(args.password),
+                    auth: args.auth,
+                    key_file: args.key_file,
                     remote_root: Some(args.remote_root),
                     share: None,
                     pane: args.pane,
@@ -798,6 +800,7 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
                 remote_root: args.remote_root,
                 share: args.share,
                 auto_reconnect: args.auto_reconnect,
+                auth: SavedAuth::from_wire(args.auth, args.key_file)?,
             })
         },
     )?;
@@ -834,6 +837,7 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
                 remote_root: args.remote_root,
                 share: args.share,
                 auto_reconnect: args.auto_reconnect,
+                auth: SavedAuth::from_wire(args.auth, args.key_file)?,
             })?;
             Ok(())
         },
@@ -857,6 +861,11 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
             };
             let remote_root = args.remote_root.apply(existing.remote_root);
             let share = args.share.apply(existing.share);
+            let auth = SavedAuth::from_wire(
+                args.auth.unwrap_or(existing.auth.method()),
+                args.key_file
+                    .or_else(|| existing.auth.key_file().map(str::to_owned)),
+            )?;
             ws.update_saved_connection(
                 &args.id,
                 SavedConnection {
@@ -869,6 +878,7 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
                     remote_root,
                     share,
                     auto_reconnect: args.auto_reconnect.unwrap_or(existing.auto_reconnect),
+                    auth,
                 },
             )
         },

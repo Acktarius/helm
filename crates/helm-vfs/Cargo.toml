@@ -29,6 +29,8 @@ russh = { workspace = true }
 russh-sftp = { workspace = true }
 tokio = { workspace = true }
 rand = { workspace = true }
+# Listener stream for the fixture SSH agent (already in the tree via russh).
+futures = "0.3"
 blake3 = { workspace = true }
 
 # Platform fast-copy syscalls (`copy_file_range`, `FICLONE`, …). Unix only.

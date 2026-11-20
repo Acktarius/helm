@@ -926,6 +926,7 @@ fn connections_6_4_connect_draft_save_failure_and_retry_save_are_separate() {
         username: FIXTURE_USER.into(),
         remote_root: Some("/".into()),
         auto_reconnect: false,
+        auth: Default::default(), key_file: String::new(),
     });
     app.handle_key(KeyEvent::from(KeyCode::F(4)));
     let begin = app.handle_key(KeyEvent::from(KeyCode::F(9)));

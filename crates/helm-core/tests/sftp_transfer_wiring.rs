@@ -86,7 +86,7 @@ impl WiringPanel {
                 host: server.addr().ip().to_string(),
                 port: server.addr().port(),
                 username: FIXTURE_USER.to_owned(),
-                password: FIXTURE_PASS.to_owned(),
+                auth: helm_vfs::SftpAuth::Password(FIXTURE_PASS.to_owned()),
                 remote_root: "/".to_owned(),
                 insecure_accept_any_host_key: true,
                 accept_new_host_key: false,

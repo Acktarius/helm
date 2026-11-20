@@ -995,6 +995,7 @@ fn refused_connection(fx: &mut Fixture) -> SavedConnection {
             remote_root: Some("/base".into()),
             share: None,
             auto_reconnect: false,
+            auth: Default::default(),
         })
         .expect("save");
     fx.ws.set_connection_store(connections);
@@ -1163,6 +1164,7 @@ fn a_remote_side_applies_its_preset_when_it_arrives() {
             remote_root: Some("/base".into()),
             share: None,
             auto_reconnect: false,
+            auth: Default::default(),
         })
         .expect("save")
         .id;

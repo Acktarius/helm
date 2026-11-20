@@ -63,6 +63,8 @@ fn sample_info() -> ConnectionInfo {
         connected: false,
         availability: LocationAvailability::Unknown,
         credential_present: false,
+        auth: Default::default(),
+        key_file: None,
     }
 }
 

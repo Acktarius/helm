@@ -98,6 +98,7 @@ fn smb_saved(nickname: &str, host: &str, share: &str) -> SavedConnection {
         remote_root: None,
         share: Some(share.to_owned()),
         auto_reconnect: false,
+        auth: Default::default(),
     }
 }
 

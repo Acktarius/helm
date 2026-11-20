@@ -197,7 +197,7 @@ fn connected_sftp_route_captures_endpoint_and_relative_path() {
             host: host.clone(),
             port,
             username: FIXTURE_USER.into(),
-            password: FIXTURE_PASS.into(),
+            auth: helm_vfs::SftpAuth::Password(FIXTURE_PASS.into()),
             remote_root: "/".into(),
             insecure_accept_any_host_key: true,
             accept_new_host_key: false,

@@ -102,6 +102,7 @@ fn sample_smb(nickname: &str, host: &str, share: &str, auto_reconnect: bool) -> 
         remote_root: None,
         share: Some(share.to_owned()),
         auto_reconnect,
+        auth: Default::default(),
     }
 }
 
@@ -244,7 +245,7 @@ fn recovery_snapshot_windows_resynchronizes_and_omits_secrets_and_cached_rows() 
             host: host.clone(),
             port,
             username: FIXTURE_USER.to_owned(),
-            password: FIXTURE_PASS.to_owned(),
+            auth: helm_vfs::SftpAuth::Password(FIXTURE_PASS.to_owned()),
             remote_root: "/".to_owned(),
             insecure_accept_any_host_key: true,
             accept_new_host_key: false,
@@ -489,7 +490,7 @@ fn stop_recovery_attempt_reaches_the_real_provider_and_reports_the_real_outcome(
             host: host.clone(),
             port,
             username: FIXTURE_USER.to_owned(),
-            password: FIXTURE_PASS.to_owned(),
+            auth: helm_vfs::SftpAuth::Password(FIXTURE_PASS.to_owned()),
             remote_root: "/".to_owned(),
             insecure_accept_any_host_key: true,
             accept_new_host_key: false,
@@ -713,6 +714,7 @@ fn restore_snapshot_reports_sanitized_failures_and_omits_the_saved_secret() {
             remote_root: Some("/".to_owned()),
             share: None,
             auto_reconnect: true,
+            auth: Default::default(),
         })
         .expect("save connection");
 
@@ -856,7 +858,7 @@ fn recovery_snapshot_shows_a_live_retry_on_a_tab_that_is_still_a_file_route() {
             host: host.clone(),
             port,
             username: FIXTURE_USER.to_owned(),
-            password: FIXTURE_PASS.to_owned(),
+            auth: helm_vfs::SftpAuth::Password(FIXTURE_PASS.to_owned()),
             remote_root: "/".to_owned(),
             insecure_accept_any_host_key: true,
             accept_new_host_key: false,
@@ -1164,6 +1166,7 @@ fn poll_auto_reconnect_bumps_the_recovery_generation_when_it_folds_in_a_completi
             remote_root: Some("/".to_owned()),
             share: None,
             auto_reconnect: true,
+            auth: Default::default(),
         })
         .expect("save connection");
 
@@ -1364,7 +1367,7 @@ fn stop_recovery_attempt_discloses_only_the_job_genuinely_waiting_on_its_own_con
             host: server.addr().ip().to_string(),
             port: server.addr().port(),
             username: FIXTURE_USER.to_owned(),
-            password: FIXTURE_PASS.to_owned(),
+            auth: helm_vfs::SftpAuth::Password(FIXTURE_PASS.to_owned()),
             remote_root: "/".to_owned(),
             insecure_accept_any_host_key: true,
             accept_new_host_key: false,
@@ -1931,7 +1934,7 @@ fn unavailable_route_on_a_different_endpoint_or_folder_captures_no_names() {
             host: host.clone(),
             port,
             username: FIXTURE_USER.to_owned(),
-            password: FIXTURE_PASS.to_owned(),
+            auth: helm_vfs::SftpAuth::Password(FIXTURE_PASS.to_owned()),
             remote_root: "/".to_owned(),
             insecure_accept_any_host_key: true,
             accept_new_host_key: false,

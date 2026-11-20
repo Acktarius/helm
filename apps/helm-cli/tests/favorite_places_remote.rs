@@ -141,6 +141,7 @@ impl Env {
                 remote_root: Some("/base".into()),
                 share: None,
                 auto_reconnect: false,
+                auth: Default::default(),
             })
             .unwrap()
             .id;

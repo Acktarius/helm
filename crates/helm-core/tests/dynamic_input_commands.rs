@@ -347,6 +347,7 @@ fn remote_add_edit_and_pair_input_keep_the_canonical_wire_boundary() {
             remote_root: Some("/base".into()),
             share: None,
             auto_reconnect: false,
+            auth: Default::default(),
         })
         .expect("saved connection");
     f.ws.lock().expect("lock").set_connection_store(connections);

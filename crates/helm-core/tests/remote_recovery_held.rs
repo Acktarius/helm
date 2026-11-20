@@ -68,6 +68,7 @@ fn seed_auto_reconnect_record(
             remote_root: Some("/".to_owned()),
             share: None,
             auto_reconnect: true,
+            auth: Default::default(),
         })
         .expect("save connection");
     workspace.set_connection_store(store);

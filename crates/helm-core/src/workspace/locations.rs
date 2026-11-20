@@ -613,25 +613,27 @@ impl Workspace {
         use helm_platform::credentials::{sftp_account, SFTP_SERVICE};
 
         let account = sftp_account(&opts.username, &opts.host, opts.port);
-        if opts.password.is_empty() {
-            match self.credentials.get(SFTP_SERVICE, &account) {
-                Ok(secret) => opts.password = secret,
-                Err(helm_platform::credentials::CredentialError::NotFound { .. }) => {
-                    return Err(CoreError::CredentialMissing(account));
-                }
-                Err(err) => {
-                    return Err(CoreError::Vfs(helm_vfs::VfsError::Other {
-                        message: format!("credential store error: {err}"),
-                    }));
+        // Only the password method resolves or stores a secret here; key
+        // and agent sign-in pass through as given.
+        let mut password_to_store = None;
+        if let helm_vfs::SftpAuth::Password(password) = &mut opts.auth {
+            if password.is_empty() {
+                match self.credentials.get(SFTP_SERVICE, &account) {
+                    Ok(secret) => *password = secret,
+                    Err(helm_platform::credentials::CredentialError::NotFound { .. }) => {
+                        return Err(CoreError::CredentialMissing(account));
+                    }
+                    Err(err) => {
+                        return Err(CoreError::Vfs(helm_vfs::VfsError::Other {
+                            message: format!("credential store error: {err}"),
+                        }));
+                    }
                 }
             }
+            if store_password {
+                password_to_store = Some(password.clone());
+            }
         }
-
-        let password_to_store = if store_password {
-            Some(opts.password.clone())
-        } else {
-            None
-        };
 
         let location = match label {
             Some(label) => Location::sftp_with_label(
@@ -1556,7 +1558,7 @@ mod tests {
                 host: server.addr().ip().to_string(),
                 port: server.addr().port(),
                 username: FIXTURE_USER.to_owned(),
-                password: FIXTURE_PASS.to_owned(),
+                auth: helm_vfs::SftpAuth::Password(FIXTURE_PASS.to_owned()),
                 remote_root: "/".to_owned(),
                 insecure_accept_any_host_key: true,
                 accept_new_host_key: false,
@@ -1744,7 +1746,7 @@ mod tests {
                 host: server.addr().ip().to_string(),
                 port: server.addr().port(),
                 username: FIXTURE_USER.to_owned(),
-                password: String::new(),
+                auth: helm_vfs::SftpAuth::Password(String::new()),
                 remote_root: "/".to_owned(),
                 insecure_accept_any_host_key: true,
                 accept_new_host_key: false,
@@ -1777,7 +1779,7 @@ mod tests {
                 host: "127.0.0.1".to_owned(),
                 port: 9,
                 username: "nobody".to_owned(),
-                password: String::new(),
+                auth: helm_vfs::SftpAuth::Password(String::new()),
                 remote_root: "/".to_owned(),
                 insecure_accept_any_host_key: true,
                 accept_new_host_key: false,
@@ -1816,7 +1818,7 @@ mod tests {
                 host: server.addr().ip().to_string(),
                 port: server.addr().port(),
                 username: FIXTURE_USER.to_owned(),
-                password: FIXTURE_PASS.to_owned(),
+                auth: helm_vfs::SftpAuth::Password(FIXTURE_PASS.to_owned()),
                 remote_root: "/".to_owned(),
                 insecure_accept_any_host_key: true,
                 accept_new_host_key: false,
@@ -1838,7 +1840,7 @@ mod tests {
                 host: server.addr().ip().to_string(),
                 port: server.addr().port(),
                 username: FIXTURE_USER.to_owned(),
-                password: "wrong-password".to_owned(),
+                auth: helm_vfs::SftpAuth::Password("wrong-password".to_owned()),
                 remote_root: "/".to_owned(),
                 insecure_accept_any_host_key: true,
                 accept_new_host_key: false,

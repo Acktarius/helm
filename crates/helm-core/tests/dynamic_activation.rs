@@ -1319,6 +1319,7 @@ fn remote_dynamic_pair_acceptance_and_retained_status_keep_resolution_provenance
             remote_root: Some("/base".into()),
             share: None,
             auto_reconnect: false,
+            auth: Default::default(),
         })
         .expect("connection")
         .id;

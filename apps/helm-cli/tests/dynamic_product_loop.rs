@@ -405,6 +405,7 @@ fn add_both_template_kinds_restart_query_api_resolve_and_navigate_concrete_local
             share: None,
             remote_root: None,
             auto_reconnect: false,
+            auth: Default::default(),
         })
         .unwrap();
     let entered = format!(

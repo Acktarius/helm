@@ -24,8 +24,8 @@ pub struct SftpConnectOptions {
     pub port: u16,
     /// SSH username.
     pub username: String,
-    /// Password for this capability slice (key auth is a follow-up).
-    pub password: String,
+    /// How to sign in: password, key file or the SSH agent.
+    pub auth: SftpAuth,
     /// Absolute remote path that maps to VFS `/` (e.g. `"/"` or `"/home/user"`).
     pub remote_root: String,
     /// When true, accept any server host key (fixture / e2e only).
@@ -84,7 +84,7 @@ impl std::fmt::Debug for SftpConnectOptions {
             .field("host", &self.host)
             .field("port", &self.port)
             .field("username", &self.username)
-            .field("password", &"<redacted>")
+            .field("auth", &self.auth)
             .field("remote_root", &self.remote_root)
             .field(
                 "insecure_accept_any_host_key",
@@ -93,6 +93,43 @@ impl std::fmt::Debug for SftpConnectOptions {
             .field("accept_new_host_key", &self.accept_new_host_key)
             .field("known_hosts_path", &self.known_hosts_path)
             .finish()
+    }
+}
+
+/// How an SFTP connect signs in. Exactly one method is used; Helm does not
+/// fall back from one to another.
+#[derive(Clone, PartialEq, Eq)]
+pub enum SftpAuth {
+    /// Password authentication.
+    Password(String),
+    /// A private key file (OpenSSH, PEM or PuTTY format).
+    KeyFile {
+        /// Path of the private key.
+        path: PathBuf,
+        /// Passphrase of an encrypted key.
+        passphrase: Option<String>,
+    },
+    /// The running SSH agent signs; the private key never reaches Helm.
+    Agent {
+        /// Agent endpoint (Unix socket, or named pipe on Windows). `None` →
+        /// `SSH_AUTH_SOCK`; on Windows without it, the OpenSSH agent pipe,
+        /// then Pageant.
+        socket: Option<PathBuf>,
+    },
+}
+
+/// Never prints a password or passphrase.
+impl std::fmt::Debug for SftpAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Password(_) => f.write_str("Password(<redacted>)"),
+            Self::KeyFile { path, passphrase } => f
+                .debug_struct("KeyFile")
+                .field("path", path)
+                .field("passphrase", &passphrase.as_ref().map(|_| "<redacted>"))
+                .finish(),
+            Self::Agent { socket } => f.debug_struct("Agent").field("socket", socket).finish(),
+        }
     }
 }
 
@@ -520,7 +557,7 @@ pub struct SftpConnection {
 }
 
 impl SftpConnection {
-    /// Connect, authenticate with a password, and open the SFTP subsystem.
+    /// Connect, sign in with the method in `opts.auth`, and open the SFTP subsystem.
     ///
     /// Spawns a dedicated tokio runtime for all subsequent sync callers.
     pub fn connect(opts: SftpConnectOptions) -> Result<Self> {
@@ -1181,13 +1218,38 @@ async fn connect_sftp(opts: SftpConnectOptions) -> Result<SftpSessionState> {
     let host = opts.host.clone();
     let port = opts.port;
 
-    let auth = ssh
-        .authenticate_password(opts.username, opts.password)
-        .await
-        .map_err(|err| VfsError::Other {
-            message: format!("SFTP authentication failed: {err}"),
-        })?;
-    if !auth.success() {
+    let auth_err = |err: russh::Error| VfsError::Other {
+        message: format!("SFTP authentication failed: {err}"),
+    };
+    let signed_in = match opts.auth {
+        SftpAuth::Password(password) => ssh
+            .authenticate_password(opts.username, password)
+            .await
+            .map_err(auth_err)?
+            .success(),
+        SftpAuth::KeyFile { path, passphrase } => {
+            let Some(key) = read_key_file(&path, passphrase.as_deref())? else {
+                // Encrypted, and the passphrase is missing or wrong.
+                return Err(VfsError::AuthenticationFailed { host, port });
+            };
+            let hash = ssh
+                .best_supported_rsa_hash()
+                .await
+                .map_err(auth_err)?
+                .flatten();
+            ssh.authenticate_publickey(
+                opts.username,
+                russh::keys::PrivateKeyWithHashAlg::new(Arc::new(key), hash),
+            )
+            .await
+            .map_err(auth_err)?
+            .success()
+        }
+        SftpAuth::Agent { socket } => {
+            authenticate_with_agent(&mut ssh, &opts.username, socket.as_deref()).await?
+        }
+    };
+    if !signed_in {
         return Err(VfsError::AuthenticationFailed { host, port });
     }
 
@@ -1214,6 +1276,114 @@ async fn connect_sftp(opts: SftpConnectOptions) -> Result<SftpSessionState> {
         _ssh: ssh,
         sftp: Arc::new(sftp),
     })
+}
+
+/// Decode a private key file. `Ok(None)` means the key is encrypted and
+/// `passphrase` is missing or wrong; a file that cannot be read or is not a
+/// private key is [`VfsError::InvalidInput`] naming the path.
+fn read_key_file(
+    path: &std::path::Path,
+    passphrase: Option<&str>,
+) -> Result<Option<russh::keys::PrivateKey>> {
+    let invalid = |reason: String| VfsError::InvalidInput {
+        message: format!("cannot use key file {}: {reason}", path.display()),
+    };
+    let text = std::fs::read_to_string(path).map_err(|err| invalid(err.to_string()))?;
+    match russh::keys::decode_secret_key(&text, passphrase) {
+        Ok(key) => Ok(Some(key)),
+        Err(russh::keys::Error::KeyIsEncrypted) => Ok(None),
+        // A passphrase was tried and the key still did not decode.
+        // ponytail: an encrypted PuTTY/PKCS#8 key with NO passphrase reads as
+        // "not a private key" here (only OpenSSH/PEM report "encrypted");
+        // classify those formats when someone needs the prompt for them.
+        Err(_) if passphrase.is_some() => Ok(None),
+        Err(err) => Err(invalid(err.to_string())),
+    }
+}
+
+/// Whether the key file at `path` is encrypted, decided without any network
+/// work, so a caller only asks for a passphrase when one is needed.
+///
+/// # Errors
+/// [`VfsError::InvalidInput`] when the file cannot be read or is not a
+/// private key.
+pub fn sftp_key_needs_passphrase(path: &std::path::Path) -> Result<bool> {
+    Ok(read_key_file(path, None)?.is_none())
+}
+
+type DynAgent = russh::keys::agent::client::AgentClient<
+    Box<dyn russh::keys::agent::client::AgentStream + Send + Unpin + 'static>,
+>;
+
+async fn connect_agent(socket: Option<&std::path::Path>) -> Result<DynAgent> {
+    use russh::keys::agent::client::AgentClient;
+    let unavailable = |err: russh::keys::Error| VfsError::Other {
+        message: format!("SSH agent is not available: {err}"),
+    };
+    #[cfg(unix)]
+    {
+        let client = match socket {
+            Some(path) => AgentClient::connect_uds(path).await,
+            None => AgentClient::connect_env().await,
+        };
+        client.map(AgentClient::dynamic).map_err(unavailable)
+    }
+    #[cfg(windows)]
+    {
+        let named = socket
+            .map(|path| path.as_os_str().to_owned())
+            .or_else(|| std::env::var_os("SSH_AUTH_SOCK"));
+        if let Some(pipe) = named {
+            return AgentClient::connect_named_pipe(pipe)
+                .await
+                .map(AgentClient::dynamic)
+                .map_err(unavailable);
+        }
+        match AgentClient::connect_named_pipe(r"\\.\pipe\openssh-ssh-agent").await {
+            Ok(client) => Ok(client.dynamic()),
+            Err(_) => AgentClient::connect_pageant()
+                .await
+                .map(AgentClient::dynamic)
+                .map_err(unavailable),
+        }
+    }
+}
+
+/// Offer the agent's keys in order until the server accepts one.
+// ponytail: plain public keys only, tried in agent order. Certificates and
+// choosing one key (a server's MaxAuthTries) are the follow-up.
+async fn authenticate_with_agent(
+    ssh: &mut russh::client::Handle<HostKeyHandler>,
+    username: &str,
+    socket: Option<&std::path::Path>,
+) -> Result<bool> {
+    use russh::keys::agent::AgentIdentity;
+    let agent_err = |reason: String| VfsError::Other {
+        message: format!("SSH agent sign-in failed: {reason}"),
+    };
+    let mut agent = connect_agent(socket).await?;
+    let identities = agent
+        .request_identities()
+        .await
+        .map_err(|err| agent_err(err.to_string()))?;
+    let hash = ssh
+        .best_supported_rsa_hash()
+        .await
+        .map_err(|err| agent_err(err.to_string()))?
+        .flatten();
+    for identity in identities {
+        let AgentIdentity::PublicKey { key, .. } = identity else {
+            continue;
+        };
+        let accepted = ssh
+            .authenticate_publickey_with(username, key, hash, &mut agent)
+            .await
+            .map_err(|err| agent_err(err.to_string()))?;
+        if accepted.success() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn map_ssh_connect_err(
@@ -1333,7 +1503,7 @@ mod tests {
             host: dead.ip().to_string(),
             port: dead.port(),
             username: "helm".to_owned(),
-            password: "unused".to_owned(),
+            auth: crate::SftpAuth::Password("unused".to_owned()),
             remote_root: "/".to_owned(),
             insecure_accept_any_host_key: true,
             accept_new_host_key: false,
@@ -1369,7 +1539,7 @@ mod tests {
             host: "127.0.0.1".to_owned(),
             port: 22,
             username: "helm".to_owned(),
-            password: "super-secret".to_owned(),
+            auth: crate::SftpAuth::Password("super-secret".to_owned()),
             remote_root: "/".to_owned(),
             insecure_accept_any_host_key: false,
             accept_new_host_key: false,
@@ -1501,7 +1671,7 @@ mod tests {
                 host: dead.ip().to_string(),
                 port: dead.port(),
                 username: "helm".to_owned(),
-                password: "unused".to_owned(),
+                auth: crate::SftpAuth::Password("unused".to_owned()),
                 remote_root: "/".to_owned(),
                 insecure_accept_any_host_key: true,
                 accept_new_host_key: false,
@@ -1892,7 +2062,7 @@ mod tests {
             host: server.addr().ip().to_string(),
             port,
             username: "nobody".to_owned(),
-            password: String::new(),
+            auth: crate::SftpAuth::Password(String::new()),
             remote_root: "/".to_owned(),
             insecure_accept_any_host_key: false,
             accept_new_host_key: false,
@@ -1941,7 +2111,7 @@ mod tests {
                     host: server.addr().ip().to_string(),
                     port: server.addr().port(),
                     username: crate::sftp_fixture::FIXTURE_USER.to_owned(),
-                    password: crate::sftp_fixture::FIXTURE_PASS.to_owned(),
+                    auth: crate::SftpAuth::Password(crate::sftp_fixture::FIXTURE_PASS.to_owned()),
                     remote_root: "/".to_owned(),
                     insecure_accept_any_host_key: true,
                     accept_new_host_key: false,
@@ -2028,7 +2198,7 @@ mod tests {
                 host: server.addr().ip().to_string(),
                 port: server.addr().port(),
                 username: crate::sftp_fixture::FIXTURE_USER.to_owned(),
-                password: crate::sftp_fixture::FIXTURE_PASS.to_owned(),
+                auth: crate::SftpAuth::Password(crate::sftp_fixture::FIXTURE_PASS.to_owned()),
                 remote_root: "/".to_owned(),
                 insecure_accept_any_host_key: true,
                 accept_new_host_key: false,
@@ -2137,7 +2307,7 @@ mod tests {
             host: server.addr().ip().to_string(),
             port: server.addr().port(),
             username: crate::sftp_fixture::FIXTURE_USER.to_owned(),
-            password: crate::sftp_fixture::FIXTURE_PASS.to_owned(),
+            auth: crate::SftpAuth::Password(crate::sftp_fixture::FIXTURE_PASS.to_owned()),
             remote_root: "/".to_owned(),
             insecure_accept_any_host_key: true,
             accept_new_host_key: false,
@@ -2180,7 +2350,7 @@ mod tests {
                     host: server.addr().ip().to_string(),
                     port: server.addr().port(),
                     username: crate::sftp_fixture::FIXTURE_USER.to_owned(),
-                    password: crate::sftp_fixture::FIXTURE_PASS.to_owned(),
+                    auth: crate::SftpAuth::Password(crate::sftp_fixture::FIXTURE_PASS.to_owned()),
                     remote_root: "/".to_owned(),
                     insecure_accept_any_host_key: true,
                     accept_new_host_key: false,
@@ -2268,7 +2438,7 @@ mod tests {
                 host: server.addr().ip().to_string(),
                 port: server.addr().port(),
                 username: crate::sftp_fixture::FIXTURE_USER.to_owned(),
-                password: crate::sftp_fixture::FIXTURE_PASS.to_owned(),
+                auth: crate::SftpAuth::Password(crate::sftp_fixture::FIXTURE_PASS.to_owned()),
                 remote_root: "/".to_owned(),
                 insecure_accept_any_host_key: true,
                 accept_new_host_key: false,
@@ -2558,7 +2728,7 @@ mod tests {
                     host: server.addr().ip().to_string(),
                     port: server.addr().port(),
                     username: crate::sftp_fixture::FIXTURE_USER.to_owned(),
-                    password: crate::sftp_fixture::FIXTURE_PASS.to_owned(),
+                    auth: crate::SftpAuth::Password(crate::sftp_fixture::FIXTURE_PASS.to_owned()),
                     remote_root: "/".to_owned(),
                     insecure_accept_any_host_key: true,
                     accept_new_host_key: false,
@@ -2658,7 +2828,7 @@ mod tests {
                 host: server.addr().ip().to_string(),
                 port: server.addr().port(),
                 username: crate::sftp_fixture::FIXTURE_USER.to_owned(),
-                password: crate::sftp_fixture::FIXTURE_PASS.to_owned(),
+                auth: crate::SftpAuth::Password(crate::sftp_fixture::FIXTURE_PASS.to_owned()),
                 remote_root: "/".to_owned(),
                 insecure_accept_any_host_key: true,
                 accept_new_host_key: false,

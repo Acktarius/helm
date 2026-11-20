@@ -167,6 +167,7 @@ fn no_filter_matches_is_distinct_from_a_complete_empty_round() {
             remote_root: None,
             share: Some("media".to_owned()),
             auto_reconnect: false,
+            auth: Default::default(),
         })
         .expect("save");
     ws.set_connection_store(store);

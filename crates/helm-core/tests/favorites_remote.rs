@@ -60,6 +60,7 @@ fn saved(server: &FixtureServer) -> SavedConnection {
         remote_root: Some("/base".into()),
         share: None,
         auto_reconnect: false,
+        auth: Default::default(),
     }
 }
 fn remote_args(ws: &Workspace, id: &str, mode: FolderOpenMode) -> FolderOpenArgs {
@@ -167,6 +168,7 @@ fn copy_path_connection() -> SavedConnection {
         remote_root: Some("/base".into()),
         share: None,
         auto_reconnect: false,
+        auth: Default::default(),
     }
 }
 
@@ -402,7 +404,7 @@ fn shared_save_connection_then_failed_favorite_retains_the_draft_and_retry_uses_
             host: server.addr().ip().to_string(),
             port: server.addr().port(),
             username: FIXTURE_USER.into(),
-            password: FIXTURE_PASS.into(),
+            auth: helm_vfs::SftpAuth::Password(FIXTURE_PASS.into()),
             remote_root: "/base".into(),
             insecure_accept_any_host_key: true,
             accept_new_host_key: false,

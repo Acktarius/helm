@@ -157,6 +157,7 @@ fn connection(id: &str) -> SavedConnection {
         remote_root: Some("/var".into()),
         share: None,
         auto_reconnect: false,
+        auth: Default::default(),
     }
 }
 
@@ -467,6 +468,7 @@ fn unc_is_remote_only_on_non_windows_and_windows_unc_stays_unsupported() {
         remote_root: None,
         share: Some("public".into()),
         auto_reconnect: false,
+        auth: Default::default(),
     };
     for path in [r"\\nas\public\folder", "file://nas/public/folder"] {
         let out = classify(
@@ -683,6 +685,7 @@ fn non_windows_unc_native_components_are_literal_and_uri_percent_bytes_decode_on
         remote_root: None,
         share: Some("public".into()),
         auto_reconnect: false,
+        auth: Default::default(),
     };
     let native = r"\\server\public\ž names\100% complete";
     let uri = "file://server/public/%C5%BE%20names/%25OTHER%25";
@@ -1185,6 +1188,7 @@ fn portable_unc_reader_keeps_view_and_matches_provider_relative_smb_path() {
         remote_root: None,
         share: Some("public".into()),
         auto_reconnect: false,
+        auth: Default::default(),
     };
     let out = classify(
         parse_helm_favorites(portable.as_bytes()).unwrap(),
@@ -1310,6 +1314,7 @@ fn smb_connection() -> SavedConnection {
         remote_root: None,
         share: Some("public".into()),
         auto_reconnect: false,
+        auth: Default::default(),
     }
 }
 

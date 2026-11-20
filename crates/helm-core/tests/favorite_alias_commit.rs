@@ -560,6 +560,7 @@ fn commit_stale_remote_target_refuses_before_connection_admission() {
             remote_root: None,
             share: None,
             auto_reconnect: false,
+            auth: Default::default(),
         })
         .unwrap();
     ws.set_connection_store(connections);
@@ -849,6 +850,7 @@ fn find_alias_remote_requires_current_mount_without_connection_admission() {
             remote_root: Some("/base".into()),
             share: None,
             auto_reconnect: false,
+            auth: Default::default(),
         })
         .unwrap();
     ws.set_connection_store(connections);
@@ -897,7 +899,7 @@ fn find_alias_remote_requires_current_mount_without_connection_admission() {
         host: saved.host.clone(),
         port: saved.port,
         username: saved.username.clone(),
-        password: FIXTURE_PASS.into(),
+        auth: helm_vfs::SftpAuth::Password(FIXTURE_PASS.into()),
         remote_root: "/base".into(),
         insecure_accept_any_host_key: true,
         accept_new_host_key: false,
@@ -1080,6 +1082,7 @@ fn find_alias_availability_refuses_saved_child_owned_by_another_mount() {
                 remote_root: Some("/base".into()),
                 share: None,
                 auto_reconnect: false,
+                auth: Default::default(),
             })
             .unwrap();
         ws.set_connection_store(connections);
@@ -1101,7 +1104,7 @@ fn find_alias_availability_refuses_saved_child_owned_by_another_mount() {
                 host: saved.host,
                 port: saved.port,
                 username: saved.username,
-                password: FIXTURE_PASS.into(),
+                auth: helm_vfs::SftpAuth::Password(FIXTURE_PASS.into()),
                 remote_root: "/base".into(),
                 insecure_accept_any_host_key: true,
                 accept_new_host_key: false,

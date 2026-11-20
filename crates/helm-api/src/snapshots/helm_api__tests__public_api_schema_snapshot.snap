@@ -4657,6 +4657,14 @@ expression: rendered
         "username"
       ],
       "properties": {
+        "auth": {
+          "description": "SFTP sign-in method. Omitted for the default (`password`).",
+          "allOf": [
+            {
+              "$ref": "#/definitions/SftpAuthMethod"
+            }
+          ]
+        },
         "auto_reconnect": {
           "type": "boolean"
         },
@@ -4673,7 +4681,7 @@ expression: rendered
           "type": "boolean"
         },
         "credential_present": {
-          "description": "True when the keychain reports a credential for this account (no secret).",
+          "description": "True when the keychain reports a credential for this account (no secret). For a key record: a stored passphrase for its key file.",
           "type": "boolean"
         },
         "host": {
@@ -4682,6 +4690,13 @@ expression: rendered
         "id": {
           "description": "Opaque, stable saved-record id — the address `connections.update` / `connections.rename` / `connections.forget` and [`Query::ConnectionRecord`] take.\n\nPersistence identity only, and deliberately **not** [`Self::location_id`]: that one is derived from the endpoint (`user@host:port#root` / `host/share`) and changes when the endpoint does, while this one survives a rename or an endpoint edit (`design.md` decision 1 — the saved-record namespace is distinct from the derived endpoint identity). Additive on the wire: a legacy caller that ignores it keeps working, and nickname-addressed commands remain valid adapters.",
           "type": "string"
+        },
+        "key_file": {
+          "description": "Private key file path when `auth` is `key`. Never a secret.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "kind": {
           "$ref": "#/definitions/ConnectionKind"
@@ -21558,6 +21573,32 @@ expression: rendered
           "$ref": "#/definitions/ViewerSettingsSnapshot"
         }
       }
+    },
+    "SftpAuthMethod": {
+      "description": "How an SFTP connection signs in. One method per connect; Helm does not fall back from one to another.",
+      "oneOf": [
+        {
+          "description": "Password, explicit or from the credential store.",
+          "type": "string",
+          "enum": [
+            "password"
+          ]
+        },
+        {
+          "description": "A private key file (`key_file`), with an optional passphrase.",
+          "type": "string",
+          "enum": [
+            "key"
+          ]
+        },
+        {
+          "description": "The running SSH agent.",
+          "type": "string",
+          "enum": [
+            "agent"
+          ]
+        }
+      ]
     },
     "ShareBrowseState": {
       "description": "The newest bounded request for a server, finished or still running.\n\nUI abandonment is safe; match host/request_id. `pending` is true while the bounded worker is still running, so a frontend can show the server as browsing without inventing an empty successful listing — the shares and `truncated` beside it remain the last **known** ones until it settles.",

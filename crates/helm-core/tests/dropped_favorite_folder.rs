@@ -454,7 +454,7 @@ fn unsaved_remote_drop_uses_shared_save_connection_and_checks_endpoint_identity(
             host: server.addr().ip().to_string(),
             port: server.addr().port(),
             username: FIXTURE_USER.into(),
-            password: FIXTURE_PASS.into(),
+            auth: helm_vfs::SftpAuth::Password(FIXTURE_PASS.into()),
             remote_root: "/base".into(),
             insecure_accept_any_host_key: true,
             accept_new_host_key: false,

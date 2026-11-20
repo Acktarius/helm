@@ -431,6 +431,7 @@ fn remote_destination_resolution_observes_mount_and_reports_disconnected_or_repa
             remote_root: Some("/".into()),
             share: None,
             auto_reconnect: false,
+            auth: Default::default(),
         })
         .unwrap();
     fs::write(fixture.stores.join("hotlist.toml"), format!(

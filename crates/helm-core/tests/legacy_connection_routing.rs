@@ -429,6 +429,7 @@ fn saved_sftp(store: &ConnectionStore, nickname: &str, host: &str, port: u16, us
             remote_root: Some("/".to_owned()),
             share: None,
             auto_reconnect: false,
+            auth: Default::default(),
         })
         .expect("seed connections.toml");
 }

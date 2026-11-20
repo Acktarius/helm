@@ -670,6 +670,7 @@ fn a_remote_root_is_recorded_by_connection_identity_without_credentials() {
             remote_root: Some("/".to_owned()),
             share: None,
             auto_reconnect: false,
+            auth: Default::default(),
         })
         .expect("save connection");
     wire.ws.set_connection_store(connection_store);

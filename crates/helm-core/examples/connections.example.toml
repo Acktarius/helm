@@ -18,6 +18,9 @@ version = 1
 # Passwords MUST NOT appear here — store them in the OS keychain
 # (`locations.connect` / `connections.connect` resolve credentials separately).
 # Supported kinds are `sftp` and `smb`; unknown kinds fail at load.
+# An SFTP record may name how it signs in: `auth = "key"` with
+# `key_file = "/home/me/.ssh/id_ed25519"`, or `auth = "agent"`. Without `auth`
+# it signs in with a password. A key's passphrase is never stored here either.
 # nickname is the saved-record display label, unique within the store.
 # Desktop saves only when explicitly selected; Save only never connects.
 # auto_reconnect opts a saved record into startup connection. Disconnect keeps

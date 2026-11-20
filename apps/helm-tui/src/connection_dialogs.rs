@@ -307,6 +307,9 @@ impl App {
             connected: false,
             availability: helm_api::LocationAvailability::Unknown,
             credential_present: false,
+            auth: if smb { Default::default() } else { form.auth },
+            key_file: (!smb && form.auth == helm_api::SftpAuthMethod::Key)
+                .then(|| form.key_file.trim().to_owned()),
         };
         let origin = manager.form_record.as_ref().map(|record| record.id.clone());
         if self.network_connection_entry.is_none() {
@@ -478,7 +481,7 @@ impl App {
             handle_command(ws,reg,Command::Execute { binding_chord:None, id:"connections.attempt.begin".into(),args:serde_json::json!({
                 "attempt":next,"kind":if record.kind==helm_api::ConnectionKind::Smb {"smb"} else {"sftp"},
                 "host":record.host,"port":record.port,"username":record.username,"share":record.share,"remote_root":record.remote_root,
-                "password":password,"pane":entrance.pane,"store_secret":remember,"accept_new_host_key":trust,"save":save,
+                "password":password,"auth":record.auth,"key_file":record.key_file,"pane":entrance.pane,"store_secret":remember,"accept_new_host_key":trust,"save":save,
             }) }).map(|_|next)
         });
         match result {
@@ -906,6 +909,8 @@ fn entrance_target(
         connected: false,
         availability: helm_api::LocationAvailability::Unknown,
         credential_present: false,
+        auth: Default::default(),
+        key_file: None,
     };
     if let helm_api::PaneRoute::Unavailable {
         remote: Some(remote),

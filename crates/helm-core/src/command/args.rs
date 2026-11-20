@@ -770,6 +770,8 @@ mod tests {
             port: 22,
             username: "helm".into(),
             password: "super-secret".into(),
+            auth: Default::default(),
+            key_file: None,
             remote_root: "/".into(),
             insecure_accept_any_host_key: false,
             accept_new_host_key: false,
@@ -953,12 +955,19 @@ pub struct LocationsConnectArgs {
     pub port: u16,
     /// SSH username.
     pub username: String,
-    /// Password for this capability slice (key auth is a follow-up).
+    /// Password, or the key file's passphrase when `auth` is `key`.
     ///
     /// Empty / omitted → resolve from the OS keychain (`helm.sftp` /
-    /// `user@host:port`). Explicit values (including CLI/env fixtures) win.
+    /// `user@host:port`, or `key:<path>` for a passphrase). Explicit values
+    /// (including CLI/env fixtures) win.
     #[serde(default)]
     pub password: String,
+    /// SFTP sign-in method: `password` (default), `key` or `agent`.
+    #[serde(default)]
+    pub auth: helm_api::SftpAuthMethod,
+    /// Private key file path; required when `auth` is `key`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_file: Option<String>,
     /// Absolute remote start path (defaults to `/`).
     #[serde(default = "default_remote_root")]
     pub remote_root: String,
@@ -984,6 +993,8 @@ impl std::fmt::Debug for LocationsConnectArgs {
             .field("port", &self.port)
             .field("username", &self.username)
             .field("password", &"<redacted>")
+            .field("auth", &self.auth)
+            .field("key_file", &self.key_file)
             .field("remote_root", &self.remote_root)
             .field(
                 "insecure_accept_any_host_key",
@@ -1067,6 +1078,12 @@ pub struct ConnectionsSaveArgs {
     /// When true, workspace open may attempt a best-effort reconnect.
     #[serde(default)]
     pub auto_reconnect: bool,
+    /// SFTP sign-in method: `password` (default), `key` or `agent`.
+    #[serde(default)]
+    pub auth: helm_api::SftpAuthMethod,
+    /// Private key file path; required when `auth` is `key`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_file: Option<String>,
 }
 
 /// Nickname for `connections.delete`.
@@ -1125,6 +1142,12 @@ pub struct ConnectionsCreateArgs {
     /// When true, workspace open may attempt a best-effort reconnect.
     #[serde(default)]
     pub auto_reconnect: bool,
+    /// SFTP sign-in method: `password` (default), `key` or `agent`.
+    #[serde(default)]
+    pub auth: helm_api::SftpAuthMethod,
+    /// Private key file path; required when `auth` is `key`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_file: Option<String>,
 }
 
 /// Update the record a stable id addresses (`connections.update`).
@@ -1192,6 +1215,12 @@ pub struct ConnectionsUpdateArgs {
     /// Replacement startup choice. Omitted → keep the current flag.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_reconnect: Option<bool>,
+    /// Replacement SFTP sign-in method. Omitted → keep the current method.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<helm_api::SftpAuthMethod>,
+    /// Replacement key file path. Omitted → keep the current path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_file: Option<String>,
 }
 
 /// Rename the record a stable id addresses (`connections.rename`).

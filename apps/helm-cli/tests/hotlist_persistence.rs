@@ -729,6 +729,7 @@ fn cli_remote_copy_path_roundtrip_preserves_typed_identity_and_workspace_state()
             remote_root: Some("/base".into()),
             share: None,
             auto_reconnect: false,
+            auth: Default::default(),
         })
         .expect("saved connection");
     let mut cli = InteractiveWorkspace::start(command);
@@ -1133,6 +1134,7 @@ fn saved_remote_favorite_reopens_deep_contents_in_a_fresh_cli_under_a_changed_mo
             remote_root: Some("/base".into()),
             share: None,
             auto_reconnect: false,
+            auth: Default::default(),
         })
         .expect("saved connection");
     let hotlist = fixture.path().join("hotlist.toml");

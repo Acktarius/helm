@@ -92,6 +92,8 @@ describe("Edit through the shared editor", () => {
       username: "alice",
       remote_root: "/srv/data",
       auto_reconnect: false,
+      // A record with no recorded method signs in with a password.
+      auth: "password",
     });
   });
 

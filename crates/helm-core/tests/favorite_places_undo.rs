@@ -506,6 +506,7 @@ fn silent_connection(fx: &mut Fixture) -> (String, std::net::TcpListener) {
             remote_root: Some("/base".into()),
             share: None,
             auto_reconnect: false,
+            auth: Default::default(),
         })
         .expect("save")
         .id;

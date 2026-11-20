@@ -2366,6 +2366,8 @@ impl Workspace {
             port: Some(saved.port),
             username: Some(saved.username.clone()),
             password: None,
+            auth: saved.auth.method(),
+            key_file: saved.auth.key_file().map(str::to_owned),
             remote_root: saved.remote_root.clone(),
             share: saved.share.clone(),
             pane: None,

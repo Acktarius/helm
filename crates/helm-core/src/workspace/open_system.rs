@@ -325,6 +325,8 @@ impl Workspace {
                 port: None,
                 username: None,
                 password: None,
+                auth: Default::default(),
+                key_file: None,
                 remote_root: None,
                 share: Some(share.to_owned()),
                 pane,

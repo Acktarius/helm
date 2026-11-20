@@ -1266,6 +1266,7 @@ fn listing_records_still_answers_the_legacy_shape_with_ids() {
             remote_root: Some("/media".to_owned()),
             share: None,
             auto_reconnect: true,
+            auth: Default::default(),
         })
         .expect("seed a legacy save");
 

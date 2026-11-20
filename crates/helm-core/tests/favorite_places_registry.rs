@@ -642,6 +642,7 @@ fn remote_fixture(saved: bool) -> (Fixture, String) {
                 remote_root: None,
                 share: Some(SHARE.into()),
                 auto_reconnect: false,
+                auth: Default::default(),
             })
             .expect("saved connection")
             .id

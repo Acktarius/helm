@@ -22,6 +22,23 @@ import {
   type MountDisconnectRefusal,
 } from "./mountDisconnect";
 
+/** How an SFTP connection signs in (core `SftpAuthMethod`). */
+export type SftpAuthMethod = "password" | "key" | "agent";
+
+/**
+ * Wire fields for a chosen sign-in method. Empty when the source never chose
+ * one, so an update that does not know the method keeps the stored one.
+ */
+export function sftpAuthArgs(source: {
+  auth?: SftpAuthMethod;
+  key_file?: string | null;
+}): { auth?: SftpAuthMethod; key_file?: string } {
+  if (source.auth === undefined) return {};
+  return source.auth === "key"
+    ? { auth: "key", key_file: source.key_file ?? "" }
+    : { auth: source.auth };
+}
+
 export interface ConnectionFormState {
   nickname: string;
   host: string;
@@ -30,6 +47,8 @@ export interface ConnectionFormState {
   remote_root: string;
   auto_reconnect: boolean;
   kind: "sftp";
+  auth?: SftpAuthMethod;
+  key_file?: string;
 }
 
 /** First-time password entry — never persisted into the form/store. */
@@ -39,6 +58,8 @@ export interface PasswordPrompt {
   port: number;
   username: string;
   remote_root: string;
+  /** Set for a key sign-in: the secret asked for is this key's passphrase. */
+  key_file?: string;
 }
 
 /**
@@ -333,7 +354,13 @@ export function startupConnectLabel(
 
 /** First-time SFTP needs a password prompt; SMB Open does not. */
 export function connectNeedsPassword(c: ConnectionInfo): boolean {
-  return c.kind !== "smb" && !c.credential_present;
+  // Only a password is asked for up front. A key asks for its passphrase only
+  // when core reports one is needed; the agent never asks.
+  return (
+    c.kind !== "smb" &&
+    (c.auth ?? "password") === "password" &&
+    !c.credential_present
+  );
 }
 
 function kindObject(kind: ApiErrorKind): Record<string, unknown> | null {
@@ -489,6 +516,8 @@ type PendingConnect =
       username: string;
       remote_root: string;
       password: string;
+      /** Key sign-in: `password` is this key file's passphrase. */
+      key_file?: string;
       direct?: boolean;
       pane?: "left" | "right";
       storePassword?: boolean;
@@ -804,6 +833,7 @@ export function createConnectionsController(deps: {
                 username: form.username,
                 remote_root: form.remote_root,
                 auto_reconnect: form.auto_reconnect,
+                ...sftpAuthArgs(form),
               },
             },
           }
@@ -818,6 +848,7 @@ export function createConnectionsController(deps: {
                 remote_root: form.remote_root,
                 auto_reconnect: form.auto_reconnect,
                 kind: form.kind,
+                ...sftpAuthArgs(form),
               },
             },
           };
@@ -982,6 +1013,9 @@ export function createConnectionsController(deps: {
             port: pending.port,
             username: pending.username,
             password: pending.password,
+            ...(pending.key_file
+              ? { auth: "key", key_file: pending.key_file }
+              : {}),
             remote_root: pending.remote_root,
             store_password: pending.storePassword ?? false,
             ...(pending.pane ? { pane: pending.pane } : {}),
@@ -1043,6 +1077,7 @@ export function createConnectionsController(deps: {
         set({ ...state, loading: false, error: null, hostKeyPrompt: null, credentialRejected: false, passwordPrompt: {
           nickname: pending.nickname, host: pending.host, port: pending.port,
           username: pending.username, remote_root: pending.remote_root,
+          ...(pending.key_file ? { key_file: pending.key_file } : {}),
         } });
         return;
       }
@@ -1069,6 +1104,7 @@ export function createConnectionsController(deps: {
             port: pending.port,
             username: pending.username,
             remote_root: pending.remote_root,
+            ...(pending.key_file ? { key_file: pending.key_file } : {}),
           },
         });
         throw err;
@@ -1123,7 +1159,34 @@ export function createConnectionsController(deps: {
       });
       return;
     }
-    await dispatchKeychainConnect(nickname, false);
+    try {
+      await dispatchKeychainConnect(nickname, false);
+    } catch (err) {
+      // An encrypted key with no stored passphrase: the host was checked, so
+      // ask for the passphrase now instead of reporting a missing credential.
+      if (
+        entry.auth === "key" &&
+        entry.key_file &&
+        err instanceof CoreError &&
+        err.api.kind === "CredentialMissing"
+      ) {
+        set({
+          ...state,
+          loading: false,
+          error: null,
+          passwordPrompt: {
+            nickname: entry.nickname,
+            host: entry.host,
+            port: entry.port,
+            username: entry.username,
+            remote_root: entry.remote_root ?? "/",
+            key_file: entry.key_file,
+          },
+        });
+        return;
+      }
+      throw err;
+    }
   }
 
   async function submitPassword(password: string, storePassword = false): Promise<void> {
@@ -1148,6 +1211,7 @@ export function createConnectionsController(deps: {
         remote_root: prompt.remote_root,
         password,
         storePassword,
+        ...(prompt.key_file ? { key_file: prompt.key_file } : {}),
         ...(endpointContext ? { direct: true, pane: endpointContext.pane } : {}),
       },
       false,

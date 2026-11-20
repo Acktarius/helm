@@ -415,6 +415,7 @@ fn failing_and_unrepairable_entries_are_skipped_without_empty_tabs() {
             remote_root: None,
             share: None,
             auto_reconnect: false,
+            auth: Default::default(),
         })
         .expect("save")
         .id;
@@ -554,6 +555,7 @@ fn saved(server: &FixtureServer, nickname: &str, root: &str) -> SavedConnection 
         remote_root: Some(root.into()),
         share: None,
         auto_reconnect: false,
+        auth: Default::default(),
     }
 }
 
@@ -783,6 +785,7 @@ fn saved_at(port: u16, nickname: &str) -> SavedConnection {
         remote_root: Some("/base".into()),
         share: None,
         auto_reconnect: false,
+        auth: Default::default(),
     }
 }
 

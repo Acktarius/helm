@@ -401,6 +401,7 @@ fn explicit_remote_input_strips_one_slash_but_generic_api_save_refuses_it() {
             share: None,
             remote_root: None,
             auto_reconnect: false,
+            auth: Default::default(),
         })
         .unwrap();
     let mut cli = Live::start(f.workspace());

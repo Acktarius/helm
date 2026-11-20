@@ -1824,6 +1824,16 @@ Optional `--sftp-host` / `--sftp-port` / `--sftp-user` / `--sftp-password` /
 `exec locations.connect` / `exec connections.connect`. When `--sftp-password` is
 omitted, connect looks up `helm.sftp` / `user@host:port` in the OS keychain.
 
+SFTP sign-in method: `--sftp-auth password|key|agent` (`HELM_SFTP_AUTH`,
+default `password`). `key` needs `--sftp-key-file <PATH>`
+(`HELM_SFTP_KEY_FILE`); `--sftp-password` is then the key's passphrase, looked
+up under `helm.sftp` / `key:<path>` when omitted, and asked for only when the
+key is encrypted. `agent` uses the running SSH agent: `SSH_AUTH_SOCK` (a Unix
+socket, or a named pipe on Windows); on Windows without it, the OpenSSH agent
+pipe, then Pageant. A saved connection remembers its method:
+`helm-cli connections save … --auth key --key-file <PATH>` (or `--auth agent`).
+A passphrase is never written to `connections.toml`.
+
 Workspace connection-manager flags (ADR-0040):
 
 - `--connections-store <PATH>` — TOML store path (default:
@@ -2978,8 +2988,11 @@ uses `user@host` and includes a non-default port. Network/SFTP chips use remote 
 Live reconnect/status text remains later work.
 
 1. Start the embedded server: `helm-cli sftp-fixture` prints
-   `SFTP_FIXTURE host=… port=… user=… password=… marker=remote-marker.txt` and
-   blocks until killed.
+   `SFTP_FIXTURE host=… port=… user=… password=… marker=remote-marker.txt
+   root=… key_file=… agent=…` and blocks until killed. `key_file` is a private
+   key the fixture accepts (`--sftp-auth key --sftp-key-file …`); `agent` is a
+   test SSH agent holding it (set it as `SSH_AUTH_SOCK` with
+   `--sftp-auth agent`).
 2. Export `HELM_SFTP_HOST` / `HELM_SFTP_PORT` / `HELM_SFTP_USER` /
    `HELM_SFTP_PASSWORD` / `HELM_SFTP_REMOTE_ROOT` (or pass `--sftp-*` flags) —
    see `apps/helm-cli/.env.example`. For the fixture only, also set

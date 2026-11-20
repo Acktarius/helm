@@ -14,6 +14,7 @@ import {
 import {
   createConnectionsController,
   type ConnectionsController,
+  type SftpAuthMethod,
 } from "./connections";
 import {
   createConnectionAttemptController,
@@ -89,6 +90,9 @@ export function AddNetworkLocationOverlay(
   const [tick, setTick] = createSignal(0);
   const [password, setPassword] = createSignal("");
   const [storePassword, setStorePassword] = createSignal(false);
+  /** What the sign-in step asks for: a key connect asks for its passphrase. */
+  const secretNoun = () =>
+    snap().passwordPrompt?.key_file ? "passphrase" : "password";
   let dialogRef: HTMLDialogElement | undefined;
   let addressInputRef: HTMLInputElement | undefined;
   let shareInputRef: HTMLInputElement | undefined;
@@ -466,6 +470,53 @@ export function AddNetworkLocationOverlay(
                 </div>
               </div>
               <div class="add-network-location-overlay__fields">
+                <label for="network-location-auth">Sign in with</label>
+                <select
+                  id="network-location-auth"
+                  data-testid="network-location-auth"
+                  class="shell-overlay__filter add-network-location-overlay__select"
+                  value={sftp().auth ?? "password"}
+                  onChange={(event) =>
+                    update({
+                      auth: event.currentTarget.value as SftpAuthMethod,
+                    })
+                  }
+                >
+                  <option value="password">Password</option>
+                  <option value="key">Key file</option>
+                  <option value="agent">SSH agent</option>
+                </select>
+              </div>
+              <Show when={sftp().auth === "key"}>
+                <div class="add-network-location-overlay__fields">
+                  <label for="network-location-key-file">Key file</label>
+                  <div>
+                    <input
+                      id="network-location-key-file"
+                      data-testid="network-location-key-file"
+                      class="shell-overlay__filter"
+                      placeholder="Path of the private key"
+                      value={sftp().key_file ?? ""}
+                      required
+                      aria-required="true"
+                      aria-invalid={Boolean(fieldError("key_file"))}
+                      aria-describedby="network-location-key-file-error"
+                      onInput={(event) =>
+                        update({ key_file: event.currentTarget.value })
+                      }
+                    />
+                    <Show when={fieldError("key_file")}>
+                      <p
+                        id="network-location-key-file-error"
+                        class="shell-overlay__error"
+                      >
+                        {fieldError("key_file")}
+                      </p>
+                    </Show>
+                  </div>
+                </div>
+              </Show>
+              <div class="add-network-location-overlay__fields">
                 <label for="network-location-remote-root">Starting folder</label>
                 <input
                   id="network-location-remote-root"
@@ -773,8 +824,17 @@ export function AddNetworkLocationOverlay(
             }}
           >
             <p class="shell-overlay__hint">
-              Password for {snap().passwordPrompt?.username}@
-              {snap().passwordPrompt?.host}
+              <Show
+                when={snap().passwordPrompt?.key_file}
+                fallback={
+                  <>
+                    Password for {snap().passwordPrompt?.username}@
+                    {snap().passwordPrompt?.host}
+                  </>
+                }
+              >
+                Passphrase for key file {snap().passwordPrompt?.key_file}
+              </Show>
             </p>
             <Show when={snap().credentialRejected}>
               <p
@@ -782,11 +842,14 @@ export function AddNetworkLocationOverlay(
                 role="alert"
                 data-testid="network-location-password-rejected"
               >
-                That password was not accepted and was not saved. Try again, or
-                go back to change the address.
+                {secretNoun() === "passphrase"
+                  ? "That passphrase did not unlock the key, or the server refused the key. Nothing was saved. Try again, or go back to change the sign-in."
+                  : "That password was not accepted and was not saved. Try again, or go back to change the address."}
               </p>
             </Show>
-            <label for="network-location-password">Password</label>
+            <label for="network-location-password">
+              {secretNoun() === "passphrase" ? "Passphrase" : "Password"}
+            </label>
             <input
               ref={passwordInputRef}
               id="network-location-password"
@@ -812,7 +875,7 @@ export function AddNetworkLocationOverlay(
                   setStorePassword(event.currentTarget.checked)
                 }
               />
-              Save password in keychain
+              Save {secretNoun()} in keychain
             </label>
             <div class="shell-overlay__actions">
               <button

@@ -47,6 +47,8 @@ function conn(partial: Partial<ConnectionInfo> & Pick<ConnectionInfo, "nickname"
       ),
     connected: partial.connected ?? false,
     credential_present: partial.credential_present ?? false,
+    ...(partial.auth ? { auth: partial.auth } : {}),
+    ...(partial.key_file ? { key_file: partial.key_file } : {}),
   };
 }
 
@@ -435,6 +437,63 @@ describe("createConnectionsController", () => {
     expect(
       c.snapshot().connections.find((e) => e.nickname === "warm")?.connected,
     ).toBe(true);
+  });
+
+  it("a key record connects by nickname and asks for a passphrase only when core needs one", async () => {
+    h = harness([
+      conn({
+        nickname: "keyed",
+        host: "keyed.example",
+        port: 22,
+        username: "u",
+        credential_present: false,
+        auth: "key",
+        key_file: "/keys/id_ed25519",
+      }),
+    ]);
+    c = h.controller;
+    await c.refresh();
+
+    // No stored secret is not a reason to ask: an unencrypted key needs none.
+    let encrypted = true;
+    h.setConnectImpl(async (cmd) => {
+      const id =
+        typeof cmd === "object" && cmd !== null && "Execute" in cmd
+          ? cmd.Execute.id
+          : "";
+      if (id === "connections.connect" && encrypted) {
+        throw apiError("CredentialMissing");
+      }
+      return null;
+    });
+    await c.connect("keyed");
+    expect(h.commands.at(-1)).toMatchObject({
+      Execute: { id: "connections.connect", args: { nickname: "keyed" } },
+    });
+    expect(c.snapshot().passwordPrompt).toMatchObject({
+      nickname: "keyed",
+      key_file: "/keys/id_ed25519",
+    });
+    expect(c.snapshot().error).toBeNull();
+
+    // The passphrase rides the direct connect together with the key.
+    encrypted = false;
+    await c.submitPassword("unlock", false);
+    expect(h.commands).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          Execute: expect.objectContaining({
+            id: "locations.connect",
+            args: expect.objectContaining({
+              auth: "key",
+              key_file: "/keys/id_ed25519",
+              password: "unlock",
+              store_password: false,
+            }),
+          }),
+        }),
+      ]),
+    );
   });
 
   it("first-time connect opens password prompt; submit uses locations.connect + store_password", async () => {

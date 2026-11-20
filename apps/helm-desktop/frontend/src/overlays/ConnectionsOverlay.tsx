@@ -798,7 +798,9 @@ export function ConnectionsOverlay(props: ConnectionsOverlayProps) {
               }}
             >
               <p class="shell-overlay__hint">
-                Password for {prompt().username}@{prompt().host}:{prompt().port}
+                {prompt().key_file
+                  ? `Passphrase for key file ${prompt().key_file}`
+                  : `Password for ${prompt().username}@${prompt().host}:${prompt().port}`}{" "}
                 — leave Remember password unchecked to sign in for this session
                 only, never for the store.
               </p>
@@ -812,7 +814,7 @@ export function ConnectionsOverlay(props: ConnectionsOverlayProps) {
                 </p>
               </Show>
               <label class="shell-overlay__hint" for="connections-password">
-                Password
+                {prompt().key_file ? "Passphrase" : "Password"}
               </label>
               <input
                 id="connections-password"

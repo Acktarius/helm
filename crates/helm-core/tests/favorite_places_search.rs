@@ -496,6 +496,7 @@ fn disconnected(fx: &mut Fixture) -> String {
             remote_root: Some("/srv".into()),
             share: None,
             auto_reconnect: false,
+            auth: Default::default(),
         })
         .expect("save")
         .id;

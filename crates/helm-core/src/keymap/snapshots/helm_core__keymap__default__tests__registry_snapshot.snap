@@ -91,6 +91,32 @@ expression: rendered
               "type": "string"
             }
           ]
+        },
+        "SftpAuthMethod": {
+          "description": "How an SFTP connection signs in. One method per connect; Helm does not fall back from one to another.",
+          "oneOf": [
+            {
+              "description": "Password, explicit or from the credential store.",
+              "enum": [
+                "password"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "A private key file (`key_file`), with an optional passphrase.",
+              "enum": [
+                "key"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The running SSH agent.",
+              "enum": [
+                "agent"
+              ],
+              "type": "string"
+            }
+          ]
         }
       },
       "description": "The wire-local argument for `connections.attempt.begin`.\n\n`attempt` is caller-named (the `locations.browse_shares request_id` idiom). `password` is a secret-bearing command field only: it never appears in a snapshot, a log line or an error — [`Debug`] renders it redacted, the same convention [`crate::command::LocationsConnectArgs`] and [`helm_vfs::SftpConnectOptions`] use.",
@@ -114,6 +140,15 @@ expression: rendered
           "minimum": 0.0,
           "type": "integer"
         },
+        "auth": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/SftpAuthMethod"
+            }
+          ],
+          "default": "password",
+          "description": "SFTP sign-in method: `password` (default), `key` or `agent`."
+        },
         "host": {
           "description": "Hostname or IP.",
           "type": "string"
@@ -122,6 +157,13 @@ expression: rendered
           "default": false,
           "description": "Accept any server host key (fixture / e2e only; rejected in production).",
           "type": "boolean"
+        },
+        "key_file": {
+          "description": "Private key file path; required when `auth` is `key`.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "kind": {
           "description": "`\"sftp\"` or `\"smb\"`.",
@@ -141,7 +183,7 @@ expression: rendered
         },
         "password": {
           "default": null,
-          "description": "Session password. Secret; never echoed.",
+          "description": "Session password, or the key file's passphrase when `auth` is `key`. Secret; never echoed.",
           "type": [
             "string",
             "null"
@@ -422,8 +464,45 @@ expression: rendered
     "id": "connections.create",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
+      "definitions": {
+        "SftpAuthMethod": {
+          "description": "How an SFTP connection signs in. One method per connect; Helm does not fall back from one to another.",
+          "oneOf": [
+            {
+              "description": "Password, explicit or from the credential store.",
+              "enum": [
+                "password"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "A private key file (`key_file`), with an optional passphrase.",
+              "enum": [
+                "key"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The running SSH agent.",
+              "enum": [
+                "agent"
+              ],
+              "type": "string"
+            }
+          ]
+        }
+      },
       "description": "Create a saved record under a fresh stable id (`connections.create`).\n\nThe stable-ID counterpart of [`ConnectionsSaveArgs`]: an existing nickname is a typed collision error instead of the legacy upsert. No password field — credentials stay in the OS keychain.",
       "properties": {
+        "auth": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/SftpAuthMethod"
+            }
+          ],
+          "default": "password",
+          "description": "SFTP sign-in method: `password` (default), `key` or `agent`."
+        },
         "auto_reconnect": {
           "default": false,
           "description": "When true, workspace open may attempt a best-effort reconnect.",
@@ -432,6 +511,13 @@ expression: rendered
         "host": {
           "description": "Hostname or IP.",
           "type": "string"
+        },
+        "key_file": {
+          "description": "Private key file path; required when `auth` is `key`.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "kind": {
           "default": "sftp",
@@ -571,8 +657,45 @@ expression: rendered
     "id": "connections.save",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
+      "definitions": {
+        "SftpAuthMethod": {
+          "description": "How an SFTP connection signs in. One method per connect; Helm does not fall back from one to another.",
+          "oneOf": [
+            {
+              "description": "Password, explicit or from the credential store.",
+              "enum": [
+                "password"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "A private key file (`key_file`), with an optional passphrase.",
+              "enum": [
+                "key"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The running SSH agent.",
+              "enum": [
+                "agent"
+              ],
+              "type": "string"
+            }
+          ]
+        }
+      },
       "description": "Persist a saved remote connection (`connections.save`). No password field — credentials stay in the OS keychain.",
       "properties": {
+        "auth": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/SftpAuthMethod"
+            }
+          ],
+          "default": "password",
+          "description": "SFTP sign-in method: `password` (default), `key` or `agent`."
+        },
         "auto_reconnect": {
           "default": false,
           "description": "When true, workspace open may attempt a best-effort reconnect.",
@@ -581,6 +704,13 @@ expression: rendered
         "host": {
           "description": "Hostname or IP.",
           "type": "string"
+        },
+        "key_file": {
+          "description": "Private key file path; required when `auth` is `key`.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "kind": {
           "default": "sftp",
@@ -633,8 +763,47 @@ expression: rendered
     "id": "connections.update",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
+      "definitions": {
+        "SftpAuthMethod": {
+          "description": "How an SFTP connection signs in. One method per connect; Helm does not fall back from one to another.",
+          "oneOf": [
+            {
+              "description": "Password, explicit or from the credential store.",
+              "enum": [
+                "password"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "A private key file (`key_file`), with an optional passphrase.",
+              "enum": [
+                "key"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The running SSH agent.",
+              "enum": [
+                "agent"
+              ],
+              "type": "string"
+            }
+          ]
+        }
+      },
       "description": "Update the record a stable id addresses (`connections.update`).\n\nEvery field but the address is optional: an omitted field keeps its stored value. A field is never reset to a default implicitly — send the record's full values when a replace is intended. A nickname owned by a *different* record is a typed collision error.\n\n`remote_root` and `share` are the exception that proves the rule: they are genuinely optional on the record, so \"keep\" and \"clear\" must be distinguishable. They use [`ConnectionFieldUpdate`] — a bare JSON value sets, a bare `null` clears, an absent field keeps — because a plain `Option<String>` maps both `null` and an omitted field to `None` and would make clearing a stored start folder or share impossible (group-2 carry-over finding).",
       "properties": {
+        "auth": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SftpAuthMethod"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Replacement SFTP sign-in method. Omitted → keep the current method."
+        },
         "auto_reconnect": {
           "description": "Replacement startup choice. Omitted → keep the current flag.",
           "type": [
@@ -652,6 +821,13 @@ expression: rendered
         "id": {
           "description": "Stable record id from `connections.create` / `Query::Connections`.",
           "type": "string"
+        },
+        "key_file": {
+          "description": "Replacement key file path. Omitted → keep the current path.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "kind": {
           "description": "Replacement kind wire form. Omitted → keep the current kind.",
@@ -11833,6 +12009,32 @@ expression: rendered
               "type": "string"
             }
           ]
+        },
+        "SftpAuthMethod": {
+          "description": "How an SFTP connection signs in. One method per connect; Helm does not fall back from one to another.",
+          "oneOf": [
+            {
+              "description": "Password, explicit or from the credential store.",
+              "enum": [
+                "password"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "A private key file (`key_file`), with an optional passphrase.",
+              "enum": [
+                "key"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The running SSH agent.",
+              "enum": [
+                "agent"
+              ],
+              "type": "string"
+            }
+          ]
         }
       },
       "description": "SFTP connection parameters for `locations.connect`.",
@@ -11842,6 +12044,15 @@ expression: rendered
           "description": "Learn an unknown host key into known_hosts (OpenSSH accept-new).",
           "type": "boolean"
         },
+        "auth": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/SftpAuthMethod"
+            }
+          ],
+          "default": "password",
+          "description": "SFTP sign-in method: `password` (default), `key` or `agent`."
+        },
         "host": {
           "description": "Hostname or IP.",
           "type": "string"
@@ -11850,6 +12061,13 @@ expression: rendered
           "default": false,
           "description": "Accept any server host key (fixture / e2e only; rejected in production).",
           "type": "boolean"
+        },
+        "key_file": {
+          "description": "Private key file path; required when `auth` is `key`.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "known_hosts_path": {
           "default": null,
@@ -11873,7 +12091,7 @@ expression: rendered
         },
         "password": {
           "default": "",
-          "description": "Password for this capability slice (key auth is a follow-up).\n\nEmpty / omitted → resolve from the OS keychain (`helm.sftp` / `user@host:port`). Explicit values (including CLI/env fixtures) win.",
+          "description": "Password, or the key file's passphrase when `auth` is `key`.\n\nEmpty / omitted → resolve from the OS keychain (`helm.sftp` / `user@host:port`, or `key:<path>` for a passphrase). Explicit values (including CLI/env fixtures) win.",
           "type": "string"
         },
         "port": {

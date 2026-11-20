@@ -396,6 +396,7 @@ fn refused_connection(fx: &mut Fixture) -> String {
             remote_root: Some("/base".into()),
             share: None,
             auto_reconnect: false,
+            auth: Default::default(),
         })
         .expect("save")
         .id;
@@ -705,6 +706,7 @@ fn pair_remote_side_reaches_its_deep_folder_through_the_shared_coordinator() {
             remote_root: Some("/base".into()),
             share: None,
             auto_reconnect: false,
+            auth: Default::default(),
         })
         .expect("save")
         .id;

@@ -3,7 +3,8 @@
 //! Serves a populated directory over SSH/SFTP on `127.0.0.1` with an ephemeral
 //! port. Clients must set `insecure_accept_any_host_key` (or pin the exposed
 //! host key into a known_hosts file). The fixture accepts password auth for
-//! fixed credentials.
+//! fixed credentials, and public-key auth for one key generated per server
+//! ([`FixtureServer::client_key_path`], [`FixtureServer::start_agent`]).
 
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
@@ -31,6 +32,8 @@ use crate::{SftpConnectOptions, SftpProvider};
 pub const FIXTURE_USER: &str = "helm";
 /// Fixture SSH password.
 pub const FIXTURE_PASS: &str = "helm-test-pass";
+/// Passphrase of [`FixtureServer::encrypted_client_key_path`].
+pub const FIXTURE_KEY_PASSPHRASE: &str = "helm-test-passphrase";
 
 /// Tracks accepted client TCP sockets so tests can force-close them without
 /// tearing down the accept loop.
@@ -56,6 +59,10 @@ impl ClientRegistry {
 pub struct FixtureServer {
     addr: SocketAddr,
     host_public_key: PublicKey,
+    /// The one client key `auth_publickey` accepts.
+    client_key: PrivateKey,
+    /// Holds the client key files, outside the served tree.
+    key_dir: TempDir,
     root: TempDir,
     clients: Arc<ClientRegistry>,
     /// Signals the accept loop to stop permanently — see [`Self::stop_accepting`].
@@ -70,6 +77,10 @@ impl FixtureServer {
 
         let host_key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).expect("host key");
         let host_public_key = host_key.public_key().clone();
+        let client_key =
+            PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).expect("client key");
+        let client_public_key = client_key.public_key().clone();
+        let key_dir = TempDir::new().expect("key tempdir");
 
         let listener = std::net::TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
             .expect("bind fixture");
@@ -99,6 +110,7 @@ impl FixtureServer {
                         tokio_listener,
                         serve_root,
                         host_key,
+                        client_public_key,
                         clients_for_loop,
                         stop_accept_for_loop,
                     )
@@ -118,6 +130,8 @@ impl FixtureServer {
         Self {
             addr,
             host_public_key,
+            client_key,
+            key_dir,
             root,
             clients,
             stop_accept,
@@ -138,6 +152,34 @@ impl FixtureServer {
     /// Server host public key (for known_hosts pinning tests).
     pub fn host_public_key(&self) -> &PublicKey {
         &self.host_public_key
+    }
+
+    /// An unencrypted private key file the fixture accepts for [`FIXTURE_USER`].
+    pub fn client_key_path(&self) -> PathBuf {
+        self.write_client_key("id_fixture", &self.client_key)
+    }
+
+    /// The same key, encrypted with [`FIXTURE_KEY_PASSPHRASE`].
+    pub fn encrypted_client_key_path(&self) -> PathBuf {
+        let encrypted = self
+            .client_key
+            .encrypt(&mut rand::rng(), FIXTURE_KEY_PASSPHRASE)
+            .expect("encrypt client key");
+        self.write_client_key("id_fixture_encrypted", &encrypted)
+    }
+
+    fn write_client_key(&self, name: &str, key: &PrivateKey) -> PathBuf {
+        let path = self.key_dir.path().join(name);
+        let text = key
+            .to_openssh(russh::keys::ssh_key::LineEnding::LF)
+            .expect("encode client key");
+        fs::write(&path, text.as_bytes()).expect("write client key");
+        path
+    }
+
+    /// Start an SSH agent that holds the accepted client key.
+    pub fn start_agent(&self) -> FixtureAgent {
+        FixtureAgent::start(&self.client_key)
     }
 
     /// Write an OpenSSH-format known_hosts line for this fixture into `path`.
@@ -169,7 +211,7 @@ impl FixtureServer {
             host: self.addr.ip().to_string(),
             port: self.addr.port(),
             username: FIXTURE_USER.to_owned(),
-            password: FIXTURE_PASS.to_owned(),
+            auth: crate::SftpAuth::Password(FIXTURE_PASS.to_owned()),
             remote_root: "/".to_owned(),
             insecure_accept_any_host_key: true,
             accept_new_host_key: false,
@@ -195,6 +237,107 @@ impl FixtureServer {
     pub fn stop_accepting(&self) {
         self.stop_accept.notify_one();
         self.clients.disconnect_all();
+    }
+}
+
+/// A throwaway SSH agent for tests: a Unix socket (named pipe on Windows)
+/// serving the keys it was started with. Pass [`Self::socket`] as
+/// `SftpAuth::Agent { socket }`, or as `SSH_AUTH_SOCK` to a child process.
+pub struct FixtureAgent {
+    socket: PathBuf,
+    /// Keeps the Unix socket's directory alive.
+    _dir: TempDir,
+    _join: std::thread::JoinHandle<()>,
+}
+
+#[derive(Clone)]
+struct AllowAll;
+impl russh::keys::agent::server::Agent for AllowAll {}
+
+impl FixtureAgent {
+    /// Serve an agent holding `key`.
+    pub fn start(key: &PrivateKey) -> Self {
+        use russh::keys::agent::client::AgentClient;
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let dir = TempDir::new().expect("agent tempdir");
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        #[cfg(windows)]
+        let socket = PathBuf::from(format!(
+            r"\\.\pipe\helm-fixture-agent-{}-{id}",
+            std::process::id()
+        ));
+        #[cfg(unix)]
+        let socket = dir.path().join(format!("agent-{id}.sock"));
+
+        let key = key.clone();
+        let serve_socket = socket.clone();
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let join = std::thread::Builder::new()
+            .name("helm-fixture-agent".into())
+            .spawn(move || {
+                let rt = tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(2)
+                    .enable_all()
+                    .build()
+                    .expect("agent runtime");
+                rt.block_on(async move {
+                    #[cfg(windows)]
+                    let listener = {
+                        use tokio::net::windows::named_pipe::ServerOptions;
+                        let name = serve_socket.clone();
+                        let first = ServerOptions::new()
+                            .first_pipe_instance(true)
+                            .create(&name)
+                            .expect("agent pipe");
+                        Box::pin(futures::stream::unfold(first, move |server| {
+                            let name = name.clone();
+                            async move {
+                                let connected = server.connect().await.map(|()| server);
+                                let next = ServerOptions::new().create(&name).ok()?;
+                                Some((connected, next))
+                            }
+                        }))
+                    };
+                    #[cfg(unix)]
+                    let listener = {
+                        let listener =
+                            tokio::net::UnixListener::bind(&serve_socket).expect("agent socket");
+                        Box::pin(futures::stream::unfold(listener, |listener| async move {
+                            let accepted = listener.accept().await.map(|(stream, _)| stream);
+                            Some((accepted, listener))
+                        }))
+                    };
+                    let serving =
+                        tokio::spawn(russh::keys::agent::server::serve(listener, AllowAll));
+                    // The agent starts empty: load the key the way `ssh-add` does.
+                    #[cfg(windows)]
+                    let mut client = AgentClient::connect_named_pipe(&serve_socket)
+                        .await
+                        .expect("agent client");
+                    #[cfg(unix)]
+                    let mut client = AgentClient::connect_uds(&serve_socket)
+                        .await
+                        .expect("agent client");
+                    client.add_identity(&key, &[]).await.expect("add identity");
+                    drop(client);
+                    let _ = ready_tx.send(());
+                    let _ = serving.await;
+                });
+            })
+            .expect("spawn agent thread");
+        ready_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("fixture agent ready");
+        Self {
+            socket,
+            _dir: dir,
+            _join: join,
+        }
+    }
+
+    /// The agent endpoint.
+    pub fn socket(&self) -> &Path {
+        &self.socket
     }
 }
 
@@ -226,6 +369,7 @@ async fn run_fixture_server(
     listener: tokio::net::TcpListener,
     root: PathBuf,
     host_key: PrivateKey,
+    client_key: PublicKey,
     clients: Arc<ClientRegistry>,
     stop_accept: Arc<tokio::sync::Notify>,
 ) {
@@ -236,7 +380,7 @@ async fn run_fixture_server(
         ..Default::default()
     };
     let config = Arc::new(config);
-    let mut server = FixtureSsh { root };
+    let mut server = FixtureSsh { root, client_key };
     loop {
         let (socket, _) = tokio::select! {
             accepted = listener.accept() => match accepted {
@@ -271,6 +415,7 @@ fn addr_dummy() -> SocketAddr {
 #[derive(Clone)]
 struct FixtureSsh {
     root: PathBuf,
+    client_key: PublicKey,
 }
 
 impl russh::server::Server for FixtureSsh {
@@ -279,6 +424,7 @@ impl russh::server::Server for FixtureSsh {
     fn new_client(&mut self, _: Option<SocketAddr>) -> Self::Handler {
         FixtureSshSession {
             root: self.root.clone(),
+            client_key: self.client_key.clone(),
             channels: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -286,6 +432,7 @@ impl russh::server::Server for FixtureSsh {
 
 struct FixtureSshSession {
     root: PathBuf,
+    client_key: PublicKey,
     channels: Arc<Mutex<HashMap<ChannelId, Channel<Msg>>>>,
 }
 
@@ -312,10 +459,14 @@ impl russh::server::Handler for FixtureSshSession {
 
     async fn auth_publickey(
         &mut self,
-        _user: &str,
-        _public_key: &PublicKey,
+        user: &str,
+        public_key: &PublicKey,
     ) -> Result<Auth, Self::Error> {
-        Ok(Auth::reject())
+        if user == FIXTURE_USER && public_key.key_data() == self.client_key.key_data() {
+            Ok(Auth::Accept)
+        } else {
+            Ok(Auth::reject())
+        }
     }
 
     async fn channel_open_session(

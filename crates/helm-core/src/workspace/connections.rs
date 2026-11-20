@@ -196,6 +196,8 @@ impl Workspace {
                     port: Some(saved.port),
                     username: Some(saved.username),
                     password: None,
+                    auth: saved.auth.method(),
+                    key_file: saved.auth.key_file().map(str::to_owned),
                     remote_root: Some(saved.remote_root.unwrap_or_else(|| "/".to_owned())),
                     share: None,
                     pane,
@@ -246,6 +248,8 @@ impl Workspace {
             port: None,
             username: None,
             password: None,
+            auth: Default::default(),
+            key_file: None,
             remote_root: None,
             share: Some(share.clone()),
             pane: open_pane.then(|| pane.unwrap_or_else(|| self.active_side())),
@@ -489,6 +493,8 @@ impl Workspace {
             port: Some(saved.port),
             username: Some(saved.username),
             password: None,
+            auth: saved.auth.method(),
+            key_file: saved.auth.key_file().map(str::to_owned),
             remote_root: Some(saved.remote_root.unwrap_or_else(|| "/".to_owned())),
             share: None,
             pane: None,
@@ -531,6 +537,8 @@ impl Workspace {
             port: None,
             username: None,
             password: None,
+            auth: Default::default(),
+            key_file: None,
             remote_root: None,
             share: Some(share.clone()),
             pane: None,
@@ -745,6 +753,7 @@ mod tests {
             remote_root: Some("/".to_owned()),
             share: None,
             auto_reconnect,
+            auth: Default::default(),
         }
     }
 
@@ -907,6 +916,7 @@ mod tests {
                 remote_root: Some("/".to_owned()),
                 share: None,
                 auto_reconnect: false,
+                auth: Default::default(),
             })
             .expect("seed connections.toml");
         ws.set_connection_store(conn_store);
@@ -997,6 +1007,7 @@ mod tests {
                 remote_root: Some("/".to_owned()),
                 share: None,
                 auto_reconnect: false,
+                auth: Default::default(),
             })
             .expect("seed connections.toml");
         ws.set_connection_store(conn_store);
@@ -1090,6 +1101,7 @@ mod tests {
                 remote_root: Some("/".to_owned()),
                 share: None,
                 auto_reconnect: true,
+                auth: Default::default(),
             })
             .expect("save auto");
         conn_store
@@ -1103,6 +1115,7 @@ mod tests {
                 remote_root: None,
                 share: None,
                 auto_reconnect: false,
+                auth: Default::default(),
             })
             .expect("save manual");
         ws.set_connection_store(conn_store);
@@ -1181,6 +1194,7 @@ mod tests {
                 remote_root: None,
                 share: None,
                 auto_reconnect: true,
+                auth: Default::default(),
             })
             .expect("save");
         ws.set_connection_store(conn_store);
@@ -1213,6 +1227,7 @@ mod tests {
             remote_root: None,
             share: Some(share.to_owned()),
             auto_reconnect,
+            auth: Default::default(),
         }
     }
 
@@ -2593,6 +2608,8 @@ mod tests {
             port: None,
             username: None,
             password: None,
+            auth: Default::default(),
+            key_file: None,
             remote_root: None,
             share: Some(share.to_owned()),
             pane: Some(PaneSide::Left),

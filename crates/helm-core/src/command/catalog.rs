@@ -1781,7 +1781,7 @@ mod tests {
             save_rendered.contains("\"nickname\"")
                 && save_rendered.contains("\"host\"")
                 && save_rendered.contains("\"share\"")
-                && !save_rendered.contains("\"password\""),
+                && !save_rendered.contains("\"password\":"),
             "connections.save must name nickname/host/share and omit password, got {save_rendered}"
         );
     }
@@ -1809,7 +1809,7 @@ mod tests {
             assert_eq!(meta.default_binding, None);
             let rendered = serde_json::to_string(&meta.args_schema).expect("schema serializes");
             assert!(
-                !rendered.contains("\"password\""),
+                !rendered.contains("\"password\":"),
                 "{id} must not take a password, got {rendered}"
             );
         }

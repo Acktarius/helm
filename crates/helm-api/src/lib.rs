@@ -2449,6 +2449,28 @@ pub enum ConnectionKind {
     Smb,
 }
 
+/// How an SFTP connection signs in. One method per connect; Helm does not
+/// fall back from one to another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum SftpAuthMethod {
+    /// Password, explicit or from the credential store.
+    #[default]
+    Password,
+    /// A private key file (`key_file`), with an optional passphrase.
+    Key,
+    /// The running SSH agent.
+    Agent,
+}
+
+impl SftpAuthMethod {
+    /// True for the default, so a password record's wire form is unchanged.
+    #[must_use]
+    pub fn is_password(&self) -> bool {
+        *self == Self::Password
+    }
+}
+
 /// One saved remote connection — answers part of [`Query::Connections`].
 ///
 /// Non-secret fields only (nickname, kind, host, port, username, remote root,
@@ -2487,7 +2509,14 @@ pub struct ConnectionInfo {
     /// Cached reachability only; separate from `connected` and action selection.
     pub availability: LocationAvailability,
     /// True when the keychain reports a credential for this account (no secret).
+    /// For a key record: a stored passphrase for its key file.
     pub credential_present: bool,
+    /// SFTP sign-in method. Omitted for the default (`password`).
+    #[serde(default, skip_serializing_if = "SftpAuthMethod::is_password")]
+    pub auth: SftpAuthMethod,
+    /// Private key file path when `auth` is `key`. Never a secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_file: Option<String>,
 }
 
 /// One explicit write intent for an optional record field.
@@ -9274,6 +9303,7 @@ quick_search: None,
                     connected: false,
                     availability: LocationAvailability::Unknown,
                     credential_present: true,
+                    auth: Default::default(), key_file: None,
                 },
                 ConnectionInfo {
                     id: "c1f2e3d4c5b6a798".into(),
@@ -9289,6 +9319,7 @@ quick_search: None,
                     connected: false,
                     availability: LocationAvailability::Unknown,
                     credential_present: false,
+                    auth: Default::default(), key_file: None,
                 },
             ]),
             query_result_connection_record: QueryResult::ConnectionRecord(Some(ConnectionInfo {
@@ -9305,6 +9336,7 @@ quick_search: None,
                 connected: false,
                 availability: LocationAvailability::Unknown,
                 credential_present: true,
+                auth: Default::default(), key_file: None,
             })),
             query_result_connection_attempts: QueryResult::ConnectionAttempts(
                 ConnectionAttemptsResult::Window(ConnectionAttemptsWindow {
@@ -10543,6 +10575,8 @@ quick_search: None,
             connected: false,
             availability: LocationAvailability::Unknown,
             credential_present: false,
+            auth: Default::default(),
+            key_file: None,
         };
         let encoded = serde_json::to_value(&info).expect("SMB ConnectionInfo serializes");
         assert_eq!(encoded.get("kind"), Some(&json!("smb")));

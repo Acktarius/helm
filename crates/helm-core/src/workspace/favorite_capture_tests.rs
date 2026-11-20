@@ -561,6 +561,7 @@ fn favorite_capture_actual_pair_and_saved_remote_success_never_capture() {
             remote_root: Some("/".into()),
             share: None,
             auto_reconnect: false,
+            auth: Default::default(),
         })
         .expect("connection");
     ws.set_connection_store(connections);

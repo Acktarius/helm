@@ -43,6 +43,7 @@ fn remote_fixture(
             remote_root: Some("/".into()),
             share: None,
             auto_reconnect: false,
+            auth: Default::default(),
         })
         .expect("saved connection");
     ws.set_connection_store(connections);

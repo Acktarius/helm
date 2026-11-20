@@ -43,6 +43,7 @@ fn saved_connection(
         remote_root: Some(remote_root.to_owned()),
         share: None,
         auto_reconnect,
+        auth: Default::default(),
     }
 }
 
@@ -209,7 +210,7 @@ fn pane_chrome_roots_location_breadcrumbs_at_longest_mounted_sftp_location() {
             host: host.clone(),
             port,
             username: FIXTURE_USER.to_owned(),
-            password: FIXTURE_PASS.to_owned(),
+            auth: helm_vfs::SftpAuth::Password(FIXTURE_PASS.to_owned()),
             remote_root: "/".to_owned(),
             insecure_accept_any_host_key: true,
             accept_new_host_key: false,

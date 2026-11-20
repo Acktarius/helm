@@ -70,7 +70,8 @@ pub use command::{
     ViewSearchNavigateArgs, ViewSetModeArgs, ViewTarget, ViewTargetArgs,
 };
 pub use connections::{
-    default_path as connections_default_path, ConnectionKind, ConnectionStore, SavedConnection,
+    default_path as connections_default_path, ConnectionKind, ConnectionStore, SavedAuth,
+    SavedConnection,
 };
 pub use dispatch::{
     commands_snapshot, handle_command, handle_command_with_keymap, handle_query,

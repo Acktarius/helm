@@ -52,5 +52,7 @@ export function editLocationDraft(
     username: connection.username,
     remote_root: connection.remote_root ?? "/",
     auto_reconnect: connection.auto_reconnect,
+    auth: connection.auth ?? "password",
+    ...(connection.key_file ? { key_file: connection.key_file } : {}),
   };
 }

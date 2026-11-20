@@ -6,7 +6,8 @@ import type {
   HostKeyPrompt,
   ConnectionsController,
 } from "./connections";
-import { isCredentialRejection } from "./connections";
+import { isCredentialRejection, sftpAuthArgs } from "./connections";
+import type { SftpAuthMethod } from "./connections";
 import type {
   AttemptBeginRequest,
   ConnectionAttemptController,
@@ -39,6 +40,10 @@ export interface SftpNetworkLocationDraft {
   username: string;
   remote_root: string;
   auto_reconnect: boolean;
+  /** Sign-in method; absent means password. */
+  auth?: SftpAuthMethod;
+  /** Private key file path, for `auth: "key"`. */
+  key_file?: string;
 }
 
 export interface SmbNetworkLocationDraft {
@@ -69,7 +74,7 @@ export type NetworkLocationParseResult =
     };
 
 export type NetworkLocationField =
-  "nickname" | "host" | "port" | "username" | "share";
+  "nickname" | "host" | "port" | "username" | "share" | "key_file";
 
 /**
  * Which of the one modal's steps owns the interaction right now. Exactly one is
@@ -170,6 +175,9 @@ export function validateNetworkLocationDraft(
     if (draft.username.trim() === "") {
       return { field: "username", message: "Enter an SFTP username." };
     }
+    if (draft.auth === "key" && (draft.key_file ?? "").trim() === "") {
+      return { field: "key_file", message: "Enter the path of the key file." };
+    }
     return null;
   }
   if (draft.host.trim() === "") {
@@ -197,6 +205,7 @@ export async function saveSftpNetworkLocation(
     port: draft.port,
     remote_root: draft.remote_root,
     username: draft.username,
+    ...sftpAuthArgs(draft),
   };
   controller.clearForm();
   controller.setForm(form);
@@ -365,7 +374,7 @@ export function createAddNetworkLocationDialogController(
   let attemptPasswordTried = false;
   /** The last SFTP attempt request, so trusting its key can re-begin it. */
   let lastSftpRequest: AttemptBeginRequest | null = deps.deferOpen && draft.type === "sftp"
-    ? { kind: "sftp", host: draft.host, port: draft.port, username: draft.username, remote_root: draft.remote_root }
+    ? { kind: "sftp", host: draft.host, port: draft.port, username: draft.username, remote_root: draft.remote_root, ...sftpAuthArgs(draft) }
     : null;
   /**
    * The person dismissed the attempt's own trust/sign-in step (Back or
@@ -415,6 +424,9 @@ export function createAddNetworkLocationDialogController(
         endpoint?.remote_root ??
         (draft.type === "sftp" ? draft.remote_root : "/"),
       username,
+      ...(draft.type === "sftp" && draft.auth === "key" && draft.key_file
+        ? { key_file: draft.key_file }
+        : {}),
     };
   }
 
@@ -459,6 +471,7 @@ export function createAddNetworkLocationDialogController(
           port: named.port,
           remote_root: named.remote_root,
           username: named.username,
+          ...sftpAuthArgs(named),
           ...(saved ? { save: saved } : {}),
           ...(options.pane && !deps.deferOpen ? { pane: options.pane } : {}),
         };
@@ -577,6 +590,7 @@ export function createAddNetworkLocationDialogController(
               port: named.port,
               username: named.username,
               remote_root: named.remote_root,
+              ...sftpAuthArgs(named),
             }),
       });
       deps.onMutation?.("connections.update");
@@ -630,6 +644,7 @@ export function createAddNetworkLocationDialogController(
             port: named.port,
             remote_root: named.remote_root,
             username: named.username,
+            ...sftpAuthArgs(named),
             ...(options.password !== undefined
               ? { password: options.password }
               : {}),

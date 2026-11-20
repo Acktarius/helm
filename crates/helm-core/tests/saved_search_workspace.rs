@@ -501,6 +501,7 @@ fn a_connected_remote_root_loads_available_until_its_connection_goes() {
             remote_root: Some("/".to_owned()),
             share: None,
             auto_reconnect: false,
+            auth: Default::default(),
         })
         .expect("save connection");
     ws.set_connection_store(connection_store);

@@ -20,6 +20,14 @@ pub fn sftp_account(username: &str, host: &str, port: u16) -> String {
     format!("{username}@{host}:{port}")
 }
 
+/// Build the keychain account id for an SFTP key file's passphrase. The
+/// passphrase belongs to the key, not to a host, so servers sharing one key
+/// share one entry.
+#[must_use]
+pub fn sftp_key_account(key_file: &std::path::Path) -> String {
+    format!("key:{}", key_file.display())
+}
+
 /// Failures from credential store operations.
 ///
 /// Secret values MUST NOT appear in [`Display`] or [`Debug`] output.

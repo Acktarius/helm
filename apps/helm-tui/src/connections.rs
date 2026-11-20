@@ -17,6 +17,10 @@ pub(crate) struct ConnectionForm {
     pub(crate) username: String,
     pub(crate) remote_root: Option<String>,
     pub(crate) auto_reconnect: bool,
+    /// SFTP sign-in method (Space cycles it).
+    pub(crate) auth: helm_api::SftpAuthMethod,
+    /// Private key file path, used when `auth` is `Key`.
+    pub(crate) key_file: String,
 }
 
 impl Default for ConnectionForm {
@@ -28,6 +32,8 @@ impl Default for ConnectionForm {
             username: String::new(),
             remote_root: None,
             auto_reconnect: false,
+            auth: helm_api::SftpAuthMethod::Password,
+            key_file: String::new(),
         }
     }
 }
@@ -41,6 +47,8 @@ impl ConnectionForm {
             username: connection.username.clone(),
             remote_root: connection.remote_root.clone(),
             auto_reconnect: connection.auto_reconnect,
+            auth: connection.auth,
+            key_file: connection.key_file.clone().unwrap_or_default(),
         }
     }
 }
@@ -55,6 +63,10 @@ pub(crate) enum ConnectionField {
     AutoReconnect,
     Kind,
     Share,
+    /// SFTP sign-in method.
+    Auth,
+    /// Private key file path.
+    KeyFile,
 }
 
 impl ConnectionField {
@@ -67,13 +79,17 @@ impl ConnectionField {
             Self::RemoteRoot => Self::AutoReconnect,
             Self::AutoReconnect => Self::Kind,
             Self::Kind => Self::Share,
-            Self::Share => Self::Nickname,
+            Self::Share => Self::Auth,
+            Self::Auth => Self::KeyFile,
+            Self::KeyFile => Self::Nickname,
         }
     }
 
     fn previous(self) -> Self {
         match self {
-            Self::Nickname => Self::Share,
+            Self::Nickname => Self::KeyFile,
+            Self::KeyFile => Self::Auth,
+            Self::Auth => Self::Share,
             Self::Host => Self::Nickname,
             Self::Port => Self::Host,
             Self::Username => Self::Port,
@@ -471,7 +487,16 @@ impl ConnectionManagerState {
                 .form_share
                 .get_or_insert_with(String::new)
                 .push(character),
-            ConnectionField::Kind => {}
+            ConnectionField::Auth if character == ' ' => {
+                use helm_api::SftpAuthMethod::{Agent, Key, Password};
+                form.auth = match form.auth {
+                    Password => Key,
+                    Key => Agent,
+                    Agent => Password,
+                };
+            }
+            ConnectionField::KeyFile => form.key_file.push(character),
+            ConnectionField::Kind | ConnectionField::Auth => {}
             ConnectionField::Port | ConnectionField::AutoReconnect => {}
         }
     }
@@ -500,7 +525,10 @@ impl ConnectionManagerState {
                 }
             }
             ConnectionField::AutoReconnect => {}
-            ConnectionField::Kind => {}
+            ConnectionField::Kind | ConnectionField::Auth => {}
+            ConnectionField::KeyFile => {
+                form.key_file.pop();
+            }
             ConnectionField::Share => {
                 if let Some(share) = &mut self.form_share {
                     share.pop();
@@ -555,7 +583,11 @@ impl ConnectionManagerState {
         {
             return Err("share is required".into());
         }
-        Ok(Some(serde_json::json!({
+        let key = !smb && form.auth == helm_api::SftpAuthMethod::Key;
+        if key && form.key_file.trim().is_empty() {
+            return Err("key file is required for key sign-in".into());
+        }
+        let mut args = serde_json::json!({
             "nickname": nickname,
             "kind": if smb { "smb" } else { "sftp" },
             "share": self.form_share,
@@ -564,7 +596,20 @@ impl ConnectionManagerState {
             "username": username,
             "remote_root": form.remote_root,
             "auto_reconnect": form.auto_reconnect,
-        })))
+        });
+        // A password record carries no `auth` on the wire, so the method is
+        // only named when it is, or replaces, something else.
+        let stored_other = self
+            .form_record
+            .as_ref()
+            .is_some_and(|record| !record.auth.is_password());
+        if !smb && (!form.auth.is_password() || stored_other) {
+            args["auth"] = serde_json::json!(form.auth);
+        }
+        if key {
+            args["key_file"] = serde_json::json!(form.key_file.trim());
+        }
+        Ok(Some(args))
     }
 
     pub(crate) fn form_command(
@@ -741,7 +786,11 @@ pub(crate) fn format_connection_row(row: &ConnectionRow) -> String {
 }
 
 pub(crate) fn connect_needs_password(connection: &ConnectionInfo) -> bool {
-    connection.kind != ConnectionKind::Smb && !connection.credential_present
+    // Only a password is asked for up front. A key asks for its passphrase
+    // only when core reports one is needed; the agent never asks.
+    connection.kind != ConnectionKind::Smb
+        && connection.auth.is_password()
+        && !connection.credential_present
 }
 
 #[cfg(test)]
@@ -753,6 +802,56 @@ mod tests {
         ConnectionLayout, ConnectionManagerState, NestedPrompt, PendingConnect,
         MAX_RETAINED_CONNECTIONS,
     };
+
+    /// `sftp-key-agent-sign-in`: the form offers the sign-in method, a key
+    /// needs its file, and only a password is asked for up front.
+    #[test]
+    fn form_offers_the_sftp_sign_in_method() {
+        use helm_api::SftpAuthMethod;
+        let mut manager = ConnectionManagerState::default();
+        manager.begin_new();
+        for (field, text) in [
+            (super::ConnectionField::Nickname, "lab"),
+            (super::ConnectionField::Host, "lab.example"),
+            (super::ConnectionField::Username, "alice"),
+        ] {
+            while manager.form_focus() != Some(field) {
+                manager.focus_next();
+            }
+            text.chars().for_each(|c| manager.type_character(c));
+        }
+        let saved = |manager: &ConnectionManagerState| manager.validated_form_save_args();
+        let password = saved(&manager).expect("valid").expect("form");
+        assert!(password.get("auth").is_none(), "password is the default");
+
+        while manager.form_focus() != Some(super::ConnectionField::Auth) {
+            manager.focus_next();
+        }
+        manager.type_character(' ');
+        assert!(
+            saved(&manager).is_err_and(|message| message.contains("key file")),
+            "key sign-in needs its file"
+        );
+        manager.focus_next();
+        "/keys/id".chars().for_each(|c| manager.type_character(c));
+        let key = saved(&manager).expect("valid").expect("form");
+        assert_eq!(key["auth"], "key");
+        assert_eq!(key["key_file"], "/keys/id");
+
+        manager.focus_previous();
+        manager.type_character(' ');
+        let agent = saved(&manager).expect("valid").expect("form");
+        assert_eq!(agent["auth"], "agent");
+        assert!(agent.get("key_file").is_none());
+
+        let mut record = connection("lab", "lab.example", false);
+        record.credential_present = false;
+        assert!(connect_needs_password(&record));
+        for auth in [SftpAuthMethod::Key, SftpAuthMethod::Agent] {
+            record.auth = auth;
+            assert!(!connect_needs_password(&record));
+        }
+    }
 
     fn connection(nickname: &str, host: &str, connected: bool) -> ConnectionInfo {
         ConnectionInfo {
@@ -773,6 +872,8 @@ mod tests {
                 LocationAvailability::Unknown
             },
             credential_present: !connected,
+            auth: Default::default(),
+            key_file: None,
         }
     }
 
@@ -795,6 +896,8 @@ mod tests {
                 LocationAvailability::Unknown
             },
             credential_present: false,
+            auth: Default::default(),
+            key_file: None,
         }
     }
 
@@ -918,9 +1021,11 @@ mod tests {
         assert_eq!(edit.username, saved.username);
         assert_eq!(edit.remote_root, saved.remote_root);
         assert_eq!(edit.auto_reconnect, saved.auto_reconnect);
+        // No secret field; `auth: Password` is the sign-in method's name.
         assert!(!format!("{edit:?}")
             .to_ascii_lowercase()
-            .contains("password"));
+            .replace("auth: password", "")
+            .contains("pass"));
     }
 
     #[test]

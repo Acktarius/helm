@@ -92,6 +92,7 @@ fn resolution_cached_thousand_aliases_both_pick_only_seams_and_remote() {
             remote_root: None,
             share: None,
             auto_reconnect: false,
+            auth: Default::default(),
         })
         .unwrap();
     ws.set_connection_store(connections.clone());
@@ -568,6 +569,7 @@ fn completion_remote_child_returns_empty_without_provider_work() {
             remote_root: None,
             share: None,
             auto_reconnect: false,
+            auth: Default::default(),
         })
         .unwrap();
     ws.set_connection_store(connections);

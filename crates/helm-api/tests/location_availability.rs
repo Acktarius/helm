@@ -53,6 +53,8 @@ fn location_and_connection_keep_availability_separate_from_action_facts() {
         connected: true,
         availability: LocationAvailability::Available,
         credential_present: true,
+        auth: Default::default(),
+        key_file: None,
     };
 
     let value = serde_json::to_value((&location, &connection)).unwrap();

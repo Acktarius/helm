@@ -182,6 +182,7 @@ fn alias_transfer_remote_disconnect_remount_and_provider_shadow_never_redirect()
                     remote_root: Some("/base".into()),
                     share: None,
                     auto_reconnect: false,
+                    auth: Default::default(),
                 })
                 .unwrap();
             ws.set_connection_store(connections);
@@ -189,7 +190,7 @@ fn alias_transfer_remote_disconnect_remount_and_provider_shadow_never_redirect()
                 host: saved.host.clone(),
                 port: saved.port,
                 username: saved.username.clone(),
-                password: FIXTURE_PASS.into(),
+                auth: helm_vfs::SftpAuth::Password(FIXTURE_PASS.into()),
                 remote_root: "/base".into(),
                 insecure_accept_any_host_key: true,
                 accept_new_host_key: false,
@@ -541,6 +542,7 @@ fn alias_transfer_disconnected_remote_refuses_without_connection_or_queue() {
             remote_root: None,
             share: None,
             auto_reconnect: false,
+            auth: Default::default(),
         })
         .unwrap();
     ws.set_connection_store(store);

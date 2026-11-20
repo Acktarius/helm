@@ -283,8 +283,13 @@ pub struct SftpConnectDefaults {
     pub port: Option<u16>,
     /// SSH username (`HELM_SFTP_USER` / `--sftp-user`).
     pub username: Option<String>,
-    /// Password (`HELM_SFTP_PASSWORD` / `--sftp-password`).
+    /// Password, or the key's passphrase with `--sftp-auth key`
+    /// (`HELM_SFTP_PASSWORD` / `--sftp-password`).
     pub password: Option<RedactedString>,
+    /// Sign-in method (`HELM_SFTP_AUTH` / `--sftp-auth`). `None` → password.
+    pub auth: Option<CliSftpAuth>,
+    /// Private key file (`HELM_SFTP_KEY_FILE` / `--sftp-key-file`).
+    pub key_file: Option<PathBuf>,
     /// Absolute remote start path (`HELM_SFTP_REMOTE_ROOT` / `--sftp-remote-root`).
     pub remote_root: Option<String>,
     /// Accept any SSH host key (`HELM_SFTP_INSECURE_ACCEPT_ANY_HOST_KEY`).
@@ -306,6 +311,8 @@ impl fmt::Debug for SftpConnectDefaults {
             .field("port", &self.port)
             .field("username", &self.username)
             .field("password", &self.password)
+            .field("auth", &self.auth)
+            .field("key_file", &self.key_file)
             .field("remote_root", &self.remote_root)
             .field(
                 "insecure_accept_any_host_key",
@@ -351,6 +358,14 @@ fn merge_locations_connect_args(
     if let Some(pass) = defaults.password.as_ref() {
         obj.entry("password")
             .or_insert_with(|| serde_json::Value::String(pass.as_ref().to_owned()));
+    }
+    if let Some(auth) = defaults.auth {
+        obj.entry("auth")
+            .or_insert_with(|| serde_json::json!(helm_api::SftpAuthMethod::from(auth)));
+    }
+    if let Some(key_file) = defaults.key_file.as_ref() {
+        obj.entry("key_file")
+            .or_insert_with(|| serde_json::Value::String(key_file.to_string_lossy().into_owned()));
     }
     if let Some(root) = defaults.remote_root.as_ref() {
         obj.entry("remote_root")
@@ -493,6 +508,28 @@ impl From<CliConnectionKind> for ConnectionKind {
         match kind {
             CliConnectionKind::Sftp => Self::Sftp,
             CliConnectionKind::Smb => Self::Smb,
+        }
+    }
+}
+
+/// SFTP sign-in method accepted by `--sftp-auth` and `connections save --auth`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+pub enum CliSftpAuth {
+    #[default]
+    Password,
+    /// Private key file (`--sftp-key-file` / `--key-file`).
+    Key,
+    /// The running SSH agent (`SSH_AUTH_SOCK`; on Windows also the OpenSSH
+    /// agent pipe or Pageant).
+    Agent,
+}
+
+impl From<CliSftpAuth> for helm_api::SftpAuthMethod {
+    fn from(auth: CliSftpAuth) -> Self {
+        match auth {
+            CliSftpAuth::Password => Self::Password,
+            CliSftpAuth::Key => Self::Key,
+            CliSftpAuth::Agent => Self::Agent,
         }
     }
 }
@@ -1367,6 +1404,13 @@ poll query group-status or cancel with folders.cancel using that same intent."
         /// Default SFTP password for `exec locations.connect` (also `HELM_SFTP_PASSWORD`).
         #[arg(long, env = "HELM_SFTP_PASSWORD")]
         sftp_password: Option<RedactedString>,
+        /// Default SFTP sign-in method for `exec locations.connect` (also `HELM_SFTP_AUTH`).
+        /// With `key`, `--sftp-password` is the key's passphrase.
+        #[arg(long, env = "HELM_SFTP_AUTH", value_enum)]
+        sftp_auth: Option<CliSftpAuth>,
+        /// Private key file for `--sftp-auth key` (also `HELM_SFTP_KEY_FILE`).
+        #[arg(long, env = "HELM_SFTP_KEY_FILE", value_name = "PATH")]
+        sftp_key_file: Option<PathBuf>,
         /// Default remote start path for `exec locations.connect` (also `HELM_SFTP_REMOTE_ROOT`).
         #[arg(long, env = "HELM_SFTP_REMOTE_ROOT")]
         sftp_remote_root: Option<String>,
@@ -1439,8 +1483,9 @@ poll query group-status or cancel with folders.cancel using that same intent."
     },
     /// Start an embedded SFTP fixture server (CI / product loop; no Docker).
     ///
-    /// Prints one `SFTP_FIXTURE host=… port=… user=… password=… marker=…`
-    /// line, then blocks until SIGINT/SIGTERM. Serves a temp tree containing
+    /// Prints one `SFTP_FIXTURE host=… port=… user=… password=… marker=…
+    /// root=… key_file=… agent=…` line (an accepted private key file, and the
+    /// endpoint of a test SSH agent holding it), then blocks until SIGINT/SIGTERM. Serves a temp tree containing
     /// `remote-marker.txt` at the remote root.
     #[command(name = "sftp-fixture")]
     SftpFixture,
@@ -1954,6 +1999,12 @@ pub enum ConnectionsAction {
         /// Flag this entry for auto-reconnect on workspace open.
         #[arg(long, default_value_t = false)]
         auto_reconnect: bool,
+        /// SFTP sign-in method. A passphrase is never saved here.
+        #[arg(long, value_enum, default_value_t = CliSftpAuth::Password)]
+        auth: CliSftpAuth,
+        /// Private key file. Required for `--auth key`.
+        #[arg(long, value_name = "PATH")]
+        key_file: Option<PathBuf>,
         /// Connections TOML path. Omitted → platform `data_dir()/connections.toml`.
         #[arg(long, value_name = "PATH")]
         store: Option<PathBuf>,
@@ -2184,6 +2235,8 @@ fn run_main_inner() -> Result<(), CliError> {
             sftp_port,
             sftp_user,
             sftp_password,
+            sftp_auth,
+            sftp_key_file,
             sftp_remote_root,
             sftp_insecure_accept_any_host_key,
             sftp_accept_new_host_key,
@@ -2203,6 +2256,8 @@ fn run_main_inner() -> Result<(), CliError> {
                 port: sftp_port,
                 username: sftp_user,
                 password: sftp_password,
+                auth: sftp_auth,
+                key_file: sftp_key_file,
                 remote_root: sftp_remote_root,
                 insecure_accept_any_host_key: sftp_insecure_accept_any_host_key,
                 accept_new_host_key: sftp_accept_new_host_key,
@@ -7545,8 +7600,16 @@ fn format_connection_info(c: &ConnectionInfo) -> String {
     match c.kind {
         helm_api::ConnectionKind::Sftp => {
             let remote_root = c.remote_root.as_deref().unwrap_or("/");
+            // A password record keeps the legacy line; other methods add it.
+            let auth = match (c.auth, c.key_file.as_deref()) {
+                (helm_api::SftpAuthMethod::Password, _) => String::new(),
+                (helm_api::SftpAuthMethod::Agent, _) => " auth=agent".to_owned(),
+                (helm_api::SftpAuthMethod::Key, key_file) => {
+                    format!(" auth=key key_file={}", key_file.unwrap_or_default())
+                }
+            };
             format!(
-                "connection: nickname={} kind=sftp host={} port={} user={} remote_root={} auto_reconnect={}\n",
+                "connection: nickname={} kind=sftp host={} port={} user={} remote_root={} auto_reconnect={}{auth}\n",
                 c.nickname, c.host, c.port, c.username, remote_root, c.auto_reconnect
             )
         }
@@ -7592,9 +7655,15 @@ pub fn run_connections(action: ConnectionsAction) -> Result<(), CliError> {
             remote_root,
             share,
             auto_reconnect,
+            auth,
+            key_file,
             store,
         } => {
             let store = connection_store_from_flag(store)?;
+            let auth = helm_core::SavedAuth::from_wire(
+                auth.into(),
+                key_file.map(|path| path.to_string_lossy().into_owned()),
+            )?;
             let saved = match kind {
                 CliConnectionKind::Sftp => {
                     let username = user.ok_or_else(|| {
@@ -7610,6 +7679,7 @@ pub fn run_connections(action: ConnectionsAction) -> Result<(), CliError> {
                         remote_root,
                         share: None,
                         auto_reconnect,
+                        auth,
                     }
                 }
                 CliConnectionKind::Smb => {
@@ -7626,6 +7696,7 @@ pub fn run_connections(action: ConnectionsAction) -> Result<(), CliError> {
                         remote_root: None,
                         share: Some(share),
                         auto_reconnect,
+                        auth: Default::default(),
                     }
                 }
             };
@@ -8214,12 +8285,18 @@ pub fn run_sftp_fixture() -> Result<(), CliError> {
     let server = FixtureServer::start(&[(MARKER, FixtureNode::File(b"e2e-ok"))]);
     let addr = server.addr();
     let root = server.root_path().display();
+    // Key and agent sign-in: an accepted private key file, and a test agent
+    // holding it (pass `agent=` as `SSH_AUTH_SOCK`).
+    let key_file = server.client_key_path();
+    let agent = server.start_agent();
     println!(
-        "SFTP_FIXTURE host={} port={} user={} password={} marker={MARKER} root={root}",
+        "SFTP_FIXTURE host={} port={} user={} password={} marker={MARKER} root={root} key_file={} agent={}",
         addr.ip(),
         addr.port(),
         FIXTURE_USER,
-        FIXTURE_PASS
+        FIXTURE_PASS,
+        key_file.display(),
+        agent.socket().display()
     );
     io::stdout().flush()?;
 
@@ -11696,6 +11773,8 @@ mod tests {
             port: Some(2222),
             username: Some("helm".into()),
             password: Some(RedactedString::from_str("secret").unwrap()),
+            auth: None,
+            key_file: None,
             remote_root: Some("/".into()),
             insecure_accept_any_host_key: true,
             accept_new_host_key: false,
@@ -11720,6 +11799,8 @@ mod tests {
             port: None,
             username: None,
             password: None,
+            auth: None,
+            key_file: None,
             remote_root: None,
             insecure_accept_any_host_key: false,
             accept_new_host_key: false,
@@ -12198,6 +12279,7 @@ mod tests {
                 remote_root: Some("/".to_owned()),
                 share: None,
                 auto_reconnect: true,
+                auth: Default::default(),
             })
             .expect("save connection");
         // `/`-joined: `Path::join` would splice in `\` on Windows.
@@ -12244,6 +12326,8 @@ mod tests {
             port: Some(server.addr().port()),
             username: Some(FIXTURE_USER.to_owned()),
             password: Some(RedactedString::from_str(FIXTURE_PASS).expect("password")),
+            auth: None,
+            key_file: None,
             remote_root: Some("/".to_owned()),
             insecure_accept_any_host_key: true,
             accept_new_host_key: false,
@@ -13561,6 +13645,8 @@ mod tests {
             connected: true,
             availability: LocationAvailability::Available,
             credential_present: true,
+            auth: Default::default(),
+            key_file: None,
         };
         let out = format_connection_info(&info);
         assert_eq!(
@@ -13592,6 +13678,8 @@ mod tests {
             connected: false,
             availability: LocationAvailability::Unknown,
             credential_present: false,
+            auth: Default::default(),
+            key_file: None,
         };
         let out = format_connection_info(&info);
         assert!(
@@ -13621,6 +13709,8 @@ mod tests {
             connected: false,
             availability: LocationAvailability::Unknown,
             credential_present: false,
+            auth: Default::default(),
+            key_file: None,
         };
         let out = format_connection_info(&info);
         let expected = format!(
@@ -13676,7 +13766,8 @@ mod tests {
             "parsed save must carry share={share}, got {action:?}"
         );
         assert!(
-            !line.to_ascii_lowercase().contains("password"),
+            // A field, not the `auth: Password` method value.
+            !line.to_ascii_lowercase().contains("password:"),
             "parsed save must not carry a password field, got {action:?}"
         );
     }
@@ -13699,6 +13790,8 @@ mod tests {
             remote_root: None,
             share: Some(share.into()),
             auto_reconnect: true,
+            auth: CliSftpAuth::Password,
+            key_file: None,
             store: Some(store.clone()),
         })
         .expect("save smb");
@@ -13762,6 +13855,8 @@ mod tests {
             remote_root: Some("/srv".into()),
             share: None,
             auto_reconnect: false,
+            auth: CliSftpAuth::Password,
+            key_file: None,
             store: Some(store.clone()),
         })
         .expect("save sftp");
@@ -14051,6 +14146,8 @@ mod tests {
             remote_root: None,
             share: Some(share.into()),
             auto_reconnect: false,
+            auth: CliSftpAuth::Password,
+            key_file: None,
             store: Some(store.clone()),
         })
         .expect("save smb");

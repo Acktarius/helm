@@ -203,6 +203,7 @@ mod saved_folder_tests {
                 remote_root: Some("/".into()),
                 share: None,
                 auto_reconnect: false,
+                auth: Default::default(),
             };
             workspace
                 .folder_work

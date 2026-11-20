@@ -106,6 +106,55 @@ impl ConnectionKind {
     }
 }
 
+/// How a saved SFTP connection signs in. A passphrase is never part of this:
+/// it lives only in the credential store.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum SavedAuth {
+    /// Password from the credential store (every record before key support).
+    #[default]
+    Password,
+    /// Private key file at this path.
+    KeyFile(String),
+    /// The running SSH agent.
+    Agent,
+}
+
+impl SavedAuth {
+    /// Build from the wire pair. `key` without a path is a typed error; a
+    /// path given with another method is ignored.
+    pub fn from_wire(method: helm_api::SftpAuthMethod, key_file: Option<String>) -> Result<Self> {
+        match method {
+            helm_api::SftpAuthMethod::Password => Ok(Self::Password),
+            helm_api::SftpAuthMethod::Agent => Ok(Self::Agent),
+            helm_api::SftpAuthMethod::Key => key_file
+                .filter(|path| !path.trim().is_empty())
+                .map(Self::KeyFile)
+                .ok_or_else(|| {
+                    CoreError::ConnectionsSyntax(
+                        "key sign-in is missing required field `key_file`".to_owned(),
+                    )
+                }),
+        }
+    }
+
+    /// The wire method.
+    pub fn method(&self) -> helm_api::SftpAuthMethod {
+        match self {
+            Self::Password => helm_api::SftpAuthMethod::Password,
+            Self::KeyFile(_) => helm_api::SftpAuthMethod::Key,
+            Self::Agent => helm_api::SftpAuthMethod::Agent,
+        }
+    }
+
+    /// The key file path, for a key record.
+    pub fn key_file(&self) -> Option<&str> {
+        match self {
+            Self::KeyFile(path) => Some(path),
+            _ => None,
+        }
+    }
+}
+
 /// One saved remote connection (non-secret fields only).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SavedConnection {
@@ -128,6 +177,8 @@ pub struct SavedConnection {
     pub share: Option<String>,
     /// When true, workspace open may attempt a best-effort reconnect.
     pub auto_reconnect: bool,
+    /// SFTP sign-in method. Unused for SMB.
+    pub auth: SavedAuth,
 }
 
 impl SavedConnection {
@@ -447,6 +498,12 @@ struct RawConnection {
     /// Absent in legacy documents; always written by this build.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     id: String,
+    /// `"key"` or `"agent"`; absent means password.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    auth: Option<helm_api::SftpAuthMethod>,
+    /// Private key path for `auth = "key"`. Never a passphrase.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    key_file: Option<String>,
 }
 
 fn is_false(v: &bool) -> bool {
@@ -555,6 +612,7 @@ fn parse_connections_toml(source: &str) -> Result<ParsedStore> {
             remote_root: raw.remote_root,
             share: nonempty_share(raw.share),
             auto_reconnect: raw.auto_reconnect,
+            auth: SavedAuth::from_wire(raw.auth.unwrap_or_default(), raw.key_file)?,
         };
         validate_kind_fields(&saved)?;
         out.push(saved);
@@ -662,6 +720,8 @@ fn write_connections_toml_with_legacy(
                 share: c.share.clone(),
                 auto_reconnect: c.auto_reconnect,
                 id: c.id.clone(),
+                auth: Some(c.auth.method()).filter(|method| !method.is_password()),
+                key_file: c.auth.key_file().map(str::to_owned),
             })
             .collect(),
     };
@@ -751,7 +811,46 @@ mod tests {
             remote_root: Some("/media".to_owned()),
             share: None,
             auto_reconnect: true,
+            auth: Default::default(),
         }
+    }
+
+    /// `sftp-key-agent-sign-in`: the method and key path persist; a store
+    /// written before the change reads as password; no secret field exists.
+    #[test]
+    fn sign_in_method_round_trips_and_defaults_to_password() {
+        let (_dir, store) = temp_store();
+        let mut key = sample("by-key", "a.example");
+        key.auth = SavedAuth::KeyFile("/home/me/.ssh/id_ed25519".to_owned());
+        let mut agent = sample("by-agent", "b.example");
+        agent.auth = SavedAuth::Agent;
+        store.save(key).expect("save key");
+        store.save(agent).expect("save agent");
+        store.save(sample("plain", "c.example")).expect("save");
+
+        let on_disk = fs::read_to_string(store.path()).expect("read");
+        let key_line = "key_file = \"/home/me/.ssh/id_ed25519\"\n";
+        assert!(on_disk.contains("auth = \"key\""), "{on_disk}");
+        assert!(on_disk.contains(key_line), "{on_disk}");
+        assert!(on_disk.contains("auth = \"agent\""), "{on_disk}");
+        assert_eq!(
+            on_disk.matches("auth = ").count(),
+            2,
+            "password is the absent default: {on_disk}"
+        );
+        assert!(!on_disk.to_lowercase().contains("pass"), "{on_disk}");
+
+        let auth = |nickname: &str| store.get(nickname).expect("get").auth;
+        assert_eq!(
+            auth("by-key"),
+            SavedAuth::KeyFile("/home/me/.ssh/id_ed25519".to_owned())
+        );
+        assert_eq!(auth("by-agent"), SavedAuth::Agent);
+        assert_eq!(auth("plain"), SavedAuth::Password);
+
+        // `key` with no file is refused, never read as some other method.
+        fs::write(store.path(), on_disk.replace(key_line, "")).expect("write");
+        assert!(matches!(store.list(), Err(CoreError::ConnectionsSyntax(_))));
     }
 
     fn temp_store() -> (tempfile::TempDir, ConnectionStore) {
@@ -837,6 +936,7 @@ auto_reconnect = true
             remote_root: None,
             share: Some("multimedia".to_owned()),
             auto_reconnect: true,
+            auth: Default::default(),
         };
         store.save(saved).expect("save");
 
@@ -1921,6 +2021,7 @@ share = "multimedia"
                 remote_root: None,
                 share: Some("multimedia".to_owned()),
                 auto_reconnect: false,
+                auth: Default::default(),
             })
             .expect("create smb record");
         let before = store.list().expect("list before restart");

@@ -467,3 +467,85 @@ describe("RG3-R2 SFTP saved Edit loads its record and updates by id", () => {
     }
   });
 });
+
+describe("sftp-key-agent-sign-in: the connect form offers the sign-in method", () => {
+  function setValue(run: ReturnType<typeof harness>, testid: string, value: string, event: string) {
+    const field = run.host.querySelector<HTMLInputElement | HTMLSelectElement>(
+      `[data-testid="${testid}"]`,
+    )!;
+    field.value = value;
+    field.dispatchEvent(new Event(event, { bubbles: true }));
+  }
+  const connect = (run: ReturnType<typeof harness>) =>
+    run.host
+      .querySelector<HTMLButtonElement>('[data-testid="network-location-connect"]')!
+      .click();
+
+  it("agent sign-in begins with auth=agent and carries no secret or consent", async () => {
+    const run = harness();
+    await settle();
+    setValue(run, "network-location-auth", "agent", "change");
+    await settle();
+    expect(
+      run.host.querySelector('[data-testid="network-location-key-file"]'),
+    ).toBeNull();
+    connect(run);
+    await settle();
+
+    const begins = beginArgs(run.commands);
+    expect(begins).toHaveLength(1);
+    expect(begins[0]).toMatchObject({ auth: "agent", host: HOST, kind: "sftp" });
+    expect(begins[0]).not.toHaveProperty("password");
+    expect(begins[0]).not.toHaveProperty("store_secret");
+    expect(begins[0]).not.toHaveProperty("key_file");
+  });
+
+  it("key sign-in needs the key file, sends it, and asks for a passphrase", async () => {
+    const run = harness();
+    await settle();
+    setValue(run, "network-location-auth", "key", "change");
+    await settle();
+
+    // No key file yet: nothing is dispatched.
+    connect(run);
+    await settle();
+    expect(beginArgs(run.commands)).toHaveLength(0);
+
+    setValue(run, "network-location-key-file", "/home/irena/.ssh/id_ed25519", "input");
+    await settle();
+    connect(run);
+    await settle();
+    const first = beginArgs(run.commands);
+    expect(first).toHaveLength(1);
+    expect(first[0]).toMatchObject({
+      auth: "key",
+      key_file: "/home/irena/.ssh/id_ed25519",
+    });
+    expect(first[0]).not.toHaveProperty("password");
+
+    // An encrypted key: the sign-in step asks for the passphrase by name.
+    run.setSnapshot(credentialsRequired());
+    await vi.waitFor(() => {
+      expect(
+        run.host.querySelector('[data-testid="network-location-password-prompt"]'),
+      ).not.toBeNull();
+    });
+    const prompt = run.host.querySelector<HTMLFormElement>(
+      '[data-testid="network-location-password-prompt"]',
+    )!;
+    expect(prompt.textContent).toContain("Passphrase for key file");
+    expect(prompt.textContent).not.toContain("Password");
+
+    setValue(run, "network-location-password", "unlock", "input");
+    await settle();
+    prompt.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await settle();
+    const all = beginArgs(run.commands);
+    expect(all).toHaveLength(2);
+    expect(all[1]).toMatchObject({
+      auth: "key",
+      key_file: "/home/irena/.ssh/id_ed25519",
+      password: "unlock",
+    });
+  });
+});

@@ -501,6 +501,7 @@ fn quick_menu_thousand_cached_favorites_and_picks_do_no_io_or_lifecycle_work() {
             remote_root: Some("/".into()),
             share: None,
             auto_reconnect: false,
+            auth: Default::default(),
         })
         .expect("saved connection");
     workspace.set_connection_store(connections.clone());

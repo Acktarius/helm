@@ -27,7 +27,7 @@ describe("Connect to server production structure", () => {
     expect(sftpFields).toContain('id="network-location-remote-root"');
     expect(sftpFields).not.toContain("<details");
     expect(component).toContain("Save this location");
-    expect(component).toContain("Save password in keychain");
+    expect(component).toContain("Save {secretNoun()} in keychain");
     expect(component).toContain("!snap().saveLocation");
     expect(component).toContain("browseShares()");
   });

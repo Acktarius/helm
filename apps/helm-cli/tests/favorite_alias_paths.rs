@@ -317,6 +317,7 @@ fn alias_transfer_same_capture_refusal_then_fresh_confirm_writes_once() {
             remote_root: None,
             share: None,
             auto_reconnect: false,
+            auth: Default::default(),
         })
         .unwrap();
     let mut remote = FavoriteRecord::folder(
@@ -919,6 +920,7 @@ fn remote_alias_pick_only_returns_saved_identity_and_never_connects() {
             remote_root: Some("/base".into()),
             share: None,
             auto_reconnect: false,
+            auth: Default::default(),
         })
         .unwrap();
     let mut favorite = FavoriteRecord::folder(

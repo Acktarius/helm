@@ -1194,6 +1194,8 @@ mod tests {
             connected: false,
             availability: helm_api::LocationAvailability::Unknown,
             credential_present: false,
+            auth: Default::default(),
+            key_file: None,
         }
     }
 
