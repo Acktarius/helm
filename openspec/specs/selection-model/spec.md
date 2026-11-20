@@ -172,7 +172,7 @@ Core SHALL support inclusive anchored Shift+Up/Down/PageUp/PageDown/Home/End ran
 
 ### Requirement: Context selection matches the pointed target
 
-Opening an item context menu SHALL resolve the target under a coherent source identity/generation snapshot in core and place its cursor. If the item is marked, core SHALL retain all marks. If it is unmarked, core SHALL replace all marks, including hidden marks, with that item alone. The action scope SHALL be captured and displayed before execution. A stale target or changed selection/context while the menu is open SHALL close or refuse the action without submitting work. Keyboard context-menu invocation SHALL apply the same rule to the current row; synthetic parent rows SHALL expose only applicable navigation/folder actions and SHALL never become marked.
+Opening an item context menu SHALL resolve the target under a coherent source identity/generation snapshot in core and place its cursor. If the item is marked, core SHALL retain all marks. If it is unmarked, core SHALL replace all marks, including hidden marks, with that item alone; when the menu then closes without an action, the frontend SHALL release the scope (`select.context_release`) and core SHALL restore the replaced marks while the scope is unchanged, leaving the cursor on the item. The action scope SHALL be captured and displayed before execution. A stale target or changed selection/context while the menu is open SHALL close or refuse the action without submitting work. Keyboard context-menu invocation SHALL apply the same rule to the current row; synthetic parent rows SHALL expose only applicable navigation/folder actions and SHALL never become marked.
 
 #### Scenario: Marked target retains the batch
 - **WHEN** alpha and charlie are marked and charlie is right-clicked
@@ -181,6 +181,10 @@ Opening an item context menu SHALL resolve the target under a coherent source id
 #### Scenario: Unmarked target becomes the sole target
 - **WHEN** alpha and a filtered-out charlie are marked and unmarked echo is right-clicked
 - **THEN** only echo remains marked and the resulting Copy affects echo alone
+
+#### Scenario: Dismissing the menu leaves the selection as it was
+- **WHEN** alpha and charlie are marked, unmarked echo is right-clicked and the menu is dismissed with Esc
+- **THEN** alpha and charlie are marked again, echo is not, and the cursor is on echo
 
 #### Scenario: Stale menu cannot operate on replacement
 - **WHEN** the listing session, target or selection changes before the menu action is chosen

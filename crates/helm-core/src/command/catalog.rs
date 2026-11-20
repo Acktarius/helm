@@ -444,6 +444,14 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Category::Selection,
             None,
         ),
+        // The context menu closed without an action: restore the marks
+        // `select.context_prepare` replaced (UX-15c). Same token argument.
+        CommandMeta::new::<SelectContextValidateArgs>(
+            CommandId::new("select.context_release"),
+            "Release Context Selection",
+            Category::Selection,
+            None,
+        ),
         CommandMeta::new::<NoArgs>(
             CommandId::new("select.toggle_size"),
             "Toggle Selection and Compute Size",
@@ -1148,6 +1156,7 @@ mod tests {
         for (id, title) in [
             ("select.context_prepare", "Prepare Context Selection"),
             ("select.context_validate", "Validate Context Selection"),
+            ("select.context_release", "Release Context Selection"),
         ] {
             let meta = registry
                 .enumerate()
@@ -1209,6 +1218,7 @@ mod tests {
             "select.restore_previous",
             "select.context_prepare",
             "select.context_validate",
+            "select.context_release",
             "locations.list",
             "locations.open",
             "locations.connect",

@@ -818,6 +818,7 @@ The API SHALL expose these contracts. Shared schema snapshots and the CLI, deskt
 
 - **Clearing marks:** a `select.clear` command that clears every mark in the addressed tab, including filter-hidden marks, without moving the cursor.
 - **Folder context:** `select.context_prepare` SHALL accept a folder request that returns a typed folder scope identifying pane, tab, listing source identity and directory path, without moving the cursor or changing marks. `select.context_validate` SHALL refuse that scope once its tab, directory or listing source changes. A mark change or a new listing generation from sorting or streaming SHALL NOT make it stale.
+- **Context release:** `select.context_release` with a prepare token SHALL restore the marks that prepare replaced when the menu closes without an action, provided the scope is still current (same tab, listing and selection revision); the cursor stays on the prepared row. A stale or unknown token SHALL change nothing.
 - **Folder Properties:** a query and a command SHALL route Properties for a captured folder scope to the folder itself, never to the chosen set.
 - **Transfer destinations:** `file.copy` and `file.move` SHALL accept an optional captured destination (pane, tab, directory path, optional listing source identity and optional row identity: index, generation and entry token). `FileDestination` SHALL carry the same optional source and row identity. Core SHALL resolve the destination before any job is queued:
   - a real child directory row targets that directory

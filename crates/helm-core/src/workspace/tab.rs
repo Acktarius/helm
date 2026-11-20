@@ -676,6 +676,10 @@ pub(super) struct CapturedContextScope {
     /// A background menu's captured folder. Such a scope is validated by
     /// listing identity and path only — marks are not its target.
     pub(super) folder: Option<VPath>,
+    /// The marks prepare replaced with the menu's row (UX-15c), put back by
+    /// `select.context_release`. `None` when prepare left the marks alone.
+    /// Bounded: one scope per tab, replaced by the next prepare.
+    pub(super) replaced_selection: Option<HashSet<EntryId>>,
 }
 
 /// A shared recovery retry still arriving (see `FileTab::recovery_arrival`).
@@ -1364,8 +1368,38 @@ impl FileTab {
             selection_revision: self.selection_revision,
             epoch,
             folder: None,
+            replaced_selection: None,
         });
         token
+    }
+
+    /// Remember the marks `select.context_prepare` replaced, on the scope it
+    /// just captured, so `select.context_release` can put them back when
+    /// the menu closes without an action.
+    pub(super) fn remember_context_replaced(&mut self, previous: HashSet<EntryId>) {
+        if let Some(scope) = self.context_scope.as_mut() {
+            scope.replaced_selection = Some(previous);
+        }
+    }
+
+    /// The marks an earlier row prepare replaced, when nothing has touched
+    /// the selection since: a second right-click (or the duplicate open a
+    /// press and its native `contextmenu` event make) must still restore the
+    /// user's own marks, not the first menu's row.
+    pub(super) fn take_unchanged_context_replaced(&mut self) -> Option<HashSet<EntryId>> {
+        let revision = self.selection_revision;
+        let scope = self.context_scope.as_mut()?;
+        if scope.folder.is_some() || scope.selection_revision != revision {
+            return None;
+        }
+        scope.replaced_selection.take()
+    }
+
+    /// End the captured scope, returning the marks its prepare replaced.
+    pub(super) fn take_context_replaced(&mut self) -> Option<HashSet<EntryId>> {
+        self.context_scope
+            .take()
+            .and_then(|scope| scope.replaced_selection)
     }
 
     /// Capture `folder` (this tab's current path) for a background menu,
@@ -1380,6 +1414,7 @@ impl FileTab {
             selection_revision: self.selection_revision,
             epoch: self.session.enumeration_epoch(),
             folder: Some(folder),
+            replaced_selection: None,
         });
         token
     }

@@ -175,14 +175,22 @@ within 12px viewport margins and scroll internally rather than clipping controls
 ### Requirement: File rows expose live-registry context actions
 The desktop SHALL expose a compact context menu for the file row under the pointer and
 for the core cursor through Shift+F10. The menu MUST use an ordered desktop-owned roster
-of existing row-action command ids while deriving each visible title and shortcut hint
-from the current `Query::Commands` result. Missing registry commands MUST be omitted;
-unbound commands SHALL remain visible without a shortcut hint.
+of existing row-action command ids while deriving each shortcut hint from the current
+`Query::Commands` result. Visible labels SHALL be short menu words owned by the desktop
+(Open, View, Edit, Copy, Cut, Paste, Rename, Delete, Pack…, Quick View, Open Terminal Here,
+Properties…), falling back to the registry title for an id without one. Missing registry
+commands MUST be omitted; unbound commands SHALL remain visible without a shortcut hint.
+A right-click in the inactive pane SHALL activate that pane and open the menu for the
+pointed row.
 
 #### Scenario: Pointer opens actions for its row
 - **WHEN** the user right-clicks a file row that is not the current cursor
 - **THEN** that row becomes the core cursor before the context menu opens
 - **AND** the menu presents the registered common actions for that row
+
+#### Scenario: Right-click in the inactive pane
+- **WHEN** the user right-clicks a row in the inactive pane
+- **THEN** that pane becomes active and the context menu opens for the pointed row
 
 #### Scenario: Rebinding changes the menu hint
 - **WHEN** a roster command has been rebound in the active keymap

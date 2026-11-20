@@ -193,3 +193,47 @@ fn exec_prepare_on_an_unmarked_row_replaces_hidden_marks() {
     assert_eq!(scope["name"].as_str(), Some("echo.txt"));
     assert_eq!(parse_export_names(&stdout), only_echo);
 }
+
+/// UX-15c: a menu dismissed without an action releases its scope, and the
+/// marks prepare replaced come back. The first prepare in a fresh workspace
+/// returns token 1 (asserted below), which the script then releases.
+#[test]
+fn exec_release_restores_the_marks_an_unmarked_prepare_replaced() {
+    let dir = sample_dir();
+    let order = fixture_order();
+    let alpha = index_of(&order, "alpha.txt");
+    let charlie = index_of(&order, "charlie.log");
+    let echo = index_of(&order, "echo.txt");
+    let script = format!(
+        "exec select.toggle_at {{\"index\":{alpha}}}\n\
+         exec select.toggle_at {{\"index\":{charlie}}}\n\
+         exec cursor.to {{\"index\":{echo}}}\n\
+         exec select.context_prepare\n\
+         query selection left\n\
+         exec select.context_release {{\"token\":1}}\n\
+         query selection left\n"
+    );
+    let output = run_workspace_script(dir.path(), &script);
+    assert!(
+        output.status.success(),
+        "stderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(parse_context_scope(&stdout)["token"].as_u64(), Some(1));
+    let selections: Vec<BTreeSet<String>> = stdout
+        .lines()
+        .filter_map(|line| line.strip_prefix("selection: "))
+        .map(|rest| {
+            if rest == "(none)" {
+                BTreeSet::new()
+            } else {
+                rest.split(' ').map(str::to_owned).collect()
+            }
+        })
+        .collect();
+    assert_eq!(
+        selections,
+        vec![names(["echo.txt"]), names(["alpha.txt", "charlie.log"])]
+    );
+}

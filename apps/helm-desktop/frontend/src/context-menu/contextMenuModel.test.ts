@@ -31,10 +31,13 @@ const LIVE_REGISTRY: CommandInfo[] = [
   command("file.copy_names", "Copy Names to Clipboard", []),
   command("file.properties", "Properties", []),
   command("select.restore_previous", "Restore Previous Selection", []),
+  command("file.pack", "Pack to Other Pane", ["Alt+F5"]),
+  command("view.quick_toggle", "Toggle Quick View", ["Ctrl+Q"]),
+  command("shell.open_terminal", "Open Terminal Here", ["F9"]),
 ];
 
 describe("context-menu registry projector", () => {
-  it("uses the desktop roster order while keeping live titles and bindings", () => {
+  it("uses the desktop roster order, short menu labels and live bindings (UX-26)", () => {
     // Every roster entry offerable at once, so the projection can be compared
     // against the WHOLE roster: `select.restore_previous` is the one entry
     // core gates on availability, so its gate is opened here on purpose.
@@ -45,11 +48,17 @@ describe("context-menu registry projector", () => {
     expect(projected[0]).toMatchObject({
       kind: "command",
       id: "file.activate",
-      title: "Open, Enter or Launch",
+      title: "Open",
       shortcut: "Enter",
     });
     expect(projected.find((entry) => entry.kind === "command" && entry.id === "file.trash"))
-      .toMatchObject({ title: "Move to Trash", shortcut: "F8, Delete" });
+      .toMatchObject({ title: "Delete", shortcut: "F8, Delete" });
+    const titles = projected.flatMap((entry) => (entry.kind === "command" ? [entry.title] : []));
+    for (const label of ["Open", "Cut", "Copy", "Paste", "Rename", "Delete", "Pack…", "Quick View", "Open Terminal Here"]) {
+      expect(titles).toContain(label);
+    }
+    expect(titles).not.toContain("Open, Enter or Launch");
+    expect(titles).not.toContain("Toggle Selection and Compute Size");
   });
 
   it("omits missing commands and keeps unbound commands with an empty shortcut", () => {
@@ -61,7 +70,7 @@ describe("context-menu registry projector", () => {
       {
         kind: "command",
         id: "file.activate",
-        title: "Open, Enter or Launch",
+        title: "Open",
         shortcut: "Enter",
         testId: "context-menu-file-activate",
       },
@@ -157,7 +166,7 @@ describe("context-menu registry projector", () => {
       {
         kind: "command",
         id: "file.copy",
-        title: "Copy",
+        title: "Copy to Other Pane…",
         shortcut: "",
         testId: "context-menu-file-copy",
       },

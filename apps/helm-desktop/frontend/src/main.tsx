@@ -37,8 +37,10 @@ import { ContextMenu } from "./context-menu/ContextMenu";
 import {
   activateContextMenuCommand,
   contextPrepareArgs,
+  createContextMenuDismissal,
   formatContextMenuScope,
   openContextMenuAfterCursorPlacement,
+  serializeContextMenuOpens,
   type ContextMenuIntent,
 } from "./context-menu/contextMenuOrchestration";
 import {
@@ -4677,7 +4679,18 @@ function App(props: AppProps) {
     return pane.active_tab === identity.tab;
   }
 
-  async function openContextMenu(intent: ContextMenuIntent) {
+  // One open at a time: a right-click publishes twice (button press and the
+  // native contextmenu event), and two concurrent inactive-pane opens each
+  // toggled `panel.switch` (UX-15b).
+  const openContextMenu = serializeContextMenuOpens(openContextMenuNow);
+  // Esc / click-away releases the captured scope so core restores the marks
+  // prepare replaced with the right-clicked row (UX-15c).
+  const contextMenuDismissal = createContextMenuDismissal(async (token) => {
+    await execute("select.context_release", { token });
+    handleExecutedCommand("select.context_release");
+  });
+
+  async function openContextMenuNow(intent: ContextMenuIntent) {
     setFolderMenuIntent(null);
     return openContextMenuAfterCursorPlacement(intent, {
       prepareScope: async (current) => {
@@ -6057,9 +6070,13 @@ function App(props: AppProps) {
               // The former close-only wiring was
               // onActivate={() => setContextMenuIntent(null)}; keep close first,
               // then route the selected id through the shared command entry.
+              contextMenuDismissal.activated(intent);
               void activateOpenContextMenu(id);
             }}
-            onDismiss={() => setContextMenuIntent(null)}
+            onDismiss={() => {
+              setContextMenuIntent(null);
+              contextMenuDismissal.dismissed(intent);
+            }}
           />
           );
         }}

@@ -284,7 +284,8 @@ impl<'de> Deserialize<'de> for SelectContextPrepareArgs {
     }
 }
 
-/// `select.context_validate`: the token returned by prepare.
+/// `select.context_validate` / `select.context_release`: the token returned
+/// by prepare.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SelectContextValidateArgs {
     pub token: u64,

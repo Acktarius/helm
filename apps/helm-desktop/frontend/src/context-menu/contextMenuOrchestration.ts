@@ -29,6 +29,7 @@ interface ContextMenuActivationDependencies {
 const CONTEXT_MENU_MUTATING_IDS = new Set([
   "file.copy",
   "file.move",
+  "file.pack",
   "file.rename",
   "file.trash",
   "file.clipboard_copy",
@@ -133,5 +134,46 @@ export function deriveKeyboardContextMenuIntent(
     anchor: { x: bounds.left, y: bounds.bottom },
     origin: target.origin,
     invocation: "keyboard",
+  };
+}
+
+/**
+ * Run row-menu opens one at a time (UX-15b). A right-click publishes on the
+ * button press and again from the native `contextmenu` event that follows the
+ * button release on Windows. In the inactive pane both opens read the old
+ * active side and each sent the `panel.switch` toggle, so the second switched
+ * straight back and neither menu opened. Chained, the second open sees the
+ * pane the first one activated and only re-captures the same row.
+ */
+export function serializeContextMenuOpens(
+  open: (intent: ContextMenuIntent) => Promise<boolean>,
+): (intent: ContextMenuIntent) => Promise<boolean> {
+  let tail: Promise<unknown> = Promise.resolve();
+  return (intent) => {
+    const run = tail.then(() => open(intent), () => open(intent));
+    tail = run.catch(() => undefined);
+    return run;
+  };
+}
+
+/**
+ * Tell a dismissal from an action (UX-15c). A menu that closes without an
+ * action releases its captured scope, so core puts back the marks the
+ * prepare replaced with the right-clicked row; an activated menu keeps them,
+ * because its action ran on that scope.
+ */
+export function createContextMenuDismissal(release: (token: number) => Promise<unknown>) {
+  const activated = new WeakSet<ContextMenuIntent>();
+  return {
+    activated(intent: ContextMenuIntent): void {
+      activated.add(intent);
+    },
+    /** True when a release was sent. */
+    dismissed(intent: ContextMenuIntent): boolean {
+      if (activated.has(intent) || intent.scope == null) return false;
+      activated.add(intent);
+      void release(intent.scope.token).catch(() => undefined);
+      return true;
+    },
   };
 }

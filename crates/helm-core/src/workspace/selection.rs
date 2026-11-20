@@ -313,11 +313,14 @@ impl Workspace {
             let side = self.active_side();
             let tab = self.column_mut(side).active_mut();
             tab.file_mut()?.set_parent_cursor();
+            let inherited = tab.file_mut()?.take_unchanged_context_replaced();
             // The parent is never marked. Preparing it replaces the set
             // with nothing, the same rule as an unmarked content row.
+            let mut replaced = None;
             if !tab.file()?.selection().is_empty() {
-                tab.file_mut()?.selection_mut().clear();
+                replaced = Some(std::mem::take(tab.file_mut()?.selection_mut()));
             }
+            let replaced = inherited.or(replaced);
             let count = tab.file()?.selection().len() as u64;
             let revision = tab.file()?.selection_revision();
             let generation = tab.file()?.session().generation();
@@ -326,6 +329,9 @@ impl Workspace {
             let token = tab
                 .file_mut()?
                 .capture_context_scope(generation, source_id, epoch);
+            if let Some(previous) = replaced {
+                tab.file_mut()?.remember_context_replaced(previous);
+            }
             self.sync_quick_view();
             self.mark_session_dirty();
             return Ok(helm_api::ContextScope {
@@ -360,18 +366,24 @@ impl Workspace {
         let tab = self.column_mut(side).active_mut();
         tab.file_mut()?.adopt_epoch_of(row.epoch);
         tab.file_mut()?.set_cursor(Some(row.id));
+        let inherited = tab.file_mut()?.take_unchanged_context_replaced();
+        let mut replaced = None;
         if parent || !tab.file()?.selection().contains(&row.id) {
             let selection = tab.file_mut()?.selection_mut();
-            selection.clear();
+            replaced = Some(std::mem::take(selection));
             if !parent {
                 selection.insert(row.id);
             }
         }
+        let replaced = inherited.or(replaced);
         let count = tab.file()?.selection().len() as u64;
         let revision = tab.file()?.selection_revision();
         let token = tab
             .file_mut()?
             .capture_context_scope(row.generation, row.source_id, row.epoch);
+        if let Some(previous) = replaced {
+            tab.file_mut()?.remember_context_replaced(previous);
+        }
 
         self.sync_quick_view();
         self.mark_session_dirty();
@@ -485,6 +497,28 @@ impl Workspace {
             .file()?
             .session()
             .rename_target_identity(index, generation, source_id, entry_token))
+    }
+
+    /// `select.context_release`: the context menu closed without an action
+    /// (UX-15c). When the scope is still current — same token, listing and
+    /// selection revision as prepare left them — put back the marks prepare
+    /// replaced with the menu's row, so a right-click then Esc leaves the
+    /// selection as it was. The cursor stays on the right-clicked row. A
+    /// stale or unknown token changes nothing: the user has moved on, and
+    /// their newer marks win.
+    pub fn release_context_scope(&mut self, token: u64) -> Result<()> {
+        if self.validate_context_scope(token).is_err() {
+            return Ok(());
+        }
+        let side = self.active_side();
+        let file = self.column_mut(side).active_mut().file_mut()?;
+        let Some(previous) = file.take_context_replaced() else {
+            return Ok(());
+        };
+        *file.selection_mut() = previous;
+        self.sync_quick_view();
+        self.mark_session_dirty();
+        Ok(())
     }
 
     /// `select.context_validate`: refuse if the captured listing or selection

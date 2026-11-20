@@ -562,3 +562,96 @@ fn unchanged_scope_validates_and_commands_are_discoverable() {
         );
     }
 }
+
+/// UX-15c (2026-11-20 desktop audit): right-click an unmarked row, then Esc.
+/// The menu's row was marked to scope its actions; release puts the earlier
+/// marks back so the selection count is unchanged, cursor on the row.
+#[test]
+fn release_restores_the_marks_an_unmarked_prepare_replaced() {
+    let registry = build_registry().expect("registry");
+    let mut workspace = open_workspace(context_fixture());
+    toggle_named(&mut workspace, &registry, "alpha.txt");
+    toggle_named(&mut workspace, &registry, "charlie.log");
+    let before = selected_names(&workspace);
+
+    let scope = prepare_at(&mut workspace, &registry, Some("echo.txt"));
+    assert_eq!(selected_names(&workspace), names(["echo.txt"]));
+    let token = scope["token"].as_u64().expect("token");
+    let result = exec(
+        &mut workspace,
+        &registry,
+        "select.context_release",
+        json!({ "token": token }),
+    );
+    assert!(result.is_none());
+    assert_eq!(selected_names(&workspace), before);
+    assert_eq!(cursor_name(&workspace).as_deref(), Some("echo.txt"));
+
+    // With nothing marked before, release leaves nothing marked.
+    exec(&mut workspace, &registry, "select.clear", Value::Null);
+    assert!(selected_names(&workspace).is_empty());
+    let scope = prepare_at(&mut workspace, &registry, Some("bravo.txt"));
+    assert_eq!(selected_names(&workspace), names(["bravo.txt"]));
+    exec(
+        &mut workspace,
+        &registry,
+        "select.context_release",
+        json!({ "token": scope["token"].as_u64().expect("token") }),
+    );
+    assert!(selected_names(&workspace).is_empty());
+}
+
+/// A stale release (the selection moved on after prepare) changes nothing,
+/// and a marked target's release keeps the retained batch.
+#[test]
+fn stale_or_retained_release_changes_nothing() {
+    let registry = build_registry().expect("registry");
+    let mut workspace = open_workspace(context_fixture());
+    toggle_named(&mut workspace, &registry, "alpha.txt");
+    let scope = prepare_at(&mut workspace, &registry, Some("delta.txt"));
+    let token = scope["token"].as_u64().expect("token");
+    toggle_named(&mut workspace, &registry, "bravo.txt");
+    let newer = selected_names(&workspace);
+    exec(
+        &mut workspace,
+        &registry,
+        "select.context_release",
+        json!({ "token": token }),
+    );
+    assert_eq!(selected_names(&workspace), newer, "newer marks win");
+
+    let marked = selected_names(&workspace);
+    let scope = prepare_at(&mut workspace, &registry, Some("bravo.txt"));
+    assert_eq!(selected_names(&workspace), marked);
+    exec(
+        &mut workspace,
+        &registry,
+        "select.context_release",
+        json!({ "token": scope["token"].as_u64().expect("token") }),
+    );
+    assert_eq!(selected_names(&workspace), marked);
+}
+
+/// A second prepare before any release (the duplicate open a right-click's
+/// press and native `contextmenu` event make, or a right-click on another
+/// row) still restores the user's own marks, not the first menu's row.
+#[test]
+fn release_after_a_repeated_prepare_restores_the_original_marks() {
+    let registry = build_registry().expect("registry");
+    let mut workspace = open_workspace(context_fixture());
+    toggle_named(&mut workspace, &registry, "alpha.txt");
+    toggle_named(&mut workspace, &registry, "charlie.log");
+    let before = selected_names(&workspace);
+
+    prepare_at(&mut workspace, &registry, Some("echo.txt"));
+    prepare_at(&mut workspace, &registry, Some("echo.txt"));
+    let scope = prepare_at(&mut workspace, &registry, Some("bravo.txt"));
+    assert_eq!(selected_names(&workspace), names(["bravo.txt"]));
+    exec(
+        &mut workspace,
+        &registry,
+        "select.context_release",
+        json!({ "token": scope["token"].as_u64().expect("token") }),
+    );
+    assert_eq!(selected_names(&workspace), before);
+}

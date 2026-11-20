@@ -10,7 +10,7 @@ function command(id: string, title: string, bindings: string[] = []): CommandInf
 }
 
 describe("context menu Open item is shared activation", () => {
-  it("leads the roster with file.activate and keeps live open/enter/launch wording", () => {
+  it("leads the roster with file.activate, labelled plainly Open (UX-26)", () => {
     const first = CONTEXT_MENU_ROSTER.find((entry) => entry.kind === "command");
     expect(first).toMatchObject({ kind: "command", id: "file.activate" });
     expect(first).not.toMatchObject({ id: "nav.enter" });
@@ -23,12 +23,9 @@ describe("context menu Open item is shared activation", () => {
     expect(projected[0]).toMatchObject({
       kind: "command",
       id: "file.activate",
-      title: liveTitle,
+      title: "Open",
       shortcut: "Enter",
     });
-    expect(liveTitle.toLowerCase()).toContain("open");
-    expect(liveTitle.toLowerCase()).toContain("enter");
-    expect(liveTitle.toLowerCase()).toContain("launch");
   });
 
   it("parent-only Open uses file.activate, not navigation-only nav.enter", () => {

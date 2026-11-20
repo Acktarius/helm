@@ -35,19 +35,21 @@ export interface ContextMenuAvailability {
   restorePreviousAvailable?: boolean;
 }
 
-/** Desktop-owned order; command labels and bindings still come from the live registry. */
+/** Desktop-owned order; shortcut hints still come from the live registry. */
 export const CONTEXT_MENU_ROSTER: readonly ContextMenuRosterEntry[] = [
   { kind: "command", id: "file.activate" },
   { kind: "command", id: "view.open" },
+  { kind: "command", id: "view.quick_toggle" },
   { kind: "command", id: "file.edit" },
   { kind: "command", id: "file.open_with" },
   { kind: "separator" },
-  { kind: "command", id: "file.clipboard_copy" },
   { kind: "command", id: "file.clipboard_cut" },
+  { kind: "command", id: "file.clipboard_copy" },
   { kind: "command", id: "file.clipboard_paste" },
   { kind: "separator" },
   { kind: "command", id: "file.copy" },
   { kind: "command", id: "file.move" },
+  { kind: "command", id: "file.pack" },
   { kind: "command", id: "file.rename" },
   { kind: "command", id: "file.trash" },
   { kind: "separator" },
@@ -56,8 +58,37 @@ export const CONTEXT_MENU_ROSTER: readonly ContextMenuRosterEntry[] = [
   { kind: "command", id: "select.toggle_size" },
   { kind: "command", id: "select.restore_previous" },
   { kind: "separator" },
+  { kind: "command", id: "shell.open_terminal" },
   { kind: "command", id: "file.properties" },
 ];
+
+/**
+ * Short menu words (UX-26). Registry titles are written for the palette,
+ * where "Open, Enter or Launch" or "Toggle Selection and Compute Size" must
+ * stand alone; a menu over one row says "Open". An id without an entry here
+ * falls back to its registry title — on purpose for Restore Previous
+ * Selection, whose live wording keeps it from reading as a file Undo.
+ */
+export const CONTEXT_MENU_LABELS: Readonly<Record<string, string>> = {
+  "file.activate": "Open",
+  "view.open": "View",
+  "view.quick_toggle": "Quick View",
+  "file.edit": "Edit",
+  "file.open_with": "Open With…",
+  "file.clipboard_cut": "Cut",
+  "file.clipboard_copy": "Copy",
+  "file.clipboard_paste": "Paste",
+  "file.copy": "Copy to Other Pane…",
+  "file.move": "Move to Other Pane…",
+  "file.pack": "Pack…",
+  "file.rename": "Rename",
+  "file.trash": "Delete",
+  "file.copy_path": "Copy Path",
+  "file.copy_names": "Copy Names",
+  "select.toggle_size": "Select and Size",
+  "shell.open_terminal": "Open Terminal Here",
+  "file.properties": "Properties…",
+};
 
 /**
  * Roster ids the pane offers only while core says the action would succeed.
@@ -142,7 +173,7 @@ export function projectContextMenu(
     groups[groups.length - 1]?.push({
       kind: "command",
       id: command.id,
-      title: command.title,
+      title: CONTEXT_MENU_LABELS[command.id] ?? command.title,
       shortcut: formatContextMenuShortcut(command.bindings),
       testId: contextMenuItemTestId(command.id),
     });

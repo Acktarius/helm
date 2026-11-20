@@ -31,16 +31,15 @@ function ids(entries: ReturnType<typeof projectContextMenu>): string[] {
 }
 
 describe("file tools in the desktop context menu", () => {
-  it("offers Open With, Copy Names and Properties with live registry labels", () => {
+  it("offers Open With, Copy Names and Properties with short menu labels", () => {
     const projected = projectContextMenu(LIVE_REGISTRY);
     const byId = new Map(
       projected.flatMap((entry) => (entry.kind === "command" ? [[entry.id, entry] as const] : [])),
     );
 
-    for (const id of ["file.open_with", "file.copy_names", "file.properties"]) {
-      const live = LIVE_REGISTRY.find((entry) => entry.id === id);
-      expect(live, `fixture must carry ${id}`).toBeDefined();
-      expect(byId.get(id)).toMatchObject({ id, title: live!.title });
+    for (const [id, title] of [["file.open_with", "Open With…"], ["file.copy_names", "Copy Names"], ["file.properties", "Properties…"]]) {
+      expect(LIVE_REGISTRY.find((entry) => entry.id === id), `fixture must carry ${id}`).toBeDefined();
+      expect(byId.get(id!)).toMatchObject({ id, title });
     }
   });
 

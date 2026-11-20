@@ -662,6 +662,10 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
         CommandId::new("select.context_validate"),
         |ws, args: SelectContextValidateArgs| ws.validate_context_scope(args.token),
     )?;
+    registry.attach_handler::<SelectContextValidateArgs, _>(
+        CommandId::new("select.context_release"),
+        |ws, args: SelectContextValidateArgs| ws.release_context_scope(args.token),
+    )?;
     registry.attach_handler::<NoArgs, _>(CommandId::new("select.toggle_size"), |ws, NoArgs| {
         ws.toggle_selection_and_size()
     })?;

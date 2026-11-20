@@ -12733,10 +12733,31 @@ expression: rendered
     "bindings": []
   },
   {
+    "id": "select.context_release",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "`select.context_validate` / `select.context_release`: the token returned by prepare.",
+      "properties": {
+        "token": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "token"
+      ],
+      "title": "SelectContextValidateArgs",
+      "type": "object"
+    },
+    "binding_args_schema": null,
+    "bindings": []
+  },
+  {
     "id": "select.context_validate",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
-      "description": "`select.context_validate`: the token returned by prepare.",
+      "description": "`select.context_validate` / `select.context_release`: the token returned by prepare.",
       "properties": {
         "token": {
           "format": "uint64",
