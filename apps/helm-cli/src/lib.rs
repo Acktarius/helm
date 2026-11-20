@@ -9144,6 +9144,7 @@ fn newest_file_bench_rows(entries: usize) -> (Vec<helm_api::Row>, Option<String>
                 mtime,
                 selected: false,
                 pending_cut: false,
+                dir_size_computed: false,
                 is_parent: false,
                 entry_token: None,
             }
@@ -14274,6 +14275,7 @@ mod tests {
             mtime: None,
             selected: false,
             pending_cut: false,
+            dir_size_computed: false,
             is_parent,
             entry_token: None,
         }

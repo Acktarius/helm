@@ -8,7 +8,7 @@ compatibility updates.
 ## Requirements
 
 ### Requirement: Bounded list window query
-The frontend API SHALL expose `Query::ListWindow { tab, offset, len }` — addressed by opaque `TabId`, not by path — returning `WindowResult { rows, total, generation, cursor_index, complete }` where `rows.len()` MUST NOT exceed the requested `len`. `Row` SHALL carry `name`, `size`, `is_dir`, `mtime`, `is_symlink`, `is_hidden`, and `selected`. `cursor_index` SHALL be the cursor's position in the current view after sort and filter, and MUST be absent when the cursor's entry is not in the active view. `complete` SHALL report whether the owning tab's enumeration has finished landing every entry, so a consumer with no in-process handle to poll (a remote frontend has no local `ListingSession`) can still tell whether the window may still grow or reorder. Carrying selection, cursor, and completion in the window result is required so a frontend can repaint (and know whether to expect more) from a single round trip.
+The frontend API SHALL expose `Query::ListWindow { tab, offset, len }` — addressed by opaque `TabId`, not by path — returning `WindowResult { rows, total, generation, cursor_index, complete }` where `rows.len()` MUST NOT exceed the requested `len`. `Row` SHALL carry `name`, `size`, `is_dir`, `mtime`, `is_symlink`, `is_hidden`, `selected`, and `dir_size_computed`. `dir_size_computed` SHALL be `true` only for a directory row whose `size` is a recursive total computed by `select.toggle_size`, and `false` for files, the parent entry, and directories whose `size` is the provider's raw metadata (ADR-0149); it defaults to `false` when absent. `cursor_index` SHALL be the cursor's position in the current view after sort and filter, and MUST be absent when the cursor's entry is not in the active view. `complete` SHALL report whether the owning tab's enumeration has finished landing every entry, so a consumer with no in-process handle to poll (a remote frontend has no local `ListingSession`) can still tell whether the window may still grow or reorder. Carrying selection, cursor, and completion in the window result is required so a frontend can repaint (and know whether to expect more) from a single round trip.
 
 #### Scenario: Window respects len
 - **WHEN** a consumer requests `ListWindow` with `len = N`
@@ -29,6 +29,10 @@ The frontend API SHALL expose `Query::ListWindow { tab, offset, len }` — addre
 #### Scenario: Cursor absent when filtered out
 - **WHEN** the cursor's entry is excluded by the active filter and a window is requested
 - **THEN** `cursor_index` is absent
+
+#### Scenario: Computed directory size is distinguishable from raw metadata
+- **WHEN** a window covers a directory before and after `select.toggle_size` computed its recursive size
+- **THEN** the row reports `dir_size_computed = false` before, and `dir_size_computed = true` with the computed total in `size` after
 
 #### Scenario: Completion flag reflects streaming state
 - **WHEN** a tab's enumeration is still landing batches and `ListWindow` is requested

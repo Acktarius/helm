@@ -10,6 +10,14 @@ describe("listing presentation", () => {
 
   it("keeps directory size as an em dash", () => {
     expect(formatSize({ is_dir: true, size: 4096 } as never)).toBe("—");
+    expect(formatSize({ is_dir: true, size: 4096, dir_size_computed: false } as never)).toBe("—");
     expect(formatBytes(248 * 1024)).toBe("248 KB");
+  });
+
+  // UX-04: Space (select.toggle_size) computes a folder's recursive size;
+  // the Size column must show it once core marks it computed.
+  it("shows a computed directory size", () => {
+    expect(formatSize({ is_dir: true, size: 248 * 1024, dir_size_computed: true } as never)).toBe("248 KB");
+    expect(formatSize({ is_dir: false, size: 3, dir_size_computed: false } as never)).toBe("3 B");
   });
 });

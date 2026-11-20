@@ -12681,7 +12681,9 @@ fn view_len_hint(content_total: u64) -> u64 {
 }
 
 fn format_size(row: &Row) -> String {
-    if row.is_dir {
+    // A directory's `size` is content bytes only once `select.toggle_size`
+    // computed it (ADR-0149); otherwise it is the provider's raw size.
+    if row.is_dir && !row.dir_size_computed {
         return "<DIR>".to_string();
     }
     format_bytes(row.size)
@@ -12899,6 +12901,7 @@ mod tests {
                         name: name.into(),
                         selected,
                         pending_cut,
+                        dir_size_computed: false,
                         is_parent: false,
                         size: 23,
                         is_dir: name == "selected.txt",
@@ -13006,6 +13009,27 @@ mod tests {
         }
     }
 
+    /// UX-04: a directory shows `<DIR>` until `select.toggle_size` computed
+    /// its recursive total, then the total itself (ADR-0149).
+    #[test]
+    fn a_directory_shows_its_size_only_once_computed() {
+        let dir = |size: u64, dir_size_computed: bool| Row {
+            name: "photos".into(),
+            size,
+            is_dir: true,
+            is_symlink: false,
+            is_hidden: false,
+            mtime: None,
+            selected: false,
+            pending_cut: false,
+            dir_size_computed,
+            is_parent: false,
+            entry_token: None,
+        };
+        assert_eq!(format_size(&dir(4096, false)), "<DIR>");
+        assert_eq!(format_size(&dir(2048, true)), format_bytes(2048));
+    }
+
     /// Pending-cut is not selection: the panel's row marker must tell the two
     /// apart, and must tell "both" from either one alone
     /// (`file-interchange`: "a pending-cut state distinct from selection").
@@ -13021,6 +13045,7 @@ mod tests {
                 mtime: None,
                 selected,
                 pending_cut,
+                dir_size_computed: false,
                 is_parent: false,
                 entry_token: None,
             }
@@ -20321,6 +20346,7 @@ theme = \"dark\"
                     mtime: Some(0),
                     selected: true,
                     pending_cut: true,
+                    dir_size_computed: false,
                     is_parent: false,
                     entry_token: None,
                 };
@@ -20377,6 +20403,7 @@ theme = \"dark\"
                     mtime: Some(0),
                     selected: true,
                     pending_cut: false,
+                    dir_size_computed: false,
                     is_parent: false,
                     entry_token: None,
                 })
@@ -21148,6 +21175,7 @@ theme = \"dark\"
             mtime: None,
             selected: true,
             pending_cut: false,
+            dir_size_computed: false,
             is_parent: false,
             entry_token: None,
         });
@@ -26978,6 +27006,7 @@ theme = \"dark\"
                 mtime: None,
                 selected: false,
                 pending_cut: false,
+                dir_size_computed: false,
                 is_parent: false,
                 entry_token: None,
             })

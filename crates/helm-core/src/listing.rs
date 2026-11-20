@@ -1326,6 +1326,9 @@ impl ListingTable {
             // Nor of the clipboard: `Workspace::query_list_window` is the
             // one place that decorates a pending Cut (`Row::pending_cut`).
             pending_cut: false,
+            // `size_cached` is always true for a file; for a directory it
+            // means `set_size` landed a recursive total (ADR-0149).
+            dir_size_computed: row_ref.is_dir() && row_ref.size_cached(),
             is_parent: false,
             // The object token needs the insert stamp, which this row-building
             // helper is not handed; the session decorates it while it holds
@@ -2617,6 +2620,7 @@ mod tests {
             mtime: None,
             selected: false,
             pending_cut: false,
+            dir_size_computed: false,
             is_parent: false,
             entry_token: None,
         }]);
@@ -2630,6 +2634,36 @@ mod tests {
         let row = table.get(id).expect("entry must still be live");
         assert_eq!(row.size(), 7);
         assert!(row.is_dir(), "unrelated fields must be untouched");
+    }
+
+    /// UX-04: the wire row must say whether a directory's `size` is a
+    /// computed recursive total — before `set_size` it is the provider's raw
+    /// size (an inode size on ext4/NTFS-ish providers), which a frontend
+    /// must not render as content bytes. Files never carry the flag.
+    #[test]
+    fn window_rows_mark_a_directory_size_computed_only_after_set_size() {
+        let mut table = ListingTable::from_rows(Vec::new());
+        let dir = table.insert(dir_entry("photos", 4096, true, false));
+        table.insert(dir_entry("a.txt", 3, false, false));
+        let flags = |table: &ListingTable| {
+            table
+                .query_window(0, 10)
+                .rows
+                .into_iter()
+                .map(|row| (row.name, row.size, row.dir_size_computed))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            flags(&table),
+            vec![("photos".into(), 4096, false), ("a.txt".into(), 3, false)]
+        );
+
+        assert!(table.set_size(dir, 12_345));
+
+        assert_eq!(
+            flags(&table),
+            vec![("photos".into(), 12_345, true), ("a.txt".into(), 3, false)]
+        );
     }
 
     /// The mutation-testing-relevant guard: applying to a REMOVED (or
@@ -2663,6 +2697,7 @@ mod tests {
                 mtime: None,
                 selected: false,
                 pending_cut: false,
+                dir_size_computed: false,
                 is_parent: false,
                 entry_token: None,
             },
@@ -2675,6 +2710,7 @@ mod tests {
                 mtime: None,
                 selected: false,
                 pending_cut: false,
+                dir_size_computed: false,
                 is_parent: false,
                 entry_token: None,
             },
@@ -2955,6 +2991,7 @@ mod tests {
                 mtime: None,
                 selected: false,
                 pending_cut: false,
+                dir_size_computed: false,
                 is_parent: false,
                 entry_token: None,
             },
@@ -2967,6 +3004,7 @@ mod tests {
                 mtime: Some(123),
                 selected: false,
                 pending_cut: false,
+                dir_size_computed: false,
                 is_parent: false,
                 entry_token: None,
             },
@@ -2993,6 +3031,7 @@ mod tests {
             mtime: None,
             selected: false,
             pending_cut: false,
+            dir_size_computed: false,
             is_parent: false,
             entry_token: None,
         }];
@@ -3960,6 +3999,7 @@ mod tests {
                     mtime,
                     selected: false,
                     pending_cut: false,
+                    dir_size_computed: false,
                     is_parent: false,
                     entry_token: None,
                 })
@@ -4180,11 +4220,11 @@ mod tests {
                     Row { name: a.clone(), size: 0, is_dir: false, is_symlink: false,
                           is_hidden: false, mtime: None, selected: false,
                               entry_token: None,
-                          pending_cut: false, is_parent: false, },
+                          pending_cut: false, dir_size_computed: false, is_parent: false, },
                     Row { name: b.clone(), size: 0, is_dir: false, is_symlink: false,
                           is_hidden: false, mtime: None, selected: false,
                               entry_token: None,
-                          pending_cut: false, is_parent: false, },
+                          pending_cut: false, dir_size_computed: false, is_parent: false, },
                 ]);
                 let columns = &table.columns;
                 let expected = natural_cmp(&a.to_lowercase(), &b.to_lowercase());
@@ -4223,7 +4263,7 @@ mod tests {
                         is_hidden: false,
                         mtime: Some((i % 4) as i64),
                         selected: false,
-                        pending_cut: false, is_parent: false,
+                        pending_cut: false, dir_size_computed: false, is_parent: false,
                         entry_token: None,
                     })
                     .collect();
@@ -4479,6 +4519,7 @@ mod tests {
                     mtime,
                     selected: false,
                     pending_cut: false,
+                    dir_size_computed: false,
                     is_parent: false,
                     entry_token: None,
                 })
@@ -4692,6 +4733,7 @@ mod tests {
                         mtime: None,
                         selected: false,
                         pending_cut: false,
+                        dir_size_computed: false,
                         is_parent: false,
                         entry_token: None,
                     }
@@ -4773,6 +4815,7 @@ mod tests {
                         mtime: None,
                         selected: false,
                         pending_cut: false,
+                        dir_size_computed: false,
                         is_parent: false,
                         entry_token: None,
                     }));
@@ -4838,6 +4881,7 @@ mod tests {
                     mtime,
                     selected: false,
                     pending_cut: false,
+                    dir_size_computed: false,
                     is_parent: false,
                     entry_token: None,
                 })
@@ -5142,6 +5186,7 @@ mod tests {
                 mtime: None,
                 selected: false,
                 pending_cut: false,
+                dir_size_computed: false,
                 is_parent: false,
                 entry_token: None,
             },
@@ -5154,6 +5199,7 @@ mod tests {
                 mtime: None,
                 selected: false,
                 pending_cut: false,
+                dir_size_computed: false,
                 is_parent: false,
                 entry_token: None,
             },
@@ -5166,6 +5212,7 @@ mod tests {
                 mtime: None,
                 selected: false,
                 pending_cut: false,
+                dir_size_computed: false,
                 is_parent: false,
                 entry_token: None,
             },
@@ -5211,6 +5258,7 @@ mod tests {
                 mtime: None,
                 selected: false,
                 pending_cut: false,
+                dir_size_computed: false,
                 is_parent: false,
                 entry_token: None,
             })
@@ -5349,6 +5397,7 @@ mod tests {
                 mtime: None,
                 selected: false,
                 pending_cut: false,
+                dir_size_computed: false,
                 is_parent: false,
                 entry_token: None,
             })

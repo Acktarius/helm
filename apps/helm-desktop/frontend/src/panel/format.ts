@@ -8,21 +8,15 @@ import type { Row } from "../generated/api";
 /**
  * Format a byte count for the size column.
  *
- * Directories always render as "—", never as a number. See FINDING-1 in this
- * change's `findings.md`: `Row.size` documents a directory as `0` until
- * `select.toggle_size` computes a recursive size, but `LocalProvider` passes
- * the provider's raw metadata through, which on ext4 is the 4096-byte inode
- * size. The wire carries no flag distinguishing the two, so a frontend cannot
- * tell a *computed* directory size from an inode size — and "4.0 KB" beside
- * every folder reads as content size to a user deciding what to copy.
- *
- * Showing nothing is the only honest option until the contract can say which
- * it is. This is deliberately not worked around by guessing (e.g. treating
- * 4096 as "probably an inode"), because that would be the frontend inventing
- * a semantic the API declined to provide.
+ * A directory renders as "—" unless core marks its `size` as a recursive
+ * total computed by `select.toggle_size` (`Row.dir_size_computed`, ADR-0149).
+ * Without that flag a directory's `size` is the provider's raw metadata —
+ * on ext4 the 4096-byte inode size — and "4.0 KB" beside every folder would
+ * read as content size to a user deciding what to copy. The frontend never
+ * guesses which one it is; the wire says.
  */
 export function formatSize(row: Row): string {
-  if (row.is_dir) {
+  if (row.is_dir && row.dir_size_computed !== true) {
     return "—";
   }
   return formatBytes(row.size);

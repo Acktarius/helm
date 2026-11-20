@@ -318,6 +318,7 @@ mod listing_tests {
                     mtime: None,
                     selected: false,
                     pending_cut: false,
+                    dir_size_computed: false,
                     is_parent: false,
                     entry_token: None,
                 }),

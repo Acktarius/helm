@@ -1959,8 +1959,8 @@ mod tests {
                 .expect("file fixture")
                 .session()
                 .entry(big_id)
-                .map(|r| r.size),
-            Some(0),
+                .map(|r| (r.size, r.dir_size_computed)),
+            Some((0, false)),
             "the size must not be applied before the walk completes"
         );
 
@@ -2007,6 +2007,10 @@ mod tests {
             .find(|r| r.name == "big")
             .expect("big must still be in the window");
         assert_eq!(big_row.size, 7);
+        assert!(
+            big_row.dir_size_computed,
+            "UX-04: the wire row must mark the total as computed"
+        );
     }
 
     /// The SAME recoverability guarantee, proved the way Task 7.8's

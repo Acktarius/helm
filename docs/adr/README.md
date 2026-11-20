@@ -152,3 +152,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0146 | Materialize bounded session intent at write time | Accepted | 2026-11-19 |
 | 0147 | Observe operation arrivals off the listing path | Accepted | 2026-11-19 |
 | 0148 | SFTP signs in with one chosen method: password, key file or agent | Accepted | 2026-11-20 |
+| 0149 | Listing rows mark computed directory sizes | Accepted | 2026-11-20 |

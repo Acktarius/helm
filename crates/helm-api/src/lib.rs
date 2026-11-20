@@ -503,6 +503,13 @@
 //! [`QueryResult::SuggestionSettingsUpdated`]; unrelated updates keep no payload.
 //! Until a suggestions store is attached, the observation is `not_attached`
 //! and those commands answer [`ApiErrorKind::SuggestionsStoreInactive`].
+//!
+//! # Computed directory size (additive v2)
+//!
+//! [`Row::dir_size_computed`] marks a directory row whose `size` is a
+//! recursive total computed by `select.toggle_size` (ADR-0149). It defaults
+//! to `false`, so a row from an older core reads as "directory size
+//! unknown" — the same thing a frontend showed before the flag existed.
 
 //! Recorded favorite health, current-target identity status and typed relocation
 //! lookup/confirmation extend API v2 / crate 0.2.0 additively. Old rows omit the
@@ -4609,19 +4616,17 @@ pub struct Row {
     pub name: String,
     /// For a file: its on-disk byte size, as reported by the provider.
     ///
-    /// For a DIRECTORY: `0` until a recursive size has been explicitly
-    /// computed via the `select.toggle_size` command, and the LAST
-    /// COMPUTED value after that — there is no third state distinguishing
-    /// "never computed" from "computed and genuinely empty"; both read as
-    /// `0`. A computed value is not permanent: any later change to that
-    /// directory's contents invalidates it silently — the next watch
-    /// `Created`/`Modified`/`Rescan` that touches the entry re-stats and
-    /// re-inserts it with the provider's raw (uncomputed) size, reverting
-    /// this field to `0` with no signal beyond the ordinary generation
-    /// bump `Query::ListWindow` callers already watch for. A frontend that
-    /// wants to show a stale-vs-fresh distinction (e.g. dim a "computed"
-    /// label after a revert) must track that itself; the wire carries only
-    /// the current value.
+    /// For a DIRECTORY: whatever the provider reported (often `0`, or the
+    /// filesystem's own inode/allocation size — never content bytes) until a
+    /// recursive size has been explicitly computed via the
+    /// `select.toggle_size` command, and the LAST COMPUTED value after that.
+    /// [`Self::dir_size_computed`] says which of the two this is; a
+    /// frontend must not render a directory's `size` as content bytes unless
+    /// that flag is set. A computed value is not permanent: any later change
+    /// that re-stats and re-inserts the entry (a watch `Created`/`Modified`
+    /// touching it) reverts this field to the provider's raw size and clears
+    /// [`Self::dir_size_computed`], with no signal beyond the ordinary
+    /// generation bump `Query::ListWindow` callers already watch for.
     pub size: u64,
     pub is_dir: bool,
     /// Whether the entry itself is a symlink (not whether its target is a
@@ -4672,6 +4677,14 @@ pub struct Row {
     /// parent entry by this flag, never by the name `".."`.
     #[serde(default)]
     pub is_parent: bool,
+    /// True only for a DIRECTORY row whose [`Self::size`] is a recursive
+    /// content total computed by `select.toggle_size` (ADR-0149). False for
+    /// every file row (a file's `size` is always its byte size), for the
+    /// parent entry, and for a directory whose size was never computed or
+    /// whose computed total was reverted by a later re-stat. Absent from an
+    /// older core it reads `false`: the directory's size is unknown.
+    #[serde(default)]
+    pub dir_size_computed: bool,
     /// Opaque object-identity token for THIS row, minted by the session that
     /// produced the window — the evidence an inline single-rename draft
     /// captures and hands back to [`Query::RenameTargetValidate`].
@@ -7210,6 +7223,7 @@ mod tests {
                 mtime: Some(1_700_000_000),
                 selected: false,
                 pending_cut: false,
+                dir_size_computed: false,
                 is_parent: false,
                 entry_token: Some("oid:0000000000000001".into()),
             }],
@@ -7362,6 +7376,7 @@ mod tests {
             mtime: None,
             selected: true,
             pending_cut: true,
+            dir_size_computed: false,
             is_parent: false,
             entry_token: Some("oid:0000000000000001".into()),
         };
@@ -8672,7 +8687,7 @@ quick_search: None,
                     is_hidden: false,
                     mtime: Some(1_700_000_000),
                     selected: true,
-                    pending_cut: true, is_parent: false,
+                    pending_cut: true, dir_size_computed: false, is_parent: false,
                     entry_token: Some("oid:0000000000000001".into()),
                 }],
                 total: 1,
@@ -9127,7 +9142,7 @@ quick_search: None,
                         is_hidden: false,
                         mtime: None,
                         selected: false,
-                        pending_cut: false, is_parent: false,
+                        pending_cut: false, dir_size_computed: false, is_parent: false,
                         entry_token: Some("oid:0000000000000001".into()),
                     }],
                     total: 1,
@@ -9471,7 +9486,7 @@ quick_search: None,
                 is_hidden: true,
                 mtime: None,
                 selected: false,
-                pending_cut: false, is_parent: false,
+                pending_cut: false, dir_size_computed: false, is_parent: false,
                 entry_token: Some("oid:0000000000000001".into()),
             },
             path: VPathRepr::from("/docs"),

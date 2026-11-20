@@ -32,6 +32,7 @@ fn parent_row() -> Row {
         mtime: None,
         selected: false,
         pending_cut: false,
+        dir_size_computed: false,
         is_parent: true,
         entry_token: None,
     }

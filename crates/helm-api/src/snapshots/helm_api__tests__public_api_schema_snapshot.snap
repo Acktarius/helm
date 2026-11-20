@@ -21001,6 +21001,11 @@ expression: rendered
         "size"
       ],
       "properties": {
+        "dir_size_computed": {
+          "description": "True only for a DIRECTORY row whose [`Self::size`] is a recursive content total computed by `select.toggle_size` (ADR-0149). False for every file row (a file's `size` is always its byte size), for the parent entry, and for a directory whose size was never computed or whose computed total was reverted by a later re-stat. Absent from an older core it reads `false`: the directory's size is unknown.",
+          "default": false,
+          "type": "boolean"
+        },
         "entry_token": {
           "description": "Opaque object-identity token for THIS row, minted by the session that produced the window — the evidence an inline single-rename draft captures and hands back to [`Query::RenameTargetValidate`].\n\nIdentity, never a name or a position: a freed listing slot is recycled by the next insert, and the object that lands in it can wear the same basename at the same index. Core mints the token (see `helm_core::session::entry_token_for`); a frontend carries it verbatim.\n\n`None` from a bare [`helm_api::WindowResult`] with no session context (the listing engine and find engine have no per-object identity of their own), and from test fixtures built by hand. A row without a token is never reattached to a draft on identity alone.",
           "type": [
@@ -21045,7 +21050,7 @@ expression: rendered
           "type": "boolean"
         },
         "size": {
-          "description": "For a file: its on-disk byte size, as reported by the provider.\n\nFor a DIRECTORY: `0` until a recursive size has been explicitly computed via the `select.toggle_size` command, and the LAST COMPUTED value after that — there is no third state distinguishing \"never computed\" from \"computed and genuinely empty\"; both read as `0`. A computed value is not permanent: any later change to that directory's contents invalidates it silently — the next watch `Created`/`Modified`/`Rescan` that touches the entry re-stats and re-inserts it with the provider's raw (uncomputed) size, reverting this field to `0` with no signal beyond the ordinary generation bump `Query::ListWindow` callers already watch for. A frontend that wants to show a stale-vs-fresh distinction (e.g. dim a \"computed\" label after a revert) must track that itself; the wire carries only the current value.",
+          "description": "For a file: its on-disk byte size, as reported by the provider.\n\nFor a DIRECTORY: whatever the provider reported (often `0`, or the filesystem's own inode/allocation size — never content bytes) until a recursive size has been explicitly computed via the `select.toggle_size` command, and the LAST COMPUTED value after that. [`Self::dir_size_computed`] says which of the two this is; a frontend must not render a directory's `size` as content bytes unless that flag is set. A computed value is not permanent: any later change that re-stats and re-inserts the entry (a watch `Created`/`Modified` touching it) reverts this field to the provider's raw size and clears [`Self::dir_size_computed`], with no signal beyond the ordinary generation bump `Query::ListWindow` callers already watch for.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0.0
