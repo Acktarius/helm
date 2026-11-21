@@ -31,6 +31,7 @@ export function PaneSplitter(props: PaneSplitterProps) {
       onPointerUp={interaction.onPointerUp}
       onPointerCancel={interaction.onPointerCancel}
       onKeyDown={interaction.onKeyDown}
+      onDblClick={interaction.onDoubleClick}
     />
   );
 }

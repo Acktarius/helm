@@ -60,6 +60,7 @@ describe("PaneSplitter component structure", () => {
     expect(source).toMatch(/onPointerUp=\{interaction\.onPointerUp\}/);
     expect(source).toMatch(/onPointerCancel=\{interaction\.onPointerCancel\}/);
     expect(source).toMatch(/onKeyDown=\{interaction\.onKeyDown\}/);
+    expect(source).toMatch(/onDblClick=\{interaction\.onDoubleClick\}/);
     expect(source).not.toMatch(/function on(?:Pointer|Key)/);
   });
 

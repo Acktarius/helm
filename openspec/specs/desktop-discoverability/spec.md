@@ -23,7 +23,7 @@ The separator SHALL expose native accessibility semantics including vertical ori
 - **THEN** the split clamps at 25 or 75 percent rather than hiding a pane
 
 ### Requirement: The split persists without blocking interaction
-The desktop SHALL load the split from typed settings before rendering the pane grid and SHALL persist one final value when a pointer or keyboard resize completes. A failed settings write SHALL leave the current process usable and surface the failure; it MUST NOT report persistence success.
+The desktop SHALL load the split from typed settings before rendering the pane grid and SHALL persist one final value when a pointer or keyboard resize, or a double-click reset, completes. A failed settings write SHALL leave the current process usable and surface the failure; it MUST NOT report persistence success.
 
 #### Scenario: Restart restores the split
 - **WHEN** the user completes a resize and restarts Helm with the same settings store

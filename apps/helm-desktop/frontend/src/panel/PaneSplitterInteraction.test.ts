@@ -246,3 +246,27 @@ describe("PaneSplitterInteraction keyboard orchestration", () => {
     expect(fixture.value()).toBe(58);
   });
 });
+
+describe("PaneSplitterInteraction double-click reset (UX-24)", () => {
+  it("restores the even split and persists it like a completed drag", () => {
+    const fixture = harness(68);
+    fixture.interaction.onDoubleClick();
+    expect(fixture.previews).toEqual([DEFAULT_SPLIT_PERCENT]);
+    expect(fixture.completions).toEqual([DEFAULT_SPLIT_PERCENT]);
+    expect(fixture.value()).toBe(DEFAULT_SPLIT_PERCENT);
+  });
+
+  it("wins over the two clicks that precede it", () => {
+    // A double-click is down/up/down/up/dblclick: each click completes a
+    // zero-length drag at the splitter's own position; the reset lands last.
+    const fixture = harness(68);
+    const at = fixture.geometry.left + (fixture.geometry.width * 68) / 100;
+    for (const pointerId of [1, 2]) {
+      fixture.interaction.onPointerDown({ button: 0, pointerId, clientX: at, currentTarget: fixture.target });
+      fixture.interaction.onPointerUp({ button: 0, pointerId, clientX: at, currentTarget: fixture.target });
+    }
+    fixture.interaction.onDoubleClick();
+    expect(fixture.completions.at(-1)).toBe(DEFAULT_SPLIT_PERCENT);
+    expect(fixture.value()).toBe(DEFAULT_SPLIT_PERCENT);
+  });
+});

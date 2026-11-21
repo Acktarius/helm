@@ -109,11 +109,20 @@ export function createPaneSplitterInteraction(
     options.onComplete(transition.effect.percent);
   }
 
+  /** UX-24: double-click restores the even split and persists it. */
+  function onDoubleClick(): void {
+    const transition = transitionSplitter(dragState, { type: "reset" });
+    dragState = transition.state;
+    options.onPreview(transition.state.livePercent);
+    if (transition.effect) options.onComplete(transition.effect.percent);
+  }
+
   return {
     onPointerDown,
     onPointerMove,
     onPointerUp,
     onPointerCancel,
     onKeyDown,
+    onDoubleClick,
   };
 }

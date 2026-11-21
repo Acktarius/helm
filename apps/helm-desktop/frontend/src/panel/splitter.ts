@@ -13,7 +13,9 @@ export type SplitterAction =
   | { type: "drag.preview"; percent: number }
   | { type: "drag.finish" }
   | { type: "drag.cancel" }
-  | { type: "key"; key: string };
+  | { type: "key"; key: string }
+  /** Double-click on the splitter (UX-24): back to 50/50, persisted like a drag. */
+  | { type: "reset" };
 
 export interface PersistSplitEffect {
   type: "persist";
@@ -82,6 +84,11 @@ export function transitionSplitter(
       return {
         state: { ...state, dragging: false },
         effect: { type: "persist", percent: state.livePercent },
+      };
+    case "reset":
+      return {
+        state: { livePercent: DEFAULT_SPLIT_PERCENT, dragging: false },
+        effect: { type: "persist", percent: DEFAULT_SPLIT_PERCENT },
       };
     case "key": {
       const livePercent = keyboardPercent(state.livePercent, action.key);
