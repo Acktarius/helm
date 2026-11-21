@@ -12,8 +12,14 @@ use helm_vfs::{ListOptions, VPath, VfsName};
 use crate::command::{CaseArg, MultiRenameArgs};
 use crate::error::{CoreError, Result};
 use crate::multi_rename::{
-    preview as compute_preview, CaseTransform, MultiRenameRules, PreviewRow, PreviewStatus,
+    preview_in_folders, CaseTransform, MultiRenameRules, PreviewRow, PreviewStatus,
 };
+
+/// The folder `path` lives in (the mount root for a root-level path).
+fn parent_of(path: &VPath) -> VPath {
+    let segments = path.segments();
+    VPath::from_segments(segments[..segments.len().saturating_sub(1)].to_vec())
+}
 
 use super::Workspace;
 
@@ -61,10 +67,38 @@ impl Workspace {
                     .unwrap_or_default()
             })
             .collect();
-        let existing = self.sibling_basenames()?;
+        // Fed find results (UX-10) can come from several folders: each name
+        // is checked against its own folder, and renamed in place there.
+        let mut parents: Vec<VPath> = Vec::new();
+        let folders: Vec<usize> = paths
+            .iter()
+            .map(|path| {
+                let parent = parent_of(path);
+                match parents.iter().position(|known| *known == parent) {
+                    Some(index) => index,
+                    None => {
+                        parents.push(parent);
+                        parents.len() - 1
+                    }
+                }
+            })
+            .collect();
+        let existing = parents
+            .iter()
+            .map(|parent| self.basenames_in(parent))
+            .collect::<Result<Vec<_>>>()?;
         let source_refs: Vec<&str> = sources.iter().map(String::as_str).collect();
-        let existing_refs: Vec<&str> = existing.iter().map(String::as_str).collect();
-        let rows = compute_preview(&source_refs, Some(&existing_refs), &rules_from_args(args));
+        let existing_refs: Vec<Vec<&str>> = existing
+            .iter()
+            .map(|names| names.iter().map(String::as_str).collect())
+            .collect();
+        let existing_slices: Vec<&[&str]> = existing_refs.iter().map(Vec::as_slice).collect();
+        let rows = preview_in_folders(
+            &source_refs,
+            &folders,
+            &existing_slices,
+            &rules_from_args(args),
+        );
         self.multi_rename_preview = Some(rows.clone());
         Ok(rows)
     }
@@ -80,13 +114,12 @@ impl Workspace {
             return Err(CoreError::MultiRenameCollision);
         }
 
-        let parent = self.active_tab_path()?;
         let mut pairs: Vec<(VPath, VPath)> = Vec::new();
         for (path, row) in paths.iter().zip(rows.iter()) {
             if row.status == PreviewStatus::Unchanged {
                 continue;
             }
-            let mut to = parent.clone();
+            let mut to = parent_of(path);
             to.push(VfsName::from(row.destination.as_str()));
             pairs.push((path.clone(), to));
         }
@@ -132,12 +165,12 @@ impl Workspace {
         }
     }
 
-    fn sibling_basenames(&self) -> Result<Vec<String>> {
-        let path = self.active_tab_path()?;
+    /// Every basename currently in `path` (collision checks).
+    fn basenames_in(&self, path: &VPath) -> Result<Vec<String>> {
         let stream = self
             .mounts
             .as_provider()
-            .list(&path, ListOptions::default())
+            .list(path, ListOptions::default())
             .map_err(CoreError::from)?;
         let mut names = Vec::new();
         for entry in stream {

@@ -30,13 +30,11 @@ import { recordRoundtrip, registerPanel } from "../instrument";
 import type { FileSource, ProviderKind, PaneSide, Row, SelectionSummary, WorkspaceSnapshot } from "../generated/api";
 import { createFilePanelSortOrchestrator } from "./filePanelSortOrchestrator";
 import { closeFindResults } from "./paneChromeController";
-import { FindResultsStrip, matchCount } from "./FindResultsStrip";
-import { FedHitName } from "./FedHitName";
+import { FindResultsStrip, findResultsHeading, matchCount } from "./FindResultsStrip";
+import { FedHitLocation, FedHitName } from "./FedHitName";
 import { createFindResultsExit } from "./findResultsExit";
 import {
   FED_FILTER_REASON,
-  FED_SELECTION_REASON,
-  FED_SORT_REASON,
   isFedPane,
   visibleFilterText,
 } from "./fedPaneRestrictions";
@@ -943,8 +941,9 @@ export function FilePanel(props: FilePanelProps) {
   const selectionSummary = createMemo(() =>
     paneSelectionSummary({
       listingTotal: contentTotal(window_(), props.total),
-      // A fed pane shows hits; the folder's marks wait underneath it.
-      summary: fedPane() ? null : coreSelectionSummary(),
+      // A fed pane's summary is its marked hits; core answers it per tab
+      // (UX-10), while the folder's own marks wait underneath.
+      summary: coreSelectionSummary(),
     }),
   );
   const renderedCursorOptionId = () => {
@@ -1163,7 +1162,7 @@ export function FilePanel(props: FilePanelProps) {
         filterBarOpen: filterExpanded(),
         filterText: visibleFilterText(chrome(), draft()),
         jumpActive: Boolean(window_()?.quick_search?.prefix),
-        selectedCount: fedPane() ? null : (coreSelectionSummary()?.selected_count ?? null),
+        selectedCount: coreSelectionSummary()?.selected_count ?? null,
       });
       if (action === "closeFilterBar" || action === "clearSelection") {
         claimPaneKey(event);
@@ -1335,12 +1334,14 @@ export function FilePanel(props: FilePanelProps) {
   }
 
   return (
-    <div class="panel">
+    <div class="panel" classList={{ "panel--fed": fedPane() }}>
       {/* Fed find results are not a folder: the pane gets its own search
           strip under the tab bar — the accent chip names what produced the
           results, with Edit search and Close results beside it and the
-          searched location on its own line. The breadcrumb row below still
-          names the real folder underneath, which Close results returns to. */}
+          searched location on its own line. The breadcrumb row below
+          gives way to a "Find results: <query> in <root>" heading (UX-10):
+          the folder underneath, which Close results returns to, is not what
+          the rows are. */}
       <Show when={chrome()}>
         {(snapshot) => (
           <Show when={snapshot().listing_kind === "find_results" ? (snapshot().find_results ?? null) : null}>
@@ -1395,7 +1396,16 @@ export function FilePanel(props: FilePanelProps) {
                 <path d={phosphorPaths.driveMenu} />
               </svg>
             </button>
-            <nav class="panel__breadcrumbs" aria-label={`${paneLabel()} location`} data-testid={`pane-${props.side}-breadcrumbs`}>
+            {/* UX-10: while fed, the breadcrumbs (the folder underneath) give
+                way to what the rows are. */}
+            <Show when={snapshot().listing_kind === "find_results" ? (snapshot().find_results ?? null) : null}>
+              {(info) => (
+                <p class="panel__find-heading" data-testid={`pane-${props.side}-find-heading`} title={info().root}>
+                  {findResultsHeading(info())}
+                </p>
+              )}
+            </Show>
+            <nav class="panel__breadcrumbs" hidden={fedPane()} aria-label={`${paneLabel()} location`} data-testid={`pane-${props.side}-breadcrumbs`}>
               <For each={snapshot().breadcrumbs}>{(crumb, index) =>
                 <>
                   <Show when={index() > 0}>
@@ -1524,21 +1534,24 @@ export function FilePanel(props: FilePanelProps) {
       )}</Show></p>
       <div class="panel__sort" role="group" aria-label={`${paneLabel()} sort controls`}>
         <For each={headers()}>
-          {(header) => (
+          {(header) => (<>
+            {/* A fed pane's Location column (UX-10) sits right of Name. It
+                is a label, not a sort control. */}
+            <Show when={fedPane() && header.key === "Ext"}>
+              <span class="panel__sort-label" data-testid={`pane-${props.side}-location-header`}>Location</span>
+            </Show>
             <button
               type="button"
               class="panel__sort-button"
               data-testid={paneSortTestId(props.side, header.key)}
               aria-label={header.accessibleName}
               aria-pressed={header.pressed}
-              disabled={fedPane()}
-              title={fedPane() ? FED_SORT_REASON : undefined}
               onClick={() => void sortByHeader(header.key)}
             >
               <span>{header.visibleLabel}</span>
               <span class="panel__sort-direction" aria-hidden="true">{header.visibleIndicator}</span>
             </button>
-          )}
+          </>)}
         </For>
       </div>
       <Show when={failureMessage()}>
@@ -1689,8 +1702,6 @@ export function FilePanel(props: FilePanelProps) {
                             classList={{ "row__check--on": displayedSelected(entry().row,entry().index) }}
                             name={`pane-${props.side}-select-${entry().index}`}
                             checked={displayedSelected(entry().row,entry().index)}
-                            disabled={fedPane()}
-                            title={fedPane() ? FED_SELECTION_REASON : undefined}
                             tabindex={-1}
                             aria-label={`Select ${entry().row.name}`}
                             onClick={(event) => {
@@ -1771,12 +1782,12 @@ export function FilePanel(props: FilePanelProps) {
                               onDblClick={(event) => event.preventDefault()}
                             />
                           </Show>
-                          {/* A fed row names the hit's file with its location
-                              under the search root; the plain full-path name
-                              above gives way to it (`.row--hit`). An open
-                              rename editor always wins. */}
+                          {/* A fed row names the hit's file; the plain full-path
+                              name above gives way to it (`.row--hit`) and the
+                              folder goes in the Location cell. An open rename
+                              editor always wins. */}
                           <Show when={fedHitRoots() != null && !renamingThisRow(entry().index, entry().row)}>
-                            <FedHitName path={entry().row.name} roots={fedHitRoots() ?? []} />
+                            <FedHitName path={entry().row.name} />
                           </Show>
                           {/* Its own appearance and its own words — never the
                               selected style and never the selected aria text.
@@ -1792,6 +1803,11 @@ export function FilePanel(props: FilePanelProps) {
                             </span>
                           </Show>
                         </span>
+                        {/* A fed pane's Location column (UX-10): the hit's
+                            folder under the search root, its own cell. */}
+                        <Show when={fedHitRoots()}>
+                          {(roots) => <FedHitLocation path={entry().row.name} roots={roots()} />}
+                        </Show>
                         {/* The extension's own column, and deliberately NOT a
                             second editor. Review round 1 found the previous
                             `<input type="text">` here was focusable and inert:

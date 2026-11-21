@@ -49,7 +49,10 @@ impl Workspace {
     pub fn pane_chrome(&self, tab: TabId) -> Result<PaneChromeSnapshot> {
         let tab = self.find_tab(tab).ok_or(CoreError::UnknownTab(tab.get()))?;
         let path = tab.file()?.path().clone();
-        let (sort_key, sort_direction) = tab.file()?.session().sort();
+        let tab_id = tab.id();
+        // A fed tab that has sorted its results reports that sort (UX-10).
+        let fed_sort = self.fed_view_of(tab_id).and_then(|view| view.state.sort);
+        let (sort_key, sort_direction) = fed_sort.unwrap_or(tab.file()?.session().sort());
         let filter = tab.file()?.session().filter();
 
         // Find-results overlay: report the mode plus the query summary a
@@ -88,6 +91,7 @@ impl Workspace {
                 roots,
                 pattern: summary.pattern.clone(),
                 total: session.query_window(0, 0).total,
+                sorted: fed_sort.is_some(),
             }
         });
 

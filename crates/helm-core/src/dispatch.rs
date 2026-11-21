@@ -6399,6 +6399,7 @@ mod dispatch_tests {
                 roots: vec!["/".into()],
                 pattern: "*.txt".into(),
                 total: 2,
+                sorted: false,
             }),
             "the badge summary must name the query and the hit count"
         );

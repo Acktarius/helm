@@ -4,12 +4,13 @@
 //! background directory-size job.
 //!
 //! # Find-results mode
-//! Every command here is a no-op while the active tab is in find-results
-//! mode (`find.feed_to_listbox`'s overlay): find windows carry no
-//! [`crate::listing::EntryId`]s and selection stays empty there (v1), and
-//! silently ticking entries of the listing underneath — which the pane is
-//! not showing — would contaminate exactly what the user returns to when
-//! the overlay exits.
+//! While the active tab is in find-results mode (`find.feed_to_listbox`'s
+//! overlay) these commands mark the fed hits instead (UX-10, see
+//! [`super::fed_view`]): find windows carry no [`crate::listing::EntryId`]s,
+//! and silently ticking entries of the listing underneath — which the pane
+//! is not showing — would contaminate exactly what the user returns to when
+//! the overlay exits. `select.toggle_size` marks a fed folder without
+//! sizing it, and the context-menu scope commands stay directory-only.
 //!
 //! # Scoped to the active view, always
 //! `select_by_pattern`/`deselect_by_pattern`/`invert_selection`/`select_all`
@@ -88,6 +89,7 @@ use crate::error::{CoreError, Result};
 use crate::selection as sel;
 use crate::view_shape::ViewShape;
 
+use super::fed_view::FedRangeTarget;
 use super::Workspace;
 
 enum KeyboardRangeTarget {
@@ -138,7 +140,7 @@ impl Workspace {
     /// toggle, no movement) when there is no cursor.
     pub fn toggle_selection(&mut self) -> Result<()> {
         if self.active_tab_in_find_mode() {
-            return Ok(());
+            return self.toggle_fed_mark(true);
         }
         let tab = self.active_tab_mut();
         let Some(id) = tab.file()?.cursor() else {
@@ -157,7 +159,7 @@ impl Workspace {
     /// mutably, so cursor, selection, and cached epoch remain unchanged.
     pub fn toggle_selection_at(&mut self, index: u64) -> Result<()> {
         if self.active_tab_in_find_mode() {
-            return Ok(());
+            return self.toggle_fed_mark_at(index);
         }
         let shape = ViewShape {
             has_parent: self.active_tab().file()?.has_parent(),
@@ -199,7 +201,7 @@ impl Workspace {
     /// selections hidden by the active filter.
     pub fn select_range_to(&mut self, index: u64, additive: bool) -> Result<()> {
         if self.active_tab_in_find_mode() {
-            return Ok(());
+            return self.select_fed_range_to(index, additive);
         }
         let shape = ViewShape {
             has_parent: self.active_tab().file()?.has_parent(),
@@ -597,7 +599,11 @@ impl Workspace {
 
     fn apply_keyboard_range(&mut self, target: KeyboardRangeTarget, additive: bool) -> Result<()> {
         if self.active_tab_in_find_mode() {
-            return Ok(());
+            return self.select_fed_keyboard_range(match target {
+                KeyboardRangeTarget::Relative(delta) => FedRangeTarget::Relative(delta),
+                KeyboardRangeTarget::First => FedRangeTarget::First,
+                KeyboardRangeTarget::Last => FedRangeTarget::Last,
+            });
         }
         let shape = ViewShape {
             has_parent: self.active_tab().file()?.has_parent(),
@@ -734,6 +740,7 @@ impl Workspace {
     /// and the two commands can never disagree about what a pattern means.
     pub fn select_by_pattern(&mut self, pattern: &str) -> Result<()> {
         if self.active_tab_in_find_mode() {
+            self.mark_fed_by_pattern(pattern, true);
             return Ok(());
         }
         self.clear_keyboard_range_session();
@@ -757,6 +764,7 @@ impl Workspace {
     /// would reach by pressing this key again.
     pub fn deselect_by_pattern(&mut self, pattern: &str) -> Result<()> {
         if self.active_tab_in_find_mode() {
+            self.mark_fed_by_pattern(pattern, false);
             return Ok(());
         }
         self.clear_keyboard_range_session();
@@ -779,6 +787,7 @@ impl Workspace {
     /// exists, and inverting against it would mix two id spaces.
     pub fn invert_selection(&mut self) -> Result<()> {
         if self.active_tab_in_find_mode() {
+            self.mark_all_fed(false);
             return Ok(());
         }
         self.clear_keyboard_range_session();
@@ -796,6 +805,7 @@ impl Workspace {
     /// applied, is left exactly as it was.
     pub fn select_all(&mut self) -> Result<()> {
         if self.active_tab_in_find_mode() {
+            self.mark_all_fed(true);
             return Ok(());
         }
         self.clear_keyboard_range_session();
@@ -814,6 +824,7 @@ impl Workspace {
     /// (`select.restore_previous` stays exactly as available as before).
     pub fn clear_selection(&mut self) -> Result<()> {
         if self.active_tab_in_find_mode() {
+            self.clear_fed_marks();
             return Ok(());
         }
         self.clear_keyboard_range_session();
@@ -842,7 +853,9 @@ impl Workspace {
     /// capability.
     pub fn toggle_selection_and_size(&mut self) -> Result<()> {
         if self.active_tab_in_find_mode() {
-            return Ok(());
+            // Fed results mark without walking: a folder hit's size stays
+            // unknown here (Close results and Space in its folder sizes it).
+            return self.toggle_fed_mark(false);
         }
         // The parent entry has no id and is not a directory to walk.
         if self.active_tab().file()?.on_parent() {

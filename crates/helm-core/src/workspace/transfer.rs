@@ -432,24 +432,31 @@ impl Workspace {
                 })
             }
             ChosenSource::Find { hit, .. } => {
-                let (_, session) = self
-                    .active_find_view()
-                    .ok_or(CoreError::ContextScopeStale)?;
-                let hit = session
-                    .hit_at(*hit as usize)
-                    .ok_or(CoreError::ContextScopeStale)?;
+                let view = self.active_fed_view().ok_or(CoreError::ContextScopeStale)?;
+                // UX-10: the marked hits, from any folder; with none marked,
+                // the captured hit.
+                let hits = if view.state.selected.is_empty() {
+                    vec![view
+                        .session
+                        .hit_at(*hit as usize)
+                        .ok_or(CoreError::ContextScopeStale)?]
+                } else {
+                    view.chosen_hits()
+                };
                 CapturedSources::Paths(
-                    vec![Source {
-                        path: hit.path,
-                        facts: Some(SourceFacts {
-                            directory: hit.is_dir,
-                            symlink: hit.is_symlink,
-                            size: hit.size,
-                            mtime: hit.mtime,
-                            hidden: false,
-                        }),
-                    }]
-                    .into(),
+                    hits.into_iter()
+                        .map(|hit| Source {
+                            path: hit.path,
+                            facts: Some(SourceFacts {
+                                directory: hit.is_dir,
+                                symlink: hit.is_symlink,
+                                size: hit.size,
+                                mtime: hit.mtime,
+                                hidden: false,
+                            }),
+                        })
+                        .collect::<Vec<_>>()
+                        .into(),
                 )
             }
         };

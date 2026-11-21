@@ -460,3 +460,88 @@ fn an_exhausted_search_stays_exhausted_when_stopped_afterwards() {
     );
     session.finish_ok();
 }
+
+/// UX-10: fed find results are a working file list. Sort them, mark two of
+/// three hits from different folders with Insert, and Copy (F5): exactly the
+/// marked files land in the other pane's folder, from both source folders,
+/// and the sources stay where they were.
+#[test]
+fn marked_fed_results_from_several_folders_copy_to_the_other_pane() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let src = dir.path().join("src");
+    for (folder, name, body) in [
+        ("a", "one.log", "first"),
+        ("b", "two.log", "second"),
+        ("c", "three.log", "third"),
+        ("b", "skip.txt", "not a hit"),
+    ] {
+        fs::create_dir_all(src.join(folder)).expect("source folder");
+        fs::write(src.join(folder).join(name), body).expect("source file");
+    }
+    let out = dir.path().join("out");
+    fs::create_dir(&out).expect("destination folder");
+    let mut session = Session::open(dir.path());
+
+    // The right pane shows `out`, the copy's destination.
+    session.send("exec panel.switch");
+    let right_rows = session.window_names("right");
+    session.send(&format!(
+        r#"exec cursor.to {{"index":{}}}"#,
+        index_of(&right_rows, "out")
+    ));
+    session.send("exec nav.enter");
+    session.send("exec panel.switch");
+
+    session.send(r#"exec find.start {"name":"*.log"}"#);
+    session.send("exec find.feed_to_listbox");
+    session.send(r#"exec view.sort {"key":"Name","direction":"Asc"}"#);
+    let rows = session.window_names("left");
+    let leaves: Vec<&str> = rows
+        .iter()
+        .map(|row| row.rsplit(['/', '\\']).next().unwrap_or(row))
+        .collect();
+    assert_eq!(leaves, ["one.log", "three.log", "two.log"], "{rows:?}");
+
+    // Insert on one.log (moves down), skip three.log, Insert on two.log.
+    session.send("exec select.toggle");
+    session.send("exec cursor.down");
+    session.send("exec select.toggle");
+    let tab = active_tab_id(&session.workspace(), "left");
+    let summary = session.json(
+        &format!(r#"query-api {{"SelectionSummary":{{"tab":{tab}}}}}"#),
+        "result: ",
+    );
+    assert_eq!(
+        summary["SelectionSummary"]["selected_count"], 2,
+        "{summary}"
+    );
+
+    session.send("exec file.copy");
+    session.finish_ok();
+
+    let mut copied: Vec<String> = fs::read_dir(&out)
+        .expect("read out")
+        .map(|entry| {
+            entry
+                .expect("out entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    copied.sort();
+    assert_eq!(
+        copied,
+        ["one.log", "two.log"],
+        "only the marked hits are copied"
+    );
+    assert_eq!(
+        fs::read_to_string(out.join("one.log")).expect("one"),
+        "first"
+    );
+    assert_eq!(
+        fs::read_to_string(out.join("two.log")).expect("two"),
+        "second"
+    );
+    assert!(src.join("a/one.log").exists() && src.join("b/two.log").exists());
+}

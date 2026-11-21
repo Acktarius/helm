@@ -78,7 +78,7 @@ Find results SHALL be queryable through a bounded window API returning `WindowRe
 - **THEN** subsequent window queries reflect newly appended hits and eventual completion
 
 ### Requirement: Jump and feed-to-listbox
-The system SHALL support jumping from a result to the hit's location in the active pane (navigate to parent directory and place cursor on the file when present). The system SHALL support feed-to-listbox: the active tab enters a **find-results mode** — a flat virtual listing of all hits served through the ordinary bounded window query, overlaying the tab's real directory session, which MUST stay alive underneath. In find-results mode: cursor movement and path-producing reads (`chosen_paths`, cursor path) SHALL resolve against the find hit table (full paths, no basename join); entering a directory hit SHALL navigate into it; entering a file hit SHALL behave like jump; any navigation SHALL exit the mode back to the underlying directory. Selection, sort, and quick-filter commands SHALL be no-ops over the overlay (the listing beneath is never contaminated). A fed tab SHALL persist as its real directory. `find.feed_to_listbox` without a live session SHALL report `NoFindSession`.
+The system SHALL support jumping from a result to the hit's location in the active pane (navigate to parent directory and place cursor on the file when present). The system SHALL support feed-to-listbox: the active tab enters a **find-results mode** — a flat virtual listing of all hits served through the ordinary bounded window query, overlaying the tab's real directory session, which MUST stay alive underneath. In find-results mode: cursor movement and path-producing reads (`chosen_paths`, cursor path) SHALL resolve against the find hit table (full paths, no basename join); entering a directory hit SHALL navigate into it; entering a file hit SHALL behave like jump; any navigation SHALL exit the mode back to the underlying directory. The fed tab SHALL keep its own row order, cursor and marks over the hits, never touching the listing beneath: `view.sort` SHALL order the hits collected so far (directories first, then the key, ties by natural name and then discovery order; hits found after a sort are appended in discovery order until the next sort) and keep every mark and the cursor on their hits; `select.*` commands (toggle, toggle at, range, keyboard range, pattern, pattern deselect, invert, all, clear) SHALL mark hits by stable hit id, with `select.toggle_size` marking without sizing; `Query::SelectionSummary` for a fed tab SHALL count its marked hits and their file bytes. File operations (`chosen_paths`, chosen-scope captures and transfer preparation) SHALL take every marked hit, else the cursor hit, from any folder; copy, move, delete and pack accept those multi-folder sources, and multi-rename SHALL rename each hit in its own folder, checking collisions per folder. A fed window's generation SHALL move on when new hits land or the tab re-sorts. Quick filter SHALL remain a no-op over the overlay, and clipboard and drag exports SHALL refuse marked hits from several folders with a plain reason (one hit at a time). Refresh is not re-run over the overlay (re-running a search is not a cheap refresh); Edit search runs it again. A fed tab SHALL persist as its real directory. `find.feed_to_listbox` without a live session SHALL report `NoFindSession`.
 
 #### Scenario: Jump opens parent
 - **WHEN** find.jump is invoked on a hit `dir/file.txt` with the active pane on another path
@@ -93,8 +93,12 @@ The system SHALL support jumping from a result to the hit's location in the acti
 - **THEN** the tab returns to its underlying directory listing with that listing's state intact
 
 #### Scenario: File commands act on the cursor hit
-- **WHEN** a file command resolves chosen paths in a fed pane
+- **WHEN** a file command resolves chosen paths in a fed pane with no marked hits
 - **THEN** it receives the cursor hit's full path, not a basename joined to the tab's directory
+
+#### Scenario: Marked fed hits from several folders are one chosen set
+- **WHEN** the user sorts a fed pane, marks hits from two folders and runs Copy
+- **THEN** exactly the marked files are copied to the other pane's folder, the marks follow their hits across the sort, and the listing beneath keeps its own sort and marks
 
 #### Scenario: Feed without a session is a typed error
 - **WHEN** feed-to-listbox runs with no live find session
@@ -217,7 +221,7 @@ Core SHALL expose bounded save/list/load/rename/delete operations for versioned 
 - **THEN** prior data and active search remain intact and the caller receives an actionable typed error
 
 ### Requirement: Result refinement and inspection preserve hit identity
-Core SHALL filter and deterministically sort the complete collected hit set without another filesystem walk, returning bounded windows plus filtered and collected counts. Stable hit/session identities SHALL protect paging, cursor, jump and preview from reordered rows or incoming hits. The discovery-order default SHALL be retained. Preview SHALL use bounded lazy reads for the addressed hit and report changed/unreadable/unsupported files. Legacy index-based commands SHALL retain documented legacy-view semantics or explicitly reject stale versions. Fed-pane restrictions SHALL remain; feeding SHALL use the collected session rather than the current filtered window.
+Core SHALL filter and deterministically sort the complete collected hit set without another filesystem walk, returning bounded windows plus filtered and collected counts. Stable hit/session identities SHALL protect paging, cursor, jump and preview from reordered rows or incoming hits. The discovery-order default SHALL be retained. Preview SHALL use bounded lazy reads for the addressed hit and report changed/unreadable/unsupported files. Legacy index-based commands SHALL retain documented legacy-view semantics or explicitly reject stale versions. Fed panes keep their own sort and marks (see Jump and feed-to-listbox); feeding SHALL use the collected session rather than the current filtered window.
 
 #### Scenario: Refinement reaches hits outside the first window
 - **WHEN** more than 50 hits exist and a filter matches only a later hit

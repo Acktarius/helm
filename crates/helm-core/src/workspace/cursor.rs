@@ -181,8 +181,8 @@ impl Workspace {
     /// absent-cursor rule does not apply there.
     fn move_cursor_relative(&mut self, delta: i64) -> Result<()> {
         self.clear_keyboard_range_session();
-        if let Some((cursor, session)) = self.active_find_view() {
-            let total = session.query_window(0, 0).total;
+        if let Some(view) = self.active_fed_view() {
+            let (cursor, total) = (view.cursor(), view.total());
             if total == 0 {
                 return Ok(());
             }
@@ -236,8 +236,8 @@ impl Workspace {
     /// an empty view.
     pub fn cursor_first(&mut self) -> Result<()> {
         self.clear_keyboard_range_session();
-        if let Some((_, session)) = self.active_find_view() {
-            if session.query_window(0, 0).total == 0 {
+        if let Some(view) = self.active_fed_view() {
+            if view.total() == 0 {
                 return Ok(());
             }
             self.land_find_cursor(0);
@@ -255,8 +255,8 @@ impl Workspace {
     /// empty view.
     pub fn cursor_last(&mut self) -> Result<()> {
         self.clear_keyboard_range_session();
-        if let Some((_, session)) = self.active_find_view() {
-            let total = session.query_window(0, 0).total;
+        if let Some(view) = self.active_fed_view() {
+            let total = view.total();
             if total == 0 {
                 return Ok(());
             }
@@ -298,14 +298,14 @@ impl Workspace {
         expected_generation: Option<u64>,
     ) -> Result<()> {
         self.clear_keyboard_range_session();
-        if let Some((_, session)) = self.active_find_view() {
-            let actual = session.generation();
+        if let Some(view) = self.active_fed_view() {
+            let actual = view.generation();
             if let Some(expected) = expected_generation {
                 if expected != actual {
                     return Err(CoreError::CursorGenerationMismatch { expected, actual });
                 }
             }
-            let total = session.query_window(0, 0).total;
+            let total = view.total();
             if index >= total {
                 return Err(CoreError::CursorIndexOutOfRange { index, total });
             }

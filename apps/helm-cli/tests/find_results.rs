@@ -543,12 +543,12 @@ fn refine_sort_page_cursor_and_jump_product_loop() {
     );
 }
 
-/// "Show in pane" with a filter active feeds every collected hit, and the fed
-/// pane keeps its restrictions exactly as before refinement existed: a
-/// `find.refine` never reorders it, and listing sort / selection commands
-/// stay accepted no-ops there (nothing reordered, nothing selected).
+/// "Show in pane" with a filter active feeds every collected hit, and a
+/// `find.refine` never reorders the fed pane. The pane's own sort and marks
+/// (UX-10) act on the hits only: nothing leaks into the folder listing
+/// underneath, which Close results shows exactly as before the feed.
 #[test]
-fn a_fed_pane_ignores_refinement_and_keeps_its_sort_and_selection_restrictions() {
+fn a_fed_pane_ignores_refinement_and_sorts_and_marks_only_its_hits() {
     let dir = tempfile::tempdir().expect("tempdir");
     let files = refine_fixture(dir.path());
     let mut session = Session::open(dir.path());
@@ -600,17 +600,20 @@ fn a_fed_pane_ignores_refinement_and_keeps_its_sort_and_selection_restrictions()
         ("select.toggle", serde_json::Value::Null),
     ] {
         session.exec(command, &args);
-        assert_eq!(
-            session.window_rows("left"),
-            discovery_paths,
-            "{command} {args} must not reorder the fed pane"
-        );
-        assert_eq!(
-            session.line("query selection left", "selection: "),
-            "(none)",
-            "{command} {args} must not select in the fed pane"
-        );
+        let mut rows = session.window_rows("left");
+        rows.sort();
+        let mut hits = discovery_paths.clone();
+        hits.sort();
+        assert_eq!(rows, hits, "{command} {args}: the fed pane keeps every hit");
     }
+    // `select.all` then `select.toggle` (Insert on the first row) leaves
+    // every hit but one marked, as full paths.
+    let marked = session.line("query selection left", "selection: ");
+    let marked_hits = discovery_paths
+        .iter()
+        .filter(|path| marked.contains(path.as_str()))
+        .count();
+    assert_eq!(marked_hits, discovery_paths.len() - 1, "{marked}");
 
     // Nothing leaked into the folder listing underneath: closing the
     // results shows it exactly as before the feed, unselected.

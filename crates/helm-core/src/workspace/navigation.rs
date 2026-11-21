@@ -547,9 +547,9 @@ impl Workspace {
         // through `navigate_tab`, whose `apply_navigation` clears the
         // overlay — the pane is back in directory mode afterwards.
         let find_hit = self
-            .active_find_view()
-            .map(|(cursor, session)| (cursor, session.hit_at(cursor)));
-        if let Some((cursor, hit)) = find_hit {
+            .active_fed_view()
+            .map(|view| (view.cursor_hit_id(), view.cursor_hit()));
+        if let Some((hit_id, hit)) = find_hit {
             match hit {
                 // Fed pane with no hits (or a cursor past them): Enter is a
                 // no-op, same as Enter with no cursor in directory mode.
@@ -562,9 +562,7 @@ impl Workspace {
                     self.queue_first_row_landing(side, index);
                     return Ok(());
                 }
-                // The fed row number is the hit id (a fed pane shows the
-                // collected session in discovery order).
-                Some(_) => return self.jump_to_find_hit(cursor as u64),
+                Some(_) => return self.jump_to_find_hit(hit_id as u64),
             }
         }
         if let Some(target) = cursor_target(self.column(side).active()) {
@@ -798,10 +796,13 @@ impl Workspace {
 
     /// Set the active tab's sort key/direction directly (engine types, no
     /// toggle policy). The mechanical primitive [`Self::apply_sort`] builds
-    /// on for `view.sort`. A no-op in find-results mode (see
-    /// [`Self::quick_filter`]).
+    /// on for `view.sort`. In find-results mode it sorts the fed results
+    /// instead and leaves the folder underneath alone (UX-10).
     pub fn set_sort(&mut self, key: SortKey, direction: SortDirection) -> Result<()> {
         if self.active_tab_in_find_mode() {
+            // UX-10: fed results sort in their own order; the folder's sort
+            // underneath stays as it was.
+            self.sort_fed_view(key, direction);
             return Ok(());
         }
         self.clear_keyboard_range_session();
@@ -864,13 +865,20 @@ impl Workspace {
         let core_direction = match direction {
             Some(direction) => to_core_sort_direction(direction),
             None => {
-                let (current_key, current_direction) = self
-                    .column(self.active_side)
-                    .active()
-                    .file()?
-                    .session()
-                    .sort();
-                if current_key == core_key {
+                let current = if self.active_tab_in_find_mode() {
+                    self.active_fed_sort()
+                } else {
+                    Some(
+                        self.column(self.active_side)
+                            .active()
+                            .file()?
+                            .session()
+                            .sort(),
+                    )
+                };
+                if let Some((_, current_direction)) =
+                    current.filter(|(current_key, _)| *current_key == core_key)
+                {
                     match current_direction {
                         SortDirection::Asc => SortDirection::Desc,
                         SortDirection::Desc => SortDirection::Asc,

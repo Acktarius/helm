@@ -12,6 +12,10 @@ impl Workspace {
     /// Repeats with an unchanged selection revision and listing generation
     /// reuse the cached aggregates instead of walking selected identities.
     pub fn selection_summary(&mut self, tab: TabId) -> Result<SelectionSummary> {
+        // A fed tab's marks are find hits (UX-10), not the folder's.
+        if let Some(summary) = self.fed_selection_summary(tab) {
+            return Ok(summary);
+        }
         let tab = self
             .find_tab_mut(tab)
             .ok_or(CoreError::UnknownTab(tab.get()))?;

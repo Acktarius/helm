@@ -1357,7 +1357,9 @@ pub struct FileToolWindow {
 
 /// Read-only ownership of a destructive chosen set. No selected paths or IDs
 /// cross the wire. Directory captures conservatively require an unchanged
-/// listing and selection; Find captures address one append-only stable hit.
+/// listing and selection; Find captures address the fed tab's marked hits
+/// (unchanged selection revision) or, with none marked, one append-only
+/// stable hit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ChosenScope {
@@ -1379,7 +1381,12 @@ pub enum ChosenSource {
     },
     Find {
         source_id: u64,
+        /// The hit under the cursor when captured (a hit id, not a row).
         hit: u64,
+        /// The fed tab's mark revision when captured. With marks, the
+        /// capture means every marked hit and refuses once they change.
+        #[serde(default)]
+        selection_revision: u64,
     },
 }
 
@@ -4838,6 +4845,12 @@ pub struct FindResultsInfo {
     pub pattern: String,
     /// Hit count so far (same value as the fed window's `total`).
     pub total: u64,
+    /// True once the pane has sorted its results (`view.sort`); the pane
+    /// chrome's `sort_key`/`sort_direction` then describe the rows. False
+    /// = the order they were found in, and the chrome's sort fields are
+    /// the folder's underneath, not the rows'.
+    #[serde(default)]
+    pub sorted: bool,
 }
 
 /// One tab's summary within [`PaneSnapshot`] — answers part of
@@ -8753,6 +8766,7 @@ quick_search: None,
                     roots: vec!["/docs".into()],
                     pattern: "*.rs".into(),
                     total: 3,
+                    sorted: false,
                 }),
                 saved_folder: Some(SavedFolderState::Saved {
                     id: "favorite-projects".into(),

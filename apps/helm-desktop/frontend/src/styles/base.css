@@ -1304,6 +1304,28 @@ body {
   min-height: 0;
 }
 
+/* Fed find results (UX-10): a Location column between Name and Ext. */
+.panel--fed {
+  --panel-columns: minmax(0, 1fr) minmax(0, 0.8fr) 4rem 5rem 8rem;
+}
+
+/* A fed pane hides its folder's breadcrumbs (UX-10). */
+.panel__breadcrumbs[hidden] {
+  display: none;
+}
+
+/* In place of the breadcrumbs while fed: what the rows are. */
+.panel__find-heading {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+}
+
 .panel__path-filter {
   display: flex;
   flex-direction: column;
@@ -2157,11 +2179,10 @@ img.row__icon {
   text-overflow: ellipsis;
 }
 
-/* A fed pane's row (workspace-find-redesign 4.3): the hit's file name, then
-   its location under the search root in the secondary role, instead of the
-   core row's full path cut off from the right. The name truncates in the
-   middle and keeps its extension (as the Find dialog's rows do); the location
-   has a zero basis, so it only takes what the name leaves and goes first. */
+/* A fed pane's row (workspace-find-redesign 4.3): the hit's file name
+   instead of the core row's full path cut off from the right; its folder is
+   in the Location column (UX-10). The name truncates in the middle and keeps
+   its extension (as the Find dialog's rows do). */
 .row--hit .row__name {
   display: none;
 }
@@ -2195,14 +2216,24 @@ img.row__icon {
   white-space: pre;
 }
 
-.row__hit-location {
-  flex: 1 1 0;
+/* A fed row's Location cell (UX-10): its own grid column, never glued to
+   the name. */
+.row__location {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--text-secondary);
   font-size: var(--text-xs);
+}
+
+/* The Location column's header: a label, not a sort control. */
+.panel__sort-label {
+  min-width: 0;
+  padding: var(--space-1) 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* Inline rename editor (change `pane-inline-rename`).
@@ -2404,6 +2435,10 @@ img.row__icon {
 @container file-pane (max-width: 30rem) {
   .panel {
     --panel-columns: minmax(0, 1fr) 3rem 4rem 6rem;
+  }
+
+  .panel--fed {
+    --panel-columns: minmax(0, 1fr) minmax(0, 0.7fr) 3rem 4rem 6rem;
   }
 
   .panel__sort,

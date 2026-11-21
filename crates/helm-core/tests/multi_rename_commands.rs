@@ -251,6 +251,40 @@ fn apply_renames_selection_as_one_multi_rename_job() {
     );
 }
 
+/// UX-10: multi-rename over fed find results renames every hit in its own
+/// folder — a hit from the other pane's folder must not be moved into the
+/// fed tab's folder — and two hits with the same new name in different
+/// folders do not collide.
+#[test]
+fn multi_rename_of_fed_find_results_renames_each_hit_in_its_own_folder() {
+    let mut panel = Panel::open();
+    panel
+        .exec("find.start", json!({ "name": "*.*", "root": "/" }))
+        .expect("find.start");
+    until("the search to finish", || {
+        panel.ws.find_session().is_some_and(|s| s.is_complete())
+    });
+    panel
+        .exec("find.feed_to_listbox", Value::Null)
+        .expect("feed");
+    panel.exec("select.all", Value::Null).expect("select.all");
+
+    panel
+        .exec("file.multi_rename.apply", sr_args(".", "_x."))
+        .expect("apply must dispatch");
+    panel.one_completed_job("multi-rename");
+
+    assert_eq!(
+        names(&panel.vfs, LEFT),
+        set(&["alpha_x.txt", "beta_x.txt", "gamma_x.log"]),
+    );
+    assert_eq!(
+        names(&panel.vfs, RIGHT),
+        set(&["delta_x.dat"]),
+        "the /right hit must be renamed where it is, not moved to /left"
+    );
+}
+
 /// Global undo after a clean apply restores original basenames.
 #[test]
 fn global_undo_restores_multi_rename_original_names() {

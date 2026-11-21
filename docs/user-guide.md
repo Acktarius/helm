@@ -1445,23 +1445,27 @@ in and out with the normal F5/F6 path. `.rar` needs a build with the optional
   from the file list walks up through the pane's controls to the strip's
   buttons; **Tab** on a strip button moves focus on to the next control
   instead of switching panes. If it cannot close (for example
-  the tab was closed first), the pane says why, with **Dismiss**. Find
-  results keep the order they were found in and cannot be filtered,
-  selected or refreshed: the sort headers, filter button, row checkboxes and
-  the pane's Refresh button are disabled (the strip says so, and the
-  headers, filter button and checkboxes carry the reason in their
-  tooltips); sort, filter, selection or Refresh keys and Commands entries
-  (**Ctrl+R** included) show the reason in the status bar instead of acting,
-  and the folder menu's Refresh is disabled with it. To
-  update the results, **Edit search** and search again; to refresh the
-  folder, **Close results** first. While results show, the headers show no
-  sort arrow and the filter field is empty; the folder's own sort and filter
-  come back with it. The pane footer counts the listed matches as
-  items ("5 items") and shows no selection; the folder's own selection waits
-  underneath and is back after Close results.
-  File actions (F3, copy, Properties, Open
-  With) act on the highlighted match while results show and on the folder's
-  files after Close results.
+  the tab was closed first), the pane says why, with **Dismiss**. While
+  results show, the breadcrumbs read "Find results: *query* in *folder*",
+  each row shows the file's name with its folder (relative to the searched
+  folder) in a separate **Location** column, and the results work like a
+  file list: click a header to sort them (they start in the order they were
+  found; matches found after a sort are added at the end until you sort
+  again), and mark them with **Insert**, **Space**, **Num +**/**Num −**,
+  **Num \***, **Ctrl+A**, **Shift**+arrows, the row checkboxes or
+  Ctrl/Shift+click. **F3** views the highlighted match; **F5** copy,
+  **F6** move, **F8** delete, **Alt+F5** pack and **Ctrl+M** multi-rename
+  act on the marked matches
+  (from all their folders), or on the highlighted match when none is
+  marked; multi-rename renames each file in its own folder. The pane footer
+  counts the marked matches. Copy to the clipboard and drag work on one
+  match at a time. Find results cannot be filtered or refreshed: the filter
+  button and the pane's Refresh are disabled (the strip says so), filter and
+  Refresh keys and Commands entries (**Ctrl+R** included) show the reason in
+  the status bar instead of acting, and the folder menu's Refresh is
+  disabled with it. To update the results, **Edit search** and search again;
+  to refresh the folder, **Close results** first. The folder's own sort,
+  filter and selection wait underneath and are back after Close results.
 
   **Find limits.**
   - A folder listed twice, or inside another listed folder, is detected by

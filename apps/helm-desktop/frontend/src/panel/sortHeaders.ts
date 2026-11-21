@@ -19,12 +19,13 @@ const labels: Record<VisibleSortKey, string> = {
 
 /**
  * Project core sort state onto the four visible controls without local state.
- * A fed pane's rows are find hits in the order they were found: core still
+ * A fed pane's rows are find hits in the order they were found until the
+ * pane sorts them (UX-10, `find_results.sorted`): before that, core still
  * reports the folder's sort (it comes back on Close results), so no header
- * claims it there.
+ * claims it; after, the chrome's sort is the rows' own.
  */
 export function paneSortHeaders(chrome: PaneChromeSnapshot): SortHeaderModel[] {
-  if (chrome.listing_kind === "find_results") {
+  if (chrome.listing_kind === "find_results" && chrome.find_results?.sorted !== true) {
     return (["Name", "Ext", "Size", "Mtime"] as const).map((key) => ({
       key,
       pressed: false,

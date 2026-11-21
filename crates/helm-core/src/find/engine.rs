@@ -979,11 +979,26 @@ impl FindSession {
 
     /// Bounded window over current hits. Never blocks on provider I/O.
     pub fn query_window(&self, offset: u64, len: u32) -> WindowResult {
+        self.query_window_by(offset, len, |row| row)
+    }
+
+    /// [`Self::query_window`] over a view whose row `r` shows hit
+    /// `hit_id(r)` (a fed tab's own sort; see
+    /// `workspace::tab::FindViewState`). `hit_id` must map `0..total` onto
+    /// hit ids; a row whose id is out of range is skipped.
+    pub(crate) fn query_window_by(
+        &self,
+        offset: u64,
+        len: u32,
+        hit_id: impl Fn(usize) -> usize,
+    ) -> WindowResult {
         let hits = lock_or_recover(&self.shared.hits);
         let total = hits.len() as u64;
         let start = offset.min(total) as usize;
         let end = start.saturating_add(len as usize).min(hits.len());
-        let rows: Vec<Row> = hits[start..end].iter().map(FindHit::to_row).collect();
+        let rows: Vec<Row> = (start..end)
+            .filter_map(|row| hits.get(hit_id(row)).map(FindHit::to_row))
+            .collect();
         #[cfg(test)]
         self.shared
             .rows_served
@@ -1032,6 +1047,12 @@ impl FindSession {
     /// index is also the hit's stable id ([`helm_api::FindResultHit::hit`]).
     pub fn hit_at(&self, index: usize) -> Option<FindHit> {
         lock_or_recover(&self.shared.hits).get(index).cloned()
+    }
+
+    /// Run `read` over every hit collected so far, under one lock hold (a
+    /// fed tab's sort, pattern marks and selection summary).
+    pub(crate) fn with_hits<R>(&self, read: impl FnOnce(&[FindHit]) -> R) -> R {
+        read(&lock_or_recover(&self.shared.hits))
     }
 
     /// Hits collected so far.

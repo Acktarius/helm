@@ -179,9 +179,13 @@ impl Workspace {
 
     fn place_find_activation_cursor(&mut self, args: FileActivateArgs) -> Result<()> {
         let (cursor, generation, source_id, total) = {
-            let (cursor, session) = self.active_find_view().ok_or(CoreError::NothingChosen)?;
-            let window = session.query_window(0, 0);
-            (cursor, session.generation(), window.source_id, window.total)
+            let view = self.active_fed_view().ok_or(CoreError::NothingChosen)?;
+            (
+                view.cursor(),
+                view.generation(),
+                view.session.source_id(),
+                view.total(),
+            )
         };
         if let Some(expected) = args.generation {
             if expected != generation {

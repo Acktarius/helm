@@ -8,7 +8,8 @@
 //! hits flat, in place of the tab's directory listing. The listing session
 //! stays alive underneath — the overlay carries only an index-based cursor
 //! (find windows have no [`crate::listing::EntryId`]s, so the listing
-//! cursor/selection machinery is bypassed; selection stays empty in v1). Any
+//! cursor/selection machinery is bypassed; the overlay keeps its own sort
+//! and marks by hit id — see [`super::fed_view`], UX-10). Any
 //! navigation (`nav.enter`/`parent`/breadcrumb/…) exits the overlay via
 //! [`super::tab::Tab::apply_navigation`], and a `ListWindow` query that finds
 //! the session gone clears a stale overlay and falls back to the directory.
@@ -19,8 +20,9 @@
 //! # Hit identity, refined view and the result cursor
 //!
 //! A hit's stable id is its discovery number — its index in the session's
-//! append-only hit list — so a fed pane's row number (the collected session
-//! in discovery order) and a legacy `find.jump` `index` are both hit ids.
+//! append-only hit list. A fed pane's row number is a hit id until the tab
+//! is sorted (`FindViewState::hit_id` maps rows to hits); a legacy
+//! `find.jump` `index` is always a hit id.
 //! The Find dialog's refined view (`find.refine`, `Query::FindResults`) and
 //! the result cursor live in the [`FindSession`], by hit id: they go with
 //! their search, and no sort, filter or incoming hit can move the cursor
@@ -103,23 +105,6 @@ impl Workspace {
             .map(|s| s.query_window(offset, len))
     }
 
-    /// The active tab's find-view cursor paired with the live find session
-    /// when it is in find-results mode — the pair every find-mode command
-    /// consults. `None` when the tab is in plain directory mode OR the
-    /// session is gone (a stale overlay the next `ListWindow` clears; cursor
-    /// commands then behave as ordinary listing ones, matching that
-    /// fallback).
-    pub(super) fn active_find_view(&self) -> Option<(usize, &FindSession)> {
-        let view = self
-            .column(self.active_side())
-            .active()
-            .file()
-            .ok()?
-            .find_view()?;
-        let session = self.find_session.as_ref()?;
-        Some((view.cursor, session))
-    }
-
     /// True when the active tab is in find-results mode, regardless of
     /// session liveness — sort/filter/selection commands gate on this so a
     /// fed tab's view commands never touch the listing underneath.
@@ -134,22 +119,22 @@ impl Workspace {
     /// when the active tab is in find-results mode with a live session,
     /// inner `None` when there is no hit at the cursor (empty results).
     pub(super) fn active_find_cursor_hit(&self) -> Option<Option<FindHit>> {
-        let (cursor, session) = self.active_find_view()?;
-        Some(session.hit_at(cursor))
+        Some(self.active_fed_view()?.cursor_hit())
     }
 
-    /// Land the active tab's find-results cursor on `index` (callers clamp
-    /// against the hit count), moving the session's result cursor to that
-    /// hit — a fed row number is the hit id — so the Find dialog and a later
+    /// Land the active tab's find-results cursor on view row `index`
+    /// (callers clamp against the hit count), moving the session's result
+    /// cursor to the hit that row shows, so the Find dialog and a later
     /// `find.jump` without an index target the hit the user sees.
     pub(super) fn land_find_cursor(&mut self, index: usize) {
         let Ok(file) = self.active_tab_mut().file_mut() else {
             return;
         };
         file.set_find_view_cursor(index);
-        if let Some(session) = self.find_session.as_mut() {
+        let hit = file.find_view().map(|view| view.hit_id(index));
+        if let (Some(session), Some(hit)) = (self.find_session.as_mut(), hit) {
             // Clamped by every caller, so the hit exists.
-            let _ = session.set_cursor_hit(index as u64);
+            let _ = session.set_cursor_hit(hit as u64);
         }
         // Quick view resolves through `cursor_path`, which is find-mode
         // aware — a moved find cursor previews its hit.
@@ -213,20 +198,14 @@ impl Workspace {
         // `workspace::reconcile`'s module docs for why this is pulled here
         // rather than pushed from the engine's event sink.
         self.reconcile_completed_operations();
-        let find_cursor = self
+        let fed = self
             .find_tab(tab)
             .ok_or(CoreError::UnknownTab(tab.get()))?
             .find_view()
-            .map(|view| view.cursor);
-        if let Some(cursor) = find_cursor {
-            if let Some(session) = self.find_session.as_ref() {
-                let mut window = session.query_window(offset, len);
-                window.cursor_index = if window.total == 0 {
-                    None
-                } else {
-                    Some(cursor.min(window.total as usize - 1) as u64)
-                };
-                return Ok(window);
+            .is_some();
+        if fed {
+            if let Some(view) = self.fed_view_of(tab) {
+                return Ok(view.window(offset, len));
             }
             if let Some(found) = self.find_tab_mut(tab) {
                 found.file_mut()?.exit_find_view();
@@ -805,7 +784,9 @@ impl Workspace {
         if args.hit.is_some() && args.session.is_none() {
             return Err(refuse("a `hit` id needs the `session` it belongs to"));
         }
-        let fed_cursor = self.active_find_view().map(|(cursor, _)| cursor as u64);
+        let fed_cursor = self
+            .active_fed_view()
+            .map(|view| view.cursor_hit_id() as u64);
         let session = self.checked_find_session(args.session)?;
         let hit = args
             .hit
@@ -2314,8 +2295,10 @@ mod tests {
         );
     }
 
+    /// UX-10: sort and selection act on the fed results, never on the
+    /// listing underneath; the quick filter stays off in a fed pane.
     #[test]
-    fn sort_filter_and_selection_commands_do_not_touch_the_listing_underneath() {
+    fn sort_and_selection_act_on_the_results_not_the_listing_underneath() {
         let vfs = FakeVfs::builder()
             .dir("/")
             .dir("/here")
@@ -2326,8 +2309,6 @@ mod tests {
         let registry = build_registry().expect("registry");
         start_and_feed(&mut ws, &registry, "*.txt", "/here");
 
-        // These would reorder / narrow / tick the listing if they leaked
-        // through the overlay.
         registry
             .dispatch(
                 &mut ws,
@@ -2342,14 +2323,23 @@ mod tests {
             .dispatch(&mut ws, "select.all", json!(null))
             .expect("select.all");
 
+        let window = fed_window(&mut ws);
         assert_eq!(
-            fed_window_names(&mut ws),
-            vec!["/here/aaa.txt".to_owned(), "/here/bbb.txt".to_owned()],
-            "the fed window must be unaffected by listing view commands"
+            window
+                .rows
+                .iter()
+                .map(|r| r.name.clone())
+                .collect::<Vec<_>>(),
+            vec!["/here/bbb.txt".to_owned(), "/here/aaa.txt".to_owned()],
+            "the fed results sort by size, largest first, and are not filtered"
+        );
+        assert!(
+            window.rows.iter().all(|r| r.selected),
+            "select.all marks every fed row"
         );
 
         // Drop the session: the fallback listing must be exactly what the
-        // tab had before the feed — name-ascending, unfiltered, unselected.
+        // tab had before the feed: name-ascending, unfiltered, unselected.
         registry
             .dispatch(&mut ws, "find.cancel", json!(null))
             .expect("find.cancel");
@@ -2367,6 +2357,179 @@ mod tests {
                 .is_empty(),
             "selection commands in find mode must not tick the listing underneath"
         );
+    }
+
+    /// Fixture for the UX-10 tests: hits in two folders, fed into the left
+    /// pane.
+    fn fed_two_folders(registry: &crate::command::Registry<Workspace>) -> Workspace {
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .dir("/a")
+            .dir("/b")
+            .dir("/out")
+            .file("/a/one.txt", 10)
+            .file("/b/two.txt", 20)
+            .file("/b/three.txt", 30)
+            .build();
+        let mut ws = workspace(vfs, "/a", "/out");
+        start_and_feed(&mut ws, registry, "*.txt", "/");
+        ws
+    }
+
+    fn fed_selected_names(ws: &mut Workspace) -> Vec<String> {
+        fed_window(ws)
+            .rows
+            .into_iter()
+            .filter(|r| r.selected)
+            .map(|r| r.name)
+            .collect()
+    }
+
+    /// UX-10: Insert marks the hit under the cursor and moves down; the
+    /// chosen set is then every marked hit, from both folders, as full
+    /// paths; the summary counts them; `select.clear` drops them.
+    #[test]
+    fn fed_marks_choose_hits_from_several_folders() {
+        let registry = build_registry().expect("registry");
+        let mut ws = fed_two_folders(&registry);
+        let rows = fed_window_names(&mut ws);
+        assert_eq!(rows.len(), 3, "fixture: three hits");
+
+        registry
+            .dispatch(&mut ws, "select.toggle", json!(null))
+            .expect("Insert");
+        assert_eq!(
+            fed_window(&mut ws).cursor_index,
+            Some(1),
+            "Insert moves down"
+        );
+        registry
+            .dispatch(&mut ws, "cursor.last", json!(null))
+            .expect("End");
+        registry
+            .dispatch(&mut ws, "select.toggle_size", json!(null))
+            .expect("Space");
+        assert_eq!(fed_window(&mut ws).cursor_index, Some(2), "Space stays");
+
+        let marked = fed_selected_names(&mut ws);
+        assert_eq!(marked, vec![rows[0].clone(), rows[2].clone()]);
+        let chosen: Vec<String> = ws
+            .chosen_paths()
+            .expect("marked hits are chosen")
+            .iter()
+            .map(VPath::display)
+            .collect();
+        assert_eq!(chosen, marked, "file operations take the marked hits");
+
+        let tab = ws.column(PaneSide::Left).active().id();
+        let summary = ws.selection_summary(tab).expect("summary");
+        assert_eq!(summary.selected_count, 2);
+        assert_eq!(summary.unknown_size_count, 0);
+
+        registry
+            .dispatch(&mut ws, "select.clear", json!(null))
+            .expect("clear");
+        assert!(fed_selected_names(&mut ws).is_empty());
+        assert_eq!(
+            ws.chosen_paths().expect("cursor hit"),
+            vec![vp(&rows[2])],
+            "with no marks the cursor hit is chosen"
+        );
+    }
+
+    /// UX-10: pattern marks, invert, and a re-sort that keeps every mark on
+    /// its hit and the cursor on the hit it was on.
+    #[test]
+    fn fed_pattern_marks_survive_a_resort() {
+        let registry = build_registry().expect("registry");
+        let mut ws = fed_two_folders(&registry);
+        registry
+            .dispatch(&mut ws, "select.pattern", json!({ "pattern": "t*" }))
+            .expect("Num +");
+        let mut marked = fed_selected_names(&mut ws);
+        marked.sort();
+        assert_eq!(
+            marked,
+            vec!["/b/three.txt".to_owned(), "/b/two.txt".to_owned()]
+        );
+
+        registry
+            .dispatch(&mut ws, "select.invert", json!(null))
+            .expect("Num *");
+        assert_eq!(fed_selected_names(&mut ws), vec!["/a/one.txt".to_owned()]);
+        registry
+            .dispatch(
+                &mut ws,
+                "select.pattern_deselect",
+                json!({ "pattern": "*" }),
+            )
+            .expect("Num -");
+        assert!(fed_selected_names(&mut ws).is_empty());
+
+        // Mark /b/two.txt with the cursor on it, then sort by size
+        // descending: the mark and the cursor follow the hit.
+        let two = fed_window_names(&mut ws)
+            .iter()
+            .position(|name| name == "/b/two.txt")
+            .expect("two.txt row");
+        registry
+            .dispatch(&mut ws, "select.toggle_at", json!({ "index": two }))
+            .expect("toggle_at");
+        let generation = fed_window(&mut ws).generation;
+        registry
+            .dispatch(
+                &mut ws,
+                "view.sort",
+                json!({ "key": "Size", "direction": "Desc" }),
+            )
+            .expect("sort");
+        let window = fed_window(&mut ws);
+        assert!(
+            window.generation > generation,
+            "a re-sort moves the generation on"
+        );
+        let names: Vec<String> = window.rows.iter().map(|r| r.name.clone()).collect();
+        assert_eq!(names, vec!["/b/three.txt", "/b/two.txt", "/a/one.txt"]);
+        assert_eq!(window.cursor_index, Some(1), "the cursor follows its hit");
+        assert_eq!(fed_selected_names(&mut ws), vec!["/b/two.txt".to_owned()]);
+
+        // The same key again reverses (a second header click).
+        registry
+            .dispatch(&mut ws, "view.sort", json!({ "key": "Size" }))
+            .expect("sort toggle");
+        assert_eq!(
+            fed_window_names(&mut ws),
+            vec!["/a/one.txt", "/b/two.txt", "/b/three.txt"]
+        );
+        let tab = ws.column(PaneSide::Left).active().id();
+        let chrome = ws.pane_chrome(tab).expect("chrome");
+        assert_eq!(chrome.sort_key, helm_api::SortKey::Size);
+        assert!(chrome.find_results.expect("fed").sorted);
+    }
+
+    /// UX-10: a chosen-scope capture over fed marks resolves every marked
+    /// hit and goes stale once the marks change.
+    #[test]
+    fn fed_chosen_scope_covers_the_marks_and_refuses_after_they_change() {
+        let registry = build_registry().expect("registry");
+        let mut ws = fed_two_folders(&registry);
+        registry
+            .dispatch(&mut ws, "select.all", json!(null))
+            .expect("select.all");
+        let capture = ws.capture_chosen_scope().expect("capture");
+        assert_eq!(
+            ws.chosen_paths_captured(Some(&capture))
+                .expect("resolves")
+                .len(),
+            3
+        );
+        registry
+            .dispatch(&mut ws, "select.toggle", json!(null))
+            .expect("unmark one");
+        assert!(matches!(
+            ws.chosen_paths_captured(Some(&capture)),
+            Err(CoreError::ContextScopeStale)
+        ));
     }
 
     /// Session capture is runtime-state only for the overlay: a fed tab is

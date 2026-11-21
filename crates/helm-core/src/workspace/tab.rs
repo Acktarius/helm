@@ -623,7 +623,7 @@ impl Tab {
             file.try_rebind_pending();
         }
     }
-    pub(crate) fn find_view(&self) -> Option<FindViewState> {
+    pub(crate) fn find_view(&self) -> Option<&FindViewState> {
         self.file().ok().and_then(FileTab::find_view)
     }
     pub(super) fn sync_enumeration_epoch(&mut self) -> bool {
@@ -631,14 +631,57 @@ impl Tab {
     }
 }
 
-/// State for a tab's find-results overlay: an index-based cursor into the
-/// find session's hit table. Find windows carry no [`EntryId`]s, so the
-/// listing cursor/selection machinery is bypassed while this is active
-/// (selection stays empty in v1).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// State for a tab's find-results overlay (UX-10): the tab's own row order
+/// over the find session's hits, its cursor, and its marks. Find windows
+/// carry no [`EntryId`]s, so the listing cursor/selection machinery is
+/// bypassed while this is active; marks are hit ids (a hit's discovery
+/// number), which no sort can move onto another hit.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct FindViewState {
-    /// Index into the find session's hits.
+    /// Row position of the cursor in this tab's view of the hits.
     pub cursor: usize,
+    /// Hit ids in row order for the hits that existed at the last sort;
+    /// `None` = discovery order. Rows past its end are hits found since,
+    /// appended in discovery order (row == hit id there, because `order`
+    /// is a permutation of `0..order.len()`).
+    pub order: Option<Vec<usize>>,
+    /// The sort `order` was built with; `None` = discovery order.
+    pub sort: Option<(crate::listing::SortKey, crate::listing::SortDirection)>,
+    /// Bumped on every re-sort, so the fed window's generation moves on
+    /// when the rows reorder without a new hit.
+    pub order_generation: u64,
+    /// Marked hits, by hit id.
+    pub selected: std::collections::BTreeSet<usize>,
+    /// Bumped on every change to `selected` (chosen-scope captures).
+    pub selection_revision: u64,
+}
+
+impl FindViewState {
+    /// The hit id shown at view row `row`.
+    pub(crate) fn hit_id(&self, row: usize) -> usize {
+        self.order
+            .as_ref()
+            .and_then(|order| order.get(row).copied())
+            .unwrap_or(row)
+    }
+
+    /// The view row showing hit `hit` (the inverse of [`Self::hit_id`]).
+    pub(crate) fn row_of(&self, hit: usize) -> usize {
+        match &self.order {
+            Some(order) if hit < order.len() => {
+                order.iter().position(|&id| id == hit).unwrap_or(hit)
+            }
+            _ => hit,
+        }
+    }
+
+    /// Replace the marks, bumping the revision only when they changed.
+    pub(crate) fn set_selected(&mut self, selected: std::collections::BTreeSet<usize>) {
+        if selected != self.selected {
+            self.selected = selected;
+            self.selection_revision += 1;
+        }
+    }
 }
 
 /// Where a keyboard range is anchored.
@@ -1058,13 +1101,19 @@ impl FileTab {
     /// (`find.feed_to_listbox`). The workspace find session the overlay views
     /// lives on [`super::Workspace`]; a `Some` here with no live session is a
     /// stale overlay the next `ListWindow` query clears.
-    pub(crate) fn find_view(&self) -> Option<FindViewState> {
-        self.find_view
+    pub(crate) fn find_view(&self) -> Option<&FindViewState> {
+        self.find_view.as_ref()
     }
 
-    /// Put this tab into find-results mode with the cursor on hit 0.
+    /// This tab's find-results overlay, mutably (sort and marks).
+    pub(super) fn find_view_mut(&mut self) -> Option<&mut FindViewState> {
+        self.find_view.as_mut()
+    }
+
+    /// Put this tab into find-results mode: discovery order, no marks, the
+    /// cursor on the first row.
     pub(super) fn enter_find_view(&mut self) {
-        self.find_view = Some(FindViewState { cursor: 0 });
+        self.find_view = Some(FindViewState::default());
     }
 
     /// Leave find-results mode, returning to the underlying directory
@@ -1073,9 +1122,9 @@ impl FileTab {
         self.find_view = None;
     }
 
-    /// Move the find-results cursor to `index`. Callers clamp against the
-    /// hit count; the index space grows only by append, so a stored cursor
-    /// never goes stale.
+    /// Move the find-results cursor to view row `index`. Callers clamp
+    /// against the hit count; rows grow only by append between sorts, so a
+    /// stored cursor never goes stale.
     pub(super) fn set_find_view_cursor(&mut self, index: usize) {
         if let Some(view) = self.find_view.as_mut() {
             view.cursor = index;

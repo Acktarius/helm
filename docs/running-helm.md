@@ -2561,10 +2561,15 @@ hit. Clients that page `query find-results` should jump with
 
 **Fed panes are not refined.** `find.feed_to_listbox` feeds every collected hit
 in discovery order, whatever filter or sort the refined view has, and a later
-`find.refine` does not reorder the fed pane. Its restrictions are unchanged:
-`view.sort`, the quick filter and the `select.*` commands are accepted there
-and do nothing (the folder listing underneath keeps its own sort and
-selection), and file operations target the hit under the pane cursor.
+`find.refine` does not reorder the fed pane. The fed pane is a working file
+list (UX-10): `view.sort` orders its hits (hits found after a sort are
+appended until the next one), the `select.*` commands mark hits, and file
+operations (`file.copy`, `file.move`, `file.delete`, `file.pack`,
+`file.multi_rename.*`) take every marked hit, else the hit under the pane
+cursor, from whatever folders they are in; multi-rename renames each hit in
+its own folder. The quick filter is accepted and does nothing, and the
+folder listing underneath keeps its own sort and selection for
+`find.close_results`.
 
 **Saved searches** (`--saved-searches-store <PATH>`, default
 `data_dir()/saved-searches.json`) store named criteria without running them;

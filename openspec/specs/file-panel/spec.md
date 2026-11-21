@@ -637,7 +637,7 @@ The pane SHALL render core-reconciled marks and cursor, reveal a newly reconcile
 
 ### Requirement: Pane background clicks have explicit scope
 
-A plain left-click on pane background SHALL activate the pane, clear marks through core and retain a valid current row. While a pane shows find results the clear is a no-op, as it is for every other selection command there, so the click activates the pane and leaves marks alone. Empty panes SHALL remain keyboard-focusable. Background right-click SHALL activate the pane and open a captured current-folder menu without changing marks. The menu SHALL offer Paste, New folder, New file, Refresh, Sort and folder Properties through existing commands, disabling unavailable actions with a reason. Folder actions SHALL NOT accidentally use marked files, and stale folder contexts SHALL refuse rather than redirect.
+A plain left-click on pane background SHALL activate the pane, clear marks through core and retain a valid current row. While a pane shows find results the clear removes the fed hits' marks only; the folder's own marks underneath stay for Close results. Empty panes SHALL remain keyboard-focusable. Background right-click SHALL activate the pane and open a captured current-folder menu without changing marks. The menu SHALL offer Paste, New folder, New file, Refresh, Sort and folder Properties through existing commands, disabling unavailable actions with a reason. Folder actions SHALL NOT accidentally use marked files, and stale folder contexts SHALL refuse rather than redirect.
 
 #### Scenario: Blank left-click clears only marks
 - **WHEN** the user left-clicks blank space in a pane containing marked files

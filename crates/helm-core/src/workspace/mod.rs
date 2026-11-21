@@ -93,6 +93,7 @@ pub use favorites_import::{
     select_favorites_import_candidates, validate_favorites_import_bindings,
     FavoritesImportSelection, FavoritesImportWrite, FavoritesImportWriteOutcome,
 };
+mod fed_view;
 mod find;
 mod folder_identity_work;
 #[cfg(test)]

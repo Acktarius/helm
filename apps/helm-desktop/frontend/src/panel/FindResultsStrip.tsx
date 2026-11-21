@@ -18,6 +18,14 @@ export interface FindResultsStripProps {
   children: JSX.Element;
 }
 
+/**
+ * The fed pane's heading in place of the breadcrumbs (UX-10): what the rows
+ * are, since the folder underneath is not it.
+ */
+export function findResultsHeading(info: { pattern: string; root: string }): string {
+  return `Find results: ${info.pattern} in ${info.root}`;
+}
+
 /** "5 matches", "1 match". */
 export function matchCount(total: number): string {
   return `${total} ${total === 1 ? "match" : "matches"}`;
@@ -27,8 +35,8 @@ export function matchCount(total: number): string {
  * The fed pane's own search strip (workspace-find-redesign task 4.3; FIND.md
  * "The results-pane exit"): the query summary with **Edit search** and
  * **Close results** at the trailing edge, and the searched location on its
- * own line under it, so the summary never crowds the breadcrumbs (which still
- * name the real folder the tab returns to).
+ * own line under it. The pane's breadcrumb row shows
+ * {@link findResultsHeading} instead of the folder underneath (UX-10).
  *
  * Close results is a labelled button, separate from the tab's ✕. Its name is
  * its visible words, "Close results" (label in name). A narrow split drops

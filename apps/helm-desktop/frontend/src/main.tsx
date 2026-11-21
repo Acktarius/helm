@@ -4447,9 +4447,9 @@ function App(props: AppProps) {
     // pickers, the autoruns. Counting a chord execution on both paths is
     // harmless: the gate compares marks for *change*, never for magnitude.
     confirmDeleteGate.noteExecution();
-    // Sort, quick filter and selection do nothing in a pane showing find
-    // results (core keeps them as no-ops over the overlay): say so rather
-    // than swallow the key (workspace-find-redesign 4.5).
+    // The quick filter does nothing in a pane showing find results (core
+    // keeps it a no-op over the overlay): say so rather than swallow the key
+    // (workspace-find-redesign 4.5; sort and marks work there since UX-10).
     const restricted = fedPaneRestrictionFor(id, activeListingKind());
     if (restricted != null) {
       setMessage(restricted);

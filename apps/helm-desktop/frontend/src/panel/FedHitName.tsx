@@ -15,19 +15,16 @@ function headMinWidth(head: string): string {
 
 /**
  * A fed pane row's name (workspace-find-redesign 4.3; FIND.md "The
- * results-pane exit"): the hit's FILE name, then where it is relative to the
- * submitted search root as secondary text — the Find dialog's own helpers,
- * so both read the same. A search over several folders names each hit
- * relative to the root it was found under (the longest containing root when
- * they nest), like the dialog's rows. A long name truncates in the middle and keeps its
- * extension; the location gives way first. In a cell too narrow for even
- * that (a 25% split, 200% text) the start of the name stays — up to
- * {@link HEAD_MIN_GRAPHEMES} graphemes — and the extension is clipped
- * instead (the Ext column still names it), so rows never all read ".txt".
- * The core row's full path (`path`) stays the tooltip and is what file
- * actions use — presentation only.
+ * results-pane exit"): the hit's FILE name only. Where it is lives in its
+ * own Location column ({@link FedHitLocation}, UX-10) rather than glued to
+ * the name. A long name truncates in the middle and keeps its extension. In
+ * a cell too narrow for even that (a 25% split, 200% text) the start of the
+ * name stays — up to {@link HEAD_MIN_GRAPHEMES} graphemes — and the
+ * extension is clipped instead (the Ext column still names it), so rows
+ * never all read ".txt". The core row's full path (`path`) stays the tooltip
+ * and is what file actions use — presentation only.
  */
-export function FedHitName(props: { path: string; roots: readonly string[] }) {
+export function FedHitName(props: { path: string }) {
   const parts = () => nameEllipsisParts(splitHitPath(props.path).name, null);
   return (
     <span class="row__hit" title={props.path}>
@@ -39,7 +36,22 @@ export function FedHitName(props: { path: string; roots: readonly string[] }) {
           <span class="row__hit-name-tail">{text(parts().tail)}</span>
         </Show>
       </span>
-      <span class="row__hit-location">{relativeHitLocation(props.path, props.roots)}</span>
+    </span>
+  );
+}
+
+/**
+ * A fed pane row's Location cell (UX-10): the hit's folder relative to the
+ * submitted search root it was found under, the Find dialog's own helper,
+ * so both read the same. A search over several folders names each hit
+ * relative to the root it was found under (the longest containing root when
+ * they nest); a hit outside every root keeps its absolute folder.
+ */
+export function FedHitLocation(props: { path: string; roots: readonly string[] }) {
+  const location = () => relativeHitLocation(props.path, props.roots);
+  return (
+    <span class="row__location" title={location()}>
+      {location()}
     </span>
   );
 }

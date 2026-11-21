@@ -1471,7 +1471,7 @@ expression: rendered
       "definitions": {
         "ChosenScope": {
           "additionalProperties": false,
-          "description": "Read-only ownership of a destructive chosen set. No selected paths or IDs cross the wire. Directory captures conservatively require an unchanged listing and selection; Find captures address one append-only stable hit.",
+          "description": "Read-only ownership of a destructive chosen set. No selected paths or IDs cross the wire. Directory captures conservatively require an unchanged listing and selection; Find captures address the fed tab's marked hits (unchanged selection revision) or, with none marked, one append-only stable hit.",
           "properties": {
             "pane": {
               "$ref": "#/definitions/PaneSide"
@@ -1544,6 +1544,7 @@ expression: rendered
               "additionalProperties": false,
               "properties": {
                 "hit": {
+                  "description": "The hit under the cursor when captured (a hit id, not a row).",
                   "format": "uint64",
                   "minimum": 0.0,
                   "type": "integer"
@@ -1553,6 +1554,13 @@ expression: rendered
                     "find"
                   ],
                   "type": "string"
+                },
+                "selection_revision": {
+                  "default": 0,
+                  "description": "The fed tab's mark revision when captured. With marks, the capture means every marked hit and refuses once they change.",
+                  "format": "uint64",
+                  "minimum": 0.0,
+                  "type": "integer"
                 },
                 "source_id": {
                   "format": "uint64",
@@ -1998,7 +2006,7 @@ expression: rendered
       "definitions": {
         "ChosenScope": {
           "additionalProperties": false,
-          "description": "Read-only ownership of a destructive chosen set. No selected paths or IDs cross the wire. Directory captures conservatively require an unchanged listing and selection; Find captures address one append-only stable hit.",
+          "description": "Read-only ownership of a destructive chosen set. No selected paths or IDs cross the wire. Directory captures conservatively require an unchanged listing and selection; Find captures address the fed tab's marked hits (unchanged selection revision) or, with none marked, one append-only stable hit.",
           "properties": {
             "pane": {
               "$ref": "#/definitions/PaneSide"
@@ -2071,6 +2079,7 @@ expression: rendered
               "additionalProperties": false,
               "properties": {
                 "hit": {
+                  "description": "The hit under the cursor when captured (a hit id, not a row).",
                   "format": "uint64",
                   "minimum": 0.0,
                   "type": "integer"
@@ -2080,6 +2089,13 @@ expression: rendered
                     "find"
                   ],
                   "type": "string"
+                },
+                "selection_revision": {
+                  "default": 0,
+                  "description": "The fed tab's mark revision when captured. With marks, the capture means every marked hit and refuses once they change.",
+                  "format": "uint64",
+                  "minimum": 0.0,
+                  "type": "integer"
                 },
                 "source_id": {
                   "format": "uint64",
@@ -2198,7 +2214,7 @@ expression: rendered
       "definitions": {
         "ChosenScope": {
           "additionalProperties": false,
-          "description": "Read-only ownership of a destructive chosen set. No selected paths or IDs cross the wire. Directory captures conservatively require an unchanged listing and selection; Find captures address one append-only stable hit.",
+          "description": "Read-only ownership of a destructive chosen set. No selected paths or IDs cross the wire. Directory captures conservatively require an unchanged listing and selection; Find captures address the fed tab's marked hits (unchanged selection revision) or, with none marked, one append-only stable hit.",
           "properties": {
             "pane": {
               "$ref": "#/definitions/PaneSide"
@@ -2271,6 +2287,7 @@ expression: rendered
               "additionalProperties": false,
               "properties": {
                 "hit": {
+                  "description": "The hit under the cursor when captured (a hit id, not a row).",
                   "format": "uint64",
                   "minimum": 0.0,
                   "type": "integer"
@@ -2280,6 +2297,13 @@ expression: rendered
                     "find"
                   ],
                   "type": "string"
+                },
+                "selection_revision": {
+                  "default": 0,
+                  "description": "The fed tab's mark revision when captured. With marks, the capture means every marked hit and refuses once they change.",
+                  "format": "uint64",
+                  "minimum": 0.0,
+                  "type": "integer"
                 },
                 "source_id": {
                   "format": "uint64",

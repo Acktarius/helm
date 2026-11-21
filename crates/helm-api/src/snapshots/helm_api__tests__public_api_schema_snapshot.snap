@@ -2896,7 +2896,7 @@ expression: rendered
       ]
     },
     "ChosenScope": {
-      "description": "Read-only ownership of a destructive chosen set. No selected paths or IDs cross the wire. Directory captures conservatively require an unchanged listing and selection; Find captures address one append-only stable hit.",
+      "description": "Read-only ownership of a destructive chosen set. No selected paths or IDs cross the wire. Directory captures conservatively require an unchanged listing and selection; Find captures address the fed tab's marked hits (unchanged selection revision) or, with none marked, one append-only stable hit.",
       "type": "object",
       "required": [
         "pane",
@@ -2975,6 +2975,7 @@ expression: rendered
           ],
           "properties": {
             "hit": {
+              "description": "The hit under the cursor when captured (a hit id, not a row).",
               "type": "integer",
               "format": "uint64",
               "minimum": 0.0
@@ -2984,6 +2985,13 @@ expression: rendered
               "enum": [
                 "find"
               ]
+            },
+            "selection_revision": {
+              "description": "The fed tab's mark revision when captured. With marks, the capture means every marked hit and refuses once they change.",
+              "default": 0,
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
             },
             "source_id": {
               "type": "integer",
@@ -10992,6 +11000,11 @@ expression: rendered
           "items": {
             "type": "string"
           }
+        },
+        "sorted": {
+          "description": "True once the pane has sorted its results (`view.sort`); the pane chrome's `sort_key`/`sort_direction` then describe the rows. False = the order they were found in, and the chrome's sort fields are the folder's underneath, not the rows'.",
+          "default": false,
+          "type": "boolean"
         },
         "total": {
           "description": "Hit count so far (same value as the fed window's `total`).",

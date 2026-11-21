@@ -1314,13 +1314,15 @@ impl Workspace {
     /// only when the selection produced nothing), so the two-enumeration mix
     /// that batching exists to prevent cannot re-enter through the fallback.
     pub(crate) fn chosen_paths(&self) -> Result<Vec<VPath>> {
-        // Find-results mode: selection is empty by design (v1), so the
-        // chosen set is exactly the hit under the find cursor — its full
-        // path, no basename join against the tab's directory.
-        if let Some(hit) = self.active_find_cursor_hit() {
-            return hit
-                .map(|hit| vec![hit.path])
-                .ok_or(CoreError::NothingChosen);
+        // Find-results mode (UX-10): the marked hits, else the hit under the
+        // find cursor — full paths from any folder, no basename join against
+        // the tab's directory.
+        if let Some(view) = self.active_fed_view() {
+            let chosen: Vec<VPath> = view.chosen_hits().into_iter().map(|hit| hit.path).collect();
+            if chosen.is_empty() {
+                return Err(CoreError::NothingChosen);
+            }
+            return Ok(chosen);
         }
         let tab = self.column(self.active_side()).active().file()?;
         let selection: Vec<crate::listing::EntryId> = tab.selection().iter().copied().collect();
@@ -1362,13 +1364,14 @@ impl Workspace {
         let tab = self.column(pane).active();
         let file = tab.file()?;
         let source = if self.active_tab_in_find_mode() {
-            let (hit, session) = self
-                .active_find_view()
-                .ok_or(CoreError::ContextScopeStale)?;
-            session.hit_at(hit).ok_or(CoreError::NothingChosen)?;
+            let view = self.active_fed_view().ok_or(CoreError::ContextScopeStale)?;
+            if view.chosen_hits().is_empty() {
+                return Err(CoreError::NothingChosen);
+            }
             helm_api::ChosenSource::Find {
-                source_id: session.source_id(),
-                hit: hit as u64,
+                source_id: view.session.source_id(),
+                hit: view.cursor_hit_id() as u64,
+                selection_revision: view.state.selection_revision,
             }
         } else {
             let (generation, epoch, cursor_token) = file.session().capture_chosen_identity(
@@ -1391,7 +1394,10 @@ impl Workspace {
         })
     }
 
-    fn chosen_paths_captured(&self, capture: Option<&helm_api::ChosenScope>) -> Result<Vec<VPath>> {
+    pub(crate) fn chosen_paths_captured(
+        &self,
+        capture: Option<&helm_api::ChosenScope>,
+    ) -> Result<Vec<VPath>> {
         let Some(capture) = capture else {
             return self.chosen_paths();
         };
@@ -1401,17 +1407,24 @@ impl Workspace {
         }
         let file = tab.file()?;
         match &capture.source {
-            helm_api::ChosenSource::Find { source_id, hit } => {
-                let (cursor, session) = self
-                    .active_find_view()
-                    .ok_or(CoreError::ContextScopeStale)?;
-                if cursor as u64 != *hit || session.source_id() != *source_id {
+            helm_api::ChosenSource::Find {
+                source_id,
+                hit,
+                selection_revision,
+            } => {
+                let view = self.active_fed_view().ok_or(CoreError::ContextScopeStale)?;
+                if view.session.source_id() != *source_id
+                    || view.state.selection_revision != *selection_revision
+                    || (view.state.selected.is_empty() && view.cursor_hit_id() as u64 != *hit)
+                {
                     return Err(CoreError::ContextScopeStale);
                 }
-                session
-                    .hit_at(cursor)
-                    .map(|h| vec![h.path])
-                    .ok_or(CoreError::ContextScopeStale)
+                let chosen: Vec<VPath> =
+                    view.chosen_hits().into_iter().map(|hit| hit.path).collect();
+                if chosen.is_empty() {
+                    return Err(CoreError::ContextScopeStale);
+                }
+                Ok(chosen)
             }
             helm_api::ChosenSource::Directory {
                 epoch,
@@ -1618,12 +1631,13 @@ impl Workspace {
             if capture.pane != self.active_side() || capture.tab != self.active_tab().id() {
                 return Err(CoreError::ContextScopeStale);
             }
-            let helm_api::ChosenSource::Find { source_id, hit } = &capture.source else {
+            let helm_api::ChosenSource::Find { source_id, hit, .. } = &capture.source else {
                 return Err(CoreError::ContextScopeStale);
             };
-            let (_, session) = self
-                .active_find_view()
-                .ok_or(CoreError::ContextScopeStale)?;
+            let session = self
+                .active_fed_view()
+                .ok_or(CoreError::ContextScopeStale)?
+                .session;
             if session.source_id() != *source_id {
                 return Err(CoreError::ContextScopeStale);
             }

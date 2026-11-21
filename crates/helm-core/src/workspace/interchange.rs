@@ -565,8 +565,8 @@ impl Workspace {
         let tab_id = tab.id();
         // Mirrors `Self::export_files`' own branch, so the window this capture
         // addresses and the listing that export reads are the same one.
-        let window = match (tab.find_view(), self.find_session.as_ref()) {
-            (Some(_), Some(session)) => session.query_window(0, 0),
+        let window = match (tab.find_view(), self.fed_view_of(tab_id)) {
+            (Some(_), Some(view)) => view.window(0, 0),
             (Some(_), None) => return Err(CoreError::NothingChosen),
             (None, _) => tab.file()?.query_window(0, 0),
         };
@@ -775,14 +775,37 @@ impl Workspace {
         if tab.id() != tab_id {
             return Err(refused("The source tab changed; select the files again"));
         }
-        let (base, names) = if let Some(view) = tab.find_view() {
-            let session = self.find_session.as_ref().ok_or(CoreError::NothingChosen)?;
-            let index = fallback_index
+        let (base, names) = if tab.find_view().is_some() {
+            let view = self.fed_view_of(tab_id).ok_or(CoreError::NothingChosen)?;
+            // A clipboard or drag export names one folder; marked results
+            // span many. File operations (F5/F6/F8/Alt+F5) take them all.
+            if !view.state.selected.is_empty() && fallback_index.is_none() {
+                return Err(refused(
+                    "Clipboard and drag work on one find result at a time; use Copy (F5) or Move (F6) for marked results",
+                ));
+            }
+            let row = fallback_index
                 .map(usize::try_from)
                 .transpose()
                 .map_err(|_| CoreError::NothingChosen)?
-                .unwrap_or(view.cursor);
-            let hit = session.export_hit(source_id, generation, index, fallback_index.is_none())?;
+                .unwrap_or(view.cursor());
+            if generation != view.generation() {
+                return Err(CoreError::CursorGenerationMismatch {
+                    expected: generation,
+                    actual: view.generation(),
+                });
+            }
+            let row = if fallback_index.is_none() {
+                row.min((view.total() as usize).saturating_sub(1))
+            } else {
+                row
+            };
+            let hit = view.session.export_hit(
+                source_id,
+                view.session.generation(),
+                view.hit_id(row),
+                false,
+            )?;
             let path = hit.path;
             let name = path
                 .segments()

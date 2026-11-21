@@ -5,49 +5,54 @@ import { descendants, expressionReaches, literalAttr, renderSourceTree, type Jsx
 import { createFilePanelSortOrchestrator } from "./filePanelSortOrchestrator";
 import { CoreCommandGateway } from "../coreCommandGateway";
 import { fedPaneCore as fakeCore, FIND_SOURCE, folderSource, type FakeTab } from "./fedPaneTestCore";
-import {
-  FED_FILTER_REASON,
-  FED_SELECTION_REASON,
-  FED_SORT_REASON,
-  fedPaneRestrictionFor,
-} from "./fedPaneRestrictions";
+import { FED_FILTER_REASON, fedPaneRestrictionFor } from "./fedPaneRestrictions";
 import { fileSourceOf } from "./fileSource";
 import { closeFindResults } from "./paneChromeController";
 import { createTabBoundPanelProjection } from "./tabBoundPanelProjection";
 
 /**
- * workspace-find-redesign task 4.5 — a fed pane is a flat overlay of hits,
- * and core keeps sort, quick filter and selection as no-ops there so the
- * overlay never touches the listing underneath. The desktop must say so
- * (desktop-find "Show in pane … SHALL NOT imply unsupported fed-pane
- * selection or sorting") instead of accepting the click or key and doing
- * nothing — and file tools must act on the hit while fed and on the real
- * folder entry once the results are closed.
+ * workspace-find-redesign task 4.5, revised by UX-10 — a fed pane is a list
+ * of hits from many folders. Core sorts and marks those hits itself, so sort
+ * and selection work there and file tools act on the marked hits; only the
+ * quick filter (and Refresh) stay off, and the desktop says so instead of
+ * accepting the key and doing nothing. File tools act on the hit while fed
+ * and on the real folder entry once the results are closed.
  */
 
 describe("fed pane restriction reasons", () => {
-  it("names the restriction for sort, filter and selection commands only while fed", () => {
-    for (const id of ["view.sort"]) expect(fedPaneRestrictionFor(id, "find_results")).toBe(FED_SORT_REASON);
+  it("names the restriction for the quick filter only, and only while fed", () => {
     expect(fedPaneRestrictionFor("ui.quick_filter_open", "find_results")).toBe(FED_FILTER_REASON);
     // The palette's / keymap's quick filter with a pattern is the same no-op.
     expect(fedPaneRestrictionFor("nav.quick_filter", "find_results")).toBe(FED_FILTER_REASON);
-    for (const id of ["select.all", "select.toggle", "select.toggle_at", "select.pattern", "select.invert", "select.range_down"]) {
-      expect(fedPaneRestrictionFor(id, "find_results"), id).toBe(FED_SELECTION_REASON);
-    }
-    // Context-menu scope capture, clearing marks (a plain background click
-    // sends it; a fed pane has none to clear) and every other command are
-    // not refused.
-    for (const id of ["select.context_prepare", "select.context_validate", "select.clear", "find.close_results", "cursor.down", "file.copy", "view.open"]) {
+    // UX-10: sort, every selection command and file tools run on fed results.
+    for (const id of [
+      "view.sort",
+      "select.all",
+      "select.toggle",
+      "select.toggle_at",
+      "select.toggle_size",
+      "select.pattern",
+      "select.pattern_deselect",
+      "select.invert",
+      "select.range_down",
+      "select.clear",
+      "select.context_prepare",
+      "find.close_results",
+      "cursor.down",
+      "file.copy",
+      "file.move",
+      "file.delete",
+      "file.pack",
+      "view.open",
+    ]) {
       expect(fedPaneRestrictionFor(id, "find_results"), id).toBeNull();
     }
     for (const id of ["view.sort", "ui.quick_filter_open", "nav.quick_filter", "select.all"]) {
       expect(fedPaneRestrictionFor(id, "directory"), id).toBeNull();
       expect(fedPaneRestrictionFor(id, undefined), id).toBeNull();
     }
-    // Each reason tells the user the way out.
-    for (const reason of [FED_SORT_REASON, FED_FILTER_REASON, FED_SELECTION_REASON]) {
-      expect(reason).toMatch(/Close results/);
-    }
+    // The reason tells the user the way out.
+    expect(FED_FILTER_REASON).toMatch(/Close results/);
   });
 });
 
@@ -65,10 +70,9 @@ const attrReaches = (node: JsxNode, name: string, target: RegExp) => {
 };
 
 describe("FilePanel makes fed restrictions visible", () => {
-  it("disables the sort headers with the reason as their tooltip", () => {
+  it("keeps the sort headers live while fed (UX-10)", () => {
     const header = only((node) => node.tag === "button" && (node.attrs.get("data-testid")?.expression ?? "").includes("paneSortTestId"), "sort header button");
-    expect(attrReaches(header, "disabled", FED)).toBe(true);
-    expect(attrReaches(header, "title", /FED_SORT_REASON/)).toBe(true);
+    expect(header.attrs.has("disabled")).toBe(false);
   });
 
   it("disables the quick filter toggle and field with the reason", () => {
@@ -79,22 +83,29 @@ describe("FilePanel makes fed restrictions visible", () => {
     expect(attrReaches(field, "disabled", FED)).toBe(true);
   });
 
-  it("disables the row checkboxes with the reason", () => {
+  it("keeps the row checkboxes live while fed (UX-10)", () => {
     const check = only((node) => node.tag === "input" && literalAttr(node, "type") === "checkbox", "row checkbox");
-    expect(attrReaches(check, "disabled", FED)).toBe(true);
-    expect(attrReaches(check, "title", /FED_SELECTION_REASON/)).toBe(true);
+    expect(check.attrs.has("disabled")).toBe(false);
   });
 
-  it("does not count the folder's hidden selection in a fed pane's footer", () => {
-    // Core keeps the folder's marks under the overlay (they come back on
-    // Close results) but file actions act on the hit, so "2 items selected"
-    // under a list of hits would be a lie about what F5 copies.
+  it("counts a fed pane's own marked hits in its footer", () => {
+    // UX-10: core answers `SelectionSummary` for a fed tab with its marked
+    // hits (the folder's marks wait underneath), which is what F5 copies.
     const panel = readFileSync(new URL("./FilePanel.tsx", import.meta.url), "utf8");
     const memo = panel.slice(panel.indexOf("const selectionSummary = createMemo("), panel.indexOf("const renderedCursorOptionId"));
-    expect(memo).toMatch(/summary:\s*fedPane\(\)\s*\?\s*null\s*:\s*coreSelectionSummary\(\)/);
+    expect(memo).toMatch(/summary:\s*coreSelectionSummary\(\)/);
   });
 
-  it("says the restriction when a sort, filter or selection command runs in a fed pane", () => {
+  it("shows a Find results heading instead of the folder's breadcrumbs while fed", () => {
+    const panel = readFileSync(new URL("./FilePanel.tsx", import.meta.url), "utf8");
+    const at = panel.indexOf('class="panel__breadcrumbs"');
+    expect(panel.slice(at, panel.indexOf(">", at))).toMatch(/hidden=\{fedPane\(\)\}/);
+    const heading = panel.slice(panel.lastIndexOf("<Show", at), at);
+    expect(heading).toMatch(/listing_kind === "find_results"/);
+    expect(heading).toMatch(/findResultsHeading\(info\(\)\)/);
+  });
+
+  it("says the restriction when a quick filter command runs in a fed pane", () => {
     const main = readFileSync(new URL("../main.tsx", import.meta.url), "utf8");
     const start = main.indexOf("function handleExecutedCommand(");
     const body = main.slice(start, main.indexOf("\n  }\n", start));

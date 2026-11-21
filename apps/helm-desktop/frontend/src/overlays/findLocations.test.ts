@@ -378,9 +378,10 @@ describe("Show in pane", () => {
     expect(text).toContain("137");
     expect(text).toMatch(/all 137 collected matches/i);
     expect(text).toMatch(/not only/i);
-    // It must not promise controls the fed pane does not have.
-    expect(text).not.toMatch(/\b(filter|sort)ed? (in|there)/i);
-    expect(text).toMatch(/selection and sorting are not offered/i);
+    // It must not promise controls the fed pane does not have (no filter),
+    // and names what it does offer since UX-10.
+    expect(text).not.toMatch(/filter/i);
+    expect(text).toMatch(/sort and mark/i);
   });
 
   it("is singular for one match and honest about none", () => {

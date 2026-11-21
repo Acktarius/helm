@@ -24,6 +24,17 @@ describe("pane sort header projection", () => {
     }
   }
 
+  it("shows a fed pane's own sort once it has sorted its results (UX-10)", () => {
+    const fed = (sorted: boolean): PaneChromeSnapshot => ({
+      ...chrome("Size", "Desc"),
+      listing_kind: "find_results",
+      find_results: { root: "/r", roots: ["/r"], pattern: "*", total: 2, sorted },
+    });
+    expect(paneSortHeaders(fed(false)).filter((header) => header.pressed)).toEqual([]);
+    const active = paneSortHeaders(fed(true)).filter((header) => header.pressed);
+    expect(active.map((header) => [header.key, header.visibleIndicator])).toEqual([["Size", "↓"]]);
+  });
+
   it("creates the registered key-only action and never supplies direction", () => {
     expect(sortHeaderCommand("Mtime")).toEqual({ Execute: { id: "view.sort", args: { key: "Mtime" } } });
     expect(JSON.stringify(sortHeaderCommand("Name"))).not.toContain("direction");

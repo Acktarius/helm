@@ -66,30 +66,53 @@ pub fn preview(
     existing: Option<&[&str]>,
     rules: &MultiRenameRules,
 ) -> Vec<PreviewRow> {
+    let folders = vec![0; sources.len()];
+    preview_in_folders(sources, &folders, &[existing.unwrap_or(&[])], rules)
+}
+
+/// [`preview`] for sources from several folders (fed find results, UX-10):
+/// `folders[i]` indexes the folder `sources[i]` lives in, and
+/// `existing[folder]` that folder's current basenames. Two names collide
+/// only in the same folder; the `[C]` counter runs across every source in
+/// order, as in a one-folder rename.
+pub fn preview_in_folders(
+    sources: &[&str],
+    folders: &[usize],
+    existing: &[&[&str]],
+    rules: &MultiRenameRules,
+) -> Vec<PreviewRow> {
     let destinations: Vec<String> = sources
         .iter()
         .enumerate()
         .map(|(i, src)| transform(src, rules, i as u64))
         .collect();
+    let folder_of = |i: usize| folders.get(i).copied().unwrap_or(0);
 
-    let mut dest_counts: HashMap<&str, usize> = HashMap::new();
-    for dest in &destinations {
-        *dest_counts.entry(dest.as_str()).or_insert(0) += 1;
+    let mut dest_counts: HashMap<(usize, &str), usize> = HashMap::new();
+    for (i, dest) in destinations.iter().enumerate() {
+        *dest_counts
+            .entry((folder_of(i), dest.as_str()))
+            .or_insert(0) += 1;
     }
 
-    let participants: HashSet<&str> = sources.iter().copied().collect();
-    let blocking: HashSet<&str> = existing
-        .unwrap_or(&[])
+    let participants: HashSet<(usize, &str)> = sources
         .iter()
-        .copied()
-        .filter(|name| !participants.contains(name))
+        .enumerate()
+        .map(|(i, source)| (folder_of(i), *source))
+        .collect();
+    let blocking: HashSet<(usize, &str)> = existing
+        .iter()
+        .enumerate()
+        .flat_map(|(folder, names)| names.iter().map(move |name| (folder, *name)))
+        .filter(|key| !participants.contains(key))
         .collect();
 
     sources
         .iter()
         .zip(destinations.iter())
-        .map(|(source, destination)| {
-            let status = row_status(source, destination, &dest_counts, &blocking);
+        .enumerate()
+        .map(|(i, (source, destination))| {
+            let status = row_status(source, (folder_of(i), destination), &dest_counts, &blocking);
             PreviewRow {
                 source: (*source).to_owned(),
                 destination: destination.clone(),
@@ -148,15 +171,19 @@ fn title_case(s: &str) -> String {
 
 fn row_status(
     source: &str,
-    destination: &str,
-    dest_counts: &HashMap<&str, usize>,
-    blocking: &HashSet<&str>,
+    (folder, destination): (usize, &str),
+    dest_counts: &HashMap<(usize, &str), usize>,
+    blocking: &HashSet<(usize, &str)>,
 ) -> PreviewStatus {
     if destination.is_empty() {
         return PreviewStatus::Invalid;
     }
-    let dup = dest_counts.get(destination).copied().unwrap_or(0) > 1;
-    if dup || blocking.contains(destination) {
+    let dup = dest_counts
+        .get(&(folder, destination))
+        .copied()
+        .unwrap_or(0)
+        > 1;
+    if dup || blocking.contains(&(folder, destination)) {
         return PreviewStatus::Collision;
     }
     if destination == source {
@@ -239,6 +266,30 @@ mod tests {
             .expect("list")
             .map(|r| r.expect("entry").name.display().to_owned())
             .collect()
+    }
+
+    /// UX-10: fed find results span folders. The same new name in two
+    /// folders is not a collision; the same new name twice in one folder,
+    /// or onto an occupant of that folder, is.
+    #[test]
+    fn preview_in_folders_checks_collisions_per_folder() {
+        let r = rules("a", "b", 1, 1, 1, CaseTransform::None);
+        let rows = preview_in_folders(
+            &["a.txt", "a.txt", "x.a", "x.b"],
+            &[0, 1, 1, 1],
+            &[&[], &["b.txt"]],
+            &r,
+        );
+        let statuses: Vec<PreviewStatus> = rows.iter().map(|row| row.status).collect();
+        assert_eq!(
+            statuses,
+            vec![
+                PreviewStatus::Ok,
+                PreviewStatus::Collision,
+                PreviewStatus::Collision,
+                PreviewStatus::Collision,
+            ]
+        );
     }
 
     #[test]

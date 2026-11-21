@@ -1132,15 +1132,15 @@ export function fileTypeSummary(fileTypes: readonly string[], groups: readonly F
 /**
  * What Show in pane (`find.feed_to_listbox`) does, for its tooltip and
  * accessible description: it feeds every collected match — the whole session,
- * not just the rows listed here or a narrowed view — and the fed pane keeps
- * its own restrictions, which the wording does not contradict.
+ * not just the rows listed here or a narrowed view — and what the fed pane
+ * offers there (UX-10: sort, marks and batch file operations).
  */
 export function showInPaneDescription(total: number): string {
   if (total <= 0) return "There are no collected matches to show in the pane yet.";
   const which = total === 1 ? "the 1 collected match" : `all ${total} collected matches`;
   return (
     `Shows ${which} in the active pane, not only the rows listed here. ` +
-    "Selection and sorting are not offered in that view."
+    "You can sort and mark them there, then copy, move, delete or pack the marked files."
   );
 }
 
