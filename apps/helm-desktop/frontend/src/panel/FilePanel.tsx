@@ -938,11 +938,16 @@ export function FilePanel(props: FilePanelProps) {
    * suspend a draft whose row had merely been scrolled away — so a `reveal` is
    * reported as nothing at all and the shell's own reveal call is what moves
    * the listing back.
+   *
+   * Only the pane and tab that own the draft report (UX-08): every panel
+   * receives the one draft, and another pane's `null` at the captured index
+   * would read as "the row is gone".
    */
   createEffect(() => {
     if (props.renaming == null) return;
-    const rendered = window_();
     const captured = props.renaming.target;
+    if (captured.pane !== props.side || captured.tab !== props.tab) return;
+    const rendered = window_();
     if (rendered == null || rendered.generation === 0) {
       props.onRenameRowResolved?.(null);
       return;
