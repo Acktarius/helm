@@ -1,6 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { cursorStyleAttribute, densityAttribute, themeAttribute, themeCycleAutorunSucceeded } from "./theme";
+import {
+  cursorStyleAttribute,
+  densityAttribute,
+  selectionOpacityPresentation,
+  selectionStyleAttribute,
+  themeAttribute,
+  themeCycleAutorunSucceeded,
+} from "./theme";
 
 describe("mapping a persisted theme to the data-theme attribute", () => {
   afterEach(() => {
@@ -100,6 +107,49 @@ describe("mapping a persisted cursor style to the data-cursor-style attribute", 
     expect(result).toBeNull();
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn.mock.calls[0]?.[0]).toContain("glow");
+  });
+});
+
+describe("mapping persisted selection style and opacity", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("maps fill to null and passes explicit selection styles through", () => {
+    expect(selectionStyleAttribute("fill")).toBeNull();
+    expect(selectionStyleAttribute("square")).toBe("square");
+    expect(selectionStyleAttribute("bar")).toBe("bar");
+    expect(selectionStyleAttribute("minimal")).toBe("minimal");
+  });
+
+  it("falls back to fill (null) for an unrecognized selection style and warns", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    expect(selectionStyleAttribute("neon")).toBeNull();
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it("maps selection opacity to default/tinted/soft-text presentation states", () => {
+    expect(selectionOpacityPresentation(100)).toEqual({
+      cssValue: null,
+      tinted: false,
+      softText: false,
+    });
+    expect(selectionOpacityPresentation(75)).toEqual({
+      cssValue: "75%",
+      tinted: true,
+      softText: false,
+    });
+    expect(selectionOpacityPresentation(40)).toEqual({
+      cssValue: "40%",
+      tinted: true,
+      softText: true,
+    });
+    // Clamps below minimum into 15%.
+    expect(selectionOpacityPresentation(5)).toEqual({
+      cssValue: "15%",
+      tinted: true,
+      softText: true,
+    });
   });
 });
 

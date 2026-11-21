@@ -7822,7 +7822,8 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
     };
     Ok(format!(
         "settings: ui.theme={} ui.first_run_seen={} ui.pane_split_percent={} \
-         ui.fn_bar_hidden={} ui.density={} ui.icon_size={} ui.cursor_style={} ui.column_widths={} \
+         ui.fn_bar_hidden={} ui.density={} ui.icon_size={} ui.cursor_style={} \
+         ui.selection_style={} ui.selection_opacity={} ui.column_widths={} \
          keymap.preset={} keymap.quick_search={} tools.editor={:?} \
          viewer.default_mode={} viewer.wrap_f3={} viewer.wrap_quick_view={} \
          viewer.maximized_f3={} \
@@ -7839,6 +7840,8 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
         density_choice_str(snapshot.ui.density),
         icon_size_choice_str(snapshot.ui.icon_size),
         cursor_style_choice_str(snapshot.ui.cursor_style),
+        selection_style_choice_str(snapshot.ui.selection_style),
+        snapshot.ui.selection_opacity,
         snapshot.ui.column_widths.map_or_else(
             || "auto".to_owned(),
             |w| format!("{},{},{}", w.ext, w.size, w.modified)
@@ -7873,7 +7876,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
 /// them — shared by the unknown-field refusal so the two never drift apart.
 const SETTINGS_FIELD_NAMES: &str =
     "ui.theme, ui.first_run_seen, ui.pane_split_percent, ui.fn_bar_hidden, ui.density, \
-     ui.icon_size, ui.cursor_style, ui.column_widths, \
+     ui.icon_size, ui.cursor_style, ui.selection_style, ui.selection_opacity, ui.column_widths, \
      keymap.preset, keymap.quick_search, tools.editor, viewer.default_mode, viewer.wrap_f3, viewer.wrap_quick_view, \
      viewer.maximized_f3, \
      panel.show_hidden, panel.sort_key, panel.sort_direction, safety.confirm_permanent_delete, \
@@ -8000,6 +8003,8 @@ fn run_settings_set_with_suggestions(
     let mut density = None;
     let mut icon_size = None;
     let mut cursor_style = None;
+    let mut selection_style = None;
+    let mut selection_opacity = None;
     let mut record_recent_searches = None;
     let mut record_health = None;
     let mut record_recent_folders = None;
@@ -8014,6 +8019,14 @@ fn run_settings_set_with_suggestions(
         "ui.density" => density = Some(value.to_owned()),
         "ui.icon_size" => icon_size = Some(value.to_owned()),
         "ui.cursor_style" => cursor_style = Some(value.to_owned()),
+        "ui.selection_style" => selection_style = Some(value.to_owned()),
+        "ui.selection_opacity" => {
+            selection_opacity = Some(value.parse::<i64>().map_err(|_| {
+                CliError::Msg(format!(
+                    "invalid value `{value}` for {field}: expected an integer"
+                ))
+            })?)
+        }
         "ui.first_run_seen" => first_run_seen = Some(parse_settings_bool(field, value)?),
         "ui.pane_split_percent" => {
             pane_split_percent = Some(value.parse::<i64>().map_err(|_| {
@@ -8149,6 +8162,8 @@ fn run_settings_set_with_suggestions(
             density,
             icon_size,
             cursor_style,
+            selection_style,
+            selection_opacity,
             record_recent_searches,
             record_health,
             record_recent_folders,
@@ -8237,6 +8252,15 @@ fn cursor_style_choice_str(cursor_style: helm_api::CursorStyleChoice) -> &'stati
         helm_api::CursorStyleChoice::Thin => "thin",
         helm_api::CursorStyleChoice::Bar => "bar",
         helm_api::CursorStyleChoice::Underline => "underline",
+    }
+}
+
+fn selection_style_choice_str(selection_style: helm_api::SelectionStyleChoice) -> &'static str {
+    match selection_style {
+        helm_api::SelectionStyleChoice::Fill => "fill",
+        helm_api::SelectionStyleChoice::Square => "square",
+        helm_api::SelectionStyleChoice::Bar => "bar",
+        helm_api::SelectionStyleChoice::Minimal => "minimal",
     }
 }
 
@@ -12150,6 +12174,8 @@ mod tests {
                 density: None,
                 icon_size: None,
                 cursor_style: None,
+                selection_style: None,
+                selection_opacity: None,
                 record_recent_searches: None,
                 record_health: None,
                 record_recent_folders: None,
@@ -12992,6 +13018,35 @@ mod tests {
         assert_eq!(before, after);
     }
 
+    #[test]
+    fn settings_set_selection_style_and_opacity_round_trip() {
+        let store_dir = tempfile::tempdir().expect("store dir");
+        let settings_path = store_dir.path().join("settings.toml");
+
+        let out = run_settings_set("ui.selection_style", "square", Some(settings_path.clone()))
+            .expect("set ui.selection_style");
+        assert!(out.contains("ui.selection_style=square"), "got: {out}");
+
+        let out = run_settings_set("ui.selection_opacity", "45", Some(settings_path.clone()))
+            .expect("set ui.selection_opacity");
+        assert!(out.contains("ui.selection_opacity=45"), "got: {out}");
+
+        let body = std::fs::read_to_string(&settings_path).expect("settings file written");
+        assert!(body.contains("selection_style = \"square\""), "got: {body}");
+        assert!(body.contains("selection_opacity = 45"), "got: {body}");
+
+        let shown = run_settings_show(Some(settings_path.clone())).expect("show after set");
+        assert!(shown.contains("ui.selection_style=square"), "got: {shown}");
+        assert!(shown.contains("ui.selection_opacity=45"), "got: {shown}");
+
+        let err = run_settings_set("ui.selection_opacity", "5", Some(settings_path.clone()))
+            .expect_err("opacity below 15 must be refused");
+        assert!(
+            err.to_string().contains("ui.selection_opacity"),
+            "got: {err}"
+        );
+    }
+
     /// An unknown field is refused with an error naming the valid fields,
     /// and nothing is written.
     #[test]
@@ -13014,6 +13069,8 @@ mod tests {
             "ui.fn_bar_hidden",
             "ui.icon_size",
             "ui.cursor_style",
+            "ui.selection_style",
+            "ui.selection_opacity",
             "keymap.preset",
             "tools.editor",
             "viewer.default_mode",

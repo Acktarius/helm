@@ -35,6 +35,9 @@ density = "default"           # compact | default | comfortable
 icon_size = "medium"          # small | medium | large
 # Active row indicator (cursor) style in the desktop panes.
 cursor_style = "outline"      # outline | thin | bar | underline
+# Selected row visual style and fill opacity (15–100%) in the desktop panes.
+selection_style = "fill"      # fill | square | bar | minimal
+selection_opacity = 100       # integer 15..=100
 
 # Listing column widths in CSS px (desktop), each 24–640. Absent until a column
 # edge is first dragged; while absent the desktop keeps its width-adaptive defaults.

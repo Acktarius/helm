@@ -14,14 +14,26 @@ import {
   applyCursorStyle,
   applyDensity,
   applyIconSize,
+  applySelectionOpacity,
+  applySelectionStyle,
   applyTheme,
   EXPLICIT_CURSOR_STYLES,
   EXPLICIT_DENSITIES,
   EXPLICIT_ICON_SIZES,
+  EXPLICIT_SELECTION_STYLES,
   EXPLICIT_THEMES,
+  normalizeSelectionOpacity,
+  SELECTION_OPACITY_DEFAULT,
 } from "../theme";
 import { SettingChoiceController } from "./setting-controls";
-import type { CursorStyleChoice, DensityChoice, IconSizeChoice, QueryResult, ThemeChoice } from "../generated/api";
+import type {
+  CursorStyleChoice,
+  DensityChoice,
+  IconSizeChoice,
+  QueryResult,
+  SelectionStyleChoice,
+  ThemeChoice,
+} from "../generated/api";
 
 export interface ThemeOption {
   id: ThemeChoice;
@@ -539,4 +551,110 @@ export class CursorStyleListController {
   confirmHighlighted(): Promise<void> {
     return this.#choice.confirmHighlighted();
   }
+}
+
+// -------------------------------------------------------- selection style ---
+
+export interface SelectionStyleOption {
+  id: SelectionStyleChoice;
+  label: string;
+}
+
+const EXPLICIT_SELECTION_STYLE_LABELS: Record<string, string> = {
+  square: "Square",
+  bar: "Left bar",
+  minimal: "Minimal",
+};
+
+export const SELECTION_STYLE_OPTIONS: readonly SelectionStyleOption[] = [
+  { id: "fill", label: "Fill" },
+  ...Array.from(EXPLICIT_SELECTION_STYLES, (id) => ({
+    id,
+    label: EXPLICIT_SELECTION_STYLE_LABELS[id] ?? id,
+  })),
+];
+
+export async function loadSelectionStyle(): Promise<SelectionStyleChoice> {
+  const result: QueryResult = await query("Settings");
+  if (!("Settings" in result)) {
+    throw new Error(`expected a Settings result, got ${Object.keys(result)[0]}`);
+  }
+  return result.Settings.ui.selection_style ?? "fill";
+}
+
+export async function selectSelectionStyle(
+  selectionStyle: SelectionStyleChoice,
+): Promise<SelectionStyleChoice> {
+  await dispatch({ UpdateSettings: { selection_style: selectionStyle } });
+  const persisted = await loadSelectionStyle();
+  applySelectionStyle(persisted);
+  return persisted;
+}
+
+export function selectionStyleOptionIndex(selectionStyle: SelectionStyleChoice | null): number {
+  const found = SELECTION_STYLE_OPTIONS.findIndex((option) => option.id === selectionStyle);
+  return found === -1 ? 0 : found;
+}
+
+export interface SelectionStyleListCallbacks {
+  onHighlightChange: (index: number) => void;
+  onSelectionStyleApplied: (selectionStyle: SelectionStyleChoice) => void;
+  onError: (message: string | null) => void;
+}
+
+export class SelectionStyleListController {
+  readonly #choice: SettingChoiceController<SelectionStyleChoice>;
+
+  constructor(
+    callbacks: SelectionStyleListCallbacks,
+    write: (selectionStyle: SelectionStyleChoice) => Promise<SelectionStyleChoice> = selectSelectionStyle,
+  ) {
+    this.#choice = new SettingChoiceController<SelectionStyleChoice>(
+      SELECTION_STYLE_OPTIONS,
+      write,
+      {
+        onHighlightChange: (index) => callbacks.onHighlightChange(index),
+        onApplied: (selectionStyle) => callbacks.onSelectionStyleApplied(selectionStyle),
+        onError: (message) => callbacks.onError(message),
+      },
+    );
+  }
+
+  initialize(selectionStyle: SelectionStyleChoice): void {
+    this.#choice.initialize(selectionStyle);
+  }
+
+  highlightIndex(): number {
+    return this.#choice.highlightIndex();
+  }
+
+  move(delta: number): void {
+    this.#choice.move(delta);
+  }
+
+  select(index: number): Promise<void> {
+    return this.#choice.select(index);
+  }
+
+  confirmHighlighted(): Promise<void> {
+    return this.#choice.confirmHighlighted();
+  }
+}
+
+// ------------------------------------------------------ selection opacity ---
+
+export async function loadSelectionOpacity(): Promise<number> {
+  const result: QueryResult = await query("Settings");
+  if (!("Settings" in result)) {
+    throw new Error(`expected a Settings result, got ${Object.keys(result)[0]}`);
+  }
+  return normalizeSelectionOpacity(result.Settings.ui.selection_opacity ?? SELECTION_OPACITY_DEFAULT);
+}
+
+export async function selectSelectionOpacity(opacity: number): Promise<number> {
+  const normalized = normalizeSelectionOpacity(opacity);
+  await dispatch({ UpdateSettings: { selection_opacity: normalized } });
+  const persisted = await loadSelectionOpacity();
+  applySelectionOpacity(persisted);
+  return persisted;
 }

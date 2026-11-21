@@ -14,7 +14,13 @@
  * comment. `applyTheme` below is the thin DOM-touching wrapper; it is not
  * itself unit-tested for the same reason.
  */
-import type { CursorStyleChoice, DensityChoice, IconSizeChoice, ThemeChoice } from "./generated/api";
+import type {
+  CursorStyleChoice,
+  DensityChoice,
+  IconSizeChoice,
+  SelectionStyleChoice,
+  ThemeChoice,
+} from "./generated/api";
 
 /** Every theme id besides `"system"` — the wire union minus the one value
  *  that means "no explicit theme", derived so this can never drift from
@@ -265,6 +271,98 @@ export function applyCursorStyle(cursorStyle: string): void {
     document.documentElement.removeAttribute("data-cursor-style");
   } else {
     document.documentElement.setAttribute("data-cursor-style", attr);
+  }
+}
+
+/** Every selection-style id besides `"fill"` — the wire union minus the shipped
+ *  rounded-block fill default. */
+export type ExplicitSelectionStyle = Exclude<SelectionStyleChoice, "fill">;
+
+const EXPLICIT_SELECTION_STYLE_MEMBERSHIP: Record<ExplicitSelectionStyle, true> = {
+  square: true,
+  bar: true,
+  minimal: true,
+};
+
+/** Exported for the Appearance section's selected-rows style picker. */
+export const EXPLICIT_SELECTION_STYLES: Set<ExplicitSelectionStyle> = new Set(
+  Object.keys(EXPLICIT_SELECTION_STYLE_MEMBERSHIP) as ExplicitSelectionStyle[],
+);
+
+export type SelectionStyleAttribute = ExplicitSelectionStyle | null;
+
+export function selectionStyleAttribute(selectionStyle: string): SelectionStyleAttribute {
+  if (selectionStyle === "fill") {
+    return null;
+  }
+  if ((EXPLICIT_SELECTION_STYLES as ReadonlySet<string>).has(selectionStyle)) {
+    return selectionStyle as SelectionStyleAttribute;
+  }
+  console.warn(`helm: unrecognized selection style "${selectionStyle}", falling back to fill`);
+  return null;
+}
+
+export function applySelectionStyle(selectionStyle: string): void {
+  const attr = selectionStyleAttribute(selectionStyle);
+  if (attr === null) {
+    document.documentElement.removeAttribute("data-selection-style");
+  } else {
+    document.documentElement.setAttribute("data-selection-style", attr);
+  }
+}
+
+export const SELECTION_OPACITY_MIN = 15;
+export const SELECTION_OPACITY_MAX = 100;
+export const SELECTION_OPACITY_DEFAULT = 100;
+/** Below 65% opacity, switch selected-row text from `--selection-text` (light)
+ *  to `--text-primary` so low-opacity selections stay readable in Daylight. */
+export const SELECTION_SOFT_OPACITY_THRESHOLD = 65;
+
+export function normalizeSelectionOpacity(opacity: number | null | undefined): number {
+  if (typeof opacity !== "number" || !Number.isFinite(opacity)) {
+    return SELECTION_OPACITY_DEFAULT;
+  }
+  return Math.min(
+    SELECTION_OPACITY_MAX,
+    Math.max(SELECTION_OPACITY_MIN, Math.round(opacity)),
+  );
+}
+
+export interface SelectionOpacityPresentation {
+  cssValue: string | null;
+  tinted: boolean;
+  softText: boolean;
+}
+
+export function selectionOpacityPresentation(
+  opacity: number | null | undefined,
+): SelectionOpacityPresentation {
+  const value = normalizeSelectionOpacity(opacity);
+  if (value >= SELECTION_OPACITY_MAX) {
+    return { cssValue: null, tinted: false, softText: false };
+  }
+  return {
+    cssValue: `${value}%`,
+    tinted: true,
+    softText: value < SELECTION_SOFT_OPACITY_THRESHOLD,
+  };
+}
+
+export function applySelectionOpacity(opacity: number | null | undefined): void {
+  const state = selectionOpacityPresentation(opacity);
+  const root = document.documentElement;
+  if (state.cssValue === null) {
+    root.style?.removeProperty("--selection-opacity");
+    root.removeAttribute("data-selection-tinted");
+    root.removeAttribute("data-selection-soft");
+    return;
+  }
+  root.style?.setProperty("--selection-opacity", state.cssValue);
+  root.setAttribute("data-selection-tinted", "true");
+  if (state.softText) {
+    root.setAttribute("data-selection-soft", "true");
+  } else {
+    root.removeAttribute("data-selection-soft");
   }
 }
 

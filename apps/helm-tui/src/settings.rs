@@ -1068,6 +1068,8 @@ impl SettingsScreen {
             density: None,
             icon_size: None,
             cursor_style: None,
+            selection_style: None,
+            selection_opacity: None,
             record_recent_searches: None,
             record_health: None,
             record_recent_folders: None,

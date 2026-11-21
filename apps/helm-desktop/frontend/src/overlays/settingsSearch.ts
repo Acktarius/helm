@@ -55,6 +55,20 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     keywords: ["pointer", "cursor", "indicator", "border", "outline", "thin", "bar", "underline", "focus"],
   },
   {
+    id: "appearance.selection-style",
+    section: "appearance",
+    label: "Selected rows",
+    description: "How marked rows are highlighted in file panes.",
+    keywords: ["selection", "selected", "highlight", "fill", "square", "corners", "bar", "minimal"],
+  },
+  {
+    id: "appearance.selection-opacity",
+    section: "appearance",
+    label: "Selection opacity",
+    description: "Strength of the selection highlight fill color.",
+    keywords: ["selection", "selected", "opacity", "transparency", "alpha", "color", "tint"],
+  },
+  {
     id: "keymap.preset",
     section: "keymap",
     label: "Keymap preset",

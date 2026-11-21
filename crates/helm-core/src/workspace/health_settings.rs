@@ -29,6 +29,8 @@ pub(super) fn merge(settings: &mut Settings, command: Command) -> Result<()> {
         density,
         icon_size,
         cursor_style,
+        selection_style,
+        selection_opacity,
         confirm_trash,
         record_recent_searches,
         record_recent_folders,
@@ -114,6 +116,16 @@ pub(super) fn merge(settings: &mut Settings, command: Command) -> Result<()> {
     if let Some(cursor_style) = cursor_style {
         settings.ui.cursor_style =
             crate::settings::CursorStyleChoice::parse(&cursor_style).map_err(CoreError::from)?;
+    }
+    if let Some(selection_style) = selection_style {
+        settings.ui.selection_style =
+            crate::settings::SelectionStyleChoice::parse(&selection_style)
+                .map_err(CoreError::from)?;
+    }
+    if let Some(selection_opacity) = selection_opacity {
+        settings.ui.selection_opacity =
+            crate::settings::validate_selection_opacity(selection_opacity)
+                .map_err(CoreError::from)?;
     }
     if let Some(confirm_trash) = confirm_trash {
         settings.safety.confirm_trash = confirm_trash;

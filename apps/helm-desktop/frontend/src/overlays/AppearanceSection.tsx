@@ -14,7 +14,18 @@
  */
 import { createSignal, For, onMount, Show } from "solid-js";
 
-import type { CursorStyleChoice, DensityChoice, IconSizeChoice, ThemeChoice } from "../generated/api";
+import type {
+  CursorStyleChoice,
+  DensityChoice,
+  IconSizeChoice,
+  SelectionStyleChoice,
+  ThemeChoice,
+} from "../generated/api";
+import {
+  applySelectionOpacity,
+  SELECTION_OPACITY_MAX,
+  SELECTION_OPACITY_MIN,
+} from "../theme";
 import { clampChoiceIndex } from "./setting-controls";
 import {
   CURSOR_STYLE_OPTIONS,
@@ -26,10 +37,16 @@ import {
   loadCursorStyle,
   loadDensity,
   loadIconSize,
+  loadSelectionOpacity,
+  loadSelectionStyle,
   loadTheme,
   selectCursorStyle,
   selectDensity,
   selectIconSize,
+  SELECTION_STYLE_OPTIONS,
+  SelectionStyleListController,
+  selectSelectionOpacity,
+  selectSelectionStyle,
   selectTheme,
   THEME_OPTIONS,
   ThemeListController,
@@ -49,6 +66,8 @@ const DENSITY_SEGMENT_IDS = ["compact", "default", "comfortable"] as const;
 const ICON_SIZE_SEGMENT_IDS = ["small", "medium", "large"] as const;
 /** Segment order for active row indicator style. */
 const CURSOR_STYLE_SEGMENT_IDS = ["outline", "thin", "bar", "underline"] as const;
+/** Segment order for selected row visual style. */
+const SELECTION_STYLE_SEGMENT_IDS = ["fill", "square", "bar", "minimal"] as const;
 
 export interface AppearanceSectionProps {
   trackWrite?: <A extends unknown[], R>(write: (...args: A) => Promise<R>) => (...args: A) => Promise<R>;
@@ -68,6 +87,12 @@ export function AppearanceSection(props: AppearanceSectionProps) {
   const [cursorStyle, setCursorStyle] = createSignal<CursorStyleChoice | null>(null);
   const [cursorStyleHighlightIndex, setCursorStyleHighlightIndex] = createSignal(0);
   const [cursorStyleError, setCursorStyleError] = createSignal<string | null>(null);
+  const [selectionStyle, setSelectionStyle] = createSignal<SelectionStyleChoice | null>(null);
+  const [selectionStyleHighlightIndex, setSelectionStyleHighlightIndex] = createSignal(0);
+  const [selectionStyleError, setSelectionStyleError] = createSignal<string | null>(null);
+  const [selectionOpacity, setSelectionOpacity] = createSignal<number | null>(null);
+  const [selectionOpacityError, setSelectionOpacityError] = createSignal<string | null>(null);
+  let selectionOpacityWriteId = 0;
 
   const track = <A extends unknown[], R>(write: (...args: A) => Promise<R>) =>
     props.trackWrite ? props.trackWrite(write) : write;
@@ -111,6 +136,42 @@ export function AppearanceSection(props: AppearanceSectionProps) {
     track(selectCursorStyle),
   );
 
+  const selectionStyleController = new SelectionStyleListController(
+    {
+      onHighlightChange: setSelectionStyleHighlightIndex,
+      onSelectionStyleApplied: setSelectionStyle,
+      onError: setSelectionStyleError,
+    },
+    track(selectSelectionStyle),
+  );
+
+  const persistSelectionOpacity = track(selectSelectionOpacity);
+
+  function previewSelectionOpacity(next: number) {
+    setSelectionOpacityError(null);
+    setSelectionOpacity(next);
+    applySelectionOpacity(next);
+  }
+
+  function commitSelectionOpacity(next: number) {
+    const previous = selectionOpacity();
+    const writeId = (selectionOpacityWriteId += 1);
+    setSelectionOpacityError(null);
+    void persistSelectionOpacity(next)
+      .then((persisted) => {
+        if (writeId !== selectionOpacityWriteId) return;
+        setSelectionOpacity(persisted);
+      })
+      .catch((err: unknown) => {
+        if (writeId !== selectionOpacityWriteId) return;
+        setSelectionOpacityError(err instanceof Error ? err.message : String(err));
+        if (previous !== null) {
+          setSelectionOpacity(previous);
+          applySelectionOpacity(previous);
+        }
+      });
+  }
+
   onMount(() => {
     // A fresh query on mount, not a signal seeded with a default — the
     // picker must show whatever `Query::Settings` actually holds (F23 /
@@ -153,6 +214,22 @@ export function AppearanceSection(props: AppearanceSectionProps) {
       .catch((err: unknown) => {
         setCursorStyleError(err instanceof Error ? err.message : String(err));
       });
+    // …and for the selected-rows style and opacity pickers.
+    loadSelectionStyle()
+      .then((current) => {
+        setSelectionStyle(current);
+        selectionStyleController.initialize(current);
+      })
+      .catch((err: unknown) => {
+        setSelectionStyleError(err instanceof Error ? err.message : String(err));
+      });
+    loadSelectionOpacity()
+      .then((current) => {
+        setSelectionOpacity(current);
+      })
+      .catch((err: unknown) => {
+        setSelectionOpacityError(err instanceof Error ? err.message : String(err));
+      });
   });
 
   function listKeyDownFor(
@@ -160,25 +237,30 @@ export function AppearanceSection(props: AppearanceSectionProps) {
       | ThemeListController
       | DensityListController
       | IconSizeListController
-      | CursorStyleListController,
+      | CursorStyleListController
+      | SelectionStyleListController,
   ) {
     return (event: KeyboardEvent) => {
       const ids =
-        target === cursorStyleController
-          ? CURSOR_STYLE_SEGMENT_IDS
-          : target === iconSizeController
-            ? ICON_SIZE_SEGMENT_IDS
-            : target === densityController
-              ? DENSITY_SEGMENT_IDS
-              : visibleTileIds(moreOpen());
+        target === selectionStyleController
+          ? SELECTION_STYLE_SEGMENT_IDS
+          : target === cursorStyleController
+            ? CURSOR_STYLE_SEGMENT_IDS
+            : target === iconSizeController
+              ? ICON_SIZE_SEGMENT_IDS
+              : target === densityController
+                ? DENSITY_SEGMENT_IDS
+                : visibleTileIds(moreOpen());
       const options =
-        target === cursorStyleController
-          ? CURSOR_STYLE_OPTIONS
-          : target === iconSizeController
-            ? ICON_SIZE_OPTIONS
-            : target === densityController
-              ? DENSITY_OPTIONS
-              : THEME_OPTIONS;
+        target === selectionStyleController
+          ? SELECTION_STYLE_OPTIONS
+          : target === cursorStyleController
+            ? CURSOR_STYLE_OPTIONS
+            : target === iconSizeController
+              ? ICON_SIZE_OPTIONS
+              : target === densityController
+                ? DENSITY_OPTIONS
+                : THEME_OPTIONS;
       const arrow =
         event.key === "ArrowDown" || event.key === "ArrowRight"
           ? 1
@@ -187,10 +269,9 @@ export function AppearanceSection(props: AppearanceSectionProps) {
             : 0;
       if (arrow !== 0) {
         event.preventDefault();
-        // Walk THEME_OPTIONS / DENSITY_OPTIONS / ICON_SIZE_OPTIONS / CURSOR_STYLE_OPTIONS
-        // order, skipping ids the disclosure currently hides. Pictured CSS `order`
-        // is independent; the guarded keyboard spec arrows from stored
-        // `dark` to `light` in THEME_OPTIONS insertion order.
+        // Walk THEME_OPTIONS / DENSITY_OPTIONS / ICON_SIZE_OPTIONS /
+        // CURSOR_STYLE_OPTIONS / SELECTION_STYLE_OPTIONS order, skipping ids
+        // the disclosure currently hides.
         const visible = new Set<string>(ids);
         let next = target.highlightIndex();
         for (let step = 0; step < options.length; step += 1) {
@@ -215,6 +296,7 @@ export function AppearanceSection(props: AppearanceSectionProps) {
   const onDensityListKeyDown = listKeyDownFor(densityController);
   const onIconSizeListKeyDown = listKeyDownFor(iconSizeController);
   const onCursorStyleListKeyDown = listKeyDownFor(cursorStyleController);
+  const onSelectionStyleListKeyDown = listKeyDownFor(selectionStyleController);
 
   function selectThemeId(id: ThemeChoice) {
     const index = THEME_OPTIONS.findIndex((option) => option.id === id);
@@ -399,6 +481,75 @@ export function AppearanceSection(props: AppearanceSectionProps) {
         </Show>
       </div>
       <Show when={cursorStyleError()}>{(text) => <p class="shell-overlay__error">{text()}</p>}</Show>
+      <div class="appearance-choice">
+        <div class="appearance-choice__copy">
+          <p class="appearance-choice__label">Selected rows</p>
+          <p class="appearance-choice__help">Choose how marked rows are highlighted.</p>
+        </div>
+        <Show when={selectionStyle()} fallback={<p class="shell-overlay__loading">Loading…</p>}>
+          <div
+            class="appearance-segmented appearance-segmented--wide"
+            role="radiogroup"
+            aria-label="Selected rows"
+            data-testid="appearance-selection-style-list"
+            data-setting-id="appearance.selection-style"
+            tabIndex={0}
+            aria-activedescendant={`appearance-selection-style-option-${SELECTION_STYLE_OPTIONS[selectionStyleHighlightIndex()]?.id}`}
+            onKeyDown={onSelectionStyleListKeyDown}
+          >
+            <For each={SELECTION_STYLE_OPTIONS}>
+              {(option, index) => (
+                <div
+                  id={`appearance-selection-style-option-${option.id}`}
+                  class="appearance-segment"
+                  classList={{ "appearance-segment--selected": index() === selectionStyleHighlightIndex() }}
+                  style={{ order: String(SELECTION_STYLE_SEGMENT_IDS.indexOf(option.id)) }}
+                  role="radio"
+                  aria-checked={index() === selectionStyleHighlightIndex()}
+                  data-testid={`appearance-selection-style-${option.id}`}
+                  onClick={() => selectionStyleController.select(index())}
+                >
+                  <span class="appearance-segment__label">{option.label}</span>
+                </div>
+              )}
+            </For>
+          </div>
+        </Show>
+      </div>
+      <Show when={selectionStyleError()}>{(text) => <p class="shell-overlay__error">{text()}</p>}</Show>
+      <div class="appearance-choice">
+        <div class="appearance-choice__copy">
+          <label class="appearance-choice__label" for="appearance-selection-opacity-input">
+            Selection opacity
+          </label>
+          <p class="appearance-choice__help">Adjust the selection fill strength.</p>
+        </div>
+        <Show when={selectionOpacity() !== null} fallback={<p class="shell-overlay__loading">Loading…</p>}>
+          <div class="appearance-opacity">
+            <input
+              id="appearance-selection-opacity-input"
+              class="appearance-opacity__slider"
+              type="range"
+              min={SELECTION_OPACITY_MIN}
+              max={SELECTION_OPACITY_MAX}
+              step={5}
+              value={selectionOpacity() ?? SELECTION_OPACITY_MAX}
+              aria-label="Selection opacity"
+              data-testid="appearance-selection-opacity"
+              data-setting-id="appearance.selection-opacity"
+              onInput={(event) => previewSelectionOpacity(Number(event.currentTarget.value))}
+              onChange={(event) => commitSelectionOpacity(Number(event.currentTarget.value))}
+            />
+            <span
+              class="appearance-opacity__value"
+              data-testid="appearance-selection-opacity-value"
+            >
+              {selectionOpacity()}%
+            </span>
+          </div>
+        </Show>
+      </div>
+      <Show when={selectionOpacityError()}>{(text) => <p class="shell-overlay__error">{text()}</p>}</Show>
       <hr class="settings-overlay__divider" />
       <SampleListing />
     </>

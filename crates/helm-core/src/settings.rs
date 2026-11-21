@@ -72,6 +72,13 @@ pub const COLUMN_WIDTH_MIN_PX: u16 = 24;
 /// Widest listing column a user can drag to, in CSS pixels.
 pub const COLUMN_WIDTH_MAX_PX: u16 = 640;
 
+/// Smallest persisted selection fill opacity (percent) that keeps selection visible.
+pub const SELECTION_OPACITY_MIN: u8 = 15;
+/// Largest persisted selection fill opacity (percent — solid `--selection-bg`).
+pub const SELECTION_OPACITY_MAX: u8 = 100;
+/// Default selection fill opacity (percent) when absent from `settings.toml`.
+pub const SELECTION_OPACITY_DEFAULT: u8 = 100;
+
 /// Errors from the settings store — fallible paths never panic.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum SettingsError {
@@ -332,6 +339,48 @@ impl CursorStyleChoice {
     }
 }
 
+/// Selected row visual style for `[ui] selection_style`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SelectionStyleChoice {
+    /// Rounded block fill with joined corners across adjacent selected rows.
+    #[default]
+    Fill,
+    /// Crisp square-cornered block fill with no rounding.
+    Square,
+    /// Soft tinted fill with a left-edge selection accent bar.
+    Bar,
+    /// Minimal highlighted text and checked box without a background fill.
+    Minimal,
+}
+
+impl SelectionStyleChoice {
+    /// TOML form of this selection style.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Fill => "fill",
+            Self::Square => "square",
+            Self::Bar => "bar",
+            Self::Minimal => "minimal",
+        }
+    }
+
+    /// Parse a selection-style string. Unknown values are rejected naming
+    /// `ui.selection_style`.
+    pub fn parse(raw: &str) -> Result<Self, SettingsError> {
+        match raw {
+            "fill" => Ok(Self::Fill),
+            "square" => Ok(Self::Square),
+            "bar" => Ok(Self::Bar),
+            "minimal" => Ok(Self::Minimal),
+            other => Err(SettingsError::InvalidChoice {
+                key: "ui.selection_style".to_owned(),
+                value: other.to_owned(),
+                expected: "fill | square | bar | minimal".to_owned(),
+            }),
+        }
+    }
+}
+
 /// `[ui]` section: presentation and first-run state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiSettings {
@@ -349,6 +398,10 @@ pub struct UiSettings {
     pub icon_size: IconSizeChoice,
     /// Active row indicator (cursor) style; default `outline`.
     pub cursor_style: CursorStyleChoice,
+    /// Selected row visual style; default `fill`.
+    pub selection_style: SelectionStyleChoice,
+    /// Selected row fill opacity in percent (`15..=100`); default `100`.
+    pub selection_opacity: u8,
     /// Listing Ext/Size/Modified widths the user dragged (UX-23); `None`
     /// until the first resize, which leaves the frontend's own defaults.
     pub column_widths: Option<helm_api::ColumnWidths>,
@@ -364,6 +417,8 @@ impl Default for UiSettings {
             density: DensityChoice::Default,
             icon_size: IconSizeChoice::Medium,
             cursor_style: CursorStyleChoice::Outline,
+            selection_style: SelectionStyleChoice::Fill,
+            selection_opacity: SELECTION_OPACITY_DEFAULT,
             column_widths: None,
         }
     }
@@ -747,6 +802,7 @@ impl SettingsStore {
     pub fn save(&self, settings: &Settings) -> Result<(), SettingsError> {
         validate_suggestion_exclusions(&settings.navigation.suggestion_exclusions)?;
         validate_pane_split_percent(i64::from(settings.ui.pane_split_percent))?;
+        validate_selection_opacity(i64::from(settings.ui.selection_opacity))?;
         if let Some(widths) = settings.ui.column_widths {
             validate_column_widths(
                 i64::from(widths.ext),
@@ -775,6 +831,8 @@ impl SettingsStore {
                 density: settings.ui.density.as_str(),
                 icon_size: settings.ui.icon_size.as_str(),
                 cursor_style: settings.ui.cursor_style.as_str(),
+                selection_style: settings.ui.selection_style.as_str(),
+                selection_opacity: settings.ui.selection_opacity,
                 column_widths: settings.ui.column_widths,
             },
             keymap: RawKeymapSettingsOut {
@@ -890,6 +948,10 @@ struct RawUiSettings {
     icon_size: Option<String>,
     #[serde(default)]
     cursor_style: Option<String>,
+    #[serde(default)]
+    selection_style: Option<String>,
+    #[serde(default)]
+    selection_opacity: Option<i64>,
     #[serde(default)]
     column_widths: Option<RawColumnWidths>,
 }
@@ -1007,6 +1069,8 @@ struct RawUiSettingsOut<'a> {
     density: &'a str,
     icon_size: &'a str,
     cursor_style: &'a str,
+    selection_style: &'a str,
+    selection_opacity: u8,
     /// Last: a nested `[ui.column_widths]` table must follow the scalars.
     #[serde(skip_serializing_if = "Option::is_none")]
     column_widths: Option<helm_api::ColumnWidths>,
@@ -1054,6 +1118,21 @@ pub(crate) fn validate_pane_split_percent(value: i64) -> Result<u8, SettingsErro
     let max = i64::from(PANE_SPLIT_MAX_PERCENT);
     let invalid = || SettingsError::InvalidRange {
         key: "ui.pane_split_percent".to_owned(),
+        value,
+        min,
+        max,
+    };
+    if !(min..=max).contains(&value) {
+        return Err(invalid());
+    }
+    u8::try_from(value).map_err(|_| invalid())
+}
+
+pub(crate) fn validate_selection_opacity(value: i64) -> Result<u8, SettingsError> {
+    let min = i64::from(SELECTION_OPACITY_MIN);
+    let max = i64::from(SELECTION_OPACITY_MAX);
+    let invalid = || SettingsError::InvalidRange {
+        key: "ui.selection_opacity".to_owned(),
         value,
         min,
         max,
@@ -1160,6 +1239,16 @@ fn parse_settings_toml(path: &Path, source: &str) -> Result<Settings, SettingsEr
         None => CursorStyleChoice::default(),
     };
 
+    let selection_style = match doc.ui.selection_style {
+        Some(raw) => SelectionStyleChoice::parse(&raw)?,
+        None => SelectionStyleChoice::default(),
+    };
+
+    let selection_opacity = match doc.ui.selection_opacity {
+        Some(raw) => validate_selection_opacity(raw)?,
+        None => SELECTION_OPACITY_DEFAULT,
+    };
+
     let column_widths = match doc.ui.column_widths {
         Some(raw) => Some(validate_column_widths(raw.ext, raw.size, raw.modified)?),
         None => None,
@@ -1175,6 +1264,8 @@ fn parse_settings_toml(path: &Path, source: &str) -> Result<Settings, SettingsEr
             density,
             icon_size,
             cursor_style,
+            selection_style,
+            selection_opacity,
             column_widths,
         },
         keymap: KeymapSettings {
@@ -1517,6 +1608,50 @@ mod tests {
             std::fs::read_to_string(store.path()).expect("file unchanged"),
             before
         );
+    }
+
+    #[test]
+    fn selection_style_and_opacity_default_round_trip_and_validate() {
+        let (_dir, store) = store_with("version = 1\n[ui]\ntheme = \"dark\"\n");
+        let loaded = store.load().expect("absent selection settings default");
+        assert_eq!(loaded.ui.selection_style, SelectionStyleChoice::Fill);
+        assert_eq!(loaded.ui.selection_opacity, SELECTION_OPACITY_DEFAULT);
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = SettingsStore::at(dir.path().join("settings.toml"));
+        for style in [
+            SelectionStyleChoice::Fill,
+            SelectionStyleChoice::Square,
+            SelectionStyleChoice::Bar,
+            SelectionStyleChoice::Minimal,
+        ] {
+            let expected = Settings {
+                ui: UiSettings {
+                    selection_style: style,
+                    selection_opacity: 40,
+                    ..UiSettings::default()
+                },
+                ..Settings::default()
+            };
+            store.save(&expected).expect("save");
+            let on_disk = std::fs::read_to_string(store.path()).expect("read saved file");
+            assert!(on_disk.contains(&format!("selection_style = \"{}\"", style.as_str())));
+            assert!(on_disk.contains("selection_opacity = 40"));
+            assert_eq!(store.load().expect("reload"), expected);
+        }
+
+        let (_bad_style_dir, bad_style) =
+            store_with("version = 1\n[ui]\nselection_style = \"neon\"\n");
+        let err = bad_style.load().expect_err("invalid style must fail");
+        assert!(err.to_string().contains("ui.selection_style"));
+
+        for invalid in [0_i64, 14, 101] {
+            let (_bad_op_dir, bad_op) = store_with(&format!(
+                "version = 1\n[ui]\nselection_opacity = {invalid}\n"
+            ));
+            let err = bad_op.load().expect_err("out-of-range opacity must fail");
+            assert!(err.to_string().contains("ui.selection_opacity"));
+        }
     }
 
     #[test]
@@ -2276,6 +2411,8 @@ mod tests {
                 density: DensityChoice::Default,
                 icon_size: IconSizeChoice::Medium,
                 cursor_style: CursorStyleChoice::Outline,
+                selection_style: SelectionStyleChoice::Fill,
+                selection_opacity: SELECTION_OPACITY_DEFAULT,
                 column_widths: None,
             },
             ..Settings::default()

@@ -1067,6 +1067,15 @@ pub enum Command {
         /// not [`CursorStyleChoice`] — see `preset`'s doc comment.
         #[serde(default)]
         cursor_style: Option<String>,
+        /// `[ui] selection_style` — `fill | square | bar | minimal`. `String`,
+        /// not [`SelectionStyleChoice`] — see `preset`'s doc comment.
+        #[serde(default)]
+        selection_style: Option<String>,
+        /// `[ui] selection_opacity` — `15..=100` percent. Signed `i64` like
+        /// `pane_split_percent` so out-of-range values survive deserialization
+        /// and earn [`ApiErrorKind::SettingsInvalidRange`].
+        #[serde(default)]
+        selection_opacity: Option<i64>,
         /// `[find] record_recent_searches` — record successful `find.start`
         /// submissions in the recent-searches history. `false` also clears
         /// the history (before the setting is saved; a history that cannot
@@ -6187,6 +6196,18 @@ pub struct UiSettingsSnapshot {
     /// input while every newly produced snapshot still carries the value.
     #[serde(default)]
     pub cursor_style: CursorStyleChoice,
+    /// Selected row visual style; default `fill`.
+    ///
+    /// Defaulting this additive field keeps older serialized snapshots valid
+    /// input while every newly produced snapshot still carries the value.
+    #[serde(default)]
+    pub selection_style: SelectionStyleChoice,
+    /// Selected row fill opacity in percent (`15..=100`); default `100`.
+    ///
+    /// Defaulting this additive field keeps older serialized snapshots valid
+    /// input while every newly produced snapshot still carries the value.
+    #[serde(default = "default_selection_opacity")]
+    pub selection_opacity: u8,
     /// Listing column widths the user dragged; absent until the first resize
     /// (frontend defaults apply). Additive and defaulted like the fields above.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -6195,6 +6216,10 @@ pub struct UiSettingsSnapshot {
 
 fn default_pane_split_percent() -> u8 {
     50
+}
+
+fn default_selection_opacity() -> u8 {
+    100
 }
 
 /// The listing's resizable column widths, in CSS pixels (UX-23).
@@ -6277,6 +6302,29 @@ pub enum CursorStyleChoice {
     Bar,
     /// A minimal bottom accent underline.
     Underline,
+}
+
+/// Selected row visual style carried by [`UiSettingsSnapshot`].
+///
+/// Wire-level mirror of `helm_core::SelectionStyleChoice` — see [`SortKey`]'s
+/// doc comment for why this is a distinct type rather than a shared one.
+/// Serialized with the settings file's own spelling (`fill`, `square`, `bar`,
+/// `minimal`).
+///
+/// [`Command::UpdateSettings`] deliberately carries the selection style as a
+/// plain `String` instead — see that variant's doc comment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum SelectionStyleChoice {
+    /// Rounded block fill with joined corners across adjacent selected rows.
+    #[default]
+    Fill,
+    /// Crisp square-cornered block fill with no rounding.
+    Square,
+    /// Soft tinted fill with a left-edge selection accent bar.
+    Bar,
+    /// Minimal highlighted text and checked box without a background fill.
+    Minimal,
 }
 
 /// Keymap preset selection carried by [`KeymapSettingsSnapshot`].
@@ -9166,6 +9214,8 @@ quick_search: None,
                     density: DensityChoice::Default,
                     icon_size: IconSizeChoice::Medium,
                     cursor_style: CursorStyleChoice::Outline,
+                    selection_style: SelectionStyleChoice::Fill,
+                    selection_opacity: 100,
                     column_widths: None,
                 },
                 keymap: KeymapSettingsSnapshot {
@@ -10060,6 +10110,8 @@ quick_search: None,
                 density: None,
                 icon_size: None,
                 cursor_style: None,
+                selection_style: None,
+                selection_opacity: None,
                 record_recent_searches: None,
                 record_health: None,
                 record_recent_folders: None,
@@ -10092,6 +10144,8 @@ quick_search: None,
             density: None,
             icon_size: None,
             cursor_style: None,
+            selection_style: None,
+            selection_opacity: None,
             record_recent_searches: None,
             record_health: None,
             record_recent_folders: None,
@@ -10171,6 +10225,8 @@ quick_search: None,
             density: None,
             icon_size: None,
             cursor_style: None,
+            selection_style: None,
+            selection_opacity: None,
             record_recent_searches: None,
             record_health: None,
             record_recent_folders: None,
@@ -10325,6 +10381,8 @@ quick_search: None,
             density: None,
             icon_size: None,
             cursor_style: None,
+            selection_style: None,
+            selection_opacity: None,
             record_recent_searches: None,
             record_health: None,
             record_recent_folders: None,
@@ -10352,6 +10410,8 @@ quick_search: None,
             density: DensityChoice::Default,
             icon_size: IconSizeChoice::Medium,
             cursor_style: CursorStyleChoice::Outline,
+            selection_style: SelectionStyleChoice::Fill,
+            selection_opacity: 100,
             column_widths: None,
         };
         let value = serde_json::to_value(&ui).expect("serialize snapshot");
@@ -10389,6 +10449,8 @@ quick_search: None,
                 density: DensityChoice::Default,
                 icon_size: IconSizeChoice::Medium,
                 cursor_style: CursorStyleChoice::Outline,
+                selection_style: SelectionStyleChoice::Fill,
+                selection_opacity: 100,
                 column_widths: None,
             },
             keymap: KeymapSettingsSnapshot {
@@ -10448,6 +10510,8 @@ quick_search: None,
                 density: DensityChoice::Default,
                 icon_size: IconSizeChoice::Medium,
                 cursor_style: CursorStyleChoice::Outline,
+                selection_style: SelectionStyleChoice::Fill,
+                selection_opacity: 100,
                 column_widths: None,
             },
             keymap: KeymapSettingsSnapshot {
