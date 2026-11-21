@@ -51,6 +51,7 @@ import {
   discoveryPresentation,
   type CatalogueControllerDeps,
   nearbyFooter,
+  prefersSignInAction,
   resolveCatalogueCursor,
   shareRowAriaLabel,
   shareRowState,
@@ -60,6 +61,7 @@ import {
   type CatalogueActivation,
   type CatalogueProjection,
 } from "./cataloguePanel";
+import { signInToSmbServer, type SmbSignInOutcome } from "./smbSignIn";
 
 export interface CataloguePanelProps {
   /** The tab's typed route: `network` or `server`. */
@@ -69,6 +71,8 @@ export interface CataloguePanelProps {
   queryCore?: CatalogueControllerDeps["queryCore"];
   readOutcomes?: CatalogueControllerDeps["readOutcomes"];
   wait?: CatalogueControllerDeps["wait"];
+  /** Injectable OS SMB sign-in trigger for rendered-DOM tests. */
+  signInServer?: (host: string) => Promise<SmbSignInOutcome>;
   /** Bumped by `Event::LocationsChanged`; catalogue facts are re-read on it. */
   revision: number;
   commandGateway: CoreCommandGateway;
@@ -126,6 +130,7 @@ export function CataloguePanel(props: CataloguePanelProps) {
   /** The partial-discovery error list — a different thing from a row's details. */
   const [errorsOpen, setErrorsOpen] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
+  const [signingIn, setSigningIn] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [notice, setNotice] = createSignal<string | null>(null);
   const [draftFilter, setDraftFilter] = createSignal<string | null>(null);
@@ -133,6 +138,30 @@ export function CataloguePanel(props: CataloguePanelProps) {
   /** The saved record a row asked to forget; nothing goes until confirmed. */
   const [forgetTarget, setForgetTarget] = createSignal<{ id: string; nickname: string; rowId: string } | null>(null);
   let forgetButton: HTMLButtonElement | undefined;
+
+  async function signInCurrentServer(): Promise<void> {
+    const host = serverHost();
+    if (!host || signingIn()) return;
+    setSigningIn(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const outcome = await (props.signInServer ?? signInToSmbServer)(host);
+      if (outcome === "authenticated") {
+        const current = server();
+        if (current) {
+          await controller.browseShares(current);
+          await reload();
+        }
+      } else if (outcome === "handed_off") {
+        setNotice("Sign in using the OS window, then choose Try again.");
+      }
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSigningIn(false);
+    }
+  }
   let root: HTMLDivElement | undefined;
   let returnFocusId: string | null = null;
   /**
@@ -764,6 +793,15 @@ export function CataloguePanel(props: CataloguePanelProps) {
               <button
                 type="button"
                 class="catalogue__tool"
+                data-testid="catalogue-server-signin"
+                disabled={signingIn()}
+                onClick={() => void signInCurrentServer()}
+              >
+                {signingIn() ? "Signing in…" : "Sign in…"}
+              </button>
+              <button
+                type="button"
+                class="catalogue__tool"
                 data-testid="catalogue-manual-share"
                 onClick={() => props.onNetworkLocation({
                   type: "smb", host: route().host, share: "", intent: "connect", focusField: "share",
@@ -837,22 +875,40 @@ export function CataloguePanel(props: CataloguePanelProps) {
         <Show when={props.route.kind === "server"}>
           <>
               <Show when={shareView().error}>
-                {(text) => (
-                  <div class="catalogue__notice catalogue__notice--attention" role="alert">
-                    <svg viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true"><path d={phosphorPaths.warning} /></svg>
-                    <span>{text()}</span>
-                    <button type="button" class="catalogue__tool catalogue__tool--primary" data-testid="catalogue-share-retry"
-                      onClick={() => { const current = server(); if (current) void controller.browseShares(current).then(reload).catch(fail); }}>
-                      Try again
-                    </button>
-                    <button type="button" class="catalogue__tool" data-testid="catalogue-error-manual-share"
-                      onClick={() => props.onNetworkLocation({
-                        type: "smb", host: serverHost() ?? "", share: "", intent: "connect", focusField: "share",
-                      })}>
-                      Enter share…
-                    </button>
-                  </div>
-                )}
+                {(text) => {
+                  const promoteSignIn = () => prefersSignInAction(text());
+                  return (
+                    <div class="catalogue__notice catalogue__notice--attention" role="alert">
+                      <svg viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true"><path d={phosphorPaths.warning} /></svg>
+                      <span>{text()}</span>
+                      <button
+                        type="button"
+                        class="catalogue__tool"
+                        classList={{ "catalogue__tool--primary": promoteSignIn() }}
+                        data-testid="catalogue-error-signin"
+                        disabled={signingIn()}
+                        onClick={() => void signInCurrentServer()}
+                      >
+                        {signingIn() ? "Signing in…" : "Sign in…"}
+                      </button>
+                      <button
+                        type="button"
+                        class="catalogue__tool"
+                        classList={{ "catalogue__tool--primary": !promoteSignIn() }}
+                        data-testid="catalogue-share-retry"
+                        onClick={() => { const current = server(); if (current) void controller.browseShares(current).then(reload).catch(fail); }}
+                      >
+                        Try again
+                      </button>
+                      <button type="button" class="catalogue__tool" data-testid="catalogue-error-manual-share"
+                        onClick={() => props.onNetworkLocation({
+                          type: "smb", host: serverHost() ?? "", share: "", intent: "connect", focusField: "share",
+                        })}>
+                        Enter share…
+                      </button>
+                    </div>
+                  );
+                }}
               </Show>
               <Show when={shareView().pending}>
                 <p class="catalogue__status" role="status">Loading shares… Known shares remain available.</p>

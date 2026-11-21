@@ -286,6 +286,82 @@ impl SmbCapability {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SmbSignInOutcome {
+    /// The OS established an authenticated SMB session directly (Windows).
+    Authenticated,
+    /// The OS opened its own sign-in handler asynchronously (macOS / Linux).
+    HandedOff,
+    /// The user dismissed the OS sign-in prompt.
+    Cancelled,
+}
+
+/// Canonical Windows UNC IPC$ target (`\\<host>\IPC$`) for interactive SMB
+/// server authentication. Rejects unsafe hosts, credentials, and subpaths.
+pub fn smb_server_unc_ipc(host: &str) -> Result<String, SmbNetworkError> {
+    let plan = plan_smb_mount_for(SmbMountOs::Windows, host, "IPC$")
+        .map_err(|_| SmbNetworkError::InvalidData)?;
+    plan.invoke
+        .get(1)
+        .cloned()
+        .ok_or(SmbNetworkError::InvalidData)
+}
+
+/// Canonical credential-free SMB server URL (`smb://<host>/`) for OS handoff.
+pub fn smb_server_url(host: &str) -> Result<String, SmbNetworkError> {
+    let plan = plan_smb_mount_for(SmbMountOs::Linux, host, "validation")
+        .map_err(|_| SmbNetworkError::InvalidData)?;
+    let prefix = plan
+        .url
+        .strip_suffix("validation")
+        .ok_or(SmbNetworkError::InvalidData)?;
+    Ok(prefix.to_owned())
+}
+
+/// Prompt the operating system to sign in to an SMB server so subsequent share
+/// browsing and mounts can use the OS-managed session and Credential Manager.
+/// Helm never sees or stores SMB credentials.
+pub fn sign_in_server(host: &str, owner_hwnd: isize) -> Result<SmbSignInOutcome, SmbNetworkError> {
+    validated_identity(host, "validation")?;
+    #[cfg(target_os = "windows")]
+    {
+        windows::sign_in(host, owner_hwnd)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = owner_hwnd;
+        let url = smb_server_url(host)?;
+        std::process::Command::new("open")
+            .arg(url)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|_| SmbNetworkError::Failed)?;
+        Ok(SmbSignInOutcome::HandedOff)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = owner_hwnd;
+        let url = smb_server_url(host)?;
+        std::process::Command::new("xdg-open")
+            .arg(url)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|_| SmbNetworkError::Failed)?;
+        Ok(SmbSignInOutcome::HandedOff)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    {
+        let _ = owner_hwnd;
+        Err(SmbNetworkError::Unsupported {
+            reason: "OS SMB sign-in is unavailable".into(),
+        })
+    }
+}
+
 /// Production OS service; construction does not enumerate or authenticate.
 #[derive(Default)]
 pub struct OsSmbNetwork {

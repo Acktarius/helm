@@ -330,6 +330,13 @@
       "column": 32
     },
     {
+      "file": "panel/smbSignIn.ts",
+      "local": "invoke",
+      "command": "smb_server_sign_in",
+      "line": 11,
+      "column": 10
+    },
+    {
       "file": "quickview-autorun.ts",
       "local": "invoke",
       "command": "quick_view_autorun_requested",

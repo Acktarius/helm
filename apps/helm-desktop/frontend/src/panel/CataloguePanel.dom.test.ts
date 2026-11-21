@@ -92,6 +92,7 @@ function mountPanel(options: {
   browseError?: string;
   /** Core has never listed this server's shares. */
   neverBrowsed?: boolean;
+  signInServer?: (host: string) => Promise<"authenticated" | "handed_off" | "cancelled">;
 }): Mounted {
   const commands: Command[] = [];
   // The shell's own route, as core would report it back through `Workspace`.
@@ -138,6 +139,7 @@ function mountPanel(options: {
     queryCore,
     readOutcomes: async () => options.outcomes ?? [],
     wait: async () => undefined,
+    signInServer: options.signInServer,
     onBack: () => undefined,
     onNetworkLocation: () => undefined,
     onChooseMount: () => undefined,
@@ -762,6 +764,53 @@ describe("keyboard activation of the Actions button", () => {
     trigger.dispatchEvent(event);
     await settle();
     expect(event.defaultPrevented).toBe(false);
+    expect(panel.commands).toEqual([]);
+  });
+});
+
+describe("direct SMB server sign-in", () => {
+  it("promotes Sign in… on permission errors and automatically re-browses shares after authenticating", async () => {
+    const signedInHosts: string[] = [];
+    const panel = mountPanel({
+      route: { kind: "server", host: "atheneum.local", filter: "", cursor: null },
+      browseError: "The OS denied permission to this share operation",
+      signInServer: async (host) => {
+        signedInHosts.push(host);
+        return "authenticated";
+      },
+    });
+    await settle();
+
+    const errorSignIn = panel.host.querySelector<HTMLButtonElement>('[data-testid="catalogue-error-signin"]')!;
+    expect(errorSignIn).not.toBeNull();
+    expect(errorSignIn.classList.contains("catalogue__tool--primary")).toBe(true);
+    expect(panel.host.querySelector('[data-testid="catalogue-server-signin"]')).not.toBeNull();
+
+    errorSignIn.click();
+    await settle();
+
+    expect(signedInHosts).toEqual(["atheneum.local"]);
+    expect(
+      panel.commands.some(
+        (command) =>
+          typeof command !== "string" &&
+          "Execute" in command &&
+          command.Execute.id === "locations.browse_shares",
+      ),
+    ).toBe(true);
+  });
+
+  it("stays quiet when the user cancels the OS sign-in dialog", async () => {
+    const panel = mountPanel({
+      route: { kind: "server", host: "atheneum.local", filter: "", cursor: null },
+      signInServer: async () => "cancelled",
+    });
+    await settle();
+
+    panel.host.querySelector<HTMLButtonElement>('[data-testid="catalogue-server-signin"]')!.click();
+    await settle();
+
+    expect(panel.host.querySelector(".catalogue__error")).toBeNull();
     expect(panel.commands).toEqual([]);
   });
 });

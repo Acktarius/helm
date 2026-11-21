@@ -39,8 +39,22 @@ import {
 import { openSmbMountAssistance, type SmbOpenOutcomeRead } from "../overlays/smbMount";
 import type { ProviderKind } from "../generated/api";
 
-/** Bounded browse budget reused from the existing Places browser contract. */
-export const CATALOGUE_BROWSE_TIMEOUT_MS = 5000;
+/** Bound passed to explicit share enumeration (`locations.browse_shares`).
+ *  Matches core/platform `SmbRequest::default()` (15 s) so cold `.local` mDNS
+ *  lookups on Windows finish instead of timing out before returning auth errors. */
+export const CATALOGUE_BROWSE_TIMEOUT_MS = 15_000;
+
+/** Whether a server share-browse error is likely resolved by OS sign-in, so
+ *  the error banner promotes `Sign in…` as the primary action. */
+export function prefersSignInAction(error: string | null): boolean {
+  if (!error) return false;
+  const lower = error.toLowerCase();
+  return (
+    lower.includes("sign in") ||
+    lower.includes("denied permission") ||
+    lower.includes("access is denied")
+  );
+}
 
 export type CatalogueTone = "connected" | "idle" | "nearby" | "seen" | "attention";
 

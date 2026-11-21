@@ -127,6 +127,47 @@ fn windows_capabilities_and_native_errors_preserve_exact_scope() {
     );
     assert_eq!(windows::map_status(5), SmbNetworkError::PermissionDenied);
     assert_eq!(windows::map_status(2401), SmbNetworkError::Busy);
+    assert_eq!(
+        windows::map_sign_in_status(0),
+        Ok(SmbSignInOutcome::Authenticated)
+    );
+    assert_eq!(
+        windows::map_sign_in_status(1223),
+        Ok(SmbSignInOutcome::Cancelled)
+    );
+    assert_eq!(
+        windows::map_sign_in_status(1326),
+        Err(SmbNetworkError::AuthenticationRequired)
+    );
+    assert_eq!(
+        windows::map_sign_in_status(5),
+        Err(SmbNetworkError::PermissionDenied)
+    );
+}
+
+#[test]
+fn smb_server_sign_in_targets_validate_hosts_strictly() {
+    assert_eq!(
+        smb_server_unc_ipc("atheneum.local").unwrap(),
+        r"\\atheneum.local\IPC$"
+    );
+    assert_eq!(
+        smb_server_unc_ipc("192.0.2.17").unwrap(),
+        r"\\192.0.2.17\IPC$"
+    );
+    assert_eq!(
+        smb_server_url("atheneum.local").unwrap(),
+        "smb://atheneum.local/"
+    );
+    for bad in [
+        "",
+        "user@atheneum.local",
+        "atheneum.local/share",
+        "bad host",
+    ] {
+        assert_eq!(smb_server_unc_ipc(bad), Err(SmbNetworkError::InvalidData));
+        assert_eq!(smb_server_url(bad), Err(SmbNetworkError::InvalidData));
+    }
 }
 
 #[cfg(unix)]

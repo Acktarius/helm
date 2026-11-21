@@ -60,6 +60,7 @@ mod queue_loop;
 pub mod saved_searches_file;
 pub mod session_file;
 pub mod settings_file;
+mod smb_signin;
 mod state;
 pub mod suggestions_file;
 #[cfg(test)]
@@ -242,6 +243,7 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
             drag_drop::drag_finish,
             file_properties::show_system_properties,
             file_type_icons::resolve_file_type_icons,
+            smb_signin::smb_server_sign_in,
             bridge::run_query,
             bridge::queue_status,
             bridge::config_diagnostics,

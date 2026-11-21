@@ -28,10 +28,34 @@ pub(super) fn map_status(status: u32) -> SmbNetworkError {
     }
 }
 
+pub(super) fn map_sign_in_status(status: u32) -> Result<SmbSignInOutcome, SmbNetworkError> {
+    match status {
+        0 => Ok(SmbSignInOutcome::Authenticated),
+        1223 => Ok(SmbSignInOutcome::Cancelled),
+        other => Err(map_status(other)),
+    }
+}
+
 #[cfg(target_os = "windows")]
 mod native {
     use super::*;
     use std::{ptr, sync::OnceLock};
+    const CONNECT_INTERACTIVE: u32 = 0x0000_0008;
+    const CONNECT_PROMPT: u32 = 0x0000_0010;
+    const RESOURCETYPE_ANY: u32 = 0x0000_0000;
+
+    #[repr(C)]
+    struct NetResourceW {
+        scope: u32,
+        kind: u32,
+        display_type: u32,
+        usage: u32,
+        local_name: *mut u16,
+        remote_name: *mut u16,
+        comment: *mut u16,
+        provider: *mut u16,
+    }
+
     #[repr(C)]
     struct ShareInfo1 {
         name: *const u16,
@@ -54,6 +78,13 @@ mod native {
     }
     #[link(name = "mpr")]
     extern "system" {
+        fn WNetAddConnection3W(
+            hwnd_owner: isize,
+            net_resource: *const NetResourceW,
+            password: *const u16,
+            user_name: *const u16,
+            flags: u32,
+        ) -> u32;
         fn WNetGetConnectionW(local: *const u16, remote: *mut u16, length: *mut u32) -> u32;
         fn WNetCancelConnection2W(name: *const u16, flags: u32, force: i32) -> u32;
     }
@@ -224,6 +255,41 @@ mod native {
             Ok(())
         })
     }
+
+    pub(crate) fn sign_in(
+        host: &str,
+        owner_hwnd: isize,
+    ) -> Result<SmbSignInOutcome, SmbNetworkError> {
+        let remote_unc = smb_server_unc_ipc(host)?;
+        let mut remote = wide(&remote_unc);
+        // Clear any stale IPC$ session to this host (best-effort) so switching
+        // credentials does not hit ERROR_SESSION_CREDENTIAL_CONFLICT (1219).
+        unsafe {
+            let _ = WNetCancelConnection2W(remote.as_ptr(), 0, 0);
+        }
+        let resource = NetResourceW {
+            scope: 0,
+            kind: RESOURCETYPE_ANY,
+            display_type: 0,
+            usage: 0,
+            local_name: ptr::null_mut(),
+            remote_name: remote.as_mut_ptr(),
+            comment: ptr::null_mut(),
+            provider: ptr::null_mut(),
+        };
+        // SAFETY: `resource` holds valid null-terminated UTF-16 `remote_name`
+        // for the full duration of the synchronous Windows Security prompt.
+        let status = unsafe {
+            WNetAddConnection3W(
+                owner_hwnd,
+                &resource,
+                ptr::null(),
+                ptr::null(),
+                CONNECT_INTERACTIVE | CONNECT_PROMPT,
+            )
+        };
+        map_sign_in_status(status)
+    }
 }
 #[cfg(target_os = "windows")]
-pub(super) use native::{browse, disconnect};
+pub(super) use native::{browse, disconnect, sign_in};
