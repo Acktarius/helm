@@ -3267,6 +3267,9 @@ fn apply_watch_batch(
 
     {
         let mut table = lock_or_recover(&shared.table);
+        // A folder whose computed size is current and whose re-stat changed
+        // nothing listed keeps its row as is (UX-04).
+        upserts.retain(|entry| !table.keeps_computed_dir_size(entry));
         if use_targeted {
             for name in &removals {
                 table.remove_by_name_sorted(name);
@@ -4887,6 +4890,60 @@ mod tests {
                 session.len(),
                 1,
                 "modified entry must update in place, not duplicate"
+            );
+        }
+
+        /// UX-04 (native check on Windows, 2026-11-21): the `Space` size walk
+        /// itself makes the parent watcher report `Modified` for the folder
+        /// it just walked. The re-stat shows nothing a listing shows has
+        /// changed, so the computed total must survive it — it used to land
+        /// and be reverted ~70 ms later, leaving the Size column at "—".
+        #[test]
+        fn metadata_only_modified_keeps_a_computed_directory_size() {
+            let path = VPath::parse("/docs").expect("path");
+            let fixture = || {
+                FakeVfs::builder()
+                    .dir("/docs")
+                    .dir("/docs/photos")
+                    .file("/docs/photos/a.jpg", 5)
+                    .build()
+            };
+            let (provider, script) = two_phase(fixture(), fixture(), &path);
+            let clock = LocalTestClock::new();
+            let session =
+                ListingSession::open_with_watch(provider, path.clone(), Arc::new(clock.clone()))
+                    .expect("open_with_watch must succeed");
+            assert!(
+                wait_for(|| session.is_complete(), POLL_TIMEOUT),
+                "initial enumeration never completed"
+            );
+            let photos = session.id_at(0).expect("photos at index 0");
+            session.directory_size_handle().apply(photos, 4242);
+            let computed = |session: &ListingSession| {
+                session
+                    .query_window(0, u32::MAX)
+                    .rows
+                    .into_iter()
+                    .find(|r| r.name == "photos")
+                    .map(|r| (r.size, r.dir_size_computed))
+            };
+            assert_eq!(computed(&session), Some((4242, true)));
+            let generation = session.generation();
+
+            script.emit(WatchEvent {
+                path: VPath::parse("/docs/photos").expect("path"),
+                kind: WatchEventKind::Modified,
+            });
+            settle_then_advance_past_debounce(&session, &clock, 1);
+            assert!(
+                wait_for(|| session.generation() > generation, POLL_TIMEOUT),
+                "the watch batch never landed"
+            );
+
+            assert_eq!(
+                computed(&session),
+                Some((4242, true)),
+                "a re-stat that changes nothing listed must keep the computed size"
             );
         }
 

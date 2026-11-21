@@ -1224,6 +1224,30 @@ impl ListingTable {
         self.rebuild_view();
     }
 
+    /// True when `entry` re-stats a directory row that carries a computed
+    /// recursive size (`select.toggle_size`) and nothing the listing shows
+    /// has changed: same object, same flags, same mtime. The watch-patch path
+    /// skips such an upsert so the total survives (UX-04: on Windows the size
+    /// walk itself makes the parent watcher report the folder as modified).
+    /// A real content change moves the folder's mtime and still re-inserts.
+    pub(crate) fn keeps_computed_dir_size(&self, entry: &DirEntry) -> bool {
+        let Some(idx) = self
+            .columns
+            .raw_names
+            .iter()
+            .zip(&self.columns.occupied)
+            .position(|(name, occupied)| *occupied && *name == entry.name)
+        else {
+            return false;
+        };
+        let flags = EntryFlags::from(&entry.metadata);
+        flags.is_dir()
+            && self.columns.flags.get(idx) == Some(&flags)
+            && self.columns.size_cached.get(idx) == Some(&true)
+            && self.columns.mtimes.get(idx) == Some(&entry.metadata.mtime)
+            && self.same_object(EntryId(idx as u32), &entry.metadata)
+    }
+
     fn same_object(&self, id: EntryId, metadata: &Metadata) -> bool {
         let i = id.index();
         let kind_kept = self

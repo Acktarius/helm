@@ -80,6 +80,11 @@ reassigned (navigation or Rescan), consistent with selection reset rules.
 - **THEN** a later `query_window` for that listing reports the computed
   recursive size on that entry's row with `dir_size_computed = true`
 
+#### Scenario: A metadata-only watch event keeps the cached size
+- **WHEN** a computed size is present and a watch `Modified` for that
+  directory re-stats it with the same object identity, flags and mtime
+- **THEN** the row keeps its computed size with `dir_size_computed = true`
+
 #### Scenario: Navigation drops the cached size
 - **WHEN** a computed size is present and the tab navigates to another
   directory

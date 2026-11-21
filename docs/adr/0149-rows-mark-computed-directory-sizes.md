@@ -49,3 +49,7 @@ for the size.
 
 - A computed total is still not permanent: a watch `Created`/`Modified` for
   the entry re-stats it and clears the flag (documented on `Row::size`).
+  A `Modified` whose re-stat changes nothing the listing shows (same object,
+  flags and mtime) keeps the total: on Windows the size walk itself makes the
+  parent watcher report the folder as modified (UX-04 native check,
+  2026-11-21).
