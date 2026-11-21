@@ -55,6 +55,12 @@ describe("transcribing a key event", () => {
     },
   );
 
+  // UX-29: Ctrl+, opens Settings. Core spells the key `Comma` because a
+  // literal `,` separates chord sequences ("Ctrl+," would not parse).
+  it("names the comma key the way core spells it", () => {
+    expect(chordFromEvent(press(",", { ctrlKey: true }))).toBe("Ctrl+Comma");
+  });
+
   it("names the numeric pad by physical code, not by character", () => {
     // `NumpadAdd` and the `+` above a QWERTY row produce the same `key`, and
     // core binds only the pad one (`select.pattern`).

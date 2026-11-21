@@ -805,8 +805,15 @@ body {
   border-radius: 4px;
 }
 
+/* UX-29: base surface with a band of the theme's selection fill — Dark's
+   muted slate band and Night Helm's saturated one tell the two near-black
+   themes apart where a flat base swatch could not. */
 .toolbar-popover__swatch-pane {
-  background: var(--surface-base);
+  background: linear-gradient(
+    var(--surface-base) 0 40%,
+    var(--selection-bg) 40% 70%,
+    var(--surface-base) 70%
+  );
 }
 
 .toolbar-popover__theme-copy {

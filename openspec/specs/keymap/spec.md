@@ -279,7 +279,7 @@ The shipped desktop/default keymap SHALL bind Ctrl+L to the no-argument UI entry
 - **THEN** it resolves to `ui.path_edit_open` with no arguments
 
 ### Requirement: F1 opens live-keymap Help through core resolution
-The shipped default keymap SHALL bind `F1` to `ui.help_open`, and the binding SHALL be snapshot-guarded with the rest of the default map. Help MUST open only when the active keymap resolves the entered chord to that command; the desktop MUST NOT intercept F1 independently of core resolution.
+The shipped default keymap SHALL bind `F1` to `ui.help_open` and `Ctrl+Comma` (the comma key; a literal `,` is the chord-sequence separator) to `ui.settings_open`, and the bindings SHALL be snapshot-guarded with the rest of the default map. Help MUST open only when the active keymap resolves the entered chord to that command; the desktop MUST NOT intercept F1 independently of core resolution.
 
 #### Scenario: Default F1 resolves to Help
 - **WHEN** the default keymap resolves the F1 chord

@@ -13261,7 +13261,9 @@ expression: rendered
       "type": "null"
     },
     "binding_args_schema": null,
-    "bindings": []
+    "bindings": [
+      "Ctrl+Comma"
+    ]
   },
   {
     "id": "ui.theme_cycle",

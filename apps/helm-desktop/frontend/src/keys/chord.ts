@@ -17,9 +17,9 @@
  *
  * `[Ctrl+][Alt+][Shift+][Meta+]<key>`, matching `helm_core::keymap::chord` exactly —
  * named keys `Tab Enter Backspace Insert Space Delete PgUp PgDn Up Down Left
- * Right Home End F1..F12`, the numeric pad as `Num +` / `Num -` / `Num *`
- * (the space is part of the key name), or a single character normalised to
- * uppercase.
+ * Right Home End F1..F12 Comma`, the numeric pad as `Num +` / `Num -` /
+ * `Num *` (the space is part of the key name), or a single character
+ * normalised to uppercase.
  */
 
 /**
@@ -41,6 +41,8 @@ const DOM_KEY_RENAMES: Readonly<Record<string, string>> = {
   PageDown: "PgDn",
   " ": "Space",
   Spacebar: "Space", // older WebKit
+  // Core spells the comma key `Comma`: a literal `,` is its sequence separator.
+  ",": "Comma",
 };
 
 /**

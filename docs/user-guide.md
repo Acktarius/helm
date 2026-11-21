@@ -24,7 +24,7 @@ cargo run --release -p helm-desktop -- /path/you/want
 Omit the path to open on the current working directory. You get dual panes over
 real directories and an operation queue for file jobs.
 
-There is also a terminal UI (`helm-tui`) for ssh sessions. In it a person can use dual panes, jobs, dialogs, Find, the viewer, quick view, locations, connections, Settings, Help, and Commands. Commands is the palette: `Ctrl+P` opens it, the title is `Commands`, and the query line is `Search:`. Find keeps Escape as cancel. Desktop Escape still hides Find. Settings has no default chord; open it from Commands (`ui.settings_open`). Themes are System, Dark, Daylight (`light`), and Night Helm (`night-helm`). Help is F1, and Unassigned sits directly after Panel. Directory names show one trailing `/`; the size column can still say `<DIR>`. Favorites: `Ctrl+D` opens the picker, and the manager is a separate screen. Quick view paints one Close word (`Ctrl+Q Close`). This guide focuses on the desktop app.
+There is also a terminal UI (`helm-tui`) for ssh sessions. In it a person can use dual panes, jobs, dialogs, Find, the viewer, quick view, locations, connections, Settings, Help, and Commands. Commands is the palette: `Ctrl+P` opens it, the title is `Commands`, and the query line is `Search:`. Find keeps Escape as cancel. Desktop Escape still hides Find. Settings is `Ctrl+,` where the terminal reports that chord, and always reachable from Commands (`ui.settings_open`). Themes are System, Dark, Daylight (`light`), and Night Helm (`night-helm`). Help is F1, and Unassigned sits directly after Panel. Directory names show one trailing `/`; the size column can still say `<DIR>`. Favorites: `Ctrl+D` opens the picker, and the manager is a separate screen. Quick view paints one Close word (`Ctrl+Q Close`). This guide focuses on the desktop app.
 
 ## Navigation
 
@@ -128,7 +128,9 @@ Nothing is decided when the button is drawn.
 and **Find files** is a toolbar button. That matters if you hide the bottom
 shortcut bar: those stay reachable, because they are not in the bar you
 hid. The Settings popover opens Open Settings and Keyboard Help, then four
-named themes (Daylight, Night Helm, System, Dark) and More appearance settings.
+named themes (Daylight, Night Helm, System, Dark), each with a one-line description
+(Night Helm is the navy reference theme; Dark is the original neutral graphite one),
+and More appearance settings. `Ctrl+,` opens Settings directly.
 Cycle Theme remains available from the command palette; it is no longer a row
 in this menu. Every toolbar action is an existing command taking its existing
 route, so the keyboard shortcut for each one is unchanged.

@@ -14,12 +14,20 @@ const MENU_THEME_ORDER = ["light", "night-helm", "system", "dark"] as const;
 
 type ThemeCopy = { label: string; subtitle?: string };
 
-/** Exhaustive over ThemeChoice so a new id is a compile error here, not a missing row. */
+/**
+ * Exhaustive over ThemeChoice so a new id is a compile error here, not a missing row.
+ *
+ * UX-29: Night Helm and Dark are two real themes, not an alias — Night Helm is
+ * measured from the approved navy reference (blue-tinted ink, vivid blue
+ * selection), Dark is Helm's original neutral graphite palette, kept for
+ * existing users (VISUAL-CONTRACT item 4). Their near-black bases looked
+ * identical in the menu, so every row says what it is in one line.
+ */
 const MENU_THEME_COPY: Record<ThemeChoice, ThemeCopy> = {
-  light: { label: "Daylight" },
-  "night-helm": { label: "Night Helm" },
+  light: { label: "Daylight", subtitle: "Bright, light panes" },
+  "night-helm": { label: "Night Helm", subtitle: "Navy ink, vivid blue selection" },
   system: { label: "System", subtitle: "Match your device" },
-  dark: { label: "Dark" },
+  dark: { label: "Dark", subtitle: "Neutral graphite, softer selection" },
 };
 
 export interface MenuThemeOption {

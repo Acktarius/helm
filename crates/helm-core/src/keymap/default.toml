@@ -34,6 +34,12 @@
 chord = "F1"
 command = "ui.help_open"
 
+# Settings: Ctrl+, as in most desktop apps (Total Commander has no settings
+# chord to stay compatible with). `Comma` because `,` separates sequences.
+[[binding]]
+chord = "Ctrl+Comma"
+command = "ui.settings_open"
+
 # --- Panel -------------------------------------------------------------
 [[binding]]
 chord = "Tab"

@@ -20,6 +20,8 @@
 //! `PgUp`, `PgDn`, `Up`, `Down`, `Left`, `Right`, `Home`, `End`, `F1`–`F12`,
 //! and the numeric pad `Num +` / `Num -` / `Num *` (the literal space is
 //! part of the key name, not a modifier separator — see [`parse_key`]).
+//! The comma key is spelled `Comma` (`Ctrl+Comma` opens Settings): a literal
+//! `,` would be read as the sequence separator below.
 //!
 //! A chord *sequence* (for multi-key prefix bindings, Task 4.3) is one or
 //! more chords separated by commas: `"Ctrl+K, Ctrl+S"`. Comma, not space,
@@ -102,6 +104,9 @@ pub struct Chord {
 impl fmt::Display for Key {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            // The sequence separator cannot name a key, so `,` displays
+            // under its name and round-trips through `parse_chord_sequence`.
+            Key::Char(',') => write!(f, "Comma"),
             Key::Char(c) => write!(f, "{c}"),
             Key::Function(n) => write!(f, "F{n}"),
             Key::Tab => write!(f, "Tab"),
@@ -184,6 +189,7 @@ fn parse_key(rest: &str) -> Option<Key> {
         "num +" => Key::NumAdd,
         "num -" => Key::NumSub,
         "num *" => Key::NumMul,
+        "comma" => Key::Char(','),
         _ => {
             if let Some(n) = parse_function_key(&lower) {
                 Key::Function(n)
@@ -283,6 +289,21 @@ pub(crate) fn display_sequence(seq: &[Chord]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// UX-29: `Ctrl+Comma` names the comma key without colliding with the
+    /// sequence separator, displays canonically, and round-trips as a
+    /// one-chord sequence.
+    #[test]
+    fn comma_key_is_named_and_round_trips_through_a_sequence() {
+        let chord: Chord = "ctrl+comma".parse().expect("Ctrl+Comma should parse");
+        assert_eq!(chord.key, Key::Char(','));
+        assert!(chord.modifiers.ctrl);
+        assert_eq!(chord.to_string(), "Ctrl+Comma");
+        let seq = parse_chord_sequence(&display_sequence(&[chord])).expect("round trip");
+        assert_eq!(seq, vec![chord]);
+        // A raw comma is still the separator, never a key.
+        assert!(parse_chord_sequence("Ctrl+,").is_err());
+    }
 
     #[test]
     fn parses_simple_named_key() {

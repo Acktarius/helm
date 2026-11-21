@@ -2228,10 +2228,10 @@ mod tests {
     /// the registered command id the Config UI overlay routes through
     /// (ADR-0051 shape — a successful no-op the shell opens its overlay
     /// after, same precedent as `palette.open`/`nav.history_list`/
-    /// `panel.drive_menu`). `NoArgs`, `Ui` category, and deliberately NO
+    /// `panel.drive_menu`). `NoArgs`, `Ui` category, and no catalog
     /// default binding: Total Commander has no settings chord to be
-    /// compatible with, and palette-reachable is enough for this slice — a
-    /// menu affordance is a later slice's job. Dispatch behavior (succeeds,
+    /// compatible with. The shipped keymap data binds `Ctrl+Comma` to it
+    /// (UX-29, `keymap/default.toml`), which is where bindings belong. Dispatch behavior (succeeds,
     /// mutates nothing) is asserted in `workspace::commands`'s tests.
     #[test]
     fn ui_settings_open_is_enumerable_with_no_args_and_no_default_binding() {

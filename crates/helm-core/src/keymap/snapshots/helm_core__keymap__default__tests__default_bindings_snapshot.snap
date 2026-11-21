@@ -70,6 +70,7 @@ tab.prev -> Ctrl+Shift+Tab
 ui.help_open -> F1
 ui.path_edit_open -> Ctrl+L
 ui.quick_filter_open -> Ctrl+F
+ui.settings_open -> Ctrl+Comma
 view.open -> F3
 view.quick_search_open -> Ctrl+Shift+F
 view.quick_toggle -> Ctrl+Q

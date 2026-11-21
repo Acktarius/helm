@@ -805,7 +805,8 @@ desktop. The legacy full picker can still wait synchronously for up to 10
 seconds; the new menu/chord proof does not establish whole-TUI nonblocking behavior.
 
 The desktop **Config UI is now shipped too** (slice 7-ii) and projects this same core state rather
-than owning any of it: `Ctrl+P` → *Open Settings* (or any chord you bind to `ui.settings_open`)
+than owning any of it: `Ctrl+,` (keymap spelling `Ctrl+Comma`, bound to `ui.settings_open`) or
+`Ctrl+P` → *Open Settings*
 opens a four-section overlay with sidebar search — **Appearance** (principal Daylight /
 Night Helm / System tiles plus **More themes** for Dark, a live sample, applies live and
 persists; **Done** closes),
@@ -3915,7 +3916,7 @@ file, recorded only when `[find] record_recent_searches = true` in `settings.tom
   wider both panes render; below 80 only the active pane renders; below 24×6 a safe resize message
   replaces the shell. Directory names show one trailing `/`. The size column can still say `<DIR>`.
 - `Alt+F1` and `Alt+F2` open locations for the left and right panes.
-- Four semantic terminal themes: System, Dark, Daylight (`light`), and Night Helm (`night-helm`). Settings has no default chord; open it from Commands (`ui.settings_open`). Theme colors supplement
+- Four semantic terminal themes: System, Dark, Daylight (`light`), and Night Helm (`night-helm`). Settings is `Ctrl+,` (`ui.settings_open`) where the terminal reports that chord; otherwise open it from Commands. Theme colors supplement
   textual state markers; they are never the only state signal. On a truecolor terminal, Night
   Helm's RGB roles derive from the refreshed desktop `tokens.css` values (ADR-0099) by a checked
   mapping, so the terminal identity cannot drift from the desktop one; other terminals fall back
@@ -4023,7 +4024,7 @@ file, recorded only when `[find] record_recent_searches = true` in `settings.tom
 - `Ctrl+P` opens Commands, the palette. The title is `Commands` and the query line is `Search:`.
   Type to filter the live command catalog; Up/Down, PgUp/PgDn, Home, and End move the selection;
   Enter runs it through the same route as its key binding; Esc closes. Choose **Open Connection Manager**
-  for saved connections. Settings (`ui.settings_open`) has no default chord; open it from here.
+  for saved connections. Settings (`ui.settings_open`, `Ctrl+,` where the terminal reports it) also opens from here.
 - `F1` opens Help. Unassigned sits directly after Panel.
 - In the connection manager, Up/Down selects a row; `n`/`e` opens the secret-free form;
   `c` connects, `x` disconnects, `o` opens an already connected root, `d` asks before delete,

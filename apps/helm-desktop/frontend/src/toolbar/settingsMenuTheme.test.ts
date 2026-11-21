@@ -68,6 +68,16 @@ describe("MENU_THEME_OPTIONS", () => {
     );
   });
 
+  // UX-29: the two dark themes looked like duplicates; each row now says
+  // what sets it apart.
+  it("describes every theme in one distinct line", () => {
+    const subtitles = MENU_THEME_OPTIONS.map((option) => option.subtitle);
+    expect(subtitles.every((subtitle) => subtitle != null && subtitle.length > 0)).toBe(true);
+    expect(new Set(subtitles).size).toBe(subtitles.length);
+    expect(MENU_THEME_OPTIONS.find((option) => option.id === "night-helm")?.subtitle).toMatch(/navy/i);
+    expect(MENU_THEME_OPTIONS.find((option) => option.id === "dark")?.subtitle).toMatch(/neutral/i);
+  });
+
   it("covers every Appearance theme id", () => {
     expect(menuThemeIdsMatchAppearance()).toBe(true);
     expect(new Set(THEME_OPTIONS.map((option) => option.id))).toEqual(
