@@ -67,6 +67,7 @@ mod test_support;
 mod webkit;
 #[cfg(target_os = "linux")]
 mod window_icon;
+mod window_theme;
 
 pub use e2e_bridge::{bridge_compiled_in, SOCKET_PATH};
 pub use error::ShellError;
@@ -142,6 +143,8 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
         None => ShellState::open(&root)?,
     };
 
+    let initial_theme = bridge::current_theme(&state).unwrap_or(helm_api::ThemeChoice::System);
+
     let builder = tauri::Builder::default()
         .manage(state)
         .manage(acceptance::AcceptanceEventProbe::new(mode, root.clone()))
@@ -151,6 +154,7 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
             drag_drop::setup(app).map_err(std::io::Error::other)?;
             #[cfg(target_os = "linux")]
             window_icon::setup(app)?;
+            window_theme::apply_to_app(app.handle(), initial_theme);
             events::spawn_pump(app.handle().clone());
             favorites_watch::spawn(app.handle().clone());
             match mode {
@@ -287,6 +291,7 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
     // otherwise probe dropped paths and publish unbounded native lists.
     for window in &mut context.config_mut().app.windows {
         window.drag_drop_enabled = false;
+        window.theme = window_theme::native_theme(initial_theme);
     }
     builder
         .run(context)

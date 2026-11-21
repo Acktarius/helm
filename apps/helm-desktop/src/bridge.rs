@@ -536,15 +536,31 @@ fn ask_in_workspace(
     helm_core::handle_query(Some(workspace), registry, keymap, query)
 }
 
+/// Read the currently persisted theme via the ordinary `Query::Settings` path.
+pub(crate) fn current_theme(state: &ShellState) -> Option<helm_api::ThemeChoice> {
+    match ask(state, Query::Settings) {
+        Ok(QueryResult::Settings(snapshot)) => Some(snapshot.ui.theme),
+        _ => None,
+    }
+}
+
 // Tauri runs async commands on its runtime, away from GTK. The bounded OS
 // operation may hold the workspace lock; companion lock-taking reads also
 // run here so they cannot reenter that lock from GTK event processing.
 #[tauri::command]
 pub async fn dispatch_command(
+    app: tauri::AppHandle,
     state: State<'_, ShellState>,
     command: Command,
 ) -> BridgeResult<Option<QueryResult>> {
-    dispatch_async(&state, command).await
+    let may_change_theme = crate::window_theme::command_may_change_theme(&command);
+    let result = dispatch_async(&state, command).await;
+    if result.is_ok() && may_change_theme {
+        if let Some(theme) = current_theme(&state) {
+            crate::window_theme::sync_app(&app, theme);
+        }
+    }
+    result
 }
 
 pub(crate) async fn dispatch_async(
