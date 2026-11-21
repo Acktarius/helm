@@ -116,6 +116,8 @@ pub(crate) fn picker_scoped_rows(bindings: &helm_api::FolderPickerBindings) -> V
         args_schema: serde_json::Value::Null,
         binding_args_schema: None,
         unavailable_reason: None,
+            requires_arguments: false,
+            internal: false,
             favorites_import_sources: Vec::new(),
     })
     .collect()
@@ -623,6 +625,8 @@ mod suggestions_help_tests {
             args_schema: serde_json::json!({}),
             binding_args_schema: None,
             unavailable_reason: None,
+            requires_arguments: false,
+            internal: false,
             favorites_import_sources: Vec::new(),
         }
     }

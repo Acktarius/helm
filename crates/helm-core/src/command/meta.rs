@@ -121,6 +121,10 @@ pub struct CommandMeta {
     /// Why the command cannot run. `None` means the catalog does not mark it
     /// unavailable. The palette copies this onto the wire.
     pub unavailable_reason: Option<&'static str>,
+    /// Protocol plumbing a frontend runs on the user's behalf (a context
+    /// menu's selection token, a connection attempt's stage), never a user
+    /// action on its own. Enumerated like any command; palettes hide it.
+    pub internal: bool,
 }
 
 impl CommandMeta {
@@ -146,6 +150,7 @@ impl CommandMeta {
             default_binding,
             description: None,
             unavailable_reason: None,
+            internal: false,
         }
     }
 
@@ -160,6 +165,13 @@ impl CommandMeta {
     #[must_use]
     pub fn with_unavailable_reason(mut self, reason: &'static str) -> Self {
         self.unavailable_reason = Some(reason);
+        self
+    }
+
+    /// Mark the command as frontend plumbing (see [`Self::internal`]).
+    #[must_use]
+    pub fn internal(mut self) -> Self {
+        self.internal = true;
         self
     }
 

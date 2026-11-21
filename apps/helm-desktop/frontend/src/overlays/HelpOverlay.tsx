@@ -482,19 +482,6 @@ export function HelpOverlay(props: HelpOverlayProps) {
           </div>
 
           <div class="help-overlay__body" ref={bodyRef}>
-            <Show when={pickerRows().length > 0}>
-              <section data-testid="help-picker-shortcuts" aria-label="Favorites and folders picker shortcuts">
-                <h3 class="help-overlay__results-title">Favorites &amp; folders picker</h3>
-                <p class="help-overlay__state-detail">While the picker owns keyboard input.</p>
-                <p class="help-overlay__state-detail">Enter @alias or @alias/sub to preview a saved folder. Tab accepts completion; ./@name opens a literal relative name. Review a changed destination before opening again.</p>
-                <For each={pickerRows()}>{row => <div>
-                  <p class="help-overlay__detail-line">
-                    <span class="help-overlay__command-title">{row.title}</span><Keycaps row={row} />
-                  </p>
-                  <Show when={row.description}>{description => <p class="help-overlay__state-detail">{description()}</p>}</Show>
-                </div>}</For>
-              </section>
-            </Show>
             <Show when={load().kind === "loading"}>
               <div class="help-overlay__state" data-testid="help-loading">
                 <span class="help-overlay__spinner" aria-hidden="true" />
@@ -605,6 +592,26 @@ export function HelpOverlay(props: HelpOverlayProps) {
                   </p>
                 </Show>
               </div>
+            </Show>
+            {/* Picker-scoped keys override the global ones only while the
+                picker owns the keyboard, so they come after the global
+                File / Navigation / Pane shortcuts, in their own section (UX-16). */}
+            <Show when={pickerRows().length > 0}>
+              <section
+                class="help-overlay__group help-overlay__scoped"
+                data-testid="help-picker-shortcuts"
+                aria-labelledby="help-group-picker"
+              >
+                <h4 id="help-group-picker" class="help-overlay__group-title">Favorites &amp; folders picker</h4>
+                <p class="help-overlay__state-detail">While the picker owns keyboard input.</p>
+                <p class="help-overlay__state-detail">Enter @alias or @alias/sub to preview a saved folder. Tab accepts completion; ./@name opens a literal relative name. Review a changed destination before opening again.</p>
+                <For each={pickerRows()}>{row => <div>
+                  <p class="help-overlay__scoped-row">
+                    <span class="help-overlay__command-title">{row.title}</span><Keycaps row={row} />
+                  </p>
+                  <Show when={row.description}>{description => <p class="help-overlay__state-detail">{description()}</p>}</Show>
+                </div>}</For>
+              </section>
             </Show>
           </div>
         </section>

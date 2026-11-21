@@ -1683,8 +1683,11 @@ reconnect/status chrome remains later work.
 
 ## Settings and keymap
 
-**Ctrl+P** opens the command palette (fuzzy search over every command and its
-live chords). From the palette, open **Settings** — a four-section overlay
+**Ctrl+P** opens the command palette (fuzzy search over every command you can
+run from it, with its live chords). With an empty search, commands you ran from
+the palette this session come first, then commands with a shortcut. Internal
+plumbing and commands that need arguments the palette cannot ask for are left
+out; typing a command id still finds a command by id. From the palette, open **Settings** — a four-section overlay
 (Appearance, Keymap, Tools, General) with sidebar search — for theme, keymap
 rebinding, editor/viewer defaults, panel defaults, and trash/delete
 confirmation.

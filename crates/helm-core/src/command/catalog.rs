@@ -447,13 +447,15 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             "Prepare Context Selection",
             Category::Selection,
             None,
-        ),
+        )
+        .internal(),
         CommandMeta::new::<SelectContextValidateArgs>(
             CommandId::new("select.context_validate"),
             "Validate Context Selection",
             Category::Selection,
             None,
-        ),
+        )
+        .internal(),
         // The context menu closed without an action: restore the marks
         // `select.context_prepare` replaced (UX-15c). Same token argument.
         CommandMeta::new::<SelectContextValidateArgs>(
@@ -461,7 +463,8 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             "Release Context Selection",
             Category::Selection,
             None,
-        ),
+        )
+        .internal(),
         CommandMeta::new::<NoArgs>(
             CommandId::new("select.toggle_size"),
             "Toggle Selection and Compute Size",
@@ -572,7 +575,8 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             "Clipboard Cut Offer Lost",
             Category::Panel,
             None,
-        ),
+        )
+        .internal(),
         CommandMeta::new::<ClipboardCaptureArgs>(
             CommandId::new("file.copy_path"),
             "Copy Path to Clipboard",
@@ -809,7 +813,8 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             "List Saved Connections",
             Category::Navigation,
             None,
-        ),
+        )
+        .internal(),
         CommandMeta::new::<ConnectionsSaveArgs>(
             CommandId::new("connections.save"),
             "Save Connection",
@@ -862,43 +867,50 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             "Begin Connection Attempt",
             Category::Navigation,
             None,
-        ),
+        )
+        .internal(),
         CommandMeta::new::<ConnectionAttemptCancelArgs>(
             CommandId::new("connections.attempt.cancel"),
             "Cancel Connection Attempt",
             Category::Navigation,
             None,
-        ),
+        )
+        .internal(),
         CommandMeta::new::<ConnectionAttemptOpenArgs>(
             CommandId::new("connections.attempt.open"),
             "Open Connected Attempt",
             Category::Navigation,
             None,
-        ),
+        )
+        .internal(),
         CommandMeta::new::<ConnectionAttemptRetryArgs>(
             CommandId::new("connections.attempt.retry_save"),
             "Retry Shortcut Save",
             Category::Navigation,
             None,
-        ),
+        )
+        .internal(),
         CommandMeta::new::<ConnectionAttemptKeychainArgs>(
             CommandId::new("connections.attempt.retry_keychain"),
             "Retry Password Storage",
             Category::Navigation,
             None,
-        ),
+        )
+        .internal(),
         CommandMeta::new::<ConnectionAttemptRetryArgs>(
             CommandId::new("connections.attempt.retry_listing"),
             "Retry Folder Listing",
             Category::Navigation,
             None,
-        ),
+        )
+        .internal(),
         CommandMeta::new::<ConnectionAttemptRetryArgs>(
             CommandId::new("connections.attempt.retry_open"),
             "Retry Open Connected Location",
             Category::Navigation,
             None,
-        ),
+        )
+        .internal(),
         // --- Find files (Phase 6) ---------------------------------------
         CommandMeta::new::<FindStartArgs>(
             CommandId::new("find.start"),

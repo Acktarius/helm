@@ -16,6 +16,14 @@ title/id, execute the selected command through the normal execute path, and
 dismiss on Escape or explicit cancel without executing. Workspace chords
 MUST NOT reach the workspace while the palette owns focus.
 
+The palette SHALL omit commands enumerated as `internal` and commands that
+report `requires_arguments` unless the shell collects those arguments in its
+own prompt (inline rename, name, pack or pattern dialogs). With an empty filter
+it SHALL list commands run from the palette this session first (most recent
+first), then bound commands, then the rest; a typed filter keeps core's fuzzy
+rank. Rows show title, category and shortcut; the stable dot-id stays
+searchable but is not displayed.
+
 #### Scenario: Ctrl+P opens the palette
 
 - **WHEN** the user completes the chord bound to `palette.open`
@@ -26,6 +34,12 @@ MUST NOT reach the workspace while the palette owns focus.
 - **WHEN** the user confirms a command in the palette
 - **THEN** that command is executed through the shell's normal execute path
   and the palette dismisses
+
+#### Scenario: Plumbing commands are not offered
+
+- **WHEN** the palette opens with an empty filter
+- **THEN** no `connections.attempt.*` or `select.context_*` command is listed,
+  and no row shows a raw command id
 
 #### Scenario: Escape dismisses without executing
 

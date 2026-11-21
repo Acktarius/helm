@@ -5015,6 +5015,17 @@ pub struct CommandInfo {
     /// unavailable. Suggestion commands carry this until a store is attached.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unavailable_reason: Option<String>,
+    /// True when `null` arguments fail this command's argument check, so a
+    /// generic palette that sends no arguments cannot run it. Frontends hide
+    /// such commands unless they own a prompt that supplies the arguments.
+    /// Absent (false) for every command that runs without arguments.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub requires_arguments: bool,
+    /// Plumbing a frontend runs on the user's behalf (a context menu's
+    /// selection token, a connection attempt's stage) — not a user action on
+    /// its own, so palettes hide it. Absent (false) for user commands.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub internal: bool,
     /// Only the import preview command supplies these five platform checks.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(length(max = 5))]
@@ -7756,6 +7767,8 @@ mod tests {
                 "properties": {"name": {"type": "string"}}
             }),
             unavailable_reason: None,
+            requires_arguments: true,
+            internal: false,
             favorites_import_sources: Vec::new(),
         };
         let value = serde_json::to_value(&info).expect("CommandInfo should serialize");
@@ -7828,6 +7841,8 @@ mod tests {
                 binding_args_schema: None,
                 args_schema: json!({"type": "null"}),
                 unavailable_reason: None,
+                requires_arguments: false,
+                internal: false,
                 favorites_import_sources: Vec::new(),
             },
             // An unbound command: empty, not a one-element list holding an
@@ -7846,6 +7861,8 @@ mod tests {
                     "properties": {"name": {"type": "string"}}
                 }),
                 unavailable_reason: None,
+                requires_arguments: true,
+                internal: false,
                 favorites_import_sources: Vec::new(),
             },
         ];
@@ -8870,6 +8887,8 @@ quick_search: None,
                 args_schema: serde_json::to_value(schemars::schema_for!(HotlistGoCommandArgs))
                     .expect("execution schema"),
                 unavailable_reason: None,
+            requires_arguments: false,
+            internal: false,
             favorites_import_sources: Vec::new(),
             }]),
             query_result_hotlist: QueryResult::Hotlist(favorites_window(vec![{

@@ -11,8 +11,17 @@ vi.mock("../coreCommandGateway", () => ({
   execute: (...args: unknown[]) => executeMock(...args),
 }));
 
-const { clampPaletteIndex, executePaletteCommand, formatPaletteBindings, loadPaletteCommands } =
-  await import("./palette");
+const {
+  clampPaletteIndex,
+  executePaletteCommand,
+  formatPaletteBindings,
+  loadPaletteCommands,
+  paletteCanRun,
+  rankPaletteCommands,
+  recentPaletteIds,
+  recordPaletteUse,
+  resetPaletteRecent,
+} = await import("./palette");
 
 function command(partial: Partial<CommandInfo> & Pick<CommandInfo, "id" | "title">): CommandInfo {
   return {
@@ -24,6 +33,7 @@ function command(partial: Partial<CommandInfo> & Pick<CommandInfo, "id" | "title
 }
 
 beforeEach(() => {
+  resetPaletteRecent();
   queryMock.mockReset();
   executeMock.mockReset();
   executeMock.mockResolvedValue(undefined);
@@ -94,5 +104,54 @@ describe("formatPaletteBindings", () => {
   it("joins multiple bindings and labels unbound commands", () => {
     expect(formatPaletteBindings(["Ctrl+P", "F1"])).toBe("Ctrl+P, F1");
     expect(formatPaletteBindings([])).toBe("unbound");
+  });
+});
+
+describe("UX-16 palette contents and order", () => {
+  it("hides plumbing and commands whose arguments the palette cannot supply", () => {
+    expect(paletteCanRun(command({ id: "select.context_prepare", title: "Prepare", internal: true }))).toBe(false);
+    expect(
+      paletteCanRun(command({ id: "connections.attempt.begin", title: "Begin", requires_arguments: true })),
+    ).toBe(false);
+    expect(paletteCanRun(command({ id: "nav.parent", title: "Parent" }))).toBe(true);
+    // The shell prompts for these arguments, so they stay listed.
+    for (const id of ["file.mkdir", "file.rename", "file.pack", "select.pattern"]) {
+      expect(paletteCanRun(command({ id, title: id, requires_arguments: true }))).toBe(true);
+    }
+  });
+
+  it("drops hidden commands from what the overlay loads", async () => {
+    queryMock.mockResolvedValueOnce({
+      Commands: [
+        command({ id: "connections.attempt.begin", title: "Begin Connection Attempt", requires_arguments: true }),
+        command({ id: "select.context_prepare", title: "Prepare Context Selection", internal: true }),
+        command({ id: "ui.theme_cycle", title: "Cycle Theme" }),
+      ],
+    });
+
+    const loaded = await loadPaletteCommands("");
+
+    expect(loaded.map((c) => c.id)).toEqual(["ui.theme_cycle"]);
+  });
+
+  it("lists recent, then bound, then unbound commands for an empty filter", () => {
+    const commands = [
+      command({ id: "a.unbound", title: "A" }),
+      command({ id: "b.bound", title: "B", bindings: ["F2"] }),
+      command({ id: "c.unbound", title: "C" }),
+      command({ id: "d.bound", title: "D", bindings: ["F3"] }),
+    ];
+    recordPaletteUse("d.bound");
+    recordPaletteUse("c.unbound");
+
+    expect(recentPaletteIds()).toEqual(["c.unbound", "d.bound"]);
+    expect(rankPaletteCommands(commands, "").map((c) => c.id)).toEqual([
+      "c.unbound",
+      "d.bound",
+      "b.bound",
+      "a.unbound",
+    ]);
+    // A typed filter keeps core's fuzzy rank.
+    expect(rankPaletteCommands(commands, "x").map((c) => c.id)).toEqual(commands.map((c) => c.id));
   });
 });

@@ -4052,6 +4052,14 @@ expression: rendered
         "id": {
           "type": "string"
         },
+        "internal": {
+          "description": "Plumbing a frontend runs on the user's behalf (a context menu's selection token, a connection attempt's stage) — not a user action on its own, so palettes hide it. Absent (false) for user commands.",
+          "type": "boolean"
+        },
+        "requires_arguments": {
+          "description": "True when `null` arguments fail this command's argument check, so a generic palette that sends no arguments cannot run it. Frontends hide such commands unless they own a prompt that supplies the arguments. Absent (false) for every command that runs without arguments.",
+          "type": "boolean"
+        },
         "title": {
           "type": "string"
         },

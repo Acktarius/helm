@@ -573,7 +573,7 @@
       "file": "overlays/palette.ts",
       "imported": "execute",
       "local": "execute",
-      "line": 6,
+      "line": 7,
       "column": 10
     },
     {
@@ -1373,7 +1373,7 @@
       "file": "overlays/palette.ts",
       "imported": "execute",
       "local": "execute",
-      "line": 24,
+      "line": 91,
       "column": 9
     },
     {

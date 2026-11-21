@@ -5772,6 +5772,25 @@ img.row__icon {
   font-weight: 600;
 }
 
+/* The picker-scoped section sits after the global groups (UX-16). */
+.help-overlay__scoped {
+  margin-top: var(--space-4);
+}
+
+/* One scoped action per line: title left, keycaps right, both on the same
+   centre line. A block <p> wrapping the flex keycap span pushed the caps to
+   their own line, half a row below the label (UX-16). */
+.help-overlay__scoped-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-height: 32px;
+  margin: 0;
+  padding: var(--space-1) var(--space-2);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
 .help-overlay__commands {
   list-style: none;
   margin: 0;

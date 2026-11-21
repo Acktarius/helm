@@ -2366,6 +2366,13 @@ pub fn commands_snapshot<C>(
             } else {
                 meta.unavailable_reason.map(str::to_owned)
             },
+            // Ask the registry's own argument check, never a second reading
+            // of the schema: `null` is exactly what a generic palette sends.
+            requires_arguments: matches!(
+                registry.validate_args(meta.id.as_str(), &serde_json::Value::Null),
+                Err(CoreError::InvalidArguments { .. })
+            ),
+            internal: meta.internal,
             favorites_import_sources: if meta.id.as_str() == "hotlist.import.preview" {
                 crate::workspace::favorites_interchange_commands::sources()
             } else {
@@ -7044,6 +7051,61 @@ mod dispatch_tests {
             !nav_parent.args_schema.is_null(),
             "even a no-argument command must carry a real (non-null) schema document"
         );
+    }
+
+    /// UX-16 (K4): the palette sends no arguments, so it must learn which
+    /// commands cannot run that way from the registry's own argument check,
+    /// and which null-accepting commands are plumbing from the catalog.
+    #[test]
+    fn query_commands_marks_commands_that_cannot_run_without_arguments() {
+        let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
+        let QueryResult::Commands(commands) =
+            handle_query(None, &registry, &keymap, Query::Commands { query: None })
+                .expect("commands query")
+        else {
+            panic!("expected QueryResult::Commands");
+        };
+        let info = |id: &str| {
+            commands
+                .iter()
+                .find(|c| c.id == id)
+                .unwrap_or_else(|| panic!("{id} must be registered"))
+        };
+        for id in [
+            "connections.attempt.begin",
+            "connections.attempt.retry_open",
+            "select.context_validate",
+            "select.context_release",
+            "cursor.to",
+            "tab.activate",
+        ] {
+            assert!(
+                info(id).requires_arguments,
+                "{id} needs arguments the palette cannot supply"
+            );
+        }
+        for id in [
+            "nav.parent",
+            "file.multi_rename.apply",
+            "hotlist.go",
+            "ui.theme_cycle",
+        ] {
+            assert!(
+                !info(id).requires_arguments,
+                "{id} runs with null arguments"
+            );
+            assert!(!info(id).internal, "{id} is a user command");
+        }
+        // Plumbing that accepts null still must not reach the palette.
+        for id in [
+            "select.context_prepare",
+            "file.clipboard_offer_lost",
+            "connections.list",
+            "connections.attempt.cancel",
+        ] {
+            assert!(info(id).internal, "{id} is frontend plumbing");
+        }
     }
 
     /// The mutation-testing guard for the fifth boundary finding:

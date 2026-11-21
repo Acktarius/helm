@@ -34,6 +34,13 @@ The registry SHALL expose an enumeration of every command with its id, title, ca
 - **WHEN** the registry is enumerated
 - **THEN** each entry reports the chord currently bound to that command, or none when unbound
 
+### Requirement: Enumeration marks commands a palette cannot run
+Each enumerated command SHALL report `requires_arguments` when its own argument check rejects `null` arguments, and `internal` when the catalog marks it as frontend plumbing (context-menu selection tokens, connection-attempt stages, saved-connection listing, clipboard offer loss). Both fields are omitted when false, so older clients decode unchanged. Palettes SHALL hide internal commands and commands requiring arguments they cannot collect.
+
+#### Scenario: Plumbing and argument-only commands are marked
+- **WHEN** the registry is enumerated
+- **THEN** `connections.attempt.begin` and `select.context_release` report `requires_arguments`, `select.context_prepare` reports `internal`, and `nav.parent` reports neither
+
 ### Requirement: Fuzzy matching backs the command palette
 The registry SHALL provide fuzzy matching over command titles and ids, returning ranked results. This is the palette's search backend; palette presentation is out of scope for this capability.
 

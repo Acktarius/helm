@@ -1,6 +1,7 @@
 /**
  * Command palette overlay — fuzzy list from `Query::Commands`, execute on
- * confirm. Native `<dialog>` (same D8 pattern as `IntroOverlay`): every
+ * confirm. Rows show title, category and shortcut; the dot-id stays
+ * searchable (core matches ids first) but is not shown (UX-16). Native `<dialog>` (same D8 pattern as `IntroOverlay`): every
  * dismiss path calls `.close()`; the parent reacts to `onClose`.
  */
 import { createResource, createSignal, For, onMount, Show } from "solid-js";
@@ -12,6 +13,7 @@ import {
   clampPaletteIndex,
   formatPaletteBindings,
   loadPaletteCommands,
+  recordPaletteUse,
 } from "./palette";
 
 export interface PaletteOverlayProps {
@@ -65,6 +67,7 @@ export function PaletteOverlay(props: PaletteOverlayProps) {
     const id = confirmedId;
     confirmedId = null;
     if (id != null) {
+      recordPaletteUse(id);
       props.onConfirm(id);
     } else {
       props.onCancel();
@@ -137,7 +140,6 @@ export function PaletteOverlay(props: PaletteOverlayProps) {
                       >
                         <span class="shell-overlay__row-main">
                           <span class="shell-overlay__row-title">{command.title}</span>
-                          <span class="shell-overlay__row-id">{command.id}</span>
                           <span class="shell-overlay__row-id shell-overlay__row-category">
                             {command.category}
                           </span>

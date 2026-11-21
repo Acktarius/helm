@@ -33,7 +33,12 @@ impl PaletteState {
 
     pub(crate) fn apply_result(&mut self, commands: Vec<CommandInfo>) {
         let selected_id = self.selected_id().map(str::to_owned);
-        self.commands = commands;
+        // Frontend plumbing (context-menu tokens, connection-attempt stages)
+        // is enumerated by core but is never a user action (UX-16).
+        self.commands = commands
+            .into_iter()
+            .filter(|command| !command.internal)
+            .collect();
         self.selected = selected_id
             .as_deref()
             .and_then(|id| self.commands.iter().position(|command| command.id == id))
@@ -189,6 +194,8 @@ mod tests {
             binding_args_schema: None,
             args_schema: json!({"type": "null"}),
             unavailable_reason: None,
+            requires_arguments: false,
+            internal: false,
             favorites_import_sources: Vec::new(),
         }
     }
@@ -222,6 +229,16 @@ mod tests {
         assert_eq!(projection.rows[0].binding, "Ctrl+C, F5");
         assert!(projection.rows[0].selected);
         assert!(layout.visible_rows().is_some());
+    }
+
+    #[test]
+    fn ux_16_internal_plumbing_commands_are_not_listed() {
+        let mut plumbing = command("select.context_prepare", "Prepare Context Selection", &[]);
+        plumbing.internal = true;
+        let mut state = PaletteState::default();
+        state.apply_result(vec![plumbing, fixture()[0].clone()]);
+        let ids: Vec<&str> = state.commands().iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, vec!["file.copy"]);
     }
 
     #[test]

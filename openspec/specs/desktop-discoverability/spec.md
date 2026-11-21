@@ -243,6 +243,8 @@ SHALL show its live title and every active binding, or ordinary text No shortcut
 when unassigned. Stable ID and raw category SHALL remain available through a
 per-row Details disclosure instead of occupying default columns. Help SHALL NOT
 execute row commands or contain a separately authored command/binding catalogue.
+Picker-scoped actions (Copy selection here, Open pair…) SHALL appear in their own
+section after the global command groups, each title on the same line as its keycaps.
 
 #### Scenario: Every registered command is represented
 - **WHEN** Help opens with its registry loaded and filters cleared
