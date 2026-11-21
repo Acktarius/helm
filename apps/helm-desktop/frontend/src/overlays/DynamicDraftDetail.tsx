@@ -1,3 +1,4 @@
+import { displayPath } from "../nativePath";
 import { For, Show } from "solid-js";
 import type { FavoriteSideDraft, DraftTargetDetail } from "./favoritesManager";
 import { detailDestination, dynamicError, dynamicErrorText } from "./dynamicTarget";
@@ -40,7 +41,7 @@ export function DynamicDraftDetail(props: {
       <button type="button" class="favorites-picker__link" aria-pressed={(props.side.nativeVariables ?? "convert") === "convert"} onClick={() => props.patch({ nativeVariables: "convert" })}>Convert native forms</button>
     </div>
     <Show when={resolution()?.canonical_template != null}><p>Canonical template: <DynamicTemplate template={resolution()!.canonical_template!} /></p></Show>
-    <Show when={detailDestination(detail())}>{destination => <p>Target: {destination().path}</p>}</Show>
+    <Show when={detailDestination(detail())}>{destination => <p>Target: {displayPath(destination().path)}</p>}</Show>
     <Show when={detail()?.resolving}><p role="status">Resolving preview… {resolution()?.progress === "slow" ? "slow" : resolution()?.progress === "stalled" ? "stalled — still waiting" : ""}
       <button type="button" class="favorites-picker__link" onClick={props.onCancel}>Cancel preview</button></p></Show>
     <For each={resolution()?.warnings ?? []}>{warning => <p role="status">Variable {warning.name} is undefined on this machine. This warning does not block Save.</p>}</For>

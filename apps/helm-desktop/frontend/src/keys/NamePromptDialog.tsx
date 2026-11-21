@@ -2,6 +2,7 @@
  * Minimal modal that collects a non-empty name for mkdir / rename.
  * Esc / Cancel → onCancel (no Execute). Confirm / Enter → onConfirm(name).
  */
+import { displayPath } from "../nativePath";
 import { createSignal, For, onMount, Show } from "solid-js";
 import type { FavoritePathSegment, FavoriteTarget, MissingFolderCreationResult, MissingFolderPlan } from "../generated/api";
 import { trapTabFocus } from "../overlays/focusTrap";
@@ -109,14 +110,14 @@ export function NamePrompt(props: NamePromptProps) {
           )}
         </Show>
       </label>}>{missing => <div class="name-prompt__missing">
-        <p>Full path: <span>{missing().plan.resolved.path}</span></p>
+        <p>Full path: <span>{displayPath(missing().plan.resolved.path)}</span></p>
         <p>Existing parent: <Show when={missing().plan.existing_ancestor}>{parent => <ParentTarget target={parent()} />}</Show></p>
         <p>Folders to create, in order:</p><ol><For each={missing().plan.missing}>{segment => <li><Segment segment={segment} /></li>}</For></ol>
         <Show when={missing().submitted}><p role="status">{missing().result ? `Creation ${missing().result!.status}` : missing().error ? "Creation refused" : "Submitting creation…"}
           <Show when={missing().result?.current_job != null}> · Operation {missing().result?.current_job}</Show></p>
           <Show when={missing().result?.created.length}><p>Created folders:</p><ol><For each={missing().result?.created}>{created => <li><Segment segment={created.segment} /> · Operation {created.job}</li>}</For></ol></Show>
           <Show when={missing().result?.status === "resolution_changed"}><p role="alert">The target changed. Close this form and activate the favorite again to review a fresh plan.
-            <Show when={resolvedDestination(missing().result?.resolution)}>{destination => <> New target: {destination().path}</>}</Show></p></Show>
+            <Show when={resolvedDestination(missing().result?.resolution)}>{destination => <> New target: {displayPath(destination().path)}</>}</Show></p></Show>
           <p>Completed operations keep their normal queue and Undo status.</p>
           <button type="button" class="name-prompt__btn" onClick={() => missing().onOperations?.(missing().result?.current_job ?? missing().result?.created.at(-1)?.job)}>{!missing().error && (!missing().result || missing().result!.status === "pending") ? "Stop and view operations" : "View operations"}</button>
         </Show>

@@ -1,3 +1,4 @@
+import { displayPath } from "../nativePath";
 import type { JSX } from "solid-js";
 
 import type { PaneSide } from "../generated/api";
@@ -23,7 +24,7 @@ export interface FindResultsStripProps {
  * are, since the folder underneath is not it.
  */
 export function findResultsHeading(info: { pattern: string; root: string }): string {
-  return `Find results: ${info.pattern} in ${info.root}`;
+  return `Find results: ${info.pattern} in ${displayPath(info.root)}`;
 }
 
 /** "5 matches", "1 match". */
@@ -92,8 +93,8 @@ export function FindResultsStrip(props: FindResultsStripProps) {
           </button>
         </span>
       </div>
-      <p class="panel__find-location" data-testid={`pane-${props.side}-find-location`} title={props.location}>
-        Searched in {props.location}
+      <p class="panel__find-location" data-testid={`pane-${props.side}-find-location`} title={displayPath(props.location)}>
+        Searched in {displayPath(props.location)}
       </p>
       <p class="panel__find-restrictions" data-testid={`pane-${props.side}-find-restrictions`}>
         {FED_PANE_NOTE}

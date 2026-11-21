@@ -31,6 +31,7 @@
  * Runtime caller: `src/main.tsx`'s `<JobPanel>` usage, fed by
  * `createQueueStore`'s `queueWindow`/`refreshQueueWindow` (`store.ts`).
  */
+import { displayPath, displayPathText } from "../nativePath";
 import { For, Index, Show, createEffect, createSignal, onMount } from "solid-js";
 
 import type { JobErrorWindow, JobInfo, Observation, QueueSummary, QueueView, UndoInfo } from "../generated/api";
@@ -445,7 +446,7 @@ function HistoryRow(props: {
       <Show when={errors()}>
         {(window_) => (
           <ul class="job-panel__errors" aria-label={`Errors for job ${props.job.id}`}>
-            <For each={window_().errors}>{(err) => <li>{err.path}: {err.reason}</li>}</For>
+            <For each={window_().errors}>{(err) => <li>{displayPath(err.path)}: {displayPathText(err.reason)}</li>}</For>
             <Show when={window_().total > window_().errors.length}>
               <li>… {window_().total} total</li>
             </Show>

@@ -111,6 +111,7 @@
  * otherwise (no hits, or on Advanced / Saved) the footer's Search / Stop
  * search — the action the dialog is currently about.
  */
+import { displayPath, displayPathText } from "../nativePath";
 import { isTextEntryKey } from "../keys/textInput";
 import { DynamicTargetDetail } from "./DynamicTargetDetail";
 import {
@@ -472,7 +473,7 @@ export function FindOverlay(props: FindOverlayProps) {
     // Whatever the modal focused by itself (its first control, the header's
     // Close) is not a user's choice — the name field still gets focus.
     const modalFocus = document.activeElement;
-    const root = props.activePanePath ?? "";
+    const root = displayPath(props.activePanePath ?? "");
     if (root !== "" && controller.snapshot().form.root === "") {
       controller.prefillRoot(root);
       setTick((n) => n + 1);
@@ -627,7 +628,7 @@ export function FindOverlay(props: FindOverlayProps) {
   }
 
   function resetCriteria() {
-    controller.resetCriteria(props.activePanePath);
+    controller.resetCriteria(props.activePanePath == null ? undefined : displayPath(props.activePanePath));
     setTick((n) => n + 1);
   }
 
@@ -748,7 +749,7 @@ export function FindOverlay(props: FindOverlayProps) {
   /** Scope change: the current folder is the active pane's, refilled. */
   function chooseScope(scope: FindScope) {
     if (scope === "current_pane" && props.activePanePath != null) {
-      controller.setForm({ scope, root: props.activePanePath, roots: [] });
+      controller.setForm({ scope, root: displayPath(props.activePanePath), roots: [] });
     } else {
       controller.setForm({ scope, roots: [] });
     }
@@ -1634,7 +1635,7 @@ export function FindOverlay(props: FindOverlayProps) {
                       title={
                         activeFolder() == null
                           ? "The active pane shows no folder to add"
-                          : `Add the active pane's folder: ${activeFolder()!.path}`
+                          : `Add the active pane's folder: ${displayPath(activeFolder()!.path)}`
                       }
                       onClick={() => addFolder(activeFolder())}
                     >
@@ -1648,7 +1649,7 @@ export function FindOverlay(props: FindOverlayProps) {
                       title={
                         otherFolder() == null
                           ? "The other pane shows no folder to add"
-                          : `Add the other pane's folder: ${otherFolder()!.path}`
+                          : `Add the other pane's folder: ${displayPath(otherFolder()!.path)}`
                       }
                       onClick={() => addFolder(otherFolder())}
                     >
@@ -1685,7 +1686,7 @@ export function FindOverlay(props: FindOverlayProps) {
                           data-testid="find-root-row"
                           data-path={root.path}
                           data-state={root.unavailable ? "unavailable" : "available"}
-                          title={root.path}
+                          title={displayPath(root.path)}
                         >
                           {/* The folder leads and stays whole; where it is
                               (parent path, or a remote's protocol and
@@ -1710,10 +1711,10 @@ export function FindOverlay(props: FindOverlayProps) {
                             type="button"
                             class="find-overlay__quiet-btn find-overlay__root-btn"
                             data-testid="find-root-copy"
-                            aria-label={`Copy path of ${root.path}`}
-                            title={`Copy ${root.path}`}
+                            aria-label={`Copy path of ${displayPath(root.path)}`}
+                            title={`Copy ${displayPath(root.path)}`}
                             onClick={() =>
-                              void copyDisplayedPath(root.path).catch((err) => console.error("copy path failed", err))
+                              void copyDisplayedPath(displayPath(root.path)).catch((err) => console.error("copy path failed", err))
                             }
                           >
                             Copy
@@ -1722,7 +1723,7 @@ export function FindOverlay(props: FindOverlayProps) {
                             type="button"
                             class="find-overlay__quiet-btn find-overlay__root-btn"
                             data-testid="find-root-remove"
-                            aria-label={`Remove ${root.path}`}
+                            aria-label={`Remove ${displayPath(root.path)}`}
                             disabled={busy()}
                             onClick={() => removeFolder(index())}
                           >
@@ -2002,8 +2003,8 @@ export function FindOverlay(props: FindOverlayProps) {
                       <ul class="find-overlay__skipped-list" data-testid="find-skipped" aria-label="Skipped items">
                         <For each={skipped().entries}>
                           {(entry) => (
-                            <li title={entry.failure?.reason ?? entry.path.text}>
-                              {`${entry.path.text} — ${SKIP_REASON_LABEL[entry.reason]}`}
+                            <li title={displayPathText(entry.failure?.reason ?? entry.path.text)}>
+                              {`${displayPath(entry.path.text)} — ${SKIP_REASON_LABEL[entry.reason]}`}
                             </li>
                           )}
                         </For>
@@ -2186,7 +2187,7 @@ export function FindOverlay(props: FindOverlayProps) {
               >
                 <For each={snap().failed ? [] : snap().hits}>
                   {(hit) => {
-                    const location = () => relativeHitLocation(hit.path, submittedRoots());
+                    const location = () => displayPath(relativeHitLocation(hit.path, submittedRoots()));
                     const isCursor = () => highlighted()?.hit === hit.hit;
                     return (
                       <li
@@ -2199,7 +2200,7 @@ export function FindOverlay(props: FindOverlayProps) {
                         id={optionId(hit.hit)}
                         aria-selected={isCursor()}
                         data-testid={`find-hit-${hit.hit}`}
-                        title={hit.path}
+                        title={displayPath(hit.path)}
                         onClick={() => moveCursor(hit.hit)}
                         onDblClick={() => void jumpTo(hit)}
                       >
@@ -2234,10 +2235,10 @@ export function FindOverlay(props: FindOverlayProps) {
                     <span
                       class="find-overlay__preview-path"
                       data-testid="find-preview-path"
-                      title={preview().result?.path ?? previewHit()?.path ?? ""}
+                      title={displayPath(preview().result?.path ?? previewHit()?.path ?? "")}
                     >
                       {/* Ellipsis at the start: the file name stays in view. */}
-                      <bdi>{preview().result?.path ?? previewHit()?.path ?? ""}</bdi>
+                      <bdi>{displayPath(preview().result?.path ?? previewHit()?.path ?? "")}</bdi>
                     </span>
                     <Show when={preview().result != null ? previewLocation(preview().result!.content) : null}>
                       {(location) => (
@@ -2344,7 +2345,7 @@ export function FindOverlay(props: FindOverlayProps) {
                     class="shell-overlay__btn"
                     data-testid="find-copy-path"
                     disabled={!hasHits()}
-                    title={highlighted()?.path ?? ""}
+                    title={displayPath(highlighted()?.path ?? "")}
                     onClick={copyHighlightedPath}
                   >
                     Copy path

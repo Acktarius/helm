@@ -1,3 +1,4 @@
+import { displayPathText } from "../nativePath";
 import type { Query, QueryResult, UndoInfo } from "../generated/api";
 
 export interface UndoPresentation {
@@ -25,7 +26,7 @@ export function undoPresentation(undo: UndoInfo | undefined): UndoPresentation {
   }
 
   const coreReason = undo.disabled_reason?.trim();
-  if (coreReason) return { enabled: false, explanation: coreReason };
+  if (coreReason) return { enabled: false, explanation: displayPathText(coreReason) };
 
   switch (undo.state) {
     case "Empty":

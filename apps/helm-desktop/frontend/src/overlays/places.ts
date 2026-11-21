@@ -5,6 +5,7 @@
  * side fails and what Undo open reverts; this module never builds a path from a
  * display string and never reads `target`/`path` of a pair as its only target.
  */
+import { displayPath } from "../nativePath";
 import { query } from "../api";
 import { execute } from "../coreCommandGateway";
 import { CoreError } from "../coreError";
@@ -58,7 +59,7 @@ export const PAIR_MENU_ACTIONS: readonly { label: string; options: PairOptions }
 /** Which pane receives which stored target, stated before the action runs. */
 export function pairDestinations(pair: { left: FavoritePairSideRow; right: FavoritePairSideRow }, swap: boolean): string {
   const [first, second] = swap ? [pair.right, pair.left] : [pair.left, pair.right];
-  return `Left pane: ${first.path} · Right pane: ${second.path}`;
+  return `Left pane: ${displayPath(first.path)} · Right pane: ${displayPath(second.path)}`;
 }
 
 export function groupOpenLabel(group: { name: string; eligible: number }, pane: PaneSide): string {

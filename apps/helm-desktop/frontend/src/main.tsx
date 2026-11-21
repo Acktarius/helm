@@ -1,3 +1,4 @@
+import { displayPath } from "./nativePath";
 import { createReconciledPaneRefresh, observeClipboardOwnership } from "./clipboard/ownership";
 import { ClipboardController, isClipboardCommand } from "./clipboard/controller";
 import { clipboardNative } from "./clipboard/native";
@@ -641,7 +642,7 @@ function Pane(props: {
                 aria-current={tab.tab === props.pane.active_tab ? "page" : undefined}
                 onClick={() => props.onActivateTab(tab.tab)}
               >
-                {tab.route.kind === "file" ? tabLabel(tab.route.path) : paneRouteLabel(tab.route)}
+                {tab.route.kind === "file" ? tabLabel(displayPath(tab.route.path)) : paneRouteLabel(tab.route)}
               </button>
               {/* Core refuses to close a column's last tab; not rendering the
                   ✕ at all says the same thing without an error round trip. */}

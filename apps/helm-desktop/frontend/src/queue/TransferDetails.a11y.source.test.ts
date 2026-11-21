@@ -38,7 +38,7 @@ describe("TransferDetails — accessible names, values, and state announcements"
   });
 
   it("gives every addressed control an accessible name", () => {
-    expect(component).toMatch(/aria-label=\{`Copy path \$\{props\.path\}`\}/);
+    expect(component).toMatch(/aria-label=\{`Copy path \$\{shown\(\)\}`\}/);
     expect(component).toContain('aria-label="Cancel operation"');
     expect(component).toContain('aria-label="Close"');
     expect(component).toMatch(/aria-label=\{action\(\) === "pause" \? "Pause"/);

@@ -14,6 +14,7 @@
  * fields onto the wire and refuses malformed size/depth input before any
  * dispatch leaves the shell.
  */
+import { displayPath, logicalPath, pathHost } from "../nativePath";
 import type {
   AliasPathError,
   FolderDestinationResolution,
@@ -652,14 +653,17 @@ function rootLimitMessage(): string {
  */
 export function validateRootPath(path: string, aliasPaths?: ReadonlySet<string>): string | null {
   if (aliasPaths?.has(path)) return null;
-  const text = path.trim();
+  const typed = path.trim();
+  const text = logicalPath(typed);
   if (text === "") return "Enter a folder to add";
   if (text.includes("\u0000")) return "The path contains an invalid character";
   if (new TextEncoder().encode(text).length > FIND_ROOT_PATH_MAX_BYTES) {
     return `The path is too long (at most ${FIND_ROOT_PATH_MAX_BYTES} bytes)`;
   }
   if (!text.startsWith("/")) {
-    return `“${text}” is not a full path — it must begin with / (a Windows drive looks like /C/Users/me)`;
+    return pathHost() === "windows"
+      ? `“${typed}” is not a full path — it must begin with a drive, like C:\\Users\\me`
+      : `“${typed}” is not a full path — it must begin with /`;
   }
   if (text.split("/").some((segment) => segment === "." || segment === "..")) {
     return "A folder path cannot contain . or .. segments";
@@ -669,7 +673,8 @@ export function validateRootPath(path: string, aliasPaths?: ReadonlySet<string>)
 
 /** The canonical form core reads a path as: doubled and trailing slashes gone. */
 function normalizeRootPath(path: string): string {
-  const text = path.trim();
+  // A native Windows path typed or shown in the field is the same folder.
+  const text = logicalPath(path.trim());
   if (!text.startsWith("/")) return text;
   return `/${text.split("/").filter((part) => part !== "").join("/")}`;
 }
@@ -1072,7 +1077,7 @@ export function submittedLocations(query: FindQueryInfo): SubmittedLocation[] {
     const remote = "remote" in root ? (root.remote ?? null) : null;
     return {
       label: rootLabel({ path: root.path.text, remote }),
-      path: root.path.text,
+      path: displayPath(root.path.text),
       remote: remote != null,
     };
   });
@@ -1084,7 +1089,7 @@ export function submittedLocations(query: FindQueryInfo): SubmittedLocation[] {
  * real path stays for inspection and copying.
  */
 export function rootLabel(root: { path: string; remote?: RemoteRouteIdentity | null }): string {
-  if (root.remote == null) return root.path;
+  if (root.remote == null) return displayPath(root.path);
   const folder = lastSegment(root.remote.relative_path);
   const parts = [remoteProtocolLabel(root.remote), remoteEndpointLabel(root.remote)];
   if (folder !== "") parts.push(folder);
@@ -1100,7 +1105,10 @@ export function rootLabelParts(root: { path: string; remote?: RemoteRouteIdentit
   name: string;
   parent: string;
 } {
-  if (root.remote == null) return rootParts(root.path);
+  if (root.remote == null) {
+    const parts = rootParts(root.path);
+    return { name: parts.name, parent: displayPath(parts.parent) };
+  }
   const where = `${remoteProtocolLabel(root.remote)} · ${remoteEndpointLabel(root.remote)}`;
   const folder = lastSegment(root.remote.relative_path);
   return folder === "" ? { name: where, parent: "" } : { name: folder, parent: where };

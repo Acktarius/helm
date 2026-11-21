@@ -5,6 +5,7 @@ import type {
   ApiError, DynamicPairExpectation, DynamicResolutionProgress, DynamicTargetObservation, HotlistCreateMissingFolderArgs, MissingFolderPlan, MissingFolderCreationResult, PairSide, ResolvedAliasPath, FolderExistingTab, FolderOpenContext, FolderOpenMode, FolderOpenResult, FolderResolveArgs,
   FolderSearchPairRow, FolderSearchRow, FolderSearchSource, FolderSearchWindow, FolderSuggestionsStatus, ForgetSuggestionOutcome, GroupNothingOpened, GroupOpenResult, PairOpenResult, PaneSide,
 } from "../generated/api";
+import { displayPath } from "../nativePath";
 import { openFolder } from "./hotlist";
 import { waitForFolderOpen } from "./hotlist";
 import type { FavoriteMutationResult, FavoriteRelocationChoice, HotlistRelocateArgs } from "../generated/api";
@@ -57,8 +58,10 @@ export function folderRowAction(row: FolderSearchRow, pane?: PaneSide): string {
 
 /** Presentation only; full paths remain in details, Copy path and exact targets. */
 export function folderDisplayPath(path: string): string {
-  if (path.length <= 64) return path;
-  return "…/" + path.split(/[/\\]/).filter(Boolean).slice(-3).join("/");
+  const shown = displayPath(path);
+  if (shown.length <= 64) return shown;
+  const separator = shown.includes("\\") && !shown.includes("/") ? "\\" : "/";
+  return "…" + separator + shown.split(/[/\\]/).filter(Boolean).slice(-3).join(separator);
 }
 
 export function folderRowSources(row: FolderSearchRow): string {

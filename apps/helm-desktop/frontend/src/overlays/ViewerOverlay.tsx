@@ -18,6 +18,7 @@
  * same Settings query wrap uses, written on toggle) — see `viewerChrome.ts`
  * for the extracted, unit-tested settings round trip and toggle predicates.
  */
+import { displayPath } from "../nativePath";
 import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
 
 import { query } from "../api";
@@ -183,7 +184,10 @@ export function ViewerOverlay(props: ViewerOverlayProps) {
     }
   }
 
-  const identity = () => splitPathForHeader(snap().path);
+  const identity = () => {
+    const split = splitPathForHeader(snap().path);
+    return { name: split.name, parent: split.parent && displayPath(split.parent) };
+  };
 
   return (
     <dialog
@@ -307,7 +311,7 @@ export function ViewerOverlay(props: ViewerOverlayProps) {
 
       <p class="viewer-overlay__status" data-testid="viewer-meta">
         <span class="viewer-overlay__status-segment viewer-overlay__status-path" data-testid="viewer-path">
-          {snap().path ?? "—"}
+          {snap().path == null ? "—" : displayPath(snap().path!)}
         </span>
         <span class="viewer-overlay__status-segment" data-testid="viewer-mode">
           {snap().mode ?? "—"}

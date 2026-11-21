@@ -4,6 +4,7 @@
  * One focused card at a time. Dismiss ≠ resolve. The panel reopens a dismissed
  * park and badges remaining parked jobs.
  */
+import { displayPath } from "../nativePath";
 import { createSignal, type Accessor } from "solid-js";
 
 import type { Command, ConflictDecision, JobConflict, JobInfo } from "../generated/api";
@@ -42,7 +43,7 @@ export function formatConflictBody(collision: JobConflict | null | undefined): s
     return "Destination already exists.";
   }
   const what = collision.existing_is_dir ? "A folder" : "An item";
-  return `${what} named “${conflictName(collision.target)}” already exists in ${conflictFolder(collision.target)}.`;
+  return `${what} named “${conflictName(collision.target)}” already exists in ${displayPath(conflictFolder(collision.target))}.`;
 }
 
 /** Whether the card shows a question for `job` — the same rule the card renders by. */

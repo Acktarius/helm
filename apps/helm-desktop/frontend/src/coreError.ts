@@ -1,3 +1,4 @@
+import { displayPathText } from "./nativePath";
 import type { ApiError } from "./generated/api";
 
 /**
@@ -9,7 +10,8 @@ import type { ApiError } from "./generated/api";
 export class CoreError extends Error {
   readonly api: ApiError;
   constructor(api: ApiError) {
-    super(api.action ? `${api.reason} — ${api.action}` : api.reason);
+    // Core sentences embed logical paths; people read them natively (UX-21).
+    super(displayPathText(api.action ? `${api.reason} — ${api.action}` : api.reason));
     this.name = "CoreError";
     this.api = api;
   }

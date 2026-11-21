@@ -12,6 +12,7 @@
  * `LocationKind`, network endpoints by their canonical catalogue row, and the
  * two are deduplicated by the mount's location id so one endpoint is one row.
  */
+import { displayPath } from "../nativePath";
 import { query } from "../api";
 import type { CoreCommandGateway } from "../coreCommandGateway";
 import type {
@@ -117,7 +118,7 @@ function deviceRow(item: Extract<LocationStripItem, { action: "open" }>): Switch
   return {
     key: item.locationId,
     label: item.label,
-    detail: item.root,
+    detail: displayPath(item.root),
     state: item.availability === "Available" ? "" : item.availabilityCopy,
     action: { kind: "open", locationId: item.locationIdForOpen },
     actionCopy: "Open",

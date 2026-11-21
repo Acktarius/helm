@@ -1,3 +1,4 @@
+import { displayPath } from "../nativePath";
 import { Show } from "solid-js";
 
 import { nameEllipsisParts, relativeHitLocation, splitHitPath, type NameSegment } from "../overlays/find";
@@ -27,7 +28,7 @@ function headMinWidth(head: string): string {
 export function FedHitName(props: { path: string }) {
   const parts = () => nameEllipsisParts(splitHitPath(props.path).name, null);
   return (
-    <span class="row__hit" title={props.path}>
+    <span class="row__hit" title={displayPath(props.path)}>
       <span class="row__hit-name">
         <span class="row__hit-name-head" style={{ "min-width": headMinWidth(text(parts().head)) }}>
           {text(parts().head)}
@@ -48,7 +49,7 @@ export function FedHitName(props: { path: string }) {
  * they nest); a hit outside every root keeps its absolute folder.
  */
 export function FedHitLocation(props: { path: string; roots: readonly string[] }) {
-  const location = () => relativeHitLocation(props.path, props.roots);
+  const location = () => displayPath(relativeHitLocation(props.path, props.roots));
   return (
     <span class="row__location" title={location()}>
       {location()}

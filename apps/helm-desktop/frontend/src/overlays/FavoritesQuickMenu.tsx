@@ -1,3 +1,4 @@
+import { displayPath } from "../nativePath";
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { Portal } from "solid-js/web";
 import type { FolderOpenContext, FolderOpenMode, FolderOpenResult, FolderQuickMenuRow, FolderQuickMenuSection, FolderSearchSource, PaneSide } from "../generated/api";
@@ -191,9 +192,9 @@ export function FavoritesQuickMenu(props: FavoritesQuickMenuProps) {
           <For each={section.rows}>{row => <button type="button" role="menuitem" tabindex="-1" data-row-id={row.id} data-label={row.name}
             aria-label={row.project ? [row.name, "Project place", row.project.relative_target, row.group, row.favorite_id ? "Favorite" : null].filter(Boolean).join(", ") : undefined}
             aria-keyshortcuts={row.quick_key == null ? undefined : String(row.quick_key)} aria-current={controller?.isCurrent(row) ? "location" : undefined}
-            title={row.path} aria-description={row.path + (row.project ? ". Project root " + row.project.project_root : "") + (row.availability.kind === "repair" ? ". " + row.availability.reason : row.availability.kind === "connection_required" ? ". Connect on open" : "")}
+            title={displayPath(row.path)} aria-description={displayPath(row.path) + (row.project ? ". Project root " + displayPath(row.project.project_root) : "") + (row.availability.kind === "repair" ? ". " + row.availability.reason : row.availability.kind === "connection_required" ? ". Connect on open" : "")}
             onClick={() => void activate(row)}>
-            <span class="favorites-quick-menu__label">{row.name}</span><span class="favorites-quick-menu__path">{row.project ? row.project.relative_target + (row.group ? " · " + row.group : "") : row.path}</span>
+            <span class="favorites-quick-menu__label">{row.name}</span><span class="favorites-quick-menu__path">{row.project ? row.project.relative_target + (row.group ? " · " + row.group : "") : displayPath(row.path)}</span>
             <Show when={row.project}><span class="favorites-quick-menu__keys">Project</span></Show>
             <span class="favorites-quick-menu__keys">{row.quick_key ?? ""} {(row.bindings ?? []).join(" / ")}</span>
           </button>}</For>

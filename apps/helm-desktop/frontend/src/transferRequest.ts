@@ -1,3 +1,4 @@
+import { displayPath } from "./nativePath";
 import { createSignal } from "solid-js";
 import type { AliasCompletionWindow, AliasPathError, Command, FolderSearchArgs, FolderSearchRow, FolderSearchWindow, Query, QueryResult, ResolvedAliasPath, TransferDraft, TransferOperation, TransferValidation } from "./generated/api";
 import { trackStarting } from "./queue/starting";
@@ -74,7 +75,7 @@ export class TransferRequests {
         void this.query({ ReleaseTransfer: { capture: draft.capture } }).catch(() => undefined);
         return null;
       }
-      this.#set(s => s && { ...s, draft, destination: draft.destination });
+      this.#set(s => s && { ...s, draft, destination: displayPath(draft.destination) });
       this.#dirty = true;
       void this.#validate();
     } catch (error) { this.#error(owner, error); }
@@ -96,7 +97,7 @@ export class TransferRequests {
         return false;
       }
       this.#lifecycle = { owner, hooks };
-      this.#set({ owner, operation: draft.operation, draft, destination: draft.destination, previewAlias: previewAlias?.(), revision: 0, confirming: false, accepted: false });
+      this.#set({ owner, operation: draft.operation, draft, destination: displayPath(draft.destination), previewAlias: previewAlias?.(), revision: 0, confirming: false, accepted: false });
       this.#dirty = true;
       void this.#validate();
       return true;
@@ -190,7 +191,7 @@ export class TransferRequests {
         if (typeof result === "string" || !("TransferDestination" in result) || result.TransferDestination.generation !== s.revision) return false;
         const picked = result.TransferDestination.destination;
         if (picked.availability.kind !== "available" || !picked.editable_text) { this.#set(value => value && { ...value, suggestionsError: "This target cannot be used in the destination field." }); return false; }
-        this.#edit(picked.editable_text, false); return true;
+        this.#edit(displayPath(picked.editable_text), false); return true;
       } catch (error) {
         if (current()) this.#set(value => value && { ...value, suggestionsError: String(error) });
         return false;
@@ -213,7 +214,7 @@ export class TransferRequests {
         this.#set(current => current && { ...current, suggestionsError: "This favorite is no longer available. Open it first or enter a full path." });
         return false;
       }
-      this.#edit(destination.editable_text, false);
+      this.#edit(displayPath(destination.editable_text), false);
       return true;
     } catch (error) {
       if (this.#currentSuggestion(s, generation)) this.#set(current => current && { ...current, suggestionsError: String(error) });

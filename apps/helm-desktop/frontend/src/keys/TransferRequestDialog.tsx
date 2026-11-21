@@ -1,3 +1,4 @@
+import { displayPath } from "../nativePath";
 import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import type { FolderSearchRow } from "../generated/api";
 import type { TransferRequests } from "../transferRequest";
@@ -116,7 +117,7 @@ export function TransferRequestDialog(props: { requests: TransferRequests; resto
       <Show when={state()?.aliasCompletions?.rows?.length}><ul id={listId} class="transfer-request__suggestions" role="listbox" aria-label="Alias destinations">
         <For each={state()?.aliasCompletions?.rows}>{(row, index) => <li id={`${listId}-${index()}`} role="option" aria-selected={highlight() === index()}
           class="favorites-picker__row" onPointerDown={event => event.preventDefault()} onClick={() => props.requests.chooseAliasCompletion(index())}>
-          <span>{row.insert_text} · {row.label} · {row.display}</span>
+          <span>{row.insert_text} · {row.label} · {displayPath(row.display)}</span>
         </li>}</For>
       </ul></Show>
       <Show when={state()?.suggestions}>{window => <ul id={listId} class="transfer-request__suggestions" role="listbox" aria-label="Favorite destinations">
@@ -125,7 +126,7 @@ export function TransferRequestDialog(props: { requests: TransferRequests; resto
           aria-disabled={!row.dynamic && row.destination?.availability.kind !== "available"}
           onPointerDown={event => event.preventDefault()} onClick={() => void choose(row)}>
           <span class="favorites-picker__identity"><span class="favorites-picker__name">{row.name}</span>
-            <span class="favorites-picker__path" title={row.path}><Show when={row.dynamic} fallback={row.path}>{dynamic => <><DynamicTemplate template={dynamic().template} /> · Dynamic</>}</Show></span></span>
+            <span class="favorites-picker__path" title={displayPath(row.path)}><Show when={row.dynamic} fallback={displayPath(row.path)}>{dynamic => <><DynamicTemplate template={dynamic().template} /> · Dynamic</>}</Show></span></span>
           <span class="favorites-picker__badges"><Show when={row.group}><span>{row.group}</span></Show>
             <span title={reason(row)}>{reason(row)}</span></span>
         </li>}</For>
@@ -139,7 +140,7 @@ export function TransferRequestDialog(props: { requests: TransferRequests; resto
         : state()?.aliasCompletions ? `${state()!.aliasCompletions!.rows?.length ?? 0} alias names.${state()!.aliasCompletions!.more ? " More matches: refine your text." : ""} Tab fills the field.`
         : state()?.suggestions ? `${state()!.suggestions!.rows.length} of ${state()!.suggestions!.total} favorite destinations.${state()!.suggestions!.more ? " More matches: refine your text." : ""} Down selects; Enter fills the field.` : ""}</p>
       <Show when={state()?.suggestionsError}><p class="shell-overlay__error" role="status">{state()?.suggestionsError}</p></Show>
-      <p id="transfer-request-alias" class="shell-overlay__hint" aria-live="polite"><Show when={state()?.validation?.alias}>{alias => <>{alias().label} · {alias().text} → {alias().display}{alias().connection_label ? ` · ${alias().connection_label}` : ""}</>}</Show></p>
+      <p id="transfer-request-alias" class="shell-overlay__hint" aria-live="polite"><Show when={state()?.validation?.alias}>{alias => <>{alias().label} · {alias().text} → {displayPath(alias().display)}{alias().connection_label ? ` · ${alias().connection_label}` : ""}</>}</Show></p>
       <p id="transfer-request-meaning" class="shell-overlay__hint" aria-live="polite">{state()?.validation?.interpretation === "Directory"
         ? "Directory: items keep their original names."
         : state()?.validation?.interpretation === "ExactPath" ? "Exact path: use the last part as the item's new name."

@@ -84,6 +84,7 @@
  * surviving ids, so an externally deleted target simply drops out of the chosen
  * set — a subset of what was named, never a substitute.
  */
+import { displayPathText } from "../nativePath";
 import type { ApiError } from "../generated/api";
 
 /** An open prompt: the command core refused, and what it named. */
@@ -214,7 +215,7 @@ export function confirmedDeleteArgs(): { confirmed: true } {
  * `environment: "node"` cannot render.
  */
 export function confirmDeleteTargetText(target: string): string {
-  return target;
+  return displayPathText(target);
 }
 
 /**
@@ -243,7 +244,7 @@ export function confirmDeleteReasonText(commandId: string, reason: string | unde
   // that only restates the prompt itself (UX-14). Only a reason that adds
   // something (a permanent fallback, a large set) is shown.
   if (ORDINARY_TRASH_REFUSAL.test(reason)) return null;
-  return reason;
+  return displayPathText(reason);
 }
 
 const ORDINARY_TRASH_REFUSAL = /^delete to trash of `[\s\S]*` requires confirmation$/;

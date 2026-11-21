@@ -1,3 +1,4 @@
+import { displayPath } from "../nativePath";
 import { createEffect, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { query } from "../api";
 import { onFavoritesInvalidated } from "../events";
@@ -129,7 +130,7 @@ export function FavoritesManagerOverlay(props: FavoritesManagerOverlayProps) {
             <For each={state().page?.entries ?? []}>{row => <li id={"manager-favorite-" + row.id} class="favorites-picker__row" role="option"
               aria-label={rowLabel(row)}
               aria-selected={row.id === state().original?.id} classList={{ "favorites-picker__row--selected": row.id === state().original?.id }}
-              draggable={editable() && !state().dirty} title={row.kind === "pair" && row.pair ? row.pair.left.path + " → " + row.pair.right.path : row.path} onClick={() => void controller.select(row.id)}
+              draggable={editable() && !state().dirty} title={row.kind === "pair" && row.pair ? displayPath(row.pair.left.path) + " → " + displayPath(row.pair.right.path) : displayPath(row.path)} onClick={() => void controller.select(row.id)}
               onDragStart={event => { dragged = row.id; event.dataTransfer?.setData("text/plain", dragged); }}
               onDragOver={event => { if (dragged && dragged !== row.id) event.preventDefault(); }}
               onDrop={event => { event.preventDefault(); if (dragged && dragged !== row.id) void controller.reorder(dragged, row.id); dragged = null; }}
@@ -206,8 +207,8 @@ export function FavoritesManagerOverlay(props: FavoritesManagerOverlayProps) {
           </div></Show>
           <Show when={state().dirty && state().original}><details class="favorites-manager__saved"><summary>Saved version</summary>
             <p>{state().original?.name}</p>
-            <Show when={state().original?.kind === "pair" ? state().original?.pair : null} fallback={<p>{state().original?.path}</p>}>{sides =>
-              <><p>Left: {sides().left.path}</p><p>Right: {sides().right.path}</p></>}</Show><p>Alias: {state().original?.alias || "Unassigned"}</p>
+            <Show when={state().original?.kind === "pair" ? state().original?.pair : null} fallback={<p>{displayPath(state().original?.path ?? "")}</p>}>{sides =>
+              <><p>Left: {displayPath(sides().left.path)}</p><p>Right: {displayPath(sides().right.path)}</p></>}</Show><p>Alias: {state().original?.alias || "Unassigned"}</p>
           </details></Show>
         </form>
       </div>
@@ -227,7 +228,7 @@ export function FavoritesManagerOverlay(props: FavoritesManagerOverlayProps) {
 }
 
 function rowLabel(row: HotlistEntry): string {
-  const name = row.kind === "pair" && row.pair ? `Pair, ${row.name}, Left: ${row.pair.left.path}, Right: ${row.pair.right.path}` : row.name + ", " + row.path;
+  const name = row.kind === "pair" && row.pair ? `Pair, ${row.name}, Left: ${displayPath(row.pair.left.path)}, Right: ${displayPath(row.pair.right.path)}` : row.name + ", " + displayPath(row.path);
   return [name, recordedHealthLabel(row.health)].filter(Boolean).join(", ");
 }
 function unresolvedLegacy(entry: HotlistEntry | null): boolean {

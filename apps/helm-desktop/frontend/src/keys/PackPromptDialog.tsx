@@ -7,6 +7,7 @@
  * Focus going back to the active pane after close is the shell's
  * active-pane focus invariant (`panel/activePaneFocus.ts`).
  */
+import { displayPath } from "../nativePath";
 import { createSignal, For, onMount } from "solid-js";
 
 import { trapTabFocus } from "../overlays/focusTrap";
@@ -105,7 +106,7 @@ export function PackPrompt(props: PackPromptProps) {
         </select>
       </label>
       <p class="name-prompt__label" data-testid="pack-prompt-destination">
-        Destination: {props.destination ?? "the other pane"}
+        Destination: {props.destination == null ? "the other pane" : displayPath(props.destination)}
       </p>
       <div class="name-prompt__actions">
         <button type="button" class="name-prompt__btn" onClick={() => props.onCancel()}>

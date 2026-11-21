@@ -1,3 +1,4 @@
+import { crumbLabel, displayPath } from "../nativePath";
 import { fileSourceOf, registerFileSource } from "./fileSource";
 /**
  * The virtualized file panel.
@@ -1356,7 +1357,7 @@ export function FilePanel(props: FilePanelProps) {
                 <span
                   class="panel__find-badge"
                   data-testid={`pane-${props.side}-find-badge`}
-                  title={`${info().pattern} · ${matchCount(info().total)} · in ${info().root}`}
+                  title={`${info().pattern} · ${matchCount(info().total)} · in ${displayPath(info().root)}`}
                 >
                   <span class="panel__find-badge-label">Find results</span>
                   <span class="panel__find-badge-query">{info().pattern} · {matchCount(info().total)}</span>
@@ -1400,7 +1401,7 @@ export function FilePanel(props: FilePanelProps) {
                 way to what the rows are. */}
             <Show when={snapshot().listing_kind === "find_results" ? (snapshot().find_results ?? null) : null}>
               {(info) => (
-                <p class="panel__find-heading" data-testid={`pane-${props.side}-find-heading`} title={info().root}>
+                <p class="panel__find-heading" data-testid={`pane-${props.side}-find-heading`} title={displayPath(info().root)}>
                   {findResultsHeading(info())}
                 </p>
               )}
@@ -1415,9 +1416,9 @@ export function FilePanel(props: FilePanelProps) {
                   </Show>
                   <button type="button" data-testid={paneBreadcrumbTestId(props.side, index())} data-target={crumb.target}
                     aria-current={index() === snapshot().breadcrumbs.length - 1 ? "location" : undefined}
-                    aria-label={crumb.label}
+                    aria-label={crumbLabel(crumb)}
                     onClick={() => void navigateBreadcrumb(crumb.target)}>
-                    <Show when={index() === 0} fallback={crumb.label}>
+                    <Show when={index() === 0} fallback={crumbLabel(crumb)}>
                       <span class={providerChipClass(snapshot().provider_kind)} data-testid={`pane-${props.side}-provider`}>
                         <Show
                           when={crumb.label === "/" || snapshot().provider_kind === "System"}

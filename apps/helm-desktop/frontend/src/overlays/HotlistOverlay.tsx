@@ -1,3 +1,4 @@
+import { displayPath } from "../nativePath";
 import { createEffect, createResource, createSignal, For, on, onCleanup, onMount, Show } from "solid-js";
 import { query } from "../api";
 import { recordedHealthLabel } from "./favoriteObservations";
@@ -718,9 +719,9 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
               <Show when={head() === "Suggested"}><button type="button" class="favorites-picker__link" data-testid="why-suggested"
                 aria-label="Why suggested? Opens the folder suggestion settings" onClick={whySuggested}>Why suggested?</button></Show></li>}</Show>
             <li id={optionId(row.id)} role="option" tabIndex={-1} aria-selected={row.id === state().selectedId} class="favorites-picker__row"
-              classList={{ "favorites-picker__row--selected": row.id === state().selectedId, "favorites-picker__row--suggested": isSuggestion(row) }} title={row.path}
+              classList={{ "favorites-picker__row--selected": row.id === state().selectedId, "favorites-picker__row--suggested": isSuggestion(row) }} title={displayPath(row.path)}
               data-suggested={isSuggestion(row) ? "true" : undefined}
-              aria-label={[row.name, row.project?.relative_target, row.path, folderRowSources(row), folderRowAction(row, context()?.source.pane), presetSummary(row.view), recordedHealthLabel(row.health)].filter(Boolean).join(", ")}
+              aria-label={[row.name, row.project?.relative_target, displayPath(row.path), folderRowSources(row), folderRowAction(row, context()?.source.pane), presetSummary(row.view), recordedHealthLabel(row.health)].filter(Boolean).join(", ")}
               onPointerDown={event => event.preventDefault()} onClick={() => { controller?.select(row.id); if (!row.dynamic) void activate(); }}
               onContextMenu={event => { event.preventDefault(); controller?.select(row.id); openRowMenu(); }}>
               <Glyph path={row.favorite_id ? phosphorPaths.star : isSuggestion(row) ? phosphorPaths.compass : phosphorPaths.dir} />
@@ -748,21 +749,21 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
           }</For></>}>
             <Show when={path()}>{destination => <li id={optionId("path")} role="option" aria-selected={pathIndex() === -1}
               class="favorites-picker__row" classList={{ "favorites-picker__row--selected": pathIndex() === -1 }}
-              aria-label={["Open path", destination().alias?.label, destination().alias?.text, destination().path, destination().alias?.connection_label].filter(Boolean).join(", ")}
+              aria-label={["Open path", destination().alias?.label, destination().alias?.text, displayPath(destination().path), destination().alias?.connection_label].filter(Boolean).join(", ")}
               onPointerDown={event => event.preventDefault()} onClick={() => { setPathIndex(-1); void activate(); }}>
               <Glyph path={phosphorPaths.dirOpen} /><span class="favorites-picker__identity"><span class="favorites-picker__name">Open path<Show when={destination().alias}>{alias => <> · {alias().label}</>}</Show></span>
                 <Show when={destination().alias}>{alias => <span class="favorites-picker__path">{alias().text}<Show when={alias().connection_label}>{label => <> · {label()}</>}</Show></span>}</Show>
-                <span class="favorites-picker__path">{destination().path}</span></span>
+                <span class="favorites-picker__path">{displayPath(destination().path)}</span></span>
             </li>}</Show>
             <For each={aliasCompletions()?.rows ?? []}>{(row, index) => <li id={optionId("complete-" + index())} role="option" aria-selected={pathIndex() === index()}
               class="favorites-picker__row" classList={{ "favorites-picker__row--selected": pathIndex() === index() }} aria-label={row.label + ", " + row.insert_text + ", alias completion"}
               onPointerDown={event => event.preventDefault()} onClick={() => { setPathIndex(index()); void acceptCompletion(); }}>
-              <Glyph path={phosphorPaths.dir} /><span class="favorites-picker__identity"><span class="favorites-picker__name">{row.label}</span><span class="favorites-picker__path">{row.insert_text} · {row.display}</span></span>
+              <Glyph path={phosphorPaths.dir} /><span class="favorites-picker__identity"><span class="favorites-picker__name">{row.label}</span><span class="favorites-picker__path">{row.insert_text} · {displayPath(row.display)}</span></span>
             </li>}</For>
             <For each={completion()?.rows ?? []}>{(row, index) => <li id={optionId("complete-" + index())} role="option" aria-selected={pathIndex() === index()}
               class="favorites-picker__row" classList={{ "favorites-picker__row--selected": pathIndex() === index() }}
-              aria-label={row.name + ", " + row.destination.path + ", folder completion"} onPointerDown={event => event.preventDefault()} onClick={() => { setPathIndex(index()); void activate(); }}>
-              <Glyph path={phosphorPaths.dir} /><span class="favorites-picker__identity"><span class="favorites-picker__name">{row.name}</span><span class="favorites-picker__path">{row.destination.path}</span></span>
+              aria-label={row.name + ", " + displayPath(row.destination.path) + ", folder completion"} onPointerDown={event => event.preventDefault()} onClick={() => { setPathIndex(index()); void activate(); }}>
+              <Glyph path={phosphorPaths.dir} /><span class="favorites-picker__identity"><span class="favorites-picker__name">{row.name}</span><span class="favorites-picker__path">{displayPath(row.destination.path)}</span></span>
             </li>}</For>
           </Show>
         </ul>
@@ -833,7 +834,7 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
           <span>{pagerSummary(state().page!)}</span>
           <button type="button" disabled={busy() || state().loading || !hasMorePages(state().page!)} onClick={() => void controller?.search(text(), state().source, state().page!.offset + 50)}>Next</button></div></Show>
         <Show when={explicit() ? selectedDestination()?.path : selectedRow()?.path}>{full =>
-          <p class="favorites-picker__full-path" tabIndex={0} aria-label="Selected full path">{full()}</p>}</Show>
+          <p class="favorites-picker__full-path" tabIndex={0} aria-label="Selected full path">{displayPath(full())}</p>}</Show>
         <Show when={selectedPair()}>{pair =>
           <p class="favorites-picker__full-path" tabIndex={0} aria-label="Pair destinations">{pairDestinations(pair(), false)}</p>}</Show>
         <div class="favorites-picker__actions">

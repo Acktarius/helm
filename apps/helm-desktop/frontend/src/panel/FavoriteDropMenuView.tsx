@@ -1,3 +1,4 @@
+import { displayPath } from "../nativePath";
 import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js";
 import { clampFavoriteDropMenu, type FavoriteDropMenuController, type FavoriteDropMenuSnapshot } from "./favoriteDropMenu";
 
@@ -35,7 +36,7 @@ export function FavoriteDropMenu(props: {snapshot: FavoriteDropMenuSnapshot; con
           <div class="favorite-drop-menu__entry" classList={{"favorite-drop-menu__entry--hover": props.snapshot.hoveredId === row.entry.id}}
             data-favorite-entry={row.entry.id} aria-disabled={row.reason != null || props.snapshot.loading ? "true" : "false"}>
             <span class="favorite-drop-menu__label">{row.entry.name}</span>
-            <span class="favorite-drop-menu__path" title={row.entry.path}>{row.entry.path}</span>
+            <span class="favorite-drop-menu__path" title={displayPath(row.entry.path)}>{displayPath(row.entry.path)}</span>
             <Show when={row.reason}><span class="favorite-drop-menu__reason">{row.reason}</span></Show>
           </div>
         </>}</For>

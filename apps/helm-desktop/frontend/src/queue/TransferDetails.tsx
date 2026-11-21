@@ -6,6 +6,7 @@
  * Runtime caller: `main.tsx` mounts this while `queue.detailsJobId` is set.
  * Details from `ActivityRow` and `JobPanel` call `queue.openDetails`.
  */
+import { displayPath, displayPathText } from "../nativePath";
 import { For, Index, Show, createEffect, createSignal, onMount } from "solid-js";
 
 import type { FailureDecision, FileOutcomeWindow, JobErrorWindow, JobInfo, Observation, ProviderRecoveryRef } from "../generated/api";
@@ -73,17 +74,18 @@ function trackValueText(track: DetailsTrack): string {
 }
 
 function RouteRow(props: { label: string; path: string }) {
+  const shown = () => displayPath(props.path);
   return (
     <div class="transfer-details__route-row">
       <span class="transfer-details__route-label">{props.label}</span>
-      <span class="transfer-details__route-path" title={props.path} aria-label={props.path}>
-        {props.path}
+      <span class="transfer-details__route-path" title={shown()} aria-label={shown()}>
+        {shown()}
       </span>
       <button
         type="button"
         class="transfer-details__copy"
-        aria-label={`Copy path ${props.path}`}
-        onClick={() => void copyDisplayedPath(props.path)}
+        aria-label={`Copy path ${shown()}`}
+        onClick={() => void copyDisplayedPath(shown())}
       >
         <Glyph name="copy" class="transfer-details__copy-icon" />
         Copy path
@@ -509,7 +511,7 @@ export function TransferDetails(props: TransferDetailsProps) {
                 <For each={props.jobErrors?.errors ?? []}>
                   {(err) => (
                     <li>
-                      {err.path}: {err.reason}
+                      {displayPath(err.path)}: {displayPathText(err.reason)}
                     </li>
                   )}
                 </For>

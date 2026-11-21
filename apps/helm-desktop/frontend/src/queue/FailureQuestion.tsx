@@ -1,3 +1,4 @@
+import { displayPath, displayPathText } from "../nativePath";
 import { For, Show, createMemo, createSignal } from "solid-js";
 import type { FailureDecision, JobInfo } from "../generated/api";
 
@@ -28,9 +29,9 @@ export function FailureQuestion(props: {
       finally { setBusy(false); }
     }
     return <section aria-label="Parked failure" class="conflict-card__failure">
-      <p class="conflict-card__body">{failure.reason}</p>
-      <p class="collision-comparison__path">Source: {failure.source ?? "Unavailable"}</p>
-      <p class="collision-comparison__path">Destination: {failure.target}</p>
+      <p class="conflict-card__body">{displayPathText(failure.reason)}</p>
+      <p class="collision-comparison__path">Source: {failure.source == null ? "Unavailable" : displayPath(failure.source)}</p>
+      <p class="collision-comparison__path">Destination: {displayPath(failure.target)}</p>
       <For each={ACTIONS}>{([, label, key]) => <Show when={choices && choices[key] !== "Available"}>
         <p class="conflict-card__body">{label}: {typeof choices?.[key] === "object" ? (choices[key] as { Unavailable: { reason: string } }).Unavailable.reason : "Unavailable"}</p>
       </Show>}</For>

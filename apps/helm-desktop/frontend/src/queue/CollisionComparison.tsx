@@ -1,3 +1,4 @@
+import { displayPath } from "../nativePath";
 import { For, Show } from "solid-js";
 import type { JobConflict } from "../generated/api";
 import { formatBytes, formatModified } from "../panel/format";
@@ -34,7 +35,7 @@ export function CollisionComparison(props: { collision: JobConflict; compact?: b
         return Number.isNaN(date.getTime()) ? undefined : date;
       };
       const where = () => side.path == null ? "No source path"
-        : props.compact ? `${side.key === "incoming" ? "From" : "In"} ${conflictFolder(side.path)}` : side.path;
+        : props.compact ? `${side.key === "incoming" ? "From" : "In"} ${displayPath(conflictFolder(side.path))}` : displayPath(side.path);
       return <section aria-label={side.label}>
         <h3>{side.label}</h3>
         <p class="collision-comparison__path">{where()}</p>

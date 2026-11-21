@@ -1,13 +1,14 @@
+import { displayPath } from "./nativePath";
 import type { PaneRoute, TabSnapshot } from "./generated/api";
 
 export function paneRouteLabel(route: PaneRoute): string {
   switch (route.kind) {
-    case "file": return route.path;
+    case "file": return displayPath(route.path);
     case "network": return "Network";
     case "server": return route.host;
     // N14 (workspace-network-recovery task 5.1): the pane body is
     // `UnavailablePanel`; the tab label keeps naming the retained path.
-    case "unavailable": return route.path;
+    case "unavailable": return displayPath(route.path);
   }
 }
 

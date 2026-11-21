@@ -5,16 +5,17 @@
  * Runtime caller: `JobPanel.tsx` Active/History rows (via
  * `historyRowPresentation` / Active row dest), mounted from `main.tsx`.
  */
+import { displayPath } from "../nativePath";
 import type { Observation } from "../generated/api";
 
 export function routeDestination(observation: Observation | undefined): string {
   if (!observation) return "—";
   const route = observation.route;
-  if ("Transfer" in route) return route.Transfer.destination;
-  if ("Rename" in route) return route.Rename.to;
-  if ("MultiRename" in route) return route.MultiRename.representative_to;
-  if ("Create" in route) return route.Create.path;
-  if ("Remove" in route) return route.Remove.targets.representative;
+  if ("Transfer" in route) return displayPath(route.Transfer.destination);
+  if ("Rename" in route) return displayPath(route.Rename.to);
+  if ("MultiRename" in route) return displayPath(route.MultiRename.representative_to);
+  if ("Create" in route) return displayPath(route.Create.path);
+  if ("Remove" in route) return displayPath(route.Remove.targets.representative);
   return "—";
 }
 
