@@ -410,7 +410,10 @@ export function FilePanel(props: FilePanelProps) {
     const count = chrome()?.breadcrumbs.length ?? 0;
     const hidden = fitHiddenCrumbs(count, (tryHidden) => {
       setHiddenCrumbs(tryHidden);
-      return nav.scrollWidth <= nav.clientWidth;
+      // The current folder may shrink, so it absorbs overflow the nav itself
+      // never reports: it must fit unclipped too.
+      const current = nav.querySelector<HTMLElement>('[aria-current="location"]');
+      return nav.scrollWidth <= nav.clientWidth && (current == null || current.scrollWidth <= current.clientWidth);
     });
     setHiddenCrumbs(hidden);
     if (hidden === 0) setCrumbMenuOpen(false);

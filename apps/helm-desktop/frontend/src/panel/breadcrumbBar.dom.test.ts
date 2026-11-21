@@ -111,6 +111,29 @@ describe("breadcrumb bar (UX-09)", () => {
     expect(more.getAttribute("aria-expanded")).toBe("false");
   });
 
+  it("keeps collapsing while the shrinkable current folder is clipped (native check 2026-11-21)", async () => {
+    // Real layout: the current crumb may shrink (min-width 0), so it absorbs
+    // the overflow and the nav itself never reports scrollWidth > clientWidth.
+    // At 1280px the bar stopped one ancestor early and showed "sandbox > wo".
+    const visible = (nav: Element) => [...nav.querySelectorAll(":scope > button")].filter((el) => !(el as HTMLElement).hidden).length * CRUMB;
+    Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get(this: HTMLElement) {
+      if (this.tagName === "NAV") return BAR;
+      if (this.getAttribute("aria-current") === "location") return Math.max(0, CRUMB - Math.max(0, visible(this.parentElement!) - BAR));
+      return 0;
+    } });
+    Object.defineProperty(HTMLElement.prototype, "scrollWidth", { configurable: true, get(this: HTMLElement) {
+      if (this.tagName === "NAV") return Math.min(visible(this), BAR);
+      if (this.getAttribute("aria-current") === "location") return CRUMB;
+      return 0;
+    } });
+    const panel = mount(); await settle();
+    const current = panel.$<HTMLButtonElement>('[data-testid="pane-right-breadcrumb-7"]')!;
+    expect(current.scrollWidth).toBeLessThanOrEqual(current.clientWidth);
+    // Same fit as unclipped measurement: root, …, Temp and helm-ux-ev.
+    expect(panel.$<HTMLButtonElement>('[data-testid="pane-right-breadcrumb-5"]')!.hidden).toBe(true);
+    expect(panel.$<HTMLButtonElement>('[data-testid="pane-right-breadcrumb-6"]')!.hidden).toBe(false);
+  });
+
   it("opens Locations from the Windows root crumb instead of a missing /", async () => {
     const panel = mount(); await settle();
     panel.$<HTMLButtonElement>('[data-testid="pane-right-breadcrumb-0"]')!.click();
