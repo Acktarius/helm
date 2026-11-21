@@ -482,38 +482,23 @@ impl Workspace {
         Ok(())
     }
 
-    /// Open or focus the invoking pane's Network-origin tab.
+    /// Show the Network view in the invoking pane's active tab, like any
+    /// other location (UX-17, NW12): no extra tab, and history Back returns
+    /// to where the tab was. Already on the Network view: nothing changes.
     pub fn browse_network(&mut self, side: PaneSide) -> Result<()> {
-        if let Some(index) = self
-            .column(side)
-            .tabs()
-            .iter()
-            .position(Tab::network_origin)
-        {
-            self.set_active_tab(side, index)?;
-            let route = helm_api::PaneRoute::Network {
-                view: helm_api::NetworkRouteView::SavedConnected,
-                filter: String::new(),
-                cursor: None,
-            };
-            if !matches!(
-                self.column(side).active().route(),
-                helm_api::PaneRoute::Network { .. }
-            ) {
-                self.navigate_route_tab(side, index, route, HistoryMode::Push)?;
-            }
+        if matches!(
+            self.column(side).active().route(),
+            helm_api::PaneRoute::Network { .. }
+        ) {
             return Ok(());
         }
-        let id = self.alloc_tab_id();
+        let index = self.column(side).active_index();
         let route = helm_api::PaneRoute::Network {
             view: helm_api::NetworkRouteView::SavedConnected,
             filter: String::new(),
             cursor: None,
         };
-        self.column_mut(side).push_tab(Tab::catalogue(id, route)?);
-        self.sync_quick_view();
-        self.mark_session_dirty();
-        Ok(())
+        self.navigate_route_tab(side, index, route, HistoryMode::Push)
     }
 
     /// Navigate the active tab of `side` to `target` (a plain, registry-free

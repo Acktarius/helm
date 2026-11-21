@@ -60,7 +60,7 @@ Desktop SHALL keep Alt+F1/F2 targeting their corresponding panes and show This d
 
 #### Scenario: Switch to exploration
 - **WHEN** Browse network is selected
-- **THEN** the invoking pane creates or focuses its Network-origin tab while its other file tabs remain unchanged
+- **THEN** the invoking pane's active tab navigates to the Network view like any other location (no tab is added, history Back returns to the previous folder) while its other tabs and the opposite pane remain unchanged
 
 ### Requirement: Network routes use one browsing composition and typed actions
 Desktop SHALL render Saved & connected and Nearby using one shared two-tab control, compact Name/Type/Status rows and one overflow menu. SMB servers SHALL drill into Share/Status rows with filter, Back, Refresh and manual entry. Unsupported protocols SHALL explain external-client or OS-mount requirements and expose Copy address without unsupported Connect or automatic launch. Multiple mounts SHALL require an explicit meaningful mount choice.

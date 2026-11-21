@@ -1699,8 +1699,8 @@ exec locations.refresh_discovery {"subscriber":1}
 exec locations.stop_discovery {"subscriber":1}
 ```
 
-`exec locations.browse_network {"pane":"left"}` creates or focuses that pane's
-Network-origin tab. `exec locations.open_smb_assist {"host":"nas.example","share":"Storage","pane":"left"}`
+`exec locations.browse_network {"pane":"left"}` shows the Network view in that
+pane's active tab, like any other location (history Back returns). `exec locations.open_smb_assist {"host":"nas.example","share":"Storage","pane":"left"}`
 resolves one mount, asks the OS when there is none, and refuses with the typed
 `AmbiguousMount { candidates }` error (each candidate's location id, root and label)
 when a share has more than one mount instance instead of guessing; `query-api

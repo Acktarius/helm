@@ -87,10 +87,13 @@ function endpointAction(row: CatalogueRow): SwitcherAction {
   return { kind: "none" };
 }
 
-/** "Sign in" when Helm owns the credentials, "Connect" when the OS does. */
+/**
+ * "Sign in" when Helm owns the credentials, "Connect" when the OS does. An
+ * open needs no word: the row itself is the button (UX-17, NW15).
+ */
 function endpointActionCopy(row: CatalogueRow, action: SwitcherAction): string {
   if (action.kind === "none") return "";
-  if (action.kind !== "connect") return "Open";
+  if (action.kind !== "connect") return "";
   return row.capabilities.connect_supported ? "Sign in" : "Connect";
 }
 
@@ -111,6 +114,12 @@ function endpointRow(row: CatalogueRow): SwitcherRow {
   };
 }
 
+/** `C:`, `C:\` and `/C` name the same drive: compare without separators. */
+function sameDriveName(label: string, path: string): boolean {
+  const bare = (text: string) => text.replace(/[\\/]+$/, "").replace(/^\//, "").replace(/:$/, "").toLocaleLowerCase();
+  return bare(label) === bare(path);
+}
+
 function deviceRow(item: Extract<LocationStripItem, { action: "open" }>): SwitcherRow {
   // `capacityPresentation` reports "Space unknown" when the platform measured
   // nothing; that is a non-answer, not a number, so the row carries none.
@@ -118,10 +127,11 @@ function deviceRow(item: Extract<LocationStripItem, { action: "open" }>): Switch
   return {
     key: item.locationId,
     label: item.label,
-    detail: displayPath(item.root),
+    // A drive labelled `C:` does not repeat itself as `C:\` / `/C` (NW15).
+    detail: sameDriveName(item.label, item.root) ? "" : displayPath(item.root),
     state: item.availability === "Available" ? "" : item.availabilityCopy,
     action: { kind: "open", locationId: item.locationIdForOpen },
-    actionCopy: "Open",
+    actionCopy: "",
     glyph: locationProviderKind(item.kind),
     capacityCopy: measured ? item.capacityCopy : null,
     usedRatio: measured ? item.usedRatio : null,
@@ -308,7 +318,7 @@ export async function openSwitcherRow(
   return { kind: "none" };
 }
 
-/** Browse network: create or focus the invoking pane's Network-origin tab. */
+/** Browse network: show the Network view in the invoking pane's active tab. */
 export async function browseNetworkInPane(
   pane: PaneSide,
   gateway: Pick<CoreCommandGateway, "execute">,

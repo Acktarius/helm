@@ -163,7 +163,6 @@ pub struct Tab {
     id: TabId,
     history: History,
     state: TabState,
-    network_origin: bool,
     route_generation: u64,
     /// Weak captures can recheck route ownership off Workspace; closing the tab
     /// drops the last strong handle without a separate cancellation callback.
@@ -254,7 +253,6 @@ impl Tab {
                 file: Box::new(FileTab::new(id, path, session)),
                 remote: None,
             },
-            network_origin: false,
             route_generation: 0,
             route_liveness: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
         }
@@ -281,7 +279,6 @@ impl Tab {
             id,
             history: History::new(),
             state: TabState::Catalogue(route),
-            network_origin: true,
             route_generation: 0,
             route_liveness: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
         })
@@ -311,7 +308,6 @@ impl Tab {
                 cached: None,
                 arrival_preset: None,
             })),
-            network_origin: false,
             route_generation: 0,
             route_liveness: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
         }
@@ -398,13 +394,6 @@ impl Tab {
         self.route_generation = self.route_generation.wrapping_add(1);
         self.route_liveness
             .store(self.route_generation, std::sync::atomic::Ordering::Release);
-    }
-    pub(super) fn network_origin(&self) -> bool {
-        self.network_origin
-    }
-    /// Explicit duplicates are independent tabs; only the original is reusable.
-    pub(super) fn clear_network_origin(&mut self) {
-        self.network_origin = false;
     }
     pub(super) fn seed_history(
         &mut self,

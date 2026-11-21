@@ -308,11 +308,11 @@ fn window_names(session: &mut Session, pane: &str) -> Vec<String> {
 
 // --------------------------------------------------------------- scenario 1
 
-/// Browse network in one pane creates that pane's Network tab and touches
-/// nothing else: the other pane and the invoking pane's file tab keep their
-/// ids and routes exactly.
+/// Browse network shows the Network view in the invoking pane's active tab
+/// (UX-17, NW12) and touches nothing else: no tab is added, and the other
+/// pane keeps its ids and routes exactly.
 #[test]
-fn browse_network_adds_a_network_tab_and_leaves_every_sibling_untouched() {
+fn browse_network_navigates_in_place_and_leaves_every_sibling_untouched() {
     let fx = Fixture::new(&[("Storage", ""), ("Public", "")]);
     let mut session = Session::start(&fx);
     let before = session.workspace();
@@ -323,25 +323,20 @@ fn browse_network_adds_a_network_tab_and_leaves_every_sibling_untouched() {
     session.send("exec locations.browse_network {\"pane\":\"left\"}");
     let after = session.workspace();
 
-    let left_after = tab_ids(&after["left"]);
     assert_eq!(
-        left_after.len(),
-        left_before.len() + 1,
-        "exactly one tab is added"
+        tab_ids(&after["left"]),
+        left_before,
+        "no tab is added; the left tabs keep their identities"
     );
     assert_eq!(
-        &left_after[..left_before.len()],
-        &left_before[..],
-        "the existing left tabs keep their identities"
+        routes(&before["left"])[0]["kind"],
+        "file",
+        "the left tab started on a folder"
     );
     assert_eq!(
-        routes(&after["left"])[0],
-        routes(&before["left"])[0],
-        "the left file tab keeps its route"
-    );
-    assert_eq!(
-        routes(&after["left"]).last().expect("new tab")["kind"],
-        "network"
+        routes(&after["left"])[0]["kind"],
+        "network",
+        "the same tab now shows the Network view"
     );
     assert_eq!(
         tab_ids(&after["right"]),

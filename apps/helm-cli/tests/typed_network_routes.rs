@@ -39,9 +39,9 @@ fn workspace_script_keeps_catalogue_and_file_routes_independent() {
         .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("JSON"))
         .find_map(|value| value.get("Workspace").cloned())
         .expect("workspace snapshot");
-    assert_eq!(snapshot["left"]["tabs"].as_array().expect("tabs").len(), 2);
-    assert_eq!(snapshot["left"]["tabs"][0]["route"]["kind"], "file");
-    assert_eq!(snapshot["left"]["tabs"][1]["route"]["kind"], "network");
-    assert!(snapshot["left"]["tabs"][1]["path"].is_null());
+    // Browse network navigates the active tab in place (UX-17, NW12).
+    assert_eq!(snapshot["left"]["tabs"].as_array().expect("tabs").len(), 1);
+    assert_eq!(snapshot["left"]["tabs"][0]["route"]["kind"], "network");
+    assert!(snapshot["left"]["tabs"][0]["path"].is_null());
     assert_eq!(snapshot["right"]["tabs"][0]["route"]["kind"], "file");
 }

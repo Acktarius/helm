@@ -15,7 +15,7 @@ The shared product model SHALL distinguish an SMB server, a share endpoint, an O
 - **THEN** those known shares and their server remain accessible without claiming the server is reachable
 
 ### Requirement: Explicit share browsing is bounded and recoverable
-An explicit product command SHALL enumerate SMB shares using supported OS facilities and expose a bounded result through the shared API and helm-cli. The desktop SHALL offer a Server route in the invoking pane's Network-origin tab, with a server drill-in with filter, back, refresh, manual share entry, and connected/saved state. Browsing MUST be cancellable or safely abandoned with a bounded OS operation, and stale responses MUST NOT replace a newer server view. Normal discovery and cached queries MUST NOT initiate authentication or share enumeration.
+An explicit product command SHALL enumerate SMB shares using supported OS facilities and expose a bounded result through the shared API and helm-cli. The desktop SHALL offer a Server route in the invoking pane's active tab once it shows the Network view, with a server drill-in with filter, back, refresh, manual share entry, and connected/saved state. Browsing MUST be cancellable or safely abandoned with a bounded OS operation, and stale responses MUST NOT replace a newer server view. Normal discovery and cached queries MUST NOT initiate authentication or share enumeration.
 
 #### Scenario: Enumerate and open another share
 - **WHEN** the user browses Atheneum and selects Public while Storage is mounted

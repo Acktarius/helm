@@ -68,6 +68,9 @@ fn network_catalogue_refuses_hidden_file_selection_commands() {
         .selection()
         .clone();
 
+    // Browse network navigates in place (UX-17), so open it in a second tab
+    // to observe that the original file tab's marks survive.
+    ws.new_tab(PaneSide::Left).expect("second tab");
     registry
         .dispatch(&mut ws, "locations.browse_network", json!({"pane":"left"}))
         .expect("Network route must be reachable through production command dispatch");

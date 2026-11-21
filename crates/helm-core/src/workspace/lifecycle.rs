@@ -21,8 +21,7 @@ impl Workspace {
         let route = self.column(side).active().route();
         if !matches!(route, helm_api::PaneRoute::File { .. }) {
             let id = self.alloc_tab_id();
-            let mut tab = Tab::catalogue(id, route)?;
-            tab.clear_network_origin();
+            let tab = Tab::catalogue(id, route)?;
             self.column_mut(side).push_tab(tab);
             self.mark_session_dirty();
             self.note_project_places(side);

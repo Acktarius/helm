@@ -6,8 +6,11 @@ use serde_json::json;
 use std::sync::Arc;
 use std::time::Duration;
 
+/// UX-17 (NW12): Browse network opens the Network view in the invoking
+/// pane's active tab like any other location — no extra tab — and history
+/// Back returns to the folder it came from.
 #[test]
-fn browse_network_creates_and_reuses_its_own_tab() {
+fn browse_network_navigates_the_active_tab_in_place() {
     let mut mounts = MountTable::new();
     mounts.mount(
         VPath::root(),
@@ -15,29 +18,28 @@ fn browse_network_creates_and_reuses_its_own_tab() {
     );
     let mut ws = Workspace::new(mounts, VPath::root(), VPath::root()).expect("workspace");
     let original = ws.column(PaneSide::Left).active().id();
+    let file_route = ws.column(PaneSide::Left).active().route();
     let opposite = ws.column(PaneSide::Right).active().id();
     let registry = build_registry().expect("registry");
     registry
         .dispatch(&mut ws, "locations.browse_network", json!({"pane":"left"}))
         .expect("browse network");
-    let network = ws.column(PaneSide::Left).active().id();
-    assert_ne!(network, original);
-    assert_eq!(
-        ws.column(PaneSide::Left).active().route(),
-        PaneRoute::Network {
-            view: NetworkRouteView::SavedConnected,
-            filter: String::new(),
-            cursor: None
-        }
-    );
+    let network = PaneRoute::Network {
+        view: NetworkRouteView::SavedConnected,
+        filter: String::new(),
+        cursor: None,
+    };
+    assert_eq!(ws.column(PaneSide::Left).tabs().len(), 1, "no extra tab");
+    assert_eq!(ws.column(PaneSide::Left).active().id(), original);
+    assert_eq!(ws.column(PaneSide::Left).active().route(), network);
     assert!(ws.column(PaneSide::Left).active().file().is_err());
-    ws.set_active_tab(PaneSide::Left, 0)
-        .expect("return to file tab");
+    // Again while already there: nothing changes, history gains nothing.
     registry
         .dispatch(&mut ws, "locations.browse_network", json!({"pane":"left"}))
-        .expect("reuse network");
-    assert_eq!(ws.column(PaneSide::Left).active().id(), network);
-    assert_eq!(ws.column(PaneSide::Left).tabs().len(), 2);
+        .expect("browse network again");
+    assert_eq!(ws.column(PaneSide::Left).tabs().len(), 1);
+    ws.history_back().expect("back");
+    assert_eq!(ws.column(PaneSide::Left).active().route(), file_route);
     assert_eq!(ws.column(PaneSide::Right).active().id(), opposite);
 }
 
@@ -231,8 +233,10 @@ fn connected_sftp_route_captures_endpoint_and_relative_path() {
     assert_eq!(ws.session_snapshot().left.tabs[1].route, expected);
 }
 
+/// From a server drill-in, Browse network goes back up to the Network view
+/// in the same tab; a duplicated catalogue tab is an ordinary tab.
 #[test]
-fn duplicate_catalogue_does_not_steal_network_origin() {
+fn browse_network_from_a_server_route_stays_in_the_same_tab() {
     let mut mounts = MountTable::new();
     mounts.mount(
         VPath::root(),
@@ -240,7 +244,7 @@ fn duplicate_catalogue_does_not_steal_network_origin() {
     );
     let mut ws = Workspace::new(mounts, VPath::root(), VPath::root()).expect("workspace");
     ws.browse_network(PaneSide::Left).expect("network");
-    let origin = ws.column(PaneSide::Left).active().id();
+    let tab = ws.column(PaneSide::Left).active().id();
     let server = PaneRoute::Server {
         host: "nas.example".into(),
         filter: "team".into(),
@@ -250,15 +254,17 @@ fn duplicate_catalogue_does_not_steal_network_origin() {
         .expect("server");
     ws.new_tab(PaneSide::Left).expect("duplicate");
     let duplicate = ws.column(PaneSide::Left).active().id();
-    assert_ne!(origin, duplicate);
-    ws.browse_network(PaneSide::Left).expect("reuse origin");
-    assert_eq!(ws.column(PaneSide::Left).active().id(), origin);
+    assert_ne!(tab, duplicate);
+    ws.browse_network(PaneSide::Left)
+        .expect("network in the duplicate");
+    assert_eq!(ws.column(PaneSide::Left).active().id(), duplicate);
+    assert!(matches!(
+        ws.column(PaneSide::Left).active().route(),
+        PaneRoute::Network { .. }
+    ));
     ws.history_back().expect("back to server");
     assert_eq!(ws.column(PaneSide::Left).active().route(), server);
-    ws.close_tab(PaneSide::Left, 1).expect("close origin");
-    ws.browse_network(PaneSide::Left).expect("fresh origin");
-    assert_ne!(ws.column(PaneSide::Left).active().id(), duplicate);
-    assert_eq!(ws.column(PaneSide::Left).tabs()[1].route(), server);
+    assert_eq!(ws.column(PaneSide::Left).tabs()[0].route(), server);
 }
 
 #[test]
@@ -641,6 +647,9 @@ fn browse_network_leaves_the_opposite_pane_and_unrelated_tabs_untouched() {
         .cursor();
     let right_tabs = ws.column(PaneSide::Right).tabs().len();
     assert_eq!(right_selection.len(), 1);
+    // Browse network navigates the left pane's active tab in place
+    // (UX-17), so give it a second tab and keep the marked one unrelated.
+    ws.new_tab(PaneSide::Left).expect("second left tab");
 
     registry
         .dispatch(&mut ws, "locations.browse_network", json!({"pane":"left"}))
