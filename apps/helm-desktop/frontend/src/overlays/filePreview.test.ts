@@ -784,7 +784,7 @@ describe("viewer_search_renderer", () => {
     await activatePreviewSearch(controller, "next");
 
     expect(commands).toEqual([
-      { id: "view.search_next", args: { target: "view", wrap: false } },
+      { id: "view.search_next", args: { target: "view", wrap: true } },
       { id: "view.search", args: { target: "view", needle: "new", match_case: false } },
       { id: "view.search", args: { target: "view", needle: "old", match_case: true } },
     ]);

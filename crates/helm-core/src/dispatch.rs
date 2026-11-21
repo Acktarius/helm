@@ -1600,6 +1600,16 @@ fn handle_query_core(
                 len,
             )?))
         }
+        Query::QuickViewFolder => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            if workspace.quick_view_enabled() && workspace.quick_view_session().is_none() {
+                // Same restore heal as `Query::QuickView`.
+                workspace.apply_pending_session_rebinds();
+            }
+            Ok(QueryResult::QuickViewFolder(
+                workspace.quick_view_folder_summary()?,
+            ))
+        }
         Query::Find { offset, len } => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
             let session = workspace.find_session().ok_or(CoreError::NoFindSession)?;

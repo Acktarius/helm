@@ -124,6 +124,7 @@ mod project_places_cache;
 mod project_places_runtime;
 pub use pick::{PickControl, PickOutcome, PreparedPick};
 mod quick_view;
+mod quick_view_folder;
 mod reconcile;
 mod saved_searches;
 mod selection;
@@ -538,6 +539,8 @@ pub struct Workspace {
     quick_view_enabled: bool,
     /// Active quick-view preview session, if any.
     quick_view_session: Option<ViewerSession>,
+    /// Folder summary walk while quick view is on a folder cursor (UX-28).
+    quick_view_folder: Option<quick_view_folder::FolderSummaryJob>,
     /// Injectable external-editor launcher (`file.edit`).
     /// Production uses [`helm_platform::editor::OsEditorLauncher`]; tests
     /// inject [`helm_platform::editor::FakeEditor`] via
@@ -920,6 +923,7 @@ impl Workspace {
             viewer_offset: 0,
             quick_view_enabled: false,
             quick_view_session: None,
+            quick_view_folder: None,
             editor_launcher: edit::default_editor_launcher(),
             terminal_launcher: terminal::default_terminal_launcher(),
             system_opener: open_system::default_system_opener(),

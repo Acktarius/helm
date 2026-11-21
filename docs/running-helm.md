@@ -2769,7 +2769,11 @@ uses a dedicated `ViewerSession` independent of F3 (`view.open` /
 
 Default keymap: **`Ctrl+Q` → `view.quick_toggle`**. While enabled, cursor
 moves on the active pane **live-sync** the preview to the new path
-(directories keep quick view on but clear the file preview). Command id
+(directories keep quick view on, clear the file preview and show a folder
+summary — recursive file/folder counts and total size from a bounded,
+cancellable background walk; `query quick-view` prints it as
+`folder <path> files=N folders=M bytes=B state=…`, and `wait` lets the walk
+settle). Command id
 `view.quick_toggle` is palette-ready. **Desktop quick-view (Phase 7-iii):**
 `Ctrl+Q` swaps the inactive pane to the preview. **Ctrl+Shift+F** resolves
 through core's validated `view.quick_search_open` entry and focuses search

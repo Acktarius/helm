@@ -442,6 +442,7 @@ impl Workspace {
             viewer_offset: 0,
             quick_view_enabled: snapshot.quick_view_enabled,
             quick_view_session: None,
+            quick_view_folder: None,
             editor_launcher: super::edit::default_editor_launcher(),
             terminal_launcher: super::terminal::default_terminal_launcher(),
             system_opener: super::open_system::default_system_opener(),
@@ -567,6 +568,7 @@ impl Workspace {
         self.active_side = snapshot.active_side;
         self.quick_view_enabled = snapshot.quick_view_enabled;
         self.quick_view_session = None;
+        self.quick_view_folder = None;
         self.size_jobs.clear();
         self.session_writer = Some(Arc::new(SessionWriter::new(store)));
         self.session_dirty = false;

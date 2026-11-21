@@ -468,6 +468,13 @@ impl Workspace {
         {
             self.quick_view_session = None;
         }
+        if self
+            .quick_view_folder
+            .as_ref()
+            .is_some_and(|job| uses(job.path()))
+        {
+            self.quick_view_folder = None;
+        }
         // Task 2.5: every tab on this mount, live OR already Unavailable —
         // `t.route().file_path()` answers for both (unlike `t.file()`,
         // which is `Err` for an Unavailable tab and so would make an

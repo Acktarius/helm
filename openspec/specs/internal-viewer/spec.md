@@ -128,8 +128,13 @@ files.
 ### Requirement: Mode switching and close
 The system SHALL support switching an open session among text, hex, and image
 modes when applicable, and closing the session to release the handle. Auto
-open MUST prefer image when magic matches, otherwise text (or hex when an
-explicit binary heuristic applies).
+open MUST prefer image when magic matches, otherwise text — or hex when the
+binary heuristic applies: the leading sample contains a NUL byte, or at least
+one byte in ten is a C0 control other than tab, LF, FF, CR and ESC (or DEL).
+
+#### Scenario: Auto opens a byte ramp as hex
+- **WHEN** auto open runs on a file holding bytes `0x00..0xFF` (a single NUL)
+- **THEN** the session resolves to hex mode
 
 #### Scenario: Set mode to hex
 - **WHEN** `view.set_mode` selects hex on an open session

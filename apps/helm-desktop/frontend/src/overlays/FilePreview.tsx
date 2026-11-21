@@ -14,7 +14,7 @@
  */
 import { createEffect, createSignal, For, Index, onCleanup, onMount, Show } from "solid-js";
 
-import type { ViewImageInfo } from "../generated/api";
+import type { QuickViewFolderSummary, ViewImageInfo } from "../generated/api";
 import {
   activatePreviewSearch,
   documentKindLabel,
@@ -219,14 +219,14 @@ export function FilePreview(props: FilePreviewProps) {
             />
             Match case
           </label>
-          <label class="file-preview__check">
+          <label class="file-preview__check" title="Continue past the end or start of the file">
             <input
               type="checkbox"
-              checked={snap().wrap}
-              disabled={snap().wrapSaving}
-              onChange={(event) => void props.controller.setWrapPersisted(event.currentTarget.checked)}
+              data-testid={`${props.testIdPrefix}-search-wrap`}
+              checked={snap().searchWrap}
+              onChange={(event) => props.controller.setSearchWrap(event.currentTarget.checked)}
             />
-            Wrap
+            Wrap around
           </label>
           <button
             class="file-preview__button"
@@ -313,10 +313,30 @@ export function FilePreview(props: FilePreviewProps) {
         )}
       </Show>
 
-      <Show when={snap().missing && !snap().error}>
+      <Show when={snap().missing && !snap().error && snap().folder == null}>
         <p class="file-preview__hint" data-testid={`${props.testIdPrefix}-empty`} role="status">
           Nothing to preview.
         </p>
+      </Show>
+
+      <Show when={snap().missing && !snap().error ? snap().folder : null}>
+        {(folder) => (
+          <div class="file-preview__card" data-testid={`${props.testIdPrefix}-folder-summary`}>
+            <p class="file-preview__card-kind">Folder</p>
+            <p class="file-preview__card-name">{basename(folder().path)}</p>
+            <Show
+              when={folder().state !== "failed"}
+              fallback={<p class="file-preview__card-size" role="status">Could not read this folder.</p>}
+            >
+              <p class="file-preview__card-size" data-testid={`${props.testIdPrefix}-folder-counts`}>
+                {folderCountsLabel(folder())}
+              </p>
+              <Show when={folderStateLabel(folder())}>
+                {(text) => <p class="file-preview__hint" role="status">{text()}</p>}
+              </Show>
+            </Show>
+          </div>
+        )}
       </Show>
 
       <Show when={snap().loading && snap().held == null && !snap().error && !snap().missing}>
@@ -342,14 +362,26 @@ export function FilePreview(props: FilePreviewProps) {
                 </p>
               }
             >
-              {(src) => (
-                <img
-                  class="file-preview__image"
-                  data-testid={`${props.testIdPrefix}-image`}
-                  alt={`${info().format} ${info().width}×${info().height}`}
-                  src={src()}
-                />
-              )}
+              {(src) => {
+                const display = () => imageDisplaySize(info());
+                return (
+                  <div
+                    class="file-preview__image-frame"
+                    data-testid={`${props.testIdPrefix}-image-frame`}
+                    data-preview-body
+                    tabindex={props.focusable ? 0 : undefined}
+                  >
+                    <img
+                      class="file-preview__image"
+                      classList={{ "file-preview__image--pixelated": display().pixelated }}
+                      data-testid={`${props.testIdPrefix}-image`}
+                      alt={`${info().format} ${info().width}×${info().height}`}
+                      src={src()}
+                      style={{ width: `${display().width}px`, height: `${display().height}px` }}
+                    />
+                  </div>
+                );
+              }}
             </Show>
           );
         }}
@@ -380,6 +412,7 @@ export function FilePreview(props: FilePreviewProps) {
           data-testid={`${props.testIdPrefix}-scroller`}
           ref={scroller}
           onScroll={onScroll}
+          data-preview-body
           tabindex={props.focusable ? 0 : undefined}
         >
           <div
@@ -452,8 +485,62 @@ export function FilePreview(props: FilePreviewProps) {
   );
 }
 
-/** Meta-line helper both surfaces share: "text · utf8 · 1.2 MiB · 37%". */
+function plural(count: number, one: string, many: string): string {
+  return `${count.toLocaleString()} ${count === 1 ? one : many}`;
+}
+
+/** "12 files · 3 folders · 4.2 MiB" for a quick-view folder summary. */
+export function folderCountsLabel(folder: QuickViewFolderSummary): string {
+  return [
+    plural(folder.files, "file", "files"),
+    plural(folder.folders, "folder", "folders"),
+    formatBytes(folder.total_bytes),
+  ].join(" · ");
+}
+
+/** Progress note under the counts; `null` once the totals are final. */
+export function folderStateLabel(folder: QuickViewFolderSummary): string | null {
+  switch (folder.state) {
+    case "counting":
+      return "Counting…";
+    case "truncated":
+      return "Stopped counting early — totals are a lower bound.";
+    case "complete":
+    case "failed":
+      return null;
+  }
+}
+
+/** Images whose longer side is below this many CSS px are scaled up. */
+const SMALL_IMAGE_TARGET_PX = 256;
+
+/**
+ * Display box for an image preview. Tiny images (icons, sprites) are scaled
+ * up by a whole factor so their pixels stay crisp (`pixelated`); others keep
+ * natural size. CSS `max-width/max-height: 100%` + `object-fit: contain`
+ * still fit either into the frame.
+ */
+export function imageDisplaySize(info: Pick<ViewImageInfo, "width" | "height">): {
+  width: number;
+  height: number;
+  pixelated: boolean;
+} {
+  const longest = Math.max(info.width, info.height, 1);
+  const scale = Math.max(1, Math.floor(SMALL_IMAGE_TARGET_PX / longest));
+  return { width: info.width * scale, height: info.height * scale, pixelated: scale > 1 };
+}
+
+/**
+ * Meta-line helper both surfaces share: "text · utf8 · 1.2 MiB · 37%";
+ * images read "PNG · 4×4 · 70 B" (no scroll position).
+ */
 export function previewMetaLabel(snapshot: FilePreviewSnapshot): string {
+  const image = snapshot.imageInfo;
+  if (image != null) {
+    const parts = [image.format.toUpperCase(), `${image.width}×${image.height}`];
+    if (snapshot.fileSize != null) parts.push(formatBytes(snapshot.fileSize));
+    return parts.join(" · ");
+  }
   const parts: string[] = [];
   if (snapshot.mode != null) parts.push(snapshot.mode);
   if (snapshot.encoding != null) parts.push(snapshot.encoding);

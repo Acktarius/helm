@@ -20,6 +20,7 @@ import type {
   DetectedEncoding,
   Query,
   QueryResult,
+  QuickViewFolderSummary,
   ResolvedViewerMode,
   ViewHexRow,
   ViewImageInfo,
@@ -106,6 +107,11 @@ export interface FilePreviewSnapshot {
   hexRows: ViewHexRow[] | null;
   imageInfo: ViewImageInfo | null;
   /**
+   * Quick view on a folder (UX-28): core's bounded folder summary, shown in
+   * place of "Nothing to preview." while `missing`; `null` otherwise.
+   */
+  folder: QuickViewFolderSummary | null;
+  /**
    * Stable system-document kind detected from a curated extension list at
    * session open (`pdf`, `word`, `excel`, `powerpoint`, `opendocument`,
    * `epub`), or `null` outside that list. Drives the document info card
@@ -139,6 +145,8 @@ export interface FilePreviewSnapshot {
   barFocusRevision: number;
   searchDraft: string;
   matchCase: boolean;
+  /** Search Next/Previous continue past the end/start of the file (UX-27). */
+  searchWrap: boolean;
   gotoDraft: string;
   search: ViewSearchState | null;
   searchError: string | null;
@@ -164,6 +172,7 @@ export interface FilePreviewController {
   closeBar: () => void;
   setSearchDraft: (needle: string) => void;
   setMatchCase: (matchCase: boolean) => void;
+  setSearchWrap: (searchWrap: boolean) => void;
   setGotoDraft: (line: string) => void;
   startSearch: () => Promise<void>;
   nextMatch: () => Promise<void>;
@@ -240,6 +249,7 @@ function emptySnapshot(wrap: boolean): FilePreviewSnapshot {
     textRows: null,
     hexRows: null,
     imageInfo: null,
+    folder: null,
     documentKind: null,
     modeExplicit: false,
     held: null,
@@ -254,6 +264,7 @@ function emptySnapshot(wrap: boolean): FilePreviewSnapshot {
     barFocusRevision: 0,
     searchDraft: "",
     matchCase: false,
+    searchWrap: true,
     gotoDraft: "",
     search: null,
     searchError: null,
@@ -399,6 +410,7 @@ function applyView(
     encoding: view.encoding ?? null,
     fileSize: view.file_size,
     documentKind: view.document_kind ?? null,
+    folder: null,
     held: request,
     loading: false,
     missing: false,
@@ -443,6 +455,8 @@ function applyView(
     imageInfo: view.payload.Image,
     totalRows: 0,
     exhausted: true,
+    // Images have no scroll position; never carry the previous file's.
+    position: null,
   };
 }
 
@@ -524,6 +538,17 @@ export function createFilePreviewController(deps: {
     for (const listener of listeners) listener();
   }
 
+  /** Quick view only: the folder summary when the cursor is on a folder. */
+  async function folderSummary(): Promise<QuickViewFolderSummary | null> {
+    if (deps.source !== "quick-view") return null;
+    try {
+      const result = await deps.query("QuickViewFolder");
+      return "QuickViewFolder" in result ? result.QuickViewFolder : null;
+    } catch {
+      return null;
+    }
+  }
+
   function windowQuery(request: WindowRequest): Query {
     const args = { offset: request.offset, len: request.len };
     return deps.source === "view" ? { View: args } : { QuickView: args };
@@ -568,12 +593,16 @@ export function createFilePreviewController(deps: {
       if (gen !== generation) return;
       if (missingSessionKind(err)) {
         erroredRequest = null;
+        const folder = await folderSummary();
+        if (gen !== generation) return;
         commit({
           ...emptySnapshot(state.wrap),
+          folder,
           barMode: state.barMode,
           barFocusRevision: state.barFocusRevision,
           searchDraft: state.searchDraft,
           matchCase: state.matchCase,
+          searchWrap: state.searchWrap,
           gotoDraft: state.gotoDraft,
           wrapSaving: state.wrapSaving,
           wrapError: state.wrapError,
@@ -812,6 +841,7 @@ export function createFilePreviewController(deps: {
     closeBar: () => commit({ ...state, barMode: "closed" }),
     setSearchDraft: (searchDraft) => commit({ ...state, searchDraft }),
     setMatchCase: (matchCase) => commit({ ...state, matchCase }),
+    setSearchWrap: (searchWrap) => commit({ ...state, searchWrap }),
     setGotoDraft: (gotoDraft) => commit({ ...state, gotoDraft }),
     startSearch: () =>
       runSearchCommand("view.search", {
@@ -819,9 +849,10 @@ export function createFilePreviewController(deps: {
         needle: state.searchDraft,
         match_case: state.matchCase,
       }),
-    nextMatch: () => runSearchCommand("view.search_next", { target, wrap: state.wrap }),
+    // `wrap` here is wrap-AROUND search, never the line-wrap display setting.
+    nextMatch: () => runSearchCommand("view.search_next", { target, wrap: state.searchWrap }),
     previousMatch: () =>
-      runSearchCommand("view.search_previous", { target, wrap: state.wrap }),
+      runSearchCommand("view.search_previous", { target, wrap: state.searchWrap }),
     clearSearch: () => runSearchCommand("view.search_clear", { target }),
     gotoLine: (line) => runSearchCommand("view.goto_line", { target, line }),
     takePendingScroll: () => {

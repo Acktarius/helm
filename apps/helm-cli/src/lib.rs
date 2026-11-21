@@ -4249,19 +4249,47 @@ fn format_quick_view(
     offset: u64,
     len: u32,
 ) -> Result<String, CliError> {
-    let result = handle_query(
+    let result = match handle_query(
         Some(ws),
         &ctx.registry,
         &ctx.keymap,
         Query::QuickView { offset, len },
-    )
-    .map_err(|e| map_view_query_error(&e, ViewQueryKind::QuickView))?;
+    ) {
+        Ok(result) => result,
+        // A folder cursor has no file preview; quick view summarizes it.
+        Err(err) if err.kind == ApiErrorKind::NoViewerSession => {
+            match handle_query(Some(ws), &ctx.registry, &ctx.keymap, Query::QuickViewFolder) {
+                Ok(QueryResult::QuickViewFolder(summary)) => {
+                    return Ok(format_quick_view_folder(&summary));
+                }
+                _ => return Err(map_view_query_error(&err, ViewQueryKind::QuickView)),
+            }
+        }
+        Err(err) => return Err(map_view_query_error(&err, ViewQueryKind::QuickView)),
+    };
     match result {
         QueryResult::View(view) => format_view_result(&view),
         other => {
             unreachable!("Query::QuickView always answers with QueryResult::View, got {other:?}")
         }
     }
+}
+
+/// One greppable record for a quick-view folder summary.
+fn format_quick_view_folder(summary: &helm_api::QuickViewFolderSummary) -> String {
+    let state = match summary.state {
+        helm_api::FolderSummaryState::Counting => "counting",
+        helm_api::FolderSummaryState::Complete => "complete",
+        helm_api::FolderSummaryState::Truncated => "truncated",
+        helm_api::FolderSummaryState::Failed => "failed",
+    };
+    format!(
+        "folder {} files={} folders={} bytes={} state={state}\n",
+        summary.path.as_str(),
+        summary.files,
+        summary.folders,
+        summary.total_bytes
+    )
 }
 
 /// Which viewer query produced a typed refusal — used to keep the CLI's
@@ -4498,7 +4526,11 @@ fn wait_viewer_searches_ready(ws: &Workspace) -> Result<(), CliError> {
                 .search_state()
                 .is_some_and(|search| search.phase == helm_core::SearchPhase::Searching)
         });
-        if !viewer_searching && !quick_view_searching {
+        // `wait` also settles a quick-view folder summary walk (UX-28).
+        let folder_counting = ws
+            .quick_view_folder_summary()
+            .is_ok_and(|summary| summary.state == helm_api::FolderSummaryState::Counting);
+        if !viewer_searching && !quick_view_searching && !folder_counting {
             return Ok(());
         }
         if Instant::now() >= deadline {

@@ -105,12 +105,9 @@ export function ViewerOverlay(props: ViewerOverlayProps) {
     onCleanup(() => controller.dispose());
     dialogRef?.showModal();
     void controller.attach().then(() => {
-      // Keyboard scrolling needs the scroller focused from the start.
-      queueMicrotask(() => {
-        dialogRef
-          ?.querySelector<HTMLElement>('[data-testid="viewer-scroller"]')
-          ?.focus();
-      });
+      // Keyboard scrolling needs the body (text/hex scroller or image frame)
+      // focused from the start — not the first header button showModal picked.
+      queueMicrotask(focusBody);
     });
     // The maximized preference is core truth, read once at open — same
     // shape as wrap's read-at-open, write-on-toggle round trip.
@@ -118,6 +115,10 @@ export function ViewerOverlay(props: ViewerOverlayProps) {
       .then((value) => setMaximized(value))
       .catch((err) => console.error("read maximized_f3 failed", err));
   });
+
+  function focusBody() {
+    dialogRef?.querySelector<HTMLElement>("[data-preview-body]")?.focus();
+  }
 
   function requestClose() {
     closeShellDialog(dialogRef);
@@ -300,11 +301,7 @@ export function ViewerOverlay(props: ViewerOverlayProps) {
           controller={controller}
           testIdPrefix="viewer"
           focusable
-          onBarClosed={() =>
-            dialogRef
-              ?.querySelector<HTMLElement>('[data-testid="viewer-scroller"]')
-              ?.focus()
-          }
+          onBarClosed={focusBody}
         />
       </div>
 

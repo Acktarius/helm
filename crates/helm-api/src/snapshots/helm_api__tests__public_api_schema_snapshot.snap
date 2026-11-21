@@ -13440,6 +13440,39 @@ expression: rendered
       },
       "additionalProperties": false
     },
+    "FolderSummaryState": {
+      "description": "Progress of a [`QuickViewFolderSummary`] walk.",
+      "oneOf": [
+        {
+          "description": "Still walking; totals so far.",
+          "type": "string",
+          "enum": [
+            "counting"
+          ]
+        },
+        {
+          "description": "Final totals.",
+          "type": "string",
+          "enum": [
+            "complete"
+          ]
+        },
+        {
+          "description": "The walk stopped at its entry cap; totals are a lower bound.",
+          "type": "string",
+          "enum": [
+            "truncated"
+          ]
+        },
+        {
+          "description": "The folder itself could not be listed.",
+          "type": "string",
+          "enum": [
+            "failed"
+          ]
+        }
+      ]
+    },
     "FolderTarget": {
       "description": "A pane's current folder, captured by a background context menu.\n\nFolder actions act on this, never on marked rows. Core refuses it once the pane shows another tab, another folder, or a replaced listing (`source_id`). The listing generation is deliberately absent: it moves on every landed batch, sort or rescan, none of which change the folder.",
       "type": "object",
@@ -18193,6 +18226,13 @@ expression: rendered
           "additionalProperties": false
         },
         {
+          "description": "Summary of the folder under the cursor while quick view is on ([`QueryResult::QuickViewFolder`]): recursive file / subfolder counts and total bytes from a bounded background walk that restarts when the cursor moves. Poll until `state` is no longer `counting`.\n\nRefused with [`ApiErrorKind::QuickViewDisabled`] when quick-view mode is off; [`ApiErrorKind::NoViewerSession`] when the cursor is not on a folder (a file preview answers [`Self::QuickView`] instead).",
+          "type": "string",
+          "enum": [
+            "QuickViewFolder"
+          ]
+        },
+        {
           "description": "Bounded window over the active find-files session — listing-shaped hit rows (each row's `name` is the hit's full path) plus progress metadata and the find-results cursor. `len` is required — there is no unbounded find query (ADR-0002).\n\nRequires a live workspace with an active find session; refused with [`ApiErrorKind::NoWorkspace`] / [`ApiErrorKind::NoFindSession`] otherwise.",
           "type": "object",
           "required": [
@@ -19697,6 +19737,19 @@ expression: rendered
           "additionalProperties": false
         },
         {
+          "description": "Answers [`Query::QuickViewFolder`].",
+          "type": "object",
+          "required": [
+            "QuickViewFolder"
+          ],
+          "properties": {
+            "QuickViewFolder": {
+              "$ref": "#/definitions/QuickViewFolderSummary"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "Answers [`Query::Find`] — hit window plus find-results cursor.",
           "type": "object",
           "required": [
@@ -20221,6 +20274,49 @@ expression: rendered
         },
         "prefix": {
           "type": "string"
+        }
+      }
+    },
+    "QuickViewFolderSummary": {
+      "description": "Wire answer for [`Query::QuickViewFolder`]: totals beneath one folder.",
+      "type": "object",
+      "required": [
+        "files",
+        "folders",
+        "path",
+        "state",
+        "total_bytes"
+      ],
+      "properties": {
+        "files": {
+          "description": "Files (non-directories) beneath the folder, recursively.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "folders": {
+          "description": "Subfolders beneath the folder, recursively.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "path": {
+          "description": "Absolute path of the summarized folder.",
+          "type": "string"
+        },
+        "state": {
+          "description": "Whether the totals are final.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/FolderSummaryState"
+            }
+          ]
+        },
+        "total_bytes": {
+          "description": "Sum of the files' sizes in bytes.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
         }
       }
     },

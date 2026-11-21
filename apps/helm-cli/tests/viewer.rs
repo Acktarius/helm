@@ -370,6 +370,38 @@ fn workspace_quick_toggle_and_query_quick_view_surfaces_text() {
     );
 }
 
+/// UX-28 product loop: quick view on a folder reports a recursive summary
+/// (files, subfolders, bytes) instead of refusing with "no preview".
+#[test]
+fn workspace_quick_view_on_a_folder_reports_its_summary() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let docs = dir.path().join("docs");
+    fs::create_dir_all(docs.join("img")).expect("docs/img");
+    fs::write(docs.join("a.txt"), b"12345").expect("a.txt");
+    fs::write(docs.join("img").join("b.png"), b"123").expect("b.png");
+    // Only `docs` → the parent entry is index 0, so `docs` is index 1.
+    let script = "exec cursor.to {\"index\":1}\n\
+                  exec view.quick_toggle\n\
+                  wait\n\
+                  query quick-view\n";
+    let output = run_workspace(dir.path(), script);
+    assert!(
+        output.status.success(),
+        "expected success, stderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let record = stdout
+        .lines()
+        .find(|line| line.starts_with("folder "))
+        .unwrap_or_else(|| panic!("expected a folder summary record, got:\n{stdout}"));
+    assert!(
+        record.ends_with("files=2 folders=1 bytes=8 state=complete"),
+        "folder summary must count the tree, got: {record}"
+    );
+    assert!(record.contains("docs"), "record names the folder: {record}");
+}
+
 /// Product-loop: live cursor sync while QV is on, then restore listings after
 /// toggle off. Fixture contents differ so a stuck-on-A or always-B failure
 /// cannot pass; listing names come from the fixture, not a brief claim.

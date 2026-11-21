@@ -494,9 +494,7 @@ impl ViewerSession {
         if sample.is_empty() {
             return Ok(false);
         }
-        let nuls = sample.iter().filter(|&&b| b == 0).count();
-        // High NUL density → treat as binary / hex.
-        Ok(nuls * 8 >= sample.len())
+        Ok(sample_looks_binary(&sample))
     }
 
     fn detect_bom_and_encoding(&mut self) -> Result<()> {
@@ -518,6 +516,23 @@ impl ViewerSession {
         }
         Ok(())
     }
+}
+
+/// Auto-mode binary sniff over the leading sample.
+///
+/// Any NUL byte means binary (text in the encodings the viewer decodes never
+/// contains one). Otherwise a sample where at least one byte in ten is a C0
+/// control other than tab, LF, FF, CR or ESC (ANSI colour) — or DEL — is
+/// treated as binary too.
+fn sample_looks_binary(sample: &[u8]) -> bool {
+    if sample.contains(&0) {
+        return true;
+    }
+    let controls = sample
+        .iter()
+        .filter(|&&b| (b < 0x20 && !matches!(b, b'\t' | b'\n' | 0x0C | b'\r' | 0x1B)) || b == 0x7F)
+        .count();
+    controls * 10 >= sample.len()
 }
 
 /// Map a lowered, dot-free extension onto a stable document-kind identifier

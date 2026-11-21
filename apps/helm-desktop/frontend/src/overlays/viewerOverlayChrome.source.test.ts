@@ -204,3 +204,13 @@ describe("ViewerOverlay chrome: CSS class wiring (pinned)", () => {
     expect(bodyBlock).not.toContain("60vh");
   });
 });
+
+describe("ViewerOverlay initial focus (UX-07)", () => {
+  it("focuses the preview body (text/hex scroller or image frame), not a header button", () => {
+    const source = code();
+    expect(source).toContain('dialogRef?.querySelector<HTMLElement>("[data-preview-body]")?.focus();');
+    expect(source).toContain("queueMicrotask(focusBody);");
+    expect(source).toContain("onBarClosed={focusBody}");
+    expect(source).not.toContain('[data-testid="viewer-scroller"]');
+  });
+});

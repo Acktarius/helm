@@ -34,6 +34,18 @@ disabled) and be restored on load.
 - **THEN** quick view remains enabled and there is no successful file preview
   session for that cursor target
 
+#### Scenario: Folder under cursor is summarized
+- **WHEN** quick view is enabled and the active cursor is on a subfolder row
+  (not the `..` parent entry)
+- **THEN** a background walk starts and `Query::QuickViewFolder` answers the
+  folder's path, recursive file and subfolder counts and total bytes, with a
+  state of `counting`, `complete`, `truncated` (stopped at a bounded entry
+  cap; totals are a lower bound) or `failed` (the folder cannot be listed)
+- **AND** the walk keeps running across listing arrivals for the same folder,
+  is cancelled when the cursor moves elsewhere or quick view turns off, and
+  the query is refused with `NoViewerSession` when the cursor is not on a
+  folder
+
 #### Scenario: Enablement is workspace state
 - **WHEN** `view.quick_toggle` executes
 - **THEN** the workspace snapshot reports the flipped quick-view enablement,
@@ -95,4 +107,10 @@ and toggle off with listings still queryable.
   view
 - **THEN** the preview reflected the second file while enabled, and after
   disable the inactive pane listing remains queryable
+
+#### Scenario: CLI folder summary
+- **WHEN** a workspace script enables quick view on a folder, runs `wait`, then
+  `query quick-view`
+- **THEN** the output carries one `folder <path> files=N folders=M bytes=B
+  state=complete` record for that folder's tree
 

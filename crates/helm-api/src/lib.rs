@@ -1867,6 +1867,15 @@ pub enum Query {
         offset: u64,
         len: u32,
     },
+    /// Summary of the folder under the cursor while quick view is on
+    /// ([`QueryResult::QuickViewFolder`]): recursive file / subfolder counts
+    /// and total bytes from a bounded background walk that restarts when the
+    /// cursor moves. Poll until `state` is no longer `counting`.
+    ///
+    /// Refused with [`ApiErrorKind::QuickViewDisabled`] when quick-view mode
+    /// is off; [`ApiErrorKind::NoViewerSession`] when the cursor is not on a
+    /// folder (a file preview answers [`Self::QuickView`] instead).
+    QuickViewFolder,
     /// Bounded window over the active find-files session — listing-shaped
     /// hit rows (each row's `name` is the hit's full path) plus progress
     /// metadata and the find-results cursor. `len` is required — there is
@@ -2348,6 +2357,8 @@ pub enum QueryResult {
     /// plus a mode-tagged bounded window. Both queries share this shape so
     /// a frontend can render F3 and Ctrl+Q with one payload type.
     View(ViewResult),
+    /// Answers [`Query::QuickViewFolder`].
+    QuickViewFolder(QuickViewFolderSummary),
     /// Answers [`Query::Find`] — hit window plus find-results cursor.
     Find(FindResult),
     /// Answers [`Query::FindStatus`] — find status and counts, no rows.
@@ -4239,6 +4250,35 @@ pub struct RecentSearchDraft {
     /// One state per `criteria.roots` entry, in order (empty for a pane
     /// scope) — see [`SavedSearchRootState`].
     pub roots: Vec<SavedSearchRootState>,
+}
+
+/// Wire answer for [`Query::QuickViewFolder`]: totals beneath one folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct QuickViewFolderSummary {
+    /// Absolute path of the summarized folder.
+    pub path: VPathRepr,
+    /// Files (non-directories) beneath the folder, recursively.
+    pub files: u64,
+    /// Subfolders beneath the folder, recursively.
+    pub folders: u64,
+    /// Sum of the files' sizes in bytes.
+    pub total_bytes: u64,
+    /// Whether the totals are final.
+    pub state: FolderSummaryState,
+}
+
+/// Progress of a [`QuickViewFolderSummary`] walk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum FolderSummaryState {
+    /// Still walking; totals so far.
+    Counting,
+    /// Final totals.
+    Complete,
+    /// The walk stopped at its entry cap; totals are a lower bound.
+    Truncated,
+    /// The folder itself could not be listed.
+    Failed,
 }
 
 /// Wire answer for [`Query::View`] / [`Query::QuickView`].

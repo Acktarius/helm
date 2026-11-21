@@ -558,6 +558,44 @@ mod tests {
         );
     }
 
+    /// UX-07: a `0x00..=0xFF` ramp has a single NUL — far below the old
+    /// one-in-eight NUL threshold — but is binary, so Auto must pick Hex.
+    #[test]
+    fn auto_mode_opens_byte_ramp_with_one_nul_as_hex() {
+        let ramp: Vec<u8> = (0..=255u8).collect();
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .file_with_content("/sample.bin", ramp)
+            .build();
+        let session = ViewerSession::open(Arc::new(vfs), vp("/sample.bin"), opts(ViewerMode::Auto))
+            .expect("open");
+        assert_eq!(session.mode(), ResolvedMode::Hex);
+    }
+
+    /// UX-07: NUL-free content dense with C0 controls is binary too, while
+    /// ordinary text with tabs, CRLF and ANSI escapes stays text.
+    #[test]
+    fn auto_mode_uses_control_ratio_and_keeps_text_with_tabs_and_escapes() {
+        let controls: Vec<u8> = (1..32u8).cycle().take(300).collect();
+        let text = "col\tvalue\r\n\x1b[31mred\x1b[0m line\r\nplain ascii text here\n";
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .file_with_content("/controls.dat", controls)
+            .file_with_content("/log.txt", text)
+            .build();
+        let vfs = Arc::new(vfs);
+        let binary = ViewerSession::open(
+            Arc::clone(&vfs) as Arc<dyn VfsProvider + Send + Sync>,
+            vp("/controls.dat"),
+            opts(ViewerMode::Auto),
+        )
+        .expect("open controls");
+        assert_eq!(binary.mode(), ResolvedMode::Hex);
+        let textual =
+            ViewerSession::open(vfs, vp("/log.txt"), opts(ViewerMode::Auto)).expect("open text");
+        assert_eq!(textual.mode(), ResolvedMode::Text);
+    }
+
     /// An ordinary `.txt` file reports no document kind.
     #[test]
     fn txt_open_reports_no_document_kind() {

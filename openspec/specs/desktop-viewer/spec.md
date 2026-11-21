@@ -12,6 +12,12 @@ indexed prefix while text indexing is incomplete, exact totals for hex), and
 scrolling requests further bounded windows — no paging buttons. Hex mode
 shows offset/hex/ascii rows the same way; image mode shows the decoded
 preview when core provides one and an explicit too-large state otherwise.
+The image preview SHALL sit on a checkerboard backdrop; images whose longer
+side is under 256 px SHALL be scaled up by a whole factor with pixelated
+rendering so tiny icons stay visible, and the status SHALL read
+`FORMAT · W×H · size` with no position percentage. On open, keyboard focus
+SHALL land on the preview body (the text/hex scroller or the image frame),
+not on a header control.
 The viewer SHALL never request the whole file: every read is a bounded
 window, so a multi-gigabyte file stays within the viewer's memory
 discipline. Session metadata (path, resolved mode, encoding, size) SHALL be
@@ -49,6 +55,10 @@ be presented.
 #### Scenario: Image preview honesty
 - **WHEN** the viewed file is an image exceeding the preview cap
 - **THEN** the viewer shows format and dimensions with an explicit too-large-for-preview state instead of a broken or empty image
+
+#### Scenario: Tiny image is visible and described
+- **WHEN** the viewed file is a valid 4×4 PNG within the preview cap
+- **THEN** the image renders scaled up with pixelated rendering on a checkerboard, the status reads `PNG · 4×4 · <size>` without a percentage, and the preview body holds keyboard focus
 
 #### Scenario: Scrollbar-driven deep read
 - **WHEN** the user drags the viewer's scrollbar deep into a large text file
@@ -104,6 +114,9 @@ quick-view is not a modal surface. Cursor-follow reloads SHALL be coalesced
 (a trailing debounce) so a held-key movement burst produces a bounded number
 of reloads, and a stale cursor target's window MUST NOT be presented after a
 newer target's window. Toggling Ctrl+Q again SHALL restore the normal panel.
+When the cursor is on a folder, the pane SHALL show core's folder summary
+(name, file and folder counts, total size, and a counting / lower-bound note
+while not final) instead of "Nothing to preview.".
 
 Clicking anywhere in the quick-view pane SHALL focus the preview and mark
 the pane visually selected using the existing active-pane treatment. While
@@ -119,6 +132,10 @@ the keyboard to the active pane rows.
 #### Scenario: Quick-view follows cursor movement
 - **WHEN** quick-view is enabled and the user moves the cursor to another file
 - **THEN** the inactive pane re-queries and shows the new file's first window without stealing focus or suppressing chords
+
+#### Scenario: Quick-view on a folder shows its summary
+- **WHEN** quick-view is enabled and the cursor is on a folder
+- **THEN** the inactive pane shows the folder's file count, folder count and total size, updating while core is still counting
 
 #### Scenario: Toggle off restores the panel
 - **WHEN** Ctrl+Q is pressed while quick-view is enabled
@@ -185,7 +202,10 @@ enabled, Ctrl+Shift+F SHALL dispatch `view.quick_search_open` and focus search
 only after success; Ctrl+F SHALL continue to focus the active pane filter.
 Ctrl+G SHALL open goto-line on both surfaces. Within search, Enter SHALL move
 next, Shift+Enter previous, and Esc SHALL close search and restore focus to the
-F3 scroller or active pane as appropriate.
+F3 scroller or active pane as appropriate. The search bar's `Wrap around`
+checkbox (on by default, per session) SHALL make next/previous continue from
+the start/end of the file; it is independent of the toolbar's line-wrap
+toggle.
 
 #### Scenario: Quick-view Ctrl+F still filters the pane
 - **WHEN** quick view is visible and Ctrl+F is pressed

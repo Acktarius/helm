@@ -7,6 +7,7 @@ use crate::viewer::{
     ViewerOpenOptions, ViewerSession,
 };
 
+use super::quick_view_folder::FolderSummaryJob;
 use super::Workspace;
 
 impl Workspace {
@@ -40,8 +41,65 @@ impl Workspace {
             self.sync_quick_view();
         } else {
             self.quick_view_session = None;
+            self.quick_view_folder = None;
         }
         Ok(())
+    }
+
+    /// Totals of the folder summary walk for the folder under the cursor
+    /// (`Query::QuickViewFolder`). Refused when quick view is off or the
+    /// cursor is not on a folder.
+    pub fn quick_view_folder_summary(&self) -> Result<helm_api::QuickViewFolderSummary> {
+        if !self.quick_view_enabled {
+            return Err(CoreError::QuickViewDisabled);
+        }
+        let job = self
+            .quick_view_folder
+            .as_ref()
+            .ok_or(CoreError::NoViewerSession)?;
+        let totals = job.totals();
+        Ok(helm_api::QuickViewFolderSummary {
+            path: helm_api::VPathRepr::from(job.path().display()),
+            files: totals.files,
+            folders: totals.folders,
+            total_bytes: totals.bytes,
+            state: totals.state,
+        })
+    }
+
+    /// The folder under the active listing cursor, when it is a real
+    /// subfolder row (not the `..` parent entry, not a find hit).
+    fn cursor_folder_path(&self) -> Option<helm_vfs::VPath> {
+        if self.active_find_cursor_hit().is_some() {
+            return None;
+        }
+        let tab = self.column(self.active_side()).active().file().ok()?;
+        let row = tab.cursor_row_within_epoch()?;
+        if !row.is_dir || row.is_parent {
+            return None;
+        }
+        let mut path = tab.path().clone();
+        path.push(helm_vfs::VfsName::from(row.name.as_str()));
+        Some(path)
+    }
+
+    /// Keep the folder summary walk in step with the cursor: an unchanged
+    /// folder keeps its running walk (sync runs on every arrival), another
+    /// folder replaces it, anything else drops it — dropping cancels.
+    fn sync_quick_view_folder(&mut self) {
+        let Some(path) = self.cursor_folder_path() else {
+            self.quick_view_folder = None;
+            return;
+        };
+        if self
+            .quick_view_folder
+            .as_ref()
+            .is_some_and(|job| job.path() == &path)
+        {
+            return;
+        }
+        self.quick_view_folder = None;
+        self.quick_view_folder = Some(FolderSummaryJob::spawn(self.vfs_provider(), path));
     }
 
     /// Refresh the quick-view session from the active cursor path.
@@ -52,8 +110,10 @@ impl Workspace {
     pub fn sync_quick_view(&mut self) {
         if !self.quick_view_enabled {
             self.quick_view_session = None;
+            self.quick_view_folder = None;
             return;
         }
+        self.sync_quick_view_folder();
         let path = match self.cursor_path() {
             Ok(p) => p,
             Err(_) => {
@@ -332,6 +392,72 @@ mod tests {
         assert!(matches!(err, CoreError::NoViewerSession));
         listing_still_answers(&ws, PaneSide::Left);
         listing_still_answers(&ws, PaneSide::Right);
+    }
+
+    fn wait_folder_summary(ws: &Workspace) -> helm_api::QuickViewFolderSummary {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let summary = ws.quick_view_folder_summary().expect("folder summary");
+            if summary.state != helm_api::FolderSummaryState::Counting || Instant::now() >= deadline
+            {
+                return summary;
+            }
+            std::thread::yield_now();
+        }
+    }
+
+    /// UX-28: quick view on a folder summarizes it instead of showing
+    /// nothing; moving to a file drops the summary, and the folder query
+    /// answers through the production dispatch path.
+    #[test]
+    fn quick_view_on_a_folder_reports_a_recursive_summary() {
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .dir("/docs")
+            .file_with_content("/docs/a.txt", "12345")
+            .dir("/docs/img")
+            .file_with_content("/docs/img/b.png", "123")
+            .file_with_content("/readme.txt", "hi\n")
+            .build();
+        let mut ws = workspace(vfs, "/", "/");
+        set_cursor_named(&mut ws, "docs");
+        ws.toggle_quick_view().expect("toggle on dir");
+
+        let summary = wait_folder_summary(&ws);
+        assert_eq!(summary.path.as_str(), "/docs");
+        assert_eq!(summary.state, helm_api::FolderSummaryState::Complete);
+        assert_eq!(
+            (summary.files, summary.folders, summary.total_bytes),
+            (2, 1, 8)
+        );
+
+        let registry = crate::workspace::commands::build_registry().expect("registry");
+        let answer = crate::handle_query(
+            Some(&mut ws),
+            &registry,
+            &crate::default_keymap().expect("keymap"),
+            helm_api::Query::QuickViewFolder,
+        )
+        .expect("QuickViewFolder query");
+        assert!(matches!(
+            answer,
+            helm_api::QueryResult::QuickViewFolder(ref wire) if wire.total_bytes == 8
+        ));
+
+        set_cursor_named(&mut ws, "readme.txt");
+        ws.sync_quick_view();
+        assert!(matches!(
+            ws.quick_view_folder_summary(),
+            Err(CoreError::NoViewerSession)
+        ));
+
+        set_cursor_named(&mut ws, "docs");
+        ws.sync_quick_view();
+        ws.toggle_quick_view().expect("off");
+        assert!(matches!(
+            ws.quick_view_folder_summary(),
+            Err(CoreError::QuickViewDisabled)
+        ));
     }
 
     #[test]

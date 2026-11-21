@@ -117,7 +117,7 @@ export function QuickView(props: QuickViewProps) {
     >
       <header class="quick-view__header">
         <p class="quick-view__meta" data-testid="quick-view-meta">
-          <span data-testid="quick-view-path">{snap().path ?? "—"}</span>
+          <span data-testid="quick-view-path">{snap().path ?? snap().folder?.path ?? "—"}</span>
           <Show when={previewMetaLabel(snap()) !== ""}>
             {" · "}
             <span data-testid="quick-view-stats">{previewMetaLabel(snap())}</span>
