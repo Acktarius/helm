@@ -46,7 +46,7 @@ These corrections preserve product truth from the written proposal; each must be
 3. Appearance helper copy states “Changes apply immediately; use this sample to compare readability.” Persistence feedback must be truthful.
 4. Keep the reference's three principal theme tiles; expose the omitted neutral Dark choice in a labeled additional-themes disclosure. Do not delete saved theme support.
 5. Keep global Undo in the activity row and refresh access in pane chrome/menu. Integrate them with the same sizing and icon language; these are required omitted controls, not new decoration.
-6. Show live shortcut bindings and truthful labels. The pictured Delete alias is used only when actually bound; retain F8 and all registry commands. No painted keys that disagree with core.
+6. Show live shortcut bindings and truthful labels. A bound bare function key wins the cap (UX-20, 2026-11-21: the pictured `Delete Delete` cell reads `F8 Delete`, as in Total Commander); retain F8, Delete and all registry commands. No painted keys that disagree with core.
 7. Native window decorations and their OS controls remain native. Compare the app-owned client area; omit the external concept caption. Never ship an image as the UI or fake OS titlebar buttons to mimic the artwork.
 8. System file-type artwork can differ by host. Pin the real reference capture's icon theme and record it; retain the live resolver and fallback elsewhere. Compare icon box, scale, alignment and color distribution, and disclose any visibly different glyph. A monochrome fallback screenshot cannot stand in for the colorful canonical view.
 

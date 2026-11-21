@@ -47,10 +47,10 @@ test.describe("function-key bar in the real WebKit product", () => {
     await expect(bar.locator('[data-testid="fnbar-view-open"] .fnbar__cap')).toHaveText("F3");
     await expect(bar.locator('[data-testid="fnbar-file-copy"] .fnbar__cap')).toHaveText("F5");
     // `file.trash` is bound to BOTH F8 and Delete in the default keymap; the
-    // bar prefers the Delete alias when it is really bound (trashKeyCap).
+    // bar paints the function key (rosterKeyCap, UX-20) — "F8 Delete", as in TC.
     // This slot used to assert `fnbar-find-start`/Alt+F7 — Find left the
     // eight-action roster for the toolbar, asserted reachable below.
-    await expect(bar.locator('[data-testid="fnbar-file-trash"] .fnbar__cap')).toHaveText("Delete");
+    await expect(bar.locator('[data-testid="fnbar-file-trash"] .fnbar__cap')).toHaveText("F8");
     await expect(bar.locator('[data-testid="fnbar-palette-open"] .fnbar__cap')).toHaveText("Ctrl+P");
 
     // Find is still one click away, now from the toolbar rather than the bar.

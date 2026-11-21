@@ -5,7 +5,6 @@ import {
   SHORTCUT_COMPACT_TITLES,
   SHORTCUT_ROSTER_COMMAND_IDS,
   shortcutRosterButtons,
-  trashKeyCap,
 } from "./shortcutRoster";
 
 function command(id: string, title: string, bindings: string[]): CommandInfo {
@@ -73,11 +72,10 @@ describe("shortcutRosterButtons projector", () => {
   });
 
   it("uses a multi-binding non-trash command's first binding, not an arbitrary one", () => {
-    // Only file.trash gets alias preference (trashKeyCap). Every other id's
-    // cap is unpinned outside this test — pin it here by reading the
-    // fixture's own bindings back, never a literal.
+    // Without a bare function key the cap is the first binding — pin it by
+    // reading the fixture's own bindings back, never a literal.
     const multiBound = REGISTRY.map((c) =>
-      c.id === "file.copy" ? command(c.id, c.title, ["F5", "Ctrl+C"]) : c,
+      c.id === "file.copy" ? command(c.id, c.title, ["Ctrl+C", "Ctrl+Insert"]) : c,
     );
     const fixtureBindings = multiBound.find((c) => c.id === "file.copy")!.bindings;
     const button = shortcutRosterButtons(multiBound).find((b) => b.id === "file.copy");
@@ -101,46 +99,36 @@ describe("shortcutRosterButtons projector", () => {
 });
 
 /**
- * Group 1 red tests binding the Delete-alias rule (`trashKeyCap`) to the
- * thing that actually renders the roster (`shortcutRosterButtons`) —
- * workspace-shell-redesign tasks.md 1.2, item 3.
- *
- * `trashAlias.test.ts` already pins `trashKeyCap` in isolation. That alone
- * does not prove the roster projector *calls* it: the default keymap binds
- * `file.trash` to both F8 and Delete, and `CommandInfo.bindings` arrives
- * sorted lexicographically, so a projector that just copies `bindings[0]`
- * (ignoring `trashKeyCap` entirely) would already show "Delete" under the
- * default keymap by accident. These fixtures deliberately put a
- * lexicographically-first binding that is NOT Delete, so a
- * `bindings[0]`-only implementation disagrees with `trashKeyCap` and fails
- * here. Every expected cap is read back from calling `trashKeyCap` on the
- * same fixture — never a literal.
+ * UX-20: the bar's cap prefers a bare function key over the lexicographically
+ * first binding, so trash reads "F8 Delete" (Total Commander), not
+ * "Delete Delete".
  */
-describe("shortcutRosterButtons — file.trash uses trashKeyCap, not bindings[0]", () => {
-  it("shows Delete when Delete is bound alongside a lexicographically-earlier binding", () => {
-    const bindings = ["Backspace", "Delete"];
-    expect(bindings[0]).not.toBe("Delete"); // sanity: the two sources would disagree here
-    const registry = REGISTRY.map((c) => (c.id === "file.trash" ? command(c.id, c.title, bindings) : c));
-    const expectedCap = trashKeyCap(registry);
+describe("shortcutRosterButtons — function key wins the cap", () => {
+  it("shows F8 for trash bound to Delete and F8 (sorted: Delete first)", () => {
+    const registry = REGISTRY.map((c) =>
+      c.id === "file.trash" ? command(c.id, c.title, ["Delete", "F8"]) : c,
+    );
     const button = shortcutRosterButtons(registry).find((b) => b.id === "file.trash");
-    expect(button?.keyCap).toBe(expectedCap);
-    expect(button?.keyCap).not.toBe(bindings[0]);
+    expect(button?.keyCap).toBe("F8");
+    expect(button?.compactTitle).toBe("Delete");
   });
 
-  it("falls back to the real binding when Delete is not bound", () => {
-    const bindings = ["F8"];
-    const registry = REGISTRY.map((c) => (c.id === "file.trash" ? command(c.id, c.title, bindings) : c));
-    const expectedCap = trashKeyCap(registry);
-    const button = shortcutRosterButtons(registry).find((b) => b.id === "file.trash");
-    expect(button?.keyCap).toBe(expectedCap);
-    expect(button?.keyCap).toBe(bindings[0]);
+  it("shows Delete when trash is bound only to Delete", () => {
+    const registry = REGISTRY.map((c) =>
+      c.id === "file.trash" ? command(c.id, c.title, ["Delete"]) : c,
+    );
+    expect(shortcutRosterButtons(registry).find((b) => b.id === "file.trash")?.keyCap).toBe("Delete");
+  });
+
+  it("prefers the function key for any roster command, not only trash", () => {
+    const registry = REGISTRY.map((c) =>
+      c.id === "file.copy" ? command(c.id, c.title, ["Ctrl+C", "F5"]) : c,
+    );
+    expect(shortcutRosterButtons(registry).find((b) => b.id === "file.copy")?.keyCap).toBe("F5");
   });
 
   it("shows an empty cap when file.trash is unbound", () => {
     const registry = REGISTRY.map((c) => (c.id === "file.trash" ? command(c.id, c.title, []) : c));
-    const expectedCap = trashKeyCap(registry);
-    const button = shortcutRosterButtons(registry).find((b) => b.id === "file.trash");
-    expect(button?.keyCap).toBe(expectedCap);
-    expect(button?.keyCap).toBe("");
+    expect(shortcutRosterButtons(registry).find((b) => b.id === "file.trash")?.keyCap).toBe("");
   });
 });

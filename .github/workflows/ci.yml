@@ -132,15 +132,15 @@ jobs:
         continue-on-error: true
         run: npm run check:icon-clamp
 
-      # -- Row-text clipping gate (UX-18): same browser, same Linux-only
-      # reasoning — whether a line box holds its font's descenders is a
+      # -- Text-fit gate (UX-18 row descenders, UX-20 fn-bar cells): same
+      # browser, same Linux-only reasoning — whether text fits its box is a
       # layout fact.
-      - name: Frontend row-text check
-        id: row-text
+      - name: Frontend text-fit check
+        id: text-fit
         if: matrix.os == 'ubuntu-latest'
         working-directory: apps/helm-desktop/frontend
         continue-on-error: true
-        run: npm run check:row-text
+        run: npm run check:text-fit
 
       - name: Frontend checks gate
         if: always()
@@ -166,8 +166,9 @@ jobs:
             echo "::error::Frontend icon-clamp check failed"
             status=1
           fi
-          if [ "${{ steps.row-text.outcome }}" != "success" ]             && [ "${{ steps.row-text.outcome }}" != "skipped" ]; then
-            echo "::error::Frontend row-text check failed"
+          if [ "${{ steps.text-fit.outcome }}" != "success" ] \
+            && [ "${{ steps.text-fit.outcome }}" != "skipped" ]; then
+            echo "::error::Frontend text-fit check failed"
             status=1
           fi
           exit $status

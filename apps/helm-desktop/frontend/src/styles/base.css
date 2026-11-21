@@ -44,8 +44,9 @@ body {
 .app {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  /* toolbar, panes, activity, fn-bar, statusbar (workspace-shell-redesign
-     adds the toolbar row above the panes; every other row keeps its slot). */
+  /* toolbar, panes, activity, statusbar, fn-bar (workspace-shell-redesign
+     adds the toolbar row above the panes; UX-20 moves the status line up
+     under the activity row, and it takes no track while it is empty). */
   grid-template-rows: auto 1fr auto auto auto;
   height: 100%;
 }
@@ -1143,6 +1144,21 @@ body {
   text-overflow: ellipsis;
 }
 
+/* UX-20: eight equal cells stop holding the longest pair ("Ctrl+P Commands")
+   somewhere near 1100-1200px depending on the system font — it clipped to
+   "Comma…" at 960px. At and under 80rem (1280px) the
+   cells size from their content instead (`flex-basis: auto`, the slack still
+   shared evenly) and tighten their inner spacing, so every cap and label stays
+   whole down to the window's minimum width. `scripts/check-text-fit.mjs`
+   measures it from that minimum up. */
+@media (max-width: 80rem) {
+  .fnbar__button {
+    flex: 1 1 auto;
+    gap: var(--space-1);
+    padding-inline: var(--space-1);
+  }
+}
+
 /* ---- row context menu ----
    Portaled to the document body so the virtual-list scroller cannot clip it. */
 .context-menu {
@@ -1239,22 +1255,25 @@ body {
 
 /* ---- statusbar ---- */
 
+/* UX-20: the status line continues the activity row directly above it (same
+   base surface, no rule between them) and is not rendered at all while it
+   holds no element — it used to be a permanent ~24px strip whose only content
+   was the word "Helm", and a transient error then stacked a fourth bottom
+   band. Every message renders as an element (`<span>`/`<div>`), so `:has`
+   is the whole visibility rule. */
 .statusbar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-4);
   padding: var(--space-1) var(--space-3);
-  background: var(--surface-sunken);
-  border-top: 1px solid var(--border-subtle);
+  background: var(--surface-base);
   font-size: var(--text-xs);
   color: var(--text-secondary);
 }
 
-.statusbar > span:first-child {
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  color: var(--text-primary);
+.statusbar:not(:has(> *)) {
+  display: none;
 }
 
 .statusbar__pending {
@@ -2206,7 +2225,7 @@ body {
      was shorter than the UI font's ascent + descent, so `g p q y` lost their
      tails. 1.4 clears the font's content area and still fits the shortest
      (compact, 22px) row; the row's own height is inline, so no geometry
-     moves. `scripts/check-row-text.mjs` measures it in a browser. */
+     moves. `scripts/check-text-fit.mjs` measures it in a browser. */
   line-height: 1.4;
   white-space: nowrap;
   /* The hairline between rows, as PAINT. Not `border-bottom`: the virtualizer

@@ -6151,6 +6151,75 @@ function App(props: AppProps) {
           void queue.openDetails(jobId);
         }}
       />
+      {/* UX-20: the status line is part of the activity area, not a band of
+          its own. It sits directly under the activity row and collapses
+          entirely while it has nothing to say (`.statusbar` in base.css), so
+          there is no permanent strip holding only the app's name. */}
+      <footer class="statusbar">
+        <Show when={paneSplitError()}>
+          {(text) => (
+            <span class="statusbar__error" data-pane-split-status="error">
+              Pane layout: {text()}
+            </span>
+          )}
+        </Show>
+        <Show when={!writesAvailable() && !queueError()}>
+          <span class="statusbar__error" data-queue-status="unavailable">
+            File operations unavailable — no operation engine attached
+          </span>
+        </Show>
+        <Show when={queueError()}>
+          {(text) => (
+            <span class="statusbar__error" data-queue-status="error">
+              Queue: {text()}
+            </span>
+          )}
+        </Show>
+        {/* Same treatment the queue reason already got, for the other stores:
+            a malformed settings, keymap, or hotlist file is explained
+            here at startup rather than only inside a settings
+            screen the user had no reason to open. Nothing renders when every
+            store loaded cleanly, and the text is the shell's own reason —
+            naming the file and the problem — never a composed one. */}
+        <For each={configProblems()}>
+          {(problem) => (
+            <span class="statusbar__error" data-config-status={problem.id}>
+              {problem.label}: {problem.reason}
+            </span>
+          )}
+        </For>
+        <Show when={reconnectNotice().reason}>
+          {(reason) => (
+            <ReconnectNotice
+              reason={reason()}
+              onOpenConnections={() => setConnectionsOpen(true)}
+              onDismiss={() => setReconnectNotice(dismissReconnectNotice)}
+            />
+          )}
+        </Show>
+        {/* A hidden Find dialog's search: where it stands, Reopen, Stop. */}
+        <Show when={!findOpen()}>
+          <FindBackgroundStatus controller={findController} onReopen={() => setFindOpen(true)} />
+        </Show>
+        <Show when={diagnosticsError()}>
+          {(text) => (
+            <span class="statusbar__error" data-config-status="unavailable">
+              Config diagnostics unavailable: {text()}
+            </span>
+          )}
+        </Show>
+        <Show when={pending().length > 0}>
+          {/* A prefix chord is waiting for its second key — shown, because a
+              silently-armed keymap looks like a frozen window. */}
+          <span class="statusbar__pending">{pending().join(", ")}, …</span>
+        </Show>
+        <Show when={message()}>{(text) => <span class="statusbar__error">{text()}</span>}</Show>
+        <PlaceFeedback onUndone={() => void Promise.resolve(refetch()).then(() => focusPaneRows(resolveActiveSide()))} />
+        <FavoriteChordFeedback failure={favoriteChordFailure()} progress={favoriteChordProgress()}
+          onRegistryChange={() => void refetchCommands()} onRepaired={id => {
+            if (favoriteChordFailure()?.args.id === id) { setFavoriteChordFailure(undefined); setMessage(null); }
+          }} />
+      </footer>
       <Show when={!fnBarHidden()}>
         <FunctionKeyBar
           commands={fnBarCommands() ?? []}
@@ -6220,72 +6289,6 @@ function App(props: AppProps) {
           />
         )}
       </Show>
-      <footer class="statusbar">
-        <span>Helm</span>
-        <Show when={paneSplitError()}>
-          {(text) => (
-            <span class="statusbar__error" data-pane-split-status="error">
-              Pane layout: {text()}
-            </span>
-          )}
-        </Show>
-        <Show when={!writesAvailable() && !queueError()}>
-          <span class="statusbar__error" data-queue-status="unavailable">
-            File operations unavailable — no operation engine attached
-          </span>
-        </Show>
-        <Show when={queueError()}>
-          {(text) => (
-            <span class="statusbar__error" data-queue-status="error">
-              Queue: {text()}
-            </span>
-          )}
-        </Show>
-        {/* Same treatment the queue reason already got, for the other stores:
-            a malformed settings, keymap, or hotlist file is explained
-            here at startup rather than only inside a settings
-            screen the user had no reason to open. Nothing renders when every
-            store loaded cleanly, and the text is the shell's own reason —
-            naming the file and the problem — never a composed one. */}
-        <For each={configProblems()}>
-          {(problem) => (
-            <span class="statusbar__error" data-config-status={problem.id}>
-              {problem.label}: {problem.reason}
-            </span>
-          )}
-        </For>
-        <Show when={reconnectNotice().reason}>
-          {(reason) => (
-            <ReconnectNotice
-              reason={reason()}
-              onOpenConnections={() => setConnectionsOpen(true)}
-              onDismiss={() => setReconnectNotice(dismissReconnectNotice)}
-            />
-          )}
-        </Show>
-        {/* A hidden Find dialog's search: where it stands, Reopen, Stop. */}
-        <Show when={!findOpen()}>
-          <FindBackgroundStatus controller={findController} onReopen={() => setFindOpen(true)} />
-        </Show>
-        <Show when={diagnosticsError()}>
-          {(text) => (
-            <span class="statusbar__error" data-config-status="unavailable">
-              Config diagnostics unavailable: {text()}
-            </span>
-          )}
-        </Show>
-        <Show when={pending().length > 0}>
-          {/* A prefix chord is waiting for its second key — shown, because a
-              silently-armed keymap looks like a frozen window. */}
-          <span class="statusbar__pending">{pending().join(", ")}, …</span>
-        </Show>
-        <Show when={message()}>{(text) => <span class="statusbar__error">{text()}</span>}</Show>
-        <PlaceFeedback onUndone={() => void Promise.resolve(refetch()).then(() => focusPaneRows(resolveActiveSide()))} />
-        <FavoriteChordFeedback failure={favoriteChordFailure()} progress={favoriteChordProgress()}
-          onRegistryChange={() => void refetchCommands()} onRepaired={id => {
-            if (favoriteChordFailure()?.args.id === id) { setFavoriteChordFailure(undefined); setMessage(null); }
-          }} />
-      </footer>
     </div>
   );
 }

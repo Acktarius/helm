@@ -33,10 +33,9 @@ export const SHORTCUT_ROSTER_COMMAND_IDS = [
 export type ShortcutRosterCommandId = (typeof SHORTCUT_ROSTER_COMMAND_IDS)[number];
 
 /**
- * The one destructive roster id. It is also the only id with a preferred
- * key-cap alias (see {@link trashKeyCap}), and the only cap the reference
- * draws in the danger colour rather than the action colour — one constant so
- * the projector and `FunctionKeyBar.tsx` cannot drift apart on which id that is.
+ * The one destructive roster id: the only cap the reference draws in the
+ * danger colour rather than the action colour — one constant so the projector
+ * and `FunctionKeyBar.tsx` cannot drift apart on which id that is.
  */
 export const SHORTCUT_DESTRUCTIVE_COMMAND_ID = "file.trash";
 
@@ -63,13 +62,17 @@ export interface ShortcutButton {
 }
 
 /**
- * Preferred key-cap for `file.trash`: "Delete" when it is one of the actual
- * live bindings, otherwise another real binding, otherwise "" — never a
- * painted key that disagrees with the live keymap.
+ * The cap a roster button paints, chosen from the command's live bindings.
+ *
+ * A bare function key wins (UX-20): this is a function-key bar in the Total
+ * Commander sense, and `CommandInfo.bindings` arrives sorted lexicographically,
+ * so `file.trash` (bound to both F8 and Delete) used to paint "Delete" beside
+ * the label "Delete". Without a function key the first real binding is shown
+ * ("Ctrl+P" for Commands); unbound is "" — never a painted key that disagrees
+ * with the live keymap.
  */
-export function trashKeyCap(commands: readonly CommandInfo[]): string {
-  const bindings = commands.find((command) => command.id === SHORTCUT_DESTRUCTIVE_COMMAND_ID)?.bindings ?? [];
-  return bindings.find((binding) => binding === "Delete") ?? bindings[0] ?? "";
+export function rosterKeyCap(bindings: readonly string[]): string {
+  return bindings.find((binding) => /^F([1-9]|1[0-2])$/.test(binding)) ?? bindings[0] ?? "";
 }
 
 /** Project the eight-id roster: compact title from the typed map, rest from the live registry. */
@@ -83,13 +86,7 @@ export function shortcutRosterButtons(
       id,
       compactTitle: SHORTCUT_COMPACT_TITLES[id],
       fullTitle: info?.title ?? id,
-      // Trash is the one id with an alias preference: "Delete" wins over the
-      // first binding when it is actually bound. Everything else takes the
-      // live keymap's first binding, or "" when unbound.
-      keyCap:
-        id === SHORTCUT_DESTRUCTIVE_COMMAND_ID
-          ? trashKeyCap(commands)
-          : (info?.bindings[0] ?? ""),
+      keyCap: rosterKeyCap(info?.bindings ?? []),
     };
   });
 }

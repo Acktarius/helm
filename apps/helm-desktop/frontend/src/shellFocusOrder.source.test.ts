@@ -71,8 +71,9 @@ const APP_ROWS = [
   'class="panes"',
   "<JobPanel",
   "<ActivityRow",
-  "<FunctionKeyBar",
+  // UX-20: the status line belongs to the activity area, directly under it.
   '<footer class="statusbar">',
+  "<FunctionKeyBar",
 ] as const;
 
 // ---- the positive-tabindex scan ------------------------------------------
@@ -230,8 +231,8 @@ describe("shell focus order follows the rows the shell draws", () => {
         <div class="panes" />
         <JobPanel />
         <ActivityRow />
-        <FunctionKeyBar />
         <footer class="statusbar"></footer>
+        <FunctionKeyBar />
       </div>
     `;
     expect(markerOrder(correct, APP_ROWS)).not.toContain(-1);

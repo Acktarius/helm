@@ -14,7 +14,7 @@ const css = readFileSync(new URL("../styles/base.css", import.meta.url), "utf8")
 function ruleFor(selector: string): string {
   const blocks = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)];
   const hit = blocks.find(([, selectors]) =>
-    selectors.split(",").some((s) => s.trim() === selector),
+    (selectors ?? "").split(",").some((s) => s.trim() === selector),
   );
   expect(hit, `rule for ${selector}`).toBeDefined();
   return hit?.[2] ?? "";

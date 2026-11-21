@@ -108,9 +108,11 @@ per command in the ordered roster: `view.open`, `file.edit`, `file.copy`,
 The visible compact titles SHALL be View, Edit, Copy, Move, New folder, Delete,
 Terminal and Commands from a typed presentation map keyed by those command IDs.
 Full accessible titles and tooltips SHALL include the live `Query::Commands`
-registry title, and key-caps SHALL come only from its current bindings. For trash,
-Delete SHALL be preferred when bound; otherwise another actual binding or an
-empty cap SHALL be shown. The redesign MUST NOT change or remove F8, Delete,
+registry title, and key-caps SHALL come only from its current bindings. A bare
+function key (F1–F12) SHALL be preferred when bound — trash reads `F8 Delete`, as
+in Total Commander; otherwise the first actual binding or an empty cap SHALL be
+shown. At narrow window widths the bar SHALL keep every label and cap readable
+rather than clipping a cell. The redesign MUST NOT change or remove F8, Delete,
 Alt+F7 or any existing core chord. Find SHALL remain available in the toolbar;
 the former bottom menu SHALL relocate to the toolbar's Settings control.
 The bar SHALL be hideable

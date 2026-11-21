@@ -1,6 +1,16 @@
 #!/usr/bin/env node
 /**
- * Row-text clipping gate (UX-18) — does a row name keep its descenders?
+ * Text-fit gate — does text fit the box that clips it?
+ *
+ * Two measurements, one browser:
+ *
+ * 1. Row descenders (UX-18), below.
+ * 2. Function-key bar cells (UX-20): at every window width from the window's
+ *    minimum (tauri.conf.json `minWidth`) up, no shortcut cell may ellipsise
+ *    its label — "Ctrl+P Commands" clipped to "Comma…" at 960px when the
+ *    eight cells were forced equal.
+ *
+ * Row descenders (UX-18) — does a row name keep its descenders?
  *
  * `.row__name` truncates with `overflow: hidden`, which clips at its own
  * line box. At the inherited `--line-tight` (1.2) the line box was 15.59px
@@ -15,7 +25,7 @@
  * rectangles, not `scrollHeight`/`clientHeight`: those round to whole pixels
  * and called 15.59 vs 16 a tie.
  *
- * Usage: `npm run check:row-text`. Exits non-zero, naming each failing cell.
+ * Usage: `npm run check:text-fit`. Exits non-zero, naming each failing cell.
  */
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -52,6 +62,29 @@ const PAGE = `<!doctype html>
   </body>
 </html>`;
 
+/** The bar `FunctionKeyBar.tsx` renders under the default keymap (rosterKeyCap). */
+const FNBAR_CELLS = [
+  ["F3", "View"], ["F4", "Edit"], ["F5", "Copy"], ["F6", "Move"], ["F7", "New folder"],
+  ["F8", "Delete"], ["F9", "Terminal"], ["Ctrl+P", "Commands"],
+];
+const FNBAR_PAGE = `<!doctype html>
+<html>
+  <head>
+    <style>${styles("tokens.css")}</style>
+    <style>${styles("base.css")}</style>
+  </head>
+  <body style="margin: 0">
+    <div class="fnbar" role="toolbar">${FNBAR_CELLS.map(([cap, label]) =>
+      `<button type="button" class="fnbar__button"><span class="fnbar__cap">${cap}</span>` +
+      `<span class="fnbar__label">${label}</span></button>`).join("")}</div>
+  </body>
+</html>`;
+const MIN_WINDOW_WIDTH = JSON.parse(
+  readFileSync(fileURLToPath(new URL("../../tauri.conf.json", import.meta.url)), "utf8"),
+).app.windows.find((w) => w.label === "main").minWidth;
+// 1281: the first width above the narrow rule, where the cells are equal again.
+const FNBAR_WIDTHS = [MIN_WINDOW_WIDTH, 960, 1024, 1280, 1281, 1600];
+
 const failures = [];
 const browser = await chromium.launch();
 try {
@@ -87,12 +120,28 @@ try {
       if (!cell.inside) failures.push(`density=${density} .${cell.id}: overflows its row`);
     }
   }
+  const bar = await browser.newPage();
+  await bar.setContent(FNBAR_PAGE);
+  for (const width of FNBAR_WIDTHS) {
+    await bar.setViewportSize({ width, height: 200 });
+    const clipped = await bar.evaluate(() =>
+      [...document.querySelectorAll(".fnbar__button")]
+        .filter((button) => {
+          const label = button.querySelector(".fnbar__label");
+          return label.scrollWidth > label.clientWidth || button.scrollWidth > button.clientWidth;
+        })
+        .map((button) => button.textContent),
+    );
+    for (const cell of clipped) failures.push(`fn-bar at ${width}px: "${cell}" is clipped`);
+  }
+
   if (failures.length > 0) {
-    console.error("row-text check: FAIL");
+    console.error("text-fit check: FAIL");
     for (const failure of failures) console.error(`  - ${failure}`);
     process.exit(1);
   }
-  console.log(`row-text check: PASS  (${DENSITIES.length} densities x ${CELLS.length} clipped text cells)`);
+  console.log(`text-fit check: PASS  (${DENSITIES.length} densities x ${CELLS.length} clipped row ` +
+    `cells; fn-bar at ${FNBAR_WIDTHS.join("/")}px)`);
 } finally {
   await browser.close();
 }
