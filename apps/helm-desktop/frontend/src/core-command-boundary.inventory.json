@@ -1240,84 +1240,91 @@
       "file": "overlays/HotlistOverlay.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 289,
+      "line": 293,
       "column": 32
     },
     {
       "file": "overlays/HotlistOverlay.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 342,
+      "line": 346,
       "column": 28
     },
     {
       "file": "overlays/HotlistOverlay.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 356,
+      "line": 360,
       "column": 28
     },
     {
       "file": "overlays/HotlistOverlay.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 394,
+      "line": 398,
       "column": 60
     },
     {
       "file": "overlays/HotlistOverlay.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 419,
+      "line": 423,
       "column": 32
     },
     {
       "file": "overlays/HotlistOverlay.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 429,
+      "line": 433,
       "column": 30
     },
     {
       "file": "overlays/HotlistOverlay.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 497,
+      "line": 501,
       "column": 28
     },
     {
       "file": "overlays/HotlistOverlay.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 519,
+      "line": 523,
       "column": 28
     },
     {
       "file": "overlays/HotlistOverlay.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 562,
+      "line": 566,
       "column": 28
     },
     {
       "file": "overlays/HotlistOverlay.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 586,
+      "line": 590,
       "column": 28
     },
     {
       "file": "overlays/HotlistOverlay.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 594,
+      "line": 616,
+      "column": 28
+    },
+    {
+      "file": "overlays/HotlistOverlay.tsx",
+      "imported": "execute",
+      "local": "execute",
+      "line": 624,
       "column": 17
     },
     {
       "file": "overlays/HotlistOverlay.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 876,
+      "line": 932,
       "column": 55
     },
     {
@@ -1851,28 +1858,28 @@
       "file": "overlays/HotlistOverlay.tsx",
       "imported": "coreCommands",
       "local": "coreCommands",
-      "line": 200,
+      "line": 204,
       "column": 10
     },
     {
       "file": "overlays/HotlistOverlay.tsx",
       "imported": "coreCommands",
       "local": "coreCommands",
-      "line": 223,
+      "line": 227,
       "column": 28
     },
     {
       "file": "overlays/HotlistOverlay.tsx",
       "imported": "coreCommands",
       "local": "coreCommands",
-      "line": 232,
+      "line": 236,
       "column": 46
     },
     {
       "file": "overlays/HotlistOverlay.tsx",
       "imported": "coreCommands",
       "local": "coreCommands",
-      "line": 288,
+      "line": 292,
       "column": 38
     },
     {

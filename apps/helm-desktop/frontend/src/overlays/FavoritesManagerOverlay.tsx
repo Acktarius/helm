@@ -21,6 +21,8 @@ export interface FavoritesManagerOverlayProps {
   onClose: () => void;
   onSaved?: (result: FavoriteMutationResult) => void;
   onRegistryChange?: () => void;
+  /** Rename: focus and select the Name field once the favorite loads. */
+  focusName?: boolean;
 }
 
 export function FavoritesManagerOverlay(props: FavoritesManagerOverlayProps) {
@@ -81,7 +83,11 @@ export function FavoritesManagerOverlay(props: FavoritesManagerOverlayProps) {
     if (dialog) resize.observe(dialog);
     onCleanup(() => resize.disconnect());
     if (props.initialDraft) void controller.initializeDraft(props.initialDraft);
-    else void controller.initialize(props.initialId);
+    else void controller.initialize(props.initialId).then(() => {
+      if (!props.focusName) return;
+      const name = dialog?.querySelector<HTMLInputElement>("#favorite-name");
+      name?.focus(); name?.select();
+    });
     let alive = true, unlisten: (() => void) | undefined;
     void onFavoritesInvalidated(() => void controller.invalidate())
       .then(stop => { if (alive) unlisten = stop; else stop(); }).catch(() => {});
@@ -153,31 +159,30 @@ export function FavoritesManagerOverlay(props: FavoritesManagerOverlayProps) {
           <button type="button" class="shell-overlay__btn" disabled={!editable() || state().dirty} onClick={event => openInterchange("import", event.currentTarget)}>Import…</button>
           <button type="button" class="shell-overlay__btn" disabled={state().busy || state().dirty} onClick={event => openInterchange("export", event.currentTarget)}>Export…</button>
         </aside>
-        <form class="favorites-manager__editor" onSubmit={event => { event.preventDefault(); void controller.save(); }}>
+        <form id="favorite-manager-form" class="favorites-manager__editor" onSubmit={event => { event.preventDefault(); void controller.save(); }}>
           <Show when={state().original}>{entry => <div class="favorites-manager__help" role="group" aria-label="Recorded favorite observations">
             <Show when={recordedHealthLabel(entry().health)}>{label => <p>{label()}</p>}</Show>
             <Show when={recordedIdentityLabel(entry().identity, entry())}>{label => <p>{label()}</p>}</Show>
           </div>}</Show>
           <Show when={state().draft}>
+            {/* What most edits touch comes first: Name, Path, Group, Quick key.
+                Kind, target type, folder type and view presets sit under
+                Advanced (UX-17, FV3). */}
             <fieldset disabled={!editable()} class="favorites-manager__fields">
               <label for="favorite-name">Name<input id="favorite-name" data-testid="favorite-name" value={draft().name} aria-invalid={errorFor("name")}
                 aria-describedby={errorFor("name") ? "favorite-manager-error" : undefined} onInput={event => edit("name", event.currentTarget.value)} /></label>
-              <label for="favorite-kind">Kind<select id="favorite-kind" value={draft().kind} disabled={!!draft().id}
-                onChange={event => controller.edit({ kind: event.currentTarget.value as FavoriteDraft["kind"] })}>
-                <option value="folder">Folder</option><option value="pair">Pair</option>
-              </select></label>
               <Show when={draft().kind === "pair"} fallback={
-                <SideFields prefix="favorite" side={draft()} legend="View preset" error={placeErrorPart(draft(), state().errorField, state().error)?.side === "primary" ? placeErrorPart(draft(), state().errorField, state().error)!.part : null}
+                <SideTargetFields prefix="favorite" side={draft()} error={placeErrorPart(draft(), state().errorField, state().error)?.side === "primary" ? placeErrorPart(draft(), state().errorField, state().error)!.part : null}
                   detail={state().dynamicDetails?.primary} onShow={() => void controller.preview("primary", true)} onCancel={() => controller.cancelPreview("primary")}
                   errorFor={errorFor} connections={connections()} connectionError={connectionError()} patch={patch => controller.edit(patch)} />}>
                 <fieldset class="favorites-manager__side"><legend>Left target</legend>
-                  <SideFields prefix="favorite-left" side={draft()} legend="Left view preset" error={placeErrorPart(draft(), state().errorField, state().error)?.side === "primary" ? placeErrorPart(draft(), state().errorField, state().error)!.part : null}
+                  <SideTargetFields prefix="favorite-left" side={draft()} error={placeErrorPart(draft(), state().errorField, state().error)?.side === "primary" ? placeErrorPart(draft(), state().errorField, state().error)!.part : null}
                     detail={state().dynamicDetails?.primary} onShow={() => void controller.preview("primary", true)} onCancel={() => controller.cancelPreview("primary")}
                     errorFor={errorFor} connections={connections()} connectionError={connectionError()} patch={patch => controller.edit(patch)} />
                 </fieldset>
                 <button type="button" class="shell-overlay__btn favorites-manager__swap" onClick={() => controller.swapSides()}>Swap sides</button>
                 <fieldset class="favorites-manager__side"><legend>Right target</legend>
-                  <SideFields prefix="favorite-right" side={draft().right} legend="Right view preset" error={placeErrorPart(draft(), state().errorField, state().error)?.side === "right" ? placeErrorPart(draft(), state().errorField, state().error)!.part : null}
+                  <SideTargetFields prefix="favorite-right" side={draft().right} error={placeErrorPart(draft(), state().errorField, state().error)?.side === "right" ? placeErrorPart(draft(), state().errorField, state().error)!.part : null}
                     detail={state().dynamicDetails?.right} onShow={() => void controller.preview("right", true)} onCancel={() => controller.cancelPreview("right")}
                     errorFor={() => false} connections={connections()} connectionError={null} patch={patch => controller.edit({ right: { ...draft().right, ...patch } })} />
                 </fieldset>
@@ -187,24 +192,39 @@ export function FavoritesManagerOverlay(props: FavoritesManagerOverlayProps) {
               <label for="favorite-group">Group<select id="favorite-group" value={draft().groupId} onChange={event => edit("groupId", event.currentTarget.value)}>
                 <option value="">Ungrouped</option><For each={state().metadata?.groups ?? []}>{group => <option value={group.id}>{group.name}</option>}</For>
               </select></label>
-              <label for="favorite-alias">Alias<input id="favorite-alias" value={draft().alias} aria-invalid={errorFor("alias")}
-                aria-describedby={errorFor("alias") ? "favorite-manager-error" : undefined} placeholder="Optional short search name" onInput={event => edit("alias", event.currentTarget.value)} /></label>
               <label for="favorite-quick-key">Quick key<select id="favorite-quick-key" value={draft().quickKey} aria-invalid={errorFor("quick_key")}
                 aria-describedby="favorite-quick-key-help" onChange={event => edit("quickKey", event.currentTarget.value)}>
                 <option value="">Unassigned</option><For each={[1, 2, 3, 4, 5, 6, 7, 8, 9]}>{slot => <option value={slot}>Alt+{slot}</option>}</For>
               </select></label><p class="favorites-manager__help" id="favorite-quick-key-help">Works inside Favorites menus and the picker, independent of the current filter. A keyboard shortcut below works across the workspace.</p>
-              <div class="favorites-manager__edit-actions"><button type="submit" class="shell-overlay__btn shell-overlay__btn--primary" data-testid="favorite-save" disabled={!state().dirty || !controller.canSave()}>Save</button>
-                <button type="button" class="shell-overlay__btn" onClick={() => void controller.discard()}>Cancel edits</button></div>
+              <label for="favorite-alias">Alias<input id="favorite-alias" value={draft().alias} aria-invalid={errorFor("alias")}
+                aria-describedby={errorFor("alias") ? "favorite-manager-error" : undefined} placeholder="Optional short search name" onInput={event => edit("alias", event.currentTarget.value)} /></label>
             </fieldset>
             <FavoriteShortcutField favoriteId={state().original?.id ?? null} name={state().original?.name ?? "new favorite"}
               bindings={state().original?.bindings} disabled={state().busy || state().pending !== null} onBusyChange={setShortcutBusy}
               onWritten={async () => { props.onRegistryChange?.(); await controller.refreshShortcutBindings(); }} />
+            <details class="favorites-manager__advanced" data-testid="favorite-advanced" open={advancedNeeded(draft())}>
+              <summary>Advanced</summary>
+              <fieldset disabled={!editable()} class="favorites-manager__fields">
+                <label for="favorite-kind">Kind<select id="favorite-kind" value={draft().kind} disabled={!!draft().id}
+                  onChange={event => controller.edit({ kind: event.currentTarget.value as FavoriteDraft["kind"] })}>
+                  <option value="folder">Folder</option><option value="pair">Pair</option>
+                </select></label>
+                <Show when={draft().kind === "pair"} fallback={
+                  <SideAdvancedFields prefix="favorite" side={draft()} legend="View preset" error={placeErrorPart(draft(), state().errorField, state().error)?.side === "primary" ? placeErrorPart(draft(), state().errorField, state().error)!.part : null}
+                    patch={patch => controller.edit(patch)} />}>
+                  <fieldset class="favorites-manager__side"><legend>Left target</legend>
+                    <SideAdvancedFields prefix="favorite-left" side={draft()} legend="Left view preset" error={placeErrorPart(draft(), state().errorField, state().error)?.side === "primary" ? placeErrorPart(draft(), state().errorField, state().error)!.part : null}
+                      patch={patch => controller.edit(patch)} />
+                  </fieldset>
+                  <fieldset class="favorites-manager__side"><legend>Right target</legend>
+                    <SideAdvancedFields prefix="favorite-right" side={draft().right} legend="Right view preset" error={placeErrorPart(draft(), state().errorField, state().error)?.side === "right" ? placeErrorPart(draft(), state().errorField, state().error)!.part : null}
+                      patch={patch => controller.edit({ right: { ...draft().right, ...patch } })} />
+                  </fieldset>
+                </Show>
+              </fieldset>
+              <button type="button" class="favorites-picker__link" disabled={state().busy} onClick={() => void controller.reloadKeepingDraft()}>Reload</button>
+            </details>
           </Show>
-          <Show when={state().original}><div class="favorites-manager__record-actions">
-            <button type="button" class="shell-overlay__btn" disabled={!editable() || state().dirty || !state().metadata?.offset} onClick={() => void controller.move(-1)}>Move up</button>
-            <button type="button" class="shell-overlay__btn" disabled={!editable() || state().dirty || !state().metadata || state().metadata!.offset + 1 >= state().metadata!.total} onClick={() => void controller.move(1)}>Move down</button>
-            <button type="button" class="favorites-picker__link" disabled={!editable() || state().dirty} onClick={() => void controller.remove()}>Remove favorite</button>
-          </div></Show>
           <Show when={state().dirty && state().original}><details class="favorites-manager__saved"><summary>Saved version</summary>
             <p>{state().original?.name}</p>
             <Show when={state().original?.kind === "pair" ? state().original?.pair : null} fallback={<p>{displayPath(state().original?.path ?? "")}</p>}>{sides =>
@@ -217,8 +237,22 @@ export function FavoritesManagerOverlay(props: FavoritesManagerOverlayProps) {
         <Show when={state().error}><p id="favorite-manager-error" class="shell-overlay__error" role="alert" data-testid="favorite-manager-error">{state().error}</p></Show>
         <Show when={state().feedback && !state().dirty && !state().error}><p class="favorites-picker__feedback" role="status">{state().feedbackNotice ?? (state().feedback?.changed ? "Saved favorite change." : "Already saved.")}
           <Show when={state().feedback?.undo_token}><button type="button" class="favorites-picker__link" disabled={state().busy || state().dirty} onClick={() => void controller.undo()}>Undo</button></Show></p></Show>
-        <div class="favorites-manager__record-actions"><button type="button" class="favorites-picker__link" disabled={state().busy} onClick={() => void controller.reloadKeepingDraft()}>Reload store</button>
-          <button type="button" class="shell-overlay__btn" disabled={state().busy || shortcutBusy()} onClick={() => controller.requestClose()}>Close</button></div>
+        {/* Fixed footer: record and edit actions stay visible however long
+            the form grows (UX-17, FV3). */}
+        <div class="favorites-manager__footer-actions">
+          <Show when={state().original}><span class="favorites-manager__record-actions">
+            <button type="button" class="shell-overlay__btn" disabled={!editable() || state().dirty || !state().metadata?.offset} onClick={() => void controller.move(-1)}>Move up</button>
+            <button type="button" class="shell-overlay__btn" disabled={!editable() || state().dirty || !state().metadata || state().metadata!.offset + 1 >= state().metadata!.total} onClick={() => void controller.move(1)}>Move down</button>
+            <button type="button" class="favorites-picker__link" disabled={!editable() || state().dirty} onClick={() => void controller.remove()}>Remove favorite</button>
+          </span></Show>
+          <span class="favorites-manager__edit-actions">
+            <Show when={state().draft}>
+              <button type="button" class="shell-overlay__btn" disabled={!editable()} onClick={() => void controller.discard()}>Cancel edits</button>
+              <button type="submit" form="favorite-manager-form" class="shell-overlay__btn shell-overlay__btn--primary" data-testid="favorite-save" disabled={!editable() || !state().dirty || !controller.canSave()}>Save</button>
+            </Show>
+            <button type="button" class="shell-overlay__btn" disabled={state().busy || shortcutBusy()} onClick={() => controller.requestClose()}>Close</button>
+          </span>
+        </div>
       </footer>
     </dialog>
     <Show when={groupsOpen()}><FavoriteGroupsOverlay groups={() => state().metadata?.groups ?? []} state={state} controller={controller}
@@ -239,25 +273,22 @@ function unresolvedLegacy(entry: HotlistEntry | null): boolean {
 
 const SORT_OPTIONS = [["name", "Name"], ["ext", "Extension"], ["size", "Size"], ["mtime", "Modified"]] as const;
 
-/** One place target's controls: where it points, and the view it arrives with. */
-function SideFields(props: {
-  prefix: string; side: FavoriteSideDraft; legend: string; error: "filter" | "target" | null;
+/** Advanced opens by itself when the draft already uses a non-default target. */
+function advancedNeeded(draft: FavoriteDraft): boolean {
+  const unusual = (side: FavoriteSideDraft) => side.targetType === "dynamic" || side.targetKind === "saved_connection";
+  return unusual(draft) || (draft.kind === "pair" && unusual(draft.right));
+}
+
+/** Where one place target points: a folder path (or template), or a saved connection's folder. */
+function SideTargetFields(props: {
+  prefix: string; side: FavoriteSideDraft; error: "filter" | "target" | null;
   errorFor: (field: string) => boolean; connections: ConnectionInfo[]; connectionError: string | null;
   patch: (patch: Partial<FavoriteSideDraft>) => void;
   detail?: DraftTargetDetail; onShow: () => void; onCancel: () => void;
 }) {
   const id = (name: string) => `${props.prefix}-${name}`;
   const target = () => { const cause = dynamicError(props.detail?.detail.error); return props.error === "target" || cause?.kind === "invalid_template" || cause?.kind === "local_only_token"; };
-  const view = (patch: Partial<ViewDraft>) => props.patch({ view: { ...props.side.view, ...patch } });
   return <>
-    <label for={id("target-type")}>Target type<select id={id("target-type")} value={props.side.targetType ?? "folder"}
-      onChange={event => props.patch({ targetType: event.currentTarget.value as "folder" | "dynamic" })}>
-      <option value="folder">Folder</option><option value="dynamic">Dynamic</option>
-    </select></label>
-    <label for={id("target-kind")}>Folder type<select id={id("target-kind")} value={props.side.targetKind}
-      onChange={event => props.patch({ targetKind: event.currentTarget.value as FavoriteSideDraft["targetKind"] })}>
-      <option value="path">Folder path</option><option value="saved_connection">Saved connection</option>
-    </select></label>
     <Show when={props.side.targetKind === "path"} fallback={<>
       <label for={id("connection")}>Saved connection<select id={id("connection")} value={props.side.connectionId} aria-invalid={target() || props.errorFor("connection_id")}
         onChange={event => props.patch({ connectionId: event.currentTarget.value })}>
@@ -277,6 +308,25 @@ function SideFields(props: {
       <p class="favorites-manager__help" id={id("path-help")}>{props.side.targetType === "dynamic" ? "Enter a template; core shows the canonical form and preview below." : "Use a full path or an explicit relative path such as ../projects."}</p>
     </Show>
     <Show when={props.side.targetType === "dynamic"}><DynamicDraftDetail prefix={props.prefix} side={props.side} detail={props.detail} patch={props.patch} onShow={props.onShow} onCancel={props.onCancel} /></Show>
+  </>;
+}
+
+/** How one place target is stored, and the view it arrives with (under Advanced). */
+function SideAdvancedFields(props: {
+  prefix: string; side: FavoriteSideDraft; legend: string; error: "filter" | "target" | null;
+  patch: (patch: Partial<FavoriteSideDraft>) => void;
+}) {
+  const id = (name: string) => `${props.prefix}-${name}`;
+  const view = (patch: Partial<ViewDraft>) => props.patch({ view: { ...props.side.view, ...patch } });
+  return <>
+    <label for={id("target-type")}>Target type<select id={id("target-type")} value={props.side.targetType ?? "folder"}
+      onChange={event => props.patch({ targetType: event.currentTarget.value as "folder" | "dynamic" })}>
+      <option value="folder">Folder</option><option value="dynamic">Dynamic</option>
+    </select></label>
+    <label for={id("target-kind")}>Folder type<select id={id("target-kind")} value={props.side.targetKind}
+      onChange={event => props.patch({ targetKind: event.currentTarget.value as FavoriteSideDraft["targetKind"] })}>
+      <option value="path">Folder path</option><option value="saved_connection">Saved connection</option>
+    </select></label>
     <fieldset class="favorites-manager__preset"><legend>{props.legend}</legend>
       <label for={id("sort")}>Sort<select id={id("sort")} value={props.side.view.sortKey} onChange={event => view({ sortKey: event.currentTarget.value as ViewDraft["sortKey"] })}>
         <option value="">Keep</option><For each={SORT_OPTIONS}>{([key, label]) => <option value={key}>{label}</option>}</For>

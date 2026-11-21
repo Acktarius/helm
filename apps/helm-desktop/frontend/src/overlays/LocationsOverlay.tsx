@@ -367,7 +367,9 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
                           </svg>
                           <span class="locations-menu__row-main">
                             <span class="locations-menu__row-title">{row.label}</span>
-                            <span class="locations-menu__row-id">{row.detail}</span>
+                            <Show when={row.detail}>
+                              <span class="locations-menu__row-id">{row.detail}</span>
+                            </Show>
                             {/* Cached capacity only, and only when the platform
                                 actually measured it — never an invented 0 B. */}
                             <Show when={row.capacityCopy}>
@@ -388,7 +390,9 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
                             </Show>
                           </span>
                           <span class="locations-menu__row-availability">{row.state}</span>
-                          <span class="locations-menu__row-action">{row.actionCopy}</span>
+                          <Show when={row.actionCopy}>
+                            <span class="locations-menu__row-action">{row.actionCopy}</span>
+                          </Show>
                         </li>
                       );
                     }}

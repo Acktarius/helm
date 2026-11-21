@@ -343,3 +343,80 @@ it("still pages folders alone and shows no pager when nothing exceeds one page",
   await picker();
   expect(document.querySelector(".favorites-picker__paging")).toBeNull();
 });
+
+function withFavoriteCommands() {
+  const original = boundary.send.getMockImplementation()!;
+  boundary.send.mockImplementation(async (command: Command) => {
+    if (typeof command !== "string" && "Execute" in command) {
+      const { id } = command.Execute as { id: string };
+      if (id === "hotlist.manage_open") { commands.push(command); return null; }
+      if (id === "hotlist.remove") { commands.push(command); return { FavoriteMutation: { changed: true, record_id: null, revision: "store-revision-8", undo_token: "undo-remove" } }; }
+    }
+    return original(command);
+  });
+}
+const pickerDialog = () => document.querySelector<HTMLDialogElement>('[data-testid="favorites-picker"]')!;
+const managerDialog = () => document.querySelector<HTMLDialogElement>('[data-testid="favorites-manager"]');
+
+it("UX-17 F2 renames the selected favorite in the manager, which replaces the picker instead of stacking", async () => {
+  withFavoriteCommands();
+  const { search, cancelled } = await picker();
+  expect(search.getAttribute("aria-activedescendant")).toContain("favorite-logs");
+  press(search, "F2"); await settle();
+
+  expect(managerDialog()).not.toBeNull();
+  expect(pickerDialog().classList.contains("favorites-picker--behind")).toBe(true);
+  const name = document.querySelector<HTMLInputElement>("#favorite-name")!;
+  expect(document.activeElement).toBe(name);
+  expect(name.value).toBe("Logs");
+
+  // Closing the manager brings the picker back, still open.
+  [...managerDialog()!.querySelectorAll("button")].find(b => b.textContent === "Close")!.click(); await settle();
+  expect(managerDialog()).toBeNull();
+  expect(pickerDialog().classList.contains("favorites-picker--behind")).toBe(false);
+  expect(pickerDialog().open).toBe(true);
+  expect(cancelled).not.toHaveBeenCalled();
+});
+
+it("UX-17 Delete asks before removing the selected favorite; only Remove runs hotlist.remove", async () => {
+  withFavoriteCommands();
+  const { search } = await picker();
+  search.value = "lo"; search.setSelectionRange(1, 1);
+  press(search, "Delete"); await settle();
+  // Caret inside the text: Delete edits the search, no prompt.
+  expect(document.querySelector('[data-testid="favorite-remove-confirm"]')).toBeNull();
+
+  search.setSelectionRange(2, 2);
+  press(search, "Delete"); await settle();
+  const prompt = document.querySelector('[data-testid="favorite-remove-confirm"]')!;
+  expect(prompt.textContent).toContain("Logs");
+  press(prompt as HTMLElement, "Escape"); await settle();
+  expect(document.querySelector('[data-testid="favorite-remove-confirm"]')).toBeNull();
+  expect(executed("hotlist.remove")).toEqual([]);
+
+  search.setSelectionRange(2, 2);
+  press(search, "Delete"); await settle();
+  [...document.querySelectorAll<HTMLButtonElement>('[data-testid="favorite-remove-confirm"] button')].find(b => b.textContent === "Remove")!.click();
+  await settle();
+  expect(executed("hotlist.remove")).toEqual([{ expected_revision: STORE, mutation: { kind: "remove", id: "favorite-logs" } }]);
+  expect(document.querySelector('[data-testid="favorite-undo"]')).not.toBeNull();
+});
+
+it("UX-17 the row menu offers Edit, Rename and Remove for a saved favorite", async () => {
+  withFavoriteCommands();
+  await picker();
+  button("More folder actions").click(); await settle();
+  const group = document.querySelector('[aria-label="Favorite actions"]')!;
+  expect([...group.querySelectorAll("button")].map(b => b.textContent)).toEqual(["Edit favorite…", "Rename… F2", "Remove favorite… Del"]);
+});
+
+it("UX-17 Manage Favorites opened directly closes back to the pane, not to a picker behind it", async () => {
+  withFavoriteCommands();
+  const confirmed = vi.fn(), cancelled = vi.fn();
+  disposers.push(render(() => createComponent(HotlistOverlay, { pane: "right", capture: Promise.resolve(context), initialManage: true, onConfirm: confirmed, onCancel: cancelled }), host()));
+  await settle();
+  expect(managerDialog()).not.toBeNull();
+  expect(pickerDialog().classList.contains("favorites-picker--behind")).toBe(true);
+  [...managerDialog()!.querySelectorAll("button")].find(b => b.textContent === "Close")!.click(); await settle();
+  expect(pickerDialog().open).toBe(false);
+});

@@ -168,3 +168,24 @@ it.each(["Left", "Right"] as const)("an unresolvable %s path marks only that sid
   expect(saveButton().disabled).toBe(false);
   expect(document.querySelector(".favorites-picker__feedback")).toBeNull();
 });
+
+it("UX-17 puts Name, Path, Group and Quick key first, config under a collapsed Advanced, actions in the footer", async () => {
+  await mount("folder-a");
+  const advanced = document.querySelector<HTMLDetailsElement>('[data-testid="favorite-advanced"]')!;
+  expect(advanced.tagName).toBe("DETAILS");
+  expect(advanced.open).toBe(false);
+  for (const id of ["favorite-kind", "favorite-target-type", "favorite-target-kind", "favorite-sort"]) {
+    expect(advanced.contains(document.getElementById(id)), id).toBe(true);
+  }
+  for (const id of ["favorite-name", "favorite-path", "favorite-group", "favorite-quick-key"]) {
+    const field = document.getElementById(id)!;
+    expect(advanced.contains(field), id).toBe(false);
+    expect(field.compareDocumentPosition(advanced) & Node.DOCUMENT_POSITION_FOLLOWING, id).toBeTruthy();
+  }
+  expect(advanced.textContent).toContain("Reload");
+  expect([...document.querySelectorAll("button")].some(b => b.textContent === "Reload store")).toBe(false);
+  const footer = document.querySelector(".favorites-manager__footer")!;
+  expect(footer.contains(saveButton())).toBe(true);
+  expect(saveButton().getAttribute("form")).toBe("favorite-manager-form");
+  expect(footer.contains(button("Remove favorite"))).toBe(true);
+});

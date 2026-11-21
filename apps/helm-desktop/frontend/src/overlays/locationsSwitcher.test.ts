@@ -116,6 +116,22 @@ describe("switcher groups", () => {
     expect(device?.rows.every((row) => row.action.kind === "open")).toBe(true);
   });
 
+  it("UX-17 (NW15): a drive row names itself once and carries no Open label", () => {
+    const strip = composeLocationStrip(
+      [
+        location({ id: "loc:local:/C", label: "C:", root: "/C" }),
+        location({ id: "loc:local:/home", label: "Home", root: "/home/irena" }),
+      ],
+      [],
+    );
+    const rows = groups({ locations: strip, catalogue: [], ...noFilter })[0]!.rows;
+
+    expect(rows[0]?.detail).toBe("");
+    expect(rows[1]?.detail).toBe("/home/irena");
+    expect(rows.map((row) => row.actionCopy)).toEqual(["", ""]);
+    expect(switcherRowAriaLabel(rows[0]!)).not.toContain("/C");
+  });
+
   it("never shows an invented zero capacity for a drive the platform could not measure", () => {
     const strip = composeLocationStrip(
       [location({ id: "loc:local:/unknown", label: "Unmeasured", total_bytes: null, available_bytes: null })],

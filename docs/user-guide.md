@@ -66,7 +66,12 @@ means the OS accepted the handoff, not that a window appeared.
 pane. **Alt+F1** / **Alt+F2** open the locations / drive menu for the left /
 right pane. **Ctrl+R** refreshes. **Ctrl+D** opens Favorites & folders (Total
 Commander's directory hotlist). Search saved places, recent folders and open
-tabs, or enter a folder path. **Alt+Down** is per-pane history. **Ctrl+H** toggles hidden files.
+tabs, or enter a folder path. On a saved favorite, **F2** renames it and
+**Delete** (with the search caret at the end) removes it after asking; the
+row's **More folder actions** menu has Edit, Rename and Remove too. **Manage
+favorites** replaces the picker while it is open and brings it back on Close;
+less common settings (kind, target type, view preset) sit under **Advanced**.
+**Alt+Down** is per-pane history. **Ctrl+H** toggles hidden files.
 
 On desktop, opening a folder shows **Reading folder…** with the number of entries
 read, then reveals the complete sorted list with folders first. You can navigate
@@ -1551,8 +1556,9 @@ is already known (mounted drives, saved records, the last discovery snapshot).
 Enter on a mounted row opens it in the pane that opened the switcher; Enter on a
 row with several mounts opens the mount chooser instead of guessing one.
 
-**Browse network** creates or focuses that pane's own **Network** tab — a normal
-pane-sized view, not a popup — with **Saved & connected** and **Nearby** tabs,
+**Browse network** shows the **Network** view in that pane's current tab, like
+any other location (history Back returns to the folder you came from) — a
+normal pane-sized view, not a popup — with **Saved & connected** and **Nearby** tabs,
 compact Name/Type/Status rows, a filter and a row overflow menu. Selecting a
 browsable SMB server drills into its **Server** route: Share/Status rows with
 filter, Back, Refresh and manual share entry. Opening a share connects and opens

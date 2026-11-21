@@ -81,7 +81,11 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
   const [currentError, setCurrentError] = createSignal<string | null>(null);
   const [store, setStore] = createSignal<HotlistWindow | null>(null);
   const [reconnect, setReconnect] = createSignal<{ draft: NetworkLocationDraft; attempt: number } | null>(null);
-  const [manager, setManager] = createSignal<{ id?: string; draft?: Partial<FavoriteDraft> } | null>(props.initialManage ? {} : null);
+  const [manager, setManager] = createSignal<{ id?: string; draft?: Partial<FavoriteDraft>; focusName?: boolean } | null>(props.initialManage ? {} : null);
+  /** Opened straight into the manager (Manage Favorites): closing it closes the picker too. */
+  let managerOnly = !!props.initialManage;
+  /** The favorite a Remove confirmation is asking about (UX-17, FV5). */
+  const [removing, setRemoving] = createSignal<{ id: string; name: string } | null>(null);
   const [menu, setMenu] = createSignal(false);
   const [transferPending, setTransferPending] = createSignal(false);
   const [transferOpen, setTransferOpen] = createSignal(false);
@@ -101,7 +105,7 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
   let showFileAbort: AbortController | undefined;
   let dialog: HTMLDialogElement | undefined, search: HTMLInputElement | undefined;
   let menuElement: HTMLDivElement | undefined, footer: HTMLElement | undefined;
-  let relocationElement: HTMLDivElement | undefined;
+  let relocationElement: HTMLDivElement | undefined, removeElement: HTMLDivElement | undefined;
   let relocationMutation: FavoriteMutationResult | undefined;
   let relocationOpenKey: string | undefined;
   let currentRead = 0;
@@ -589,9 +593,35 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
     } catch (error) { setActionError(error instanceof Error ? error.message : String(error)); }
     finally { setSaving(false); }
   }
-  async function manage(id?: string) {
+  /** The saved favorite (folder or pair) behind the selected row, if any. */
+  function selectedFavorite(): { id: string; name: string } | null {
+    if (explicit()) return null;
+    const pair = selectedPair();
+    if (pair) return { id: pair.id, name: pair.name };
+    const row = selectedRow();
+    return row?.favorite_id ? { id: row.favorite_id, name: row.name } : null;
+  }
+  function askRemove() {
+    const favorite = selectedFavorite();
+    if (!favorite || busy()) return;
+    setMenu(false); setRemoving(favorite);
+  }
+  function cancelRemove() { setRemoving(null); search?.focus(); }
+  /** Revision-checked remove; the saved feedback offers Undo. */
+  async function confirmRemove() {
+    const favorite = removing(), revision = state().page?.store_revision;
+    if (!favorite || !revision || saving()) return;
+    setSaving(true); setActionError(null);
+    try {
+      const result = await execute("hotlist.remove", { expected_revision: revision, mutation: { kind: "remove", id: favorite.id } });
+      if (!result || !("FavoriteMutation" in result)) throw new Error("Expected a favorite removal receipt");
+      setFeedback(result.FavoriteMutation); setRemoving(null); await controller?.refresh();
+    } catch (error) { setActionError(error instanceof Error ? error.message : String(error)); }
+    finally { setSaving(false); search?.focus(); }
+  }
+  async function manage(id?: string, focusName = false) {
     if (busy()) return;
-    try { await execute("hotlist.manage_open"); setManager({ id }); setMenu(false); }
+    try { await execute("hotlist.manage_open"); setManager({ id, focusName }); setMenu(false); }
     catch (error) { setActionError(error instanceof Error ? error.message : String(error)); }
   }
   async function copyPath() {
@@ -612,6 +642,20 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
       if (event.key === "Tab") { trapTabFocus(dialog, event); return; }
       if (event.target instanceof HTMLButtonElement && (event.key === "Enter" || event.key === " ")) return;
       event.preventDefault(); return;
+    }
+    if (removing()) {
+      if (event.key === "Escape") { event.preventDefault(); cancelRemove(); }
+      else if (event.key === "Tab") trapTabFocus(removeElement, event);
+      return;
+    }
+    // F2 renames and Delete removes the selected favorite. The picker
+    // reserves both keys (no picker binding can take them); Delete acts only
+    // when it would not edit the search text: caret at the end, no selection.
+    if (!event.repeat && !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey && selectedFavorite()) {
+      if (event.key === "F2") { event.preventDefault(); void manage(selectedFavorite()!.id, true); return; }
+      if (event.key === "Delete" && event.target === search && search.selectionStart === search.value.length && search.selectionEnd === search.value.length) {
+        event.preventDefault(); askRemove(); return;
+      }
     }
     if (isTextEntryKey(event, composing)) return;
     // These browser keys stay consumed even when unbound, unavailable, or
@@ -669,7 +713,9 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
   }
 
   return <>
-    <dialog ref={dialog} class="shell-overlay favorites-picker" data-testid="favorites-picker" aria-labelledby="favorites-title"
+    {/* Single layer (UX-17, FV2): while the manager is open the picker is
+        hidden, not stacked behind it; closing the manager shows it again. */}
+    <dialog ref={dialog} class="shell-overlay favorites-picker" classList={{ "favorites-picker--behind": !!manager() }} data-testid="favorites-picker" aria-labelledby="favorites-title"
       onClose={onClose} onKeyDown={onKeyDown} onPointerDown={outside}
       onCancel={event => { event.preventDefault(); if (state().relocation?.visible) { closeRelocation(); return; } if (state().creationPrompt) { controller?.closeCreation(); return; } if (transferPending() || transferOpen()) return; if (menu()) setMenu(false); else close(); }}>
       <Show when={state().relocation?.visible && state().relocation}>{prompt => <div ref={relocationElement} class="favorites-picker__confirm favorites-picker__relocation" role="alertdialog" aria-modal="true" aria-label="Relocated favorite" data-testid="favorite-relocation-prompt" aria-busy={prompt().submitting}>
@@ -782,6 +828,11 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
           <button type="button" class="shell-overlay__btn shell-overlay__btn--primary" disabled={busy()} ref={element => queueMicrotask(() => element.focus())} onClick={() => void runGroup(ask().groupId, true)}>Open first {ask().limit}</button>
           <button type="button" class="shell-overlay__btn" onClick={() => { controller?.cancelGroupTruncation(); search?.focus(); }}>Cancel</button>
         </div>}</Show>
+        <Show when={removing()}>{favorite => <div ref={removeElement} class="favorites-picker__confirm" role="alertdialog" aria-modal="false" aria-label="Remove favorite" data-testid="favorite-remove-confirm">
+          <p>Remove the favorite “{favorite().name}”? The folder itself is not touched.</p>
+          <button type="button" class="shell-overlay__btn shell-overlay__btn--primary" disabled={saving()} ref={element => queueMicrotask(() => element.focus())} onClick={() => void confirmRemove()}>Remove</button>
+          <button type="button" class="shell-overlay__btn" disabled={saving()} onClick={cancelRemove}>Cancel</button>
+        </div>}</Show>
         <Show when={!explicit() && !state().loading && (state().page?.rows.length ?? 0) + (state().page?.pairs?.length ?? 0) === 0}><p class="favorites-picker__empty">
           {text() ? "No matching folders. Try another search or enter a full path." : state().source === "recent" ? "No recent folders this session." : state().source === "suggested" ? "No suggested folders." : state().source === "open_tabs" ? "No folder tabs are open." : "No favorites yet. Add this folder, or enter a path above."}</p></Show>
         <Show when={suggestionNotice()}>{notice => <p class="favorites-picker__status" role="status" data-testid="suggestion-notice">{notice()} Choose another result to continue.</p>}</Show>
@@ -871,6 +922,11 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
             {pair => <For each={PAIR_MENU_ACTIONS}>{item => <button type="button" disabled={!canOpen()} aria-label={item.label + ", " + pairDestinations(pair(), item.options.swap)}
               onClick={() => void activatePair(item.options)}>{item.label}<span class="favorites-picker__menu-detail"> {pairDestinations(pair(), item.options.swap)}</span></button>}</For>}
           </Show>
+          <Show when={selectedFavorite()}>{favorite => <div class="favorites-picker__menu-group" role="group" aria-label="Favorite actions">
+            <button type="button" disabled={busy()} onClick={() => void manage(favorite().id)}>Edit favorite…</button>
+            <button type="button" disabled={busy()} onClick={() => void manage(favorite().id, true)}>Rename… <kbd>F2</kbd></button>
+            <button type="button" disabled={busy() || !store()?.mutations_available} onClick={askRemove}>Remove favorite… <kbd>Del</kbd></button>
+          </div>}</Show>
           <button type="button" onClick={() => void controller?.clearRecent()}>Clear recent folders</button>
           <button type="button" onClick={() => { close(); props.onLocations?.(context()!.source.pane); }}>Locations…</button>
           <button type="button" onClick={() => { void execute("hotlist.refresh").then(async () => { await controller?.refresh(); await refreshCurrent(); }).catch(error => setActionError(String(error))); }}>Reload favorites</button>
@@ -880,9 +936,14 @@ export function HotlistOverlay(props: HotlistOverlayProps) {
       </div>
     </dialog>
     <Show when={manager()}>{edit => <FavoritesManagerOverlay initialId={edit().id} initialDraft={edit().draft} context={context() ?? undefined}
+      focusName={edit().focusName}
       onRegistryChange={props.onRegistryChange}
       onSaved={result => { setFeedback(result); setUnsavedFavorite(null); setPendingFavorite(null); setActionError(null); }}
-      onClose={() => { setManager(null); void controller?.refresh(); void refreshCurrent(); search?.focus(); }} />}</Show>
+      onClose={() => {
+        setManager(null);
+        if (managerOnly) { managerOnly = false; close(); return; }
+        void controller?.refresh(); void refreshCurrent(); search?.focus();
+      }} />}</Show>
     <Show when={remoteDraft()}>{draft => <AddNetworkLocationOverlay initialDraft={networkDraft(draft())} pane={context()?.source.pane}
       onSaved={savedConnection} onClose={() => { setRemoteDraft(null); search?.focus(); }} />}</Show>
     <Show when={reconnect()}>{connection => <AddNetworkLocationOverlay initialDraft={connection().draft} initialAttempt={connection().attempt}
