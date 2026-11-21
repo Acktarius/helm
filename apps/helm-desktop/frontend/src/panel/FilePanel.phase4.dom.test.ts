@@ -78,7 +78,7 @@ it.each(["Enter", "ArrowDown"])("phase4 %s from quick filter commits the latest 
   await vi.advanceTimersByTimeAsync(200); await settle();
   expect(event.defaultPrevented).toBe(true);
   expect(document.activeElement).toBe(panel.list());
-  expect(panel.host.querySelector(".row--cursor .row__name")?.textContent).toBe("beta.txt");
+  expect(panel.host.querySelector(".row--cursor")?.getAttribute("aria-label")).toBe("beta.txt");
   expect(panel.activate).not.toHaveBeenCalled();
   expect(panel.send.mock.calls.filter(([command]) => typeof command === "object" && "SetFilter" in command)).toEqual([[{ SetFilter: { pattern: "beta" } }]]);
 });
@@ -126,7 +126,7 @@ function selectionFixture() {
     selection_context: { revision: 0, context_revision: 0, range: null } } as WindowResult;
 }
 function fileRow(host: HTMLElement, name: string) {
-  return [...host.querySelectorAll<HTMLElement>(".row")].find(row => row.querySelector(".row__name")?.textContent === name)!;
+  return [...host.querySelectorAll<HTMLElement>(".row")].find(row => row.getAttribute("aria-label") === name)!;
 }
 
 it("phase4 previews a click before core finishes and drops it on refusal", async () => {
@@ -134,9 +134,9 @@ it("phase4 previews a click before core finishes and drops it on refusal", async
   let release!: (accepted: boolean) => void;
   const panel = mount({ click: () => new Promise(resolve => { release = resolve; }) }); await settle();
   fileRow(panel.host,"beta.txt").click();
-  expect(panel.host.querySelector(".row--cursor .row__name")?.textContent).toBe("beta.txt");
+  expect(panel.host.querySelector(".row--cursor")?.getAttribute("aria-label")).toBe("beta.txt");
   release(false); await settle();
-  expect(panel.host.querySelector(".row--cursor .row__name")?.textContent).toBe("apple.txt");
+  expect(panel.host.querySelector(".row--cursor")?.getAttribute("aria-label")).toBe("apple.txt");
 });
 
 it("phase4 previews a checkbox mark immediately without changing authoritative rows", async () => {
@@ -191,4 +191,19 @@ it("phase4 resets a click preview on source replacement and ignores an old refus
   expect(fileRow(panel.host,"beta.txt").classList.contains("row--cursor")).toBe(true);
   releases[1]!(false); await settle();
   expect(fileRow(panel.host,"apple.txt").classList.contains("row--cursor")).toBe(true);
+});
+
+// UX-23: with the Ext column beside it, Name shows a file's stem (Total
+// Commander); a folder keeps its whole name, dots included. The row's
+// accessible name stays the full filename.
+it("shows a file's stem in Name and a folder's full name", async () => {
+  const folder: Row = { ...parent, name: "release.v2", is_parent: false };
+  current = { ...current, total: 2, rows: [parent, folder, apple] };
+  const panel = mount(); await settle();
+  const file = panel.host.querySelector<HTMLElement>('.row[aria-label="apple.txt"]')!;
+  expect(file.querySelector(".row__name")?.textContent).toBe("apple");
+  expect(file.querySelector(".row__extension")?.textContent).toBe("txt");
+  const dir = panel.host.querySelector<HTMLElement>('.row[aria-label="release.v2"]')!;
+  expect(dir.querySelector(".row__name")?.textContent).toBe("release.v2");
+  expect(dir.querySelector(".row__extension")?.textContent).toBe("");
 });

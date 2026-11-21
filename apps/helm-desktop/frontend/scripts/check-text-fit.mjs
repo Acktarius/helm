@@ -25,6 +25,10 @@
  * rectangles, not `scrollHeight`/`clientHeight`: those round to whole pixels
  * and called 15.59 vs 16 a tie.
  *
+ * 3. Modified column (UX-23): at every column width the panel can give it
+ *    (the narrow-pane 6rem and the default 8rem), the date form that shows
+ *    must not ellipsise — a narrow cell switches to `06 Sep 13:22`.
+ *
  * Usage: `npm run check:text-fit`. Exits non-zero, naming each failing cell.
  */
 import { readFileSync } from "node:fs";
@@ -56,7 +60,7 @@ const PAGE = `<!doctype html>
         </span>
         <span class="row__extension" id="extension">jpg</span>
         <span class="row__size">1 KB</span>
-        <span class="row__modified" id="modified">2026-07-09 12:34</span>
+        <span class="row__modified" id="modified"><span class="row__modified-full">09 Jul 2026 12:34</span><span class="row__modified-short">09 Jul 12:34</span></span>
       </div>
     </div>
   </body>
@@ -120,6 +124,22 @@ try {
       if (!cell.inside) failures.push(`density=${density} .${cell.id}: overflows its row`);
     }
   }
+  // Same row, Modified track forced to each width the panel uses.
+  for (const track of ["6rem", "8rem"]) {
+    const fit = await page.evaluate((track) => {
+      document.documentElement.removeAttribute("data-density");
+      const pane = document.querySelector(".panel");
+      pane.style.setProperty("--panel-columns", `minmax(0, 1fr) 4rem 5rem ${track}`);
+      const cell = document.getElementById("modified");
+      const shown = [...cell.children].filter((child) => getComputedStyle(child).display !== "none");
+      const result = { shown: shown.length, text: shown[0]?.textContent, clipped: cell.scrollWidth > cell.clientWidth };
+      pane.style.removeProperty("--panel-columns");
+      return result;
+    }, track);
+    if (fit.shown !== 1) failures.push(`Modified at ${track}: ${fit.shown} date forms shown, expected 1`);
+    if (fit.clipped) failures.push(`Modified at ${track}: "${fit.text}" is clipped`);
+  }
+
   const bar = await browser.newPage();
   await bar.setContent(FNBAR_PAGE);
   for (const width of FNBAR_WIDTHS) {

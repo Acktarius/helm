@@ -8,8 +8,9 @@ describe("file detail production wiring", () => {
   it("renders separate name and extension with the full filename as its exact accessible name", () => {
     expect(panel).toContain("aria-label={entry().row.name}");
     expect(panel).toContain("title={entry().row.name}");
-    expect(panel).toContain('<span class="row__name">{entry().row.name}</span>');
-    expect(panel).not.toContain("fileNameParts(entry().row).stem");
+    // UX-23 (TC): with the Ext column beside it, Name shows the stem; the
+    // row's aria-label and title keep the full filename.
+    expect(panel).toContain('<span class="row__name">{fileNameParts(entry().row).stem}</span>');
     expect(panel).toContain('class="row__extension"');
     expect(panel).toContain("fileNameParts(entry().row).extension");
     expect(panel).toContain('async function sortByHeader(key: VisibleSortKey)');

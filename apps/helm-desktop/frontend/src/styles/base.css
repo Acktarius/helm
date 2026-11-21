@@ -2111,11 +2111,13 @@ body {
   font-size: var(--text-xs);
 }
 
+/* UX-23: the sort caret follows its label (`Name ↑`), not the column's far
+   edge, where it read as belonging to the next column's label. */
 .panel__sort-button {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
+  justify-content: flex-start;
+  gap: var(--space-1);
   min-width: 0;
   padding: var(--space-1) 0;
   border: 0;
@@ -2489,6 +2491,29 @@ img.row__icon {
 .row__modified {
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* UX-23: the Modified cell carries both date forms and its own width picks
+   one, so a narrow column (a narrow pane, or one the user dragged narrower)
+   shows `06 Sep 13:22` instead of cutting `06 Sep 2026 13:2…`. The cell is
+   its own inline-size container; its track width is set by the grid, so the
+   containment changes nothing about the row. */
+.row__modified {
+  container-type: inline-size;
+}
+
+.row__modified-short {
+  display: none;
+}
+
+@container (max-width: 7.25rem) {
+  .row__modified-full {
+    display: none;
+  }
+
+  .row__modified-short {
+    display: inline;
+  }
 }
 
 /* The approved listing writes every row name in one text role and lets the

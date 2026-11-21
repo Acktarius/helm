@@ -93,7 +93,7 @@ import {
   scrollTopWithinRows,
   windowFor,
 } from "./window";
-import { formatModified, formatSize } from "./format";
+import { formatModified, formatModifiedCompact, formatSize } from "./format";
 import { contentTotal, isParentRow, parentEntryCells, viewLength } from "./parentEntry";
 
 /**
@@ -1906,7 +1906,7 @@ export function FilePanel(props: FilePanelProps) {
                               text instead of growing the row. */}
                           <Show
                             when={renamingThisRow(entry().index, entry().row)}
-                            fallback={<span class="row__name">{entry().row.name}</span>}
+                            fallback={<span class="row__name">{fileNameParts(entry().row).stem}</span>}
                           >
                             <input
                               class="row__rename row__rename-input"
@@ -2020,8 +2020,15 @@ export function FilePanel(props: FilePanelProps) {
                         <span class="row__size">
                           {isParentRow(entry().row) ? parentEntryCells(entry().row).size : formatSize(entry().row)}
                         </span>
+                        {/* Both date forms; the cell's own width picks one
+                            (`.row__modified` container query, UX-23). */}
                         <span class="row__modified">
-                          {isParentRow(entry().row) ? parentEntryCells(entry().row).modified : formatModified(entry().row.mtime)}
+                          <span class="row__modified-full">
+                            {isParentRow(entry().row) ? parentEntryCells(entry().row).modified : formatModified(entry().row.mtime)}
+                          </span>
+                          <span class="row__modified-short">
+                            {isParentRow(entry().row) ? parentEntryCells(entry().row).modified : formatModifiedCompact(entry().row.mtime)}
+                          </span>
                         </span>
                       </div>
                     )}

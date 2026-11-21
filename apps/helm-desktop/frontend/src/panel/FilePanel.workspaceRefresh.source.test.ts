@@ -13,9 +13,8 @@ const main = readFileSync(resolve(here, "../main.tsx"), "utf8");
 const paneSource = main.slice(main.indexOf("function Pane("), main.indexOf("function App("));
 
 describe("workspace-pane-redesign expected composition", () => {
-  it("shows the full filename in Name while Ext stays a separate cell", () => {
-    expect(panel).toContain('<span class="row__name">{entry().row.name}</span>');
-    expect(panel).not.toContain("fileNameParts(entry().row).stem");
+  it("shows the stem in Name while Ext stays a separate cell (UX-23, TC)", () => {
+    expect(panel).toContain('<span class="row__name">{fileNameParts(entry().row).stem}</span>');
     expect(panel).toContain('class="row__extension"');
     expect(panel).toContain("fileNameParts(entry().row).extension");
     expect(panel).toContain("aria-label={entry().row.name}");

@@ -48,3 +48,26 @@ export function formatModified(mtime: number | null | undefined): string {
   const minutes = String(date.getMinutes()).padStart(2, "0");
   return `${day} ${month} ${year} ${hours}:${minutes}`;
 }
+
+/**
+ * The Modified cell's narrow form (UX-23): a column too narrow for
+ * `06 Sep 2026 13:22` cut the time off. This year's dates drop the year and
+ * keep the time (`06 Sep 13:22`); older dates drop the time and keep the year
+ * (`06 Sep 2025`) — the part that still distinguishes them. The panel renders
+ * both forms and the cell's own width picks one (`.row__modified` container
+ * query in base.css).
+ */
+export function formatModifiedCompact(
+  mtime: number | null | undefined,
+  now: Date = new Date(),
+): string {
+  if (mtime == null) return "—";
+  const date = new Date(mtime * 1000);
+  if (Number.isNaN(date.getTime())) return "—";
+  const day = String(date.getDate()).padStart(2, "0");
+  const month = MONTHS[date.getMonth()];
+  if (date.getFullYear() !== now.getFullYear()) return `${day} ${month} ${date.getFullYear()}`;
+  const hours = String(date.getHours()).padStart(2, "0");
+  const minutes = String(date.getMinutes()).padStart(2, "0");
+  return `${day} ${month} ${hours}:${minutes}`;
+}

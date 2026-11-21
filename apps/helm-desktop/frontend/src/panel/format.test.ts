@@ -1,11 +1,22 @@
 import { describe, expect, it } from "vitest";
-import { formatBytes, formatModified, formatSize } from "./format";
+import { formatBytes, formatModified, formatModifiedCompact, formatSize } from "./format";
 
 describe("listing presentation", () => {
   it("formats dates as the approved listing reads them", () => {
     const stamp = Math.floor(new Date(2026, 8, 6, 13, 22, 0).getTime() / 1000);
     expect(formatModified(stamp)).toBe("06 Sep 2026 13:22");
     expect(formatModified(null)).toBe("—");
+  });
+
+  // UX-23: a narrow Modified column truncated the time; its compact form
+  // keeps what distinguishes the date.
+  it("compacts dates for a narrow Modified column", () => {
+    const now = new Date(2026, 10, 21, 9, 0, 0);
+    const thisYear = Math.floor(new Date(2026, 8, 6, 13, 22, 0).getTime() / 1000);
+    const lastYear = Math.floor(new Date(2025, 8, 6, 13, 22, 0).getTime() / 1000);
+    expect(formatModifiedCompact(thisYear, now)).toBe("06 Sep 13:22");
+    expect(formatModifiedCompact(lastYear, now)).toBe("06 Sep 2025");
+    expect(formatModifiedCompact(null, now)).toBe("—");
   });
 
   it("keeps directory size as an em dash", () => {
