@@ -733,6 +733,7 @@ fn handle_command_core(
             theme,
             first_run_seen,
             pane_split_percent,
+            column_widths,
             fn_bar_hidden,
             preset,
             editor,
@@ -760,6 +761,7 @@ fn handle_command_core(
                 theme,
                 first_run_seen,
                 pane_split_percent,
+                column_widths,
                 fn_bar_hidden,
                 preset,
                 editor,
@@ -2090,6 +2092,7 @@ fn to_api_settings_snapshot(settings: &crate::Settings) -> helm_api::SettingsSna
             fn_bar_hidden: settings.ui.fn_bar_hidden,
             density: to_api_density(settings.ui.density),
             icon_size: to_api_icon_size(settings.ui.icon_size),
+            column_widths: settings.ui.column_widths,
         },
         keymap: helm_api::KeymapSettingsSnapshot {
             preset: to_api_keymap_preset(settings.keymap.preset),
@@ -7666,6 +7669,7 @@ mod dispatch_tests {
             theme: theme.map(str::to_owned),
             first_run_seen,
             pane_split_percent: None,
+            column_widths: None,
             fn_bar_hidden: None,
             preset: None,
             editor: None,
@@ -7746,6 +7750,7 @@ mod dispatch_tests {
                 pane_split_percent: crate::settings::PANE_SPLIT_DEFAULT_PERCENT,
                 fn_bar_hidden: false,
                 density: helm_api::DensityChoice::Default,
+                column_widths: None,
                 icon_size: helm_api::IconSizeChoice::Medium,
             },
             keymap: helm_api::KeymapSettingsSnapshot {
@@ -7887,6 +7892,68 @@ mod dispatch_tests {
         );
     }
 
+    /// UX-23: dragged column widths persist through `UpdateSettings`, come
+    /// back on `Query::Settings`, and an out-of-range width refuses the whole
+    /// update (no sibling field written) with a target naming its column.
+    #[test]
+    fn update_settings_column_widths_round_trip_and_invalid_value_is_atomic() {
+        let vfs = FakeVfs::builder().dir("/a").build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        let registry = build_registry().expect("registry must build");
+        let keymap = test_keymap();
+        let (_dir, store) = temp_settings_store("version = 1\n[ui]\ntheme = \"dark\"\n");
+        ws.set_settings_store(store);
+        let settings = |ws: &mut Workspace| {
+            let result = handle_query(Some(ws), &registry, &keymap, Query::Settings)
+                .expect("Settings query must succeed");
+            let QueryResult::Settings(snapshot) = result else {
+                panic!("expected settings snapshot");
+            };
+            snapshot
+        };
+        assert_eq!(settings(&mut ws).ui.column_widths, None);
+
+        let min = crate::settings::COLUMN_WIDTH_MIN_PX;
+        let widths = helm_api::ColumnWidths {
+            ext: min + 50,
+            size: min + 60,
+            modified: min + 120,
+        };
+        let command: Command = serde_json::from_value(serde_json::json!({
+            "UpdateSettings": { "column_widths": widths }
+        }))
+        .expect("column widths cross the JSON transport");
+        handle_command(&mut ws, &registry, command).expect("valid widths must update");
+        assert_eq!(settings(&mut ws).ui.column_widths, Some(widths));
+
+        let store_path = ws
+            .settings_store()
+            .expect("settings store must remain attached")
+            .path()
+            .to_owned();
+        let before = std::fs::read_to_string(&store_path).expect("settings file");
+        let too_narrow = min - 1;
+        let command: Command = serde_json::from_value(serde_json::json!({
+            "UpdateSettings": {
+                "theme": "light",
+                "column_widths": { "ext": widths.ext, "size": too_narrow, "modified": widths.modified }
+            }
+        }))
+        .expect("an in-u16 narrow width crosses the transport");
+        let err = handle_command(&mut ws, &registry, command)
+            .expect_err("an out-of-range width must refuse the whole update");
+        assert_eq!(err.kind, ApiErrorKind::SettingsInvalidChoice);
+        assert_eq!(err.target.as_deref(), Some("ui.column_widths.size"));
+        let after = settings(&mut ws);
+        assert_eq!(after.ui.column_widths, Some(widths));
+        assert_eq!(after.ui.theme, helm_api::ThemeChoice::Dark);
+        assert_eq!(
+            std::fs::read_to_string(&store_path).expect("settings file"),
+            before,
+            "a refused update writes nothing"
+        );
+    }
+
     #[test]
     fn update_settings_pane_split_round_trips_and_invalid_value_is_atomic() {
         let vfs = FakeVfs::builder().dir("/a").build();
@@ -7908,6 +7975,7 @@ mod dispatch_tests {
                 theme: None,
                 first_run_seen: None,
                 pane_split_percent: Some(i64::from(fixture_percent)),
+                column_widths: None,
                 fn_bar_hidden: None,
                 preset: None,
                 editor: None,
@@ -8009,6 +8077,7 @@ mod dispatch_tests {
                 theme: None,
                 first_run_seen: None,
                 pane_split_percent: None,
+                column_widths: None,
                 fn_bar_hidden: None,
                 preset: Some("vanilla-tc".into()),
                 editor: Some("nvim".into()),
@@ -8103,6 +8172,7 @@ mod dispatch_tests {
                 theme: None,
                 first_run_seen: None,
                 pane_split_percent: None,
+                column_widths: None,
                 fn_bar_hidden: None,
                 preset: None,
                 editor: None,
@@ -8148,6 +8218,7 @@ mod dispatch_tests {
                 theme: None,
                 first_run_seen: None,
                 pane_split_percent: None,
+                column_widths: None,
                 fn_bar_hidden: None,
                 preset: None,
                 editor: None,
@@ -8215,6 +8286,7 @@ mod dispatch_tests {
                 theme: None,
                 first_run_seen: None,
                 pane_split_percent: None,
+                column_widths: None,
                 fn_bar_hidden: None,
                 preset: None,
                 editor: None,
@@ -8263,6 +8335,7 @@ mod dispatch_tests {
                 theme: None,
                 first_run_seen: None,
                 pane_split_percent: None,
+                column_widths: None,
                 fn_bar_hidden: None,
                 preset: None,
                 editor: None,
@@ -8332,6 +8405,7 @@ mod dispatch_tests {
                 theme: None,
                 first_run_seen: None,
                 pane_split_percent: None,
+                column_widths: None,
                 fn_bar_hidden: None,
                 preset: None,
                 editor: Some("nvim".into()),
@@ -8386,6 +8460,7 @@ mod dispatch_tests {
                     theme: None,
                     first_run_seen: None,
                     pane_split_percent: None,
+                    column_widths: None,
                     fn_bar_hidden: None,
                     preset: Some("emacs".into()),
                     editor: None,
@@ -8417,6 +8492,7 @@ mod dispatch_tests {
                     theme: None,
                     first_run_seen: None,
                     pane_split_percent: None,
+                    column_widths: None,
                     fn_bar_hidden: None,
                     preset: None,
                     editor: None,
@@ -8448,6 +8524,7 @@ mod dispatch_tests {
                     theme: None,
                     first_run_seen: None,
                     pane_split_percent: None,
+                    column_widths: None,
                     fn_bar_hidden: None,
                     preset: None,
                     editor: None,
@@ -8479,6 +8556,7 @@ mod dispatch_tests {
                     theme: None,
                     first_run_seen: None,
                     pane_split_percent: None,
+                    column_widths: None,
                     fn_bar_hidden: None,
                     preset: None,
                     editor: None,

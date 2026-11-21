@@ -1967,7 +1967,8 @@ pub enum SettingsAction {
         /// night-helm`, `helm-default | vanilla-tc`, `auto | text | hex`,
         /// `name | ext | size | mtime`, `asc | desc` respectively);
         /// `tools.editor` is freeform; `ui.pane_split_percent` is an integer
-        /// from 25 through 75; the booleans (`ui.first_run_seen`,
+        /// from 25 through 75; `ui.column_widths` is `<ext>,<size>,<modified>`
+        /// in CSS pixels (each 24 through 640); the booleans (`ui.first_run_seen`,
         /// `panel.show_hidden`, `safety.confirm_permanent_delete`) are exactly
         /// `true`/`false`.
         value: String,
@@ -7821,7 +7822,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
     };
     Ok(format!(
         "settings: ui.theme={} ui.first_run_seen={} ui.pane_split_percent={} \
-         ui.fn_bar_hidden={} ui.density={} ui.icon_size={} \
+         ui.fn_bar_hidden={} ui.density={} ui.icon_size={} ui.column_widths={} \
          keymap.preset={} keymap.quick_search={} tools.editor={:?} \
          viewer.default_mode={} viewer.wrap_f3={} viewer.wrap_quick_view={} \
          viewer.maximized_f3={} \
@@ -7837,6 +7838,10 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
         snapshot.ui.fn_bar_hidden,
         density_choice_str(snapshot.ui.density),
         icon_size_choice_str(snapshot.ui.icon_size),
+        snapshot.ui.column_widths.map_or_else(
+            || "auto".to_owned(),
+            |w| format!("{},{},{}", w.ext, w.size, w.modified)
+        ),
         keymap_preset_str(snapshot.keymap.preset),
         match snapshot.keymap.quick_search {
             helm_api::QuickSearchMode::Typing => "typing",
@@ -7867,7 +7872,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
 /// them — shared by the unknown-field refusal so the two never drift apart.
 const SETTINGS_FIELD_NAMES: &str =
     "ui.theme, ui.first_run_seen, ui.pane_split_percent, ui.fn_bar_hidden, ui.density, \
-     ui.icon_size, \
+     ui.icon_size, ui.column_widths, \
      keymap.preset, keymap.quick_search, tools.editor, viewer.default_mode, viewer.wrap_f3, viewer.wrap_quick_view, \
      viewer.maximized_f3, \
      panel.show_hidden, panel.sort_key, panel.sort_direction, safety.confirm_permanent_delete, \
@@ -7977,6 +7982,7 @@ fn run_settings_set_with_suggestions(
     let mut theme = None;
     let mut first_run_seen = None;
     let mut pane_split_percent = None;
+    let mut column_widths = None;
     let mut fn_bar_hidden = None;
     let mut preset = None;
     let mut quick_search = None;
@@ -8012,6 +8018,26 @@ fn run_settings_set_with_suggestions(
                     "invalid value `{value}` for {field}: expected an integer"
                 ))
             })?)
+        }
+        "ui.column_widths" => {
+            let invalid = || {
+                CliError::Msg(format!(
+                    "invalid value `{value}` for {field}: expected <ext>,<size>,<modified> \
+                     as three non-negative integers"
+                ))
+            };
+            let parts: Vec<u16> = value
+                .split(',')
+                .map(|part| part.trim().parse::<u16>().map_err(|_| invalid()))
+                .collect::<Result<_, _>>()?;
+            let [ext, size, modified] = parts[..] else {
+                return Err(invalid());
+            };
+            column_widths = Some(helm_api::ColumnWidths {
+                ext,
+                size,
+                modified,
+            });
         }
         "ui.fn_bar_hidden" => fn_bar_hidden = Some(parse_settings_bool(field, value)?),
         "keymap.preset" => preset = Some(value.to_owned()),
@@ -8100,6 +8126,7 @@ fn run_settings_set_with_suggestions(
             theme,
             first_run_seen,
             pane_split_percent,
+            column_widths,
             fn_bar_hidden,
             preset,
             editor,
@@ -12094,6 +12121,7 @@ mod tests {
                 theme: Some("dark".to_owned()),
                 first_run_seen: Some(true),
                 pane_split_percent: None,
+                column_widths: None,
                 fn_bar_hidden: None,
                 preset: None,
                 editor: None,
@@ -12777,6 +12805,34 @@ mod tests {
             shown.contains(&format!("ui.pane_split_percent={fixture_percent}")),
             "show after set must read the pane split back, got: {shown}"
         );
+    }
+
+    /// UX-23: `settings set ui.column_widths` crosses the CLI transport, is
+    /// shown back, and an out-of-range width earns core's typed refusal.
+    #[test]
+    fn settings_set_column_widths_then_show_round_trip() {
+        let store_dir = tempfile::tempdir().expect("store dir");
+        let settings_path = store_dir.path().join("settings.toml");
+        let shown = run_settings_show(Some(settings_path.clone())).expect("show defaults");
+        assert!(shown.contains("ui.column_widths=auto"), "got: {shown}");
+
+        run_settings_set("ui.column_widths", "70,90,150", Some(settings_path.clone()))
+            .expect("set ui.column_widths");
+        let body = std::fs::read_to_string(&settings_path).expect("settings file written");
+        assert!(body.contains("[ui.column_widths]"), "got: {body}");
+        let shown = run_settings_show(Some(settings_path.clone())).expect("show after set");
+        assert!(shown.contains("ui.column_widths=70,90,150"), "got: {shown}");
+
+        let err = run_settings_set("ui.column_widths", "70,1,150", Some(settings_path.clone()))
+            .expect_err("a 1px column is refused by core");
+        assert!(
+            err.to_string().contains("ui.column_widths.size"),
+            "got: {err}"
+        );
+        run_settings_set("ui.column_widths", "70,90", Some(settings_path.clone()))
+            .expect_err("two widths are not a column-width triple");
+        let shown = run_settings_show(Some(settings_path)).expect("show after refusals");
+        assert!(shown.contains("ui.column_widths=70,90,150"), "got: {shown}");
     }
 
     /// `settings set ui.first_run_seen` accepts exactly `true`/`false` and

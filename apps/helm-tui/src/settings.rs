@@ -1049,6 +1049,7 @@ impl SettingsScreen {
             theme: self.edits.theme.map(|theme| theme_id(theme).to_string()),
             first_run_seen: None,
             pane_split_percent: None,
+            column_widths: None,
             fn_bar_hidden: None,
             preset: self
                 .edits

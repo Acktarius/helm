@@ -1004,6 +1004,12 @@ pub enum Command {
         /// has no invalid values to refuse.
         #[serde(default)]
         fn_bar_hidden: Option<bool>,
+        /// `[ui.column_widths]` — the listing's Ext/Size/Modified widths in
+        /// CSS pixels, written when the user finishes dragging a column edge.
+        /// Each width outside core's bounds earns a typed range refusal
+        /// naming `ui.column_widths.<column>`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        column_widths: Option<ColumnWidths>,
         /// `[keymap] preset` — `helm-default | vanilla-tc`. `String`, not
         /// [`KeymapPreset`], for the same reason as `theme`: an out-of-set
         /// value must survive deserialization and earn
@@ -6167,10 +6173,30 @@ pub struct UiSettingsSnapshot {
     /// input while every newly produced snapshot still carries the value.
     #[serde(default)]
     pub icon_size: IconSizeChoice,
+    /// Listing column widths the user dragged; absent until the first resize
+    /// (frontend defaults apply). Additive and defaulted like the fields above.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub column_widths: Option<ColumnWidths>,
 }
 
 fn default_pane_split_percent() -> u8 {
     50
+}
+
+/// The listing's resizable column widths, in CSS pixels (UX-23).
+///
+/// Name takes whatever the row has left, so it has no stored width. One
+/// set of widths serves both panes, as one `pane_split_percent` serves the
+/// pair. Absent from [`UiSettingsSnapshot`] until the user first resizes a
+/// column: until then the frontend keeps its own width-adaptive defaults.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ColumnWidths {
+    /// Ext column width.
+    pub ext: u16,
+    /// Size column width.
+    pub size: u16,
+    /// Modified column width.
+    pub modified: u16,
 }
 
 /// Row-density selection carried by [`UiSettingsSnapshot`].
@@ -9096,6 +9122,7 @@ quick_search: None,
                     fn_bar_hidden: true,
                     density: DensityChoice::Default,
                     icon_size: IconSizeChoice::Medium,
+                    column_widths: None,
                 },
                 keymap: KeymapSettingsSnapshot {
 quick_search: Default::default(),
@@ -9973,6 +10000,7 @@ quick_search: None,
                 theme: None,
                 first_run_seen: None,
                 pane_split_percent: None,
+                column_widths: None,
                 fn_bar_hidden: None,
                 preset: None,
                 editor: None,
@@ -10003,6 +10031,7 @@ quick_search: None,
             theme: None,
             first_run_seen: Some(true),
             pane_split_percent: None,
+            column_widths: None,
             fn_bar_hidden: None,
             preset: None,
             editor: None,
@@ -10080,6 +10109,7 @@ quick_search: None,
             theme: None,
             first_run_seen: None,
             pane_split_percent: None,
+            column_widths: None,
             fn_bar_hidden: Some(true),
             preset: Some("vanilla-tc".into()),
             editor: Some("nvim".into()),
@@ -10188,6 +10218,42 @@ quick_search: None,
         }
     }
 
+    /// UX-23: column widths cross the transport as one typed object, and a
+    /// snapshot without them (no resize yet) stays valid and omits the key.
+    #[test]
+    fn column_widths_cross_update_and_settings_snapshot_as_typed_data() {
+        let widths = ColumnWidths {
+            ext: 70,
+            size: 90,
+            modified: 150,
+        };
+        let command: Command = serde_json::from_value(json!({
+            "UpdateSettings": { "column_widths": { "ext": 70, "size": 90, "modified": 150 } }
+        }))
+        .expect("deserialize column widths update");
+        let Command::UpdateSettings { column_widths, .. } = command else {
+            panic!("expected UpdateSettings");
+        };
+        assert_eq!(column_widths, Some(widths));
+
+        let mut ui: UiSettingsSnapshot = serde_json::from_value(json!({
+            "theme": "system",
+            "first_run_seen": false
+        }))
+        .expect("older snapshot without column widths still deserializes");
+        assert_eq!(ui.column_widths, None);
+        assert!(serde_json::to_value(&ui)
+            .expect("serialize")
+            .get("column_widths")
+            .is_none());
+        ui.column_widths = Some(widths);
+        let value = serde_json::to_value(&ui).expect("serialize");
+        assert_eq!(
+            value.get("column_widths"),
+            Some(&json!({ "ext": 70, "size": 90, "modified": 150 }))
+        );
+    }
+
     #[test]
     fn pane_split_crosses_update_and_settings_snapshot_as_typed_data() {
         let fixture_percent = 25_u8 + 13;
@@ -10196,6 +10262,7 @@ quick_search: None,
             theme: None,
             first_run_seen: None,
             pane_split_percent: Some(i64::from(fixture_percent)),
+            column_widths: None,
             fn_bar_hidden: None,
             preset: None,
             editor: None,
@@ -10236,6 +10303,7 @@ quick_search: None,
             fn_bar_hidden: false,
             density: DensityChoice::Default,
             icon_size: IconSizeChoice::Medium,
+            column_widths: None,
         };
         let value = serde_json::to_value(&ui).expect("serialize snapshot");
         assert_eq!(
@@ -10271,6 +10339,7 @@ quick_search: None,
                 fn_bar_hidden: true,
                 density: DensityChoice::Default,
                 icon_size: IconSizeChoice::Medium,
+                column_widths: None,
             },
             keymap: KeymapSettingsSnapshot {
                 quick_search: Default::default(),
@@ -10328,6 +10397,7 @@ quick_search: None,
                 fn_bar_hidden: true,
                 density: DensityChoice::Default,
                 icon_size: IconSizeChoice::Medium,
+                column_widths: None,
             },
             keymap: KeymapSettingsSnapshot {
                 quick_search: Default::default(),

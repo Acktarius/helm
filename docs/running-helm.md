@@ -584,7 +584,8 @@ executable path/name and is not shell-parsed,
 | `ui.density` | `compact` \| `default` \| `comfortable` | `default` | Desktop row height — 22/27/33px (workspace-pane-redesign denser defaults; the three IDs are unchanged from ADR-0072), independent of icon size |
 | `ui.icon_size` | `small` \| `medium` \| `large` | `medium` | Desktop row icons (12/14/20px), clamped independently of density |
 | `ui.first_run_seen` | `true` \| `false` | `false` | First-run keymap intro |
-| `ui.pane_split_percent` | integer, inclusive `25`–`75` | `50` | Desktop pane geometry; persisted when a splitter interaction completes |
+| `ui.pane_split_percent` | integer, inclusive `25`–`75` | `50` | Desktop pane geometry; persisted when a splitter interaction completes (drag, keyboard, or a double-click reset to 50) |
+| `ui.column_widths` | `<ext>,<size>,<modified>` CSS px, each inclusive `24`–`640` (`[ui.column_widths]` table in the file) | absent (`auto`: the desktop's width-adaptive defaults) | Desktop listing Ext/Size/Modified widths for both panes; persisted when a header column-edge drag completes |
 | `keymap.preset` | `helm-default` \| `vanilla-tc` | `helm-default` | Keymap composition's preset layer |
 | `keymap.quick_search` | `typing` \| `ctrl_alt` \| `off` | `typing` | Filename type-to-jump in desktop and TUI file lists |
 | `tools.editor` | executable path/name; empty means automatic resolution | empty string (`""`) | `resolve_editor_command()`: attached setting, `VISUAL`, `EDITOR`, then Windows `notepad.exe`, macOS `open -e`, or Linux `xdg-open` — **not** consulted by `helm-cli edit` (see the note in §2) |
@@ -617,6 +618,9 @@ helm-cli settings --store /tmp/demo-settings.toml
 #   panel.sort_key=size panel.sort_direction=asc safety.confirm_permanent_delete=true
 #   find.record_recent_searches=false
 ```
+
+`helm-cli settings set ui.column_widths 70,90,150` writes the three widths; `settings` shows
+`ui.column_widths=auto` until they are set.
 
 The desktop reads `ui.pane_split_percent` through the typed settings query before rendering the
 pane grid. It writes one final value after a pointer drag completes or after each completed

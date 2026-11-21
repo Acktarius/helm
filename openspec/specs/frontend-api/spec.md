@@ -298,6 +298,11 @@ new snapshot-guarded variant.
 - **WHEN** `UpdateSettings` carries a pane split outside 25–75
 - **THEN** the command fails with a typed error naming `ui.pane_split_percent` and writes no field
 
+#### Scenario: Column widths cross the transport as typed data
+
+- **WHEN** `UpdateSettings` carries `column_widths = { ext, size, modified }` (CSS pixels) and a consumer re-queries Settings
+- **THEN** the snapshot's `ui.column_widths` reports those three integers; a snapshot with no stored widths omits the key, and a width outside 24–640 fails with a typed error naming `ui.column_widths.<column>` and writes no field
+
 #### Scenario: Invalid theme value rejected
 
 - **WHEN** `UpdateSettings` arrives with a theme outside

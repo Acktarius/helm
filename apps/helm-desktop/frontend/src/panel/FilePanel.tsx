@@ -28,7 +28,7 @@ import {
 } from "../context-menu/contextMenuOrchestration";
 import type { AddressedOutcome, CoreCommandGateway } from "../coreCommandGateway";
 import { recordRoundtrip, registerPanel } from "../instrument";
-import type { FileSource, ProviderKind, PaneSide, Row, SelectionSummary, WorkspaceSnapshot } from "../generated/api";
+import type { ColumnWidths, FileSource, ProviderKind, PaneSide, Row, SelectionSummary, WorkspaceSnapshot } from "../generated/api";
 import { createFilePanelSortOrchestrator } from "./filePanelSortOrchestrator";
 import { closeFindResults } from "./paneChromeController";
 import { FindResultsStrip, findResultsHeading, matchCount } from "./FindResultsStrip";
@@ -94,6 +94,7 @@ import {
   windowFor,
 } from "./window";
 import { formatModified, formatModifiedCompact, formatSize } from "./format";
+import { resizedWidths, type ResizableColumn } from "./columnWidths";
 import { contentTotal, isParentRow, parentEntryCells, viewLength } from "./parentEntry";
 
 /**
@@ -225,6 +226,13 @@ export interface FilePanelProps {
   chromeIdentity: string;
   /** Bumped by the owner to force a bounded window re-read after listing invalidation. */
   revision?: number;
+  /**
+   * UX-23: a column-edge drag in the header. `preview` fires on every move,
+   * `complete` once on release; the shell applies the widths to both panes
+   * and persists the completed ones.
+   */
+  onColumnWidthsPreview?: (widths: ColumnWidths) => void;
+  onColumnWidthsComplete?: (widths: ColumnWidths) => void;
   /** Bumped after startup hydration or Locations refreshes cached pane capacity. */
   capacityRevision?: number;
   /** The one startup drive-capacity hydration request has not settled yet. */
@@ -1212,6 +1220,55 @@ export function FilePanel(props: FilePanelProps) {
     return snapshot == null ? [] : paneSortHeaders(snapshot);
   }, [], { equals: sameSortHeaders });
 
+  /**
+   * UX-23: drag a resizable column's left edge. The starting widths are the
+   * header cells' rendered widths, so the first drag starts from whatever the
+   * stylesheet's defaults currently resolve to. Mouse events with window
+   * listeners, not pointer capture: this file deliberately has no pointer
+   * handlers (the row drag's WebKit constraints, `FilePanel.dragDrop`).
+   */
+  let columnDrag: { column: ResizableColumn; startX: number; start: ColumnWidths; handle: HTMLElement } | null = null;
+  const RESIZABLE: Partial<Record<VisibleSortKey, ResizableColumn>> = { Ext: "ext", Size: "size", Mtime: "modified" };
+  function headerWidths(handle: HTMLElement): ColumnWidths | null {
+    const header = handle.closest(".panel__sort");
+    const width = (key: VisibleSortKey) =>
+      header?.querySelector<HTMLElement>(`[data-testid="${paneSortTestId(props.side, key)}"]`)?.getBoundingClientRect().width;
+    const ext = width("Ext"), size = width("Size"), modified = width("Mtime");
+    return ext == null || size == null || modified == null ? null : { ext: Math.round(ext), size: Math.round(size), modified: Math.round(modified) };
+  }
+  function moveColumnDrag(move: MouseEvent) {
+    if (columnDrag == null) return;
+    props.onColumnWidthsPreview?.(resizedWidths(columnDrag.start, columnDrag.column, columnDrag.startX, move.clientX));
+  }
+  function endColumnDrag(up: MouseEvent) {
+    const drag = columnDrag;
+    if (drag == null) return;
+    columnDrag = null;
+    window.removeEventListener("mousemove", moveColumnDrag);
+    window.removeEventListener("mouseup", endColumnDrag);
+    delete drag.handle.dataset.dragging;
+    const widths = resizedWidths(drag.start, drag.column, drag.startX, up.clientX);
+    props.onColumnWidthsPreview?.(widths);
+    props.onColumnWidthsComplete?.(widths);
+  }
+  function beginColumnDrag(down: MouseEvent, column: ResizableColumn) {
+    if (down.button !== 0 || columnDrag != null) return;
+    const handle = down.currentTarget as HTMLElement;
+    const start = headerWidths(handle);
+    if (start == null) return;
+    // A press on the edge is a resize: no text selection, no sort button press.
+    down.preventDefault();
+    down.stopPropagation();
+    columnDrag = { column, startX: down.clientX, start, handle };
+    handle.dataset.dragging = "true";
+    window.addEventListener("mousemove", moveColumnDrag);
+    window.addEventListener("mouseup", endColumnDrag);
+  }
+  onCleanup(() => {
+    window.removeEventListener("mousemove", moveColumnDrag);
+    window.removeEventListener("mouseup", endColumnDrag);
+  });
+
   async function sortByHeader(key: VisibleSortKey) {
     const request = held() ?? windowFor(currentViewport(), listingTotal());
     await sortOrchestrator.activate(key, request);
@@ -1721,6 +1778,21 @@ export function FilePanel(props: FilePanelProps) {
             >
               <span>{header.visibleLabel}</span>
               <span class="panel__sort-direction" aria-hidden="true">{header.visibleIndicator}</span>
+              <Show when={RESIZABLE[header.key]}>
+                {(column) => (
+                  <span
+                    class="panel__col-resize"
+                    data-testid={`pane-${props.side}-resize-${column()}`}
+                    aria-hidden="true"
+                    onMouseDown={(down) => beginColumnDrag(down, column())}
+                    /* A press on the edge is a resize, never a sort. */
+                    onClick={(click) => {
+                      click.preventDefault();
+                      click.stopPropagation();
+                    }}
+                  />
+                )}
+              </Show>
             </button>
           </>)}
         </For>

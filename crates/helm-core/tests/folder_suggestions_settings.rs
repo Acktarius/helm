@@ -231,6 +231,7 @@ fn try_update(
             theme: None,
             first_run_seen: None,
             pane_split_percent: None,
+            column_widths: None,
             fn_bar_hidden: None,
             preset: None,
             editor: None,

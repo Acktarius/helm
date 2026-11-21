@@ -600,6 +600,7 @@ impl Workspace {
             None,
             None,
             None,
+            None,
             Some(exclusions.clone()),
             None,
         )?;

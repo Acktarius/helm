@@ -6,7 +6,7 @@ import { paneInitialReading, renderedFileSource } from "./panel/fileSource";
 import { guardInitialReadDispatch } from "./panel/initialReadGuard";
 import { closedTabIsActive } from "./panel/findResultsExit";
 import { fedPaneRestrictionFor, guardFedPaneDispatch } from "./panel/fedPaneRestrictions";
-import type { FileSource, FileDestination, FileToolPurpose, ProviderKind } from "./generated/api";
+import type { ColumnWidths, FileSource, FileDestination, FileToolPurpose, ProviderKind } from "./generated/api";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { NativeDragController, type NativeDragEvent } from "./panel/nativeDrag";
@@ -246,6 +246,12 @@ import {
   type DragFeedback,
 } from "./panel/dragDropOrchestrator";
 import { PaneSplitter } from "./panel/PaneSplitter";
+import {
+  applyColumnWidths,
+  columnWidthsFromSettings,
+  createColumnWidthsPersistence,
+  persistColumnWidths,
+} from "./panel/columnWidths";
 import { paneDriveMenuTestId, paneRowsTestId, paneTestId } from "./panel/paneTestIds";
 import { createActivePaneFocus } from "./panel/activePaneFocus";
 import {
@@ -548,6 +554,9 @@ function Pane(props: {
   /** Target-pane cue for a transfer into `folder` still preparing. */
   incomingFor: (folder: string) => string | null;
   onPointerDragDown: (source: FileSource, kind: ProviderKind, x: number, y: number) => void;
+  /** UX-23: header column-edge drags, applied to both panes by the shell. */
+  onColumnWidthsPreview: (widths: ColumnWidths) => void;
+  onColumnWidthsComplete: (widths: ColumnWidths) => void;
   onDragOver: (request: DropRequest) => DragFeedback | null;
   onDragLeave: (pane: PaneSide) => void;
   onDrop: (request: DropRequest) => void;
@@ -768,6 +777,8 @@ function Pane(props: {
                 onEscapeClearSelection={() => props.onEscapeClearSelection(props.pane.side)}
                 onBackgroundContextMenu={props.onBackgroundContextMenu}
                 onPointerDragDown={props.onPointerDragDown}
+                onColumnWidthsPreview={props.onColumnWidthsPreview}
+                onColumnWidthsComplete={props.onColumnWidthsComplete}
                 renaming={props.renaming}
                 onRenameText={props.onRenameText}
                 onRenameKey={props.onRenameKey}
@@ -805,6 +816,8 @@ interface AppProps {
   initialPaneSplitPercent: number;
   /** Whether that snapshot says the function-key bar starts hidden. */
   initialFnBarHidden: boolean;
+  /** Listing column widths from that snapshot; `null` keeps the stylesheet defaults (UX-23). */
+  initialColumnWidths: ColumnWidths | null;
 }
 
 function App(props: AppProps) {
@@ -829,6 +842,22 @@ function App(props: AppProps) {
       () => setPaneSplitError(null),
       percent,
     );
+  // UX-23: one set of column widths for both panes, held as root custom
+  // properties; a completed drag persists through core like the split does.
+  applyColumnWidths(document.documentElement.style, props.initialColumnWidths);
+  const [columnWidthsError, setColumnWidthsError] = createSignal<string | null>(null);
+  const columnWidthsPersistence = createColumnWidthsPersistence({
+    write: (widths) => persistColumnWidths(updateSettings, widths),
+    onSuccess: () => setColumnWidthsError(null),
+    onFailure: (error) =>
+      setColumnWidthsError(error instanceof Error ? error.message : String(error)),
+  });
+  const previewColumnWidths = (widths: ColumnWidths) =>
+    applyColumnWidths(document.documentElement.style, widths);
+  const completeColumnWidths = (widths: ColumnWidths) => {
+    previewColumnWidths(widths);
+    void columnWidthsPersistence.persist(widths);
+  };
   // Function-key bar: visibility is read once before first render and kept live
   // when the Settings toggle writes it; its buttons are a projection of the
   // command registry, loaded once and refreshed after in-app keymap editing.
@@ -5622,6 +5651,8 @@ function App(props: AppProps) {
                   dropTarget={dropTarget()}
                   incomingFor={incomingFor}
                   onPointerDragDown={pointerDragDown}
+                  onColumnWidthsPreview={previewColumnWidths}
+                  onColumnWidthsComplete={completeColumnWidths}
                   onDragOver={dragOver}
                   onDragLeave={(pane) => dragDrop.leave(pane)}
                   onDrop={dropOnPane}
@@ -5677,6 +5708,8 @@ function App(props: AppProps) {
                   dropTarget={dropTarget()}
                   incomingFor={incomingFor}
                   onPointerDragDown={pointerDragDown}
+                  onColumnWidthsPreview={previewColumnWidths}
+                  onColumnWidthsComplete={completeColumnWidths}
                   onDragOver={dragOver}
                   onDragLeave={(pane) => dragDrop.leave(pane)}
                   onDrop={dropOnPane}
@@ -6156,6 +6189,13 @@ function App(props: AppProps) {
           entirely while it has nothing to say (`.statusbar` in base.css), so
           there is no permanent strip holding only the app's name. */}
       <footer class="statusbar">
+        <Show when={columnWidthsError()}>
+          {(text) => (
+            <span class="statusbar__error" data-column-widths-status="error">
+              Column widths: {text()}
+            </span>
+          )}
+        </Show>
         <Show when={paneSplitError()}>
           {(text) => (
             <span class="statusbar__error" data-pane-split-status="error">
@@ -6330,6 +6370,7 @@ void Promise.all([loadAndApplyTheme(), enableInstrumentationForAutorun()]).then(
           initialShowIntro={settings != null && shouldShowIntro(settings)}
           initialPaneSplitPercent={paneSplitFromSettings(settings)}
           initialFnBarHidden={fnBarHiddenFromSettings(settings)}
+          initialColumnWidths={columnWidthsFromSettings(settings)}
         />
       </ErrorBoundary>
     ),

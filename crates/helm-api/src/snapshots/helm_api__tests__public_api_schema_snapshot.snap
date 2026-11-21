@@ -3050,6 +3050,35 @@ expression: rendered
         }
       }
     },
+    "ColumnWidths": {
+      "description": "The listing's resizable column widths, in CSS pixels (UX-23).\n\nName takes whatever the row has left, so it has no stored width. One set of widths serves both panes, as one `pane_split_percent` serves the pair. Absent from [`UiSettingsSnapshot`] until the user first resizes a column: until then the frontend keeps its own width-adaptive defaults.",
+      "type": "object",
+      "required": [
+        "ext",
+        "modified",
+        "size"
+      ],
+      "properties": {
+        "ext": {
+          "description": "Ext column width.",
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0.0
+        },
+        "modified": {
+          "description": "Modified column width.",
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0.0
+        },
+        "size": {
+          "description": "Size column width.",
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0.0
+        }
+      }
+    },
     "Command": {
       "description": "Imperative frontend commands (fire-and-forget or await).\n\nEvery variant other than [`Command::Execute`] acts on the workspace's currently active pane's active tab — the same \"current context\" a keybinding acts on. A frontend that wants to act on a specific, possibly-inactive tab first switches to it (`Execute` with a tab/pane-switching command id), then dispatches.",
       "oneOf": [
@@ -3680,6 +3709,17 @@ expression: rendered
             "UpdateSettings": {
               "type": "object",
               "properties": {
+                "column_widths": {
+                  "description": "`[ui.column_widths]` — the listing's Ext/Size/Modified widths in CSS pixels, written when the user finishes dragging a column edge. Each width outside core's bounds earns a typed range refusal naming `ui.column_widths.<column>`.",
+                  "anyOf": [
+                    {
+                      "$ref": "#/definitions/ColumnWidths"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "confirm_permanent_delete": {
                   "description": "`[safety] confirm_permanent_delete`.",
                   "default": null,
@@ -22390,6 +22430,17 @@ expression: rendered
         "theme"
       ],
       "properties": {
+        "column_widths": {
+          "description": "Listing column widths the user dragged; absent until the first resize (frontend defaults apply). Additive and defaulted like the fields above.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ColumnWidths"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "density": {
           "description": "Row-density selection; default `default` (the shipped 33px grid).\n\nDefaulting this additive field keeps older serialized snapshots valid input while every newly produced snapshot still carries the value.",
           "default": "default",

@@ -207,3 +207,53 @@ it("shows a file's stem in Name and a folder's full name", async () => {
   expect(dir.querySelector(".row__name")?.textContent).toBe("release.v2");
   expect(dir.querySelector(".row__extension")?.textContent).toBe("");
 });
+
+// UX-23: dragging a resizable column's left edge previews on every move and
+// completes once, starting from the header cells' rendered widths; a press
+// on the edge never sorts.
+it("resizes a column from its header edge without sorting", async () => {
+  current = { ...current, total: 1, rows: [parent, apple] };
+  const previews: unknown[] = [];
+  const completes: unknown[] = [];
+  const [revision] = createSignal(0);
+  const send = vi.fn(async () => null);
+  const host = document.createElement("div"); document.body.append(host);
+  dispose = render(() => createComponent(FilePanel, {
+    tab: 3, total: 0, side: "right", chromeIdentity: "folder-a",
+    get revision() { return revision(); },
+    commandGateway: new CoreCommandGateway(send),
+    refreshWorkspace: vi.fn(async () => ({ active_side: "right", left: { active_tab: 4 }, right: { active_tab: 3 } } as WorkspaceSnapshot)),
+    onDriveMenu: vi.fn(), onFavorites: vi.fn(), onRowClick: vi.fn(), onRowToggle: vi.fn(), onRowActivate: vi.fn(),
+    onContextMenu: vi.fn(), onBackgroundClick: vi.fn(), onBackgroundContextMenu: vi.fn(), onPointerDragDown: vi.fn(), onCursorRow: vi.fn(),
+    onColumnWidthsPreview: (w: unknown) => previews.push(w),
+    onColumnWidthsComplete: (w: unknown) => completes.push(w),
+  }), host);
+  await settle();
+  const widths: Record<string, number> = { Ext: 64, Size: 80, Mtime: 128 };
+  for (const [key, width] of Object.entries(widths)) {
+    const button = host.querySelector<HTMLElement>(`[data-testid="pane-right-sort-${key.toLowerCase()}"]`);
+    expect(button, `${key} header`).toBeTruthy();
+    button!.getBoundingClientRect = () => ({ width } as DOMRect);
+  }
+  const handle = host.querySelector<HTMLElement>('[data-testid="pane-right-resize-modified"]')!;
+  expect(handle).not.toBeNull();
+  const mouse = (target: EventTarget, type: string, clientX: number) =>
+    target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX }));
+  const callsBefore = send.mock.calls.length;
+  mouse(handle, "mousedown", 500);
+  mouse(window, "mousemove", 480);
+  mouse(window, "mouseup", 460);
+  mouse(window, "mousemove", 300); // after release: no further preview
+  handle.click();
+  await settle();
+  expect(previews).toEqual([
+    { ext: 64, size: 80, modified: 148 },
+    { ext: 64, size: 80, modified: 168 },
+  ]);
+  expect(completes).toEqual([{ ext: 64, size: 80, modified: 168 }]);
+  expect(send.mock.calls.length, "a press on the edge never sorts").toBe(callsBefore);
+  // Discriminating: the header itself still sorts.
+  host.querySelector<HTMLElement>('[data-testid="pane-right-sort-mtime"]')!.click();
+  await settle();
+  expect(send.mock.calls.length).toBeGreaterThan(callsBefore);
+});

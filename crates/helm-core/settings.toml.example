@@ -34,6 +34,13 @@ density = "default"           # compact | default | comfortable
 # whatever row box the density picked, so this never changes row height.
 icon_size = "medium"          # small | medium | large
 
+# Listing column widths in CSS px (desktop), each 24–640. Absent until a column
+# edge is first dragged; while absent the desktop keeps its width-adaptive defaults.
+# [ui.column_widths]
+# ext = 64
+# size = 80
+# modified = 128
+
 [keymap]
 quick_search = "typing" # typing | ctrl_alt | off; moves the cursor without filtering
 preset = "helm-default"

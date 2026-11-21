@@ -13,7 +13,9 @@ file SHALL carry a top-level integer `version` (currently `1`) and the
 following sections. The schema SHALL live next to the loader in `helm-core`.
 
 - `[ui]` — `theme` (`"system" | "dark" | "light" | "night-helm"`) and
-  `first_run_seen` (boolean), and `pane_split_percent` (integer 25–75, default `50`).
+  `first_run_seen` (boolean), and `pane_split_percent` (integer 25–75, default `50`),
+  and an optional `[ui.column_widths]` table — `ext`, `size`, `modified` (integers 24–640,
+  CSS pixels), absent until the desktop's first column resize and not written while absent.
 - `[keymap]` — `preset` (`"helm-default" | "vanilla-tc"`).
 - `[tools]` — `editor` (string; empty means automatic resolution through
   `VISUAL`, `EDITOR`, then the supported-platform default).
@@ -41,6 +43,12 @@ config-UI prerequisite failure.
 - **WHEN** `ui.theme` is set to `night-helm` and `ui.first_run_seen` to
   `true`, saved, and loaded again
 - **THEN** both values come back exactly
+
+#### Scenario: Column widths round trip and validate
+
+- **WHEN** `[ui.column_widths]` is saved as `ext = 64, size = 94, modified = 240` and loaded again
+- **THEN** it returns exactly; a width below `24` or above `640` is refused naming
+  `ui.column_widths.<column>` without writing, and a file without the table loads with no widths
 
 #### Scenario: Pane split round trips and validates
 

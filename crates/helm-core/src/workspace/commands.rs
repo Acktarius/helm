@@ -1835,6 +1835,7 @@ impl Workspace {
         theme: Option<String>,
         first_run_seen: Option<bool>,
         pane_split_percent: Option<i64>,
+        column_widths: Option<helm_api::ColumnWidths>,
         fn_bar_hidden: Option<bool>,
         preset: Option<String>,
         editor: Option<String>,
@@ -1870,6 +1871,7 @@ impl Workspace {
             theme,
             first_run_seen,
             pane_split_percent,
+            column_widths,
             fn_bar_hidden,
             preset,
             editor,
@@ -1964,6 +1966,7 @@ impl Workspace {
         self.update_settings(
             None,
             Some(current.next().as_str().to_owned()),
+            None,
             None,
             None,
             None,

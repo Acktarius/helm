@@ -1338,8 +1338,12 @@ body {
 
 /* ---- the virtualized file panel ---- */
 
+/* UX-23: Ext/Size/Modified read `--col-*`, which the shell sets on the root
+   once the user drags a column edge (`panel/columnWidths.ts`); until then each
+   falls back to the default below (and the narrow-pane step further down). */
 .panel {
-  --panel-columns: minmax(0, 1fr) 4rem 5rem 8rem;
+  --panel-columns: minmax(0, 1fr) var(--col-ext, 4rem) var(--col-size, 5rem)
+    var(--col-modified, 8rem);
 
   position: relative;
   display: flex;
@@ -1350,7 +1354,8 @@ body {
 
 /* Fed find results (UX-10): a Location column between Name and Ext. */
 .panel--fed {
-  --panel-columns: minmax(0, 1fr) minmax(0, 0.8fr) 4rem 5rem 8rem;
+  --panel-columns: minmax(0, 1fr) minmax(0, 0.8fr) var(--col-ext, 4rem) var(--col-size, 5rem)
+    var(--col-modified, 8rem);
 }
 
 /* A fed pane hides its folder's breadcrumbs (UX-10). */
@@ -2114,6 +2119,7 @@ body {
 /* UX-23: the sort caret follows its label (`Name ↑`), not the column's far
    edge, where it read as belonging to the next column's label. */
 .panel__sort-button {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: flex-start;
@@ -2145,6 +2151,24 @@ body {
 .panel__sort-direction {
   min-width: 1em;
   text-align: center;
+}
+
+/* UX-23: the grab strip on a resizable column's left edge, centred in the
+   header's column gap. Pointer-only (keyboard users keep the defaults); it
+   paints only a hover hairline, so the header reads unchanged at rest. */
+.panel__col-resize {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(var(--space-2) / -2 - 3px);
+  width: 6px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.panel__col-resize:hover,
+.panel__col-resize[data-dragging="true"] {
+  box-shadow: inset 3px 0 0 -2px var(--border-strong);
 }
 
 .panel__scroller {
@@ -2624,11 +2648,13 @@ img.row__icon {
    the focus order; only spacing and the data-column minimums compact. */
 @container file-pane (max-width: 30rem) {
   .panel {
-    --panel-columns: minmax(0, 1fr) 3rem 4rem 6rem;
+    --panel-columns: minmax(0, 1fr) var(--col-ext, 3rem) var(--col-size, 4rem)
+      var(--col-modified, 6rem);
   }
 
   .panel--fed {
-    --panel-columns: minmax(0, 1fr) minmax(0, 0.7fr) 3rem 4rem 6rem;
+    --panel-columns: minmax(0, 1fr) minmax(0, 0.7fr) var(--col-ext, 3rem) var(--col-size, 4rem)
+      var(--col-modified, 6rem);
   }
 
   .panel__sort,

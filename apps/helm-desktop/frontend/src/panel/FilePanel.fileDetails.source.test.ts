@@ -26,8 +26,11 @@ describe("file detail production wiring", () => {
     expect(icons).not.toMatch(/\b(query|invoke|fetch|readFile|stat)\s*\(/);
   });
   it("aligns all four column tracks and preserves row height at compact pane widths", () => {
-    expect(styles).toContain("--panel-columns: minmax(0, 1fr) 4rem 5rem 8rem;");
-    expect(styles).toContain("--panel-columns: minmax(0, 1fr) 3rem 4rem 6rem;");
+    // UX-23: the user's dragged widths (`--col-*`) win; these are the defaults.
+    expect(styles).toContain(`--panel-columns: minmax(0, 1fr) var(--col-ext, 4rem) var(--col-size, 5rem)
+    var(--col-modified, 8rem);`);
+    expect(styles).toContain(`--panel-columns: minmax(0, 1fr) var(--col-ext, 3rem) var(--col-size, 4rem)
+      var(--col-modified, 6rem);`);
     expect(styles).toMatch(/\.panel__sort\s*\{[^}]*gap: var\(--space-2\);[^}]*padding-inline: var\(--row-padding-x\);/s);
     expect(panel).toContain('style={{ height: `${rowHeight()}px` }}');
     expect(styles).toContain('.row__extension');

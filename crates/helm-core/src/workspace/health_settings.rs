@@ -13,6 +13,7 @@ pub(super) fn merge(settings: &mut Settings, command: Command) -> Result<()> {
         theme,
         first_run_seen,
         pane_split_percent,
+        column_widths,
         fn_bar_hidden,
         preset,
         quick_search,
@@ -51,6 +52,16 @@ pub(super) fn merge(settings: &mut Settings, command: Command) -> Result<()> {
     }
     if let Some(pane_split_percent) = pane_split_percent {
         settings.ui.pane_split_percent = pane_split_percent;
+    }
+    if let Some(widths) = column_widths {
+        settings.ui.column_widths = Some(
+            crate::settings::validate_column_widths(
+                i64::from(widths.ext),
+                i64::from(widths.size),
+                i64::from(widths.modified),
+            )
+            .map_err(CoreError::from)?,
+        );
     }
     if let Some(fn_bar_hidden) = fn_bar_hidden {
         settings.ui.fn_bar_hidden = fn_bar_hidden;

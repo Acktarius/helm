@@ -73,6 +73,7 @@ fn update_settings(record_recent_searches: Option<bool>) -> Command {
         theme: None,
         first_run_seen: None,
         pane_split_percent: None,
+        column_widths: None,
         fn_bar_hidden: None,
         preset: None,
         editor: None,

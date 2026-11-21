@@ -19,6 +19,10 @@
 //! fn_bar_hidden = false         # hide the bottom function-key bar
 //! density = "default"           # compact | default | comfortable
 //! icon_size = "medium"          # small | medium | large
+//! [ui.column_widths]            # optional; absent until a column is resized
+//! ext = 64                      # CSS px, each 24..=640
+//! size = 80
+//! modified = 128
 //! [keymap]
 //! preset = "helm-default"     # helm-default | vanilla-tc
 //! quick_search = "typing"     # typing | ctrl_alt | off
@@ -62,6 +66,11 @@ pub const PANE_SPLIT_MAX_PERCENT: u8 = 75;
 /// Equal-width pane split used when the setting is absent.
 pub const PANE_SPLIT_DEFAULT_PERCENT: u8 =
     PANE_SPLIT_MIN_PERCENT + (PANE_SPLIT_MAX_PERCENT - PANE_SPLIT_MIN_PERCENT) / 2;
+
+/// Narrowest listing column a user can drag to, in CSS pixels.
+pub const COLUMN_WIDTH_MIN_PX: u16 = 24;
+/// Widest listing column a user can drag to, in CSS pixels.
+pub const COLUMN_WIDTH_MAX_PX: u16 = 640;
 
 /// Errors from the settings store — fallible paths never panic.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -292,6 +301,9 @@ pub struct UiSettings {
     pub density: DensityChoice,
     /// Row-icon size; default `medium`. Independent of [`Self::density`].
     pub icon_size: IconSizeChoice,
+    /// Listing Ext/Size/Modified widths the user dragged (UX-23); `None`
+    /// until the first resize, which leaves the frontend's own defaults.
+    pub column_widths: Option<helm_api::ColumnWidths>,
 }
 
 impl Default for UiSettings {
@@ -303,6 +315,7 @@ impl Default for UiSettings {
             fn_bar_hidden: false,
             density: DensityChoice::Default,
             icon_size: IconSizeChoice::Medium,
+            column_widths: None,
         }
     }
 }
@@ -685,6 +698,13 @@ impl SettingsStore {
     pub fn save(&self, settings: &Settings) -> Result<(), SettingsError> {
         validate_suggestion_exclusions(&settings.navigation.suggestion_exclusions)?;
         validate_pane_split_percent(i64::from(settings.ui.pane_split_percent))?;
+        if let Some(widths) = settings.ui.column_widths {
+            validate_column_widths(
+                i64::from(widths.ext),
+                i64::from(widths.size),
+                i64::from(widths.modified),
+            )?;
+        }
 
         if let Some(parent) = self.path.parent() {
             if !parent.as_os_str().is_empty() {
@@ -705,6 +725,7 @@ impl SettingsStore {
                 fn_bar_hidden: settings.ui.fn_bar_hidden,
                 density: settings.ui.density.as_str(),
                 icon_size: settings.ui.icon_size.as_str(),
+                column_widths: settings.ui.column_widths,
             },
             keymap: RawKeymapSettingsOut {
                 preset: settings.keymap.preset.as_str(),
@@ -817,6 +838,18 @@ struct RawUiSettings {
     density: Option<String>,
     #[serde(default)]
     icon_size: Option<String>,
+    #[serde(default)]
+    column_widths: Option<RawColumnWidths>,
+}
+
+/// `[ui.column_widths]` as read: signed so an out-of-range hand edit earns
+/// a typed range refusal naming the column rather than a parse error.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawColumnWidths {
+    ext: i64,
+    size: i64,
+    modified: i64,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -921,6 +954,9 @@ struct RawUiSettingsOut<'a> {
     fn_bar_hidden: bool,
     density: &'a str,
     icon_size: &'a str,
+    /// Last: a nested `[ui.column_widths]` table must follow the scalars.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    column_widths: Option<helm_api::ColumnWidths>,
 }
 
 #[derive(Debug, Serialize)]
@@ -973,6 +1009,34 @@ pub(crate) fn validate_pane_split_percent(value: i64) -> Result<u8, SettingsErro
         return Err(invalid());
     }
     u8::try_from(value).map_err(|_| invalid())
+}
+
+/// Validate a column-width triple (UX-23); each out-of-range width is refused
+/// with a key naming its column, before anything is written.
+pub(crate) fn validate_column_widths(
+    ext: i64,
+    size: i64,
+    modified: i64,
+) -> Result<helm_api::ColumnWidths, SettingsError> {
+    let width = |column: &str, value: i64| {
+        let min = i64::from(COLUMN_WIDTH_MIN_PX);
+        let max = i64::from(COLUMN_WIDTH_MAX_PX);
+        let invalid = || SettingsError::InvalidRange {
+            key: format!("ui.column_widths.{column}"),
+            value,
+            min,
+            max,
+        };
+        if !(min..=max).contains(&value) {
+            return Err(invalid());
+        }
+        u16::try_from(value).map_err(|_| invalid())
+    };
+    Ok(helm_api::ColumnWidths {
+        ext: width("ext", ext)?,
+        size: width("size", size)?,
+        modified: width("modified", modified)?,
+    })
 }
 
 fn parse_settings_toml(path: &Path, source: &str) -> Result<Settings, SettingsError> {
@@ -1038,6 +1102,11 @@ fn parse_settings_toml(path: &Path, source: &str) -> Result<Settings, SettingsEr
         None => IconSizeChoice::default(),
     };
 
+    let column_widths = match doc.ui.column_widths {
+        Some(raw) => Some(validate_column_widths(raw.ext, raw.size, raw.modified)?),
+        None => None,
+    };
+
     let settings = Settings {
         favorites: doc.favorites,
         ui: UiSettings {
@@ -1047,6 +1116,7 @@ fn parse_settings_toml(path: &Path, source: &str) -> Result<Settings, SettingsEr
             fn_bar_hidden: doc.ui.fn_bar_hidden.unwrap_or(false),
             density,
             icon_size,
+            column_widths,
         },
         keymap: KeymapSettings {
             preset,
@@ -1925,6 +1995,64 @@ mod tests {
         );
     }
 
+    /// UX-23: column widths are absent by default, round-trip as a nested
+    /// `[ui.column_widths]` table, and an out-of-range width is refused
+    /// naming its column without writing anything.
+    #[test]
+    fn column_widths_default_absent_round_trip_and_validate() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = SettingsStore::at(dir.path().join("settings.toml"));
+        assert_eq!(Settings::default().ui.column_widths, None);
+        store.save(&Settings::default()).expect("defaults save");
+        let on_disk = std::fs::read_to_string(store.path()).expect("read");
+        assert!(
+            !on_disk.contains("column_widths"),
+            "absent widths are not written"
+        );
+
+        let widths = helm_api::ColumnWidths {
+            ext: COLUMN_WIDTH_MIN_PX + 40,
+            size: COLUMN_WIDTH_MIN_PX + 70,
+            modified: COLUMN_WIDTH_MAX_PX - 400,
+        };
+        let settings = Settings {
+            ui: UiSettings {
+                column_widths: Some(widths),
+                ..UiSettings::default()
+            },
+            ..Settings::default()
+        };
+        store.save(&settings).expect("valid widths save");
+        let on_disk = std::fs::read_to_string(store.path()).expect("read");
+        let parsed: toml::Value = toml::from_str(&on_disk).expect("TOML");
+        assert_eq!(
+            parsed["ui"]["column_widths"]["modified"].as_integer(),
+            Some(i64::from(widths.modified))
+        );
+        assert_eq!(store.load().expect("load").ui.column_widths, Some(widths));
+
+        let too_narrow = i64::from(COLUMN_WIDTH_MIN_PX) - 1;
+        let too_wide = i64::from(COLUMN_WIDTH_MAX_PX) + 1;
+        for (column, ext, modified) in [("ext", too_narrow, 128), ("modified", 64, too_wide)] {
+            let source = format!(
+                "version = {SCHEMA_VERSION}\n[ui.column_widths]\next = {ext}\nsize = 80\nmodified = {modified}\n"
+            );
+            let err = store
+                .save_source(&source)
+                .expect_err("out-of-range width refused");
+            let expected = format!("ui.column_widths.{column}");
+            assert!(
+                matches!(&err, SettingsError::InvalidRange { key, .. } if *key == expected),
+                "{err:?}"
+            );
+        }
+        assert_eq!(
+            store.load().expect("load after refusals").ui.column_widths,
+            Some(widths),
+            "a refused source writes nothing"
+        );
+    }
+
     #[test]
     fn pane_split_out_of_bounds_loads_are_typed_refusals() {
         let invalid_values = [-1_i64, i64::from(PANE_SPLIT_MAX_PERCENT) + 1];
@@ -2026,6 +2154,7 @@ mod tests {
                 fn_bar_hidden: false,
                 density: DensityChoice::Default,
                 icon_size: IconSizeChoice::Medium,
+                column_widths: None,
             },
             ..Settings::default()
         };
