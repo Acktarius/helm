@@ -100,7 +100,7 @@ import {
   newFolderPathProblem,
   requiresInlineRename,
 } from "./keys/namePrompt";
-import { isCursorOrSelectionOnly } from "./refreshClass";
+import { isCursorOrSelectionOnly, paneChromeIdentity, reordersActiveWindow } from "./refreshClass";
 import { createSingleFlightTrailingRequest } from "./listingRefreshGate";
 import { ChordResolver, type ExecutedPane } from "./keys/resolver";
 import { fileTabSnapshot, paneRouteLabel } from "./paneRoutes";
@@ -775,7 +775,7 @@ function Pane(props: {
                 total={fileTab().total}
                 banner={recoveryBannerFor(fileTab().tab)}
                 incoming={props.incomingFor(fileTab().path)}
-                chromeIdentity={`${fileTab().path}\u0000${fileTab().listing_kind ?? ""}\u0000${fileTab().sort_key}\u0000${fileTab().sort_direction}`}
+                chromeIdentity={paneChromeIdentity(fileTab(), props.revisionOf(fileTab().tab))}
                 revision={props.revisionOf(fileTab().tab)}
                 capacityRevision={props.capacityRevision}
                 capacityPending={props.capacityPending}
@@ -4580,6 +4580,12 @@ function App(props: AppProps) {
       } else {
         // Path, tabs, file ops, pane switch: snapshot must catch up.
         void refetch();
+        // A fed pane's re-sort emits no listing event (UX-10): re-query its
+        // window as well.
+        if (reordersActiveWindow(id) && workspace.error == null) {
+          const ws = workspace();
+          if (ws) setStale(executedPaneTab(ws, pane), (n) => n + 1);
+        }
       }
     }
     // theme_cycle wrote the next theme to the settings store (core owns
