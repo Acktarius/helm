@@ -73,6 +73,30 @@ export function confirmedNameArgs(raw: string): { name: string } | null {
   return { name };
 }
 
+/**
+ * Why `file.mkdir` would refuse `raw` (UX-12), or `null` when it can create
+ * it. Mirrors core's `new_folder_segments` so the New folder dialog can say so
+ * inline and stay open instead of closing on a refusal: a folder name or a
+ * relative folder path (`a/b/c`, `a\b\c`, trailing separator ignored) is
+ * fine; absolute paths, `.`/`..` segments and empty segments are not. Core
+ * re-validates on dispatch either way.
+ */
+export function newFolderPathProblem(raw: string): string | null {
+  const name = raw.trim();
+  if (name.length === 0) return "Enter a folder name.";
+  if (name.includes("\0")) return "A folder name cannot contain a NUL character.";
+  if (/^[\\/]/.test(name) || /^[A-Za-z]:/.test(name)) {
+    return "Use a name or a path inside this folder, not an absolute path.";
+  }
+  const segments = name.replace(/[\\/]+$/, "").split(/[\\/]/);
+  for (const segment of segments) {
+    if (segment === "") return "A folder path cannot contain an empty name.";
+    if (segment === "." || segment === "..") return "\u201c.\u201d and \u201c..\u201d cannot be used in a folder path.";
+    if (segment.trim() === "") return "A folder name cannot be only spaces.";
+  }
+  return null;
+}
+
 /** Dialog title for a name-requiring command. */
 export function namePromptTitle(commandId: string): string {
   switch (commandId) {

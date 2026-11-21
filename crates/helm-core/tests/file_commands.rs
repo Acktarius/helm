@@ -2334,3 +2334,59 @@ fn the_cursor_path_query_names_the_cursor_entry_after_a_rescan_and_agrees_with_c
         .exec("file.copy_path", Value::Null)
         .expect("the command resolves the same entry");
 }
+
+/// UX-12: `F7` with a relative folder path (`/` or `\` separators) creates
+/// every missing folder down to the last one, in one mkdir job.
+#[test]
+fn mkdir_creates_a_nested_folder_path_in_one_job() {
+    let mut panel = Panel::open();
+
+    panel
+        .exec(
+            "file.mkdir",
+            json!({ "name": "new_dir_test/sub_nested\\leaf/" }),
+        )
+        .expect("a nested folder path dispatches");
+    panel.one_completed_job("mkdir");
+
+    assert!(names(&panel.vfs, LEFT).contains("new_dir_test"));
+    for created in [
+        "/left/new_dir_test",
+        "/left/new_dir_test/sub_nested",
+        "/left/new_dir_test/sub_nested/leaf",
+    ] {
+        assert!(
+            panel.vfs.metadata(&vp(created)).expect("created").is_dir(),
+            "{created} must be a directory"
+        );
+    }
+}
+
+/// UX-12: paths `file.mkdir` cannot honestly create are refused before any
+/// job is queued, with the InvalidPath kind and a reason the dialog shows.
+#[test]
+fn mkdir_refuses_absolute_dot_and_empty_folder_paths_without_a_job() {
+    let mut panel = Panel::open();
+    let before = names(&panel.vfs, LEFT);
+
+    for (name, reason) in [
+        ("/abs", "absolute"),
+        ("\\abs", "absolute"),
+        ("C:\\temp\\x", "absolute"),
+        ("a/../b", "`..`"),
+        ("./a", "`.`"),
+        ("a//b", "empty"),
+        ("   ", "enter a folder name"),
+    ] {
+        let err = panel
+            .exec("file.mkdir", json!({ "name": name }))
+            .expect_err("an unusable folder path must refuse");
+        assert_eq!(err.kind, ApiErrorKind::InvalidPath, "{name:?}: {err:?}");
+        assert!(
+            err.reason.contains(reason) || err.action.as_deref().unwrap_or("").contains(reason),
+            "{name:?} must explain itself ({reason}), got {err:?}"
+        );
+    }
+    assert!(panel.settle().is_empty(), "a refused mkdir queues no job");
+    assert_eq!(names(&panel.vfs, LEFT), before, "nothing was created");
+}

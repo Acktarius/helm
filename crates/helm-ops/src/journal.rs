@@ -505,6 +505,10 @@ enum RequestRecord {
     Mkdir {
         path: PathRecord,
     },
+    MkdirAll {
+        path: PathRecord,
+        levels: u32,
+    },
     CreateFile {
         path: PathRecord,
     },
@@ -591,6 +595,10 @@ impl RequestRecord {
             JobRequest::Mkdir { path } => Self::Mkdir {
                 path: PathRecord::of(path),
             },
+            JobRequest::MkdirAll { path, levels } => Self::MkdirAll {
+                path: PathRecord::of(path),
+                levels: *levels,
+            },
             JobRequest::CreateFile { path } => Self::CreateFile {
                 path: PathRecord::of(path),
             },
@@ -662,6 +670,10 @@ impl RequestRecord {
             },
             Self::Mkdir { path } => JobRequest::Mkdir {
                 path: path.to_vpath(),
+            },
+            Self::MkdirAll { path, levels } => JobRequest::MkdirAll {
+                path: path.to_vpath(),
+                levels: *levels,
             },
             Self::CreateFile { path } => JobRequest::CreateFile {
                 path: path.to_vpath(),
@@ -761,6 +773,7 @@ impl RequestRecord {
             | Self::MoveTo { .. }
             | Self::Rename { .. }
             | Self::Mkdir { .. }
+            | Self::MkdirAll { .. }
             | Self::CreateFile { .. }
             | Self::Undo { .. } => (self.clone(), 1),
         }
@@ -793,7 +806,9 @@ impl RequestRecord {
             }
             Self::Rename { from, to } => from.exact && to.exact,
             Self::MultiRename { pairs } => pairs.iter().all(|(from, to)| from.exact && to.exact),
-            Self::Mkdir { path } | Self::CreateFile { path } => path.exact,
+            Self::Mkdir { path } | Self::MkdirAll { path, .. } | Self::CreateFile { path } => {
+                path.exact
+            }
             Self::Undo { .. } => true,
         }
     }

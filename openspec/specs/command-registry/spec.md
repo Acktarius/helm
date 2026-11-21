@@ -117,6 +117,17 @@ The command registry SHALL contain a stable `file.create` command that submits a
 - **WHEN** `file.create` is dispatched without a name
 - **THEN** argument validation returns a typed error and no job is submitted
 
+### Requirement: New folder accepts a relative folder path
+`file.mkdir` SHALL accept a single folder name or a relative folder path whose segments are separated by `/` or `\` (a trailing separator is ignored), resolved under the active pane path. A multi-segment path SHALL submit one mkdir job that creates every missing folder among the typed segments and the final folder; folders above the typed segments are never created. Absolute paths (a leading separator or a drive such as `C:`), `.` or `..` segments, empty segments and whitespace-only names SHALL be refused before any job is submitted, as `InvalidPath` with a reason a dialog can show inline. Desktop New folder SHALL show that reason inline and stay open. The job's title SHALL read "Creating folder <name>".
+
+#### Scenario: Nested folder path
+- **WHEN** `file.mkdir` runs with `new_dir_test/sub_nested` (or `new_dir_test\sub_nested`) in a folder without `new_dir_test`
+- **THEN** one mkdir job creates `new_dir_test` and `new_dir_test/sub_nested`, and Undo removes exactly the folders that job created
+
+#### Scenario: Unusable folder path is refused
+- **WHEN** `file.mkdir` runs with `/abs`, `C:\x`, `a/../b` or `a//b`
+- **THEN** it returns `InvalidPath` with a reason and no job is submitted
+
 ### Requirement: Pack is a registered NameArgs command
 The command registry SHALL contain a stable `file.pack` command that submits a pack job for a caller-supplied archive file name relative to the other pane’s current directory. Its argument schema MUST require a non-empty name. Sources MUST follow the same selection-or-cursor rule as `file.copy`.
 

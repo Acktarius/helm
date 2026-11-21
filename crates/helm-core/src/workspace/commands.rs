@@ -343,9 +343,20 @@ fn attach_file_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     registry.attach_handler::<NameArgs, _>(
         CommandId::new("file.mkdir"),
         |ws, args: NameArgs| {
+            let segments = new_folder_segments(&args.name)?;
             let mut path = ws.active_tab_path()?;
-            path.push(VfsName::from(args.name.as_str()));
-            ws.submit_job(helm_ops::JobRequest::Mkdir { path })
+            let levels = segments.len();
+            for segment in segments {
+                path.push(segment);
+            }
+            if levels == 1 {
+                ws.submit_job(helm_ops::JobRequest::Mkdir { path })
+            } else {
+                ws.submit_job(helm_ops::JobRequest::MkdirAll {
+                    path,
+                    levels: u32::try_from(levels).unwrap_or(u32::MAX),
+                })
+            }
         },
     )?;
     registry.attach_handler::<NameArgs, _>(CommandId::new("file.pack"), |ws, args: NameArgs| {
@@ -1268,6 +1279,47 @@ fn validate_rename_basename(name: &str) -> Result<VfsName> {
         });
     }
     Ok(VfsName::from(name))
+}
+
+/// `file.mkdir`'s name: one folder name, or a relative folder path whose
+/// segments are separated by `/` or `\` (UX-12: `a/b/c` creates the missing
+/// folders down to `c`). A trailing separator is ignored. Refused, with the
+/// reason the New folder dialog shows: an absolute path (leading separator or
+/// a drive such as `C:`), a `.`/`..` segment, an empty segment, a NUL byte.
+fn new_folder_segments(name: &str) -> Result<Vec<VfsName>> {
+    let refuse = |problem: &'static str| CoreError::InvalidFolderPath {
+        path: name.to_owned(),
+        problem,
+    };
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err(refuse("enter a folder name"));
+    }
+    if trimmed.contains('\0') {
+        return Err(refuse("a folder name cannot contain a NUL character"));
+    }
+    let is_drive = |s: &str| {
+        let bytes = s.as_bytes();
+        bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic()
+    };
+    if trimmed.starts_with(['/', '\\']) || is_drive(trimmed) {
+        return Err(refuse(
+            "use a name or a path inside this folder, not an absolute path",
+        ));
+    }
+    let body = trimmed.trim_end_matches(['/', '\\']);
+    let mut segments = Vec::new();
+    for segment in body.split(['/', '\\']) {
+        match segment {
+            "" => return Err(refuse("a folder path cannot contain an empty name")),
+            "." | ".." => return Err(refuse("`.` and `..` cannot be used in a folder path")),
+            _ if segment.trim().is_empty() => {
+                return Err(refuse("a folder name cannot be only spaces"));
+            }
+            _ => segments.push(VfsName::from(segment)),
+        }
+    }
+    Ok(segments)
 }
 
 fn require_quick_view_session(ws: &Workspace) -> Result<()> {

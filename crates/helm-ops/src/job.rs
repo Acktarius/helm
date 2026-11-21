@@ -72,6 +72,13 @@ pub enum JobRequest {
     /// Create one directory. Not recursive: the parent must exist, matching
     /// [`helm_vfs::VfsProvider::mkdir`].
     Mkdir { path: VPath },
+    /// Create `path` together with the missing directories above it among
+    /// its last `levels` segments — the folder path a user typed (`a/b/c`
+    /// under the current folder is `levels: 3`). Ancestors above those levels
+    /// are never created, so a missing current folder still fails exactly as
+    /// [`Self::Mkdir`] does. Existing ancestors are kept as they are; only
+    /// directories this job created are recorded for Undo.
+    MkdirAll { path: VPath, levels: u32 },
     /// Create one empty regular file at `path`.
     ///
     /// Parent must already exist. Execution publishes through
@@ -114,7 +121,7 @@ impl JobRequest {
             Self::Trash { .. } => "trash",
             Self::Rename { .. } => "rename",
             Self::MultiRename { .. } => "multi-rename",
-            Self::Mkdir { .. } => "mkdir",
+            Self::Mkdir { .. } | Self::MkdirAll { .. } => "mkdir",
             Self::CreateFile { .. } => "create-file",
             Self::Pack { .. } => "pack",
             Self::Undo { .. } => "undo",

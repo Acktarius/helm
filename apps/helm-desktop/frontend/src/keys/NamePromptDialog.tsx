@@ -13,6 +13,8 @@ export interface NamePromptProps {
   commandId: string;
   onConfirm: (name: string) => void;
   onCancel: () => void;
+  /** Why `name` cannot be confirmed, shown inline; the dialog stays open. */
+  validate?: (name: string) => string | null;
   missing?: { plan: MissingFolderPlan; submitted: boolean; result?: MissingFolderCreationResult; error?: string; onOperations?: (job?: number) => void };
 }
 
@@ -28,6 +30,7 @@ function ParentTarget(props: { target: FavoriteTarget }) {
 
 export function NamePrompt(props: NamePromptProps) {
   const [value, setValue] = createSignal("");
+  const [problem, setProblem] = createSignal<string | null>(null);
   let inputRef: HTMLInputElement | undefined;
   let container: HTMLDivElement | undefined;
   let cancelRef: HTMLButtonElement | undefined;
@@ -42,6 +45,12 @@ export function NamePrompt(props: NamePromptProps) {
     if (props.missing) { if (!props.missing.submitted) props.onConfirm(""); return; }
     const name = value().trim();
     if (name.length === 0) {
+      return;
+    }
+    const refusal = props.validate?.(name) ?? null;
+    if (refusal != null) {
+      setProblem(refusal);
+      inputRef?.focus();
       return;
     }
     props.onConfirm(name);
@@ -83,10 +92,22 @@ export function NamePrompt(props: NamePromptProps) {
           class="name-prompt__input"
           type="text"
           value={value()}
-          onInput={(e) => setValue(e.currentTarget.value)}
+          onInput={(e) => {
+            setValue(e.currentTarget.value);
+            setProblem(null);
+          }}
+          aria-invalid={problem() != null}
+          aria-describedby={problem() != null ? "name-prompt-problem" : undefined}
           autocomplete="off"
           spellcheck={false}
         />
+        <Show when={problem()}>
+          {(text) => (
+            <span id="name-prompt-problem" class="name-prompt__error" role="alert" data-testid="name-prompt-error">
+              {text()}
+            </span>
+          )}
+        </Show>
       </label>}>{missing => <div class="name-prompt__missing">
         <p>Full path: <span>{missing().plan.resolved.path}</span></p>
         <p>Existing parent: <Show when={missing().plan.existing_ancestor}>{parent => <ParentTarget target={parent()} />}</Show></p>

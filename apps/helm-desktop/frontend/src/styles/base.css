@@ -4630,6 +4630,11 @@ img.row__icon {
     box-shadow var(--motion-fast) var(--ease-out);
 }
 
+.name-prompt__error {
+  font-size: var(--text-sm);
+  color: var(--status-error, var(--text-primary));
+}
+
 .name-prompt__input:focus {
   outline: none;
   border-color: var(--accent);

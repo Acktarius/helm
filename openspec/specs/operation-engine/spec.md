@@ -158,6 +158,13 @@ A recursive copy SHALL create each destination directory before writing entries 
 - **WHEN** a populated tree is deleted
 - **THEN** the tree is gone and no step attempted to remove a directory that still held entries
 
+### Requirement: Nested mkdir creates only the typed missing folders
+The operation engine SHALL accept a `MkdirAll { path, levels }` request: its plan SHALL hold, top-down, a tolerant ensure-directory item for each ancestor among the last `levels` segments of `path` and then a strict create-directory item for `path`. Ancestors above those levels SHALL NOT be planned, so a missing current folder still fails as a plain mkdir does. An ancestor that already exists SHALL be kept and SHALL NOT be recorded as created, so Undo removes only the folders the job created.
+
+#### Scenario: Plan for a three-level path
+- **WHEN** `MkdirAll { path: /dst/a/b/c, levels: 3 }` is planned
+- **THEN** the items are ensure `/dst/a`, ensure `/dst/a/b`, create `/dst/a/b/c`, and `/dst` is not an item
+
 ### Requirement: Create-file publishes an empty file through VFS
 The operation engine SHALL accept a create-file job naming one target path. Execution MUST publish an empty regular file through `VfsProvider::write` (or an equivalent VFS create that yields a zero-byte file) and MUST NOT call platform filesystem APIs outside the provider. If the path already exists, the item MUST fail without replacing the occupant when the job uses `ConflictPolicy::Fail`.
 

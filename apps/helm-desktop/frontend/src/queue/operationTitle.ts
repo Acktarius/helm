@@ -34,10 +34,26 @@ function gerund(verb: string): string {
   return `${verb}ing`;
 }
 
+/**
+ * Wire verbs whose mechanical gerund is not English (UX-12: "Mkdiring",
+ * "Create-filing", "Multi-renaming", "Trashing"). Everything else reads
+ * fine as `gerund(verb)`.
+ */
+const PROSE_VERBS: Record<string, string> = {
+  mkdir: "Creating folder",
+  "create-file": "Creating file",
+  "multi-rename": "Renaming",
+  trash: "Moving to Trash",
+};
+
+function proseVerb(verb: string): string {
+  return PROSE_VERBS[verb] ?? capitalize(gerund(verb));
+}
+
 export function operationTitle(job: JobInfo, observation: Observation | undefined): string {
   if (!observation) return `${job.verb} job ${job.id}`;
 
-  const verb = capitalize(gerund(job.verb));
+  const verb = proseVerb(job.verb);
   const route = observation.route;
   if ("Transfer" in route) {
     const count = route.Transfer.sources.count;
@@ -48,7 +64,8 @@ export function operationTitle(job: JobInfo, observation: Observation | undefine
   if ("Rename" in route) return `${verb} ${basename(route.Rename.from)}`;
   if ("Remove" in route) {
     const count = route.Remove.targets.count;
-    return `${verb} ${count} ${count === 1 ? "item" : "items"}`;
+    const items = `${count} ${count === 1 ? "item" : "items"}`;
+    return job.verb === "trash" ? `Moving ${items} to Trash` : `${verb} ${items}`;
   }
   if ("Create" in route) return `${verb} ${basename(route.Create.path)}`;
   if ("MultiRename" in route) {

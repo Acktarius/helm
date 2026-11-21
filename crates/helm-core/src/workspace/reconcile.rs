@@ -818,7 +818,20 @@ impl Workspace {
         request: &helm_ops::JobRequest,
         marked_ids: Option<&[EntryId]>,
     ) -> Option<PendingCapture> {
-        if let helm_ops::JobRequest::Mkdir { path } = request {
+        // A nested `a/b/c` lands the cursor on `a`, the folder the current
+        // listing will show.
+        let created = match request {
+            helm_ops::JobRequest::Mkdir { path } => Some(path.clone()),
+            helm_ops::JobRequest::MkdirAll { path, levels } => {
+                let segments = path.segments();
+                let typed = (*levels as usize).clamp(1, segments.len().max(1));
+                Some(VPath::from_segments(
+                    segments[..segments.len() - typed + 1].to_vec(),
+                ))
+            }
+            _ => None,
+        };
+        if let Some(path) = &created {
             let tab = self.tab_showing(&parent_of(path)?)?.file().ok()?;
             return Some(PendingCapture {
                 tab: tab.id(),

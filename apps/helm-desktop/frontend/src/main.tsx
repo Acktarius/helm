@@ -93,7 +93,12 @@ import { PatternPrompt } from "./overlays/PatternPromptDialog";
 import { defaultPackName } from "./keys/packPrompt";
 import { recordPattern } from "./overlays/patternPrompt";
 import { TransferRequestDialog } from "./keys/TransferRequestDialog";
-import { argumentPromptKind, confirmedNameArgs, requiresInlineRename } from "./keys/namePrompt";
+import {
+  argumentPromptKind,
+  confirmedNameArgs,
+  newFolderPathProblem,
+  requiresInlineRename,
+} from "./keys/namePrompt";
 import { isCursorOrSelectionOnly } from "./refreshClass";
 import { createSingleFlightTrailingRequest } from "./listingRefreshGate";
 import { ChordResolver, type ExecutedPane } from "./keys/resolver";
@@ -5739,6 +5744,7 @@ function App(props: AppProps) {
             fallback={
               <NamePrompt
                 commandId={id()}
+                validate={id() === "file.mkdir" ? newFolderPathProblem : undefined}
                 onConfirm={(name) => {
                   void submitNamedCommand(id(), name);
                 }}

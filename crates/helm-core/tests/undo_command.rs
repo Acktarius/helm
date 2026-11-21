@@ -281,3 +281,53 @@ fn occupied_move_source_returns_typed_stale_with_original_path() {
         b"moved"
     );
 }
+
+/// UX-12: F7 with `existing/new\deeper` creates the two missing folders in
+/// one job, and Undo removes exactly the folders that job created — the
+/// ancestor that already existed stays.
+#[test]
+fn undo_of_a_nested_mkdir_removes_only_the_folders_it_created() {
+    let vfs = Arc::new(
+        FakeVfs::builder()
+            .dir("/panes")
+            .dir("/panes/existing")
+            .build(),
+    );
+    let mut harness = Harness::new(Arc::clone(&vfs));
+
+    handle_command(
+        &mut harness.workspace,
+        &harness.registry,
+        Command::Execute {
+            binding_chord: None,
+            id: "file.mkdir".to_owned(),
+            args: serde_json::json!({ "name": "existing/new\\deeper" }),
+        },
+    )
+    .expect("nested mkdir dispatches");
+    let jobs = harness.engine.jobs();
+    assert_eq!(jobs.len(), 1, "one job for the whole nested path");
+    assert_eq!(jobs[0].verb, "mkdir");
+    assert_eq!(harness.engine.wait(jobs[0].id), Some(JobState::Completed));
+    for created in ["/panes/existing/new", "/panes/existing/new/deeper"] {
+        assert!(
+            vfs.metadata(&path(created)).expect("created").is_dir(),
+            "{created} must be a directory"
+        );
+    }
+
+    assert_eq!(harness.undo().expect("undo submits"), None);
+    let reverse = harness
+        .engine
+        .jobs()
+        .into_iter()
+        .find(|job| job.verb == "undo")
+        .expect("one reverse job");
+    assert_eq!(harness.engine.wait(reverse.id), Some(JobState::Completed));
+    assert!(vfs.metadata(&path("/panes/existing/new/deeper")).is_err());
+    assert!(vfs.metadata(&path("/panes/existing/new")).is_err());
+    assert!(
+        vfs.metadata(&path("/panes/existing")).is_ok(),
+        "the ancestor that already existed is not the job's to remove"
+    );
+}

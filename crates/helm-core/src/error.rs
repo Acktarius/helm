@@ -302,6 +302,17 @@ pub enum CoreError {
         /// The refused basename, verbatim.
         name: String,
     },
+    /// `file.mkdir` was handed a folder name or relative folder path
+    /// (`a/b/c`, `a\b\c`) it cannot create: absolute, a `.`/`..` segment,
+    /// an empty segment or a NUL byte. `problem` is the user-facing reason.
+    /// Classifies as [`helm_api::ApiErrorKind::InvalidPath`].
+    #[error("`{path}` is not a usable folder path: {problem}")]
+    InvalidFolderPath {
+        /// The refused input, verbatim.
+        path: String,
+        /// Why, in words the New folder dialog shows.
+        problem: &'static str,
+    },
     /// `crate::dispatch::handle_query` was given a workspace-scoped query
     /// (`Query::ListWindow`/`Query::Workspace`/`Query::Hotlist`/
     /// `Query::Locations`/`Query::TabHistory`) with no live `Workspace` —
@@ -1398,6 +1409,9 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Some(name.clone()),
             Some("use a single name with no path separator, `.` or `..`"),
         ),
+        CoreError::InvalidFolderPath { path, problem } => {
+            (Kind::InvalidPath, Some(path.clone()), Some(*problem))
+        }
         CoreError::UnknownHotlistEntry(name) => (
             Kind::UnknownHotlistEntry,
             Some(name.clone()),

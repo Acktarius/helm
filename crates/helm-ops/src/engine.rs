@@ -1744,7 +1744,9 @@ fn route_summary(request: &JobRequest) -> RouteSummary {
         JobRequest::Trash { targets } => RouteSummary::Remove {
             targets: source_summary(targets),
         },
-        JobRequest::Mkdir { path } | JobRequest::CreateFile { path } => RouteSummary::Create {
+        JobRequest::Mkdir { path }
+        | JobRequest::MkdirAll { path, .. }
+        | JobRequest::CreateFile { path } => RouteSummary::Create {
             path: path.display(),
         },
         JobRequest::Undo { source_job_id } => RouteSummary::Undo {
@@ -1785,6 +1787,7 @@ fn work_unit(request: &JobRequest) -> WorkUnit {
         | JobRequest::Rename { .. }
         | JobRequest::MultiRename { .. }
         | JobRequest::Mkdir { .. }
+        | JobRequest::MkdirAll { .. }
         | JobRequest::CreateFile { .. }
         | JobRequest::Undo { .. } => WorkUnit::Items,
     }
@@ -2384,7 +2387,9 @@ fn undo_origin(request: &crate::JobRequest) -> Option<UndoOrigin> {
         crate::JobRequest::Trash { .. } => Some(UndoOrigin::Trash),
         crate::JobRequest::Rename { .. } => Some(UndoOrigin::Rename),
         crate::JobRequest::MultiRename { .. } => Some(UndoOrigin::MultiRename),
-        crate::JobRequest::Mkdir { .. } => Some(UndoOrigin::Mkdir),
+        crate::JobRequest::Mkdir { .. } | crate::JobRequest::MkdirAll { .. } => {
+            Some(UndoOrigin::Mkdir)
+        }
         crate::JobRequest::CreateFile { .. } => Some(UndoOrigin::CreateFile),
         crate::JobRequest::Pack { .. } => Some(UndoOrigin::Pack),
         crate::JobRequest::Undo { .. } => None,
@@ -3537,7 +3542,10 @@ impl Engine {
         }
         if !matches!(&spec.request, JobRequest::TransferChildren { names, .. } if !names.is_empty())
             && !spec.request.has_exact_target()
-            && !matches!(&spec.request, JobRequest::Mkdir { .. })
+            && !matches!(
+                &spec.request,
+                JobRequest::Mkdir { .. } | JobRequest::MkdirAll { .. }
+            )
             && !matches!(
                 &spec.request,
                 JobRequest::Copy { sources, .. }
@@ -4358,7 +4366,9 @@ impl Engine {
                 JobRequest::MultiRename { pairs } => {
                     pairs.iter().any(|(a, b)| overlaps(a) || overlaps(b))
                 }
-                JobRequest::Mkdir { path } | JobRequest::CreateFile { path } => uses(path),
+                JobRequest::Mkdir { path }
+                | JobRequest::MkdirAll { path, .. }
+                | JobRequest::CreateFile { path } => uses(path),
                 JobRequest::Undo { .. } => record.reverse_items.as_ref().is_none_or(|items| {
                     items.iter().any(|item| match item {
                         ReversePlanItem::RemoveCreated { target, .. } => overlaps(target.path()),

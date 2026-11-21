@@ -250,6 +250,24 @@ pub fn scan_until(
             }
             scan_multi_rename(provider, pairs, &mut items, &mut errors);
         }
+        JobRequest::MkdirAll { path, levels } => {
+            // Typed ancestors first, top-down, as tolerant ensures: an
+            // existing directory is kept (and never recorded for Undo); a
+            // missing one is created. The last segment is the strict create.
+            let segments = path.segments();
+            let typed = (*levels as usize).clamp(1, segments.len().max(1));
+            let first_typed = segments.len() - typed;
+            for end in (first_typed + 1)..segments.len() {
+                items.push(PlanItem::ensure_dir(VPath::from_segments(
+                    segments[..end].to_vec(),
+                )));
+            }
+            let mut item = PlanItem::create_dir(path.clone());
+            if let Some(collision) = look_for_collision(provider, path) {
+                item = item.with_collision(collision);
+            }
+            items.push(item);
+        }
         JobRequest::Mkdir { path } => {
             let mut item = PlanItem::create_dir(path.clone());
             if let Some(collision) = look_for_collision(provider, path) {

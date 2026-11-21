@@ -996,3 +996,40 @@ fn a_stopped_scan_gives_up_without_walking_the_rest() {
     .expect("a stopped scan is not an error");
     assert!(plan.items().is_empty(), "got {:?}", targets(&plan));
 }
+
+/// UX-12: a nested folder path plans tolerant ensures for its typed
+/// ancestors, top-down, then the strict create — and never touches the
+/// folders above what the user typed.
+#[test]
+fn mkdir_all_ensures_typed_ancestors_then_creates_the_leaf() {
+    let plan = plan_for(
+        &tree(),
+        JobRequest::MkdirAll {
+            path: vp("/dst/a/b/c"),
+            levels: 3,
+        },
+    );
+    assert_eq!(targets(&plan), vec!["/dst/a", "/dst/a/b", "/dst/a/b/c"]);
+    let actions: Vec<ItemAction> = plan.items().iter().map(|item| item.action()).collect();
+    assert_eq!(
+        actions,
+        vec![
+            ItemAction::EnsureDir,
+            ItemAction::EnsureDir,
+            ItemAction::CreateDir
+        ]
+    );
+
+    let one_level = plan_for(
+        &tree(),
+        JobRequest::MkdirAll {
+            path: vp("/dst/x"),
+            levels: 1,
+        },
+    );
+    assert_eq!(
+        targets(&one_level),
+        vec!["/dst/x"],
+        "`/dst` itself is never planned"
+    );
+}

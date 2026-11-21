@@ -76,3 +76,36 @@ describe("operationTitle — one prose title, shared by band, drawer and dialog"
     expect(a).not.toBe(b);
   });
 });
+
+describe("operationTitle - prose verbs (UX-12)", () => {
+  const create = (path: string) => observation({ route: { Create: { path } } });
+
+  it("titles a folder creation 'Creating folder <name>', never 'Mkdiring'", () => {
+    const title = operationTitle(job("Completed", { verb: "mkdir" }), create("/work/new_dir_test/sub_nested"));
+    expect(title).toBe("Creating folder sub_nested");
+  });
+
+  it("titles the other awkward verbs in plain English", () => {
+    expect(operationTitle(job("Running", { verb: "create-file" }), create("/work/notes.txt"))).toBe(
+      "Creating file notes.txt",
+    );
+    expect(
+      operationTitle(
+        job("Running", { verb: "multi-rename" }),
+        observation({ route: { MultiRename: { pairs: { count: 3, representative: "a" }, representative_to: "b" } } }),
+      ),
+    ).toBe("Renaming 3 items");
+    expect(
+      operationTitle(
+        job("Running", { verb: "trash" }),
+        observation({ route: { Remove: { targets: { count: 2, representative: "a" } } } }),
+      ),
+    ).toBe("Moving 2 items to Trash");
+    expect(
+      operationTitle(
+        job("Running", { verb: "delete" }),
+        observation({ route: { Remove: { targets: { count: 1, representative: "a" } } } }),
+      ),
+    ).toBe("Deleting 1 item");
+  });
+});
