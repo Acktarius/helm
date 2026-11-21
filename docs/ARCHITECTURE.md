@@ -336,7 +336,7 @@ therefore mechanically enforced rather than aspirational.
 | `Shift+F4` | Create new file and edit |
 | `F5` | Copy selection to other pane |
 | `F6` | Move/rename selection to other pane |
-| `Shift+F6` | Rename in place |
+| `Shift+F6` | Rename in place (`F2` is a Helm alias, see §7.2) |
 | `F7` | New directory |
 | `F8` / `Del` | Delete (to trash; `Shift` = permanent) |
 | `Enter` | Open / enter directory or archive |
@@ -370,12 +370,14 @@ Per P3, deviations only where the TC binding no longer makes sense, each with ra
 | `Ctrl+F` | FTP connect | Filter/find in current panel | Three decades of convention now say Ctrl+F = find. FTP-era default serves almost nobody; connections move to the command palette and hotlist. |
 | `Ctrl+P` | Copy path to command line | Command palette | The palette is Helm's discoverability backbone (VS Code convention). "Copy path" stays available as a palette command (`file.copy_path`), rebindable like any other command — it ships with no default chord pending a frontend that actually performs the clipboard write. |
 | `Ctrl+Z` | Edit file comment | Global file-operation undo | Helm does not implement TC's `descript.ion` comment editor. The familiar OS undo chord instead invokes `file.undo`, one pane-independent step guarded against active work, changed outputs, collisions, and unsupported recovery. |
+| `F2` | Re-read panel | Rename in place (alias of `Shift+F6`) | Windows Explorer, Directory Opus and Double Commander users reach for `F2` to rename; refresh stays on `Ctrl+R`. The `vanilla-tc` overlay maps `F2` back to `nav.refresh`. |
+| `Ctrl+L` | Calculate occupied space | Edit the path bar inline (`ui.path_edit_open`) | Browser/Explorer convention for typing a path. Folder sizes stay on `Space`, so the TC behavior remains reachable; `vanilla-tc` keeps `Ctrl+L` because Helm has no separate occupied-space command. |
 | `Alt+F4` | Exit (Windows) | Left to the OS | The OS owns window-close conventions per platform. |
 | `Esc` in Find (desktop) | Closes Find Files, ending the search | Hides the Find dialog; the search keeps running with Reopen/Stop in the status bar; **Discard search** ends it | A long search should survive a glance at the panes, and closing a dialog should not throw away results (workspace-find-redesign, 2026-09-30). Stop search and Discard search keep ending it explicitly; the TUI keeps Esc = cancel. |
 
-Everything is rebindable: keymaps are data files mapping chords → command IDs, with the TC-compatible map as the shipped default. A "vanilla TC" overlay restores deviated bindings where Helm has the corresponding command (`Ctrl+F` and `Ctrl+P`). It cannot restore TC's `Ctrl+Z` file-comment editor because Helm does not implement file comments.
+Everything is rebindable: keymaps are data files mapping chords → command IDs, with the TC-compatible map as the shipped default. A "vanilla TC" overlay restores deviated bindings where Helm has the corresponding command (`Ctrl+F`, `Ctrl+P` and `F2`). It cannot restore TC's `Ctrl+Z` file-comment editor because Helm does not implement file comments.
 
-**Terminal keymap variant.** Terminals cannot deliver every desktop chord (`Alt+F1` is often taken by the DE or terminal emulator, `Num +`/`Num −` may not exist, some emulators swallow `Ctrl+PgUp`). Because bindings are data resolved in core, `helm-tui` ships a keymap *variant* — same command IDs, terminal-safe alternates layered over the TC map (e.g. `Alt+F1` → also `Ctrl+D d`, `Num +` → also `+`) — following Midnight Commander conventions where they already match TC muscle memory. The variant reserves `F2` for the data-driven `queue.panel_open` entry point while the base map leaves `F2` unbound; the TUI now projects it as the full-screen job panel. F3–F8, Tab, Enter, and Backspace, the heart of the contract, work in every terminal.
+**Terminal keymap variant.** Terminals cannot deliver every desktop chord (`Alt+F1` is often taken by the DE or terminal emulator, `Num +`/`Num −` may not exist, some emulators swallow `Ctrl+PgUp`). Because bindings are data resolved in core, `helm-tui` ships a keymap *variant* — same command IDs, terminal-safe alternates layered over the TC map (e.g. `Alt+F1` → also `Ctrl+D d`, `Num +` → also `+`) — following Midnight Commander conventions where they already match TC muscle memory. The variant overrides the base map's `F2` rename alias with the data-driven `queue.panel_open` entry point; the TUI now projects it as the full-screen job panel. F3–F8, Tab, Enter, and Backspace, the heart of the contract, work in every terminal.
 
 ### 7.3 The command palette
 
