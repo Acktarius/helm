@@ -5338,7 +5338,13 @@ img.row__icon {
   display: grid;
   grid-template-columns: minmax(6rem, auto) minmax(0, 1fr);
   align-items: center;
-  gap: var(--space-2);
+  gap: var(--space-1) var(--space-2);
+}
+
+/* The address examples and error line up with the input, not the label. */
+.add-network-location-overlay__input-note {
+  grid-column: 2;
+  margin: 0;
 }
 
 .add-network-location-overlay__type-field,
@@ -5473,7 +5479,8 @@ img.row__icon {
   }
 
   .add-network-location-overlay__fields > .shell-overlay__btn,
-  .add-network-location-overlay__checkbox {
+  .add-network-location-overlay__checkbox,
+  .add-network-location-overlay__input-note {
     grid-column: 1;
   }
 

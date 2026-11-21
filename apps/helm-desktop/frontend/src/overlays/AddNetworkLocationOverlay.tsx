@@ -266,6 +266,15 @@ export function AddNetworkLocationOverlay(
         <h2 id="add-network-location-title" class="shell-overlay__title">
           {title()}
         </h2>
+        {/* The dialog always opens into the pane it was invoked from, so this
+            is a statement, not a field that looks editable (UX-30, NW16). */}
+        <Show when={snap().pane}>
+          {(pane) => (
+            <p class="shell-overlay__hint" data-testid="network-location-pane">
+              Opens in the {pane()} pane.
+            </p>
+          )}
+        </Show>
       </header>
       <div class="shell-overlay__body add-network-location-overlay__body">
         <Show when={step() === "editor"}>
@@ -288,6 +297,7 @@ export function AddNetworkLocationOverlay(
             disabled={locked()}
             class="add-network-location-overlay__fieldset"
           >
+            {/* Hint and error sit in the input column, under the field. */}
             <div class="add-network-location-overlay__address">
               <label for="network-location-address">Server or address</label>
               <input
@@ -305,15 +315,21 @@ export function AddNetworkLocationOverlay(
                   bump();
                 }}
               />
-            </div>
-            <p id="network-location-examples" class="shell-overlay__hint">
-              smb://atheneum · {String.raw`\\server\share`} · sftp://user@host
-            </p>
-            <Show when={fieldError("host")}>
-              <p id="network-location-host-error" class="shell-overlay__error">
-                {fieldError("host")}
+              <p
+                id="network-location-examples"
+                class="shell-overlay__hint add-network-location-overlay__input-note"
+              >
+                smb://atheneum · {String.raw`\\server\share`} · sftp://user@host
               </p>
-            </Show>
+              <Show when={fieldError("host")}>
+                <p
+                  id="network-location-host-error"
+                  class="shell-overlay__error add-network-location-overlay__input-note"
+                >
+                  {fieldError("host")}
+                </p>
+              </Show>
+            </div>
             <div class="add-network-location-overlay__type-field">
               <label for="network-location-type">Protocol</label>
               <select
@@ -332,18 +348,6 @@ export function AddNetworkLocationOverlay(
                 <option value="smb">SMB</option>
               </select>
             </div>
-            <Show when={snap().pane != null}>
-              <div class="add-network-location-overlay__type-field">
-                <label for="network-location-pane">Target pane</label>
-                <output
-                  id="network-location-pane"
-                  data-testid="network-location-pane"
-                  class="add-network-location-overlay__select"
-                >
-                  {snap().pane}
-                </output>
-              </div>
-            </Show>
             <Show when={draft().type === "smb"}>
               <div class="add-network-location-overlay__fields">
                 <label for="network-location-share">Share</label>

@@ -31,10 +31,20 @@ describe("Connect to server production structure", () => {
     expect(component).toContain("!snap().saveLocation");
     expect(component).toContain("browseShares()");
   });
-  it("shows the target pane and keeps Connect and open unavailable while the draft is invalid", () => {
-    expect(component).toContain('id="network-location-pane"');
+  it("states the target pane and keeps Connect and open unavailable while the draft is invalid", () => {
+    // UX-30: the pane is where the dialog was invoked; the header says so
+    // instead of showing an uneditable field.
+    expect(component).not.toMatch(/\sid="network-location-pane"/);
+    expect(component).not.toContain(">Target pane<");
     expect(component).toContain('data-testid="network-location-pane"');
-    expect(component).toContain("snap().pane");
+    expect(component).toContain("Opens in the {pane()} pane.");
+    // The address hint lives in the input column of the address grid.
+    const address = component.slice(
+      component.indexOf('class="add-network-location-overlay__address"'),
+      component.indexOf('class="add-network-location-overlay__type-field"'),
+    );
+    expect(address).toContain('id="network-location-examples"');
+    expect(address).toContain("add-network-location-overlay__input-note");
     const connect = component.slice(
       component.indexOf('data-testid="network-location-connect"'),
     );
