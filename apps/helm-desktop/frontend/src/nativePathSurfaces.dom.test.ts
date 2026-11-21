@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { CoreError } from "./coreError";
 import { confirmDeleteReasonText, confirmDeleteTargetText } from "./keys/confirmDelete";
-import { rootLabel, rootLabelParts, submittedLocations } from "./overlays/find";
+import { buildFindStartArgs, defaultFindForm, rootLabel, rootLabelParts, submittedLocations } from "./overlays/find";
 import { folderDisplayPath } from "./overlays/folderPicker";
 import { pairDestinations } from "./overlays/places";
 import { paneRouteLabel } from "./paneRoutes";
@@ -66,6 +66,14 @@ describe("native Windows paths on user-visible surfaces (UX-21)", () => {
     ];
     for (const text of shown) expect(text, text).not.toMatch(LEAK);
     expect(crumbLabel({ label: "C", target: "/C" })).toBe("C:");
+  });
+
+  it("Find sends the native Search in folder back to core as a logical path (native check 2026-11-21)", () => {
+    // The default Search in is the active pane's folder, shown natively; it
+    // used to go to core as "C:\Users\..." and every default search failed
+    // with "path must be absolute (start with '/')".
+    const built = buildFindStartArgs({ ...defaultFindForm("C:\\Users\\me\\Work"), name: "hit_" });
+    expect("args" in built && built.args.root).toBe(P);
   });
 
   /**

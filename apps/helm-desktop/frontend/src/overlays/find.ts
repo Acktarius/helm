@@ -1203,7 +1203,8 @@ export function buildFindStartArgs(
       root.remote != null ? { path: root.path, remote: root.remote } : { path: root.path },
     );
   } else if (form.root !== "") {
-    args.root = form.root;
+    // Search in shows a native path on Windows; core reads the logical one.
+    args.root = aliasPaths?.has(form.root) ? form.root : logicalPath(form.root);
   }
   // Case: the legacy shared `match_case` whenever it says what the draft
   // means (no content override, no content, or both cases agree); otherwise
