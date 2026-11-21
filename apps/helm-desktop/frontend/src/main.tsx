@@ -84,7 +84,7 @@ import {
 } from "./intro/registry";
 import { ConfirmDeletePrompt } from "./keys/ConfirmDeletePrompt";
 import { ConfirmDeleteGate, type ConfirmDeleteRequest } from "./keys/confirmDelete";
-import { CommandKeyHold, routeKeyDown } from "./keys/keyboardRoute";
+import { claimsBrowserAccelerator, CommandKeyHold, routeKeyDown } from "./keys/keyboardRoute";
 import { applyFilenameSearchMode, filenameSearchInput, filenameSearchMode } from "./keys/quickSearchInput";
 import { routeFilenameSearch } from "./keys/filenameSearchRoute";
 import { previewSelectionCommand } from "./panel/selectionPreview";
@@ -5315,10 +5315,14 @@ function App(props: AppProps) {
     const updateDragModifiers = (event: KeyboardEvent) => {
       if (event.key === "Shift" || event.key === "Control") pointerDrag.modifiers(event.shiftKey, event.ctrlKey);
     };
+    const blockBrowserCtrlAccelerators = (event: KeyboardEvent) => {
+      if (event.ctrlKey && claimsBrowserAccelerator(event)) event.preventDefault();
+    };
     window.addEventListener("mousemove", moveDragPointer, {passive: false});
     window.addEventListener("mousedown", resetDragClick, true);
     window.addEventListener("mouseup", releaseDragPointer);
     window.addEventListener("click", afterDragClick, true);
+    window.addEventListener("keydown", blockBrowserCtrlAccelerators, true);
     window.addEventListener("keydown", cancelDragOnEscape, true);
     window.addEventListener("keydown", updateDragModifiers, true);
     window.addEventListener("keyup", updateDragModifiers, true);
@@ -5335,6 +5339,7 @@ function App(props: AppProps) {
       window.removeEventListener("mousedown", resetDragClick, true);
       window.removeEventListener("mouseup", releaseDragPointer);
       window.removeEventListener("click", afterDragClick, true);
+      window.removeEventListener("keydown", blockBrowserCtrlAccelerators, true);
       window.removeEventListener("keydown", cancelDragOnEscape, true);
       window.removeEventListener("keydown", updateDragModifiers, true);
       window.removeEventListener("keyup", updateDragModifiers, true);

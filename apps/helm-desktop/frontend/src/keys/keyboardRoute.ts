@@ -307,14 +307,24 @@ const NATIVE_DEFAULT_NAV_KEYS = new Set([
 ]);
 
 /**
- * F1–F11 (any modifier but Alt — Alt+F4 closes the window) and Ctrl+R: keys a
- * file manager owns whose webview defaults reload, find or caret-browse.
- * ponytail: F12 left to devtools; add Ctrl+P/F/J if their dialogs show up.
+ * Browser-level Ctrl accelerators whose native webview actions (print preview,
+ * reload, downloads, save page, view source) never belong in a file manager
+ * and collide with Helm's own chords (`Ctrl+P`, `Ctrl+R`, `Ctrl+U`). Excludes
+ * text-editing keys (`Ctrl+C/V/X/A/Z/Y`) and Quick View's explicit `Ctrl+F`/`Ctrl+G`
+ * editable-target routing.
+ */
+const BROWSER_CTRL_ACCELERATORS = new Set(["j", "p", "r", "s", "u"]);
+
+/**
+ * F1–F11 (any modifier but Alt — Alt+F4 closes the window) and Ctrl+J/P/R/S/U:
+ * keys a file manager owns whose webview defaults open print preview, reload,
+ * downloads, save-page, view-source or caret-browse.
+ * ponytail: F12 left to devtools.
  */
 export function claimsBrowserAccelerator(event: KeyEventLike): boolean {
   if (event.altKey) return false;
   if (/^F([1-9]|1[01])$/.test(event.key)) return true;
-  return event.ctrlKey && event.key.toLowerCase() === "r";
+  return event.ctrlKey && BROWSER_CTRL_ACCELERATORS.has(event.key.toLowerCase());
 }
 
 /** Must this key's browser default be cancelled before core resolves it? */

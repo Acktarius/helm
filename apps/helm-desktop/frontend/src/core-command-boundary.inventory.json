@@ -988,7 +988,7 @@
       "file": "main.tsx",
       "imported": "execute",
       "local": "execute",
-      "line": 5955,
+      "line": 5960,
       "column": 23
     },
     {
@@ -1662,14 +1662,14 @@
       "file": "main.tsx",
       "imported": "coreCommands",
       "local": "coreCommands",
-      "line": 5852,
+      "line": 5857,
       "column": 19
     },
     {
       "file": "main.tsx",
       "imported": "coreCommands",
       "local": "coreCommands",
-      "line": 5856,
+      "line": 5861,
       "column": 51
     },
     {

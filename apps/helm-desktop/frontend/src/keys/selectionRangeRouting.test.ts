@@ -90,9 +90,17 @@ describe("keyboard range routing", () => {
     expect(claimsBrowserAccelerator(k("F5"))).toBe(true);
     expect(claimsBrowserAccelerator(k("F5", { ctrlKey: true }))).toBe(true);
     expect(claimsBrowserAccelerator(k("r", { ctrlKey: true }))).toBe(true);
+    expect(claimsBrowserAccelerator(k("p", { ctrlKey: true }))).toBe(true);
+    expect(claimsBrowserAccelerator(k("P", { ctrlKey: true, shiftKey: true }))).toBe(true);
+    expect(claimsBrowserAccelerator(k("j", { ctrlKey: true }))).toBe(true);
+    expect(claimsBrowserAccelerator(k("s", { ctrlKey: true }))).toBe(true);
+    expect(claimsBrowserAccelerator(k("u", { ctrlKey: true }))).toBe(true);
     expect(claimsBrowserAccelerator(k("F4", { altKey: true }))).toBe(false);
+    expect(claimsBrowserAccelerator(k("p", { altKey: true }))).toBe(false);
+    expect(claimsBrowserAccelerator(k("c", { ctrlKey: true }))).toBe(false);
     expect(claimsBrowserAccelerator(k("F12"))).toBe(false);
     expect(claimsBrowserAccelerator(k("r"))).toBe(false);
+    expect(claimsBrowserAccelerator(k("p"))).toBe(false);
 
     let prevented = false;
     const input = { tagName: "INPUT" };
@@ -101,5 +109,12 @@ describe("keyboard range routing", () => {
       {} as Parameters<typeof routeKeyDown>[1],
     );
     expect(prevented).toBe(true);
+
+    let printPrevented = false;
+    await routeKeyDown(
+      { ...k("p", { ctrlKey: true }), target: input, preventDefault: () => (printPrevented = true) },
+      {} as Parameters<typeof routeKeyDown>[1],
+    );
+    expect(printPrevented).toBe(true);
   });
 });

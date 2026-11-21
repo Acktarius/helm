@@ -628,6 +628,15 @@ describe("claiming native defaults during dispatch", () => {
     return routed;
   });
 
+  it("claims Ctrl+P synchronously — its webview default opens print preview alongside Command Palette", () => {
+    let resolve!: (outcome: FeedOutcome) => void;
+    const h = harness(() => new Promise<FeedOutcome>((r) => (resolve = r)));
+    const routed = routeKeyDown(navEvent(h, "p", { ctrlKey: true }), h.deps);
+    expect(h.prevented).toBe(1);
+    resolve({ kind: "executed", id: "palette.open" });
+    return routed;
+  });
+
   it("does not claim modified variants — those chords resolve normally", () => {
     let resolve!: (outcome: FeedOutcome) => void;
     const h = harness(() => new Promise<FeedOutcome>((r) => (resolve = r)));
