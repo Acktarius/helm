@@ -2,8 +2,15 @@
 //!
 //! Computes destination names and status (`Ok` / `Unchanged` / `Collision` /
 //! `Invalid`) from [`MultiRenameRules`]. No VFS writes.
+//!
+//! Order per name (UX-11): the rename mask builds the new name from the old
+//! one (`[N]` name without extension, `[E]` extension, `[C]` counter); then
+//! Search/Replace runs on the result (literal or regex); then any `[C]` the
+//! replacement introduced expands; then the case transform.
 
 use std::collections::{HashMap, HashSet};
+
+use regex::Regex;
 
 /// Case transform applied after search/replace and `[C]` expansion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -18,8 +25,12 @@ pub enum CaseTransform {
 /// Rules driving one multi-rename preview pass.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MultiRenameRules {
+    /// Rename mask, e.g. `[N]_[C].[E]`. Empty keeps the old name.
+    pub mask: String,
     pub search: String,
     pub replace: String,
+    /// `search` is a regular expression and `replace` may use `$1` / `${name}`.
+    pub regex: bool,
     pub counter_start: u64,
     pub counter_step: u64,
     pub counter_width: usize,
@@ -29,8 +40,10 @@ pub struct MultiRenameRules {
 impl Default for MultiRenameRules {
     fn default() -> Self {
         Self {
+            mask: String::new(),
             search: String::new(),
             replace: String::new(),
+            regex: false,
             counter_start: 1,
             counter_step: 1,
             counter_width: 1,
@@ -81,10 +94,22 @@ pub fn preview_in_folders(
     existing: &[&[&str]],
     rules: &MultiRenameRules,
 ) -> Vec<PreviewRow> {
+    // An uncompilable pattern renames nothing: every row is Invalid.
+    // `MultiRenameArgs` refuses such a pattern before it gets here.
+    let Ok(search) = Search::compile(rules) else {
+        return sources
+            .iter()
+            .map(|source| PreviewRow {
+                source: (*source).to_owned(),
+                destination: (*source).to_owned(),
+                status: PreviewStatus::Invalid,
+            })
+            .collect();
+    };
     let destinations: Vec<String> = sources
         .iter()
         .enumerate()
-        .map(|(i, src)| transform(src, rules, i as u64))
+        .map(|(i, src)| transform(src, rules, &search, i as u64))
         .collect();
     let folder_of = |i: usize| folders.get(i).copied().unwrap_or(0);
 
@@ -122,18 +147,87 @@ pub fn preview_in_folders(
         .collect()
 }
 
-fn transform(source: &str, rules: &MultiRenameRules, index: u64) -> String {
-    let after_sr = if rules.search.is_empty() {
-        source.to_owned()
-    } else {
-        replace_all_literal(source, &rules.search, &rules.replace)
-    };
+/// How Search/Replace matches, compiled once per preview.
+enum Search {
+    None,
+    Literal,
+    Regex(Regex),
+}
+
+impl Search {
+    fn compile(rules: &MultiRenameRules) -> Result<Self, regex::Error> {
+        Ok(if rules.search.is_empty() {
+            Self::None
+        } else if rules.regex {
+            Self::Regex(Regex::new(&rules.search)?)
+        } else {
+            Self::Literal
+        })
+    }
+}
+
+fn transform(source: &str, rules: &MultiRenameRules, search: &Search, index: u64) -> String {
     let value = rules
         .counter_start
         .saturating_add(rules.counter_step.saturating_mul(index));
     let token = format!("{value:0width$}", width = rules.counter_width);
+    let masked = if rules.mask.is_empty() {
+        source.to_owned()
+    } else {
+        expand_mask(&rules.mask, source, &token)
+    };
+    let after_sr = match search {
+        Search::None => masked,
+        Search::Literal => replace_all_literal(&masked, &rules.search, &rules.replace),
+        Search::Regex(regex) => regex
+            .replace_all(&masked, rules.replace.as_str())
+            .into_owned(),
+    };
     let expanded = after_sr.replace("[C]", &token);
     apply_case(&expanded, rules.case)
+}
+
+/// Split `name` into (name without extension, extension without the dot).
+/// A leading dot is part of the name (`.bashrc` has no extension).
+fn split_extension(name: &str) -> (&str, &str) {
+    match name.rfind('.') {
+        Some(dot) if dot > 0 => (&name[..dot], &name[dot + 1..]),
+        _ => (name, ""),
+    }
+}
+
+/// Expand `[N]`, `[E]` and `[C]` in `mask`; any other text is literal. An
+/// empty `[E]` also drops the `.` right before it, so `[N].[E]` keeps a name
+/// without an extension instead of adding a trailing dot.
+fn expand_mask(mask: &str, source: &str, counter: &str) -> String {
+    let (stem, extension) = split_extension(source);
+    let mut out = String::new();
+    let mut rest = mask;
+    while !rest.is_empty() {
+        if let Some(tail) = rest.strip_prefix("[N]") {
+            out.push_str(stem);
+            rest = tail;
+        } else if let Some(tail) = rest.strip_prefix("[E]") {
+            if extension.is_empty() {
+                if out.ends_with('.') {
+                    out.pop();
+                }
+            } else {
+                out.push_str(extension);
+            }
+            rest = tail;
+        } else if let Some(tail) = rest.strip_prefix("[C]") {
+            out.push_str(counter);
+            rest = tail;
+        } else {
+            let mut chars = rest.chars();
+            if let Some(c) = chars.next() {
+                out.push(c);
+            }
+            rest = chars.as_str();
+        }
+    }
+    out
 }
 
 fn replace_all_literal(haystack: &str, search: &str, replace: &str) -> String {
@@ -208,6 +302,8 @@ mod tests {
         case: CaseTransform,
     ) -> MultiRenameRules {
         MultiRenameRules {
+            mask: String::new(),
+            regex: false,
             search: search.to_owned(),
             replace: replace.to_owned(),
             counter_start: start,
@@ -456,5 +552,70 @@ mod tests {
         assert_eq!(rows[1].destination, "b.txt");
         assert_eq!(rows[0].status, PreviewStatus::Unchanged);
         assert_eq!(rows[1].status, PreviewStatus::Unchanged);
+    }
+
+    /// UX-11: the mask builds the name from `[N]`, `[E]` and `[C]`.
+    #[test]
+    fn mask_builds_names_from_name_extension_and_counter() {
+        let r = MultiRenameRules {
+            mask: "[N]_[C].[E]".into(),
+            counter_width: 2,
+            ..MultiRenameRules::default()
+        };
+        let rows = preview(&["photo.jpg", "notes", ".bashrc", "a.tar.gz"], None, &r);
+        let destinations: Vec<&str> = rows.iter().map(|row| row.destination.as_str()).collect();
+        assert_eq!(
+            destinations,
+            vec!["photo_01.jpg", "notes_02", ".bashrc_03", "a.tar_04.gz"]
+        );
+    }
+
+    /// UX-11: Search/Replace runs on the masked name, and case runs last.
+    #[test]
+    fn mask_then_search_replace_then_case() {
+        let r = MultiRenameRules {
+            mask: "x-[N].[E]".into(),
+            search: "x-".into(),
+            replace: "y_".into(),
+            case: CaseTransform::Upper,
+            ..MultiRenameRules::default()
+        };
+        let rows = preview(&["a.txt"], None, &r);
+        assert_eq!(rows[0].destination, "Y_A.TXT");
+    }
+
+    /// UX-11: regex search with capture groups in the replacement.
+    #[test]
+    fn regex_search_replaces_with_capture_groups() {
+        let r = MultiRenameRules {
+            search: r"^(\w+)-(\d+)".into(),
+            replace: "$2-$1".into(),
+            regex: true,
+            ..MultiRenameRules::default()
+        };
+        let rows = preview(&["report-2024.pdf", "plain.txt"], None, &r);
+        assert_eq!(rows[0].destination, "2024-report.pdf");
+        assert_eq!(rows[0].status, PreviewStatus::Ok);
+        assert_eq!(rows[1].destination, "plain.txt");
+        assert_eq!(rows[1].status, PreviewStatus::Unchanged);
+
+        // The same text without the regex toggle is a literal search.
+        let literal = MultiRenameRules { regex: false, ..r };
+        assert_eq!(
+            preview(&["report-2024.pdf"], None, &literal)[0].destination,
+            "report-2024.pdf"
+        );
+    }
+
+    #[test]
+    fn invalid_regex_marks_every_row_invalid() {
+        let r = MultiRenameRules {
+            search: "(".into(),
+            regex: true,
+            ..MultiRenameRules::default()
+        };
+        let rows = preview(&["a.txt"], None, &r);
+        assert_eq!(rows[0].status, PreviewStatus::Invalid);
+        assert_eq!(rows[0].destination, "a.txt");
     }
 }

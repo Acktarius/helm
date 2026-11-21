@@ -17,6 +17,7 @@ import {
   createMultiRenameController,
   defaultMultiRenameRules,
   dismissMultiRename,
+  insertMaskToken,
   multiRenameJobLabel,
   rowStatusClass,
   undoDisabledReason,
@@ -98,6 +99,8 @@ describe("defaultMultiRenameRules", () => {
     expect(rules.counter_step).toBe(1);
     expect(rules.counter_width).toBe(1);
     expect(rules.case).toBe("none");
+    expect(rules.mask).toBe("");
+    expect(rules.regex).toBe(false);
   });
 });
 
@@ -233,8 +236,10 @@ describe("createMultiRenameController", () => {
         Execute: {
           id: "file.multi_rename.preview",
           args: {
+            mask: "",
             search: ".txt",
             replace: ".bak",
+            regex: false,
             counter_start: 1,
             counter_step: 1,
             counter_width: 1,
@@ -344,8 +349,10 @@ describe("createMultiRenameController", () => {
       Execute: {
         id: "file.multi_rename.apply",
         args: {
+          mask: "",
           search: ".txt",
           replace: ".bak",
+          regex: false,
           counter_start: 1,
           counter_step: 1,
           counter_width: 1,
@@ -471,5 +478,54 @@ describe("dismissMultiRename", () => {
     await dismissMultiRename({ clearOpen, focusPane });
     expect(clearOpen).toHaveBeenCalledTimes(1);
     expect(focusPane).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("UX-11 rename mask and regex", () => {
+  it("inserts a token at the caret, replacing a selection", () => {
+    expect(insertMaskToken("[N].[E]", "_[C]", 3, 3)).toEqual({ value: "[N]_[C].[E]", caret: 7 });
+    expect(insertMaskToken("abc", "[N]", 0, 3)).toEqual({ value: "[N]", caret: 3 });
+    // No caret known (never focused): append.
+    expect(insertMaskToken("x", "[E]", null, null)).toEqual({ value: "x[E]", caret: 4 });
+  });
+
+  it("sends mask and regex with the rules", async () => {
+    const commands: Command[] = [];
+    const ctrl = createMultiRenameController({
+      query: async () => ({ MultiRenamePreview: previewResult() }),
+      dispatch: async (c) => {
+        commands.push(c);
+        return null;
+      },
+      ...globalUndo(),
+    });
+    ctrl.setRules({ mask: "[N]_[C].[E]", search: "^(a)", replace: "$1", regex: true });
+    await ctrl.preview();
+    const sent = (commands[0] as { Execute: { args: Record<string, unknown> } }).Execute.args;
+    expect(sent).toMatchObject({ mask: "[N]_[C].[E]", search: "^(a)", replace: "$1", regex: true });
+  });
+
+  it("shows core's refusal inline and drops stale rows", async () => {
+    let refuse = false;
+    const ctrl = createMultiRenameController({
+      query: async () => ({ MultiRenamePreview: previewResult({ rows: [row("a.txt", "b.txt", "ok")] }) }),
+      dispatch: async () => {
+        if (refuse) throw new Error("search is not a valid regular expression: unclosed group");
+        return null;
+      },
+      ...globalUndo(),
+    });
+    await ctrl.preview();
+    expect(ctrl.snapshot().rows).toHaveLength(1);
+
+    refuse = true;
+    ctrl.setRules({ search: "(", regex: true });
+    await ctrl.preview();
+
+    const snap = ctrl.snapshot();
+    expect(snap.error).toMatch(/regular expression/);
+    expect(snap.rows).toEqual([]);
+    expect(snap.loading).toBe(false);
+    expect(canApply(snap.rows)).toBe(false);
   });
 });

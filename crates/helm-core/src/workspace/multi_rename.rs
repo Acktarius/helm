@@ -183,8 +183,10 @@ impl Workspace {
 
 fn rules_from_args(args: &MultiRenameArgs) -> MultiRenameRules {
     MultiRenameRules {
+        mask: args.mask.clone(),
         search: args.search.clone(),
         replace: args.replace.clone(),
+        regex: args.regex,
         counter_start: args.counter_start,
         counter_step: args.counter_step,
         counter_width: args.counter_width,

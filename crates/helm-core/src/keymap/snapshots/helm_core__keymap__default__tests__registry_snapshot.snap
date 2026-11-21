@@ -1840,14 +1840,24 @@ expression: rendered
           "minimum": 0.0,
           "type": "integer"
         },
+        "mask": {
+          "default": "",
+          "description": "Rename mask building each new name: `[N]` old name without extension, `[E]` extension, `[C]` counter, other text literal (for example `[N]_[C].[E]`). Empty (the default) keeps the old name.",
+          "type": "string"
+        },
+        "regex": {
+          "default": false,
+          "description": "Treat `search` as a regular expression (default false: literal).",
+          "type": "boolean"
+        },
         "replace": {
           "default": "",
-          "description": "Replacement template; may contain `[C]` for the counter.",
+          "description": "Replacement template; may contain `[C]` for the counter, and `$1` / `${name}` capture references when `regex` is set.",
           "type": "string"
         },
         "search": {
           "default": "",
-          "description": "Literal substring to find in each basename.",
+          "description": "Substring (or, with `regex`, regular expression) to find in each masked name.",
           "type": "string"
         }
       },
@@ -1905,14 +1915,24 @@ expression: rendered
           "minimum": 0.0,
           "type": "integer"
         },
+        "mask": {
+          "default": "",
+          "description": "Rename mask building each new name: `[N]` old name without extension, `[E]` extension, `[C]` counter, other text literal (for example `[N]_[C].[E]`). Empty (the default) keeps the old name.",
+          "type": "string"
+        },
+        "regex": {
+          "default": false,
+          "description": "Treat `search` as a regular expression (default false: literal).",
+          "type": "boolean"
+        },
         "replace": {
           "default": "",
-          "description": "Replacement template; may contain `[C]` for the counter.",
+          "description": "Replacement template; may contain `[C]` for the counter, and `$1` / `${name}` capture references when `regex` is set.",
           "type": "string"
         },
         "search": {
           "default": "",
-          "description": "Literal substring to find in each basename.",
+          "description": "Substring (or, with `regex`, regular expression) to find in each masked name.",
           "type": "string"
         }
       },

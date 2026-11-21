@@ -566,7 +566,7 @@
       "file": "overlays/MultiRenameOverlay.tsx",
       "imported": "dispatch",
       "local": "dispatch",
-      "line": 17,
+      "line": 18,
       "column": 10
     },
     {
@@ -1907,7 +1907,7 @@
       "file": "overlays/MultiRenameOverlay.tsx",
       "imported": "dispatch",
       "local": "dispatch",
-      "line": 52,
+      "line": 55,
       "column": 7
     },
     {

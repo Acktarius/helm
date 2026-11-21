@@ -5,10 +5,14 @@ TBD - created by archiving change phase-7-iii-deferred-chrome. Update Purpose af
 ## Requirements
 ### Requirement: Ctrl+M opens the multi-rename dialog with live preview
 Executing `file.multi_rename.preview`'s chord SHALL open a dialog over the current
-selection showing rule inputs (search, replace, counter start/step/width, case) and a
-before→after preview list. Every rule edit SHALL dispatch a fresh preview and re-query
-the rows; each row SHALL show its status (ok, unchanged, collision, invalid) with
-distinct token-based styling. The dialog SHALL register in the overlay suppression set.
+selection showing rule inputs (rename mask, search, replace, a Regex toggle, counter
+start/step/width, case) and a scrollable `Old name | New name | Status` preview table.
+Token pills for `[N]`, `[E]` and `[C]` SHALL insert their token at the mask's caret.
+Every rule edit SHALL dispatch a fresh preview and re-query the rows; each row SHALL
+show its status (ok, unchanged, collision, invalid) with distinct token-based styling.
+When core refuses the rules (an invalid regular expression) the dialog SHALL show the
+reason inline and clear the stale rows so Apply stays unavailable. The dialog SHALL
+register in the overlay suppression set.
 
 #### Scenario: Editing rules refreshes the preview
 - **WHEN** the user changes the search or counter fields

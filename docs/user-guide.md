@@ -1526,9 +1526,17 @@ resizing it, and it works the same in either pane.
   one draft exists at a time; starting another rename asks you to resolve the
   parked one first.
 
-**Ctrl+M** is the **batch** path and stays a preview dialog: it applies
-search/replace, counter, and extension rules to the whole selection (or the
-cursor entry) and shows every resulting name before anything is applied. Marks
+**Ctrl+M** is the **batch** path and stays a preview dialog: it applies a
+rename mask, search/replace, counter and case rules to the whole selection (or
+the cursor entry) and shows every resulting name in an *Old name / New name /
+Status* table before anything is applied. The **rename mask** builds each new
+name: `[N]` is the old name without its extension, `[E]` the extension, `[C]`
+the counter (Start / Step / Width), and other text stays as typed — so
+`[N]_[C].[E]` turns `photo.jpg` into `photo_1.jpg`. Click a token pill to
+insert it at the cursor; an empty mask keeps each name. **Search / Replace**
+then runs on the result; tick **Regex** to search with a regular expression
+and use `$1` in Replace. `[C]` works in Replace too. From the CLI:
+`helm-cli multi-rename --mask '[N]_[C].[E]' [--regex --search … --replace …] PATH…`. Marks
 never turn a single rename into a batch — Shift+F6 always edits exactly one
 item.
 

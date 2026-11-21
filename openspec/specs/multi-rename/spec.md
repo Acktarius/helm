@@ -5,10 +5,36 @@ TBD - created by archiving change phase-6-multi-rename. Update Purpose after arc
 ## Requirements
 ### Requirement: Multi-rename preview is computed in core without writes
 Helm SHALL compute a live multi-rename preview in core from an ordered list of
-source basenames and `MultiRenameRules` (literal search/replace, `[C]` counter
-with start/step/width, and case transform none|upper|lower|title). Preview
-MUST NOT perform VFS writes. Each row SHALL report the proposed destination
-basename and a status of Ok, Unchanged, Collision, or Invalid.
+source basenames and `MultiRenameRules` (a rename mask, search/replace that is
+literal or a regular expression, `[C]` counter with start/step/width, and case
+transform none|upper|lower|title). Preview MUST NOT perform VFS writes. Each
+row SHALL report the proposed destination basename and a status of Ok,
+Unchanged, Collision, or Invalid.
+
+Per name, the mask applies first: `[N]` is the name without its last
+extension, `[E]` the extension without the dot (a leading dot belongs to the
+name), `[C]` the counter, and other text is literal; an empty `[E]` drops the
+`.` written right before it, and an empty mask keeps the name. Search/replace
+then runs on the result; with `regex` set, search is a regular expression and
+replace may use `$1` / `${name}`. `[C]` in the replacement expands next, and
+the case transform runs last. `mask` and `regex` default to empty / false, so
+older callers keep literal search on the unchanged name. An uncompilable
+regular expression is refused by the argument check with its reason.
+
+#### Scenario: Mask builds names from name, extension and counter
+- **WHEN** preview runs on `photo.jpg` and `notes` with mask `[N]_[C].[E]`
+  (counter start 1, width 2)
+- **THEN** the destinations are `photo_01.jpg` and `notes_02`
+
+#### Scenario: Regex search uses capture groups
+- **WHEN** preview runs on `report-2024.pdf` with regex search `^(\w+)-(\d+)`
+  and replace `$2-$1`
+- **THEN** the destination is `2024-report.pdf`
+
+#### Scenario: Invalid regex is refused with its reason
+- **WHEN** preview or apply is dispatched with `regex: true` and search `(`
+- **THEN** the command fails argument validation naming an invalid regular
+  expression and nothing is renamed
 
 #### Scenario: Search replace and counter produce new names
 - **WHEN** preview runs on basenames `a.txt`, `b.txt` with replace template

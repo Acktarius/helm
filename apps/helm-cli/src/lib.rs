@@ -1217,12 +1217,22 @@ pub enum Commands {
         /// Paths to rename (one or more; must share a parent directory).
         #[arg(required = true, num_args = 1.., value_name = "PATH")]
         paths: Vec<PathBuf>,
-        /// Literal substring to find in each basename.
+        /// Rename mask: `[N]` name without extension, `[E]` extension,
+        /// `[C]` counter, other text literal (e.g. `[N]_[C].[E]`). Empty
+        /// keeps the old name.
+        #[arg(long, default_value = "")]
+        mask: String,
+        /// Substring to find in each masked name (a regular expression
+        /// with `--regex`).
         #[arg(long, default_value = "")]
         search: String,
-        /// Replacement template; may contain `[C]` for the counter.
+        /// Replacement template; may contain `[C]` for the counter, and
+        /// `$1` / `${name}` capture references with `--regex`.
         #[arg(long, default_value = "")]
         replace: String,
+        /// Treat `--search` as a regular expression.
+        #[arg(long)]
+        regex: bool,
         /// Counter start value.
         #[arg(long, default_value_t = 1)]
         counter_start: u64,
@@ -2161,20 +2171,26 @@ fn run_main_inner() -> Result<(), CliError> {
         Commands::Terminal { path } => run_terminal(&path),
         Commands::MultiRename {
             paths,
+            mask,
             search,
             replace,
+            regex,
             counter_start,
             counter_step,
             counter_width,
             case,
         } => run_multi_rename(
             &paths,
-            &search,
-            &replace,
-            counter_start,
-            counter_step,
-            counter_width,
-            case,
+            serde_json::json!({
+                "mask": mask,
+                "search": search,
+                "replace": replace,
+                "regex": regex,
+                "counter_start": counter_start,
+                "counter_step": counter_step,
+                "counter_width": counter_width,
+                "case": case.as_wire(),
+            }),
         ),
         Commands::Watch { path, take } => run_watch_local(&path, take),
         Commands::Bench {
@@ -4109,15 +4125,10 @@ pub fn run_terminal(path: &Path) -> Result<(), CliError> {
 /// the same command stack as the keymap, waits for clean completion, and
 /// prints each destination basename. Exits non-zero on collision / job
 /// failure.
-pub fn run_multi_rename(
-    paths: &[PathBuf],
-    search: &str,
-    replace: &str,
-    counter_start: u64,
-    counter_step: u64,
-    counter_width: usize,
-    case: CliCaseTransform,
-) -> Result<(), CliError> {
+///
+/// `rules` is the `MultiRenameArgs` JSON object (mask, search, replace,
+/// regex, counter, case) sent as the command's arguments.
+pub fn run_multi_rename(paths: &[PathBuf], rules: serde_json::Value) -> Result<(), CliError> {
     if paths.is_empty() {
         return Err(CliError::Msg(
             "multi-rename requires at least one path".into(),
@@ -4199,14 +4210,7 @@ pub fn run_multi_rename(
         Command::Execute {
             binding_chord: None,
             id: "file.multi_rename.apply".into(),
-            args: serde_json::json!({
-                "search": search,
-                "replace": replace,
-                "counter_start": counter_start,
-                "counter_step": counter_step,
-                "counter_width": counter_width,
-                "case": case.as_wire(),
-            }),
+            args: rules,
         },
     )
     .map_err(|e| CliError::Msg(describe_api_error(&e)))?;

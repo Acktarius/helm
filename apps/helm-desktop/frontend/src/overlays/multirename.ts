@@ -17,8 +17,12 @@ import type {
 export type MultiRenameCase = "none" | "upper" | "lower" | "title";
 
 export interface MultiRenameRulesState {
+  /** Rename mask (`[N]` name, `[E]` extension, `[C]` counter); empty keeps the name. */
+  mask: string;
   search: string;
   replace: string;
+  /** Search is a regular expression; Replace may use `$1`. */
+  regex: boolean;
   counter_start: number;
   counter_step: number;
   counter_width: number;
@@ -58,13 +62,37 @@ export interface MultiRenameController {
 /** Defaults match core `MultiRenameArgs::default`. */
 export function defaultMultiRenameRules(): MultiRenameRulesState {
   return {
+    mask: "",
     search: "",
     replace: "",
+    regex: false,
     counter_start: 1,
     counter_step: 1,
     counter_width: 1,
     case: "none",
   };
+}
+
+/** Rename-mask tokens the dialog offers as insert pills (core expands them). */
+export const MULTI_RENAME_MASK_TOKENS = [
+  { token: "[N]", label: "Name" },
+  { token: "[E]", label: "Extension" },
+  { token: "[C]", label: "Counter" },
+] as const;
+
+/**
+ * Insert `token` into `value` over the selection `[start, end)` (the caret
+ * when equal); answers the new value and the caret after the token.
+ */
+export function insertMaskToken(
+  value: string,
+  token: string,
+  start: number | null,
+  end: number | null,
+): { value: string; caret: number } {
+  const from = Math.min(Math.max(start ?? value.length, 0), value.length);
+  const to = Math.min(Math.max(end ?? from, from), value.length);
+  return { value: value.slice(0, from) + token + value.slice(to), caret: from + token.length };
 }
 
 /** True when Apply is a courtesy-allowed action (core still enforces). */
@@ -157,8 +185,10 @@ export function multiRenameJobLabel(jobs: readonly JobInfo[]): string | null {
 
 function rulesArgs(rules: MultiRenameRulesState): Record<string, unknown> {
   return {
+    mask: rules.mask,
     search: rules.search,
     replace: rules.replace,
+    regex: rules.regex,
     counter_start: rules.counter_start,
     counter_step: rules.counter_step,
     counter_width: rules.counter_width,
@@ -261,12 +291,26 @@ export function createMultiRenameController(deps: {
 
   async function preview(): Promise<void> {
     state = { ...state, open: true, loading: true, error: null };
-    await deps.dispatch({
-      Execute: {
-        id: "file.multi_rename.preview",
-        args: rulesArgs(state.rules),
-      },
-    });
+    const gen = ++fetchGeneration;
+    try {
+      await deps.dispatch({
+        Execute: {
+          id: "file.multi_rename.preview",
+          args: rulesArgs(state.rules),
+        },
+      });
+    } catch (err) {
+      // Core refuses rules it cannot preview (an invalid regex): say why
+      // inline and drop the stale rows so Apply cannot run on old rules.
+      if (gen !== fetchGeneration) return;
+      state = {
+        ...emptySnapshot(state.rules),
+        open: state.open,
+        jobs: state.jobs,
+        error: errorMessage(err),
+      };
+      return;
+    }
     await fetchPreview({ loading: false });
   }
 

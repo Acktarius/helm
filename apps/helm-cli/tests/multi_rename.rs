@@ -102,6 +102,62 @@ fn multi_rename_cli_renames_two_files() {
     );
 }
 
+/// UX-11: `--mask` builds names from `[N]`/`[E]`/`[C]`, then a `--regex`
+/// search rewrites them with a capture group.
+#[test]
+fn multi_rename_cli_mask_and_regex_rename_on_disk() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let alpha = dir.path().join("alpha.txt");
+    let beta = dir.path().join("beta.log");
+    fs::write(&alpha, b"alpha-body").expect("write alpha");
+    fs::write(&beta, b"beta-body").expect("write beta");
+
+    let out = helm_cli()
+        .arg("multi-rename")
+        .arg("--mask=[N]_[C].[E]")
+        .arg("--counter-width=2")
+        .arg("--regex")
+        .arg(r"--search=^([a-z]+)_(\d+)")
+        .arg("--replace=$2-$1")
+        .arg(&alpha)
+        .arg(&beta)
+        .output()
+        .expect("helm-cli multi-rename must spawn");
+    assert!(
+        out.status.success(),
+        "multi-rename must exit 0; stderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(names(dir.path()), set(&["01-alpha.txt", "02-beta.log"]));
+    assert_eq!(
+        fs::read(dir.path().join("01-alpha.txt")).expect("read"),
+        b"alpha-body"
+    );
+}
+
+/// UX-11: an invalid `--regex` pattern is refused and nothing is renamed.
+#[test]
+fn multi_rename_cli_refuses_an_invalid_regex() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let alpha = dir.path().join("alpha.txt");
+    fs::write(&alpha, b"alpha-body").expect("write alpha");
+
+    let out = helm_cli()
+        .arg("multi-rename")
+        .arg("--regex")
+        .arg("--search=(")
+        .arg(&alpha)
+        .output()
+        .expect("helm-cli multi-rename must spawn");
+    assert!(!out.status.success(), "an invalid pattern must fail");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("regular expression"),
+        "stderr names the problem: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(names(dir.path()), set(&["alpha.txt"]));
+}
+
 /// Workspace exec apply + undo: originals restored with content.
 // Local undo (stash / mutation proofs) needs Linux or Windows NTFS identity; see
 // `LocalProvider::strong_path_geometry`.

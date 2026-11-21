@@ -1,6 +1,7 @@
 /**
- * Ctrl+M multi-rename dialog — rule inputs, before→after preview rows with
- * per-status styling, Apply/Undo with honest disabled reasons, and job
+ * Ctrl+M multi-rename dialog — rename mask with token pills, Search/Replace
+ * with a regex toggle, counter and case, an Old name | New name | Status
+ * preview table with per-status styling, Apply/Undo with honest disabled reasons, and job
  * progress via Query::Jobs (existing jobs surface).
  */
 import {
@@ -22,6 +23,8 @@ import {
   canApply,
   canUndo,
   createMultiRenameController,
+  insertMaskToken,
+  MULTI_RENAME_MASK_TOKENS,
   multiRenameJobLabel,
   rowStatusClass,
   undoDisabledReason,
@@ -57,7 +60,7 @@ export function MultiRenameOverlay(props: MultiRenameOverlayProps) {
   const [tick, setTick] = createSignal(0);
   const [busy, setBusy] = createSignal(false);
   let dialogRef: HTMLDialogElement | undefined;
-  let searchInputRef: HTMLInputElement | undefined;
+  let maskInputRef: HTMLInputElement | undefined;
 
   const snap: Accessor<MultiRenameSnapshot> = createMemo(() => {
     tick();
@@ -69,7 +72,7 @@ export function MultiRenameOverlay(props: MultiRenameOverlayProps) {
     if (props.resumeOnMount) {
       void run(() => controller.refresh());
     }
-    queueMicrotask(() => searchInputRef?.focus());
+    queueMicrotask(() => maskInputRef?.focus());
   });
 
   onCleanup(() => {
@@ -96,6 +99,33 @@ export function MultiRenameOverlay(props: MultiRenameOverlayProps) {
 
   function onRuleInput() {
     void run(() => controller.preview());
+  }
+
+  function setMask(value: string) {
+    controller.setRules({ mask: value });
+    setTick((n) => n + 1);
+    onRuleInput();
+  }
+
+  /** Pill click: put the token at the mask's caret, keep typing there. */
+  function insertToken(token: string) {
+    const input = maskInputRef;
+    const next = insertMaskToken(
+      rules().mask,
+      token,
+      input?.selectionStart ?? null,
+      input?.selectionEnd ?? null,
+    );
+    if (input) input.value = next.value;
+    setMask(next.value);
+    input?.focus();
+    input?.setSelectionRange(next.caret, next.caret);
+  }
+
+  function setRegex(value: boolean) {
+    controller.setRules({ regex: value });
+    setTick((n) => n + 1);
+    onRuleInput();
   }
 
   function setSearch(value: string) {
@@ -234,29 +264,79 @@ export function MultiRenameOverlay(props: MultiRenameOverlayProps) {
             if (applyEnabled()) void onApply();
           }}
         >
-          <label class="shell-overlay__hint" for="multi-rename-search">
-            Search
+          <label class="shell-overlay__hint" for="multi-rename-mask">
+            Rename mask
           </label>
           <input
-            id="multi-rename-search"
-            ref={searchInputRef}
+            id="multi-rename-mask"
+            ref={maskInputRef}
             class="shell-overlay__filter"
             type="text"
-            value={rules().search}
-            data-testid="multi-rename-search"
-            onInput={(e) => setSearch(e.currentTarget.value)}
+            placeholder="[N].[E]"
+            value={rules().mask}
+            data-testid="multi-rename-mask"
+            spellcheck={false}
+            autocomplete="off"
+            onInput={(e) => setMask(e.currentTarget.value)}
           />
-          <label class="shell-overlay__hint" for="multi-rename-replace">
-            Replace
-          </label>
-          <input
-            id="multi-rename-replace"
-            class="shell-overlay__filter"
-            type="text"
-            value={rules().replace}
-            data-testid="multi-rename-replace"
-            onInput={(e) => setReplace(e.currentTarget.value)}
-          />
+          <div class="multi-rename-tokens" role="group" aria-label="Insert into mask">
+            <For each={MULTI_RENAME_MASK_TOKENS}>
+              {(entry) => (
+                <button
+                  type="button"
+                  class="multi-rename-token"
+                  data-testid={`multi-rename-token-${entry.token.slice(1, -1)}`}
+                  title={`Insert ${entry.token} (${entry.label.toLowerCase()})`}
+                  // Keep the mask's caret: the click must not take focus first.
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => insertToken(entry.token)}
+                >
+                  <code>{entry.token}</code> {entry.label}
+                </button>
+              )}
+            </For>
+            <span class="shell-overlay__hint">
+              Empty keeps each name; [C] also works in Replace.
+            </span>
+          </div>
+          <div class="multi-rename-search">
+            <label class="shell-overlay__hint" for="multi-rename-search">
+              Search
+            </label>
+            <input
+              id="multi-rename-search"
+              class="shell-overlay__filter"
+              type="text"
+              value={rules().search}
+              data-testid="multi-rename-search"
+              spellcheck={false}
+              autocomplete="off"
+              onInput={(e) => setSearch(e.currentTarget.value)}
+            />
+            <label class="multi-rename-regex">
+              <input
+                type="checkbox"
+                checked={rules().regex}
+                data-testid="multi-rename-regex"
+                onChange={(e) => setRegex(e.currentTarget.checked)}
+              />
+              Regex
+            </label>
+            <label class="shell-overlay__hint" for="multi-rename-replace">
+              Replace
+            </label>
+            <input
+              id="multi-rename-replace"
+              class="shell-overlay__filter"
+              type="text"
+              value={rules().replace}
+              data-testid="multi-rename-replace"
+              spellcheck={false}
+              autocomplete="off"
+              placeholder={rules().regex ? "$1, ${name}, [C]" : "[C] for the counter"}
+              onInput={(e) => setReplace(e.currentTarget.value)}
+            />
+          </div>
           <div class="multi-rename-counters">
             <label class="shell-overlay__hint" for="multi-rename-counter-start">
               Start
@@ -323,47 +403,49 @@ export function MultiRenameOverlay(props: MultiRenameOverlayProps) {
         </Show>
 
         <Show when={snap().rows.length > 0}>
-          <ul
-            class="shell-overlay__list"
-            role="listbox"
-            data-testid="multi-rename-rows"
-          >
-            <For each={snap().rows}>
-              {(row, index) => (
-                <li
-                  class={`shell-overlay__row ${rowStatusClass(row.status)}`}
-                  role="option"
-                  aria-selected={false}
-                  data-testid={`multi-rename-row-${index()}`}
-                  data-status={row.status}
-                >
-                  <span class="shell-overlay__row-main">
-                    <span
-                      class="shell-overlay__row-title multi-rename-row__before"
-                      data-testid={`multi-rename-before-${index()}`}
+          <div class="multi-rename-preview">
+            <table class="multi-rename-table" data-testid="multi-rename-rows">
+              <thead>
+                <tr>
+                  <th scope="col">Old name</th>
+                  <th scope="col">New name</th>
+                  <th scope="col">Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                <For each={snap().rows}>
+                  {(row, index) => (
+                    <tr
+                      class={rowStatusClass(row.status)}
+                      data-testid={`multi-rename-row-${index()}`}
+                      data-status={row.status}
                     >
-                      {row.source}
-                    </span>
-                    <span class="multi-rename-row__arrow" aria-hidden="true">
-                      →
-                    </span>
-                    <span
-                      class="shell-overlay__row-meta multi-rename-row__after"
-                      data-testid={`multi-rename-after-${index()}`}
-                    >
-                      {row.destination}
-                    </span>
-                  </span>
-                  <span
-                    class="shell-overlay__row-id"
-                    data-testid={`multi-rename-status-${index()}`}
-                  >
-                    {row.status}
-                  </span>
-                </li>
-              )}
-            </For>
-          </ul>
+                      <td
+                        class="multi-rename-row__before"
+                        data-testid={`multi-rename-before-${index()}`}
+                        title={row.source}
+                      >
+                        {row.source}
+                      </td>
+                      <td
+                        class="multi-rename-row__after"
+                        data-testid={`multi-rename-after-${index()}`}
+                        title={row.destination}
+                      >
+                        {row.destination}
+                      </td>
+                      <td
+                        class="multi-rename-row__status"
+                        data-testid={`multi-rename-status-${index()}`}
+                      >
+                        {row.status}
+                      </td>
+                    </tr>
+                  )}
+                </For>
+              </tbody>
+            </table>
+          </div>
         </Show>
 
         <p

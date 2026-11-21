@@ -1991,12 +1991,22 @@ pub enum CaseArg {
 /// (no fixed args) can dispatch preview without a dialog.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct MultiRenameArgs {
-    /// Literal substring to find in each basename.
+    /// Rename mask building each new name: `[N]` old name without
+    /// extension, `[E]` extension, `[C]` counter, other text literal (for
+    /// example `[N]_[C].[E]`). Empty (the default) keeps the old name.
+    #[serde(default)]
+    pub mask: String,
+    /// Substring (or, with `regex`, regular expression) to find in each
+    /// masked name.
     #[serde(default)]
     pub search: String,
-    /// Replacement template; may contain `[C]` for the counter.
+    /// Replacement template; may contain `[C]` for the counter, and `$1` /
+    /// `${name}` capture references when `regex` is set.
     #[serde(default)]
     pub replace: String,
+    /// Treat `search` as a regular expression (default false: literal).
+    #[serde(default)]
+    pub regex: bool,
     /// Counter start value (default 1).
     #[serde(default = "default_counter_start")]
     pub counter_start: u64,
@@ -2014,8 +2024,10 @@ pub struct MultiRenameArgs {
 impl Default for MultiRenameArgs {
     fn default() -> Self {
         Self {
+            mask: String::new(),
             search: String::new(),
             replace: String::new(),
+            regex: false,
             counter_start: default_counter_start(),
             counter_step: default_counter_step(),
             counter_width: default_counter_width(),
@@ -2043,9 +2055,13 @@ impl<'de> Deserialize<'de> for MultiRenameArgs {
         #[derive(Deserialize)]
         struct Raw {
             #[serde(default)]
+            mask: String,
+            #[serde(default)]
             search: String,
             #[serde(default)]
             replace: String,
+            #[serde(default)]
+            regex: bool,
             #[serde(default = "default_counter_start")]
             counter_start: u64,
             #[serde(default = "default_counter_step")]
@@ -2056,17 +2072,66 @@ impl<'de> Deserialize<'de> for MultiRenameArgs {
             case: CaseArg,
         }
         let raw = Option::<Raw>::deserialize(deserializer)?;
+        // Refuse an uncompilable pattern at the argument check, so the
+        // caller learns why instead of seeing every row marked invalid.
+        if let Some(r) = raw.as_ref().filter(|r| r.regex && !r.search.is_empty()) {
+            regex::Regex::new(&r.search).map_err(|err| {
+                serde::de::Error::custom(format!("search is not a valid regular expression: {err}"))
+            })?;
+        }
         Ok(match raw {
             None => Self::default(),
             Some(r) => Self {
+                mask: r.mask,
                 search: r.search,
                 replace: r.replace,
+                regex: r.regex,
                 counter_start: r.counter_start,
                 counter_step: r.counter_step,
                 counter_width: r.counter_width,
                 case: r.case,
             },
         })
+    }
+}
+
+#[cfg(test)]
+mod multi_rename_args_tests {
+    use super::*;
+
+    /// UX-11: mask and regex are additive; old callers keep literal search.
+    #[test]
+    fn mask_and_regex_default_off_and_round_trip() {
+        let old: MultiRenameArgs =
+            serde_json::from_value(serde_json::json!({ "search": "a", "replace": "b" }))
+                .expect("pre-mask args still decode");
+        assert_eq!(old.mask, "");
+        assert!(!old.regex);
+        let null: MultiRenameArgs =
+            serde_json::from_value(serde_json::Value::Null).expect("null decodes");
+        assert_eq!(null, MultiRenameArgs::default());
+        let args: MultiRenameArgs = serde_json::from_value(serde_json::json!({
+            "mask": "[N]_[C].[E]", "search": "^(a)", "replace": "$1", "regex": true
+        }))
+        .expect("mask + regex decode");
+        assert_eq!(args.mask, "[N]_[C].[E]");
+        assert!(args.regex);
+    }
+
+    #[test]
+    fn an_uncompilable_regex_is_refused_with_its_reason() {
+        let err = serde_json::from_value::<MultiRenameArgs>(
+            serde_json::json!({ "search": "(", "regex": true }),
+        )
+        .expect_err("an unclosed group is not a valid pattern");
+        assert!(
+            err.to_string().contains("not a valid regular expression"),
+            "{err}"
+        );
+        // The same text is a fine literal search.
+        assert!(
+            serde_json::from_value::<MultiRenameArgs>(serde_json::json!({ "search": "(" })).is_ok()
+        );
     }
 }
 
