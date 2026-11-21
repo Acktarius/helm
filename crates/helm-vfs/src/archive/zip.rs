@@ -186,16 +186,16 @@ impl VfsProvider for ZipArchiveProvider {
                 path: path.display(),
             });
         }
-        let mut file = match archive.by_name(&key) {
+        let mut file = match open_entry_by_name(&mut archive, &key) {
             Ok(f) => f,
-            Err(ZipError::FileNotFound) => {
+            Err(VfsError::NotFound { .. }) => {
                 return Err(VfsError::NotFound {
                     path: path.display(),
                 });
             }
-            Err(err) => return Err(map_zip_error(&err, &path.display())),
+            Err(err) => return Err(err),
         };
-        if file.is_dir() {
+        if is_dir_name(&member_name(&file)) {
             return Err(VfsError::IsADirectory {
                 path: path.display(),
             });
@@ -547,20 +547,20 @@ fn apply_edit<R: Read + std::io::Seek, W: Write + std::io::Seek>(
             // Re-add renamed entries from a second pass over a fresh view —
             // we already skipped them; re-open names from the skip set by
             // reading indices we still need. Simpler: gather rename pairs first.
-            let mut renames: Vec<(String, String)> = Vec::new();
+            let mut renames: Vec<(usize, String)> = Vec::new();
             for i in 0..src.len() {
                 let file = open_entry(src, i)?;
-                let name = file.name().to_owned();
+                let name = member_name(&file);
                 if name == from {
-                    renames.push((name.clone(), to.to_owned()));
+                    renames.push((i, to.to_owned()));
                 } else if name == from_dir {
-                    renames.push((name.clone(), to_dir.clone()));
+                    renames.push((i, to_dir.clone()));
                 } else if let Some(rest) = name.strip_prefix(&from_dir) {
-                    renames.push((name.clone(), format!("{to_dir}{rest}")));
+                    renames.push((i, format!("{to_dir}{rest}")));
                 }
             }
-            for (old_name, new_name) in renames {
-                let file = open_entry_by_name(src, &old_name)?;
+            for (index, new_name) in renames {
+                let file = open_entry(src, index)?;
                 if file.encrypted() {
                     return Err(VfsError::Unsupported { op: "rename" });
                 }
@@ -579,14 +579,14 @@ where
     W: Write + std::io::Seek,
     F: Fn(&str) -> bool,
 {
-    let names: Vec<String> = (0..src.len())
-        .filter_map(|i| open_entry(src, i).ok().map(|f| f.name().to_owned()))
-        .collect();
-    for name in names {
+    for index in 0..src.len() {
+        let Ok(file) = open_entry(src, index) else {
+            continue;
+        };
+        let name = member_name(&file);
         if skip(&name) {
             continue;
         }
-        let file = open_entry_by_name(src, &name)?;
         writer
             .raw_copy_file(file)
             .map_err(|err| map_zip_error(&err, &name))?;
@@ -596,8 +596,15 @@ where
 
 #[derive(Clone, Copy)]
 enum ChildKind {
-    Dir,
-    File { size: u64 },
+    /// `mtime` is known only when the archive has an explicit entry for the
+    /// directory itself; implied parents (`docs/` from `docs/guide.md`) have none.
+    Dir {
+        mtime: Option<i64>,
+    },
+    File {
+        size: u64,
+        mtime: Option<i64>,
+    },
 }
 
 fn list_entries<R: Read + std::io::Seek>(
@@ -627,7 +634,7 @@ fn list_entries<R: Read + std::io::Seek>(
     let mut children: BTreeMap<String, ChildKind> = BTreeMap::new();
     for i in 0..archive.len() {
         let file = open_entry(archive, i)?;
-        let name = file.name().to_owned();
+        let name = member_name(&file);
         let rest = if prefix_slash.is_empty() {
             name.as_str()
         } else if let Some(r) = name.strip_prefix(&prefix_slash) {
@@ -638,18 +645,21 @@ fn list_entries<R: Read + std::io::Seek>(
         if rest.is_empty() {
             continue;
         }
-        let Some((child, kind)) = child_from_rest(rest, file.is_dir(), file.size()) else {
+        let Some((child, kind)) =
+            child_from_rest(rest, is_dir_name(&name), file.size(), member_mtime(&file))
+        else {
             continue;
         };
-        match children.get(child) {
-            Some(ChildKind::Dir) => {}
-            Some(ChildKind::File { .. }) if matches!(kind, ChildKind::Dir) => {
-                children.insert(child.to_owned(), ChildKind::Dir);
-            }
-            None => {
+        match (children.get(child), kind) {
+            // An explicit directory entry supplies the mtime an implied one lacks.
+            (Some(ChildKind::Dir { mtime: None }), ChildKind::Dir { mtime: Some(_) }) => {
                 children.insert(child.to_owned(), kind);
             }
-            Some(ChildKind::File { .. }) => {}
+            (Some(ChildKind::Dir { .. }), _) => {}
+            (Some(ChildKind::File { .. }), ChildKind::Dir { .. }) | (None, _) => {
+                children.insert(child.to_owned(), kind);
+            }
+            (Some(ChildKind::File { .. }), ChildKind::File { .. }) => {}
         }
     }
 
@@ -658,19 +668,19 @@ fn list_entries<R: Read + std::io::Seek>(
         .map(|(name, kind)| DirEntry {
             name: VfsName::from(name.as_str()),
             metadata: match kind {
-                ChildKind::Dir => Metadata {
+                ChildKind::Dir { mtime } => Metadata {
                     object_identity: None,
                     file_type: FileType::Dir,
                     is_hidden: name.starts_with('.'),
                     size: 0,
-                    mtime: None,
+                    mtime,
                 },
-                ChildKind::File { size } => Metadata {
+                ChildKind::File { size, mtime } => Metadata {
                     object_identity: None,
                     file_type: FileType::File,
                     is_hidden: name.starts_with('.'),
                     size,
-                    mtime: None,
+                    mtime,
                 },
             },
         })
@@ -680,18 +690,26 @@ fn list_entries<R: Read + std::io::Seek>(
 /// Map a zip-relative remainder under the listed directory to one child name.
 ///
 /// `photos/` → dir `photos`; `photos/a.jpg` → dir `photos`; `a.jpg` → file.
-fn child_from_rest(rest: &str, entry_is_dir: bool, size: u64) -> Option<(&str, ChildKind)> {
-    if let Some((first, rem)) = rest.split_once('/') {
-        if first.is_empty() {
-            return None;
-        }
-        let _ = rem;
-        Some((first, ChildKind::Dir))
-    } else if entry_is_dir {
-        Some((rest.trim_end_matches('/'), ChildKind::Dir))
-    } else {
-        Some((rest, ChildKind::File { size }))
+///
+/// Absolute (`/x`; `\x` after separator normalization) and dot (`.`, `..`)
+/// first segments are dropped, so a hostile member never surfaces a child
+/// that would escape or alias the listed directory.
+fn child_from_rest(
+    rest: &str,
+    entry_is_dir: bool,
+    size: u64,
+    mtime: Option<i64>,
+) -> Option<(&str, ChildKind)> {
+    let (child, kind) = match rest.split_once('/') {
+        Some((first, "")) => (first, ChildKind::Dir { mtime }),
+        Some((first, _)) => (first, ChildKind::Dir { mtime: None }),
+        None if entry_is_dir => (rest, ChildKind::Dir { mtime }),
+        None => (rest, ChildKind::File { size, mtime }),
+    };
+    if matches!(child, "" | "." | "..") {
+        return None;
     }
+    Some((child, kind))
 }
 
 fn lookup_metadata<R: Read + std::io::Seek>(
@@ -713,7 +731,7 @@ fn lookup_metadata<R: Read + std::io::Seek>(
     }
     match open_entry_by_name(archive, key) {
         Ok(file) => {
-            if file.is_dir() {
+            if is_dir_name(&member_name(&file)) {
                 return Ok(Metadata {
                     object_identity: None,
                     file_type: FileType::Dir,
@@ -733,7 +751,7 @@ fn lookup_metadata<R: Read + std::io::Seek>(
                     .last()
                     .is_some_and(|n| n.display().starts_with('.')),
                 size: file.size(),
-                mtime: None,
+                mtime: member_mtime(&file),
             })
         }
         Err(VfsError::NotFound { .. }) => Err(VfsError::NotFound {
@@ -758,12 +776,82 @@ fn open_entry_by_name<'a, R: Read + std::io::Seek>(
     archive: &'a mut ZipArchive<R>,
     name: &str,
 ) -> Result<zip::read::ZipFile<'a, R>> {
-    let index = archive
-        .index_for_name(name)
-        .ok_or_else(|| VfsError::NotFound {
-            path: format!("/{name}"),
-        })?;
+    let index = match archive.index_for_name(name) {
+        Some(index) => index,
+        // Members written with `\` separators are matched by normalized name.
+        None => (0..archive.len())
+            .find(|&i| open_entry(archive, i).is_ok_and(|f| member_name(&f) == name))
+            .ok_or_else(|| VfsError::NotFound {
+                path: format!("/{name}"),
+            })?,
+    };
     open_entry(archive, index)
+}
+
+/// Member name with `\` separators normalized to `/`.
+///
+/// Windows tools (PowerShell `Compress-Archive` on Windows PowerShell 5.1,
+/// .NET Framework `ZipFile` before 4.6.1) write `docs\guide.md` although the
+/// ZIP spec mandates `/`. Normalizing at the one place names enter the
+/// provider gives those archives the same hierarchy, lookup and traversal
+/// guards as spec-conforming ones. `\` is not a legal name character on
+/// Windows, so no real member name is lost.
+fn member_name<R: Read>(file: &zip::read::ZipFile<'_, R>) -> String {
+    file.name().replace('\\', "/")
+}
+
+/// Whether a (normalized) member name denotes a directory entry.
+fn is_dir_name(name: &str) -> bool {
+    name.ends_with('/')
+}
+
+/// Modification time of a member as Unix epoch seconds.
+///
+/// Prefers the UTC timestamps of the extended-timestamp (`UT`) or NTFS extra
+/// fields. Otherwise falls back to the MS-DOS date/time every entry carries.
+/// That is a wall-clock time with no zone, so it is read as if it were UTC:
+/// the listing shows the stored digits shifted by the viewer's UTC offset
+/// rather than guessing the zone of the machine that packed the archive.
+fn member_mtime<R: Read>(file: &zip::read::ZipFile<'_, R>) -> Option<i64> {
+    for field in file.extra_data_fields() {
+        match field {
+            zip::extra_fields::ExtraField::ExtendedTimestamp(ts) => {
+                if let Some(secs) = ts.mod_time() {
+                    return Some(i64::from(secs));
+                }
+            }
+            zip::extra_fields::ExtraField::Ntfs(ntfs) => {
+                // FILETIME: 100 ns ticks since 1601-01-01.
+                const FILETIME_TO_UNIX_SECS: i64 = 11_644_473_600;
+                if let Ok(secs) = i64::try_from(ntfs.mtime() / 10_000_000) {
+                    return Some(secs - FILETIME_TO_UNIX_SECS);
+                }
+            }
+        }
+    }
+    let dt = file.last_modified()?;
+    let days = days_from_civil(
+        i64::from(dt.year()),
+        i64::from(dt.month()),
+        i64::from(dt.day()),
+    );
+    Some(
+        days * 86_400
+            + i64::from(dt.hour()) * 3_600
+            + i64::from(dt.minute()) * 60
+            + i64::from(dt.second()),
+    )
+}
+
+/// Days since 1970-01-01 for a proleptic Gregorian civil date.
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
 }
 
 fn dir_exists<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>, key: &str) -> bool {
@@ -772,7 +860,7 @@ fn dir_exists<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>, key: &str) -
         let Ok(file) = open_entry(archive, i) else {
             continue;
         };
-        let name = file.name();
+        let name = member_name(&file);
         if name == dir_name || name.starts_with(&dir_name) {
             return true;
         }
@@ -786,7 +874,7 @@ fn dir_has_children<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>, key: &
         let Ok(file) = open_entry(archive, i) else {
             continue;
         };
-        let name = file.name();
+        let name = member_name(&file);
         if name == dir_name {
             continue;
         }
@@ -799,7 +887,7 @@ fn dir_has_children<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>, key: &
 
 fn file_exists<R: Read + std::io::Seek>(archive: &mut ZipArchive<R>, key: &str) -> bool {
     match open_entry_by_name(archive, key) {
-        Ok(file) => !file.is_dir(),
+        Ok(file) => !is_dir_name(&member_name(&file)),
         Err(_) => false,
     }
 }

@@ -477,3 +477,96 @@ fn implicit_entries_are_normalized_to_one_directory_child() {
     assert_eq!(list_names(&zip, &vp("/node")), vec!["child.txt"]);
     assert_eq!(read_all(&zip, &vp("/node/child.txt")), b"child");
 }
+
+/// UX-06: PowerShell `Compress-Archive` writes `\` separators. Those members
+/// must surface as a navigable hierarchy with modification times, and `..` /
+/// absolute names must stay neutralized exactly as with `/`.
+#[test]
+fn backslash_member_names_form_a_hierarchy_with_mtimes() {
+    // 2024-03-05 14:30:20 (DOS time has 2-second resolution).
+    let stamp = zip::DateTime::from_date_and_time(2024, 3, 5, 14, 30, 20).expect("dos time");
+    let mut cursor = Cursor::new(Vec::new());
+    {
+        let mut writer = ZipWriter::new(&mut cursor);
+        let options = SimpleFileOptions::default()
+            .compression_method(CompressionMethod::Stored)
+            .last_modified_time(stamp);
+        for (name, bytes) in [
+            ("readme.txt", &b"top"[..]),
+            (r"docs\guide.md", b"guide"),
+            (r"docs\deep\note.txt", b"note"),
+            (r"..\escape.txt", b"evil"),
+            (r"docs\..\..\escape2.txt", b"evil"),
+            (r"\absolute.txt", b"evil"),
+        ] {
+            writer.start_file(name, options).expect("start member");
+            writer.write_all(bytes).expect("member bytes");
+        }
+        writer.finish().expect("finish zip");
+    }
+    let parent = Arc::new(
+        FakeVfs::builder()
+            .dir("/data")
+            .file_with_content("/data/win.zip", cursor.into_inner())
+            .build(),
+    );
+    let zip = ZipArchiveProvider::new(
+        Arc::clone(&parent) as Arc<dyn VfsProvider + Send + Sync>,
+        vp("/data/win.zip"),
+    );
+    let expected_mtime = 1_709_649_020; // 2024-03-05T14:30:20Z
+
+    let root = zip
+        .list(&vp("/"), ListOptions::default())
+        .expect("root list")
+        .map(|entry| entry.expect("entry"))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        root.iter()
+            .map(|entry| entry.name.display())
+            .collect::<Vec<_>>(),
+        vec!["docs", "readme.txt"],
+        r"`\` names nest; `..` and absolute names are dropped"
+    );
+    assert_eq!(root[0].metadata.file_type, FileType::Dir);
+    assert_eq!(root[1].metadata.mtime, Some(expected_mtime));
+
+    let docs = zip
+        .list(&vp("/docs"), ListOptions::default())
+        .expect("docs list")
+        .map(|entry| entry.expect("entry"))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        docs.iter()
+            .map(|entry| entry.name.display())
+            .collect::<Vec<_>>(),
+        vec!["deep", "guide.md"]
+    );
+    assert_eq!(docs[0].metadata.file_type, FileType::Dir);
+    assert_eq!(docs[1].metadata.file_type, FileType::File);
+    assert_eq!(docs[1].metadata.mtime, Some(expected_mtime));
+    assert_eq!(list_names(&zip, &vp("/docs/deep")), vec!["note.txt"]);
+
+    assert_eq!(read_all(&zip, &vp("/docs/guide.md")), b"guide");
+    let meta = zip
+        .metadata(&vp("/docs/guide.md"))
+        .expect("member metadata");
+    assert_eq!(meta.file_type, FileType::File);
+    assert_eq!(meta.mtime, Some(expected_mtime));
+    assert_eq!(
+        zip.metadata(&vp("/docs")).expect("implied dir").file_type,
+        FileType::Dir
+    );
+
+    // Mutations address the normalized name too.
+    zip.rename(
+        &vp("/docs/guide.md"),
+        &vp("/docs/manual.md"),
+        RenameOptions::default(),
+    )
+    .expect("rename backslash member");
+    assert_eq!(list_names(&zip, &vp("/docs")), vec!["deep", "manual.md"]);
+    zip.delete(&vp("/docs/deep"), DeleteMode::Recursive)
+        .expect("delete backslash dir");
+    assert_eq!(list_names(&zip, &vp("/docs")), vec!["manual.md"]);
+}

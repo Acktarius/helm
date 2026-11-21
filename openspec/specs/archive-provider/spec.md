@@ -25,6 +25,11 @@ TBD - created by archiving change phase-4-archives-as-directories. Update Purpos
 - **WHEN** a zip provider is opened over a fixture containing `photos/a.jpg`
 - **THEN** listing the archive root and `photos/` yields those entries and reading `photos/a.jpg` returns the member bytes
 
+#### Scenario: Zip members written with backslash separators nest
+- **WHEN** a zip provider is opened over an archive whose member names use `\` separators (e.g. `docs\guide.md`, as PowerShell `Compress-Archive` writes them)
+- **THEN** `\` is treated as `/`: the root lists a `docs` directory containing `guide.md`, implied parent directories are synthesized, and members named with `..` or a leading separator are not listed
+- **AND** listed zip members carry a modification time: the extended-timestamp or NTFS extra field when present, otherwise the zone-less MS-DOS date/time read as UTC
+
 #### Scenario: Watch is unsupported
 - **WHEN** `watch` is called on an archive provider
 - **THEN** the call returns `VfsError::Unsupported` and capabilities report `watch: false`
