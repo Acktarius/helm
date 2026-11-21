@@ -2201,6 +2201,13 @@ body {
   padding: 0 var(--row-padding-x);
   border-radius: var(--radius-sm);
   font-size: var(--text-xs);
+  /* UX-18: every text cell truncates with `overflow: hidden`, which clips at
+     the cell's line box. At the inherited `--line-tight` that box (15.6px)
+     was shorter than the UI font's ascent + descent, so `g p q y` lost their
+     tails. 1.4 clears the font's content area and still fits the shortest
+     (compact, 22px) row; the row's own height is inline, so no geometry
+     moves. `scripts/check-row-text.mjs` measures it in a browser. */
+  line-height: 1.4;
   white-space: nowrap;
   /* The hairline between rows, as PAINT. Not `border-bottom`: the virtualizer
      gives each row an inline `height` from `--row-height` and computes the
