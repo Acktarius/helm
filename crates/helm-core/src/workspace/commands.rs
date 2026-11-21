@@ -1674,7 +1674,12 @@ impl Workspace {
                 cursor_epoch,
                 args.generation,
                 args.source_id,
-                args.entry_token.as_deref(),
+                // UX-08: the inline rename follows its captured object.
+                args.entry_token
+                    .as_deref()
+                    .map_or(crate::session::CapturedToken::Absent, |token| {
+                        crate::session::CapturedToken::Follow(token)
+                    }),
             )?;
             let mut from = self.active_tab_path()?;
             from.push(row.raw_name);

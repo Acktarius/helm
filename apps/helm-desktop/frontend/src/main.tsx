@@ -3093,8 +3093,10 @@ function App(props: AppProps) {
     }
     if (row === undefined) return;
     if (row == null) {
-      const outcome = reconcilePaneRename(draft, null, false);
-      setRenameDraft(outcome.draft);
+      // Nothing at the captured index any more — but the object may only
+      // have moved (UX-08: rows shift when siblings arrive or leave). Core
+      // follows the captured token; only its "not found" parks the draft.
+      void confirmRenameContinuity(draft, null);
       return;
     }
     // Synchronous decision first, so a row that provably cannot be the captured
@@ -3143,8 +3145,10 @@ function App(props: AppProps) {
    * compares it with the one the draft captured. `sameCapturedRenameTarget` is
    * the whole decision — a matching basename is never enough.
    */
-  async function confirmRenameContinuity(draft: PaneRenameDraft, row: RenameTarget) {
+  async function confirmRenameContinuity(draft: PaneRenameDraft, reported: RenameTarget | null) {
     const token = draft.target.entry_token;
+    // No reported row: ask about the captured position itself.
+    const row = reported ?? draft.target;
     let answer: PaneRenameContinuity = {
       resolved: false,
       pane: row.pane,
@@ -3153,6 +3157,7 @@ function App(props: AppProps) {
       source_id: row.source_id,
       name: row.name,
       entry_token: "",
+      index: row.index,
     };
     try {
       const result = await query({
@@ -3176,23 +3181,38 @@ function App(props: AppProps) {
           source_id: identity.source_id,
           name: identity.name,
           entry_token: identity.entry_token,
+          index: identity.index ?? row.index,
         };
       }
     } catch {
-      answer = {
-        resolved: false,
-        pane: row.pane,
-        tab: row.tab,
-        generation: row.generation,
-        source_id: row.source_id,
-        name: row.name,
-        entry_token: "",
-      };
+      // `answer` keeps its unresolved default.
     }
     const current = renameDraft();
     // Nothing to reconcile if the draft moved on while core was answering.
     if (current == null || current !== draft || current.state !== "live") return;
-    const outcome = reconcilePaneRename(current, row, sameCapturedRenameTarget(current, answer));
+    const confirmed = sameCapturedRenameTarget(current, answer);
+    // Already attached exactly there: writing the draft again would only
+    // re-run the reconciliation effect against the same (older) pane report
+    // and ask core the same question again.
+    if (
+      confirmed &&
+      current.target.index === answer.index &&
+      current.target.generation === answer.generation &&
+      current.target.entry_token === answer.entry_token
+    ) {
+      return;
+    }
+    // Reattach to where core found the OBJECT — its index, generation and
+    // token — never to whatever row the pane reported at the old index.
+    const located: RenameTarget | null = confirmed
+      ? {
+          ...current.target,
+          index: answer.index,
+          generation: answer.generation,
+          entry_token: answer.entry_token,
+        }
+      : reported;
+    const outcome = reconcilePaneRename(current, located, confirmed);
     setRenameDraft(outcome.draft);
   }
 

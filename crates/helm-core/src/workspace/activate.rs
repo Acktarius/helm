@@ -142,7 +142,7 @@ impl Workspace {
             cursor_epoch,
             args.generation,
             args.source_id,
-            None,
+            crate::session::CapturedToken::Absent,
         )?;
         let side = self.active_side();
         let tab = self.column_mut(side).active_mut();

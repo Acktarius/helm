@@ -642,3 +642,98 @@ fn an_unchanged_name_answers_without_a_job() {
         "an unchanged name writes nothing"
     );
 }
+
+/// UX-08 regression: Shift+F4 creates a sibling, Shift+F6 opens the inline
+/// rename on `beta.txt`, then the sibling's watch arrival lands. The arrival
+/// sorts before `beta.txt`, so it shifts the captured index and bumps the
+/// listing generation — but `beta.txt` itself is unchanged, so the captured
+/// object token must still validate (at its new index) and the rename
+/// submitted with the pre-arrival identity must rename `beta.txt`, not
+/// refuse as stale or touch the row that slid into the old index.
+#[test]
+fn a_sibling_arrival_keeps_the_captured_rename_target_valid() {
+    let mut panel = Panel::open();
+    panel.focus("alpha.txt");
+    let before = panel.window(PaneSide::Left);
+    let index = panel.index_of("beta.txt");
+    let token = before.rows[index as usize]
+        .entry_token
+        .clone()
+        .expect("listing rows carry an object token");
+    let tab = panel.tab(PaneSide::Left);
+    let captured = json!({
+        "index": index,
+        "generation": before.generation,
+        "source_id": before.source_id,
+        "pane": "left",
+        "tab": tab,
+        "entry_token": token,
+    });
+
+    // The sibling arrives through the provider's watch, as a create does.
+    let mut handle = panel
+        .vfs
+        .write(&vp("/left/aardvark.txt"), helm_vfs::WriteOptions::default())
+        .expect("create sibling");
+    handle.write_all(b"new").expect("sibling bytes");
+    handle.finish().expect("publish sibling");
+    panel
+        .vfs
+        .watch_script(&vp(LEFT))
+        .emit(helm_vfs::WatchEvent {
+            path: vp("/left/aardvark.txt"),
+            kind: helm_vfs::WatchEventKind::Created,
+        });
+    until("the sibling arrival to land in the left listing", || {
+        panel
+            .window(PaneSide::Left)
+            .rows
+            .iter()
+            .any(|row| row.name == "aardvark.txt")
+    });
+    let moved_to = panel.index_of("beta.txt");
+    assert_eq!(
+        moved_to,
+        index + 1,
+        "the arrival shifted beta.txt down one row"
+    );
+
+    let answer = panel.ask(Query::RenameTargetValidate {
+        tab,
+        index,
+        generation: before.generation,
+        source_id: before.source_id,
+        entry_token: token.clone(),
+    });
+    let QueryResult::RenameTarget(identity) = answer else {
+        panic!("expected RenameTarget, got {answer:?}");
+    };
+    assert!(
+        identity.same_object,
+        "unchanged row must stay valid: {identity:?}"
+    );
+    assert_eq!(
+        identity.index, moved_to,
+        "the answer names the row's new index"
+    );
+    assert_eq!(identity.name, "beta.txt");
+    assert_eq!(identity.entry_token, token);
+
+    let mut args = captured;
+    args["name"] = Value::from("beta.renamed");
+    panel
+        .exec("file.rename", args)
+        .expect("the captured target is still the same object");
+    panel.settle();
+    assert_eq!(
+        panel.names(LEFT),
+        vec![
+            "aardvark.txt",
+            "alpha.txt",
+            "beta.renamed",
+            "gamma.log",
+            "nested"
+        ],
+        "the captured row was renamed; the row that slid into its index was not"
+    );
+}

@@ -53,6 +53,7 @@ function coreAnswer(
       source_id: draft.target.source_id,
       name: draft.target.name,
       entry_token: "",
+      index: draft.target.index,
       ...overrides,
     };
   }
@@ -61,6 +62,7 @@ function coreAnswer(
     pane: row.pane,
     tab: row.tab,
     name: row.name,
+    index: row.index,
     // The same object, re-read under a newer listing generation.
     generation: row.generation,
     source_id: row.source_id,
@@ -91,6 +93,23 @@ describe("refresh reconciliation", () => {
     expect(outcome.draft.target.generation).toBe(57);
     expect(outcome.draft.target.source_id).toBe(8);
     expect(outcome.draft.target.entry_token).toBe(refreshed.entry_token);
+  });
+
+  it("follows the same object to its new index when a sibling arrival shifts rows (UX-08)", () => {
+    const draft = liveDraft();
+    // A sibling sorted before invoice.pdf arrived: core found the captured
+    // token one row further down under the new generation.
+    const located = target({ index: 3, generation: 58 });
+    const answer = coreAnswer(draft, located);
+    expect(answer.index).toBe(3);
+    const outcome = reconcilePaneRename(draft, located, sameCapturedRenameTarget(draft, answer));
+
+    expect(outcome.action).toBe("keep");
+    expect(outcome.draft.state).toBe("live");
+    expect(outcome.draft.target.index).toBe(3);
+    expect(outcome.draft.target.generation).toBe(58);
+    expect(outcome.draft.target.entry_token).toBe(draft.target.entry_token);
+    expect(outcome.draft.text).toBe("invoice.pdf");
   });
 
   it("suspends with a reason when the row is gone from the listing", () => {

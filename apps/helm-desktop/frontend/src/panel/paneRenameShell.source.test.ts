@@ -236,3 +236,22 @@ describe("one draft per workspace, by value", () => {
     expect(applyPaneRenameKey(submitted.draft, enter).command).toBeNull();
   });
 });
+
+describe("UX-08: a sibling arrival never strands the draft", () => {
+  it("asks core about an empty captured index instead of parking the draft as missing", () => {
+    const compact = shell.replace(/\s+/g, "");
+    expect(compact).toContain("voidconfirmRenameContinuity(draft,null);");
+    expect(compact).not.toContain("reconcilePaneRename(draft,null,false)");
+  });
+
+  it("reattaches to where core found the object, not to the reported row", () => {
+    const confirm = shell.slice(shell.indexOf("async function confirmRenameContinuity"));
+    const compact = confirm.replace(/\s+/g, "");
+    expect(compact).toContain("index:identity.index??row.index");
+    expect(compact).toContain("index:answer.index,generation:answer.generation,entry_token:answer.entry_token");
+    // A confirmation that changes nothing must not re-trigger itself.
+    expect(compact).toContain(
+      "if(confirmed&&current.target.index===answer.index&&current.target.generation===answer.generation&&current.target.entry_token===answer.entry_token){return;}",
+    );
+  });
+});

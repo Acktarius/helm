@@ -20729,6 +20729,13 @@ expression: rendered
           "format": "uint64",
           "minimum": 0.0
         },
+        "index": {
+          "description": "The view index the object sits at now — where a reattached draft must address it. Differs from the queried index when rows moved under the captured object (a sibling arrived or left); echoes the queried index when `same_object` is false.",
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
         "name": {
           "description": "The row's current basename, for copy and accessibility. Never identity.",
           "type": "string"

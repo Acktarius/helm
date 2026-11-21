@@ -373,7 +373,7 @@ impl Workspace {
             cursor_epoch,
             args.generation,
             args.source_id,
-            None,
+            crate::session::CapturedToken::Absent,
         )?;
         self.clear_keyboard_range_session();
         let parent = false;
@@ -491,15 +491,11 @@ impl Workspace {
         let tab = self.find_tab(tab).ok_or(CoreError::UnknownTab(tab.get()))?;
         // Find hits have no parent entry. A directory window's index is a
         // view index, and the parent slot is not a renameable row.
-        let index = if tab.find_view().is_some() {
-            Some(index)
-        } else {
-            ViewShape {
-                has_parent: tab.file()?.has_parent(),
-            }
-            .to_content(index)
+        let shape = ViewShape {
+            has_parent: tab.find_view().is_none() && tab.file()?.has_parent(),
         };
-        let Some(index) = index else {
+        let view_index = index;
+        let Some(index) = shape.to_content(view_index) else {
             let session = tab.file()?.session();
             return Ok(helm_api::RenameTargetIdentity {
                 same_object: false,
@@ -507,12 +503,21 @@ impl Workspace {
                 source_id: session.source_id(),
                 name: String::new(),
                 entry_token: String::new(),
+                index: view_index,
             });
         };
-        Ok(tab
-            .file()?
-            .session()
-            .rename_target_identity(index, generation, source_id, entry_token))
+        let mut identity =
+            tab.file()?
+                .session()
+                .rename_target_identity(index, generation, source_id, entry_token);
+        // The session answers in content indices; the caller addresses rows
+        // by view index (parent entry included).
+        identity.index = if identity.same_object {
+            shape.to_view(identity.index)
+        } else {
+            view_index
+        };
+        Ok(identity)
     }
 
     /// `select.context_release`: the context menu closed without an action

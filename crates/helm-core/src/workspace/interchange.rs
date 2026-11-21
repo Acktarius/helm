@@ -1045,7 +1045,11 @@ impl Workspace {
             0,
             Some(row.generation),
             Some(source_id),
-            row.entry_token.as_deref(),
+            row.entry_token
+                .as_deref()
+                .map_or(crate::session::CapturedToken::Absent, |token| {
+                    crate::session::CapturedToken::AtIndex(token)
+                }),
         )?;
         if !resolved.is_dir {
             return Ok(folder);

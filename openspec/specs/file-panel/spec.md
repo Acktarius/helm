@@ -782,6 +782,11 @@ Opening an inline rename from the cursor SHALL capture its target through the sh
 - **WHEN** the cursor, source, generation or originating pane/tab changes during capture
 - **THEN** the editor does not silently adopt a replacement target
 
+#### Scenario: A sibling arrival keeps an open rename attached
+- **WHEN** an inline rename is open and an unrelated sibling arrives or leaves, shifting rows and bumping the listing generation (for example right after Shift+F4 created a file), or the pane's rendered window has not yet caught up with the captured index
+- **THEN** core's `Query::RenameTargetValidate` follows the captured object token to the row's current index and generation, the editor stays live on that unchanged row, and a submit with the pre-arrival identity plus token renames that same object
+- **AND** only a token no current row carries (a removed or replaced object) parks the draft as missing or changed
+
 ### Requirement: Published breadcrumbs and rows belong to the same listing source
 The desktop SHALL publish a new listing source only with matching bounded pane chrome. A window-only streaming or scroll refresh SHALL NOT reuse chrome from a previous source. Identical-source updates SHALL retain the bounded window-only hot path. Initial reads SHALL retain the complete sorted reveal and truthful count contract.
 

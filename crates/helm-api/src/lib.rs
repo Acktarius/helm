@@ -2451,6 +2451,12 @@ pub struct RenameTargetIdentity {
     pub name: String,
     /// The opaque per-object token. Empty when `same_object` is false.
     pub entry_token: String,
+    /// The view index the object sits at now — where a reattached draft must
+    /// address it. Differs from the queried index when rows moved under the
+    /// captured object (a sibling arrived or left); echoes the queried index
+    /// when `same_object` is false.
+    #[serde(default)]
+    pub index: u64,
 }
 
 /// Known current reachability of a Location or saved connection.
@@ -9356,6 +9362,7 @@ quick_search: None,
                 source_id: 3,
                 name: "readme.md".into(),
                 entry_token: "oid:0000000000000001".into(),
+                index: 2,
             }),
             query_result_connections: QueryResult::Connections(vec![
                 ConnectionInfo {

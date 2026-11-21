@@ -246,11 +246,14 @@ export function reconcilePaneRename(
     // The confirmed row's fresh generation is what a later submit must carry:
     // the captured one has been superseded by the batch that just landed.
     // The token is adopted with it, so a later refresh compares against what
-    // core last proved rather than a token this generation has outgrown.
+    // core last proved rather than a token this generation has outgrown, and
+    // so is the index: a sibling arriving or leaving moves the same object to
+    // another row (UX-08), and the editor follows it there.
     draft: {
       ...draft,
       target: {
         ...draft.target,
+        index: row.index,
         generation: row.generation,
         entry_token: row.entry_token ?? draft.target.entry_token,
       },
@@ -282,6 +285,11 @@ export interface PaneRenameContinuity {
   name: string;
   /** The token core derived for the row now at the captured index. */
   entry_token: string;
+  /**
+   * Where core found the captured object: the captured index, or the row it
+   * moved to when siblings arrived or left (UX-08).
+   */
+  index: number;
 }
 
 /**

@@ -419,6 +419,10 @@ fn a_replacement_that_reuses_the_slot_stamp_is_still_a_different_object() {
 
     // Watch-driven removal first, so the slot is genuinely freed and its
     // generation is observable; then a new object lands at the same path.
+    // The events name the member itself, so the listing really drops the old
+    // object and really adds the replacement (UX-08: the captured token is
+    // followed across generations, so a fixture whose listing still held the
+    // old object would - correctly - validate it).
     let victim = vp("/left/beta.txt");
     let script = panel.watch_script();
     panel
@@ -426,7 +430,7 @@ fn a_replacement_that_reuses_the_slot_stamp_is_still_a_different_object() {
         .delete(&victim, DeleteMode::Single)
         .expect("delete");
     script.emit(helm_vfs::WatchEvent {
-        path: vp(LEFT),
+        path: victim.clone(),
         kind: helm_vfs::WatchEventKind::Deleted,
     });
     until("the removal to land as an ordinary watch batch", || {
@@ -444,7 +448,7 @@ fn a_replacement_that_reuses_the_slot_stamp_is_still_a_different_object() {
 
     let removed_generation = panel.window(PaneSide::Left).generation;
     script.emit(helm_vfs::WatchEvent {
-        path: vp(LEFT),
+        path: victim.clone(),
         kind: helm_vfs::WatchEventKind::Created,
     });
     until("the replacement to land as an ordinary watch batch", || {
@@ -477,10 +481,12 @@ fn a_replacement_that_reuses_the_slot_stamp_is_still_a_different_object() {
     );
 }
 
-/// A token from a superseded listing (stale generation) is refused rather than
-/// resolved against a slot that generation no longer describes.
+/// A token from a superseded listing (stale generation) is never resolved
+/// against a slot that generation no longer describes: it is followed to the
+/// object it names (UX-08). The same object re-listed still validates; a
+/// token no row carries, or no token at all, does not.
 #[test]
-fn a_stale_generation_refuses_to_validate() {
+fn a_stale_generation_validates_only_by_object_token() {
     let mut panel = Panel::open();
     let captured = panel.index_of(CAPTURED);
     let (token, generation, source_id) = panel.target_token(captured);
@@ -488,9 +494,18 @@ fn a_stale_generation_refuses_to_validate() {
     panel.refresh();
 
     assert!(
-        !panel.validate(captured, generation, source_id, &token),
-        "a token minted for generation {generation} must not validate after a \
-         refresh superseded it"
+        panel.validate(captured, generation, source_id, &token),
+        "the same object re-listed under a newer generation is still the \
+         captured object"
+    );
+    assert!(
+        !panel.validate(captured, generation, source_id, "oid:ffffffffffffffff"),
+        "a token minted for generation {generation} that no row carries must \
+         not validate"
+    );
+    assert!(
+        !panel.validate(captured, generation, source_id, ""),
+        "without a token a stale generation proves nothing"
     );
 }
 
@@ -509,8 +524,15 @@ fn a_missing_row_answers_not_the_same_object() {
 
     let beyond = 99;
     assert!(
-        !panel.validate(beyond, generation, source_id, &token),
-        "an index past the end of the listing is not the captured object"
+        !panel.validate(beyond, generation, source_id, "oid:ffffffffffffffff"),
+        "an index past the end of the listing with a token no row carries is \
+         not the captured object"
+    );
+    // UX-08: a real token is followed to its object even when the captured
+    // index no longer addresses it.
+    assert!(
+        panel.validate(beyond, generation, source_id, &token),
+        "the captured object is found by its token wherever it sits now"
     );
 }
 

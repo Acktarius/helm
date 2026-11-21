@@ -354,6 +354,20 @@ fn entry_token_for(table: &crate::listing::ListingTable, epoch: u64, id: EntryId
     }
 }
 
+/// The object token a caller captured with a row identity, and how
+/// [`ListingSession::resolve_context_row`] may use it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum CapturedToken<'a> {
+    /// No token: index/generation/source identity alone.
+    Absent,
+    /// The row at the captured index must carry this token (a drop onto the
+    /// row under the pointer: positional by nature).
+    AtIndex(&'a str),
+    /// The token names the object; follow it to wherever it sits now when
+    /// rows moved under it (inline rename, UX-08).
+    Follow(&'a str),
+}
+
 /// Error bookkeeping for per-entry stream errors: a running count plus the
 /// first error seen, so a mid-stream failure never aborts the rest of the
 /// enumeration.
@@ -2203,19 +2217,25 @@ impl ListingSession {
         cursor_epoch: u64,
         expected_generation: Option<u64>,
         expected_source_id: Option<u64>,
-        expected_entry_token: Option<&str>,
+        captured_token: CapturedToken<'_>,
     ) -> Result<ContextRow> {
+        let (expected_entry_token, follow_token) = match captured_token {
+            CapturedToken::Absent => (None, false),
+            CapturedToken::AtIndex(token) => (Some(token), false),
+            CapturedToken::Follow(token) => (Some(token), true),
+        };
         self.run_view_resolve_interleave();
         let table = lock_or_recover(&self.shared.table);
         let actual_generation = self.generation();
-        if let Some(expected) = expected_generation {
-            if expected != actual_generation {
-                return Err(CoreError::CursorGenerationMismatch {
-                    expected,
-                    actual: actual_generation,
-                });
-            }
-        }
+        // Checked after the source: a captured token may still relocate the
+        // row across generations (see `relocated` below).
+        let generation_error = expected_generation
+            .filter(|&expected| expected != actual_generation)
+            .map(|expected| CoreError::CursorGenerationMismatch {
+                expected,
+                actual: actual_generation,
+            });
+        let generation_matches = generation_error.is_none();
         if let Some(expected) = expected_source_id {
             if expected == 0 || expected != self.shared.source_id {
                 return Err(CoreError::ContextScopeStale);
@@ -2224,14 +2244,43 @@ impl ListingSession {
         let epoch = self.shared.enumeration_epoch.load(Ordering::SeqCst);
         let view_ids = table.view_ids();
         let total = view_ids.len() as u64;
+        // UX-08: with `follow_token` (inline rename), a captured object token
+        // outlives the index and generation it was captured under — a sibling
+        // arriving or leaving shifts rows and bumps the generation without
+        // touching the captured object. When the row at `index` is not that
+        // object, find it by token instead. Positional callers (a drop onto
+        // the row under the pointer) keep the strict index meaning.
+        let token = expected_entry_token.filter(|token| follow_token && !token.is_empty());
         let resolved = match index {
             Some(index) => {
-                if index >= total {
-                    return Err(CoreError::CursorIndexOutOfRange { index, total });
+                let at_index = |token: &str| {
+                    view_ids
+                        .get(index as usize)
+                        .is_some_and(|&id| entry_token_for(&table, epoch, id) == token)
+                };
+                let relocated = token
+                    .filter(|token| !(generation_matches && at_index(token)))
+                    .and_then(|token| {
+                        view_ids
+                            .iter()
+                            .position(|&id| entry_token_for(&table, epoch, id) == token)
+                    });
+                if let Some(found) = relocated {
+                    found
+                } else {
+                    if let Some(error) = generation_error {
+                        return Err(error);
+                    }
+                    if index >= total {
+                        return Err(CoreError::CursorIndexOutOfRange { index, total });
+                    }
+                    index as usize
                 }
-                index as usize
             }
             None => {
+                if let Some(error) = generation_error {
+                    return Err(error);
+                }
                 if cursor_epoch != epoch {
                     return Err(CoreError::NothingChosen);
                 }
@@ -2303,33 +2352,56 @@ impl ListingSession {
             source_id: actual_source_id,
             name: name.to_owned(),
             entry_token: String::new(),
+            index,
         };
-        // A stale generation or a foreign source is proof the caller's
-        // captured enumeration is not the one to resolve against — refuse
-        // before touching a slot that generation no longer describes.
-        if expected_generation != actual_generation
-            || expected_source_id == 0
-            || expected_source_id != actual_source_id
-        {
+        // A foreign source is proof the caller's captured enumeration is not
+        // the one to resolve against — refuse before touching any slot.
+        if expected_source_id == 0 || expected_source_id != actual_source_id {
             return miss("");
         }
         let epoch = self.shared.enumeration_epoch.load(Ordering::SeqCst);
-        let Some(id) = table.id_at(index as usize) else {
-            return miss("");
-        };
-        let Some(row) = table.get(id) else {
-            return miss("");
-        };
-        let name = row.name().to_owned();
-        let token = entry_token_for(&table, epoch, id);
-        let same_object = entry_token == token;
-        helm_api::RenameTargetIdentity {
-            same_object,
+        let at_index = table.id_at(index as usize);
+        let hit = |id: EntryId, at: usize, token: String| helm_api::RenameTargetIdentity {
+            same_object: true,
             generation: actual_generation,
             source_id: actual_source_id,
-            name,
-            entry_token: if same_object { token } else { String::new() },
+            name: table
+                .get(id)
+                .map(|row| row.name().to_owned())
+                .unwrap_or_default(),
+            entry_token: token,
+            index: at as u64,
+        };
+        if expected_generation == actual_generation {
+            if let Some(id) = at_index {
+                let token = entry_token_for(&table, epoch, id);
+                if !entry_token.is_empty() && token == entry_token {
+                    return hit(id, index as usize, token);
+                }
+            }
         }
+        // UX-08: the generation moved (a sibling arrived or left, a sort or
+        // filter ran) or another row now sits at `index`. The captured token
+        // still names the object, so follow it to wherever it sits now. No
+        // token, no relocation: a position alone proves nothing.
+        if !entry_token.is_empty() {
+            if let Some(at) =
+                table.view_position(|&id| entry_token_for(&table, epoch, id) == entry_token)
+            {
+                if let Some(id) = table.id_at(at) {
+                    return hit(id, at, entry_token.to_owned());
+                }
+            }
+        }
+        if expected_generation != actual_generation {
+            return miss("");
+        }
+        miss(
+            &at_index
+                .and_then(|id| table.get(id))
+                .map(|row| row.name().to_owned())
+                .unwrap_or_default(),
+        )
     }
 
     /// Monotonically increasing counter, bumped once per landed batch and

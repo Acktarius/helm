@@ -826,6 +826,12 @@ impl ListingTable {
         self.active_view().to_vec()
     }
 
+    /// View index of the first visible id satisfying `matches`, without
+    /// copying the view.
+    pub(crate) fn view_position(&self, matches: impl FnMut(&EntryId) -> bool) -> Option<usize> {
+        self.active_view().iter().position(matches)
+    }
+
     /// Prefix search without copying the view or allocating one string per row.
     /// Reports comparisons so regression tests can bound work independently of time.
     pub(crate) fn find_prefix(
