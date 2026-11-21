@@ -1,5 +1,6 @@
 import type { ConnectionInfo, LocationAvailability, LocationInfo, LocationKind, ProviderKind } from "../generated/api";
 import { phosphorPaths } from "../icons/phosphor";
+import { formatBytes } from "./format";
 
 export type LocationStripItem =
   | { locationId: string; label: string; kind: LocationKind; root: string; totalBytes: number | null; availableBytes: number | null; capacityCopy: string; usedRatio: number | null; availability: LocationAvailability; availabilityCopy: string; action: "open"; actionCopy: "Open"; locationIdForOpen: string }
@@ -52,22 +53,6 @@ export function availabilityCopy(value: LocationAvailability): string {
   }
 }
 
-const BINARY_UNITS = ["B", "KiB", "MiB", "GiB", "TiB"] as const;
-
-/** Format a byte count with binary units; capacity copy can request a fixed decimal. */
-export function formatBinaryBytes(bytes: number, style: "compact" | "one-decimal" = "compact"): string {
-  const safeBytes = Math.max(0, bytes);
-  let value = safeBytes;
-  let unit = 0;
-  while (value >= 1024 && unit < BINARY_UNITS.length - 1) {
-    value /= 1024;
-    unit += 1;
-  }
-  if (unit === 0) return `${Math.round(value)} ${BINARY_UNITS[unit]}`;
-  const fractionDigits = style === "one-decimal" || !Number.isInteger(value) ? 1 : 0;
-  return `${value.toFixed(fractionDigits)} ${BINARY_UNITS[unit]}`;
-}
-
 /** Used fraction for a determinate bar; stale or inconsistent free space is clamped. */
 export function usedSpaceRatio(totalBytes?: number | null, availableBytes?: number | null): number | null {
   if (totalBytes == null || availableBytes == null || totalBytes <= 0) return null;
@@ -85,7 +70,7 @@ export function capacityPresentation(
   }
   const available = Math.min(totalBytes, Math.max(0, availableBytes));
   return {
-    copy: `${formatBinaryBytes(available, "one-decimal")} free of ${formatBinaryBytes(totalBytes)}`,
+    copy: `${formatBytes(available)} free of ${formatBytes(totalBytes)}`,
     usedRatio: ratio,
   };
 }

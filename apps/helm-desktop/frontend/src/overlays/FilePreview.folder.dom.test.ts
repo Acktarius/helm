@@ -41,7 +41,7 @@ function summary(overrides: Partial<QuickViewFolderSummary> = {}): QuickViewFold
 
 describe("quick view folder summary (UX-28)", () => {
   it("labels counts, size and progress", () => {
-    expect(folderCountsLabel(summary())).toBe("12 files · 3 folders · 2.0 KiB");
+    expect(folderCountsLabel(summary())).toBe("12 files · 3 folders · 2.0 KB");
     expect(folderCountsLabel(summary({ files: 1, folders: 1, total_bytes: 5 }))).toBe(
       "1 file · 1 folder · 5 B",
     );
@@ -86,7 +86,7 @@ describe("quick view folder summary (UX-28)", () => {
     const card = host.querySelector('[data-testid="quick-view-folder-summary"]');
     expect(card).not.toBeNull();
     expect(card!.textContent).toContain("docs");
-    expect(card!.textContent).toContain("12 files · 3 folders · 2.0 KiB");
+    expect(card!.textContent).toContain("12 files · 3 folders · 2.0 KB");
     expect(card!.textContent).toContain("Counting…");
     expect(host.querySelector('[data-testid="quick-view-empty"]')).toBeNull();
 

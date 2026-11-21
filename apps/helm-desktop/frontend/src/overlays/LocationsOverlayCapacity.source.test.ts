@@ -61,7 +61,7 @@ describe("LocationsOverlay capacity rows", () => {
     expect(mounted).toBeDefined();
     expect(connection).toBeDefined();
     if (!mounted || !connection) throw new Error("capacity row fixtures were not composed");
-    expect(locationRowAriaLabel(mounted)).toBe("Fixture drive: Available; 12.0 GiB free of 256 GiB; Open");
+    expect(locationRowAriaLabel(mounted)).toBe("Fixture drive: Available; 12 GB free of 256 GB; Open");
     expect(locationRowAriaLabel(connection)).toBe("box: Availability unknown; Disconnected — Connect");
   });
 

@@ -354,7 +354,7 @@ test.describe("desktop viewer dialog: large default, maximize/restore, search di
         timeout: ASSERT_TIMEOUT_MS,
       });
       expect(
-        /utf/i.test(metaText) || /\d+(\.\d+)?\s*(B|KiB|MiB)/.test(metaText),
+        /utf/i.test(metaText) || /\d+(\.\d+)?\s*(B|KB|MB)/.test(metaText),
         `viewer-meta had no encoding or size marker: ${JSON.stringify(metaText)}`,
       ).toBe(true);
 

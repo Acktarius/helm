@@ -463,7 +463,7 @@ describe("honest metadata rendering", () => {
     expect(metadataFieldText(0, "size")).toBe("0 bytes");
     expect(metadataFieldText(0, "time")).not.toBe("Unavailable");
     expect(metadataFieldText(false, "flag")).toBe("No");
-    expect(metadataFieldText(rowWithMetadata.metadata?.size ?? null, "size")).toBe("4096 bytes");
+    expect(metadataFieldText(rowWithMetadata.metadata?.size ?? null, "size")).toBe("4.0 KB (4,096 bytes)");
   });
 
   it("lists every property field, marking the ones the probe could not answer", () => {
@@ -493,7 +493,7 @@ describe("honest metadata rendering", () => {
     const metadata = rowWithMetadata.metadata!;
 
     expect(byLabel.get("Type")).toBe(metadata.kind);
-    expect(byLabel.get("Size")).toBe(`${metadata.size} bytes`);
+    expect(byLabel.get("Size")).toBe("4.0 KB (4,096 bytes)");
     expect(byLabel.get("Read-only")).toBe("No");
     expect(byLabel.get("Permissions")).toBe(metadata.unix_mode!.toString(8).padStart(4, "0"));
     expect(byLabel.get("Modified")).toBe(metadataFieldText(metadata.modified!, "time"));

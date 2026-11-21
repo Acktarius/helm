@@ -4,7 +4,6 @@ import type { LocationInfo } from "../generated/api";
 import {
   capacityPresentation,
   composeLocationStrip,
-  formatBinaryBytes,
   usedSpaceRatio,
 } from "./paneLocations";
 
@@ -20,11 +19,9 @@ const location = (partial: Partial<LocationInfo> = {}): LocationInfo => ({
 });
 
 describe("location capacity presentation", () => {
-  it("formats bytes with binary units and the requested fraction style", () => {
-    expect(formatBinaryBytes(1023)).toBe("1023 B");
-    expect(formatBinaryBytes(1536)).toBe("1.5 KiB");
-    expect(formatBinaryBytes(12 * GIB, "one-decimal")).toBe("12.0 GiB");
-    expect(formatBinaryBytes(256 * GIB)).toBe("256 GiB");
+  it("formats capacity in the pane's size family (UX-22)", () => {
+    expect(capacityPresentation(256 * GIB, 12 * GIB).copy).toBe("12 GB free of 256 GB");
+    expect(capacityPresentation(2 * GIB, 1.5 * GIB).copy).toBe("1.5 GB free of 2.0 GB");
   });
 
   it("computes used space and clamps inconsistent available values", () => {
@@ -71,7 +68,7 @@ describe("location capacity presentation", () => {
       action: "open",
       totalBytes: 256 * GIB,
       availableBytes: 12 * GIB,
-      capacityCopy: "12.0 GiB free of 256 GiB",
+      capacityCopy: "12 GB free of 256 GB",
       usedRatio: 0.953125,
     });
     expect(unknown).toMatchObject({

@@ -15,6 +15,7 @@
 import { createEffect, createSignal, For, Index, onCleanup, onMount, Show } from "solid-js";
 
 import type { QuickViewFolderSummary, ViewImageInfo } from "../generated/api";
+import { formatBytes } from "../panel/format";
 import {
   activatePreviewSearch,
   documentKindLabel,
@@ -70,7 +71,7 @@ function searchStatus(snapshot: FilePreviewSnapshot): string | null {
   if (search == null || search.phase === "failed") return null;
   switch (search.phase) {
     case "searching":
-      return `Searching… ${search.bytes_scanned} of ${search.total_bytes} bytes`;
+      return `Searching… ${formatBytes(search.bytes_scanned)} of ${formatBytes(search.total_bytes)}`;
     case "found":
       return search.wrapped ? "Found (wrapped)." : "Found.";
     case "not-found":
@@ -489,7 +490,7 @@ function plural(count: number, one: string, many: string): string {
   return `${count.toLocaleString()} ${count === 1 ? one : many}`;
 }
 
-/** "12 files · 3 folders · 4.2 MiB" for a quick-view folder summary. */
+/** "12 files · 3 folders · 4.2 MB" for a quick-view folder summary. */
 export function folderCountsLabel(folder: QuickViewFolderSummary): string {
   return [
     plural(folder.files, "file", "files"),
@@ -531,7 +532,7 @@ export function imageDisplaySize(info: Pick<ViewImageInfo, "width" | "height">):
 }
 
 /**
- * Meta-line helper both surfaces share: "text · utf8 · 1.2 MiB · 37%";
+ * Meta-line helper both surfaces share: "text · utf8 · 1.2 MB · 37%";
  * images read "PNG · 4×4 · 70 B" (no scroll position).
  */
 export function previewMetaLabel(snapshot: FilePreviewSnapshot): string {
@@ -549,8 +550,3 @@ export function previewMetaLabel(snapshot: FilePreviewSnapshot): string {
   return parts.join(" · ");
 }
 
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
-}

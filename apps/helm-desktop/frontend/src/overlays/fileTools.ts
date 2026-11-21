@@ -29,6 +29,7 @@ import type {
   Query,
   QueryResult,
 } from "../generated/api";
+import { formatBytes } from "../panel/format";
 
 /** One page, matching the core-side result bound. */
 export const FILE_TOOL_PAGE_LEN = 256;
@@ -114,7 +115,12 @@ export function metadataFieldText(
 ): string {
   if (value == null) return UNAVAILABLE;
   if (kind === "flag") return value === true ? "Yes" : "No";
-  if (kind === "size") return `${value} bytes`;
+  // The pane's size family, plus the exact count Properties exists to give
+  // ("1.5 KB (1,536 bytes)"); below 1 KB the count alone is already exact.
+  if (kind === "size") {
+    const bytes = Number(value);
+    return bytes < 1024 ? `${bytes} bytes` : `${formatBytes(bytes)} (${bytes.toLocaleString("en-US")} bytes)`;
+  }
   // Signed Unix epoch seconds; rendered in UTC so the value never depends on
   // where the machine thinks it is.
   return new Date(Number(value) * 1000).toISOString().replace("T", " ").replace(".000Z", " UTC");

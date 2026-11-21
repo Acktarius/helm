@@ -7,12 +7,12 @@ it("5.3 rendered captured summary states actual count and known total or Unknown
   const bytes = sources.reduce((n, p) => n + p.byteLength, 0);
   const f = fixture(sources.length, bytes); await f.open();
   expect(f.host.textContent).toContain(`${sources.length} items`);
-  expect(f.host.textContent).toContain(`${bytes} bytes`);
+  expect(f.host.textContent).toContain(`Total: ${bytes} B`);
 });
 it("5.3 Unknown is explicit rather than zero", async () => {
   const unknown = fixture(1, null); await unknown.open();
   expect(unknown.host.textContent).toContain("Unknown");
-  expect(unknown.host.textContent).not.toContain("0 bytes");
+  expect(unknown.host.textContent).not.toContain("Total: 0");
 });
 
 it("5.3 typed missing-directory refusal remains visible next to an editable unchanged destination and creates nothing", async () => {
