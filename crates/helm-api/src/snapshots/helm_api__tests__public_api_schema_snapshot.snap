@@ -3743,6 +3743,14 @@ expression: rendered
                     "null"
                   ]
                 },
+                "cursor_style": {
+                  "description": "`[ui] cursor_style` — `outline | thin | bar | underline`. `String`, not [`CursorStyleChoice`] — see `preset`'s doc comment.",
+                  "default": null,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
                 "default_mode": {
                   "description": "`[viewer] default_mode` — `auto | text | hex`. `String`, not [`ViewerDefaultMode`] — see `preset`'s doc comment.",
                   "default": null,
@@ -4965,6 +4973,39 @@ expression: rendered
           "$ref": "#/definitions/WorkTotal"
         }
       }
+    },
+    "CursorStyleChoice": {
+      "description": "Active row indicator (cursor) style carried by [`UiSettingsSnapshot`].\n\nWire-level mirror of `helm_core::CursorStyleChoice` — see [`SortKey`]'s doc comment for why this is a distinct type rather than a shared one. Serialized with the settings file's own spelling (`outline`, `thin`, `bar`, `underline`).\n\n[`Command::UpdateSettings`] deliberately carries the cursor style as a plain `String` instead — see that variant's doc comment.",
+      "oneOf": [
+        {
+          "description": "The shipped 2px full-row outline.",
+          "type": "string",
+          "enum": [
+            "outline"
+          ]
+        },
+        {
+          "description": "A lighter 1px full-row outline.",
+          "type": "string",
+          "enum": [
+            "thin"
+          ]
+        },
+        {
+          "description": "A left-edge accent bar with a subtle row tint when unselected.",
+          "type": "string",
+          "enum": [
+            "bar"
+          ]
+        },
+        {
+          "description": "A minimal bottom accent underline.",
+          "type": "string",
+          "enum": [
+            "underline"
+          ]
+        }
+      ]
     },
     "CursorToArgs": {
       "description": "Arguments for placing the cursor at a rendered active-view index.\n\n`generation` is optional so existing index-only callers keep working. A caller that rendered a [`WindowResult`] can echo its generation to make core refuse the command if that index may now name another row.",
@@ -22450,6 +22491,15 @@ expression: rendered
             },
             {
               "type": "null"
+            }
+          ]
+        },
+        "cursor_style": {
+          "description": "Active row indicator (cursor) style; default `outline`.\n\nDefaulting this additive field keeps older serialized snapshots valid input while every newly produced snapshot still carries the value.",
+          "default": "outline",
+          "allOf": [
+            {
+              "$ref": "#/definitions/CursorStyleChoice"
             }
           ]
         },

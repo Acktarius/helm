@@ -14,7 +14,7 @@
  * comment. `applyTheme` below is the thin DOM-touching wrapper; it is not
  * itself unit-tested for the same reason.
  */
-import type { DensityChoice, IconSizeChoice, ThemeChoice } from "./generated/api";
+import type { CursorStyleChoice, DensityChoice, IconSizeChoice, ThemeChoice } from "./generated/api";
 
 /** Every theme id besides `"system"` — the wire union minus the one value
  *  that means "no explicit theme", derived so this can never drift from
@@ -216,6 +216,55 @@ export function applyIconSize(iconSize: string): void {
     document.documentElement.removeAttribute("data-icon-size");
   } else {
     document.documentElement.setAttribute("data-icon-size", attr);
+  }
+}
+
+/** Every cursor-style id besides `"outline"` — the wire union minus the shipped
+ *  2px-outline default, derived so this can never drift from `CursorStyleChoice`. */
+export type ExplicitCursorStyle = Exclude<CursorStyleChoice, "outline">;
+
+const EXPLICIT_CURSOR_STYLE_MEMBERSHIP: Record<ExplicitCursorStyle, true> = {
+  thin: true,
+  bar: true,
+  underline: true,
+};
+
+/** Exported for the Appearance section's active-row indicator picker. */
+export const EXPLICIT_CURSOR_STYLES: Set<ExplicitCursorStyle> = new Set(
+  Object.keys(EXPLICIT_CURSOR_STYLE_MEMBERSHIP) as ExplicitCursorStyle[],
+);
+
+/** The `data-cursor-style` attribute value to set, or `null` to remove it
+ *  (the shipped `"outline"` style needs no attribute). */
+export type CursorStyleAttribute = ExplicitCursorStyle | null;
+
+/**
+ * Map a cursor-style string as it arrives from `Query::Settings` /
+ * `Command::UpdateSettings` to the `data-cursor-style` attribute value.
+ */
+export function cursorStyleAttribute(cursorStyle: string): CursorStyleAttribute {
+  if (cursorStyle === "outline") {
+    return null;
+  }
+  if ((EXPLICIT_CURSOR_STYLES as ReadonlySet<string>).has(cursorStyle)) {
+    return cursorStyle as CursorStyleAttribute;
+  }
+  console.warn(`helm: unrecognized cursor style "${cursorStyle}", falling back to outline`);
+  return null;
+}
+
+/**
+ * Set (or clear) `data-cursor-style` on the root element. `base.css` styles
+ * `.row--cursor` per mode while keeping row geometry and selection contrast
+ * intact. Called at boot next to `applyIconSize` and whenever `ui.cursor_style`
+ * changes while running.
+ */
+export function applyCursorStyle(cursorStyle: string): void {
+  const attr = cursorStyleAttribute(cursorStyle);
+  if (attr === null) {
+    document.documentElement.removeAttribute("data-cursor-style");
+  } else {
+    document.documentElement.setAttribute("data-cursor-style", attr);
   }
 }
 

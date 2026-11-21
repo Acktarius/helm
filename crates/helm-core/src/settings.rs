@@ -286,6 +286,52 @@ impl IconSizeChoice {
     }
 }
 
+/// Active row indicator (cursor) style for `[ui] cursor_style`.
+///
+/// Names, not pixels, for the same reason density and icon size use names:
+/// each frontend maps them to its own presentation while keeping cursor and
+/// selection visually distinct.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CursorStyleChoice {
+    /// The shipped 2px full-row outline.
+    #[default]
+    Outline,
+    /// A lighter 1px full-row outline.
+    Thin,
+    /// A left-edge accent bar with a subtle row tint when unselected.
+    Bar,
+    /// A minimal bottom accent underline.
+    Underline,
+}
+
+impl CursorStyleChoice {
+    /// TOML form of this cursor style.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Outline => "outline",
+            Self::Thin => "thin",
+            Self::Bar => "bar",
+            Self::Underline => "underline",
+        }
+    }
+
+    /// Parse a cursor-style string. Unknown values are rejected naming
+    /// `ui.cursor_style`.
+    pub fn parse(raw: &str) -> Result<Self, SettingsError> {
+        match raw {
+            "outline" => Ok(Self::Outline),
+            "thin" => Ok(Self::Thin),
+            "bar" => Ok(Self::Bar),
+            "underline" => Ok(Self::Underline),
+            other => Err(SettingsError::InvalidChoice {
+                key: "ui.cursor_style".to_owned(),
+                value: other.to_owned(),
+                expected: "outline | thin | bar | underline".to_owned(),
+            }),
+        }
+    }
+}
+
 /// `[ui]` section: presentation and first-run state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiSettings {
@@ -301,6 +347,8 @@ pub struct UiSettings {
     pub density: DensityChoice,
     /// Row-icon size; default `medium`. Independent of [`Self::density`].
     pub icon_size: IconSizeChoice,
+    /// Active row indicator (cursor) style; default `outline`.
+    pub cursor_style: CursorStyleChoice,
     /// Listing Ext/Size/Modified widths the user dragged (UX-23); `None`
     /// until the first resize, which leaves the frontend's own defaults.
     pub column_widths: Option<helm_api::ColumnWidths>,
@@ -315,6 +363,7 @@ impl Default for UiSettings {
             fn_bar_hidden: false,
             density: DensityChoice::Default,
             icon_size: IconSizeChoice::Medium,
+            cursor_style: CursorStyleChoice::Outline,
             column_widths: None,
         }
     }
@@ -725,6 +774,7 @@ impl SettingsStore {
                 fn_bar_hidden: settings.ui.fn_bar_hidden,
                 density: settings.ui.density.as_str(),
                 icon_size: settings.ui.icon_size.as_str(),
+                cursor_style: settings.ui.cursor_style.as_str(),
                 column_widths: settings.ui.column_widths,
             },
             keymap: RawKeymapSettingsOut {
@@ -838,6 +888,8 @@ struct RawUiSettings {
     density: Option<String>,
     #[serde(default)]
     icon_size: Option<String>,
+    #[serde(default)]
+    cursor_style: Option<String>,
     #[serde(default)]
     column_widths: Option<RawColumnWidths>,
 }
@@ -954,6 +1006,7 @@ struct RawUiSettingsOut<'a> {
     fn_bar_hidden: bool,
     density: &'a str,
     icon_size: &'a str,
+    cursor_style: &'a str,
     /// Last: a nested `[ui.column_widths]` table must follow the scalars.
     #[serde(skip_serializing_if = "Option::is_none")]
     column_widths: Option<helm_api::ColumnWidths>,
@@ -1102,6 +1155,11 @@ fn parse_settings_toml(path: &Path, source: &str) -> Result<Settings, SettingsEr
         None => IconSizeChoice::default(),
     };
 
+    let cursor_style = match doc.ui.cursor_style {
+        Some(raw) => CursorStyleChoice::parse(&raw)?,
+        None => CursorStyleChoice::default(),
+    };
+
     let column_widths = match doc.ui.column_widths {
         Some(raw) => Some(validate_column_widths(raw.ext, raw.size, raw.modified)?),
         None => None,
@@ -1116,6 +1174,7 @@ fn parse_settings_toml(path: &Path, source: &str) -> Result<Settings, SettingsEr
             fn_bar_hidden: doc.ui.fn_bar_hidden.unwrap_or(false),
             density,
             icon_size,
+            cursor_style,
             column_widths,
         },
         keymap: KeymapSettings {
@@ -1396,6 +1455,68 @@ mod tests {
             "the key is additive within schema version 1, got:\n{on_disk}"
         );
         assert_eq!(store.load().expect("reload"), large);
+    }
+
+    #[test]
+    fn cursor_style_defaults_absent_and_round_trips() {
+        let (_dir, store) = store_with("version = 1\n[ui]\ntheme = \"dark\"\n");
+        let settings = store.load().expect("absent cursor style is not an error");
+        assert_eq!(settings.ui.cursor_style, CursorStyleChoice::default());
+        assert_eq!(settings.ui.cursor_style, CursorStyleChoice::Outline);
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = SettingsStore::at(dir.path().join("settings.toml"));
+        for style in [
+            CursorStyleChoice::Outline,
+            CursorStyleChoice::Thin,
+            CursorStyleChoice::Bar,
+            CursorStyleChoice::Underline,
+        ] {
+            let expected = Settings {
+                ui: UiSettings {
+                    cursor_style: style,
+                    ..UiSettings::default()
+                },
+                ..Settings::default()
+            };
+            store.save(&expected).expect("save");
+            let on_disk = std::fs::read_to_string(store.path()).expect("read saved file");
+            assert!(
+                on_disk.contains(&format!("cursor_style = \"{}\"", style.as_str())),
+                "saved file must carry cursor_style, got:\n{on_disk}"
+            );
+            assert_eq!(store.load().expect("reload"), expected);
+        }
+    }
+
+    #[test]
+    fn unknown_cursor_style_value_fails_naming_key_and_set_and_writes_nothing() {
+        let (_dir, store) = store_with("version = 1\n[ui]\ncursor_style = \"glow\"\n");
+        let before = std::fs::read_to_string(store.path()).expect("read fixture");
+
+        let err = store
+            .load()
+            .expect_err("an out-of-set cursor style must fail");
+
+        match &err {
+            SettingsError::InvalidChoice {
+                key,
+                value,
+                expected,
+            } => {
+                assert_eq!(key, "ui.cursor_style");
+                assert_eq!(value, "glow");
+                assert!(expected.contains("outline"));
+                assert!(expected.contains("thin"));
+                assert!(expected.contains("bar"));
+                assert!(expected.contains("underline"));
+            }
+            other => panic!("expected InvalidChoice, got {other:?}"),
+        }
+        assert_eq!(
+            std::fs::read_to_string(store.path()).expect("file unchanged"),
+            before
+        );
     }
 
     #[test]
@@ -2154,6 +2275,7 @@ mod tests {
                 fn_bar_hidden: false,
                 density: DensityChoice::Default,
                 icon_size: IconSizeChoice::Medium,
+                cursor_style: CursorStyleChoice::Outline,
                 column_widths: None,
             },
             ..Settings::default()

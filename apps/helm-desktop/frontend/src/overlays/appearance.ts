@@ -10,9 +10,18 @@
  */
 import { query } from "../api";
 import { dispatch } from "../coreCommandGateway";
-import { applyDensity, applyIconSize, applyTheme, EXPLICIT_DENSITIES, EXPLICIT_ICON_SIZES, EXPLICIT_THEMES } from "../theme";
+import {
+  applyCursorStyle,
+  applyDensity,
+  applyIconSize,
+  applyTheme,
+  EXPLICIT_CURSOR_STYLES,
+  EXPLICIT_DENSITIES,
+  EXPLICIT_ICON_SIZES,
+  EXPLICIT_THEMES,
+} from "../theme";
 import { SettingChoiceController } from "./setting-controls";
-import type { DensityChoice, IconSizeChoice, QueryResult, ThemeChoice } from "../generated/api";
+import type { CursorStyleChoice, DensityChoice, IconSizeChoice, QueryResult, ThemeChoice } from "../generated/api";
 
 export interface ThemeOption {
   id: ThemeChoice;
@@ -423,6 +432,110 @@ export class IconSizeListController {
   }
 
   /** Enter: re-affirm whatever is currently highlighted. */
+  confirmHighlighted(): Promise<void> {
+    return this.#choice.confirmHighlighted();
+  }
+}
+
+// ---------------------------------------------------------- cursor style ---
+// Active row indicator style — exact twin of the density and icon-size pickers
+// above: same wire path (`Query::Settings` in, `Command::UpdateSettings` out),
+// same "show what the store actually holds" rule, same `SettingChoiceController`.
+
+export interface CursorStyleOption {
+  id: CursorStyleChoice;
+  label: string;
+}
+
+const EXPLICIT_CURSOR_STYLE_LABELS: Record<string, string> = {
+  thin: "Thin",
+  bar: "Left bar",
+  underline: "Underline",
+};
+
+/**
+ * The picker's option list: "Outline" (the shipped 2px border) first, then
+ * every explicit style `theme.ts` recognizes — derived from
+ * `EXPLICIT_CURSOR_STYLES` so a style core adds cannot silently go missing.
+ */
+export const CURSOR_STYLE_OPTIONS: readonly CursorStyleOption[] = [
+  { id: "outline", label: "Outline" },
+  ...Array.from(EXPLICIT_CURSOR_STYLES, (id) => ({
+    id,
+    label: EXPLICIT_CURSOR_STYLE_LABELS[id] ?? id,
+  })),
+];
+
+/** Read the persisted cursor style fresh from core. */
+export async function loadCursorStyle(): Promise<CursorStyleChoice> {
+  const result: QueryResult = await query("Settings");
+  if (!("Settings" in result)) {
+    throw new Error(`expected a Settings result, got ${Object.keys(result)[0]}`);
+  }
+  return result.Settings.ui.cursor_style ?? "outline";
+}
+
+/**
+ * Persist a cursor-style pick and apply it live.
+ *
+ * `applyCursorStyle` flips the root's `data-cursor-style` attribute and
+ * `base.css` restyles `.row--cursor` immediately (including in the Appearance
+ * sample listing) without touching row geometry or re-reading the directory.
+ */
+export async function selectCursorStyle(
+  cursorStyle: CursorStyleChoice,
+): Promise<CursorStyleChoice> {
+  await dispatch({ UpdateSettings: { cursor_style: cursorStyle } });
+  const persisted = await loadCursorStyle();
+  applyCursorStyle(persisted);
+  return persisted;
+}
+
+/** Index of `cursorStyle` within `CURSOR_STYLE_OPTIONS`, or `0` if absent/`null`. */
+export function cursorStyleOptionIndex(cursorStyle: CursorStyleChoice | null): number {
+  const found = CURSOR_STYLE_OPTIONS.findIndex((option) => option.id === cursorStyle);
+  return found === -1 ? 0 : found;
+}
+
+/** `IconSizeListCallbacks`' cursor-style twin. */
+export interface CursorStyleListCallbacks {
+  onHighlightChange: (index: number) => void;
+  onCursorStyleApplied: (cursorStyle: CursorStyleChoice) => void;
+  onError: (message: string | null) => void;
+}
+
+/** `IconSizeListController`'s cursor-style twin — a thin adapter over
+ *  `SettingChoiceController`, so the pickers cannot drift apart. */
+export class CursorStyleListController {
+  readonly #choice: SettingChoiceController<CursorStyleChoice>;
+
+  constructor(
+    callbacks: CursorStyleListCallbacks,
+    write: (cursorStyle: CursorStyleChoice) => Promise<CursorStyleChoice> = selectCursorStyle,
+  ) {
+    this.#choice = new SettingChoiceController<CursorStyleChoice>(CURSOR_STYLE_OPTIONS, write, {
+      onHighlightChange: (index) => callbacks.onHighlightChange(index),
+      onApplied: (cursorStyle) => callbacks.onCursorStyleApplied(cursorStyle),
+      onError: (message) => callbacks.onError(message),
+    });
+  }
+
+  initialize(cursorStyle: CursorStyleChoice): void {
+    this.#choice.initialize(cursorStyle);
+  }
+
+  highlightIndex(): number {
+    return this.#choice.highlightIndex();
+  }
+
+  move(delta: number): void {
+    this.#choice.move(delta);
+  }
+
+  select(index: number): Promise<void> {
+    return this.#choice.select(index);
+  }
+
   confirmHighlighted(): Promise<void> {
     return this.#choice.confirmHighlighted();
   }

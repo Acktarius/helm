@@ -7822,7 +7822,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
     };
     Ok(format!(
         "settings: ui.theme={} ui.first_run_seen={} ui.pane_split_percent={} \
-         ui.fn_bar_hidden={} ui.density={} ui.icon_size={} ui.column_widths={} \
+         ui.fn_bar_hidden={} ui.density={} ui.icon_size={} ui.cursor_style={} ui.column_widths={} \
          keymap.preset={} keymap.quick_search={} tools.editor={:?} \
          viewer.default_mode={} viewer.wrap_f3={} viewer.wrap_quick_view={} \
          viewer.maximized_f3={} \
@@ -7838,6 +7838,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
         snapshot.ui.fn_bar_hidden,
         density_choice_str(snapshot.ui.density),
         icon_size_choice_str(snapshot.ui.icon_size),
+        cursor_style_choice_str(snapshot.ui.cursor_style),
         snapshot.ui.column_widths.map_or_else(
             || "auto".to_owned(),
             |w| format!("{},{},{}", w.ext, w.size, w.modified)
@@ -7872,7 +7873,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
 /// them — shared by the unknown-field refusal so the two never drift apart.
 const SETTINGS_FIELD_NAMES: &str =
     "ui.theme, ui.first_run_seen, ui.pane_split_percent, ui.fn_bar_hidden, ui.density, \
-     ui.icon_size, ui.column_widths, \
+     ui.icon_size, ui.cursor_style, ui.column_widths, \
      keymap.preset, keymap.quick_search, tools.editor, viewer.default_mode, viewer.wrap_f3, viewer.wrap_quick_view, \
      viewer.maximized_f3, \
      panel.show_hidden, panel.sort_key, panel.sort_direction, safety.confirm_permanent_delete, \
@@ -7998,6 +7999,7 @@ fn run_settings_set_with_suggestions(
     let confirm_trash = None;
     let mut density = None;
     let mut icon_size = None;
+    let mut cursor_style = None;
     let mut record_recent_searches = None;
     let mut record_health = None;
     let mut record_recent_folders = None;
@@ -8011,6 +8013,7 @@ fn run_settings_set_with_suggestions(
         "ui.theme" => theme = Some(value.to_owned()),
         "ui.density" => density = Some(value.to_owned()),
         "ui.icon_size" => icon_size = Some(value.to_owned()),
+        "ui.cursor_style" => cursor_style = Some(value.to_owned()),
         "ui.first_run_seen" => first_run_seen = Some(parse_settings_bool(field, value)?),
         "ui.pane_split_percent" => {
             pane_split_percent = Some(value.parse::<i64>().map_err(|_| {
@@ -8145,6 +8148,7 @@ fn run_settings_set_with_suggestions(
             confirm_trash,
             density,
             icon_size,
+            cursor_style,
             record_recent_searches,
             record_health,
             record_recent_folders,
@@ -8224,6 +8228,15 @@ fn icon_size_choice_str(icon_size: helm_api::IconSizeChoice) -> &'static str {
         helm_api::IconSizeChoice::Small => "small",
         helm_api::IconSizeChoice::Medium => "medium",
         helm_api::IconSizeChoice::Large => "large",
+    }
+}
+
+fn cursor_style_choice_str(cursor_style: helm_api::CursorStyleChoice) -> &'static str {
+    match cursor_style {
+        helm_api::CursorStyleChoice::Outline => "outline",
+        helm_api::CursorStyleChoice::Thin => "thin",
+        helm_api::CursorStyleChoice::Bar => "bar",
+        helm_api::CursorStyleChoice::Underline => "underline",
     }
 }
 
@@ -12136,6 +12149,7 @@ mod tests {
                 confirm_trash: None,
                 density: None,
                 icon_size: None,
+                cursor_style: None,
                 record_recent_searches: None,
                 record_health: None,
                 record_recent_folders: None,
@@ -12936,6 +12950,48 @@ mod tests {
         );
     }
 
+    #[test]
+    fn settings_set_cursor_style_then_show_round_trip() {
+        let store_dir = tempfile::tempdir().expect("store dir");
+        let settings_path = store_dir.path().join("settings.toml");
+
+        let out = run_settings_set("ui.cursor_style", "bar", Some(settings_path.clone()))
+            .expect("set ui.cursor_style");
+        assert!(
+            out.contains("ui.cursor_style=bar"),
+            "set must echo the applied field, got: {out}"
+        );
+        let body = std::fs::read_to_string(&settings_path).expect("settings file written");
+        assert!(
+            body.contains("cursor_style = \"bar\""),
+            "settings.toml must carry the cursor style, got: {body}"
+        );
+
+        let shown = run_settings_show(Some(settings_path.clone())).expect("show after set");
+        assert!(
+            shown.contains("ui.cursor_style=bar"),
+            "show must read the stored cursor style back, got: {shown}"
+        );
+    }
+
+    #[test]
+    fn settings_set_invalid_cursor_style_is_refused_and_store_untouched() {
+        let store_dir = tempfile::tempdir().expect("store dir");
+        let settings_path = store_dir.path().join("settings.toml");
+
+        run_settings_set("ui.cursor_style", "thin", Some(settings_path.clone()))
+            .expect("seed thin");
+        let before = std::fs::read_to_string(&settings_path).expect("seeded settings");
+
+        let err = run_settings_set("ui.cursor_style", "glow", Some(settings_path.clone()))
+            .expect_err("an out-of-set cursor style must be refused");
+        let msg = err.to_string();
+        assert!(msg.contains("SettingsInvalidChoice"), "got: {msg}");
+        assert!(msg.contains("ui.cursor_style"), "got: {msg}");
+        let after = std::fs::read_to_string(&settings_path).expect("settings file");
+        assert_eq!(before, after);
+    }
+
     /// An unknown field is refused with an error naming the valid fields,
     /// and nothing is written.
     #[test]
@@ -12957,6 +13013,7 @@ mod tests {
             "ui.first_run_seen",
             "ui.fn_bar_hidden",
             "ui.icon_size",
+            "ui.cursor_style",
             "keymap.preset",
             "tools.editor",
             "viewer.default_mode",

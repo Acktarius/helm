@@ -26,6 +26,7 @@ const SETTING_IDS = [
   "appearance.theme",
   "appearance.density",
   "appearance.icon-size",
+  "appearance.cursor-style",
   "keymap.preset",
   "keymap.quick_search",
   "keymap.commands",
@@ -73,8 +74,8 @@ describe("SettingsOverlay.tsx redesign hooks", () => {
 });
 
 describe("AppearanceSection.tsx redesign hooks", () => {
-  it("uses radiogroup for the three choice groups and keeps the theme list a tab stop", () => {
-    expect(appearance.match(/role="radiogroup"/g)?.length).toBe(3);
+  it("uses radiogroup for the four choice groups and keeps the theme list a tab stop", () => {
+    expect(appearance.match(/role="radiogroup"/g)?.length).toBe(4);
     expect(appearance).toMatch(
       /data-testid="appearance-theme-list"[\s\S]{0,200}tabIndex=\{0\}/,
     );

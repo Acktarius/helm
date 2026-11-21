@@ -33,6 +33,8 @@ density = "default"           # compact | default | comfortable
 # Row-icon size, independent of density: the icon is clamped inside
 # whatever row box the density picked, so this never changes row height.
 icon_size = "medium"          # small | medium | large
+# Active row indicator (cursor) style in the desktop panes.
+cursor_style = "outline"      # outline | thin | bar | underline
 
 # Listing column widths in CSS px (desktop), each 24–640. Absent until a column
 # edge is first dragged; while absent the desktop keeps its width-adaptive defaults.

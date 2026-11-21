@@ -28,6 +28,7 @@ pub(super) fn merge(settings: &mut Settings, command: Command) -> Result<()> {
         confirm_permanent_delete,
         density,
         icon_size,
+        cursor_style,
         confirm_trash,
         record_recent_searches,
         record_recent_folders,
@@ -109,6 +110,10 @@ pub(super) fn merge(settings: &mut Settings, command: Command) -> Result<()> {
     if let Some(icon_size) = icon_size {
         settings.ui.icon_size =
             crate::settings::IconSizeChoice::parse(&icon_size).map_err(CoreError::from)?;
+    }
+    if let Some(cursor_style) = cursor_style {
+        settings.ui.cursor_style =
+            crate::settings::CursorStyleChoice::parse(&cursor_style).map_err(CoreError::from)?;
     }
     if let Some(confirm_trash) = confirm_trash {
         settings.safety.confirm_trash = confirm_trash;

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { densityAttribute, themeAttribute, themeCycleAutorunSucceeded } from "./theme";
+import { cursorStyleAttribute, densityAttribute, themeAttribute, themeCycleAutorunSucceeded } from "./theme";
 
 describe("mapping a persisted theme to the data-theme attribute", () => {
   afterEach(() => {
@@ -74,6 +74,32 @@ describe("mapping a persisted density to the data-density attribute", () => {
     densityAttribute("default");
 
     expect(warn).not.toHaveBeenCalled();
+  });
+});
+
+describe("mapping a persisted cursor style to the data-cursor-style attribute", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("maps outline to null so the shipped 2px outline in base.css keeps driving it", () => {
+    expect(cursorStyleAttribute("outline")).toBeNull();
+  });
+
+  it("passes explicit cursor styles through unchanged", () => {
+    expect(cursorStyleAttribute("thin")).toBe("thin");
+    expect(cursorStyleAttribute("bar")).toBe("bar");
+    expect(cursorStyleAttribute("underline")).toBe("underline");
+  });
+
+  it("falls back to outline (null) for an unrecognized cursor style and warns", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    const result = cursorStyleAttribute("glow");
+
+    expect(result).toBeNull();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0]?.[0]).toContain("glow");
   });
 });
 

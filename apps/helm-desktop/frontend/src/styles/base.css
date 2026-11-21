@@ -2640,6 +2640,46 @@ img.row__icon {
   outline-color: var(--cursor-outline-inactive);
 }
 
+/* Alternative active-row indicator styles (`ui.cursor_style`), keyed on
+   `data-cursor-style` on `:root` so row geometry never shifts and selection
+   (`--selection-bg`) stays distinct from the cursor in every mode. */
+:root[data-cursor-style="thin"] .row--cursor {
+  outline: 1px solid var(--cursor-outline);
+  outline-offset: -1px;
+}
+
+:root[data-cursor-style="thin"] .pane[data-active="false"] .row--cursor {
+  outline-color: var(--cursor-outline-inactive);
+}
+
+:root[data-cursor-style="bar"] .row--cursor {
+  outline: none;
+  box-shadow: inset 3px 0 0 var(--cursor-outline), inset 0 -1px 0 var(--row-divider);
+}
+
+:root[data-cursor-style="bar"] .row--cursor:not(.row--selected) {
+  background: var(--row-hover);
+}
+
+:root[data-cursor-style="bar"] .pane[data-active="false"] .row--cursor {
+  outline: none;
+  box-shadow: inset 3px 0 0 var(--cursor-outline-inactive), inset 0 -1px 0 var(--row-divider);
+}
+
+:root[data-cursor-style="bar"] .pane[data-active="false"] .row--cursor:not(.row--selected) {
+  background: transparent;
+}
+
+:root[data-cursor-style="underline"] .row--cursor {
+  outline: none;
+  box-shadow: inset 0 -2px 0 var(--cursor-outline);
+}
+
+:root[data-cursor-style="underline"] .pane[data-active="false"] .row--cursor {
+  outline: none;
+  box-shadow: inset 0 -2px 0 var(--cursor-outline-inactive);
+}
+
 /* The child directory a drag would drop into (`pane-mouse-actions`). Paint
    only: the virtualizer owns row geometry, so this is an inset ring beside the
    row's own hairline and changes no size, padding or layout. */

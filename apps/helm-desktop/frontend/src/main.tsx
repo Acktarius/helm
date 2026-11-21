@@ -287,7 +287,7 @@ import { ActivityRow } from "./queue/ActivityRow.tsx";
 import { TransferDetails } from "./queue/TransferDetails.tsx";
 import { createQueueStore } from "./queue/store";
 import { preparingInto } from "./queue/routeDestination";
-import { applyDensity, applyIconSize, applyTheme } from "./theme";
+import { applyCursorStyle, applyDensity, applyIconSize, applyTheme } from "./theme";
 import {
   activePanePath,
   pickLocationDifferingFrom,
@@ -433,6 +433,7 @@ async function loadAndApplyTheme(): Promise<SettingsSnapshot | null> {
       applyTheme(result.Settings.ui.theme);
       applyDensity(result.Settings.ui.density ?? "default");
       applyIconSize(result.Settings.ui.icon_size ?? "medium");
+      applyCursorStyle(result.Settings.ui.cursor_style ?? "outline");
       applyFilenameSearchMode(result.Settings.keymap.quick_search ?? "typing");
       return result.Settings;
     }

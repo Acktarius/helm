@@ -14,16 +14,20 @@
  */
 import { createSignal, For, onMount, Show } from "solid-js";
 
-import type { DensityChoice, IconSizeChoice, ThemeChoice } from "../generated/api";
+import type { CursorStyleChoice, DensityChoice, IconSizeChoice, ThemeChoice } from "../generated/api";
 import { clampChoiceIndex } from "./setting-controls";
 import {
+  CURSOR_STYLE_OPTIONS,
+  CursorStyleListController,
   DENSITY_OPTIONS,
   DensityListController,
   ICON_SIZE_OPTIONS,
   IconSizeListController,
+  loadCursorStyle,
   loadDensity,
   loadIconSize,
   loadTheme,
+  selectCursorStyle,
   selectDensity,
   selectIconSize,
   selectTheme,
@@ -43,6 +47,8 @@ import { SampleListing } from "./SampleListing.tsx";
 const DENSITY_SEGMENT_IDS = ["compact", "default", "comfortable"] as const;
 /** Pictured segment order — not ICON_SIZE_OPTIONS insertion order. */
 const ICON_SIZE_SEGMENT_IDS = ["small", "medium", "large"] as const;
+/** Segment order for active row indicator style. */
+const CURSOR_STYLE_SEGMENT_IDS = ["outline", "thin", "bar", "underline"] as const;
 
 export interface AppearanceSectionProps {
   trackWrite?: <A extends unknown[], R>(write: (...args: A) => Promise<R>) => (...args: A) => Promise<R>;
@@ -59,6 +65,9 @@ export function AppearanceSection(props: AppearanceSectionProps) {
   const [iconSize, setIconSize] = createSignal<IconSizeChoice | null>(null);
   const [iconSizeHighlightIndex, setIconSizeHighlightIndex] = createSignal(0);
   const [iconSizeError, setIconSizeError] = createSignal<string | null>(null);
+  const [cursorStyle, setCursorStyle] = createSignal<CursorStyleChoice | null>(null);
+  const [cursorStyleHighlightIndex, setCursorStyleHighlightIndex] = createSignal(0);
+  const [cursorStyleError, setCursorStyleError] = createSignal<string | null>(null);
 
   const track = <A extends unknown[], R>(write: (...args: A) => Promise<R>) =>
     props.trackWrite ? props.trackWrite(write) : write;
@@ -91,6 +100,15 @@ export function AppearanceSection(props: AppearanceSectionProps) {
       onError: setIconSizeError,
     },
     track(selectIconSize),
+  );
+
+  const cursorStyleController = new CursorStyleListController(
+    {
+      onHighlightChange: setCursorStyleHighlightIndex,
+      onCursorStyleApplied: setCursorStyle,
+      onError: setCursorStyleError,
+    },
+    track(selectCursorStyle),
   );
 
   onMount(() => {
@@ -126,24 +144,41 @@ export function AppearanceSection(props: AppearanceSectionProps) {
       .catch((err: unknown) => {
         setIconSizeError(err instanceof Error ? err.message : String(err));
       });
+    // …and for the active-row indicator picker.
+    loadCursorStyle()
+      .then((current) => {
+        setCursorStyle(current);
+        cursorStyleController.initialize(current);
+      })
+      .catch((err: unknown) => {
+        setCursorStyleError(err instanceof Error ? err.message : String(err));
+      });
   });
 
   function listKeyDownFor(
-    target: ThemeListController | DensityListController | IconSizeListController,
+    target:
+      | ThemeListController
+      | DensityListController
+      | IconSizeListController
+      | CursorStyleListController,
   ) {
     return (event: KeyboardEvent) => {
       const ids =
-        target === iconSizeController
-          ? ICON_SIZE_SEGMENT_IDS
-          : target === densityController
-            ? DENSITY_SEGMENT_IDS
-            : visibleTileIds(moreOpen());
+        target === cursorStyleController
+          ? CURSOR_STYLE_SEGMENT_IDS
+          : target === iconSizeController
+            ? ICON_SIZE_SEGMENT_IDS
+            : target === densityController
+              ? DENSITY_SEGMENT_IDS
+              : visibleTileIds(moreOpen());
       const options =
-        target === iconSizeController
-          ? ICON_SIZE_OPTIONS
-          : target === densityController
-            ? DENSITY_OPTIONS
-            : THEME_OPTIONS;
+        target === cursorStyleController
+          ? CURSOR_STYLE_OPTIONS
+          : target === iconSizeController
+            ? ICON_SIZE_OPTIONS
+            : target === densityController
+              ? DENSITY_OPTIONS
+              : THEME_OPTIONS;
       const arrow =
         event.key === "ArrowDown" || event.key === "ArrowRight"
           ? 1
@@ -152,8 +187,8 @@ export function AppearanceSection(props: AppearanceSectionProps) {
             : 0;
       if (arrow !== 0) {
         event.preventDefault();
-        // Walk THEME_OPTIONS / DENSITY_OPTIONS / ICON_SIZE_OPTIONS order,
-        // skipping ids the disclosure currently hides. Pictured CSS `order`
+        // Walk THEME_OPTIONS / DENSITY_OPTIONS / ICON_SIZE_OPTIONS / CURSOR_STYLE_OPTIONS
+        // order, skipping ids the disclosure currently hides. Pictured CSS `order`
         // is independent; the guarded keyboard spec arrows from stored
         // `dark` to `light` in THEME_OPTIONS insertion order.
         const visible = new Set<string>(ids);
@@ -179,6 +214,7 @@ export function AppearanceSection(props: AppearanceSectionProps) {
   const onListKeyDown = listKeyDownFor(controller);
   const onDensityListKeyDown = listKeyDownFor(densityController);
   const onIconSizeListKeyDown = listKeyDownFor(iconSizeController);
+  const onCursorStyleListKeyDown = listKeyDownFor(cursorStyleController);
 
   function selectThemeId(id: ThemeChoice) {
     const index = THEME_OPTIONS.findIndex((option) => option.id === id);
@@ -327,6 +363,42 @@ export function AppearanceSection(props: AppearanceSectionProps) {
         </Show>
       </div>
       <Show when={iconSizeError()}>{(text) => <p class="shell-overlay__error">{text()}</p>}</Show>
+      <div class="appearance-choice">
+        <div class="appearance-choice__copy">
+          <p class="appearance-choice__label">Active row</p>
+          <p class="appearance-choice__help">Choose how the active row indicator is drawn.</p>
+        </div>
+        <Show when={cursorStyle()} fallback={<p class="shell-overlay__loading">Loading…</p>}>
+          <div
+            class="appearance-segmented appearance-segmented--wide"
+            role="radiogroup"
+            aria-label="Active row"
+            data-testid="appearance-cursor-style-list"
+            data-setting-id="appearance.cursor-style"
+            tabIndex={0}
+            aria-activedescendant={`appearance-cursor-style-option-${CURSOR_STYLE_OPTIONS[cursorStyleHighlightIndex()]?.id}`}
+            onKeyDown={onCursorStyleListKeyDown}
+          >
+            <For each={CURSOR_STYLE_OPTIONS}>
+              {(option, index) => (
+                <div
+                  id={`appearance-cursor-style-option-${option.id}`}
+                  class="appearance-segment"
+                  classList={{ "appearance-segment--selected": index() === cursorStyleHighlightIndex() }}
+                  style={{ order: String(CURSOR_STYLE_SEGMENT_IDS.indexOf(option.id)) }}
+                  role="radio"
+                  aria-checked={index() === cursorStyleHighlightIndex()}
+                  data-testid={`appearance-cursor-style-${option.id}`}
+                  onClick={() => cursorStyleController.select(index())}
+                >
+                  <span class="appearance-segment__label">{option.label}</span>
+                </div>
+              )}
+            </For>
+          </div>
+        </Show>
+      </div>
+      <Show when={cursorStyleError()}>{(text) => <p class="shell-overlay__error">{text()}</p>}</Show>
       <hr class="settings-overlay__divider" />
       <SampleListing />
     </>

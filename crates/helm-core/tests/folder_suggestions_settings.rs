@@ -246,6 +246,7 @@ fn try_update(
             confirm_trash: None,
             density: None,
             icon_size: None,
+            cursor_style: None,
             record_recent_searches: None,
             record_health: None,
             record_recent_folders,

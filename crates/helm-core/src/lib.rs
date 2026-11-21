@@ -160,10 +160,10 @@ pub use session_store::{
     TabSession, DEFAULT_TAB_PATH, SCHEMA_VERSION as SESSION_SCHEMA_VERSION,
 };
 pub use settings::{
-    default_path as settings_default_path, resolve_folder_suggestions, FavoritesSettings,
-    FindSettings, KeymapPreset, KeymapSettings, NavigationSettings, PanelSettings, SafetySettings,
-    Settings, SettingsError, SettingsStore, ThemeChoice, ToolsSettings, UiSettings,
-    ViewerDefaultMode, ViewerSettings, SCHEMA_VERSION,
+    default_path as settings_default_path, resolve_folder_suggestions, CursorStyleChoice,
+    FavoritesSettings, FindSettings, KeymapPreset, KeymapSettings, NavigationSettings,
+    PanelSettings, SafetySettings, Settings, SettingsError, SettingsStore, ThemeChoice,
+    ToolsSettings, UiSettings, ViewerDefaultMode, ViewerSettings, SCHEMA_VERSION,
 };
 pub use viewer::{
     DetectedEncoding, HexRow, HexWindow, ImageFormat, ImageInfo, MatchSpan, NavigationState,

@@ -48,6 +48,13 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     keywords: ["icons", "glyph", "small", "large"],
   },
   {
+    id: "appearance.cursor-style",
+    section: "appearance",
+    label: "Active row",
+    description: "How the active row indicator is drawn in file panes.",
+    keywords: ["pointer", "cursor", "indicator", "border", "outline", "thin", "bar", "underline", "focus"],
+  },
+  {
     id: "keymap.preset",
     section: "keymap",
     label: "Keymap preset",

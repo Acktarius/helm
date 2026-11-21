@@ -1063,6 +1063,10 @@ pub enum Command {
         /// `density`: naming one never changes the other.
         #[serde(default)]
         icon_size: Option<String>,
+        /// `[ui] cursor_style` — `outline | thin | bar | underline`. `String`,
+        /// not [`CursorStyleChoice`] — see `preset`'s doc comment.
+        #[serde(default)]
+        cursor_style: Option<String>,
         /// `[find] record_recent_searches` — record successful `find.start`
         /// submissions in the recent-searches history. `false` also clears
         /// the history (before the setting is saved; a history that cannot
@@ -6177,6 +6181,12 @@ pub struct UiSettingsSnapshot {
     /// input while every newly produced snapshot still carries the value.
     #[serde(default)]
     pub icon_size: IconSizeChoice,
+    /// Active row indicator (cursor) style; default `outline`.
+    ///
+    /// Defaulting this additive field keeps older serialized snapshots valid
+    /// input while every newly produced snapshot still carries the value.
+    #[serde(default)]
+    pub cursor_style: CursorStyleChoice,
     /// Listing column widths the user dragged; absent until the first resize
     /// (frontend defaults apply). Additive and defaulted like the fields above.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -6244,6 +6254,29 @@ pub enum IconSizeChoice {
     Medium,
     /// A large icon, clamped by the row box on compact rows.
     Large,
+}
+
+/// Active row indicator (cursor) style carried by [`UiSettingsSnapshot`].
+///
+/// Wire-level mirror of `helm_core::CursorStyleChoice` — see [`SortKey`]'s doc
+/// comment for why this is a distinct type rather than a shared one.
+/// Serialized with the settings file's own spelling (`outline`, `thin`, `bar`,
+/// `underline`).
+///
+/// [`Command::UpdateSettings`] deliberately carries the cursor style as a plain
+/// `String` instead — see that variant's doc comment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum CursorStyleChoice {
+    /// The shipped 2px full-row outline.
+    #[default]
+    Outline,
+    /// A lighter 1px full-row outline.
+    Thin,
+    /// A left-edge accent bar with a subtle row tint when unselected.
+    Bar,
+    /// A minimal bottom accent underline.
+    Underline,
 }
 
 /// Keymap preset selection carried by [`KeymapSettingsSnapshot`].
@@ -9132,6 +9165,7 @@ quick_search: None,
                     fn_bar_hidden: true,
                     density: DensityChoice::Default,
                     icon_size: IconSizeChoice::Medium,
+                    cursor_style: CursorStyleChoice::Outline,
                     column_widths: None,
                 },
                 keymap: KeymapSettingsSnapshot {
@@ -10025,6 +10059,7 @@ quick_search: None,
                 confirm_trash: None,
                 density: None,
                 icon_size: None,
+                cursor_style: None,
                 record_recent_searches: None,
                 record_health: None,
                 record_recent_folders: None,
@@ -10056,6 +10091,7 @@ quick_search: None,
             confirm_trash: None,
             density: None,
             icon_size: None,
+            cursor_style: None,
             record_recent_searches: None,
             record_health: None,
             record_recent_folders: None,
@@ -10134,6 +10170,7 @@ quick_search: None,
             confirm_trash: Some(false),
             density: None,
             icon_size: None,
+            cursor_style: None,
             record_recent_searches: None,
             record_health: None,
             record_recent_folders: None,
@@ -10287,6 +10324,7 @@ quick_search: None,
             confirm_trash: None,
             density: None,
             icon_size: None,
+            cursor_style: None,
             record_recent_searches: None,
             record_health: None,
             record_recent_folders: None,
@@ -10313,6 +10351,7 @@ quick_search: None,
             fn_bar_hidden: false,
             density: DensityChoice::Default,
             icon_size: IconSizeChoice::Medium,
+            cursor_style: CursorStyleChoice::Outline,
             column_widths: None,
         };
         let value = serde_json::to_value(&ui).expect("serialize snapshot");
@@ -10349,6 +10388,7 @@ quick_search: None,
                 fn_bar_hidden: true,
                 density: DensityChoice::Default,
                 icon_size: IconSizeChoice::Medium,
+                cursor_style: CursorStyleChoice::Outline,
                 column_widths: None,
             },
             keymap: KeymapSettingsSnapshot {
@@ -10407,6 +10447,7 @@ quick_search: None,
                 fn_bar_hidden: true,
                 density: DensityChoice::Default,
                 icon_size: IconSizeChoice::Medium,
+                cursor_style: CursorStyleChoice::Outline,
                 column_widths: None,
             },
             keymap: KeymapSettingsSnapshot {

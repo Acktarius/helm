@@ -1856,6 +1856,7 @@ impl Workspace {
         confirm_permanent_delete: Option<bool>,
         density: Option<String>,
         icon_size: Option<String>,
+        cursor_style: Option<String>,
         confirm_trash: Option<bool>,
         record_recent_searches: Option<bool>,
         record_recent_folders: Option<bool>,
@@ -1892,6 +1893,7 @@ impl Workspace {
             confirm_permanent_delete,
             density,
             icon_size,
+            cursor_style,
             confirm_trash,
             record_recent_searches,
             record_recent_folders,
@@ -1973,6 +1975,7 @@ impl Workspace {
         self.update_settings(
             None,
             Some(current.next().as_str().to_owned()),
+            None,
             None,
             None,
             None,

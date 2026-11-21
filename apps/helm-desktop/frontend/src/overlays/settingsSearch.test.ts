@@ -46,6 +46,7 @@ const CONTRACT_CONTROLS: readonly {
   { id: "appearance.theme", section: "appearance", label: "Theme" },
   { id: "appearance.density", section: "appearance", label: "Density" },
   { id: "appearance.icon-size", section: "appearance", label: "Icon size" },
+  { id: "appearance.cursor-style", section: "appearance", label: "Active row" },
   { id: "keymap.preset", section: "keymap", label: "Keymap preset" },
   { id: "keymap.quick_search", section: "keymap", label: "Find filenames by typing" },
   { id: "keymap.commands", section: "keymap", label: "Filter commands" },
