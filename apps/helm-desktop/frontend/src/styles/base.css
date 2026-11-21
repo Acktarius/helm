@@ -2301,6 +2301,24 @@ img.row__icon {
   color: var(--selection-bg-inactive);
 }
 
+/* UX-19: the tick. `.row__check` is a native `<input>` with `appearance:
+   none`, so it cannot hold an `<svg>` child and nothing drew a mark — a
+   checked box read as a plain filled square. The tick is the box's own
+   `::after`, an L of two borders rotated 45°, inked in `currentColor`: the
+   selection fill on the light box (the same pair `check-contrast.mjs` holds
+   for selection text), so it follows every theme without a new colour. */
+.row__check:checked::after,
+.row__check--on::after {
+  content: "";
+  box-sizing: content-box;
+  width: 0.1875rem;
+  height: 0.4375rem;
+  margin-top: -0.125rem;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+
 .row__name {
   min-width: 0;
   overflow: hidden;
