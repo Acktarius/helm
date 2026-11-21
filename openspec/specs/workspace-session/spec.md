@@ -99,6 +99,10 @@ The workspace SHALL support opening a new tab in a column (duplicating the activ
 
 The close command SHALL accept an optional explicit tab id: named, it closes that tab in whichever column holds it (active or not) and MUST refuse an unknown id with a typed error; omitted, it closes the active pane's active tab. The workspace SHALL also provide a close-others command that closes every tab in the active column except the active one; it MUST be infallible (the active tab is kept, so the never-empty invariant holds) and MUST NOT touch the other column.
 
+A tab SHALL be lockable (`tab.lock_toggle`, optional tab id; omitted = the active tab), reported as `TabSnapshot.locked`. A locked tab MUST refuse to close with a typed `TabLocked` error, close-others SHALL keep it, and a navigation of a locked tab (anything but a refresh, or an Unavailable route's recovery) SHALL leave it at its route and open the destination in a new active tab directly after it. Locks are session-scoped (not persisted).
+
+The workspace SHALL remember at most ten closed tabs (column, route and cursor name; newest last). `tab.reopen_closed` (`Ctrl+Shift+T`) SHALL reopen the most recently closed one in its column at its route with the cursor queued back onto its row; with nothing remembered it SHALL be a no-op, and a route that can no longer be opened SHALL refuse with its navigation error and drop that record.
+
 #### Scenario: New tab inherits the current path
 - **WHEN** a new tab is opened in a column whose active tab is at `/a`
 - **THEN** the new tab is at `/a` and becomes the active tab
@@ -114,6 +118,14 @@ The close command SHALL accept an optional explicit tab id: named, it closes tha
 #### Scenario: Close other tabs
 - **WHEN** the close-others command executes on a column with three tabs
 - **THEN** only the active tab remains and the other column is untouched
+
+#### Scenario: A locked tab stays put
+- **WHEN** a locked tab at `/a` is navigated to `/a/sub`, closed, or another tab runs close-others
+- **THEN** it stays at `/a`, `/a/sub` opens in a new active tab right after it, and the close is refused with `TabLocked`
+
+#### Scenario: Reopen the last closed tab
+- **WHEN** tabs at `/a/one` then `/a/two` are closed and `tab.reopen_closed` runs twice
+- **THEN** `/a/two` reopens first, then `/a/one`, each in its original column
 
 #### Scenario: Duplicate a catalogue tab
 - **WHEN** a new tab is opened while the active tab shows a Server route

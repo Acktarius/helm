@@ -251,6 +251,11 @@ command = "tab.close"
 chord = "Ctrl+Shift+W"
 command = "tab.close_others"
 
+# UX-31: reopen the most recently closed tab, as browsers do (no TC chord).
+[[binding]]
+chord = "Ctrl+Shift+T"
+command = "tab.reopen_closed"
+
 # Group 5 follow-up: without these, tab.new can create tabs nothing can
 # switch back to.
 [[binding]]

@@ -4,10 +4,132 @@
 use crate::command::PaneSide;
 use crate::error::Result;
 
+use super::history::HistoryMode;
 use super::tab::{Tab, TabId};
 use super::{open_session, Workspace};
 
+/// How many closed tabs `tab.reopen_closed` remembers (UX-31).
+pub(crate) const MAX_CLOSED_TABS: usize = 10;
+
+/// What reopening a closed tab needs: where it was and what it pointed at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ClosedTab {
+    pub(crate) side: PaneSide,
+    pub(crate) route: helm_api::PaneRoute,
+    pub(crate) cursor_name: Option<String>,
+}
+
+impl ClosedTab {
+    fn of(side: PaneSide, tab: &Tab) -> Self {
+        Self {
+            side,
+            route: tab.route(),
+            cursor_name: tab
+                .file()
+                .ok()
+                .and_then(|file| file.cursor_row_within_epoch())
+                .map(|row| row.name),
+        }
+    }
+}
+
 impl Workspace {
+    /// Remember a tab that is about to close (bounded, newest last).
+    fn remember_closed_tab(&mut self, closed: ClosedTab) {
+        if self.closed_tabs.len() == MAX_CLOSED_TABS {
+            self.closed_tabs.pop_front();
+        }
+        self.closed_tabs.push_back(closed);
+    }
+
+    /// `tab.reopen_closed` (`Ctrl+Shift+T`, UX-31): reopen the most recently
+    /// closed tab in its own column, at its route, with the cursor queued
+    /// back onto the row it was on. A no-op when nothing has been closed.
+    ///
+    /// # Errors
+    /// Whatever navigating to the remembered route refuses with (e.g. the
+    /// folder no longer exists); the temporary tab is removed again and the
+    /// record is dropped, so a dead entry cannot block the ones behind it.
+    pub fn reopen_closed_tab(&mut self) -> Result<()> {
+        let Some(closed) = self.closed_tabs.pop_back() else {
+            return Ok(());
+        };
+        let side = closed.side;
+        self.new_tab(side)?;
+        let index = self.column(side).active_index();
+        if let Err(error) = self.navigate_route_tab(side, index, closed.route, HistoryMode::Push) {
+            let id = self.column(side).active().id();
+            self.column_mut(side).close_tab(index)?;
+            self.forget_tab_state(id);
+            return Err(error);
+        }
+        if let Some(name) = closed.cursor_name {
+            if let Some(file) = self
+                .column_mut(side)
+                .tab_mut(index)
+                .and_then(|tab| tab.file_mut().ok())
+            {
+                file.set_pending_cursor(super::tab::PendingCursor::Name(name));
+            }
+        }
+        self.set_active_side(side);
+        Ok(())
+    }
+
+    /// `tab.lock_toggle` (UX-31): lock or unlock the named tab, or the active
+    /// pane's active tab when none is named.
+    ///
+    /// # Errors
+    /// [`crate::CoreError::UnknownTab`] if no open tab carries `id`.
+    pub fn toggle_tab_lock(&mut self, id: Option<TabId>) -> Result<()> {
+        let id = id.unwrap_or_else(|| self.column(self.active_side()).active().id());
+        for side in [PaneSide::Left, PaneSide::Right] {
+            let index = self
+                .column(side)
+                .tabs()
+                .iter()
+                .position(|tab| tab.id() == id);
+            if let Some(tab) = index.and_then(|index| self.column_mut(side).tab_mut(index)) {
+                let locked = !tab.is_locked();
+                tab.set_locked(locked);
+                self.mark_session_dirty();
+                return Ok(());
+            }
+        }
+        Err(crate::error::CoreError::UnknownTab(id.get()))
+    }
+
+    /// UX-31: whether navigating the tab at `index` must open the destination
+    /// in a new tab beside it instead — a locked tab, on a real navigation
+    /// (not a refresh, and not an Unavailable route's recovery, which re-opens
+    /// the same destination).
+    pub(super) fn redirects_navigation(
+        &self,
+        side: PaneSide,
+        index: usize,
+        mode: HistoryMode,
+    ) -> bool {
+        !matches!(mode, HistoryMode::Refresh)
+            && self
+                .column(side)
+                .tab(index)
+                .is_some_and(|tab| tab.is_locked() && !tab.is_unavailable())
+    }
+
+    /// Insert a navigation's destination tab beside the locked tab at
+    /// `index` and make it active; returns its index.
+    pub(super) fn open_beside_locked(&mut self, side: PaneSide, index: usize, tab: Tab) -> usize {
+        let at = self.column_mut(side).insert_tab_after(index, tab);
+        self.mark_session_dirty();
+        self.note_project_places(side);
+        at
+    }
+
+    /// A fresh tab id for a tab built outside [`Self::new_tab`].
+    pub(super) fn next_tab_id(&mut self) -> TabId {
+        self.alloc_tab_id()
+    }
+
     /// `tab.new`: open a new tab in `side`'s column at its active tab's
     /// current path, and make the new tab active (workspace-session spec:
     /// "opening a new tab duplicates the active tab's path" and "becomes
@@ -83,10 +205,24 @@ impl Workspace {
         // only AFTER it succeeded — a refused close must leave everything
         // exactly as it was.
         let closing = self.column(side).tabs().get(index).map(|tab| tab.id());
-        if let Some(tab) = closing.filter(|_| self.column(side).tabs().len() > 1) {
+        let record = self
+            .column(side)
+            .tabs()
+            .get(index)
+            .map(|tab| ClosedTab::of(side, tab));
+        let closable = self.column(side).tabs().len() > 1
+            && !self
+                .column(side)
+                .tabs()
+                .get(index)
+                .is_some_and(Tab::is_locked);
+        if let Some(tab) = closing.filter(|_| closable) {
             self.before_favorite_health_route_change(tab);
         }
         self.column_mut(side).close_tab(index)?;
+        if let Some(record) = record {
+            self.remember_closed_tab(record);
+        }
         if let Some(id) = closing {
             self.forget_tab_state(id);
         }
@@ -182,17 +318,22 @@ impl Workspace {
         let side = self.active_side();
         // Same bookkeeping as [`Self::close_tab`], which this deliberately
         // does not route through (the column closes them as a batch).
-        let kept = self.column(side).active().id();
-        let closing: Vec<_> = self
-            .column(side)
-            .tabs()
-            .iter()
-            .map(|tab| tab.id())
-            .filter(|id| *id != kept)
-            .collect();
-        self.column_mut(side).close_others();
-        for id in closing {
-            self.forget_tab_state(id);
+        let records: Vec<_> = {
+            let column = self.column(side);
+            let kept = column.active().id();
+            column
+                .tabs()
+                .iter()
+                .filter(|tab| tab.id() != kept && !tab.is_locked())
+                .map(|tab| ClosedTab::of(side, tab))
+                .collect()
+        };
+        let closed = self.column_mut(side).close_others();
+        for record in records {
+            self.remember_closed_tab(record);
+        }
+        for tab in closed {
+            self.forget_tab_state(tab.id());
         }
         self.mark_session_dirty();
         Ok(())
@@ -772,6 +913,191 @@ mod tests {
             ws.column(PaneSide::Right).tabs().len(),
             2,
             "the inactive side's column must be untouched"
+        );
+    }
+
+    fn active_path(ws: &Workspace, side: PaneSide) -> VPath {
+        ws.column(side)
+            .active()
+            .file()
+            .expect("file fixture")
+            .path()
+            .clone()
+    }
+
+    /// UX-31: a locked tab refuses to close (typed), survives Close Other
+    /// Tabs, and closes again once unlocked.
+    #[test]
+    fn locked_tab_refuses_close_and_survives_close_others() {
+        let vfs = FakeVfs::builder().dir("/a").build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        let locked = ws.column(PaneSide::Left).active().id();
+        ws.toggle_tab_lock(None).expect("lock the active tab");
+        assert!(ws.column(PaneSide::Left).active().is_locked());
+        ws.new_tab(PaneSide::Left).expect("tab 1");
+        ws.new_tab(PaneSide::Left).expect("tab 2"); // active
+        let kept = ws.column(PaneSide::Left).active().id();
+
+        let err = ws
+            .close_tab_by_id(locked)
+            .expect_err("a locked tab refuses to close");
+        assert!(matches!(
+            err,
+            crate::error::CoreError::TabLocked { side: "left" }
+        ));
+        assert_eq!(ws.column(PaneSide::Left).tabs().len(), 3);
+
+        ws.close_other_tabs().expect("close others");
+        let ids: Vec<_> = ws
+            .column(PaneSide::Left)
+            .tabs()
+            .iter()
+            .map(Tab::id)
+            .collect();
+        assert_eq!(
+            ids,
+            vec![locked, kept],
+            "the locked tab survives Close Other Tabs"
+        );
+        assert_eq!(ws.column(PaneSide::Left).active().id(), kept);
+
+        ws.toggle_tab_lock(Some(locked)).expect("unlock");
+        ws.close_tab_by_id(locked).expect("an unlocked tab closes");
+        assert_eq!(ws.column(PaneSide::Left).tabs().len(), 1);
+    }
+
+    /// UX-31: navigating a locked tab keeps it where it is and opens the
+    /// destination in a new, active tab right beside it; a refresh does not.
+    #[test]
+    fn navigating_a_locked_tab_opens_the_destination_beside_it() {
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .dir("/a/sub")
+            .file("/a/sub/x.txt", 1)
+            .build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        ws.new_tab(PaneSide::Left).expect("second tab");
+        ws.set_active_tab(PaneSide::Left, 0)
+            .expect("back to the first");
+        let locked = ws.column(PaneSide::Left).active().id();
+        ws.toggle_tab_lock(Some(locked)).expect("lock");
+
+        ws.navigate(PaneSide::Left, vp("/a/sub")).expect("navigate");
+        let column = ws.column(PaneSide::Left);
+        assert_eq!(column.tabs().len(), 3);
+        assert_eq!(column.tabs()[0].id(), locked);
+        assert_eq!(
+            column.tabs()[0].file().expect("file").path(),
+            &vp("/a"),
+            "the locked tab keeps its folder"
+        );
+        assert_eq!(
+            column.active_index(),
+            1,
+            "the destination opens right beside it"
+        );
+        assert!(!column.active().is_locked());
+        assert_eq!(active_path(&ws, PaneSide::Left), vp("/a/sub"));
+
+        // Refresh re-reads the locked tab in place.
+        ws.set_active_tab(PaneSide::Left, 0)
+            .expect("locked tab again");
+        ws.refresh().expect("refresh");
+        assert_eq!(ws.column(PaneSide::Left).tabs().len(), 3);
+        assert_eq!(active_path(&ws, PaneSide::Left), vp("/a"));
+
+        // Parent from a locked tab: the landing belongs to the new tab.
+        ws.navigate(PaneSide::Left, vp("/a/sub"))
+            .expect("into sub (new tab)");
+        let sub_tab = ws.column(PaneSide::Left).active_index();
+        ws.toggle_tab_lock(None).expect("lock the sub tab");
+        ws.parent().expect("parent");
+        assert_eq!(ws.column(PaneSide::Left).active_index(), sub_tab + 1);
+        assert_eq!(active_path(&ws, PaneSide::Left), vp("/a"));
+        assert_eq!(
+            ws.column(PaneSide::Left)
+                .tab(sub_tab)
+                .expect("locked sub tab")
+                .file()
+                .expect("file")
+                .path(),
+            &vp("/a/sub")
+        );
+    }
+
+    /// UX-31: `tab.reopen_closed` reopens the most recently closed tab in
+    /// its column at its folder, newest first, and is a no-op when empty.
+    #[test]
+    fn reopen_closed_tab_restores_newest_first_and_is_bounded() {
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .dir("/a/one")
+            .dir("/a/two")
+            .build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        ws.reopen_closed_tab()
+            .expect("nothing closed yet is a no-op");
+        assert_eq!(ws.column(PaneSide::Left).tabs().len(), 1);
+
+        for folder in ["/a/one", "/a/two"] {
+            ws.new_tab(PaneSide::Left).expect("tab");
+            ws.navigate(PaneSide::Left, vp(folder)).expect("navigate");
+            ws.close_active_tab().expect("close");
+        }
+        assert_eq!(ws.column(PaneSide::Left).tabs().len(), 1);
+
+        ws.reopen_closed_tab().expect("reopen newest");
+        assert_eq!(active_path(&ws, PaneSide::Left), vp("/a/two"));
+        ws.reopen_closed_tab().expect("reopen next");
+        assert_eq!(active_path(&ws, PaneSide::Left), vp("/a/one"));
+        assert_eq!(ws.column(PaneSide::Left).tabs().len(), 3);
+
+        // Bounded: only the newest MAX_CLOSED_TABS survive.
+        for _ in 0..MAX_CLOSED_TABS + 3 {
+            ws.new_tab(PaneSide::Left).expect("tab");
+            ws.close_active_tab().expect("close");
+        }
+        assert_eq!(ws.closed_tabs.len(), MAX_CLOSED_TABS);
+    }
+
+    /// UX-31: the reopened tab's cursor goes back onto the row it was on.
+    #[test]
+    fn reopen_closed_tab_restores_the_cursor_row() {
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .file("/a/alpha.txt", 1)
+            .file("/a/beta.txt", 1)
+            .file("/a/gamma.txt", 1)
+            .build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        ws.new_tab(PaneSide::Left).expect("tab");
+        wait_complete(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file")
+                .session(),
+        );
+        ws.cursor_to(1).expect("cursor on beta");
+        ws.close_active_tab().expect("close");
+
+        ws.reopen_closed_tab().expect("reopen");
+        wait_complete(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file")
+                .session(),
+        );
+        ws.apply_pending_session_rebinds();
+        assert_eq!(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file")
+                .cursor_view_index(),
+            Some(1),
+            "the cursor returns to beta.txt"
         );
     }
 

@@ -338,6 +338,26 @@ impl<'de> Deserialize<'de> for TabCloseArgs {
     }
 }
 
+/// `tab.lock_toggle`'s optional argument (UX-31): the tab to lock or
+/// unlock, named by its opaque [`helm_api::TabId`]; omitted means the active
+/// pane's active tab, so the palette (which sends `null`) toggles that one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, JsonSchema)]
+pub struct TabLockArgs {
+    /// The tab to toggle; `None` = the active tab of the active pane.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab: Option<u64>,
+}
+
+/// Accepts JSON `null` as well as `{}`, like [`TabCloseArgs`].
+impl<'de> Deserialize<'de> for TabLockArgs {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        let close = TabCloseArgs::deserialize(deserializer)?;
+        Ok(Self { tab: close.tab })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

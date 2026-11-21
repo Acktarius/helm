@@ -2976,6 +2976,15 @@ img.row__icon {
   height: 10px;
 }
 
+/* UX-31: a locked tab shows a small lock before its label (and no close). */
+.tabstrip__lock {
+  flex-shrink: 0;
+  align-self: center;
+  width: 10px;
+  height: 10px;
+  color: var(--text-secondary);
+}
+
 /* A hairline on the top and sides, no bottom — the tab silhouette, and the one
    thing that keeps an inactive tab legible in BOTH themes. The fill alone
    cannot: `--surface-sunken` sits below `--surface-chrome` in Daylight and the

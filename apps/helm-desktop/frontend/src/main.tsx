@@ -6,7 +6,7 @@ import { paneInitialReading, renderedFileSource } from "./panel/fileSource";
 import { guardInitialReadDispatch } from "./panel/initialReadGuard";
 import { closedTabIsActive } from "./panel/findResultsExit";
 import { fedPaneRestrictionFor, guardFedPaneDispatch } from "./panel/fedPaneRestrictions";
-import type { ColumnWidths, FileSource, FileDestination, FileToolPurpose, ProviderKind } from "./generated/api";
+import type { ColumnWidths, TabSnapshot, FileSource, FileDestination, FileToolPurpose, ProviderKind } from "./generated/api";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { NativeDragController, type NativeDragEvent } from "./panel/nativeDrag";
@@ -246,6 +246,7 @@ import {
   type DragFeedback,
 } from "./panel/dragDropOrchestrator";
 import { PaneSplitter } from "./panel/PaneSplitter";
+import { tabContextMenuEntries } from "./panel/tabMenu";
 import {
   applyColumnWidths,
   columnWidthsFromSettings,
@@ -504,6 +505,8 @@ function Pane(props: {
   onActivateTab: (tab: number) => void;
   /** Tabstrip ✕ — closes the named tab (by opaque id), active or not. */
   onCloseTab: (tab: number) => void;
+  /** UX-31: right-click on a tab opens its menu (lock, duplicate, close, reopen). */
+  onTabContextMenu: (tab: TabSnapshot, anchor: { x: number; y: number }, origin: HTMLElement) => void;
   /** Tabstrip + — new tab in this pane, addressed through the active tab. */
   onNewTab: (tab: number) => void;
   /** Row single click: route its index and native selection modifiers. */
@@ -641,9 +644,23 @@ function Pane(props: {
           {(tab) => (
             <span
               class="tabstrip__tab"
-              classList={{ "tabstrip__tab--active": tab.tab === props.pane.active_tab }}
-              title={paneRouteLabel(tab.route)}
+              classList={{
+                "tabstrip__tab--active": tab.tab === props.pane.active_tab,
+                "tabstrip__tab--locked": tab.locked === true,
+              }}
+              title={tab.locked ? `${paneRouteLabel(tab.route)} (locked)` : paneRouteLabel(tab.route)}
+              data-testid={`pane-${props.pane.side}-tab-${tab.tab}`}
+              onContextMenu={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                props.onTabContextMenu(tab, { x: event.clientX, y: event.clientY }, event.currentTarget);
+              }}
             >
+              <Show when={tab.locked}>
+                <svg class="tabstrip__lock" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
+                  <path d={phosphorPaths.lock} />
+                </svg>
+              </Show>
               <button
                 type="button"
                 class="tabstrip__label"
@@ -654,9 +671,10 @@ function Pane(props: {
               >
                 {tab.route.kind === "file" ? tabLabel(displayPath(tab.route.path)) : paneRouteLabel(tab.route)}
               </button>
-              {/* Core refuses to close a column's last tab; not rendering the
-                  ✕ at all says the same thing without an error round trip. */}
-              <Show when={props.pane.tabs.length > 1}>
+              {/* Core refuses to close a column's last tab, or a locked one
+                  (UX-31); not rendering the ✕ at all says the same thing
+                  without an error round trip. */}
+              <Show when={props.pane.tabs.length > 1 && !tab.locked}>
                 <button
                   type="button"
                   class="tabstrip__close"
@@ -4658,6 +4676,58 @@ function App(props: AppProps) {
     }
   }
 
+  // UX-31: the tab strip's right-click menu. One open at a time; the row and
+  // folder menus close when it opens.
+  const [tabMenuIntent, setTabMenuIntent] = createSignal<{
+    tab: TabSnapshot;
+    tabCount: number;
+    active: boolean;
+    anchor: { x: number; y: number };
+    origin: HTMLElement;
+  } | null>(null);
+  function openTabContextMenu(tab: TabSnapshot, anchor: { x: number; y: number }, origin: HTMLElement) {
+    setContextMenuIntent(null);
+    setFolderMenuIntent(null);
+    const ws = workspace();
+    const pane = ws == null ? undefined : [ws.left, ws.right].find((column) => column.tabs.some((t) => t.tab === tab.tab));
+    setTabMenuIntent({
+      tab,
+      tabCount: pane?.tabs.length ?? 1,
+      active: pane?.active_tab === tab.tab && ws?.active_side === pane?.side,
+      anchor,
+      origin,
+    });
+  }
+  async function runTabMenuCommand(id: string, tab: number) {
+    setMessage(null);
+    try {
+      switch (id) {
+        case "tab.new":
+          return await newTab(tab);
+        case "tab.close":
+          return await closeTab(tab);
+        case "tab.close_others": {
+          const activate = activateTabCommand(tab);
+          await execute(activate.id, activate.args);
+          handleExecutedCommand(activate.id);
+          await execute("tab.close_others");
+          handleExecutedCommand("tab.close_others");
+          return;
+        }
+        case "tab.lock_toggle":
+          await execute("tab.lock_toggle", { tab });
+          handleExecutedCommand("tab.lock_toggle");
+          return;
+        case "tab.reopen_closed":
+          await execute("tab.reopen_closed");
+          handleExecutedCommand("tab.reopen_closed");
+          return;
+      }
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   /**
    * Tabstrip ✕: close the named tab (opaque id, any column, active or not)
    * and refresh through the same post-execute path a chord would take.
@@ -5629,6 +5699,7 @@ function App(props: AppProps) {
                   onFindResultsClosed={findResultsClosed}
                   onActivateTab={(tab) => void activateTab(tab)}
                   onCloseTab={(tab) => void closeTab(tab)}
+                  onTabContextMenu={openTabContextMenu}
                   onNewTab={(tab) => void newTab(tab)}
                   onRowClick={(side, index, modifiers) =>
                     routePointerFromMouse(side, index, modifiers)
@@ -5686,6 +5757,7 @@ function App(props: AppProps) {
                   onFindResultsClosed={findResultsClosed}
                   onActivateTab={(tab) => void activateTab(tab)}
                   onCloseTab={(tab) => void closeTab(tab)}
+                  onTabContextMenu={openTabContextMenu}
                   onNewTab={(tab) => void newTab(tab)}
                   onRowClick={(side, index, modifiers) =>
                     routePointerFromMouse(side, index, modifiers)
@@ -6310,6 +6382,24 @@ function App(props: AppProps) {
           />
           );
         }}
+      </Show>
+      <Show when={tabMenuIntent()} keyed>
+        {(intent) => (
+          <ContextMenu
+            anchor={intent.anchor}
+            origin={intent.origin}
+            entries={tabContextMenuEntries(
+              intent.tab,
+              { tabCount: intent.tabCount, active: intent.active },
+              fnBarCommands() ?? [],
+            )}
+            onActivate={(id) => {
+              setTabMenuIntent(null);
+              void runTabMenuCommand(id, intent.tab.tab);
+            }}
+            onDismiss={() => setTabMenuIntent(null)}
+          />
+        )}
       </Show>
       <Show when={folderMenuIntent()} keyed>
         {(intent) => (

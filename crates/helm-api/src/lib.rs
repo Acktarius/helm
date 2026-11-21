@@ -4945,6 +4945,10 @@ pub struct TabSnapshot {
     /// `helm_core::Workspace::can_restore_previous_selection`.
     #[serde(default)]
     pub restore_previous_available: bool,
+    /// UX-31: the tab is locked — it refuses to close, and navigating it
+    /// opens the destination in a new tab beside it. Defaulted (additive).
+    #[serde(default)]
+    pub locked: bool,
 }
 
 /// One pane column's tab strip — answers part of [`Query::Workspace`].
@@ -6620,6 +6624,8 @@ pub enum ApiErrorKind {
     KeymapUnknownCommand,
     /// Refused to close the last remaining tab in a pane column.
     LastTabInColumn,
+    /// Refused to close a locked tab (UX-31); unlock it first.
+    TabLocked,
     /// A tab index named no tab currently open in that column.
     TabIndexOutOfRange,
     /// `hotlist.go` named an entry that was never added.
@@ -7824,6 +7830,7 @@ mod tests {
                     total: Some(3),
                     listing_kind: Some(ListingKind::Directory),
                     restore_previous_available: true,
+                    locked: false,
                 }],
                 active_tab: TabId::new(1),
             },
@@ -7839,6 +7846,7 @@ mod tests {
                     total: Some(1),
                     listing_kind: Some(ListingKind::FindResults),
                     restore_previous_available: false,
+                    locked: false,
                 }],
                 active_tab: TabId::new(2),
             },
@@ -8814,6 +8822,7 @@ quick_search: None,
                         total: Some(3),
                         listing_kind: Some(ListingKind::Directory),
                         restore_previous_available: true,
+                        locked: false,
                     }],
                     active_tab: TabId::new(1),
                 },
@@ -8829,6 +8838,7 @@ quick_search: None,
                         total: Some(0),
                         listing_kind: Some(ListingKind::FindResults),
                         restore_previous_available: false,
+                        locked: false,
                     }],
                     active_tab: TabId::new(2),
                 },

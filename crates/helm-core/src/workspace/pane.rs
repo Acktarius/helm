@@ -101,6 +101,15 @@ impl PaneColumn {
         self.active = self.tabs.len() - 1;
     }
 
+    /// Insert `tab` directly after `index` and make it active (UX-31: a
+    /// locked tab's navigation opens beside it).
+    pub(super) fn insert_tab_after(&mut self, index: usize, tab: Tab) -> usize {
+        let at = (index + 1).min(self.tabs.len());
+        self.tabs.insert(at, tab);
+        self.active = at;
+        at
+    }
+
     /// Close the tab at `index`.
     ///
     /// # Errors
@@ -130,6 +139,11 @@ impl PaneColumn {
                 side: side_label(self.side),
             });
         }
+        if self.tabs[index].is_locked() {
+            return Err(CoreError::TabLocked {
+                side: side_label(self.side),
+            });
+        }
 
         self.tabs.remove(index);
         if index < self.active {
@@ -140,14 +154,24 @@ impl PaneColumn {
         Ok(())
     }
 
-    /// Close every tab except the active one (`tab.close_others`).
+    /// Close every tab except the active one and any locked tab
+    /// (`tab.close_others`; UX-31: a lock survives it). Returns the closed
+    /// tabs, in strip order, so the workspace can remember them.
     ///
     /// Infallible by construction: the active tab is kept, so the column's
     /// never-empty invariant holds no matter how many tabs were open.
-    pub(super) fn close_others(&mut self) {
-        let kept = self.tabs.remove(self.active);
-        self.tabs = vec![kept];
-        self.active = 0;
+    pub(super) fn close_others(&mut self) -> Vec<Tab> {
+        let active_id = self.tabs[self.active].id();
+        let (kept, closed): (Vec<Tab>, Vec<Tab>) = std::mem::take(&mut self.tabs)
+            .into_iter()
+            .partition(|tab| tab.id() == active_id || tab.is_locked());
+        self.tabs = kept;
+        self.active = self
+            .tabs
+            .iter()
+            .position(|tab| tab.id() == active_id)
+            .unwrap_or(0);
+        closed
     }
 }
 

@@ -454,6 +454,7 @@ impl Workspace {
             operation_captures: Vec::new(),
             previous_selections: std::collections::HashMap::new(),
             pending_cursor_continuity: std::collections::HashMap::new(),
+            closed_tabs: std::collections::VecDeque::new(),
             pending_cut: None,
             next_cut_offer: 0,
             last_reconciliations: Default::default(),

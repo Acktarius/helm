@@ -3324,7 +3324,9 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `cursor.page_up` / `.page_down` | `PgUp` / `PgDn` | Takes `{"rows":N}`; the frontends inject their visible row count when the binding carries none (a bare dispatch defaults to 1 row) |
 | `cursor.to` | — | `{"index":N}`; rejects out-of-range rather than clamping |
 | `tab.new` / `tab.close` | `Ctrl+T` / `Ctrl+W` | Closing the last tab in a column is refused. `tab.close` takes optional `{"tab":N}` — that tab id, in either column, active or not (what the desktop tabstrip ✕ sends); omitted = active pane's active tab |
-| `tab.close_others` | `Ctrl+Shift+W` | Close every tab in the active column except the active one (no TC counterpart — an addition, not a deviation) |
+| `tab.close_others` | `Ctrl+Shift+W` | Close every tab in the active column except the active one and any locked tab (no TC counterpart — an addition, not a deviation) |
+| `tab.reopen_closed` | `Ctrl+Shift+T` | Reopen the most recently closed tab (up to ten remembered) in its column, cursor back on its row |
+| `tab.lock_toggle` | — (tab right-click menu) | Lock/unlock a tab (`{"tab": id}`, or the active tab): a locked tab cannot close, and navigating it opens the destination in a new tab beside it. Not persisted across restarts |
 | `tab.next` / `tab.prev` | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Wraps |
 | `select.toggle` | `Insert` | Toggle, then advance |
 | `select.toggle_size` | `Space` | Toggle; on a directory also computes its size (async; cached on the listing; cancel on navigate) |
@@ -3644,7 +3646,8 @@ are cached past results; querying them does not probe current availability.
 
 - Two panes, each with its own tab strip over real directories. Each native tab-label control
   activates its opaque tab directly; its separately named ✕ closes without first activating it
-  (`Ctrl+Shift+W` closes the others in the active pane)
+  (`Ctrl+Shift+W` closes the others in the active pane). Right-clicking a tab offers Lock/Unlock,
+  Duplicate, Close, Close Other Tabs and Reopen Closed Tab (`Ctrl+Shift+T`)
 - A virtualized file list: a 100k-entry directory costs the frontend the same as a 10-entry one
 - Each pane has live Name/Ext/Size/Modified sort buttons, typed provider/breadcrumb
   chrome, an honest Location strip, and a live quick-filter input. `Ctrl+F`

@@ -167,6 +167,10 @@ pub struct Tab {
     /// Weak captures can recheck route ownership off Workspace; closing the tab
     /// drops the last strong handle without a separate cancellation callback.
     route_liveness: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// UX-31: a locked tab cannot be closed, and navigating it opens the
+    /// destination in a new tab beside it instead (Total Commander's locked
+    /// tab). Session-scoped: not persisted.
+    locked: bool,
 }
 
 enum TabState {
@@ -255,6 +259,7 @@ impl Tab {
             },
             route_generation: 0,
             route_liveness: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            locked: false,
         }
     }
 
@@ -281,6 +286,7 @@ impl Tab {
             state: TabState::Catalogue(route),
             route_generation: 0,
             route_liveness: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            locked: false,
         })
     }
 
@@ -310,11 +316,27 @@ impl Tab {
             })),
             route_generation: 0,
             route_liveness: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            locked: false,
         }
     }
 
     pub fn id(&self) -> TabId {
         self.id
+    }
+
+    /// Whether the tab is locked (UX-31).
+    pub fn is_locked(&self) -> bool {
+        self.locked
+    }
+
+    pub(super) fn set_locked(&mut self, locked: bool) {
+        self.locked = locked;
+    }
+
+    /// True while the tab shows an Unavailable route: recovery re-opens the
+    /// same destination, which a lock must not redirect.
+    pub(super) fn is_unavailable(&self) -> bool {
+        matches!(self.state, TabState::Unavailable(_))
     }
 
     pub fn file(&self) -> crate::Result<&FileTab> {

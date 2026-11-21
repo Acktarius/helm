@@ -598,6 +598,10 @@ pub struct Workspace {
     /// entry per tab, replaced by the next operation, dropped by navigation
     /// and dropped when the tab itself closes.
     pending_cursor_continuity: HashMap<helm_api::TabId, reconcile::PendingCursorContinuity>,
+    /// UX-31: the most recently closed tabs, newest last, for
+    /// `tab.reopen_closed` — at most [`lifecycle::MAX_CLOSED_TABS`]; the
+    /// oldest is dropped first. Route and cursor name only, never a session.
+    closed_tabs: std::collections::VecDeque<lifecycle::ClosedTab>,
     /// The one native Cut offer Helm owns, and the rows it still holds
     /// pending — see [`interchange::PendingCut`] for what is kept and why it
     /// is one per workspace rather than one per tab. `None` until a
@@ -935,6 +939,7 @@ impl Workspace {
             operation_captures: Vec::new(),
             previous_selections: HashMap::new(),
             pending_cursor_continuity: HashMap::new(),
+            closed_tabs: std::collections::VecDeque::new(),
             pending_cut: None,
             next_cut_offer: 0,
             last_reconciliations: Default::default(),

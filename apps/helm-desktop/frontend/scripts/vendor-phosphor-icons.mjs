@@ -63,6 +63,7 @@ const ROLES = {
   browsers: "browsers.svg",
   info: "info.svg",
   star: "star.svg",
+  lock: "lock.svg",
 };
 
 function pathOf(file) {

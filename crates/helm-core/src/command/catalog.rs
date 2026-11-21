@@ -57,8 +57,8 @@ use super::args::{
     LocationsOpenSmbAssistArgs, MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs,
     RenameArgs, SelectContextPrepareArgs, SelectContextValidateArgs, SelectRangeMoveArgs,
     SelectRangePageArgs, SelectRangeToArgs, SelectToggleAtArgs, SortArgs, TabActivateArgs,
-    TabCloseArgs, TrashArgs, ViewGotoArgs, ViewGotoLineArgs, ViewOpenArgs, ViewSearchArgs,
-    ViewSearchNavigateArgs, ViewSetModeArgs, ViewTargetArgs,
+    TabCloseArgs, TabLockArgs, TrashArgs, ViewGotoArgs, ViewGotoLineArgs, ViewOpenArgs,
+    ViewSearchArgs, ViewSearchNavigateArgs, ViewSetModeArgs, ViewTargetArgs,
 };
 use super::meta::{Category, CommandId, CommandMeta};
 use crate::workspace::{
@@ -262,6 +262,20 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             "Close Other Tabs",
             Category::Tabs,
             Some("Ctrl+Shift+W"),
+        ),
+        // UX-31: browser/TC-style tab recovery and locking. Ctrl+Shift+T is
+        // the near-universal "reopen closed tab" chord; TC has none.
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("tab.reopen_closed"),
+            "Reopen Closed Tab",
+            Category::Tabs,
+            Some("Ctrl+Shift+T"),
+        ),
+        CommandMeta::new::<TabLockArgs>(
+            CommandId::new("tab.lock_toggle"),
+            "Lock/Unlock Tab",
+            Category::Tabs,
+            None,
         ),
         // `Ctrl+Tab`/`Ctrl+Shift+Tab` (audit fix, group 5 follow-up): TC's
         // genuine tab-switching chords. Same "addition, not a deviation"

@@ -1152,6 +1152,13 @@ expression: rendered
           ]
         },
         {
+          "description": "Refused to close a locked tab (UX-31); unlock it first.",
+          "type": "string",
+          "enum": [
+            "TabLocked"
+          ]
+        },
+        {
           "description": "A tab index named no tab currently open in that column.",
           "type": "string",
           "enum": [
@@ -21999,6 +22006,11 @@ expression: rendered
               "type": "null"
             }
           ]
+        },
+        "locked": {
+          "description": "UX-31: the tab is locked — it refuses to close, and navigating it opens the destination in a new tab beside it. Defaulted (additive).",
+          "default": false,
+          "type": "boolean"
         },
         "path": {
           "type": [

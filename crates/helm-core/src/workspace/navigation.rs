@@ -292,6 +292,25 @@ impl Workspace {
     ) -> Result<()> {
         self.record_successful_folder_visits();
         self.poll_favorite_health();
+        self.column(side)
+            .tab(index)
+            .ok_or(CoreError::FolderTargetStale)?;
+        if self.redirects_navigation(side, index, mode) {
+            // UX-31: a locked tab keeps its folder; the destination opens in
+            // a new tab beside it, already at the target.
+            let id = self.next_tab_id();
+            self.bus.spawn_pump(side, id, new_session.events());
+            let has_parent = parent_target_of(&self.mounts, &target).is_some();
+            let mut tab = Tab::new(id, target, new_session);
+            tab.set_has_parent(has_parent);
+            tab.set_remote_identity(remote);
+            let at = self.open_beside_locked(side, index, tab);
+            self.sync_quick_view();
+            let history = matches!(mode, HistoryMode::Back | HistoryMode::Forward);
+            let origin = self.consume_visit_origin(history);
+            self.note_folder_navigation_with_origin(side, at, origin);
+            return Ok(());
+        }
         let tab_id = self
             .column(side)
             .tab(index)
@@ -443,6 +462,14 @@ impl Workspace {
                 self.mark_session_dirty();
                 Ok(())
             }
+            route if self.redirects_navigation(side, index, mode) => {
+                // UX-31: a locked tab's catalogue navigation opens beside it.
+                let id = self.next_tab_id();
+                let tab = Tab::catalogue(id, route)?;
+                self.open_beside_locked(side, index, tab);
+                self.sync_quick_view();
+                Ok(())
+            }
             route => {
                 let count = self.column(side).tabs().len();
                 let id = self.column(side).tab(index).map(Tab::id).ok_or(
@@ -544,7 +571,8 @@ impl Workspace {
                     let result = self.navigate_tab(side, index, hit.path, HistoryMode::Push);
                     self.disarm_visit_origin();
                     result?;
-                    self.queue_first_row_landing(side, index);
+                    // The active tab: a locked tab's navigation opened a new one.
+                    self.queue_first_row_landing(side, self.column(side).active_index());
                     return Ok(());
                 }
                 Some(_) => return self.jump_to_find_hit(hit_id as u64),
@@ -555,12 +583,12 @@ impl Workspace {
             let result = self.navigate_tab(side, index, target, HistoryMode::Push);
             self.disarm_visit_origin();
             result?;
-            self.queue_first_row_landing(side, index);
+            self.queue_first_row_landing(side, self.column(side).active_index());
             return Ok(());
         }
         if let Some(archive) = cursor_archive_path(self.column(side).active()) {
             self.mount_and_navigate_archive(side, index, archive)?;
-            self.queue_first_row_landing(side, index);
+            self.queue_first_row_landing(side, self.column(side).active_index());
         }
         Ok(())
     }
@@ -610,9 +638,11 @@ impl Workspace {
         // Total Commander's return landing: the cursor goes back onto the
         // directory just exited. Queued by name — the fresh parent listing
         // is still enumerating, so the rebind resolves when it settles (and
-        // yields an absent cursor if a filter hides the name).
+        // yields an absent cursor if a filter hides the name). The active
+        // tab: a locked tab's navigation opened a new one beside it.
         if let Some(leaf) = current.segments().last() {
             let name = leaf.display();
+            let index = self.column(side).active_index();
             if let Some(tab) = self.column_mut(side).tab_mut(index) {
                 tab.file_mut()?
                     .set_pending_cursor(PendingCursor::Name(name));

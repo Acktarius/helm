@@ -2262,6 +2262,7 @@ fn tab_snapshot(workspace: &Workspace, tab: &Tab, find_total: Option<u64>) -> Ta
         }),
         restore_previous_available: file.is_some()
             && workspace.can_restore_previous_selection(tab.id()),
+        locked: tab.is_locked(),
     }
 }
 

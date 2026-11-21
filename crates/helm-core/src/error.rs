@@ -122,6 +122,12 @@ pub enum CoreError {
         /// Which column (`"left"`/`"right"`) refused the close.
         side: &'static str,
     },
+    /// UX-31: a locked tab refuses to close until it is unlocked.
+    #[error("the tab is locked in the {side} column; unlock it to close it")]
+    TabLocked {
+        /// Which column (`"left"`/`"right"`) holds the locked tab.
+        side: &'static str,
+    },
     /// Task 5.6: a tab index passed to a pane column's tab-lifecycle
     /// operation (`close`/`set_active`) names no tab currently open in that
     /// column.
@@ -1366,6 +1372,11 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Some((*side).to_owned()),
             Some("open another tab before closing this one"),
         ),
+        CoreError::TabLocked { side } => (
+            Kind::TabLocked,
+            Some((*side).to_owned()),
+            Some("unlock the tab (tab.lock_toggle) before closing it"),
+        ),
         CoreError::TabIndexOutOfRange { index, .. } => (
             Kind::TabIndexOutOfRange,
             Some(index.to_string()),
@@ -2343,6 +2354,7 @@ mod tests {
                 command: "y".into(),
             },
             CoreError::LastTabInColumn { side: "left" },
+            CoreError::TabLocked { side: "left" },
             CoreError::TabIndexOutOfRange {
                 side: "left",
                 index: 1,

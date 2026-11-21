@@ -117,9 +117,9 @@ use crate::command::{
     LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs, LocationsOpenSmbAssistArgs,
     MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs, Registry, RenameArgs,
     SelectContextPrepareArgs, SelectContextValidateArgs, SelectRangeMoveArgs, SelectRangePageArgs,
-    SelectRangeToArgs, SelectToggleAtArgs, SortArgs, TabActivateArgs, TabCloseArgs, TransferArgs,
-    TrashArgs, ViewGotoArgs, ViewGotoLineArgs, ViewModeArg, ViewOpenArgs, ViewSearchArgs,
-    ViewSearchNavigateArgs, ViewSetModeArgs, ViewTarget, ViewTargetArgs,
+    SelectRangeToArgs, SelectToggleAtArgs, SortArgs, TabActivateArgs, TabCloseArgs, TabLockArgs,
+    TransferArgs, TrashArgs, ViewGotoArgs, ViewGotoLineArgs, ViewModeArg, ViewOpenArgs,
+    ViewSearchArgs, ViewSearchNavigateArgs, ViewSetModeArgs, ViewTarget, ViewTargetArgs,
 };
 use crate::connections::{ConnectionKind, SavedAuth, SavedConnection};
 use crate::error::{ConfirmationSubject, CoreError, Result, LARGE_TRASH_TARGETS};
@@ -480,6 +480,13 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     registry.attach_handler::<NoArgs, _>(CommandId::new("tab.close_others"), |ws, NoArgs| {
         ws.close_other_tabs()
     })?;
+    registry.attach_handler::<NoArgs, _>(CommandId::new("tab.reopen_closed"), |ws, NoArgs| {
+        ws.reopen_closed_tab()
+    })?;
+    registry.attach_handler::<TabLockArgs, _>(
+        CommandId::new("tab.lock_toggle"),
+        |ws, args: TabLockArgs| ws.toggle_tab_lock(args.tab.map(helm_api::TabId::new)),
+    )?;
     registry.attach_handler::<NoArgs, _>(CommandId::new("tab.next"), |ws, NoArgs| {
         ws.next_tab(ws.active_side())
     })?;
