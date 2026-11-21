@@ -105,6 +105,14 @@ mod tests {
             }
         );
         assert_eq!(command_id(&resolve_one(&keymap, "Ctrl+P")), "palette.open");
+        // UX-09: Ctrl+L edits the active pane's path inline.
+        assert_eq!(
+            resolve_one(&keymap, "Ctrl+L"),
+            Resolution::Command {
+                id: "ui.path_edit_open".into(),
+                args: serde_json::Value::Null,
+            }
+        );
     }
 
     #[test]

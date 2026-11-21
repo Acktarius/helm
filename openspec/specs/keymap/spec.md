@@ -271,6 +271,13 @@ The shipped desktop/default keymap SHALL bind Ctrl+F to `ui.quick_filter_open`. 
 - **WHEN** core resolves Ctrl+F in the default keymap
 - **THEN** it resolves to `ui.quick_filter_open` with no arguments rather than `nav.quick_filter`
 
+### Requirement: Ctrl+L opens inline path editing
+The shipped desktop/default keymap SHALL bind Ctrl+L to the no-argument UI entry command `ui.path_edit_open` (a documented deviation: TC's Ctrl+L calculates occupied space). The `vanilla-tc` preset keeps it, since Helm has no separate occupied-space command.
+
+#### Scenario: Ctrl+L resolves to the path editor
+- **WHEN** core resolves Ctrl+L in the default keymap
+- **THEN** it resolves to `ui.path_edit_open` with no arguments
+
 ### Requirement: F1 opens live-keymap Help through core resolution
 The shipped default keymap SHALL bind `F1` to `ui.help_open`, and the binding SHALL be snapshot-guarded with the rest of the default map. Help MUST open only when the active keymap resolves the entered chord to that command; the desktop MUST NOT intercept F1 independently of core resolution.
 

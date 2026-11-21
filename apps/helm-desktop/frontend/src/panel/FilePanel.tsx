@@ -1,4 +1,4 @@
-import { crumbLabel, displayPath } from "../nativePath";
+import { crumbLabel, displayPath, pathHost } from "../nativePath";
 import { fileSourceOf, registerFileSource } from "./fileSource";
 /**
  * The virtualized file panel.
@@ -43,6 +43,9 @@ import { paneEscapeAction } from "./paneEscape";
 import { createFilePanelForcedRefreshEffect } from "./filePanelForcedRefresh";
 import { createStatusController, filterMatchStatus } from "./quickFilter";
 import { registerQuickFilter } from "./quickFilterFocus";
+import { registerPathEdit } from "./pathEditFocus";
+import { crumbMenuStep, fitHiddenCrumbs, isCrumbHidden } from "./breadcrumbFit";
+import { captureFolderContext, openFolder } from "../overlays/hotlist";
 import { panelEmptyCopy, panelState, panelStatus, panelWorkingIndicator } from "./panelState";
 import { paneBackTestId, paneBreadcrumbTestId, paneCancelTestId, paneDriveMenuTestId, paneFooterTestId, paneListingStateTestId, paneProgressTestId, paneRefreshTestId, paneRetryTestId, paneRowsTestId, paneSortTestId } from "./paneTestIds";
 import { PHOSPHOR_VIEWBOX, phosphorPaths } from "../icons/phosphor";
@@ -381,6 +384,118 @@ export function FilePanel(props: FilePanelProps) {
 
   let scroller: HTMLDivElement | undefined;
   let filterInput: HTMLInputElement | undefined;
+
+  // UX-09: the breadcrumb bar keeps the current folder visible by collapsing
+  // leading ancestors into "…", and turns into an editable path (Ctrl+L, or a
+  // click on its empty space).
+  let crumbNav: HTMLElement | undefined;
+  let crumbMore: HTMLButtonElement | undefined;
+  let crumbMenu: HTMLDivElement | undefined;
+  let pathInput: HTMLInputElement | undefined;
+  const [hiddenCrumbs, setHiddenCrumbs] = createSignal(0);
+  const [crumbMenuOpen, setCrumbMenuOpen] = createSignal(false);
+  const [pathEdit, setPathEdit] = createSignal<{ text: string; error: string | null; busy: boolean } | null>(null);
+  /** Measure outside any reactive batch, so each try reaches the DOM at once. */
+  function fitBreadcrumbs() {
+    const nav = crumbNav;
+    if (nav == null || nav.hidden) return;
+    const count = chrome()?.breadcrumbs.length ?? 0;
+    const hidden = fitHiddenCrumbs(count, (tryHidden) => {
+      setHiddenCrumbs(tryHidden);
+      return nav.scrollWidth <= nav.clientWidth;
+    });
+    setHiddenCrumbs(hidden);
+    if (hidden === 0) setCrumbMenuOpen(false);
+  }
+  createEffect(on(() => [chrome()?.breadcrumbs, fedPane(), pathEdit() == null] as const, () => queueMicrotask(fitBreadcrumbs)));
+  /** The nav mounts with the chrome; a narrower or wider pane re-fits it. */
+  function attachCrumbNav(nav: HTMLElement) {
+    crumbNav = nav;
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => fitBreadcrumbs());
+    observer.observe(nav);
+    onCleanup(() => observer.disconnect());
+  }
+  const hiddenCrumbItems = () => (chrome()?.breadcrumbs ?? []).slice(1, hiddenCrumbs() + 1);
+  function crumbMenuItems(): HTMLButtonElement[] {
+    return [...(crumbMenu?.querySelectorAll<HTMLButtonElement>("[role=menuitem]") ?? [])];
+  }
+  function openCrumbMenu(focus: "first" | "last" = "first") {
+    setCrumbMenuOpen(true);
+    queueMicrotask(() => {
+      const items = crumbMenuItems();
+      (focus === "first" ? items[0] : items.at(-1))?.focus();
+    });
+  }
+  function closeCrumbMenu(refocus: boolean) {
+    setCrumbMenuOpen(false);
+    if (refocus) crumbMore?.focus();
+  }
+  function handleCrumbMenuKey(event: KeyboardEvent) {
+    const items = crumbMenuItems();
+    const at = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (event.key === "Escape" || event.key === "Tab") {
+      if (event.key === "Escape") claimPaneKey(event);
+      closeCrumbMenu(event.key === "Escape");
+      return;
+    }
+    const next = crumbMenuStep(event.key, at, items.length);
+    if (next == null) return;
+    claimPaneKey(event);
+    items[next]?.focus();
+  }
+  function handleCrumbMoreKey(event: KeyboardEvent) {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      claimPaneKey(event);
+      openCrumbMenu(event.key === "ArrowDown" ? "first" : "last");
+    }
+  }
+  function openPathEditor() {
+    const path = chrome()?.path;
+    if (path == null) return;
+    setCrumbMenuOpen(false);
+    setPathEdit({ text: displayPath(path), error: null, busy: false });
+    queueMicrotask(() => {
+      pathInput?.focus();
+      pathInput?.select();
+    });
+  }
+  function closePathEditor() {
+    setPathEdit(null);
+    scroller?.focus();
+  }
+  /** Enter: the typed path (native `C:\…` or logical `/C/…`) opens through core's folder resolver. */
+  async function submitPathEdit() {
+    const edit = pathEdit();
+    const text = edit?.text.trim() ?? "";
+    if (edit == null || edit.busy) return;
+    if (text === "") {
+      setPathEdit({ ...edit, error: "Enter a folder path" });
+      return;
+    }
+    setPathEdit({ ...edit, busy: true, error: null });
+    try {
+      const context = await captureFolderContext(props.side);
+      await openFolder({ intent: `path-bar-${crypto.randomUUID()}`, context, destination: { path: text }, mode: "current" });
+      if (pathEdit() != null) closePathEditor();
+    } catch (error) {
+      const current = pathEdit();
+      if (current != null) {
+        setPathEdit({ ...current, busy: false, error: error instanceof Error ? error.message : String(error) });
+        queueMicrotask(() => pathInput?.focus());
+      }
+    }
+  }
+  function handlePathKey(event: KeyboardEvent) {
+    if (event.isComposing) return;
+    if (event.key === "Escape") {
+      claimPaneKey(event);
+      closePathEditor();
+    } else if (event.key === "Enter") {
+      claimPaneKey(event);
+      void submitPathEdit();
+    }
+  }
   function focusFilter() {
     if (isFedPane(chrome())) return;
     setFilterOpen(true);
@@ -1052,6 +1167,7 @@ export function FilePanel(props: FilePanelProps) {
     });
 
     onCleanup(registerQuickFilter(props.side, () => ({ focus: focusFilter })));
+    onCleanup(registerPathEdit(props.side, openPathEditor));
     // A density change re-picks the `--row-height` token; re-read it, restore
     // the cursor's one-row safe margin at the new geometry, and re-fetch the
     // window the new row count implies.
@@ -1233,6 +1349,12 @@ export function FilePanel(props: FilePanelProps) {
   }
 
   async function navigateBreadcrumb(target: string) {
+    setCrumbMenuOpen(false);
+    // UX-09: Windows has no folder at "/" — its root crumb offers the drives.
+    if (target === "/" && pathHost() === "windows") {
+      props.onDriveMenu();
+      return;
+    }
     const request = held() ?? windowFor(currentViewport(), listingTotal());
     await sortOrchestrator.navigate(target, request);
   }
@@ -1399,24 +1521,38 @@ export function FilePanel(props: FilePanelProps) {
             </button>
             {/* UX-10: while fed, the breadcrumbs (the folder underneath) give
                 way to what the rows are. */}
-            <Show when={snapshot().listing_kind === "find_results" ? (snapshot().find_results ?? null) : null}>
+            <Show when={pathEdit() == null && snapshot().listing_kind === "find_results" ? (snapshot().find_results ?? null) : null}>
               {(info) => (
                 <p class="panel__find-heading" data-testid={`pane-${props.side}-find-heading`} title={displayPath(info().root)}>
                   {findResultsHeading(info())}
                 </p>
               )}
             </Show>
-            <nav class="panel__breadcrumbs" hidden={fedPane()} aria-label={`${paneLabel()} location`} data-testid={`pane-${props.side}-breadcrumbs`}>
+            {/* UX-09: a click on the bar's empty space edits the path; leading
+                ancestors that do not fit wait behind "…". */}
+            <nav class="panel__breadcrumbs" hidden={fedPane() || pathEdit() != null} aria-label={`${paneLabel()} location`} data-testid={`pane-${props.side}-breadcrumbs`}
+              data-fit ref={attachCrumbNav} onClick={(event) => { if (event.target === event.currentTarget) openPathEditor(); }}>
               <For each={snapshot().breadcrumbs}>{(crumb, index) =>
                 <>
-                  <Show when={index() > 0}>
+                  <Show when={index() === 1 && hiddenCrumbs() > 0}>
                     <span class="panel__breadcrumb-separator" aria-hidden="true">
+                      <svg viewBox={PHOSPHOR_VIEWBOX} fill="currentColor"><path d={phosphorPaths.caretRight} /></svg>
+                    </span>
+                    <button type="button" class="panel__breadcrumb-more" ref={crumbMore} data-testid={`pane-${props.side}-breadcrumb-more`}
+                      aria-haspopup="menu" aria-expanded={crumbMenuOpen()} aria-controls={`pane-${props.side}-breadcrumb-menu`}
+                      aria-label={`${hiddenCrumbs()} more ${hiddenCrumbs() === 1 ? "folder" : "folders"}`}
+                      title={hiddenCrumbItems().map((hidden) => crumbLabel(hidden)).join(" › ")}
+                      onClick={() => (crumbMenuOpen() ? closeCrumbMenu(false) : openCrumbMenu())} onKeyDown={handleCrumbMoreKey}>…</button>
+                  </Show>
+                  <Show when={index() > 0}>
+                    <span class="panel__breadcrumb-separator" aria-hidden="true" hidden={isCrumbHidden(index(), hiddenCrumbs())}>
                       <svg viewBox={PHOSPHOR_VIEWBOX} fill="currentColor"><path d={phosphorPaths.caretRight} /></svg>
                     </span>
                   </Show>
                   <button type="button" data-testid={paneBreadcrumbTestId(props.side, index())} data-target={crumb.target}
                     aria-current={index() === snapshot().breadcrumbs.length - 1 ? "location" : undefined}
-                    aria-label={crumbLabel(crumb)}
+                    aria-label={index() === 0 && crumb.target === "/" && pathHost() === "windows" ? "Drives and locations" : crumbLabel(crumb)}
+                    hidden={isCrumbHidden(index(), hiddenCrumbs())}
                     onClick={() => void navigateBreadcrumb(crumb.target)}>
                     <Show when={index() === 0} fallback={crumbLabel(crumb)}>
                       <span class={providerChipClass(snapshot().provider_kind)} data-testid={`pane-${props.side}-provider`}>
@@ -1439,6 +1575,40 @@ export function FilePanel(props: FilePanelProps) {
                 </>
               }</For>
             </nav>
+            <Show when={crumbMenuOpen() && hiddenCrumbs() > 0}>
+              <div class="panel__breadcrumb-menu" role="menu" id={`pane-${props.side}-breadcrumb-menu`} ref={crumbMenu}
+                aria-label="Hidden folders" data-testid={`pane-${props.side}-breadcrumb-menu`}
+                style={{ left: `${crumbMore?.offsetLeft ?? 0}px` }}
+                onKeyDown={handleCrumbMenuKey}
+                onFocusOut={(event) => {
+                  const next = event.relatedTarget as Node | null;
+                  if (next == null || (!crumbMenu?.contains(next) && next !== crumbMore)) closeCrumbMenu(false);
+                }}>
+                <For each={hiddenCrumbItems()}>{(hidden) =>
+                  <button type="button" role="menuitem" tabIndex={-1} class="panel__breadcrumb-menu-item" data-target={hidden.target}
+                    onClick={() => { closeCrumbMenu(false); void navigateBreadcrumb(hidden.target); }}>{displayPath(hidden.target)}</button>
+                }</For>
+              </div>
+            </Show>
+            <Show when={pathEdit()}>{(edit) =>
+              <div class="panel__path-edit">
+                <input ref={pathInput} class="panel__path-input" type="text" data-testid={`pane-${props.side}-path-input`}
+                  aria-label={`${paneLabel()} path`} aria-invalid={edit().error != null}
+                  aria-describedby={edit().error != null ? `pane-${props.side}-path-error` : undefined}
+                  value={edit().text} disabled={edit().busy} spellcheck={false} autocomplete="off"
+                  onInput={(event) => setPathEdit({ ...edit(), text: event.currentTarget.value, error: null })}
+                  onKeyDown={handlePathKey}
+                  onBlur={() => {
+                    // Leaving the field cancels, unless a submit is still running
+                    // or the whole window lost focus.
+                    if (!edit().busy && document.hasFocus()) setPathEdit(null);
+                  }} />
+                <Show when={edit().error}>{(message) =>
+                  <span class="panel__path-error" role="alert" id={`pane-${props.side}-path-error`}
+                    data-testid={`pane-${props.side}-path-error`}>{message()}</span>
+                }</Show>
+              </div>
+            }</Show>
             <Show when={props.onFavorites}><button type="button" class="panel__favorites"
               data-testid={"pane-" + props.side + "-favorites"} aria-label={favoritesLabel()} data-saved={savedName() != null}
               aria-haspopup="dialog" title={favoritesTitle()} onClick={() => props.onFavorites?.()}

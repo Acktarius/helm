@@ -1442,6 +1442,102 @@ body {
   font-size: var(--text-sm);
 }
 
+/* UX-09: a folder pane's bar never scrolls — leading ancestors collapse into
+   "…" instead, so the current folder stays in view. A zero basis gives the
+   bar a width set by the pane, not by its own crumbs, so re-fitting never
+   resizes it. (An unavailable pane's retained path still scrolls.) */
+.panel__breadcrumbs[data-fit] {
+  flex: 1 1 0;
+  overflow: hidden;
+  cursor: text;
+}
+
+.panel__breadcrumbs [hidden] {
+  display: none;
+}
+
+/* The current folder may still not fit on its own: it clips, never scrolls. */
+.panel__breadcrumbs[data-fit] button[aria-current="location"] {
+  flex-shrink: 1;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.panel__chrome {
+  position: relative;
+}
+
+.panel__breadcrumb-menu {
+  position: absolute;
+  top: 100%;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  min-width: 12rem;
+  max-width: min(32rem, 90%);
+  padding: var(--space-1) 0;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-dialog);
+}
+
+.panel__breadcrumb-menu-item {
+  padding: var(--space-1) var(--space-2);
+  border: 0;
+  color: var(--text-primary);
+  background: transparent;
+  font: inherit;
+  font-size: var(--text-sm);
+  text-align: start;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.panel__breadcrumb-menu-item:hover,
+.panel__breadcrumb-menu-item:focus-visible {
+  background: var(--row-hover);
+}
+
+.panel__path-edit {
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.panel__path-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: var(--control-height);
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface-base);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--text-sm);
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.panel__path-input[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+
+.panel__path-error {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--danger);
+  font-size: var(--text-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .panel__breadcrumb-separator {
   color: var(--text-secondary);
   flex: 0 0 auto;

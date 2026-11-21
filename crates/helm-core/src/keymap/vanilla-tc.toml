@@ -2,7 +2,9 @@
 # for which Helm has the corresponding TC command. Layered over `default.toml`
 # via `compose`'s `preset` parameter — this file is an overlay, not a full
 # replacement map. `Ctrl+Z` remains `file.undo`: Helm has no TC file-comment
-# editor command to restore there.
+# editor command to restore there. `Ctrl+L` likewise remains
+# `ui.path_edit_open`: Helm has no separate occupied-space command (Space
+# sizes a folder).
 #
 #   - Ctrl+F -> connections.connect  (TC: connect to a saved remote)
 #   - Ctrl+P -> file.copy_path       (TC: copy path to command line)

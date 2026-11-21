@@ -271,6 +271,7 @@ import {
   previewCursorStep,
 } from "./panel/cursorPreview";
 import { focusQuickFilter } from "./panel/quickFilterFocus";
+import { openPathEdit } from "./panel/pathEditFocus";
 import { QueueConflictCard } from "./queue/QueueConflictCard";
 import { conflictQuestionOpen } from "./queue/conflict";
 import { suppressUnavailableUndo } from "./queue/activityRow";
@@ -4488,6 +4489,10 @@ function App(props: AppProps) {
     }
     if (id === "ui.quick_filter_open") {
       focusQuickFilter(resolveActiveSide());
+      return;
+    }
+    if (id === "ui.path_edit_open") {
+      openPathEdit(resolveActiveSide());
       return;
     }
     if (id === "view.quick_search_open") {

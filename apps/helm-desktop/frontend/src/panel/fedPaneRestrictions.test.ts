@@ -99,7 +99,7 @@ describe("FilePanel makes fed restrictions visible", () => {
   it("shows a Find results heading instead of the folder's breadcrumbs while fed", () => {
     const panel = readFileSync(new URL("./FilePanel.tsx", import.meta.url), "utf8");
     const at = panel.indexOf('class="panel__breadcrumbs"');
-    expect(panel.slice(at, panel.indexOf(">", at))).toMatch(/hidden=\{fedPane\(\)\}/);
+    expect(panel.slice(at, panel.indexOf(">", at))).toMatch(/hidden=\{fedPane\(\)(?: \|\| pathEdit\(\) != null)?\}/);
     const heading = panel.slice(panel.lastIndexOf("<Show", at), at);
     expect(heading).toMatch(/listing_kind === "find_results"/);
     expect(heading).toMatch(/findResultsHeading\(info\(\)\)/);

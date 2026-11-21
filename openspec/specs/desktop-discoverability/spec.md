@@ -55,6 +55,26 @@ The redesigned tabs, breadcrumbs, filter and footer SHALL adapt to each pane's r
 - **WHEN** the current location is a remote path wider than the pane
 - **THEN** the visual path adapts without losing accessible full location or provider/connection identity.
 
+#### Scenario: Long local path keeps the current folder visible
+- **WHEN** a pane's breadcrumbs are wider than its path strip
+- **THEN** the leading ancestors after the root collapse into one `…` button, the current folder stays visible, and the strip never scrolls horizontally
+- **WHEN** the user activates `…` (click, or ArrowDown/ArrowUp from the button)
+- **THEN** a menu lists the hidden ancestors, moves with the arrow keys, navigates on activation, and Escape closes it back to the button
+- **WHEN** the pane is resized
+- **THEN** the collapse is recomputed
+
+#### Scenario: Windows root crumb opens Locations
+- **WHEN** on Windows the user activates the root crumb of a local path (target `/`, which has no folder there)
+- **THEN** the pane's Locations menu opens instead of a navigation
+
+#### Scenario: Inline path editing
+- **WHEN** the active keymap resolves `ui.path_edit_open` (Ctrl+L by default) or the user clicks the path strip's empty space
+- **THEN** the strip becomes a text field holding the current path in native form (on Windows `C:\…`), fully selected
+- **WHEN** the user presses Enter
+- **THEN** the typed path (native or logical `/C/…`) opens in that pane through `folders.open`; a refusal keeps the field open with the reason inline
+- **WHEN** the user presses Escape
+- **THEN** the field closes and focus returns to the pane's rows
+
 #### Scenario: Filter stays off the breadcrumb line until opened
 - **WHEN** a pane's quick filter is idle and empty
 - **THEN** the path strip shows a magnifier control and the filter field does not take breadcrumb space

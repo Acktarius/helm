@@ -151,6 +151,16 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Category::Ui,
             Some("Ctrl+F"),
         ),
+        // UX-09: a §7.2 deviation (TC's Ctrl+L calculates occupied space;
+        // Helm sizes folders with Space). UI entry point: the
+        // desktop turns the active pane's breadcrumb bar into an editable
+        // path; Enter opens it through `folders.open`.
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("ui.path_edit_open"),
+            "Edit Path",
+            Category::Ui,
+            Some("Ctrl+L"),
+        ),
         // `Ctrl+F3`-`Ctrl+F6` (audit fix, group 5 follow-up): TC's genuine
         // per-column sort chords — not in `docs/ARCHITECTURE.md` §7.1's
         // curated subset, same status as the `Alt+Left`/`Alt+Right` history
@@ -1209,6 +1219,7 @@ mod tests {
             "nav.open_in_other_pane",
             "nav.quick_filter",
             "ui.quick_filter_open",
+            "ui.path_edit_open",
             "select.toggle",
             "select.toggle_size",
             "select.pattern",

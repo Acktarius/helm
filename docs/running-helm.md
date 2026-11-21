@@ -3309,6 +3309,7 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `nav.refresh` | `Ctrl+R` | Re-read the directory; known rows stay visible until the replacement read completes |
 | `nav.open_in_other_pane` | `Ctrl+Left` `Ctrl+Right` | Takes `{"pane":"left"\|"right"}` |
 | `ui.quick_filter_open` | `Ctrl+F` | Desktop focuses the active pane's live filter input without changing its committed filter |
+| `ui.path_edit_open` | `Ctrl+L` | Desktop turns the active pane's breadcrumb bar into an editable path (native form on Windows); Enter opens it through `folders.open`, Esc cancels. No-op headlessly |
 | `nav.quick_filter` | — | Headless/programmatic filter command; takes `{"pattern":"…"}` |
 | `nav.history_back` / `_forward` | `Alt+Left` / `Alt+Right` | Per-tab history |
 | `nav.history_list` | `Alt+Down` | UI entry-point no-op; desktop opens the tab-history overlay (`Query::TabHistory` / `query tab-history`) |

@@ -7,6 +7,7 @@
 #   - Ctrl+F  -> ui.quick_filter_open (TC: FTP connect)
 #   - Ctrl+Shift+F -> view.quick_search_open (keeps Ctrl+F pane filtering)
 #   - Ctrl+P  -> palette.open     (TC: copy path to command line)
+#   - Ctrl+L  -> ui.path_edit_open (TC: calculate occupied space)
 #   - F2      -> file.rename      (TC: re-read panel; UX-13 rename alias)
 #
 # Everything else below is TC's own binding, including the three §7.1
@@ -101,6 +102,12 @@ command = "ui.quick_filter_open"
 [[binding]]
 chord = "Ctrl+Shift+F"
 command = "view.quick_search_open"
+
+# Deviation (§7.2): TC's Ctrl+L calculates occupied space (Helm sizes
+# folders with Space). Edit the active pane's path inline (UX-09).
+[[binding]]
+chord = "Ctrl+L"
+command = "ui.path_edit_open"
 
 # Group 5 follow-up: TC's per-column sort chords, one command
 # (view.sort) disambiguated by SortArgs.key — direction is omitted, so

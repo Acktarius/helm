@@ -1,0 +1,152 @@
+/** @vitest-environment jsdom */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createComponent } from "solid-js";
+import { render } from "solid-js/web";
+import type { Command, PaneChromeSnapshot, Query, QueryResult, Row, WindowResult, WorkspaceSnapshot } from "../generated/api";
+import { CoreCommandGateway } from "../coreCommandGateway";
+import { CoreError } from "../coreError";
+import { openPathEdit } from "./pathEditFocus";
+import { crumbMenuStep, fitHiddenCrumbs } from "./breadcrumbFit";
+
+const boundary = vi.hoisted(() => ({ query: vi.fn() }));
+const folders = vi.hoisted(() => ({
+  capture: vi.fn(async () => ({ source: { pane: "right", tab: 3, route_generation: 1 }, other: { pane: "left", tab: 4, route_generation: 1 } })),
+  open: vi.fn(async (): Promise<unknown> => ({ status: "opened" })),
+}));
+vi.mock("../api", () => ({ query: boundary.query }));
+vi.mock("../events", () => ({ onFavoritesInvalidated: async () => () => {} }));
+vi.mock("../overlays/hotlist", () => ({ captureFolderContext: folders.capture, openFolder: folders.open }));
+const { FilePanel } = await import("./FilePanel");
+
+/**
+ * UX-09: the breadcrumb bar. Long paths collapse leading ancestors into "…"
+ * (a keyboard menu) instead of scrolling the current folder out of view; on
+ * Windows the root crumb opens Locations; Ctrl+L (`ui.path_edit_open`) or a
+ * click on the bar's empty space edits the path inline.
+ */
+const WINDOWS_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Edg/131.0";
+const segments = ["C", "Users", "Irena", "AppData", "Local", "Temp", "helm-ux-ev"];
+const crumbs = [{ label: "/", target: "/" }, ...segments.map((label, at) => ({ label, target: "/" + segments.slice(0, at + 1).join("/") }))];
+const parent: Row = { name: "..", is_parent: true, is_dir: true, is_hidden: false, is_symlink: false, selected: false, size: 0 };
+let dispose: (() => void) | undefined;
+const settle = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); };
+/** Each visible crumb is 60px wide in a 260px bar. */
+const CRUMB = 60;
+const BAR = 260;
+
+beforeEach(() => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  Object.defineProperty(navigator, "userAgent", { value: WINDOWS_UA, configurable: true });
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get(this: HTMLElement) { return this.tagName === "NAV" ? BAR : 0; } });
+  Object.defineProperty(HTMLElement.prototype, "scrollWidth", { configurable: true, get(this: HTMLElement) {
+    if (this.tagName !== "NAV") return 0;
+    return [...this.querySelectorAll(":scope > button")].filter((el) => !(el as HTMLElement).hidden).length * CRUMB;
+  } });
+  const current: WindowResult = { source_id: 7, generation: 1, complete: true, enumeration_phase: "Complete", total: 0, has_parent_entry: true, cursor_index: 0, rows: [parent] };
+  const chrome: PaneChromeSnapshot = { path: crumbs.at(-1)!.target, provider_kind: "Local", provider_label: "Local", breadcrumbs: crumbs, sort_key: "Name", sort_direction: "Asc", filter: null };
+  boundary.query.mockImplementation(async (q: Query): Promise<QueryResult> => {
+    if (typeof q !== "string" && "PaneChrome" in q) return { PaneChrome: chrome };
+    return { Window: current };
+  });
+  folders.open.mockClear();
+  folders.open.mockImplementation(async () => ({ status: "opened" }));
+});
+afterEach(() => {
+  dispose?.(); dispose = undefined; document.body.replaceChildren(); vi.unstubAllGlobals();
+  delete (navigator as { userAgent?: string }).userAgent;
+  delete (HTMLElement.prototype as { clientWidth?: number }).clientWidth;
+  delete (HTMLElement.prototype as { scrollWidth?: number }).scrollWidth;
+});
+
+function mount() {
+  const onDriveMenu = vi.fn();
+  const navigate: Command[] = [];
+  const send = vi.fn(async (command: Command) => { navigate.push(command); return null; });
+  const host = document.createElement("div"); document.body.append(host);
+  dispose = render(() => createComponent(FilePanel, {
+    tab: 3, total: 0, side: "right", chromeIdentity: "folder-a", revision: 0,
+    commandGateway: new CoreCommandGateway(send),
+    refreshWorkspace: vi.fn(async () => ({ active_side: "right", left: { active_tab: 4 }, right: { active_tab: 3 } } as WorkspaceSnapshot)),
+    onDriveMenu, onFavorites: vi.fn(), onRowClick: vi.fn(), onRowToggle: vi.fn(), onRowActivate: vi.fn(),
+    onContextMenu: vi.fn(), onBackgroundClick: vi.fn(), onBackgroundContextMenu: vi.fn(), onPointerDragDown: vi.fn(), onCursorRow: vi.fn(),
+  }), host);
+  const $ = <T extends HTMLElement>(selector: string) => host.querySelector<T>(selector);
+  return { host, onDriveMenu, $, list: () => $<HTMLElement>(".panel__scroller")! };
+}
+const key = (target: Element, name: string) => target.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true }));
+
+describe("breadcrumb bar (UX-09)", () => {
+  it("fits by hiding the fewest leading ancestors, never the root or the current folder", () => {
+    expect(fitHiddenCrumbs(8, (hidden) => (8 - hidden) * CRUMB <= BAR)).toBe(4);
+    expect(fitHiddenCrumbs(8, () => false)).toBe(6);
+    expect(fitHiddenCrumbs(2, () => false)).toBe(0);
+    expect(crumbMenuStep("ArrowDown", 2, 3)).toBe(0);
+    expect(crumbMenuStep("ArrowUp", 0, 3)).toBe(2);
+    expect(crumbMenuStep("a", 0, 3)).toBeNull();
+  });
+
+  it("collapses leading ancestors into a … menu that keeps the current folder visible", async () => {
+    const panel = mount(); await settle();
+    const nav = panel.$("nav.panel__breadcrumbs")!;
+    expect(nav.scrollWidth).toBeLessThanOrEqual(nav.clientWidth);
+    const current = panel.$<HTMLButtonElement>('[data-testid="pane-right-breadcrumb-7"]')!;
+    expect(current.hidden).toBe(false);
+    expect(current.textContent).toBe("helm-ux-ev");
+    expect(panel.$<HTMLButtonElement>('[data-testid="pane-right-breadcrumb-0"]')!.hidden).toBe(false);
+    const more = panel.$<HTMLButtonElement>('[data-testid="pane-right-breadcrumb-more"]')!;
+    expect(more).not.toBeNull();
+    // Four 60px buttons fit in 260px: root, …, Temp and helm-ux-ev.
+    expect(panel.$<HTMLButtonElement>('[data-testid="pane-right-breadcrumb-5"]')!.hidden).toBe(true);
+    expect(panel.$<HTMLButtonElement>('[data-testid="pane-right-breadcrumb-6"]')!.hidden).toBe(false);
+
+    // Keyboard: ArrowDown opens the menu on its first hidden ancestor, Esc returns.
+    more.focus(); key(more, "ArrowDown"); await settle();
+    const items = [...panel.host.querySelectorAll<HTMLButtonElement>('[data-testid="pane-right-breadcrumb-menu"] [role="menuitem"]')];
+    expect(items.map((item) => item.textContent)).toEqual(["C:\\", "C:\\Users", "C:\\Users\\Irena", "C:\\Users\\Irena\\AppData", "C:\\Users\\Irena\\AppData\\Local"]);
+    expect(document.activeElement).toBe(items[0]);
+    key(items[0]!, "ArrowUp"); expect(document.activeElement).toBe(items[4]);
+    key(items[4]!, "Escape"); await settle();
+    expect(panel.$('[data-testid="pane-right-breadcrumb-menu"]')).toBeNull();
+    expect(document.activeElement).toBe(more);
+    expect(more.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("opens Locations from the Windows root crumb instead of a missing /", async () => {
+    const panel = mount(); await settle();
+    panel.$<HTMLButtonElement>('[data-testid="pane-right-breadcrumb-0"]')!.click();
+    await settle();
+    expect(panel.onDriveMenu).toHaveBeenCalledTimes(1);
+  });
+
+  it("Ctrl+L edits the native path; Enter opens it through core's folder resolver", async () => {
+    const panel = mount(); await settle();
+    expect(openPathEdit("right")).toBe(true); await settle();
+    const input = panel.$<HTMLInputElement>('[data-testid="pane-right-path-input"]')!;
+    expect(input.value).toBe("C:\\Users\\Irena\\AppData\\Local\\Temp\\helm-ux-ev");
+    expect(document.activeElement).toBe(input);
+    expect(input.selectionStart).toBe(0);
+    expect(input.selectionEnd).toBe(input.value.length);
+    expect(panel.$<HTMLElement>("nav.panel__breadcrumbs")!.hidden).toBe(true);
+
+    input.value = "D:\\data"; input.dispatchEvent(new Event("input", { bubbles: true }));
+    key(input, "Enter"); await settle();
+    expect(folders.open).toHaveBeenCalledWith(expect.objectContaining({ destination: { path: "D:\\data" }, mode: "current" }));
+    expect(panel.$('[data-testid="pane-right-path-input"]')).toBeNull();
+    expect(document.activeElement).toBe(panel.list());
+  });
+
+  it("a refused path stays editable with the reason inline; Esc cancels back to the rows", async () => {
+    folders.open.mockImplementation(async () => { throw new CoreError({ kind: "Vfs", reason: "path not found: /C/nope", target: "/C/nope", action: null } as never); });
+    const panel = mount(); await settle();
+    panel.$<HTMLElement>("nav.panel__breadcrumbs")!.click(); await settle();
+    const input = panel.$<HTMLInputElement>('[data-testid="pane-right-path-input"]')!;
+    input.value = "C:\\nope"; input.dispatchEvent(new Event("input", { bubbles: true }));
+    key(input, "Enter"); await settle();
+    expect(panel.$('[data-testid="pane-right-path-error"]')?.textContent).toBe("path not found: C:\\nope");
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+    expect(input.value).toBe("C:\\nope");
+    key(input, "Escape"); await settle();
+    expect(panel.$('[data-testid="pane-right-path-input"]')).toBeNull();
+    expect(document.activeElement).toBe(panel.list());
+  });
+});

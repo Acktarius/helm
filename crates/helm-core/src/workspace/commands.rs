@@ -1171,6 +1171,9 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
         CommandId::new("ui.quick_filter_open"),
         |_ws, NoArgs| Ok(()),
     )?;
+    // UI entry-point: frontend opens the active pane's path editor after Ok.
+    registry
+        .attach_handler::<NoArgs, _>(CommandId::new("ui.path_edit_open"), |_ws, NoArgs| Ok(()))?;
     // UI entry-point: frontend opens the command palette after Ok.
     registry.attach_handler::<NoArgs, _>(CommandId::new("palette.open"), |_ws, NoArgs| Ok(()))?;
     // UI entry-point: frontend opens the locations overlay after Ok.
