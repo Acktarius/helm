@@ -296,6 +296,30 @@ pub enum SmbSignInOutcome {
     Cancelled,
 }
 
+/// Canonical Windows UNC share target (`\\<host>\<share>`) validated through
+/// the SMB mount planner.
+pub fn smb_share_unc(host: &str, share: &str) -> Result<String, SmbNetworkError> {
+    let plan = plan_smb_mount_for(SmbMountOs::Windows, host, share)
+        .map_err(|_| SmbNetworkError::InvalidData)?;
+    plan.invoke
+        .get(1)
+        .cloned()
+        .ok_or(SmbNetworkError::InvalidData)
+}
+
+/// Ensure a Windows UNC share (`\\<host>\<share>`) is connected and readable
+/// without launching Windows Explorer. Reuses any existing authenticated SMB
+/// session first (no second credential prompt) and invokes native Windows
+/// authentication only when needed and `interactive` is true.
+#[cfg(target_os = "windows")]
+pub fn connect_share(
+    unc: &str,
+    interactive: bool,
+    owner_hwnd: isize,
+) -> Result<(), SmbNetworkError> {
+    windows::connect_share(unc, interactive, owner_hwnd)
+}
+
 /// Canonical Windows UNC IPC$ target (`\\<host>\IPC$`) for interactive SMB
 /// server authentication. Rejects unsafe hosts, credentials, and subpaths.
 pub fn smb_server_unc_ipc(host: &str) -> Result<String, SmbNetworkError> {

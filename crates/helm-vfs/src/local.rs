@@ -2181,6 +2181,7 @@ fn resolve_fs_path(real: PathBuf) -> io::Result<PathBuf> {
     use std::os::windows::ffi::OsStrExt;
 
     const VERBATIM_PREFIX: &str = r"\\?\";
+    const VERBATIM_UNC_PREFIX: &str = r"\\?\UNC\";
 
     let absolute = if real.is_absolute() {
         real
@@ -2188,20 +2189,24 @@ fn resolve_fs_path(real: PathBuf) -> io::Result<PathBuf> {
         std::path::absolute(&real)?
     };
 
+    let wide: Vec<u16> = absolute.as_os_str().encode_wide().collect();
     let prefix_wide: Vec<u16> = VERBATIM_PREFIX.encode_utf16().collect();
-    let already_prefixed = absolute
-        .as_os_str()
-        .encode_wide()
-        .take(prefix_wide.len())
-        .eq(prefix_wide.iter().copied());
-
-    if already_prefixed {
-        Ok(absolute)
-    } else {
-        let mut prefixed = OsString::from(VERBATIM_PREFIX);
-        prefixed.push(absolute.as_os_str());
-        Ok(PathBuf::from(prefixed))
+    if wide.starts_with(&prefix_wide) {
+        return Ok(absolute);
     }
+
+    // Windows UNC paths (`\\server\share\...`) must use `\\?\UNC\server\share\...`
+    // rather than `\\?\\\server\share\...` (which Win32 rejects as invalid).
+    if wide.len() >= 2 && wide[0] == u16::from(b'\\') && wide[1] == u16::from(b'\\') {
+        use std::os::windows::ffi::OsStringExt;
+        let mut prefixed = OsString::from(VERBATIM_UNC_PREFIX);
+        prefixed.push(OsString::from_wide(&wide[2..]));
+        return Ok(PathBuf::from(prefixed));
+    }
+
+    let mut prefixed = OsString::from(VERBATIM_PREFIX);
+    prefixed.push(absolute.as_os_str());
+    Ok(PathBuf::from(prefixed))
 }
 
 #[cfg(not(windows))]
@@ -4244,6 +4249,23 @@ mod tests {
     /// exercises a >260-char absolute path with no prefix logic involved (a
     /// no-op on that platform, see `build_deep_tree`'s doc comment); Windows
     /// exercises the extended-length `resolve_fs_path` machinery for real.
+    #[cfg(windows)]
+    #[test]
+    fn resolve_fs_path_maps_unc_roots_to_verbatim_unc_prefix() {
+        let mapped = resolve_fs_path(PathBuf::from(r"\\atheneum.local\MULTIMEDIA\Movies"))
+            .expect("UNC path must map to verbatim UNC");
+        assert_eq!(
+            mapped,
+            PathBuf::from(r"\\?\UNC\atheneum.local\MULTIMEDIA\Movies")
+        );
+        let already = resolve_fs_path(PathBuf::from(r"\\?\UNC\atheneum.local\MULTIMEDIA"))
+            .expect("already verbatim UNC must stay unchanged");
+        assert_eq!(already, PathBuf::from(r"\\?\UNC\atheneum.local\MULTIMEDIA"));
+        let drive = resolve_fs_path(PathBuf::from(r"C:\Temp\demo"))
+            .expect("drive path must keep verbatim disk prefix");
+        assert_eq!(drive, PathBuf::from(r"\\?\C:\Temp\demo"));
+    }
+
     #[test]
     fn deep_tree_exceeding_260_chars_lists_and_stats_through_local_provider() {
         let dir = tempfile::tempdir().expect("tempdir");

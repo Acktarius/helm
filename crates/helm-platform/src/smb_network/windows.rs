@@ -290,6 +290,48 @@ mod native {
         };
         map_sign_in_status(status)
     }
+
+    pub(crate) fn connect_share(
+        unc: &str,
+        interactive: bool,
+        owner_hwnd: isize,
+    ) -> Result<(), SmbNetworkError> {
+        let identity = SmbIdentity::from_unc(unc).ok_or(SmbNetworkError::InvalidData)?;
+        let validated_unc = smb_share_unc(&identity.host, &identity.share)?;
+        // Fast path: if the user already signed in to the server (e.g. via
+        // `Sign in…` on IPC$, or saved Windows credentials), the share is
+        // already readable with zero extra prompts and zero Explorer windows.
+        if std::fs::read_dir(&validated_unc).is_ok() {
+            return Ok(());
+        }
+
+        let mut remote = wide(&validated_unc);
+        let resource = NetResourceW {
+            scope: 0,
+            kind: 1, // RESOURCETYPE_DISK
+            display_type: 0,
+            usage: 0,
+            local_name: ptr::null_mut(),
+            remote_name: remote.as_mut_ptr(),
+            comment: ptr::null_mut(),
+            provider: ptr::null_mut(),
+        };
+        let flags = if interactive { CONNECT_INTERACTIVE } else { 0 };
+        // SAFETY: `resource` holds valid null-terminated UTF-16 `remote_name`
+        // for the full duration of the native connection call.
+        let status =
+            unsafe { WNetAddConnection3W(owner_hwnd, &resource, ptr::null(), ptr::null(), flags) };
+        if status != 0 {
+            return Err(map_status(status));
+        }
+        std::fs::read_dir(&validated_unc)
+            .map(|_| ())
+            .map_err(|err| match err.kind() {
+                std::io::ErrorKind::PermissionDenied => SmbNetworkError::PermissionDenied,
+                std::io::ErrorKind::TimedOut => SmbNetworkError::TimedOut,
+                _ => SmbNetworkError::Failed,
+            })
+    }
 }
 #[cfg(target_os = "windows")]
-pub(super) use native::{browse, disconnect, sign_in};
+pub(super) use native::{browse, connect_share, disconnect, sign_in};

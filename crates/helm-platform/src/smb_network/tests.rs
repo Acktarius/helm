@@ -156,6 +156,10 @@ fn smb_server_sign_in_targets_validate_hosts_strictly() {
         r"\\192.0.2.17\IPC$"
     );
     assert_eq!(
+        smb_share_unc("atheneum.local", "MULTIMEDIA").unwrap(),
+        r"\\atheneum.local\MULTIMEDIA"
+    );
+    assert_eq!(
         smb_server_url("atheneum.local").unwrap(),
         "smb://atheneum.local/"
     );

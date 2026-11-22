@@ -325,6 +325,22 @@ impl Workspace {
                 disconnect_reason: capability.reason,
             });
         }
+        for location in self.remote_locations.values().cloned() {
+            let Some(identity) = location.smb_identity else {
+                continue;
+            };
+            let Some(identity) = SmbIdentity::new(&identity.host, &identity.share) else {
+                continue;
+            };
+            let row = servers
+                .entry(identity.host.clone())
+                .or_insert_with(|| server(&identity.host));
+            share(row, &identity)?.mounts.push(NetworkShareMount {
+                location_id: location.id,
+                disconnect_supported: true,
+                disconnect_reason: None,
+            });
+        }
         for saved in self.list_saved_connections()? {
             if saved.kind != ConnectionKind::Smb {
                 continue;

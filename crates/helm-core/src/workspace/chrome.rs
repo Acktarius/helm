@@ -100,7 +100,16 @@ impl Workspace {
         // respect to VFS routing.
         let base_kind = self.mounts.provider_kind_at(&path)?;
         let locations = match base_kind {
-            VfsProviderKind::Local => self.cached_drive_locations(),
+            VfsProviderKind::Local => {
+                let mut all = self.cached_drive_locations();
+                all.extend(
+                    self.remote_locations
+                        .values()
+                        .filter(|loc| loc.smb_identity.is_some())
+                        .cloned(),
+                );
+                all
+            }
             VfsProviderKind::Sftp => self.remote_locations.values().cloned().collect(),
             _ => Vec::new(),
         };

@@ -290,6 +290,23 @@ impl Workspace {
         }
 
         for (id, location) in &self.remote_locations {
+            if let Some(identity) = location
+                .smb_identity
+                .as_ref()
+                .and_then(|smb| SmbIdentity::new(&smb.host, &smb.share))
+            {
+                let row = rows
+                    .entry(smb_share_id(&identity))
+                    .or_insert_with(|| self.smb_share_row(&identity, &capability, &observations));
+                row.mounts.push(CatalogueMount {
+                    location_id: id.clone(),
+                    root: location.root.to_string_lossy().into_owned(),
+                    label: location.label.clone(),
+                    disconnect_supported: true,
+                    disconnect_reason: None,
+                });
+                continue;
+            }
             let Some(helm_api::RemoteRouteIdentity::Sftp {
                 host,
                 port,

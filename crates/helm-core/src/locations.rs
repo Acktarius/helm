@@ -100,6 +100,24 @@ impl Location {
             available_bytes: None,
         }
     }
+
+    /// Build a direct in-app SMB Location backed by a device-less OS UNC share
+    /// (e.g. `\\atheneum.local\MULTIMEDIA` on Windows), mounted in the workspace
+    /// `MountTable` so Helm browses it natively without needing a drive letter
+    /// or launching Explorer.
+    pub fn smb_unc(host: &str, share: &str) -> Option<Self> {
+        let identity = helm_platform::drives::SmbIdentity::new(host, share)?;
+        let label = format!(r"\\{}\{}", identity.host, identity.share);
+        Some(Self {
+            id: smb_unc_location_id(&identity.host, &identity.share),
+            label,
+            kind: LocationKind::Remote,
+            root: smb_mount_root(&identity.host, &identity.share),
+            total_bytes: None,
+            available_bytes: None,
+            smb_identity: Some(identity),
+        })
+    }
 }
 
 /// Map every successfully enumerated drive in `snapshot` to a [`Location`].
@@ -138,6 +156,16 @@ pub fn location_id(root: &Path) -> String {
 pub fn sftp_location_id(username: &str, host: &str, port: u16, remote_root: &str) -> String {
     let remote_root = normalize_remote_root(remote_root);
     format!("loc:sftp:{username}@{host}:{port}{remote_root}")
+}
+
+/// Deterministic Location id for an in-app UNC SMB share mount.
+pub fn smb_unc_location_id(host: &str, share: &str) -> String {
+    format!("loc:smb:{host}/{share}")
+}
+
+/// Opaque MountTable root for an in-app UNC SMB share (`/remote/smb/<host>/<share>`).
+pub fn smb_mount_root(host: &str, share: &str) -> PathBuf {
+    PathBuf::from(format!("/remote/smb/{host}/{share}"))
 }
 
 /// Opaque MountTable root for an SFTP Location (`/remote/sftp/...`).

@@ -592,6 +592,10 @@ enum AttemptDone {
     MountAttempted {
         /// The opener's bounded result, or why it could not be planned.
         opener: std::result::Result<(), OpenerError>,
+        /// Direct device-less OS share root (e.g. Windows `\\host\share`)
+        /// verified readable on the worker thread so core can mount a
+        /// `LocalProvider` in-process without needing a drive letter.
+        direct_root: Option<std::path::PathBuf>,
     },
     /// The attempt could not produce a location.
     Failed(ConnectionAttemptFailure),
@@ -2188,10 +2192,14 @@ fn apply_attempt_completion(ws: &mut Workspace, completion: AppliedCompletion) -
                 Err(err) => Err(ConnectionAttemptFailure::Provider(err.to_string())),
             }
         }
-        AttemptDone::MountAttempted { opener } => connect_attempt_smb(
+        AttemptDone::MountAttempted {
+            opener,
+            direct_root,
+        } => connect_attempt_smb(
             ws,
             &endpoint,
             opener.as_ref().err().map(ToString::to_string),
+            direct_root,
         ),
         AttemptDone::Failed(failure) => Err(failure),
         AttemptDone::Abandoned | AttemptDone::FolderListed(_) => return None,
@@ -2389,6 +2397,7 @@ fn connect_attempt_smb(
     ws: &mut Workspace,
     endpoint: &ConnectionEndpoint,
     opener_error: Option<String>,
+    direct_root: Option<std::path::PathBuf>,
 ) -> std::result::Result<String, ConnectionAttemptFailure> {
     let host = endpoint.host.as_str();
     let share = endpoint.share.as_str();
@@ -2400,14 +2409,29 @@ fn connect_attempt_smb(
         Ok(Some(id)) => Ok(id),
         // Several instances are a question, not a guess: the typed ambiguity
         // with every candidate intact is what the caller answers.
-        Ok(None) => Err(match opener_error {
-            Some(reason) => ConnectionAttemptFailure::OsMount(reason),
-            None => ConnectionAttemptFailure::OsMountMissing {
-                host: host.to_owned(),
-                share: share.to_owned(),
-                command: endpoint.command_id.clone(),
-            },
-        }),
+        Ok(None) => {
+            if opener_error.is_none() {
+                if let Some(unc_root) = direct_root {
+                    if let Some(location) = crate::Location::smb_unc(host, share) {
+                        let id = location.id.clone();
+                        let provider: Arc<dyn VfsProvider + Send + Sync> =
+                            Arc::new(helm_vfs::LocalProvider::new(unc_root));
+                        if let Err(err) = ws.register_remote(location, provider) {
+                            return Err(ConnectionAttemptFailure::Provider(err.to_string()));
+                        }
+                        return Ok(id);
+                    }
+                }
+            }
+            Err(match opener_error {
+                Some(reason) => ConnectionAttemptFailure::OsMount(reason),
+                None => ConnectionAttemptFailure::OsMountMissing {
+                    host: host.to_owned(),
+                    share: share.to_owned(),
+                    command: endpoint.command_id.clone(),
+                },
+            })
+        }
         Err(err) => match err {
             CoreError::AmbiguousMount {
                 host,
@@ -3422,15 +3446,27 @@ fn run_attempt(
                 return;
             }
             stage(ConnectionAttemptStage::AwaitingOs);
-            let opener_result = match plan_smb_mount(&endpoint.host, &endpoint.share) {
-                Ok(plan) => opener.invoke_wait(
-                    &plan.invoke,
-                    endpoint.handoff_budget.unwrap_or(endpoint.kind.budget()),
+            let (opener_result, direct_root) = match plan_smb_mount(&endpoint.host, &endpoint.share)
+            {
+                Ok(plan) => {
+                    let result = opener.invoke_wait(
+                        &plan.invoke,
+                        endpoint.handoff_budget.unwrap_or(endpoint.kind.budget()),
+                    );
+                    let direct_root = if result.is_ok() {
+                        opener.direct_smb_mount_root(&plan.invoke)
+                    } else {
+                        None
+                    };
+                    (result, direct_root)
+                }
+                Err(err) => (
+                    Err(OpenerError::UrlNotConfigured {
+                        url: endpoint.share.clone(),
+                        hint: err.to_string(),
+                    }),
+                    None,
                 ),
-                Err(err) => Err(OpenerError::UrlNotConfigured {
-                    url: endpoint.share.clone(),
-                    hint: err.to_string(),
-                }),
             };
             stage(ConnectionAttemptStage::LocatingMount);
             // An OS window cannot be recalled. A cancelled attempt still
@@ -3441,6 +3477,7 @@ fn run_attempt(
             } else {
                 AttemptDone::MountAttempted {
                     opener: opener_result,
+                    direct_root,
                 }
             };
             finish(done);
@@ -8031,5 +8068,66 @@ mod tests {
             FIXTURE_PASS,
             "the joiner's retry stores the live session password"
         );
+    }
+
+    #[test]
+    fn direct_smb_mount_root_mounts_in_pane_without_drive_letter_or_explorer() {
+        struct DirectUncOpener {
+            root: PathBuf,
+        }
+        impl SystemOpener for DirectUncOpener {
+            fn open(&self, _path: &Path) -> std::result::Result<(), OpenerError> {
+                Ok(())
+            }
+            fn open_url(&self, _url: &str) -> std::result::Result<(), OpenerError> {
+                Ok(())
+            }
+            fn invoke_wait(
+                &self,
+                _argv: &[String],
+                _budget: Duration,
+            ) -> std::result::Result<(), OpenerError> {
+                Ok(())
+            }
+            fn direct_smb_mount_root(&self, _argv: &[String]) -> Option<PathBuf> {
+                Some(self.root.clone())
+            }
+        }
+
+        let share_dir = tempfile::tempdir().expect("fake share dir");
+        std::fs::write(share_dir.path().join("movie.mp4"), b"demo").expect("seed file");
+
+        let mut ws = empty_workspace();
+        ws.set_system_opener(Arc::new(DirectUncOpener {
+            root: share_dir.path().to_path_buf(),
+        }));
+
+        ws.open_smb_assist("atheneum.local", "MULTIMEDIA", Some(PaneSide::Left))
+            .expect("open_smb_assist must admit direct UNC mount");
+        ws.settle_pending_attempts(Duration::from_secs(5));
+
+        let active_path = ws
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("left pane must navigate to mounted SMB share")
+            .path()
+            .display();
+        assert_eq!(active_path, "/remote/smb/atheneum.local/MULTIMEDIA");
+
+        // NetworkShares reports the direct UNC mount as connected.
+        let shares = ws.network_shares().expect("network shares");
+        let server = shares
+            .servers
+            .iter()
+            .find(|s| s.host == "atheneum.local")
+            .expect("server row");
+        let multimedia = server
+            .shares
+            .iter()
+            .find(|s| s.share == "MULTIMEDIA")
+            .expect("share row");
+        assert_eq!(multimedia.mounts.len(), 1);
+        assert!(multimedia.mounts[0].disconnect_supported);
     }
 }

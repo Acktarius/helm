@@ -19,14 +19,21 @@ export function pathHost(): PathHost {
 }
 
 const DRIVE = /^\/([A-Z])(?=\/|$)/;
+const REMOTE_SMB = /^\/remote\/smb\/([^/]+)\/([^/]+)(\/.*)?$/;
 
 /**
- * `/C/Users/me` → `C:\Users\me` on Windows; anything else unchanged. A
- * trailing separator is kept (`/C/out/` → `C:\out\`): in an editable
- * destination it means "into this folder".
+ * `/C/Users/me` → `C:\Users\me` and `/remote/smb/host/share/dir` →
+ * `\\host\share\dir` on Windows; anything else unchanged. A trailing separator
+ * is kept (`/C/out/` → `C:\out\`): in an editable destination it means "into
+ * this folder".
  */
 export function displayPath(path: string, host: PathHost = pathHost()): string {
   if (host !== "windows") return path;
+  const smb = REMOTE_SMB.exec(path);
+  if (smb != null) {
+    const rest = (smb[3] ?? "").replace(/\/+/g, "/").replace(/\//g, "\\");
+    return `\\\\${smb[1]}\\${smb[2]}${rest}`;
+  }
   const drive = DRIVE.exec(path);
   if (drive == null) return path;
   const rest = path.slice(2).replace(/\/+/g, "/").replace(/\//g, "\\");
@@ -40,10 +47,16 @@ export function crumbLabel(crumb: { label: string; target: string }, host: PathH
 
 /**
  * The inverse, for a field that only takes logical paths: on Windows
- * `C:\Users\me` (or `C:/Users/me`) → `/C/Users/me`; anything else unchanged.
+ * `C:\Users\me` (or `C:/Users/me`) → `/C/Users/me` and
+ * `\\host\share\dir` → `/remote/smb/host/share/dir`; anything else unchanged.
  */
 export function logicalPath(text: string, host: PathHost = pathHost()): string {
   if (host !== "windows") return text;
+  const unc = /^\\\\([^\\/]+)\\([^\\/]+)([\\/].*)?$/.exec(text);
+  if (unc != null) {
+    const rest = (unc[3] ?? "").replace(/\\/g, "/").replace(/\/+$/, "");
+    return `/remote/smb/${unc[1]}/${unc[2]}${rest}`;
+  }
   const drive = /^([A-Za-z]):(?=[\\/]|$)/.exec(text);
   if (drive == null) return text;
   return `/${drive[1]!.toUpperCase()}${text.slice(2).replace(/\\/g, "/")}`;

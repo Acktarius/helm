@@ -15,6 +15,15 @@ describe("native path presentation (UX-21)", () => {
     expect(displayPath(win("C:|Users"), "windows")).toBe(win("C:|Users"));
     expect(displayPath("/", "windows")).toBe("/");
     expect(displayPath("/remote/sftp/host/22/me", "windows")).toBe("/remote/sftp/host/22/me");
+    expect(displayPath("/remote/smb/atheneum.local/MULTIMEDIA", "windows")).toBe(
+      "\\\\atheneum.local\\MULTIMEDIA",
+    );
+    expect(displayPath("/remote/smb/atheneum.local/MULTIMEDIA/Movies", "windows")).toBe(
+      "\\\\atheneum.local\\MULTIMEDIA\\Movies",
+    );
+    expect(logicalPath("\\\\atheneum.local\\MULTIMEDIA\\Movies", "windows")).toBe(
+      "/remote/smb/atheneum.local/MULTIMEDIA/Movies",
+    );
     expect(displayPath("/Cache/x", "windows")).toBe("/Cache/x");
     expect(displayPath("/C/Users/me", "posix")).toBe("/C/Users/me");
   });

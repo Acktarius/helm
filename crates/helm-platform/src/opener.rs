@@ -150,6 +150,14 @@ pub trait SystemOpener: Send + Sync {
             hint: "SMB mount invoke is not implemented".to_owned(),
         })
     }
+
+    /// When `invoke_wait` mounted a device-less OS share directly (such as a
+    /// Windows UNC share `\\host\share` without a drive letter) and verified
+    /// it is readable, return its OS root path so core can mount a
+    /// `LocalProvider` for it in-process.
+    fn direct_smb_mount_root(&self, _argv: &[String]) -> Option<PathBuf> {
+        None
+    }
 }
 
 /// Production system opener: detached `std::process::Command` spawn of the
@@ -211,11 +219,42 @@ impl SystemOpener for OsSystemOpener {
     }
 
     fn invoke_wait(&self, argv: &[String], budget: Duration) -> Result<(), OpenerError> {
+        #[cfg(target_os = "windows")]
+        if let Some(unc) = windows_smb_unc_from_argv(argv) {
+            return crate::smb_network::connect_share(unc, budget >= SMB_INTERACTIVE_MOUNT_WAIT, 0)
+                .map_err(|err| OpenerError::UrlFailed {
+                    opener: "windows-smb".to_owned(),
+                    url: unc.to_owned(),
+                    reason: err.to_string(),
+                });
+        }
         if budget >= SMB_INTERACTIVE_MOUNT_WAIT {
             invoke_wait_stdio(argv, budget, true)
         } else {
             spawn_invoke_wait(argv, budget)
         }
+    }
+
+    fn direct_smb_mount_root(&self, argv: &[String]) -> Option<PathBuf> {
+        #[cfg(target_os = "windows")]
+        {
+            windows_smb_unc_from_argv(argv).map(PathBuf::from)
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = argv;
+            None
+        }
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn windows_smb_unc_from_argv(argv: &[String]) -> Option<&str> {
+    if argv.len() == 2 && argv[0].eq_ignore_ascii_case("explorer.exe") && argv[1].starts_with(r"\\")
+    {
+        Some(argv[1].as_str())
+    } else {
+        None
     }
 }
 
