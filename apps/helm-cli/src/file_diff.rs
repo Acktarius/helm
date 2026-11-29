@@ -79,6 +79,7 @@ impl DiffArgs {
             },
         )
         .map_err(|error| CliError::Msg(describe_api_error(&error)))?;
+        let mut retried_window = false;
         loop {
             let result = handle_query(
                 Some(&mut ws),
@@ -94,6 +95,10 @@ impl DiffArgs {
                 return Err(CliError::Msg("unexpected file comparison result".into()));
             };
             if let Some(error) = answer.error {
+                if answer.status == DiffStatus::Ready && !retried_window {
+                    retried_window = true;
+                    continue;
+                }
                 return Err(CliError::Msg(describe_api_error(&error)));
             }
             if answer.status == DiffStatus::Comparing || answer.window_pending {

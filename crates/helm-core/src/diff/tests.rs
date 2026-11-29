@@ -206,6 +206,56 @@ fn progress_and_cancellation_are_queryable_while_a_provider_read_is_parked() {
 }
 
 #[test]
+fn transient_binary_window_error_allows_retrying_the_same_range() {
+    use helm_api::DiffRows;
+    use helm_vfs::{RenameOptions, VfsProvider};
+
+    let vfs = Arc::new(
+        FakeVfs::builder()
+            .file_with_content("/left", vec![0, 1])
+            .file_with_content("/right", vec![0, 2])
+            .build(),
+    );
+    let (tx, rx) = std::sync::mpsc::channel();
+    let session = DiffSession::start(7, pair(&vfs), TextOptions::default(), 0, tx).unwrap();
+    let wait = || rx.recv_timeout(Duration::from_secs(5)).expect("diff event");
+    while session.window(0, 0).status == DiffStatus::Comparing {
+        wait();
+    }
+    let right = VPath::parse("/right").unwrap();
+    let away = VPath::parse("/away").unwrap();
+    vfs.rename(&right, &away, RenameOptions::default()).unwrap();
+    let fetch = || loop {
+        let answer = session.window(0, 1);
+        if !answer.window_pending {
+            break answer;
+        }
+        wait();
+    };
+    let first = fetch();
+    assert_eq!(first.error.unwrap().target.as_deref(), Some("/right"));
+    vfs.rename(&away, &right, RenameOptions::default()).unwrap();
+    let reads = vfs.call_count(OpKind::Read);
+    let retry = fetch();
+    assert_eq!(retry.error, None);
+    let Some(DiffRows::Binary { rows }) = retry.window else {
+        panic!("expected the requested binary window after retry");
+    };
+    assert_eq!(rows[0].different_offsets, [1]);
+    assert_eq!(
+        vfs.call_count(OpKind::Read) - reads,
+        2,
+        "only the window was reread"
+    );
+    assert!(fetch().window.is_some());
+    assert_eq!(
+        vfs.call_count(OpKind::Read) - reads,
+        2,
+        "successful rows stay cached"
+    );
+}
+
+#[test]
 fn read_failures_retain_the_failing_path_and_completed_progress() {
     let vfs = Arc::new(
         FakeVfs::builder()

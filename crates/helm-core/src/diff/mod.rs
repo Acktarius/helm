@@ -204,6 +204,8 @@ impl DiffSession {
                         }
                         Some((cached, Err(error))) if *cached == range => {
                             answer.error = Some(error.clone());
+                            // Deliver the failure once. A later query can reread this range.
+                            state.cached = None;
                         }
                         _ => {
                             answer.window_pending = true;
