@@ -1114,10 +1114,19 @@ body {
   border-left: 1px solid var(--border-subtle);
 }
 
-.fnbar__button:hover,
+.fnbar__button:hover:not(:disabled),
 .fnbar__button:focus-visible {
   color: var(--text-primary);
   background: var(--row-hover);
+}
+
+.fnbar__button:disabled {
+  color: var(--text-secondary);
+  cursor: default;
+}
+
+.fnbar__button:disabled .fnbar__cap {
+  color: var(--text-secondary);
 }
 
 /* The reference draws a shortcut as action-coloured key text beside its
@@ -5430,7 +5439,7 @@ img.row__icon {
     color var(--motion-fast) var(--ease-out);
 }
 
-.viewer-overlay__segment:hover {
+.viewer-overlay__segment:hover:not(:disabled) {
   color: var(--text-primary);
 }
 
@@ -5955,6 +5964,15 @@ img.row__icon {
 .help-overlay__category:disabled {
   color: var(--text-secondary);
   cursor: default;
+}
+
+.help-overlay__category--current:disabled {
+  background: var(--surface-sunken);
+  color: var(--text-secondary);
+}
+
+.help-overlay__category--current:disabled .help-overlay__category-icon {
+  color: var(--text-secondary);
 }
 
 .help-overlay__category-icon {
@@ -6581,9 +6599,13 @@ img.row__icon {
   border-right: none;
 }
 
-.find-overlay__segment:hover {
+.find-overlay__segment:hover:not(:disabled) {
   background: var(--surface-hover);
   color: var(--text-primary);
+}
+
+.find-overlay__segment:disabled {
+  cursor: default;
 }
 
 .find-overlay__segment--active,
@@ -6612,14 +6634,16 @@ img.row__icon {
     background-color var(--motion-fast) var(--ease-out);
 }
 
-.find-overlay__quiet-btn:hover {
+.find-overlay__quiet-btn:hover:not(:disabled) {
   color: var(--text-primary);
   border-color: var(--border-subtle);
   background: var(--surface-hover);
 }
 
 .find-overlay__quiet-btn:disabled {
-  opacity: 0.55;
+  background: var(--surface-sunken);
+  color: var(--text-secondary);
+  opacity: 1;
   cursor: not-allowed;
 }
 
@@ -9044,8 +9068,50 @@ img.row__icon {
   background: var(--surface-hover);
 }
 
-.shell-overlay__btn:disabled {
-  opacity: 0.55;
+/* Disabled shared buttons drop any vivid action/danger emphasis onto the
+   recessed surface with `--text-secondary` ink (and full opacity), so text
+   always clears the 4.5:1 contrast floor across every theme instead of
+   colliding with `--action` or washing out under `opacity: 0.55`. */
+.job-panel__btn:disabled,
+.job-panel__btn:disabled:hover,
+.job-panel__btn:disabled:active,
+.conflict-card__btn:disabled,
+.conflict-card__btn:disabled:hover,
+.conflict-card__btn:disabled:active,
+.conflict-card__dismiss:disabled,
+.conflict-card__dismiss:disabled:hover,
+.conflict-card__dismiss:disabled:active,
+.name-prompt__btn:disabled,
+.name-prompt__btn:disabled:hover,
+.name-prompt__btn:disabled:active,
+.empty-state__action:disabled,
+.empty-state__action:disabled:hover,
+.empty-state__action:disabled:active,
+.intro-overlay__btn:disabled,
+.intro-overlay__btn:disabled:hover,
+.intro-overlay__btn:disabled:active,
+.shell-overlay__btn:disabled,
+.shell-overlay__btn:disabled:hover,
+.shell-overlay__btn:disabled:active,
+.name-prompt__btn--primary:disabled,
+.name-prompt__btn--primary:disabled:hover,
+.name-prompt__btn--primary:disabled:active,
+.intro-overlay__btn--primary:disabled,
+.intro-overlay__btn--primary:disabled:hover,
+.intro-overlay__btn--primary:disabled:active,
+.empty-state__action--primary:disabled,
+.empty-state__action--primary:disabled:hover,
+.empty-state__action--primary:disabled:active,
+.shell-overlay__btn--primary:disabled,
+.shell-overlay__btn--primary:disabled:hover,
+.shell-overlay__btn--primary:disabled:active,
+.shell-overlay__btn--danger:disabled,
+.shell-overlay__btn--danger:disabled:hover,
+.shell-overlay__btn--danger:disabled:active {
+  border-color: var(--border-subtle);
+  background: var(--surface-sunken);
+  color: var(--text-secondary);
+  opacity: 1;
   cursor: not-allowed;
 }
 
@@ -9527,7 +9593,7 @@ img.row__icon {
 .locations-menu [hidden] {
   display: none;
 }
-.locations-menu button:disabled {
+.locations-menu button:disabled:not(.shell-overlay__btn) {
   cursor: default;
   color: var(--text-secondary);
 }
@@ -10204,8 +10270,10 @@ img.row__icon {
 }
 
 .catalogue__tool:disabled {
+  background: var(--surface-sunken);
+  border-color: var(--border-subtle);
   color: var(--text-secondary);
-  cursor: default;
+  cursor: not-allowed;
 }
 
 .catalogue__views {
@@ -11026,6 +11094,13 @@ td.catalogue__name-cell {
 
 .catalogue__tool--primary:hover:not(:disabled) {
   background: var(--action-hover);
+}
+
+.catalogue__tool--primary:disabled {
+  border-color: var(--border-subtle);
+  background: var(--surface-sunken);
+  color: var(--text-secondary);
+  cursor: not-allowed;
 }
 
 .catalogue__known-heading {

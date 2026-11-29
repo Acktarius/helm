@@ -21,7 +21,7 @@ dialog.favorites-picker::backdrop { background: transparent; }
 .favorites-picker .favorites-picker__search, .favorites-manager .shell-overlay__filter { width: 100%; font-family: var(--font-ui); }
 .favorites-picker__sources { margin-top: var(--space-2); flex-wrap: wrap; font-size: var(--text-sm); }
 .favorites-picker__sources button[aria-pressed="true"] { background: var(--row-hover); color: var(--text-primary); }
-.favorites-picker__sources button:hover, .favorites-picker__menu button:hover, .favorites-picker__close:hover { background: var(--row-hover); color: var(--text-primary); }
+.favorites-picker__sources button:hover:not(:disabled), .favorites-picker__menu button:hover:not(:disabled), .favorites-picker__close:hover:not(:disabled) { background: var(--row-hover); color: var(--text-primary); }
 .favorites-picker__results { min-height: 0; overflow-y: auto; flex: 1 1 auto; max-height: calc(var(--row-height) * 16); }
 .favorites-picker__results ul, .favorites-manager__list ul { padding: var(--space-1); margin: 0; list-style: none; }
 .favorites-picker__row { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-2) var(--space-3); min-height: calc(var(--row-height) * 2); border-radius: var(--radius-sm); cursor: pointer; }
@@ -47,7 +47,7 @@ dialog.favorites-picker::backdrop { background: transparent; }
 .favorites-picker__paging { justify-content: space-between; color: var(--text-secondary); font-size: var(--text-sm); margin-bottom: var(--space-2); }
 .favorites-picker__menu { position: absolute; right: var(--space-3); bottom: calc(100% - var(--space-2)); display: flex; flex-direction: column; align-items: stretch; gap: var(--space-1); padding: var(--space-2); max-height: min(50vh, var(--favorites-menu-available-height, 50vh)); overflow: auto; background: var(--surface-raised); box-shadow: 0 0 0 1px var(--border-subtle), var(--shadow-dialog); border-radius: var(--radius-md); z-index: 1; }
 .favorites-picker__menu button { flex: none; text-align: left; color: var(--text-primary); white-space: normal; }
-.favorites-picker button:disabled, .favorites-manager button:disabled { cursor: default; color: var(--text-secondary); }
+.favorites-picker button:disabled:not(.shell-overlay__btn), .favorites-manager button:disabled:not(.shell-overlay__btn) { cursor: default; color: var(--text-secondary); }
 .favorites-picker__preset, .favorites-picker__side { font: var(--text-xs) var(--font-ui); color: var(--text-secondary); }
 .favorites-picker__side { display: inline-block; min-width: 3.25em; font-weight: 600; }
 .favorites-picker__row--selected .favorites-picker__preset, .favorites-picker__row--selected .favorites-picker__side { color: inherit; }

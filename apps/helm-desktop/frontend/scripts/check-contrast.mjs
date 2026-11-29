@@ -312,6 +312,20 @@ const COMPONENT_PAIRS = [
       surface: [`${control}${state}`, control],
     })),
   ),
+  // Disabled primary/action buttons must never pair `--text-secondary` against
+  // `--action` (1.07:1 in Night Helm) or fade unreadable under sub-1 opacity.
+  ...[
+    [".shell-overlay__btn--primary:disabled", "disabled primary shell button"],
+    [".shell-overlay__btn:disabled", "disabled shell button"],
+    [".name-prompt__btn--primary:disabled", "disabled primary prompt button"],
+    [".catalogue__tool--primary:disabled", "disabled primary catalogue button"],
+    [".help-overlay__category--current:disabled", "disabled current help category"],
+    [".find-overlay__quiet-btn:disabled", "disabled quiet Find button"],
+  ].map(([selector, label]) => ({
+    label: `disabled button: ${label}`,
+    text: [selector],
+    surface: [selector],
+  })),
 ];
 
 /**
