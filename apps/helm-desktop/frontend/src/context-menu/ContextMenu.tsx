@@ -125,6 +125,7 @@ export function ContextMenu(props: ContextMenuProps) {
           top: `${position().top}px`,
           visibility: measured() ? "visible" : "hidden",
         }}
+        onContextMenu={(event) => event.preventDefault()}
         onKeyDown={(event) => {
           const result = handleContextMenuKey(keyboard(), event.key, commands().length);
           if (result.state !== keyboard() || result.request != null) {

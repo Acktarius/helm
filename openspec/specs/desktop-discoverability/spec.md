@@ -209,6 +209,7 @@ pointed row.
 - **WHEN** the user right-clicks a file row that is not the current cursor
 - **THEN** that row becomes the core cursor before the context menu opens
 - **AND** the menu presents the registered common actions for that row
+- **AND** the webview does not open a second context menu over Helm's menu
 
 #### Scenario: Right-click in the inactive pane
 - **WHEN** the user right-clicks a row in the inactive pane
