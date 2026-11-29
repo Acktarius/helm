@@ -1627,6 +1627,13 @@ expression: rendered
       "$schema": "http://json-schema.org/draft-07/schema#",
       "description": "Open the external editor (`file.edit`).\n\n`path` omitted or empty → active pane cursor file.\n\nDeserializes from JSON `null` as well as `{}` so the F4 keymap chord (no fixed args) can dispatch without a dialog.",
       "properties": {
+        "editor": {
+          "description": "Optional external editor command override (powers \"Edit with…\"). Omitted/empty → resolve from per-extension rules, `tools.editor`, `VISUAL`, `EDITOR`, or platform default.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "path": {
           "default": null,
           "description": "Optional file path (display form). Omitted/empty → cursor entry.",

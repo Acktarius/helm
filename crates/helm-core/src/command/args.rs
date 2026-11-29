@@ -1680,6 +1680,11 @@ pub struct FileEditArgs {
     /// Optional file path (display form). Omitted/empty → cursor entry.
     #[serde(default)]
     pub path: Option<String>,
+    /// Optional external editor command override (powers "Edit with…").
+    /// Omitted/empty → resolve from per-extension rules, `tools.editor`,
+    /// `VISUAL`, `EDITOR`, or platform default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editor: Option<String>,
 }
 
 impl<'de> Deserialize<'de> for FileEditArgs {
@@ -1690,11 +1695,16 @@ impl<'de> Deserialize<'de> for FileEditArgs {
         struct Raw {
             #[serde(default)]
             path: Option<String>,
+            #[serde(default)]
+            editor: Option<String>,
         }
         let raw = Option::<Raw>::deserialize(deserializer)?;
         Ok(match raw {
             None => Self::default(),
-            Some(r) => Self { path: r.path },
+            Some(r) => Self {
+                path: r.path,
+                editor: r.editor,
+            },
         })
     }
 }

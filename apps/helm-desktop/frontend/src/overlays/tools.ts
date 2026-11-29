@@ -1,6 +1,7 @@
 /**
  * Pure logic for the Tools section of the Config UI (task 6.1): the external
- * editor command and the viewer's default mode.
+ * editor command, per-extension editor rules, editor auto-detection/validation,
+ * and the viewer's default mode.
  *
  * Both go through `./setting-controls.ts` — the dispatch → re-query write
  * path and the two control state machines every settings control in this
@@ -14,7 +15,14 @@
  * built-in viewer starts in. `[panel]` and `[safety]` are about how the
  * browser itself behaves and are the General section's (`./general.ts`).
  */
-import type { SettingsSnapshot, ViewerDefaultMode } from "../generated/api";
+import { query } from "../api";
+import type {
+  DetectedEditorSnapshot,
+  EditorDiagnosticsSnapshot,
+  EditorRuleSnapshot,
+  SettingsSnapshot,
+  ViewerDefaultMode,
+} from "../generated/api";
 import {
   SettingChoiceController,
   SettingTextController,
@@ -48,9 +56,10 @@ export const VIEWER_MODE_OPTIONS: readonly SettingChoiceOption<ViewerDefaultMode
   Object.keys(VIEWER_MODE_LABELS) as ViewerDefaultMode[]
 ).map((id) => ({ id, label: VIEWER_MODE_LABELS[id] }));
 
-/** The Tools section's two settings, as the store holds them. */
+/** The Tools section's settings, as the store holds them. */
 export interface ToolsSettings {
   editor: string;
+  editorRules: EditorRuleSnapshot[];
   viewerMode: ViewerDefaultMode;
   wrapF3: boolean;
   wrapQuickView: boolean;
@@ -60,16 +69,63 @@ export interface ToolsSettings {
 export function toolsSettingsFrom(snapshot: SettingsSnapshot): ToolsSettings {
   return {
     editor: snapshot.tools.editor,
+    editorRules: snapshot.tools.editor_rules ?? [],
     viewerMode: snapshot.viewer.default_mode,
     wrapF3: snapshot.viewer.wrap_f3,
     wrapQuickView: snapshot.viewer.wrap_quick_view,
   };
 }
 
-/** Read both Tools settings fresh from core — what `ToolsSection` mounts on,
+/** Read Tools settings fresh from core — what `ToolsSection` mounts on,
  *  so a value changed by the CLI or a hand-edited `settings.toml` shows up. */
 export async function loadToolsSettings(): Promise<ToolsSettings> {
   return toolsSettingsFrom(await loadSettingsSnapshot());
+}
+
+/** Query installed editors and validate an optional draft command via core. */
+export async function loadEditorDiagnostics(command?: string): Promise<EditorDiagnosticsSnapshot> {
+  const result = await query({
+    EditorDiagnostics: command === undefined ? {} : { command },
+  });
+  if (typeof result === "object" && result !== null && "EditorDiagnostics" in result) {
+    return result.EditorDiagnostics;
+  }
+  throw new Error("unexpected query response for EditorDiagnostics");
+}
+
+/** Parse a comma- or whitespace-separated list of file extensions into
+ *  normalized lowercase tokens without leading dots (e.g. `*.rs, .MD` -> `["rs", "md"]`). */
+export function parseExtensionsInput(raw: string): string[] {
+  const out: string[] = [];
+  for (const part of raw.split(/[\s,;]+/)) {
+    const clean = part
+      .trim()
+      .replace(/^\*\./, "")
+      .replace(/^\.+/, "")
+      .toLowerCase();
+    if (clean.length > 0 && !out.includes(clean)) {
+      out.push(clean);
+    }
+  }
+  return out;
+}
+
+/** Format normalized extensions for display in the rule list. */
+export function formatExtensionsList(extensions: readonly string[]): string {
+  return extensions.map((ext) => `.${ext}`).join(", ");
+}
+
+/** Check whether a stored/draft command corresponds to a detected editor chip. */
+export function matchesDetectedEditor(
+  command: string,
+  detected: Pick<DetectedEditorSnapshot, "command" | "program">,
+): boolean {
+  const normalized = command.trim().toLowerCase();
+  if (normalized.length === 0) return false;
+  return (
+    normalized === detected.command.trim().toLowerCase() ||
+    normalized === detected.program.trim().toLowerCase()
+  );
 }
 
 /**
@@ -94,6 +150,12 @@ export function editorStatus(draft: string, stored: string): string {
 export async function writeEditor(editor: string): Promise<string> {
   const snapshot = await updateSettings({ editor });
   return snapshot.tools.editor;
+}
+
+/** Persist `tools.editor_rules` and answer the normalized rules the store holds. */
+export async function writeEditorRules(rules: EditorRuleSnapshot[]): Promise<EditorRuleSnapshot[]> {
+  const snapshot = await updateSettings({ editor_rules: rules });
+  return snapshot.tools.editor_rules ?? [];
 }
 
 /** Persist `viewer.default_mode` and answer what the store holds afterwards. */

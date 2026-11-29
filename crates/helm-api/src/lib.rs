@@ -1020,10 +1020,13 @@ pub enum Command {
         /// Filename quick-search gesture: typing, ctrl_alt or off.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         quick_search: Option<QuickSearchMode>,
-        /// `[tools] editor` — one executable path/name (not enumerated or
-        /// shell-parsed); empty means automatic resolution.
+        /// `[tools] editor` — external editor executable path/name plus optional
+        /// fixed arguments (not shell-parsed); empty means automatic resolution.
         #[serde(default)]
         editor: Option<String>,
+        /// `[[tools.editor_rules]]` — ordered per-extension F4 editor overrides.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        editor_rules: Option<Vec<EditorRuleSnapshot>>,
         /// `[viewer] default_mode` — `auto | text | hex`. `String`, not
         /// [`ViewerDefaultMode`] — see `preset`'s doc comment.
         #[serde(default)]
@@ -1836,6 +1839,15 @@ pub enum Query {
     /// handle hangs off the workspace the way the operation engine does, so
     /// with no workspace there is no store to ask.
     Settings,
+    /// Discover installed editors on this host and validate either an explicit
+    /// draft command or the currently configured `tools.editor` + extension rules.
+    ///
+    /// Bounded, read-only stat/`PATH` check; never spawns a process.
+    EditorDiagnostics {
+        /// Optional draft command to validate instead of the stored default.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command: Option<String>,
+    },
     /// The current workspace session snapshot (v1 session-store fields:
     /// active side, per-pane tabs with paths, cursor name, selected names,
     /// and history stacks) — see [`SessionSnapshot`]. Bounded by tab count,
@@ -2357,6 +2369,8 @@ pub enum QueryResult {
     JobQueued(JobId),
     /// Answers [`Query::Settings`].
     Settings(SettingsSnapshot),
+    /// Answers [`Query::EditorDiagnostics`].
+    EditorDiagnostics(EditorDiagnosticsSnapshot),
     /// Answers [`Query::Session`].
     Session(SessionSnapshot),
     /// Displacements in the workspace's active desktop or terminal composition.
@@ -6411,12 +6425,76 @@ pub enum QuickSearchAction {
     Previous,
 }
 
+/// One per-extension F4 editor rule under `[[tools.editor_rules]]`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct EditorRuleSnapshot {
+    /// Normalized lowercase extensions without leading dots (e.g. `["rs", "toml"]`).
+    pub extensions: Vec<String>,
+    /// External editor command (executable path/name plus optional fixed arguments).
+    pub editor: String,
+}
+
 /// The `[tools]` settings section, on the wire — part of [`SettingsSnapshot`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ToolsSettingsSnapshot {
-    /// External editor executable path/name; empty means automatic resolution
-    /// through `VISUAL`, `EDITOR`, then the supported platform default.
+    /// External editor executable path/name plus optional fixed arguments; empty
+    /// means automatic resolution through `VISUAL`, `EDITOR`, then the
+    /// supported platform default.
     pub editor: String,
+    /// Ordered per-extension overrides evaluated before the default `editor`.
+    #[serde(default)]
+    pub editor_rules: Vec<EditorRuleSnapshot>,
+}
+
+/// Which configuration layer supplied a resolved external editor command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EditorResolutionSource {
+    Configured,
+    Visual,
+    Editor,
+    PlatformDefault,
+    None,
+}
+
+/// Status of validating an external editor command without spawning it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EditorValidationStatus {
+    Valid,
+    Missing,
+    Invalid,
+    Unconfigured,
+}
+
+/// Validation result for one external editor command.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct EditorValidationSnapshot {
+    pub source: EditorResolutionSource,
+    pub status: EditorValidationStatus,
+    pub program: Option<String>,
+    pub resolved_path: Option<String>,
+    pub args: Vec<String>,
+    pub message: String,
+}
+
+/// One installed editor discovered on this host via stat/`PATH` inspection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DetectedEditorSnapshot {
+    pub id: String,
+    pub name: String,
+    pub command: String,
+    pub program: String,
+    pub args: Vec<String>,
+}
+
+/// Answers [`Query::EditorDiagnostics`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct EditorDiagnosticsSnapshot {
+    pub detected: Vec<DetectedEditorSnapshot>,
+    pub validation: EditorValidationSnapshot,
+    #[serde(default)]
+    pub rule_validations: Vec<EditorValidationSnapshot>,
 }
 
 /// Default file-viewer mode carried by [`ViewerSettingsSnapshot`].
@@ -9224,6 +9302,7 @@ quick_search: Default::default(),
                 },
                 tools: ToolsSettingsSnapshot {
                     editor: "nvim".into(),
+                    editor_rules: Vec::new(),
                 },
                 viewer: ViewerSettingsSnapshot {
                     default_mode: ViewerDefaultMode::Hex,
@@ -10098,6 +10177,7 @@ quick_search: None,
                 fn_bar_hidden: None,
                 preset: None,
                 editor: None,
+                editor_rules: None,
                 default_mode: None,
                 wrap_f3: None,
                 wrap_quick_view: None,
@@ -10132,6 +10212,7 @@ quick_search: None,
             fn_bar_hidden: None,
             preset: None,
             editor: None,
+            editor_rules: None,
             default_mode: None,
             wrap_f3: None,
             wrap_quick_view: None,
@@ -10213,6 +10294,7 @@ quick_search: None,
             fn_bar_hidden: Some(true),
             preset: Some("vanilla-tc".into()),
             editor: Some("nvim".into()),
+            editor_rules: None,
             default_mode: Some("hex".into()),
             wrap_f3: None,
             wrap_quick_view: None,
@@ -10369,6 +10451,7 @@ quick_search: None,
             fn_bar_hidden: None,
             preset: None,
             editor: None,
+            editor_rules: None,
             default_mode: None,
             wrap_f3: None,
             wrap_quick_view: None,
@@ -10459,6 +10542,7 @@ quick_search: None,
             },
             tools: ToolsSettingsSnapshot {
                 editor: String::new(),
+                editor_rules: Vec::new(),
             },
             viewer: ViewerSettingsSnapshot {
                 default_mode: ViewerDefaultMode::Auto,
@@ -10520,6 +10604,7 @@ quick_search: None,
             },
             tools: ToolsSettingsSnapshot {
                 editor: "nvim".into(),
+                editor_rules: Vec::new(),
             },
             viewer: ViewerSettingsSnapshot {
                 default_mode: ViewerDefaultMode::Hex,

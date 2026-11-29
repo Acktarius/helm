@@ -161,7 +161,7 @@ pub use session_store::{
 };
 pub use settings::{
     default_path as settings_default_path, resolve_folder_suggestions, CursorStyleChoice,
-    FavoritesSettings, FindSettings, KeymapPreset, KeymapSettings, NavigationSettings,
+    EditorRule, FavoritesSettings, FindSettings, KeymapPreset, KeymapSettings, NavigationSettings,
     PanelSettings, SafetySettings, SelectionStyleChoice, Settings, SettingsError, SettingsStore,
     ThemeChoice, ToolsSettings, UiSettings, ViewerDefaultMode, ViewerSettings, SCHEMA_VERSION,
     SELECTION_OPACITY_DEFAULT, SELECTION_OPACITY_MAX, SELECTION_OPACITY_MIN,

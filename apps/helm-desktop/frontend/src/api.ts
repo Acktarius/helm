@@ -66,3 +66,8 @@ export interface ConfigDiagnostics {
 export async function configDiagnostics(): Promise<ConfigDiagnostics> {
   return invoke<ConfigDiagnostics>("config_diagnostics");
 }
+
+/** Open the OS native file picker to choose an external editor executable. */
+export async function pickEditorExecutable(): Promise<string | null> {
+  return invoke<string | null>("pick_editor_executable");
+}

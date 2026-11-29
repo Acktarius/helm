@@ -1077,7 +1077,7 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
                 Some(raw) if !raw.is_empty() => Some(VPath::parse(&raw)?),
                 _ => None,
             };
-            ws.edit_file(path)
+            ws.edit_file_with_editor(path, args.editor.as_deref())
         },
     )?;
     registry.attach_handler::<FileOpenSystemArgs, _>(
@@ -1846,6 +1846,7 @@ impl Workspace {
         fn_bar_hidden: Option<bool>,
         preset: Option<String>,
         editor: Option<String>,
+        editor_rules: Option<Vec<helm_api::EditorRuleSnapshot>>,
         default_mode: Option<String>,
         wrap_f3: Option<bool>,
         wrap_quick_view: Option<bool>,
@@ -1885,6 +1886,7 @@ impl Workspace {
             fn_bar_hidden,
             preset,
             editor,
+            editor_rules,
             default_mode,
             wrap_f3,
             wrap_quick_view,
@@ -1979,6 +1981,7 @@ impl Workspace {
         self.update_settings(
             None,
             Some(current.next().as_str().to_owned()),
+            None,
             None,
             None,
             None,

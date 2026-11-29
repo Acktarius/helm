@@ -737,6 +737,7 @@ fn handle_command_core(
             fn_bar_hidden,
             preset,
             editor,
+            editor_rules,
             default_mode,
             wrap_f3,
             wrap_quick_view,
@@ -768,6 +769,7 @@ fn handle_command_core(
                 fn_bar_hidden,
                 preset,
                 editor,
+                editor_rules,
                 default_mode,
                 wrap_f3,
                 wrap_quick_view,
@@ -1561,6 +1563,42 @@ fn handle_query_core(
             let settings = settings_store(workspace)?.load().map_err(CoreError::from)?;
             Ok(QueryResult::Settings(to_api_settings_snapshot(&settings)))
         }
+        Query::EditorDiagnostics { command } => {
+            let tools = workspace
+                .and_then(|ws| ws.settings_store())
+                .and_then(|store| store.load().ok())
+                .map(|settings| settings.tools)
+                .unwrap_or_default();
+            let target = command.as_deref().unwrap_or(tools.editor.as_str());
+            let validation =
+                to_api_editor_validation(helm_platform::editor::validate_editor_command(target));
+            let rule_validations = tools
+                .editor_rules
+                .iter()
+                .map(|rule| {
+                    to_api_editor_validation(helm_platform::editor::validate_editor_command(
+                        &rule.editor,
+                    ))
+                })
+                .collect();
+            let detected = helm_platform::editor::detect_installed_editors()
+                .into_iter()
+                .map(|item| helm_api::DetectedEditorSnapshot {
+                    id: item.id,
+                    name: item.name,
+                    command: item.command,
+                    program: item.program,
+                    args: item.args,
+                })
+                .collect();
+            Ok(QueryResult::EditorDiagnostics(
+                helm_api::EditorDiagnosticsSnapshot {
+                    detected,
+                    validation,
+                    rule_validations,
+                },
+            ))
+        }
         Query::Session => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
             // Refuse without a store even though the answer is in-memory —
@@ -2109,6 +2147,15 @@ fn to_api_settings_snapshot(settings: &crate::Settings) -> helm_api::SettingsSna
         },
         tools: helm_api::ToolsSettingsSnapshot {
             editor: settings.tools.editor.clone(),
+            editor_rules: settings
+                .tools
+                .editor_rules
+                .iter()
+                .map(|rule| helm_api::EditorRuleSnapshot {
+                    extensions: rule.extensions.clone(),
+                    editor: rule.editor.clone(),
+                })
+                .collect(),
         },
         viewer: helm_api::ViewerSettingsSnapshot {
             default_mode: to_api_viewer_default_mode(settings.viewer.default_mode),
@@ -2211,6 +2258,48 @@ fn to_api_selection_style(
 /// Map core's [`crate::KeymapPreset`] onto the wire's
 /// [`helm_api::KeymapPreset`] — see [`to_api_theme`] for why the wire
 /// mirrors the engine's enum instead of sharing it.
+fn to_api_editor_validation(
+    v: helm_platform::editor::EditorValidation,
+) -> helm_api::EditorValidationSnapshot {
+    helm_api::EditorValidationSnapshot {
+        source: match v.source {
+            helm_platform::editor::EditorResolutionSource::Configured => {
+                helm_api::EditorResolutionSource::Configured
+            }
+            helm_platform::editor::EditorResolutionSource::Visual => {
+                helm_api::EditorResolutionSource::Visual
+            }
+            helm_platform::editor::EditorResolutionSource::Editor => {
+                helm_api::EditorResolutionSource::Editor
+            }
+            helm_platform::editor::EditorResolutionSource::PlatformDefault => {
+                helm_api::EditorResolutionSource::PlatformDefault
+            }
+            helm_platform::editor::EditorResolutionSource::None => {
+                helm_api::EditorResolutionSource::None
+            }
+        },
+        status: match v.status {
+            helm_platform::editor::EditorValidationStatus::Valid => {
+                helm_api::EditorValidationStatus::Valid
+            }
+            helm_platform::editor::EditorValidationStatus::Missing => {
+                helm_api::EditorValidationStatus::Missing
+            }
+            helm_platform::editor::EditorValidationStatus::Invalid => {
+                helm_api::EditorValidationStatus::Invalid
+            }
+            helm_platform::editor::EditorValidationStatus::Unconfigured => {
+                helm_api::EditorValidationStatus::Unconfigured
+            }
+        },
+        program: v.program,
+        resolved_path: v.resolved_path,
+        args: v.args,
+        message: v.message,
+    }
+}
+
 fn to_api_keymap_preset(preset: crate::KeymapPreset) -> helm_api::KeymapPreset {
     match preset {
         crate::KeymapPreset::HelmDefault => helm_api::KeymapPreset::HelmDefault,
@@ -7705,6 +7794,7 @@ mod dispatch_tests {
             fn_bar_hidden: None,
             preset: None,
             editor: None,
+            editor_rules: None,
             default_mode: None,
             wrap_f3: None,
             wrap_quick_view: None,
@@ -7797,6 +7887,7 @@ mod dispatch_tests {
             },
             tools: helm_api::ToolsSettingsSnapshot {
                 editor: editor.to_owned(),
+                editor_rules: Vec::new(),
             },
             viewer: helm_api::ViewerSettingsSnapshot {
                 default_mode,
@@ -8017,6 +8108,7 @@ mod dispatch_tests {
                 fn_bar_hidden: None,
                 preset: None,
                 editor: None,
+                editor_rules: None,
                 default_mode: None,
                 wrap_f3: None,
                 wrap_quick_view: None,
@@ -8122,6 +8214,7 @@ mod dispatch_tests {
                 fn_bar_hidden: None,
                 preset: Some("vanilla-tc".into()),
                 editor: Some("nvim".into()),
+                editor_rules: None,
                 default_mode: Some("hex".into()),
                 wrap_f3: None,
                 wrap_quick_view: None,
@@ -8220,6 +8313,7 @@ mod dispatch_tests {
                 fn_bar_hidden: None,
                 preset: None,
                 editor: None,
+                editor_rules: None,
                 default_mode: None,
                 wrap_f3: None,
                 wrap_quick_view: Some(true),
@@ -8269,6 +8363,7 @@ mod dispatch_tests {
                 fn_bar_hidden: None,
                 preset: None,
                 editor: None,
+                editor_rules: None,
                 default_mode: None,
                 wrap_f3: Some(false),
                 wrap_quick_view: Some(false),
@@ -8340,6 +8435,7 @@ mod dispatch_tests {
                 fn_bar_hidden: None,
                 preset: None,
                 editor: None,
+                editor_rules: None,
                 default_mode: None,
                 wrap_f3: None,
                 wrap_quick_view: None,
@@ -8392,6 +8488,7 @@ mod dispatch_tests {
                 fn_bar_hidden: None,
                 preset: None,
                 editor: None,
+                editor_rules: None,
                 default_mode: None,
                 wrap_f3: None,
                 wrap_quick_view: None,
@@ -8465,6 +8562,7 @@ mod dispatch_tests {
                 fn_bar_hidden: None,
                 preset: None,
                 editor: Some("nvim".into()),
+                editor_rules: None,
                 default_mode: None,
                 wrap_f3: None,
                 wrap_quick_view: None,
@@ -8523,6 +8621,7 @@ mod dispatch_tests {
                     fn_bar_hidden: None,
                     preset: Some("emacs".into()),
                     editor: None,
+                    editor_rules: None,
                     default_mode: None,
                     wrap_f3: None,
                     wrap_quick_view: None,
@@ -8558,6 +8657,7 @@ mod dispatch_tests {
                     fn_bar_hidden: None,
                     preset: None,
                     editor: None,
+                    editor_rules: None,
                     default_mode: Some("image".into()),
                     wrap_f3: None,
                     wrap_quick_view: None,
@@ -8593,6 +8693,7 @@ mod dispatch_tests {
                     fn_bar_hidden: None,
                     preset: None,
                     editor: None,
+                    editor_rules: None,
                     default_mode: None,
                     wrap_f3: None,
                     wrap_quick_view: None,
@@ -8628,6 +8729,7 @@ mod dispatch_tests {
                     fn_bar_hidden: None,
                     preset: None,
                     editor: None,
+                    editor_rules: None,
                     default_mode: None,
                     wrap_f3: None,
                     wrap_quick_view: None,

@@ -1168,6 +1168,7 @@ mod tests {
                 fn_bar_hidden: None,
                 preset: None,
                 editor: None,
+                editor_rules: None,
                 default_mode: None,
                 wrap_f3: None,
                 wrap_quick_view: None,

@@ -1195,6 +1195,22 @@ pub enum Commands {
     Edit {
         /// OS path of the file to edit.
         path: PathBuf,
+        /// Optional external editor command override (wins over rules/settings/env).
+        #[arg(long)]
+        editor: Option<String>,
+    },
+    /// Inspect installed external editors and validate an editor command via
+    /// `Query::EditorDiagnostics` (no process is spawned).
+    Editors {
+        /// Optional draft command to validate instead of the stored `tools.editor`.
+        #[arg(long)]
+        command: Option<String>,
+        /// Optional settings store path (defaults to `data_dir()/settings.toml`).
+        #[arg(long)]
+        store: Option<PathBuf>,
+        /// Emit the raw `EditorDiagnosticsSnapshot` JSON.
+        #[arg(long)]
+        json: bool,
     },
     /// Open a platform terminal with cwd = a local directory (`HELM_TERMINAL`).
     ///
@@ -2168,7 +2184,16 @@ fn run_main_inner() -> Result<(), CliError> {
             print!("{out}");
             Ok(())
         }
-        Commands::Edit { path } => run_edit(&path),
+        Commands::Edit { path, editor } => run_edit_with_editor(&path, editor.as_deref()),
+        Commands::Editors {
+            command,
+            store,
+            json,
+        } => {
+            let out = run_editors(command, store, json)?;
+            print!("{out}");
+            Ok(())
+        }
         Commands::Terminal { path } => run_terminal(&path),
         Commands::MultiRename {
             paths,
@@ -4071,23 +4096,84 @@ pub fn run_view(
 /// then `EDITOR`, then the platform default. Success means the editor process
 /// was started (does not wait for exit).
 pub fn run_edit(path: &Path) -> Result<(), CliError> {
+    run_edit_with_editor(path, None)
+}
+
+/// Open `path` in an external editor via `file.edit`, optionally overriding
+/// the editor command for this invocation.
+pub fn run_edit_with_editor(path: &Path, editor: Option<&str>) -> Result<(), CliError> {
     let file_vpath = canonicalize_to_vpath(path)?;
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     let (mut ws, ctx, _tab_id) = open_workspace_at(parent)?;
+    let mut payload = serde_json::Map::new();
+    payload.insert("path".into(), serde_json::json!(file_vpath.display()));
+    if let Some(cmd) = editor.filter(|s| !s.trim().is_empty()) {
+        payload.insert("editor".into(), serde_json::json!(cmd));
+    }
     handle_command(
         &mut ws,
         &ctx.registry,
         Command::Execute {
             binding_chord: None,
             id: "file.edit".into(),
-            args: serde_json::json!({ "path": file_vpath.display() }),
+            args: serde_json::Value::Object(payload),
         },
     )
     .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
     Ok(())
+}
+
+/// Query installed editors and command validation via `Query::EditorDiagnostics`.
+pub fn run_editors(
+    command: Option<String>,
+    store: Option<PathBuf>,
+    json: bool,
+) -> Result<String, CliError> {
+    let (mut ws, ctx, _root) = open_settings_workspace(store)?;
+    let result = handle_query(
+        Some(&mut ws),
+        &ctx.registry,
+        &ctx.keymap,
+        Query::EditorDiagnostics { command },
+    )
+    .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+    let QueryResult::EditorDiagnostics(diag) = result else {
+        return Err(CliError::Msg(
+            "unexpected query result for Query::EditorDiagnostics".into(),
+        ));
+    };
+    if json {
+        let text = serde_json::to_string_pretty(&diag)
+            .map_err(|e| CliError::Msg(format!("serialize editor diagnostics: {e}")))?;
+        return Ok(format!(
+            "{text}
+"
+        ));
+    }
+    let mut out = String::new();
+    out.push_str(&format!(
+        "editor: status={:?} source={:?} message={:?}
+",
+        diag.validation.status, diag.validation.source, diag.validation.message
+    ));
+    for (idx, rule) in diag.rule_validations.iter().enumerate() {
+        out.push_str(&format!(
+            "rule[{idx}]: status={:?} message={:?}
+",
+            rule.status, rule.message
+        ));
+    }
+    for ed in &diag.detected {
+        out.push_str(&format!(
+            "detected: id={} name={:?} command={:?}
+",
+            ed.id, ed.name, ed.command
+        ));
+    }
+    Ok(out)
 }
 
 /// Open a platform terminal with cwd = `path` via `shell.open_terminal`.
@@ -7877,7 +7963,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
 const SETTINGS_FIELD_NAMES: &str =
     "ui.theme, ui.first_run_seen, ui.pane_split_percent, ui.fn_bar_hidden, ui.density, \
      ui.icon_size, ui.cursor_style, ui.selection_style, ui.selection_opacity, ui.column_widths, \
-     keymap.preset, keymap.quick_search, tools.editor, viewer.default_mode, viewer.wrap_f3, viewer.wrap_quick_view, \
+     keymap.preset, keymap.quick_search, tools.editor, tools.editor_rules, viewer.default_mode, viewer.wrap_f3, viewer.wrap_quick_view, \
      viewer.maximized_f3, \
      panel.show_hidden, panel.sort_key, panel.sort_direction, safety.confirm_permanent_delete, \
      find.record_recent_searches, favorites.record_health, navigation.record_recent_folders, \
@@ -7991,6 +8077,7 @@ fn run_settings_set_with_suggestions(
     let mut preset = None;
     let mut quick_search = None;
     let mut editor = None;
+    let mut editor_rules = None;
     let mut default_mode = None;
     let mut wrap_f3 = None;
     let mut wrap_quick_view = None;
@@ -8070,6 +8157,15 @@ fn run_settings_set_with_suggestions(
             })
         }
         "tools.editor" => editor = Some(value.to_owned()),
+        "tools.editor_rules" => {
+            let parsed: Vec<helm_api::EditorRuleSnapshot> =
+                serde_json::from_str(value).map_err(|err| {
+                    CliError::Msg(format!(
+                        "invalid value `{value}` for tools.editor_rules: expected a JSON array of {{\"extensions\":[...],\"editor\":\"...\"}} ({err})"
+                    ))
+                })?;
+            editor_rules = Some(parsed);
+        }
         "viewer.default_mode" => default_mode = Some(value.to_owned()),
         "viewer.wrap_f3" => wrap_f3 = Some(parse_settings_bool(field, value)?),
         "viewer.wrap_quick_view" => wrap_quick_view = Some(parse_settings_bool(field, value)?),
@@ -8146,6 +8242,7 @@ fn run_settings_set_with_suggestions(
             fn_bar_hidden,
             preset,
             editor,
+            editor_rules,
             default_mode,
             wrap_f3,
             wrap_quick_view,
@@ -12162,6 +12259,7 @@ mod tests {
                 fn_bar_hidden: None,
                 preset: None,
                 editor: None,
+                editor_rules: None,
                 default_mode: None,
                 wrap_f3: None,
                 wrap_quick_view: None,
@@ -13197,6 +13295,35 @@ mod tests {
         assert!(
             !shown.contains("tools.editor=code --wait viewer.default_mode=auto"),
             "the editor value must not run unquoted into the next field, got: {shown}"
+        );
+    }
+
+    #[test]
+    fn settings_editor_rules_and_editors_diagnostics_round_trip() {
+        let store_dir = tempfile::tempdir().expect("store dir");
+        let settings_path = store_dir.path().join("settings.toml");
+
+        run_settings_set(
+            "tools.editor_rules",
+            r#"[{"extensions":["*.RS",".md"],"editor":"code --reuse-window"}]"#,
+            Some(settings_path.clone()),
+        )
+        .expect("set tools.editor_rules");
+
+        let body = std::fs::read_to_string(&settings_path).expect("settings file written");
+        assert!(body.contains("[[tools.editor_rules]]"), "got: {body}");
+        assert!(
+            body.contains("\"rs\""),
+            "extensions must normalize, got: {body}"
+        );
+
+        let diag_json = run_editors(None, Some(settings_path), true).expect("run_editors json");
+        let parsed: helm_api::EditorDiagnosticsSnapshot =
+            serde_json::from_str(&diag_json).expect("valid diagnostics json");
+        assert_eq!(parsed.rule_validations.len(), 1);
+        assert_eq!(
+            parsed.rule_validations[0].args,
+            vec!["--reuse-window".to_string()]
         );
     }
 

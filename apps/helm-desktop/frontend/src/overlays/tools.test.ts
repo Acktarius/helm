@@ -17,9 +17,14 @@ const {
   createF3WrapController,
   createQuickViewWrapController,
   createViewerModeController,
+  formatExtensionsList,
+  loadEditorDiagnostics,
   loadToolsSettings,
+  matchesDetectedEditor,
+  parseExtensionsInput,
   VIEWER_MODE_OPTIONS,
   writeEditor,
+  writeEditorRules,
   writeF3Wrap,
   writeQuickViewWrap,
   writeViewerMode,
@@ -74,10 +79,60 @@ describe("loadToolsSettings", () => {
     expect(queryMock).toHaveBeenCalledWith("Settings");
     expect(loaded).toEqual({
       editor: "nvim",
+      editorRules: [],
       viewerMode: "hex",
       wrapF3: true,
       wrapQuickView: false,
     });
+  });
+});
+
+describe("editor rules and diagnostics helpers", () => {
+  it("normalizes and deduplicates extension lists cleanly", () => {
+    expect(parseExtensionsInput("*.RS, .Md ; toml rs")).toEqual(["rs", "md", "toml"]);
+    expect(formatExtensionsList(["rs", "md"])).toBe(".rs, .md");
+  });
+
+  it("matches detected editor chips against either command or program path", () => {
+    const chip = {
+      command: '"C:\\Program Files\\Notepad++\\notepad++.exe"',
+      program: "C:\\Program Files\\Notepad++\\notepad++.exe",
+    };
+    expect(matchesDetectedEditor(chip.command, chip)).toBe(true);
+    expect(matchesDetectedEditor(chip.program.toLowerCase(), chip)).toBe(true);
+    expect(matchesDetectedEditor("", chip)).toBe(false);
+    expect(matchesDetectedEditor("notepad.exe", chip)).toBe(false);
+  });
+
+  it("queries EditorDiagnostics through core", async () => {
+    const expected = {
+      detected: [{ id: "notepad", name: "Notepad", command: "notepad.exe", program: "notepad.exe", args: [] }],
+      validation: {
+        source: "platform_default",
+        status: "valid",
+        program: "notepad.exe",
+        resolved_path: "C:\\Windows\\System32\\notepad.exe",
+        args: [],
+        message: "Automatic (platform default): C:\\Windows\\System32\\notepad.exe",
+      },
+      rule_validations: [],
+    };
+    queryMock.mockResolvedValueOnce({ EditorDiagnostics: expected });
+
+    const diag = await loadEditorDiagnostics("");
+    expect(queryMock).toHaveBeenCalledWith({ EditorDiagnostics: { command: "" } });
+    expect(diag).toEqual(expected);
+  });
+
+  it("persists editor_rules through UpdateSettings and returns stored readback", async () => {
+    const rules = [{ extensions: ["rs", "toml"], editor: "code --reuse-window" }];
+    queryMock.mockResolvedValueOnce({
+      Settings: settingsFixture({ tools: { editor: "", editor_rules: rules } }),
+    });
+
+    const stored = await writeEditorRules(rules);
+    expect(dispatchMock).toHaveBeenCalledWith({ UpdateSettings: { editor_rules: rules } });
+    expect(stored).toEqual(rules);
   });
 });
 

@@ -18,6 +18,7 @@ pub(super) fn merge(settings: &mut Settings, command: Command) -> Result<()> {
         preset,
         quick_search,
         editor,
+        editor_rules,
         default_mode,
         wrap_f3,
         wrap_quick_view,
@@ -76,7 +77,12 @@ pub(super) fn merge(settings: &mut Settings, command: Command) -> Result<()> {
         settings.keymap.quick_search = mode;
     }
     if let Some(editor) = editor {
+        crate::settings::validate_editor_setting(&editor).map_err(CoreError::from)?;
         settings.tools.editor = editor;
+    }
+    if let Some(rules) = editor_rules {
+        settings.tools.editor_rules =
+            crate::settings::validate_editor_rules(&rules).map_err(CoreError::from)?;
     }
     if let Some(default_mode) = default_mode {
         settings.viewer.default_mode =

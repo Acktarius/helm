@@ -15,11 +15,13 @@ import { query } from "../api";
 import { dispatch } from "../coreCommandGateway";
 import type {
   ApplicationChoice,
+  DetectedEditorSnapshot,
   FileSource,
   FileToolPurpose,
   FolderTarget,
 } from "../generated/api";
 import { closeShellDialog } from "./dialog";
+import { loadEditorDiagnostics } from "./tools";
 import {
   createFileToolController,
   describeFileInformation,
@@ -59,6 +61,7 @@ const HINTS: Record<FileToolPurpose, string> = {
 export function FileToolsOverlay(props: FileToolsOverlayProps) {
   const [tick, setTick] = createSignal(0);
   const [executablePath, setExecutablePath] = createSignal("");
+  const [detectedEditors, setDetectedEditors] = createSignal<DetectedEditorSnapshot[]>([]);
   const controller =
     props.controller ??
     createFileToolController({
@@ -90,6 +93,11 @@ export function FileToolsOverlay(props: FileToolsOverlayProps) {
   onMount(() => {
     dialogRef?.showModal();
     void run(() => controller.open(props.purpose));
+    if (props.purpose === "OpenWith") {
+      void loadEditorDiagnostics()
+        .then((diag) => setDetectedEditors(diag.detected))
+        .catch(() => {});
+    }
     queueMicrotask(() => closeButtonRef?.focus());
   });
 
@@ -180,6 +188,27 @@ export function FileToolsOverlay(props: FileToolsOverlayProps) {
               )}
             </For>
           </ul>
+          <Show when={detectedEditors().length > 0}>
+            <div class="settings-editor__detected" data-testid="open-with-editors">
+              <p class="shell-overlay__hint">Quick edit with an installed editor:</p>
+              <div class="settings-editor__chips" role="group" aria-label="Edit with installed editor">
+                <For each={detectedEditors()}>
+                  {(editor) => (
+                    <button
+                      type="button"
+                      class="settings-editor__chip"
+                      title={editor.command}
+                      data-testid={`open-with-editor-${editor.id}`}
+                      disabled={snap().loading}
+                      onClick={() => onLaunch({ Executable: { path: editor.program } })}
+                    >
+                      {editor.name}
+                    </button>
+                  )}
+                </For>
+              </div>
+            </div>
+          </Show>
           <form class="shell-overlay__form" data-testid="open-with-executable-form" onSubmit={onLaunchExecutable}>
             <label class="shell-overlay__hint" for="open-with-executable-path">
               Or launch with an executable path

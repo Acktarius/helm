@@ -1056,6 +1056,7 @@ impl SettingsScreen {
                 .preset
                 .map(|preset| preset_id(preset).to_string()),
             editor: self.edits.editor.clone(),
+            editor_rules: None,
             default_mode: None,
             wrap_f3: None,
             wrap_quick_view: None,

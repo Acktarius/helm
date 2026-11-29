@@ -468,13 +468,29 @@ pub struct KeymapSettings {
     pub quick_search: helm_api::QuickSearchMode,
 }
 
+/// Maximum number of per-extension F4 editor rules allowed in `[tools]`.
+pub const MAX_EDITOR_RULES: usize = 64;
+/// Maximum number of extensions allowed on a single F4 editor rule.
+pub const MAX_EDITOR_RULE_EXTENSIONS: usize = 32;
+
+/// One per-extension F4 editor rule under `[[tools.editor_rules]]`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditorRule {
+    /// Lowercase extensions without leading dots (e.g. `["rs", "toml"]`).
+    pub extensions: Vec<String>,
+    /// External editor executable path/name plus optional fixed arguments.
+    pub editor: String,
+}
+
 /// `[tools]` section.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ToolsSettings {
-    /// External editor executable path/name; empty means automatic resolution
-    /// (`VISUAL`, `EDITOR`, then the supported platform default). This value
-    /// is passed as one executable and is not shell-parsed.
+    /// External editor executable path/name plus optional fixed arguments; empty
+    /// means automatic resolution (`VISUAL`, `EDITOR`, then the supported
+    /// platform default). Never shell-parsed.
     pub editor: String,
+    /// Ordered per-extension overrides evaluated before `editor`.
+    pub editor_rules: Vec<EditorRule>,
 }
 
 /// Default file-viewer mode for `[viewer] default_mode`.
@@ -841,6 +857,7 @@ impl SettingsStore {
             },
             tools: RawToolsSettingsOut {
                 editor: &settings.tools.editor,
+                editor_rules: &settings.tools.editor_rules,
             },
             viewer: RawViewerSettingsOut {
                 default_mode: settings.viewer.default_mode.as_str(),
@@ -975,9 +992,19 @@ struct RawKeymapSettings {
 }
 
 #[derive(Debug, Default, Deserialize)]
+struct RawEditorRule {
+    #[serde(default)]
+    extensions: Vec<String>,
+    #[serde(default)]
+    editor: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
 struct RawToolsSettings {
     #[serde(default)]
     editor: Option<String>,
+    #[serde(default)]
+    editor_rules: Vec<RawEditorRule>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -1085,6 +1112,12 @@ struct RawKeymapSettingsOut<'a> {
 #[derive(Debug, Serialize)]
 struct RawToolsSettingsOut<'a> {
     editor: &'a str,
+    #[serde(skip_serializing_if = "slice_is_empty")]
+    editor_rules: &'a [EditorRule],
+}
+
+fn slice_is_empty<T>(slice: &[T]) -> bool {
+    slice.is_empty()
 }
 
 #[derive(Debug, Serialize)]
@@ -1273,7 +1306,21 @@ fn parse_settings_toml(path: &Path, source: &str) -> Result<Settings, SettingsEr
             quick_search: doc.keymap.quick_search.unwrap_or_default(),
         },
         tools: ToolsSettings {
-            editor: doc.tools.editor.unwrap_or_default(),
+            editor: {
+                let editor = doc.tools.editor.unwrap_or_default();
+                validate_editor_setting(&editor)?;
+                editor
+            },
+            editor_rules: validate_editor_rules(
+                &doc.tools
+                    .editor_rules
+                    .into_iter()
+                    .map(|r| helm_api::EditorRuleSnapshot {
+                        extensions: r.extensions,
+                        editor: r.editor,
+                    })
+                    .collect::<Vec<_>>(),
+            )?,
         },
         viewer: ViewerSettings {
             default_mode,
@@ -1304,6 +1351,97 @@ fn parse_settings_toml(path: &Path, source: &str) -> Result<Settings, SettingsEr
     };
     validate_suggestion_exclusions(&settings.navigation.suggestion_exclusions)?;
     Ok(settings)
+}
+
+/// Validate a `tools.editor` value: empty means automatic fallback; non-empty
+/// must parse cleanly via `helm_platform::editor::parse_editor_command` without
+/// shell operators or unclosed quotes.
+pub(crate) fn validate_editor_setting(editor: &str) -> Result<(), SettingsError> {
+    if editor.trim().is_empty() {
+        return Ok(());
+    }
+    helm_platform::editor::parse_editor_command(editor)
+        .map(|_| ())
+        .map_err(|err| SettingsError::InvalidChoice {
+            key: "tools.editor".to_owned(),
+            value: editor.to_owned(),
+            expected: err.to_string(),
+        })
+}
+
+/// Normalize and validate per-extension editor rules for `[[tools.editor_rules]]`.
+pub(crate) fn validate_editor_rules(
+    rules: &[helm_api::EditorRuleSnapshot],
+) -> Result<Vec<EditorRule>, SettingsError> {
+    if rules.len() > MAX_EDITOR_RULES {
+        return Err(SettingsError::InvalidChoice {
+            key: "tools.editor_rules".to_owned(),
+            value: format!("{} rules", rules.len()),
+            expected: format!("at most {MAX_EDITOR_RULES} rules"),
+        });
+    }
+    let mut normalized = Vec::with_capacity(rules.len());
+    for (idx, rule) in rules.iter().enumerate() {
+        if rule.extensions.is_empty() {
+            return Err(SettingsError::InvalidChoice {
+                key: format!("tools.editor_rules[{idx}].extensions"),
+                value: String::new(),
+                expected: "at least one file extension (e.g. rs, md, json)".to_owned(),
+            });
+        }
+        if rule.extensions.len() > MAX_EDITOR_RULE_EXTENSIONS {
+            return Err(SettingsError::InvalidChoice {
+                key: format!("tools.editor_rules[{idx}].extensions"),
+                value: format!("{} extensions", rule.extensions.len()),
+                expected: format!("at most {MAX_EDITOR_RULE_EXTENSIONS} extensions per rule"),
+            });
+        }
+        let mut exts = Vec::with_capacity(rule.extensions.len());
+        for raw_ext in &rule.extensions {
+            let clean = raw_ext
+                .trim()
+                .trim_start_matches("*.")
+                .trim_start_matches('.')
+                .to_ascii_lowercase();
+            if clean.is_empty()
+                || clean.len() > 32
+                || clean.chars().any(|ch| {
+                    ch.is_whitespace()
+                        || ch.is_control()
+                        || matches!(ch, '/' | '\\' | '*' | '?' | ':' | ';' | ',' | '.')
+                })
+            {
+                return Err(SettingsError::InvalidChoice {
+                    key: format!("tools.editor_rules[{idx}].extensions"),
+                    value: raw_ext.clone(),
+                    expected: "a plain file extension like md or json".to_owned(),
+                });
+            }
+            if !exts.contains(&clean) {
+                exts.push(clean);
+            }
+        }
+        let editor = rule.editor.trim().to_owned();
+        if editor.is_empty() {
+            return Err(SettingsError::InvalidChoice {
+                key: format!("tools.editor_rules[{idx}].editor"),
+                value: String::new(),
+                expected: "a non-empty external editor command".to_owned(),
+            });
+        }
+        helm_platform::editor::parse_editor_command(&editor).map_err(|err| {
+            SettingsError::InvalidChoice {
+                key: format!("tools.editor_rules[{idx}].editor"),
+                value: editor.clone(),
+                expected: err.to_string(),
+            }
+        })?;
+        normalized.push(EditorRule {
+            extensions: exts,
+            editor,
+        });
+    }
+    Ok(normalized)
 }
 
 pub(crate) fn validate_suggestion_exclusions(patterns: &[String]) -> Result<(), SettingsError> {
@@ -1920,6 +2058,7 @@ mod tests {
         let settings = Settings {
             tools: ToolsSettings {
                 editor: "nvim".to_owned(),
+                editor_rules: Vec::new(),
             },
             ..Settings::default()
         };

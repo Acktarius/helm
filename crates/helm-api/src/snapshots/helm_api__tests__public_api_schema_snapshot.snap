@@ -3768,12 +3768,22 @@ expression: rendered
                   ]
                 },
                 "editor": {
-                  "description": "`[tools] editor` — one executable path/name (not enumerated or shell-parsed); empty means automatic resolution.",
+                  "description": "`[tools] editor` — external editor executable path/name plus optional fixed arguments (not shell-parsed); empty means automatic resolution.",
                   "default": null,
                   "type": [
                     "string",
                     "null"
                   ]
+                },
+                "editor_rules": {
+                  "description": "`[[tools.editor_rules]]` — ordered per-extension F4 editor overrides.",
+                  "type": [
+                    "array",
+                    "null"
+                  ],
+                  "items": {
+                    "$ref": "#/definitions/EditorRuleSnapshot"
+                  }
                 },
                 "first_run_seen": {
                   "default": null,
@@ -5130,6 +5140,37 @@ expression: rendered
       },
       "additionalProperties": false
     },
+    "DetectedEditorSnapshot": {
+      "description": "One installed editor discovered on this host via stat/`PATH` inspection.",
+      "type": "object",
+      "required": [
+        "args",
+        "command",
+        "id",
+        "name",
+        "program"
+      ],
+      "properties": {
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "command": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "program": {
+          "type": "string"
+        }
+      }
+    },
     "DetectedEncoding": {
       "description": "Encoding reported for text viewer windows.",
       "type": "string",
@@ -6337,6 +6378,113 @@ expression: rendered
           }
         }
       }
+    },
+    "EditorDiagnosticsSnapshot": {
+      "description": "Answers [`Query::EditorDiagnostics`].",
+      "type": "object",
+      "required": [
+        "detected",
+        "validation"
+      ],
+      "properties": {
+        "detected": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/DetectedEditorSnapshot"
+          }
+        },
+        "rule_validations": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/EditorValidationSnapshot"
+          }
+        },
+        "validation": {
+          "$ref": "#/definitions/EditorValidationSnapshot"
+        }
+      }
+    },
+    "EditorResolutionSource": {
+      "description": "Which configuration layer supplied a resolved external editor command.",
+      "type": "string",
+      "enum": [
+        "configured",
+        "visual",
+        "editor",
+        "platform_default",
+        "none"
+      ]
+    },
+    "EditorRuleSnapshot": {
+      "description": "One per-extension F4 editor rule under `[[tools.editor_rules]]`.",
+      "type": "object",
+      "required": [
+        "editor",
+        "extensions"
+      ],
+      "properties": {
+        "editor": {
+          "description": "External editor command (executable path/name plus optional fixed arguments).",
+          "type": "string"
+        },
+        "extensions": {
+          "description": "Normalized lowercase extensions without leading dots (e.g. `[\"rs\", \"toml\"]`).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "EditorValidationSnapshot": {
+      "description": "Validation result for one external editor command.",
+      "type": "object",
+      "required": [
+        "args",
+        "message",
+        "source",
+        "status"
+      ],
+      "properties": {
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "message": {
+          "type": "string"
+        },
+        "program": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "resolved_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source": {
+          "$ref": "#/definitions/EditorResolutionSource"
+        },
+        "status": {
+          "$ref": "#/definitions/EditorValidationStatus"
+        }
+      }
+    },
+    "EditorValidationStatus": {
+      "description": "Status of validating an external editor command without spawning it.",
+      "type": "string",
+      "enum": [
+        "valid",
+        "missing",
+        "invalid",
+        "unconfigured"
+      ]
     },
     "ElapsedTime": {
       "description": "Elapsed time since a job's execution first started in this process — wire mirror of `helm_ops::ElapsedTime`.\n\n`std::time::Duration` derives an awkward `{\"secs\": u64, \"nanos\": u32}` object through `schemars` (checked against this workspace's pinned `schemars 0.8.22`: `json_schema_impls::time::impl JsonSchema for Duration`) — two required fields instead of one plain number, ambiguous for a TypeScript consumer expecting a duration. This carries a plain millisecond count instead, with the unit named directly in the variant rather than left to be inferred from a bare integer field.",
@@ -18267,6 +18415,28 @@ expression: rendered
           ]
         },
         {
+          "description": "Discover installed editors on this host and validate either an explicit draft command or the currently configured `tools.editor` + extension rules.\n\nBounded, read-only stat/`PATH` check; never spawns a process.",
+          "type": "object",
+          "required": [
+            "EditorDiagnostics"
+          ],
+          "properties": {
+            "EditorDiagnostics": {
+              "type": "object",
+              "properties": {
+                "command": {
+                  "description": "Optional draft command to validate instead of the stored default.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "The current workspace session snapshot (v1 session-store fields: active side, per-pane tabs with paths, cursor name, selected names, and history stacks) — see [`SessionSnapshot`]. Bounded by tab count, never by directory size (ADR-0002); results MUST NOT include full directory listings.\n\nRequires a live workspace with a session store attached — refused with a typed error when either is missing (same arrangement as [`Query::Settings`]).",
           "type": "string",
           "enum": [
@@ -19772,6 +19942,19 @@ expression: rendered
           "properties": {
             "Settings": {
               "$ref": "#/definitions/SettingsSnapshot"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answers [`Query::EditorDiagnostics`].",
+          "type": "object",
+          "required": [
+            "EditorDiagnostics"
+          ],
+          "properties": {
+            "EditorDiagnostics": {
+              "$ref": "#/definitions/EditorDiagnosticsSnapshot"
             }
           },
           "additionalProperties": false
@@ -22319,8 +22502,16 @@ expression: rendered
       ],
       "properties": {
         "editor": {
-          "description": "External editor executable path/name; empty means automatic resolution through `VISUAL`, `EDITOR`, then the supported platform default.",
+          "description": "External editor executable path/name plus optional fixed arguments; empty means automatic resolution through `VISUAL`, `EDITOR`, then the supported platform default.",
           "type": "string"
+        },
+        "editor_rules": {
+          "description": "Ordered per-extension overrides evaluated before the default `editor`.",
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/EditorRuleSnapshot"
+          }
         }
       }
     },

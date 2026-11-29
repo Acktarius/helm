@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use helm_platform::editor::{
-    resolve_editor_command, EditorError, EditorLauncher, OsEditorLauncher,
+    parse_editor_command, resolve_editor_command, EditorError, EditorLauncher, OsEditorLauncher,
 };
 use helm_vfs::{FileType, VPath, VfsError};
 
@@ -29,6 +29,20 @@ impl Workspace {
     /// Directories and non-OS-mapped paths (remote/archive/`FakeVfs`) are
     /// refused without spawning.
     pub fn edit_file(&mut self, path: Option<VPath>) -> Result<()> {
+        self.edit_file_with_editor(path, None)
+    }
+
+    /// `file.edit` with an optional explicit editor command override.
+    ///
+    /// Resolution order:
+    /// 1. Explicit `editor_override` when non-empty.
+    /// 2. First matching `tools.editor_rules` entry for the target file's extension.
+    /// 3. Configured `tools.editor`, then `VISUAL`, then `EDITOR`, then platform default.
+    pub fn edit_file_with_editor(
+        &mut self,
+        path: Option<VPath>,
+        editor_override: Option<&str>,
+    ) -> Result<()> {
         self.active_tab().file()?;
         let path = match path {
             Some(p) => p,
@@ -60,13 +74,33 @@ impl Workspace {
         // uses, for the same reason: `file.edit` is not the surface that
         // exists to report a broken settings file, `Query::Settings` is).
         let has_settings_store = self.settings_store().is_some();
-        let configured_editor = self
-            .settings_store()
-            .and_then(|store| store.load().ok())
-            .map(|settings| settings.tools.editor)
-            .unwrap_or_default();
-        let editor = resolve_editor_command(&configured_editor)
-            .map_err(|err| map_editor_resolve(err, has_settings_store))?;
+        let editor = if let Some(explicit) = editor_override.filter(|s| !s.trim().is_empty()) {
+            parse_editor_command(explicit)
+                .map_err(|err| map_editor_resolve(err, has_settings_store))?
+        } else {
+            let tools = self
+                .settings_store()
+                .and_then(|store| store.load().ok())
+                .map(|settings| settings.tools)
+                .unwrap_or_default();
+            let file_ext = os_path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .map(|ext| ext.to_ascii_lowercase());
+            let matched_rule = file_ext.as_deref().and_then(|ext| {
+                tools
+                    .editor_rules
+                    .iter()
+                    .find(|rule| rule.extensions.iter().any(|e| e.eq_ignore_ascii_case(ext)))
+            });
+            if let Some(rule) = matched_rule {
+                parse_editor_command(&rule.editor)
+                    .map_err(|err| map_editor_resolve(err, has_settings_store))?
+            } else {
+                resolve_editor_command(&tools.editor)
+                    .map_err(|err| map_editor_resolve(err, has_settings_store))?
+            }
+        };
         self.editor_launcher
             .launch(&editor, &os_path)
             .map_err(map_editor_launch)
@@ -462,6 +496,7 @@ mod tests {
         let settings = crate::Settings {
             tools: crate::ToolsSettings {
                 editor: "/opt/configured-ed".to_owned(),
+                editor_rules: Vec::new(),
             },
             ..Default::default()
         };
@@ -812,6 +847,7 @@ mod tests {
         let settings = crate::Settings {
             tools: crate::ToolsSettings {
                 editor: "/opt/refused-configured-ed".to_owned(),
+                editor_rules: Vec::new(),
             },
             ..Default::default()
         };
@@ -904,6 +940,140 @@ mod tests {
                 vec![expected_os.into_os_string()],
             )],
             "the selected environment editor must be attempted exactly once"
+        );
+    }
+
+    #[test]
+    fn file_edit_matches_extension_rule_before_default_and_explicit_override_wins() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let left_os = dir.path().join("left");
+        let right_os = dir.path().join("right");
+        std::fs::create_dir(&left_os).expect("left");
+        std::fs::create_dir(&right_os).expect("right");
+        std::fs::write(left_os.join("main.RS"), b"fn main() {}").expect("seed rs");
+        std::fs::write(left_os.join("notes.txt"), b"hi").expect("seed txt");
+
+        let provider = Arc::new(LocalProvider::new(dir.path().to_path_buf()));
+        let provider_dyn = Arc::clone(&provider) as Arc<dyn VfsProvider + Send + Sync>;
+        let mut table = MountTable::new();
+        table.mount(VPath::from_segments(Vec::new()), provider_dyn);
+
+        let mut ws = Workspace::new(table, vp("/left"), vp("/right")).expect("workspace");
+        wait_listing(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
+        wait_listing(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("file fixture")
+                .session(),
+        );
+
+        let settings_dir = tempfile::tempdir().expect("settings dir");
+        let settings_store = crate::SettingsStore::at(settings_dir.path().join("settings.toml"));
+        let settings = crate::Settings {
+            tools: crate::ToolsSettings {
+                editor: "/opt/default-ed".to_owned(),
+                editor_rules: vec![crate::EditorRule {
+                    extensions: vec!["rs".to_owned(), "toml".to_owned()],
+                    editor: "/opt/rust-ed --reuse-window".to_owned(),
+                }],
+            },
+            ..Default::default()
+        };
+        settings_store.save(&settings).expect("seed settings");
+        ws.set_settings_store(settings_store);
+
+        let fake = Arc::new(FakeEditor::new());
+        ws.set_editor_launcher(Arc::clone(&fake) as Arc<dyn EditorLauncher>);
+        let registry = build_registry().expect("registry");
+
+        let rs_os = provider
+            .to_os_path(&vp("/left/main.RS"))
+            .expect("rs OS path");
+        let txt_os = provider
+            .to_os_path(&vp("/left/notes.txt"))
+            .expect("txt OS path");
+
+        // Case-insensitive rule match with fixed flags
+        registry
+            .dispatch(&mut ws, "file.edit", json!({ "path": "/left/main.RS" }))
+            .expect("rule match");
+        // Unmatched extension falls back to tools.editor
+        registry
+            .dispatch(&mut ws, "file.edit", json!({ "path": "/left/notes.txt" }))
+            .expect("default fallback");
+        // Explicit editor override wins over matching extension rule
+        registry
+            .dispatch(
+                &mut ws,
+                "file.edit",
+                json!({ "path": "/left/main.RS", "editor": "/opt/explicit-ed --goto" }),
+            )
+            .expect("explicit override");
+
+        assert_eq!(
+            fake.launched(),
+            vec![
+                invocation(
+                    "/opt/rust-ed",
+                    vec![
+                        OsString::from("--reuse-window"),
+                        rs_os.clone().into_os_string()
+                    ],
+                ),
+                invocation("/opt/default-ed", vec![txt_os.into_os_string()]),
+                invocation(
+                    "/opt/explicit-ed",
+                    vec![OsString::from("--goto"), rs_os.into_os_string()],
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn settings_editor_rules_normalize_and_validate() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = crate::SettingsStore::at(dir.path().join("settings.toml"));
+        let validated = crate::settings::validate_editor_rules(&[helm_api::EditorRuleSnapshot {
+            extensions: vec!["*.RS".into(), ".Md".into(), "rs".into()],
+            editor: "code --reuse-window".into(),
+        }])
+        .expect("rules must normalize");
+        assert_eq!(validated.len(), 1);
+        assert_eq!(validated[0].extensions, vec!["rs", "md"]);
+
+        let settings = crate::Settings {
+            tools: crate::ToolsSettings {
+                editor: "notepad.exe".into(),
+                editor_rules: validated,
+            },
+            ..Default::default()
+        };
+        store.save(&settings).expect("save");
+        let reloaded = store.load().expect("reload");
+        assert_eq!(reloaded.tools, settings.tools);
+
+        // Reject shell operators in rules and default editor
+        assert!(crate::settings::validate_editor_setting("vim;rm").is_err());
+        assert!(
+            crate::settings::validate_editor_rules(&[helm_api::EditorRuleSnapshot {
+                extensions: vec!["rs".into()],
+                editor: "code | sh".into(),
+            }])
+            .is_err()
+        );
+        assert!(
+            crate::settings::validate_editor_rules(&[helm_api::EditorRuleSnapshot {
+                extensions: vec![],
+                editor: "code".into(),
+            }])
+            .is_err()
         );
     }
 }

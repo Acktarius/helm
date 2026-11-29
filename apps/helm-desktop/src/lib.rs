@@ -42,6 +42,7 @@ mod connections_autorun;
 pub mod connections_file;
 mod drag_drop;
 mod e2e_bridge;
+mod editor_picker;
 mod error;
 mod events;
 #[cfg(test)]
@@ -243,6 +244,7 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
             drag_drop::drag_finish,
             file_properties::show_system_properties,
             file_type_icons::resolve_file_type_icons,
+            editor_picker::pick_editor_executable,
             smb_signin::smb_server_sign_in,
             bridge::run_query,
             bridge::queue_status,

@@ -1,7 +1,8 @@
 /**
  * Tools section of the Config UI (task 6.1, restyled to the Appearance
- * standard by task 02-7): the external editor command and the viewer's
- * default mode.
+ * standard by task 02-7): external editor picker (detected editors, native
+ * Browse, command with optional flags, live validation, and per-extension F4
+ * rules) plus the viewer's default mode and line wrapping.
  *
  * All decision logic — the option list, the reads, the writes, and the
  * synchronous control state — lives in `./tools.ts` and, under it,
@@ -9,31 +10,16 @@
  * DOM glue vitest's node environment cannot exercise, the same split
  * `AppearanceSection.tsx`/`appearance.ts` and `KeymapSection.tsx`/`keymap.ts`
  * already use.
- *
- * # Keyboard-first
- *
- * The editor command is a native `<input>` inside a native `<form>`: it is a
- * Tab stop for free, and Enter submits it without any handler of ours — the
- * Save button is the same submit, for a mouse. The viewer-mode picker is a
- * `role="radiogroup"` of `appearance-segmented` pills — the same idiom
- * `AppearanceSection.tsx`'s Density/Icon-size pickers use — driven by
- * `segmentedKeyAction` (`./setting-controls.ts`): ArrowRight/ArrowDown/
- * ArrowLeft/ArrowUp move the highlight, Enter/Space confirm it. So a
- * keyboard-only user can reach and operate every control in this section.
- *
- * # Nothing here shows a value the store did not accept
- *
- * Every displayed value comes from a signal the controller sets *after* its
- * dispatch → re-query round trip settles (or reverts, on a refusal) — see
- * `./setting-controls.ts`'s header. The live control state (`editorDraft`,
- * `viewerHighlight`) is still updated synchronously on the keystroke, so
- * neither control lags the keyboard. The editor's status line
- * (`editorStatus`) reads the same two signals, so "Saved: …" can never show
- * while a draft is unsubmitted or a write is still refused.
  */
-import { createSignal, For, onMount, Show } from "solid-js";
+import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
 
-import type { ViewerDefaultMode } from "../generated/api";
+import { pickEditorExecutable } from "../api";
+import type {
+  DetectedEditorSnapshot,
+  EditorRuleSnapshot,
+  EditorValidationSnapshot,
+  ViewerDefaultMode,
+} from "../generated/api";
 import { clampChoiceIndex, segmentedKeyAction, type SettingChoiceController } from "./setting-controls";
 import {
   createEditorController,
@@ -41,8 +27,13 @@ import {
   createQuickViewWrapController,
   createViewerModeController,
   editorStatus,
+  formatExtensionsList,
+  loadEditorDiagnostics,
   loadToolsSettings,
+  matchesDetectedEditor,
+  parseExtensionsInput,
   VIEWER_MODE_OPTIONS,
+  writeEditorRules,
 } from "./tools";
 
 /** Shared keyboard handler for an `appearance-segmented` radiogroup — same
@@ -68,15 +59,54 @@ function segmentedKeyDownFor<T extends string>(
 export function ToolsSection() {
   const [editorDraft, setEditorDraft] = createSignal("");
   const [editorStored, setEditorStored] = createSignal("");
+  const [editorRules, setEditorRules] = createSignal<EditorRuleSnapshot[]>([]);
+  const [detectedEditors, setDetectedEditors] = createSignal<DetectedEditorSnapshot[]>([]);
+  const [validation, setValidation] = createSignal<EditorValidationSnapshot | null>(null);
+  const [ruleValidations, setRuleValidations] = createSignal<EditorValidationSnapshot[]>([]);
+  const [browsing, setBrowsing] = createSignal(false);
+  const [savingRules, setSavingRules] = createSignal(false);
+  const [ruleExtensionsDraft, setRuleExtensionsDraft] = createSignal("");
+  const [ruleEditorDraft, setRuleEditorDraft] = createSignal("");
   const [viewerHighlight, setViewerHighlight] = createSignal(0);
   const [wrapF3, setWrapF3] = createSignal(false);
   const [wrapQuickView, setWrapQuickView] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [loaded, setLoaded] = createSignal(false);
 
+  let validationTimer: ReturnType<typeof setTimeout> | null = null;
+  let validationRequestId = 0;
+
+  async function refreshDiagnostics(command?: string) {
+    const requestId = ++validationRequestId;
+    try {
+      const diag = await loadEditorDiagnostics(command);
+      if (requestId !== validationRequestId) return;
+      setDetectedEditors(diag.detected);
+      setValidation(diag.validation);
+      setRuleValidations(diag.rule_validations ?? []);
+    } catch {
+      // Diagnostics are advisory; do not block editing or clobber save errors.
+    }
+  }
+
+  function scheduleValidation(command: string) {
+    if (validationTimer !== null) clearTimeout(validationTimer);
+    validationTimer = setTimeout(() => {
+      validationTimer = null;
+      void refreshDiagnostics(command);
+    }, 150);
+  }
+
+  onCleanup(() => {
+    if (validationTimer !== null) clearTimeout(validationTimer);
+  });
+
   const editor = createEditorController({
     onDraftChange: setEditorDraft,
-    onStoredChange: setEditorStored,
+    onStoredChange: (stored) => {
+      setEditorStored(stored);
+      void refreshDiagnostics(stored);
+    },
     onError: setError,
   });
 
@@ -103,13 +133,85 @@ export function ToolsSection() {
     loadToolsSettings()
       .then((settings) => {
         editor.initialize(settings.editor);
+        setEditorRules(settings.editorRules);
         viewer.initialize(settings.viewerMode);
         f3Wrap.initialize(settings.wrapF3);
         quickViewWrap.initialize(settings.wrapQuickView);
         setLoaded(true);
+        void refreshDiagnostics(settings.editor);
       })
       .catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)));
   });
+
+  async function selectDetectedEditor(command: string) {
+    setError(null);
+    editor.setDraft(command);
+    await editor.submit();
+  }
+
+  async function browseForEditor(target: "default" | "rule") {
+    if (browsing()) return;
+    setBrowsing(true);
+    setError(null);
+    try {
+      const picked = await pickEditorExecutable();
+      if (picked) {
+        if (target === "default") {
+          editor.setDraft(picked);
+          scheduleValidation(picked);
+        } else {
+          setRuleEditorDraft(picked);
+        }
+      }
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBrowsing(false);
+    }
+  }
+
+  async function addEditorRule(event: SubmitEvent) {
+    event.preventDefault();
+    const extensions = parseExtensionsInput(ruleExtensionsDraft());
+    const command = ruleEditorDraft().trim();
+    if (extensions.length === 0) {
+      setError("Enter at least one file extension (for example: rs, toml, md).");
+      return;
+    }
+    if (command.length === 0) {
+      setError("Choose or enter an editor command for this file-type rule.");
+      return;
+    }
+    setSavingRules(true);
+    setError(null);
+    try {
+      const next = [...editorRules(), { extensions, editor: command }];
+      const stored = await writeEditorRules(next);
+      setEditorRules(stored);
+      setRuleExtensionsDraft("");
+      setRuleEditorDraft("");
+      void refreshDiagnostics(editorDraft());
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingRules(false);
+    }
+  }
+
+  async function removeEditorRule(index: number) {
+    setSavingRules(true);
+    setError(null);
+    try {
+      const next = editorRules().filter((_, idx) => idx !== index);
+      const stored = await writeEditorRules(next);
+      setEditorRules(stored);
+      void refreshDiagnostics(editorDraft());
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingRules(false);
+    }
+  }
 
   const onViewerKeyDown = segmentedKeyDownFor<ViewerDefaultMode>(viewer, VIEWER_MODE_OPTIONS.length);
 
@@ -119,8 +221,46 @@ export function ToolsSection() {
       <p class="settings-overlay__panel-copy">How Helm opens files for editing and viewing.</p>
       <Show when={loaded()} fallback={<p class="shell-overlay__loading">Loading…</p>}>
         <div class="appearance-group__head">
-          <p class="appearance-group__label">Editor</p>
+          <p class="appearance-group__label">Editor (F4)</p>
         </div>
+
+        <Show when={detectedEditors().length > 0}>
+          <div class="settings-editor__detected" data-testid="tools-editor-detected">
+            <p class="appearance-choice__help">
+              Quick select an installed editor (saves immediately):
+            </p>
+            <div class="settings-editor__chips" role="group" aria-label="Detected editors">
+              <button
+                type="button"
+                class="settings-editor__chip"
+                classList={{ "settings-editor__chip--selected": editorStored() === "" }}
+                aria-pressed={editorStored() === ""}
+                data-testid="tools-editor-chip-automatic"
+                onClick={() => void selectDetectedEditor("")}
+              >
+                Automatic
+              </button>
+              <For each={detectedEditors()}>
+                {(item) => (
+                  <button
+                    type="button"
+                    class="settings-editor__chip"
+                    classList={{
+                      "settings-editor__chip--selected": matchesDetectedEditor(editorStored(), item),
+                    }}
+                    aria-pressed={matchesDetectedEditor(editorStored(), item)}
+                    title={item.command}
+                    data-testid={`tools-editor-chip-${item.id}`}
+                    onClick={() => void selectDetectedEditor(item.command)}
+                  >
+                    {item.name}
+                  </button>
+                )}
+              </For>
+            </div>
+          </div>
+        </Show>
+
         <form
           data-testid="tools-editor-form"
           onSubmit={(event) => {
@@ -134,7 +274,7 @@ export function ToolsSection() {
             External editor command
           </label>
           <p class="appearance-choice__help">
-            Leave empty to use VISUAL, EDITOR, then the platform default.
+            Leave empty to use VISUAL, EDITOR, then the platform default. Quote paths with spaces when adding flags (for example: &quot;C:\...\Code.exe&quot; --reuse-window).
           </p>
           <div class="settings-editor__field">
             <input
@@ -146,11 +286,24 @@ export function ToolsSection() {
               placeholder="Automatic: VISUAL, EDITOR, then the platform default"
               data-testid="tools-editor-input"
               data-setting-id="tools.editor"
-              onInput={(event) => editor.setDraft(event.currentTarget.value)}
+              onInput={(event) => {
+                const value = event.currentTarget.value;
+                editor.setDraft(value);
+                scheduleValidation(value);
+              }}
             />
             <button
-              type="submit"
+              type="button"
               class="shell-overlay__btn"
+              data-testid="tools-editor-browse"
+              disabled={browsing()}
+              onClick={() => void browseForEditor("default")}
+            >
+              Browse…
+            </button>
+            <button
+              type="submit"
+              class="shell-overlay__btn shell-overlay__btn--primary"
               data-testid="tools-editor-save"
               disabled={editorDraft() === editorStored()}
             >
@@ -160,7 +313,123 @@ export function ToolsSection() {
           <p class="appearance-choice__help settings-editor__status" data-testid="tools-editor-stored">
             {editorStatus(editorDraft(), editorStored())}
           </p>
+          <Show when={validation()}>
+            {(check) => (
+              <p
+                class="appearance-choice__help settings-editor__validation"
+                data-status={check().status}
+                data-testid="tools-editor-validation"
+              >
+                {check().message}
+              </p>
+            )}
+          </Show>
         </form>
+
+        <div class="settings-editor__rules" data-testid="tools-editor-rules">
+          <p class="appearance-choice__label">Editor overrides by file extension</p>
+          <p class="appearance-choice__help">
+            First matching rule wins when pressing F4; other files use the default editor above.
+          </p>
+          <Show when={editorRules().length > 0}>
+            <ul class="settings-editor__rule-list" data-testid="tools-editor-rule-list">
+              <For each={editorRules()}>
+                {(rule, index) => (
+                  <li class="settings-editor__rule-row" data-testid="tools-editor-rule-row">
+                    <div class="settings-editor__rule-info">
+                      <span class="settings-editor__rule-exts">
+                        {formatExtensionsList(rule.extensions)}
+                      </span>
+                      <code class="settings-editor__rule-cmd">{rule.editor}</code>
+                      <Show when={ruleValidations()[index()]}>
+                        {(check) => (
+                          <Show when={check().status !== "valid"}>
+                            <span
+                              class="settings-editor__validation"
+                              data-status={check().status}
+                            >
+                              {check().message}
+                            </span>
+                          </Show>
+                        )}
+                      </Show>
+                    </div>
+                    <button
+                      type="button"
+                      class="shell-overlay__btn"
+                      disabled={savingRules()}
+                      data-testid={`tools-editor-rule-remove-${index()}`}
+                      onClick={() => void removeEditorRule(index())}
+                    >
+                      Remove
+                    </button>
+                  </li>
+                )}
+              </For>
+            </ul>
+          </Show>
+          <form class="settings-editor__rule-form" data-testid="tools-editor-rule-form" onSubmit={(e) => void addEditorRule(e)}>
+            <input
+              type="text"
+              class="shell-overlay__filter settings-editor__rule-ext-input"
+              aria-label="File extensions"
+              placeholder="Extensions (e.g. rs, toml, md)"
+              data-testid="tools-editor-rule-extensions"
+              value={ruleExtensionsDraft()}
+              disabled={savingRules()}
+              onInput={(e) => setRuleExtensionsDraft(e.currentTarget.value)}
+            />
+            <Show when={detectedEditors().length > 0}>
+              <select
+                class="find-overlay__select settings-editor__rule-preset"
+                aria-label="Pick a detected editor for this rule"
+                data-testid="tools-editor-rule-preset"
+                disabled={savingRules()}
+                value=""
+                onChange={(e) => {
+                  const chosen = e.currentTarget.value;
+                  if (chosen) setRuleEditorDraft(chosen);
+                }}
+              >
+                <option value="">Detected editor…</option>
+                <For each={detectedEditors()}>
+                  {(item) => <option value={item.command}>{item.name}</option>}
+                </For>
+              </select>
+            </Show>
+            <input
+              type="text"
+              class="shell-overlay__filter settings-editor__rule-cmd-input"
+              aria-label="Editor command for extensions"
+              placeholder="Editor command or path"
+              data-testid="tools-editor-rule-command"
+              value={ruleEditorDraft()}
+              disabled={savingRules()}
+              onInput={(e) => setRuleEditorDraft(e.currentTarget.value)}
+            />
+            <button
+              type="button"
+              class="shell-overlay__btn"
+              disabled={browsing() || savingRules()}
+              data-testid="tools-editor-rule-browse"
+              onClick={() => void browseForEditor("rule")}
+            >
+              Browse…
+            </button>
+            <button
+              type="submit"
+              class="shell-overlay__btn shell-overlay__btn--primary"
+              disabled={
+                savingRules() ||
+                parseExtensionsInput(ruleExtensionsDraft()).length === 0 ||
+                ruleEditorDraft().trim().length === 0
+              }
+              data-testid="tools-editor-rule-add"
+            >
+              Add rule
+            </button>
+          </form>
+        </div>
 
         <hr class="settings-overlay__divider" />
 
