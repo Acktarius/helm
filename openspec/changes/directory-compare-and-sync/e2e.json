@@ -1,0 +1,24 @@
+{
+  "change": "directory-compare-and-sync",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "directory-compare and keymap",
+      "cmd": "cargo test -p helm-cli --jobs 2 --test compare_dirs_product_loop -- --test-threads=2",
+      "expect": "test result: ok\\. [1-9][0-9]* passed",
+      "timeoutMs": 1800000
+    },
+    {
+      "name": "file-diff and frontend-api",
+      "cmd": "cargo test -p helm-cli --jobs 2 --test file_diff_product_loop -- --test-threads=2",
+      "expect": "test result: ok\\. [1-9][0-9]* passed",
+      "timeoutMs": 1800000
+    },
+    {
+      "name": "directory-sync and frontend-api",
+      "cmd": "cargo test -p helm-cli --jobs 2 --test directory_sync_product_loop -- --test-threads=2",
+      "expect": "test result: ok\\. [1-9][0-9]* passed",
+      "timeoutMs": 1800000
+    }
+  ]
+}
