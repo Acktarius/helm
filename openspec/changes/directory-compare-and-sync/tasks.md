@@ -20,7 +20,9 @@
 
   Native Windows `FakeVfs` coverage verified wildcard traversal, matching sizes with different bytes, type conflicts, a blocked directory read, cancellation, and the result-window and entry limits.
 
-- [x] 3.2 Implement `SyncPlanPreview` (`plan_digest`, counts, bytes, partial-scan delete barrier) and `sync.apply` dispatching queued `helm-ops` jobs; verify with `FakeVfs` tests that stale digests and partial-scan deletions are refused.
+- [ ] 3.2 Implement `SyncPlanPreview` (`plan_digest`, counts, bytes, partial-scan delete barrier) and `sync.apply` dispatching queued `helm-ops` jobs; verify with `FakeVfs` tests that stale digests and partial-scan deletions are refused.
+
+  Reopened after review of `5d4fd945`. Verify that nested mounts are excluded, queued mutations remain bound to the reviewed tree, and a partially completed deletion plan reports its outcome and recovery options. Rerun the executable product checks and obtain independent review of the correction.
 
   Forge recorded the native test failures before implementation and the passing `directory_sync_plan` tests. Changed directions and changed filesystem facts invalidate approval. An unreadable, cancelled, or truncated scan cannot authorize asymmetric deletion.
 
