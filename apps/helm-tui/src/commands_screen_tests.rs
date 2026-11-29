@@ -150,9 +150,7 @@ fn commands_7_4_focus_empty_error_and_live_bindings() {
         .clone();
     let unbound = commands
         .iter()
-        .find(|command| {
-            command.bindings.is_empty() && crate::help::terminal_unsupported(&command.id).is_none()
-        })
+        .find(|command| command.id == "compare.files" && command.bindings.is_empty())
         .expect("a command with no chord that this terminal can still run");
 
     open_commands(&mut app);

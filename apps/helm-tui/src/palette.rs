@@ -37,7 +37,17 @@ impl PaletteState {
         // is enumerated by core but is never a user action (UX-16).
         self.commands = commands
             .into_iter()
-            .filter(|command| !command.internal)
+            .filter(|command| {
+                !command.internal
+                    && !matches!(
+                        command.id.as_str(),
+                        "sync.apply"
+                            | "sync.preview"
+                            | "sync.set_action"
+                            | "sync.cancel"
+                            | "compare.cancel"
+                    )
+            })
             .collect();
         self.selected = selected_id
             .as_deref()

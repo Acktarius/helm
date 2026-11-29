@@ -19,6 +19,12 @@
       "cmd": "cargo test -p helm-cli --jobs 2 --test directory_sync_product_loop -- --test-threads=2",
       "expect": "test result: ok\\. [1-9][0-9]* passed",
       "timeoutMs": 1800000
+    },
+    {
+      "name": "terminal comparison and approved synchronization",
+      "cmd": "cargo test -p helm-tui --lib comparisons_render_from_palette --jobs 2 -- --test-threads=2",
+      "expect": "test result: ok\\. 1 passed",
+      "timeoutMs": 1800000
     }
   ]
 }

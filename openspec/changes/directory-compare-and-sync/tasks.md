@@ -38,4 +38,6 @@
 
   The Windows WebView2 run against the integrated safety revision opened both commands through the keyboard palette. Both text and hex columns fit the normal viewport, and Escape restored pane focus. The preview showed one copy and one permanent deletion. The disposable trees stayed unchanged before approval and contained the exact approved changes afterward. The Linux WebKitGTK Playwright spec was collected but was not run on Windows.
 - [ ] 4.2 Add TUI Diff screen and Synchronize Directories screen over the same core queries; verify `cargo test -p helm-tui`.
+
+  The native Windows terminal fixture opened both screens through Commands, rendered aligned text and hex bytes, and restored browse mode on Escape. It copied exact bytes only after a fresh preview and approval. A second preview identified a permanent deletion and left the file intact when dismissed.
 - [ ] 4.3 Update `docs/tc-migration.md`, `docs/user-guide.md`, and `docs/roadmap.md` (R6); verify workspace clippy, `cargo fmt --check`, and non-soak workspace tests pass.
