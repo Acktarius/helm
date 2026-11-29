@@ -223,10 +223,10 @@ describe("one draft per workspace, by value", () => {
   });
 
   it("leaves a suspended draft parked through an unrelated refresh", () => {
-    const parked = suspendPaneRenameDraft(liveDraft(), "scrolled");
+    const parked = suspendPaneRenameDraft({ ...liveDraft(), text: "edited.md" }, "scrolled");
     // Suspension is not discard: identity and text both survive for Resume.
     expect(parked.state).toBe("suspended");
-    expect(parked.text).toBe("notes.md");
+    expect(parked.text).toBe("edited.md");
     expect(parked.target).toEqual(target());
   });
 

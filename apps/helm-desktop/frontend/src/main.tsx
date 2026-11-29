@@ -2758,7 +2758,7 @@ function App(props: AppProps) {
     return column.tabs.some((candidate) => candidate.tab === tab);
   }
 
-  /** Suspend the one draft, never discarding it. Inert for a submitting draft. */
+  /** Suspend an edited draft or close it if the name is unchanged. */
   function suspendRename(reason: PaneRenameSuspendReason) {
     const draft = renameDraft();
     if (draft == null) return;

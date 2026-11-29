@@ -76,11 +76,13 @@ describe("one draft per workspace", () => {
     },
   );
 
-  it("replaces a parked draft nobody typed into", () => {
+  it("silently closes an unchanged draft on click-away", () => {
     // Its text is still the row's own name: there is nothing to lose, and
     // refusing here made every later rename in the session look broken.
     const parked = suspendPaneRenameDraft(liveDraft(), "left-the-row");
 
+    expect(parked.state).toBe("cancelled");
+    expect(paneRenameStatus(parked)).toBeNull();
     const second = beginPaneRename(parked, target({ index: 2, name: "brand-new.txt" }));
     expect(second.decision).toBeNull();
     expect(second.draft?.state).toBe("live");

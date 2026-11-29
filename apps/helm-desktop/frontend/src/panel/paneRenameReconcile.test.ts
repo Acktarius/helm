@@ -24,10 +24,10 @@ function target(overrides: Partial<RenameTarget> = {}): RenameTarget {
   };
 }
 
-function liveDraft(): PaneRenameDraft {
+function liveDraft(text?: string): PaneRenameDraft {
   const opened = beginPaneRename(null, target());
   if (opened.draft === null || opened.decision !== null) throw new Error("fixture");
-  return opened.draft;
+  return { ...opened.draft, text: text ?? opened.draft.text };
 }
 
 /**
@@ -113,12 +113,12 @@ describe("refresh reconciliation", () => {
   });
 
   it("suspends with a reason when the row is gone from the listing", () => {
-    const outcome = reconcilePaneRename(liveDraft(), null, false);
+    const outcome = reconcilePaneRename(liveDraft("edited.pdf"), null, false);
 
     expect(outcome.action).toBe("suspend");
     expect(outcome.draft.state).toBe("suspended");
     // The draft text is kept for copy/discard; it is never retargeted.
-    expect(outcome.draft.text).toBe("invoice.pdf");
+    expect(outcome.draft.text).toBe("edited.pdf");
     expect(outcome.draft.target).toEqual(target());
     expect(outcome.reason).toBe("missing");
   });
@@ -164,7 +164,7 @@ describe("refresh reconciliation", () => {
     ["the same basename in the other pane", target({ pane: "right" })],
     ["the same basename with no object token", target({ entry_token: undefined })],
   ])("refuses to reattach after %s", (_label, candidate) => {
-    const draft = liveDraft();
+    const draft = liveDraft("edited.pdf");
     expect(
       coreConfirms(draft, candidate),
       "the production check must refuse this candidate",
@@ -190,7 +190,7 @@ describe("refresh reconciliation", () => {
   });
 
   it("does not move a suspended draft and does not resurrect it", () => {
-    const parked = suspendPaneRenameDraft(liveDraft(), "scrolled");
+    const parked = suspendPaneRenameDraft(liveDraft("edited.pdf"), "scrolled");
     const outcome = reconcilePaneRename(parked, target({ generation: 57 }), true);
 
     expect(outcome.action).toBe("keep");
