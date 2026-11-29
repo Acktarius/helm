@@ -87,6 +87,7 @@ impl CompareWorkspace {
             .dir("/right")
             .dir("/left/folder.txt")
             .dir("/right/conflict.txt")
+            .file_named("/right", "..", 99)
             .symlink("/right/link.txt", Some(helm_vfs::TargetKind::File))
             .file("/left/conflict.txt", 1)
             .file("/left/only-left.txt", 1)
@@ -238,4 +239,19 @@ fn compare_dirs_folds_only_two_insensitive_panes_and_accepts_timestamp_tolerance
         fixture.marks(PaneSide::Right),
         names(&["new-right.txt", "only-right.txt"])
     );
+}
+
+#[test]
+fn compare_dirs_leaves_both_the_stored_dotdot_file_and_parent_row_unmarked() {
+    let mut fixture = CompareWorkspace::new(false, false);
+    fixture.exec("panel.compare_dirs", Value::Null);
+    let window = fixture.window(PaneSide::Right);
+    for is_parent in [true, false] {
+        let row = window
+            .rows
+            .iter()
+            .find(|row| row.name == ".." && row.is_parent == is_parent)
+            .expect("the fixture has a virtual parent and a stored file named ..");
+        assert!(!row.selected);
+    }
 }
