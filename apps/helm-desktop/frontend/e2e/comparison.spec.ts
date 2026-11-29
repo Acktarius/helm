@@ -30,14 +30,26 @@ test("opens comparisons from Commands and copies only after the displayed plan i
       await page.keyboard.press("Enter");
     };
 
-    await row("left", "left").dblclick();
-    await row("right", "right").dblclick();
-    await row("right", "content.txt").click();
-    await row("left", "content.txt").click();
+    const enter = async (side: "left" | "right") => {
+      await row(side, side).click();
+      await page.keyboard.press("Enter");
+      await expect(row(side, "content.txt")).toBeVisible();
+      await row(side, "content.txt").click();
+    };
+    await enter("left");
+    await page.keyboard.press("Tab");
+    await enter("right");
+    await page.keyboard.press("Tab");
     await run("Compare Files by Content");
     const diff = page.locator('dialog[aria-label="Compare Files by Content"]');
     await expect(diff).toContainText("left version");
     await expect(diff).toContainText("right version");
+    const aligned = await page.evaluate(`(() => {
+      const window = document.querySelector("dialog[open] .comparison-window")?.getBoundingClientRect();
+      const right = document.querySelector("dialog[open] .comparison-diff tbody td:nth-child(4) code")?.getBoundingClientRect();
+      return !!(window && right && right.left >= window.left && right.right <= window.right);
+    })()`);
+    expect(aligned).toBe(true);
     await diff.getByTestId("comparison-close").click();
     await expect(rows("left")).toBeFocused();
 

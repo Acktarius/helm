@@ -341,7 +341,7 @@ export function ComparisonOverlay(props: { kind: "diff" | "sync"; startArgs?: Re
         }
       }}>
         <Show when={diff()?.window}>{(rows) =>
-          <table class="comparison-diff">
+          <table class="comparison-diff" classList={{ "comparison-diff--hex": rows().kind === "binary" }}>
             <thead><tr><th scope="col">{rows().kind === "binary" ? "Offset" : "Left line"}</th><th scope="col">Left</th>
               <th scope="col">{rows().kind === "binary" ? "Offset" : "Right line"}</th><th scope="col">Right</th></tr></thead>
             <tbody>
@@ -427,8 +427,8 @@ export function ComparisonOverlay(props: { kind: "diff" | "sync"; startArgs?: Re
             <section class="comparison-review" aria-label="Review synchronization plan">
               <strong>Review synchronization plan</strong>
               <span>Copy {quantity(plan().copy_count)} · Overwrite {quantity(plan().overwrite_count)}
-                · Create folders {quantity(plan().create_directories)} · {quantity(plan().known_bytes)} known bytes
-                · {quantity(plan().skipped_unreadable)} unreadable skipped</span>
+                {" · "}Create folders {quantity(plan().create_directories)} · {quantity(plan().known_bytes)} known bytes
+                {" · "}{quantity(plan().skipped_unreadable)} unreadable skipped</span>
               <Show when={plan().delete_count > permanentDeletes(plan())}>
                 <span>Move to Trash {quantity(plan().delete_count - permanentDeletes(plan()))}</span>
               </Show>

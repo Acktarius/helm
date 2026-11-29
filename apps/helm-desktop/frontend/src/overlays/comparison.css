@@ -1,4 +1,4 @@
-.comparison-overlay {
+.shell-overlay.comparison-overlay {
   width: min(76rem, 94vw);
   height: min(50rem, 92vh);
   max-height: 92vh;
@@ -61,6 +61,10 @@
 
 .comparison-diff {
   table-layout: fixed;
+  min-width: 32rem;
+}
+
+.comparison-diff--hex {
   min-width: 52rem;
 }
 
