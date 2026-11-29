@@ -1025,7 +1025,7 @@ impl ListingSession {
         clock: Arc<dyn Clock>,
         policy: ListingDeadlinePolicy,
     ) -> Result<Self> {
-        Self::open_with_watch_cache(provider, path, clock, policy, None)
+        Self::open_with_watch_shared(provider, path, clock, policy, new_shared())
     }
 
     pub(crate) fn open_refresh_with_watch(
@@ -1051,30 +1051,32 @@ impl ListingSession {
                 &mut *lock_or_recover(&previous.shared.table),
                 ListingTable::empty(),
             );
-            // Refresh has the same fresh view defaults as ordinary navigation.
+            // Keep the cached sort. Reset the transient filter and let the
+            // workspace reapply the configured hidden-entry default.
             if table.filter().is_some() {
                 table.set_filter("");
             }
             if table.show_hidden() {
                 table.set_show_hidden(false);
             }
-            if table.sort() != (crate::SortKey::Name, crate::SortDirection::Asc) {
-                table.set_sort(crate::SortKey::Name, crate::SortDirection::Asc);
-            }
             table
         });
-        Self::open_with_watch_cache(provider, path, clock, policy, cache)
+        let shared = new_shared_with_cache(cache);
+        if !shared.cached_refresh {
+            let (key, direction) = previous.sort();
+            lock_or_recover(&shared.table).set_sort(key, direction);
+        }
+        Self::open_with_watch_shared(provider, path, clock, policy, shared)
     }
 
-    fn open_with_watch_cache(
+    fn open_with_watch_shared(
         provider: Arc<dyn VfsProvider + Send + Sync>,
         path: VPath,
         clock: Arc<dyn Clock>,
         policy: ListingDeadlinePolicy,
-        cache: Option<ListingTable>,
+        shared: Arc<Shared>,
     ) -> Result<Self> {
         let provider_ref = Arc::downgrade(&provider);
-        let shared = new_shared_with_cache(cache);
 
         let worker_shared = Arc::clone(&shared);
         let worker_provider = Arc::clone(&provider);

@@ -270,11 +270,14 @@ impl Workspace {
             &locations,
             previous,
         )?;
-        // A navigated tab gets a fresh session at the engine's defaults, so
-        // configured `[panel]` defaults must be applied here just as for a
-        // created tab (soft-fail on an unreadable store — see `new_tab`).
+        // Apply configured panel defaults as for a new tab. On refresh, the
+        // session already carries the active sort.
         if let Some(settings) = self.settings_store().and_then(|store| store.load().ok()) {
-            super::apply_configured_panel_defaults(&new_session, &settings);
+            if previous.is_none() {
+                super::apply_configured_panel_defaults(&new_session, &settings);
+            } else if settings.panel.show_hidden {
+                new_session.set_show_hidden(true);
+            }
         }
 
         self.install_folder_session(side, index, target, new_session, mode, remote)
@@ -698,9 +701,8 @@ impl Workspace {
     }
 
     /// `nav.refresh`: re-open the active side's active tab at its current
-    /// path — a fresh session (and so a fresh `EntryId` space; cursor and
-    /// selection reset along with it, same as any other navigation), but no
-    /// history stack change.
+    /// path, keeping sort and history. The fresh session gets a new
+    /// `EntryId` space, so the cursor and selection reset.
     pub fn refresh(&mut self) -> Result<()> {
         let side = self.active_side;
         let index = self.column(side).active_index();
@@ -1114,20 +1116,24 @@ mod tests {
     fn refresh_does_not_inherit_rows_from_a_remounted_provider() {
         use helm_testkit::{FaultRule, OpKind};
         let (mut ws, _old) = cached_refresh_fixture();
+        ws.set_sort(SortKey::Mtime, SortDirection::Desc)
+            .expect("date sort");
         let new = Arc::new(FakeVfs::builder().dir("/a").dir("/a/new-provider").build());
         let (rule, gate) = FaultRule::hang(OpKind::List);
         new.schedule(rule.on_path(&vp("/a")));
         ws.mounts.mount(vp("/"), new);
         ws.refresh().expect("remounted refresh");
         assert!(gate.wait_until_entered(Duration::from_secs(5)));
-        let pending = ws
+        let session = ws
             .column(PaneSide::Left)
             .active()
             .file()
             .expect("file")
-            .session()
-            .query_window(0, 10);
+            .session();
+        let pending = session.query_window(0, 10);
+        let pending_sort = session.sort();
         gate.release();
+        assert_eq!(pending_sort, (SortKey::Mtime, SortDirection::Desc));
         assert!(
             pending.rows.is_empty(),
             "a new provider cannot inherit old rows"
@@ -1163,6 +1169,8 @@ mod tests {
         let mut ws = Workspace::new(table, vp("/a"), vp("/b")).expect("workspace");
         wait_tab_complete(&ws, PaneSide::Left);
         wait_tab_complete(&ws, PaneSide::Right);
+        ws.set_sort(SortKey::Mtime, SortDirection::Desc)
+            .expect("date sort");
         let old_source = ws
             .column(PaneSide::Left)
             .active()
@@ -1174,17 +1182,19 @@ mod tests {
         vfs.schedule(rule.on_path(&vp("/a")));
         ws.refresh().expect("refresh");
         assert!(gate.wait_until_entered(Duration::from_secs(5)));
-        let pending = ws
+        let session = ws
             .column(PaneSide::Left)
             .active()
             .file()
             .expect("file")
-            .session()
-            .query_window(0, 10);
+            .session();
+        let pending = session.query_window(0, 10);
+        let pending_sort = session.sort();
         vfs.delete(&vp("/a/old-folder"), helm_vfs::DeleteMode::Single)
             .expect("remove old folder");
         vfs.mkdir(&vp("/a/new-folder")).expect("create new folder");
         gate.release();
+        assert_eq!(pending_sort, (SortKey::Mtime, SortDirection::Desc));
         assert!(
             pending.rows.iter().any(|row| row.name == "old-folder"),
             "L1: refresh must keep the known folder while the fresh read is blocked: {:?}",
@@ -1246,7 +1256,7 @@ mod tests {
     /// navigating swapped in a fresh session at the engine's Name/Asc
     /// default, so entering a folder silently dropped `sort_key = "size"`.
     #[test]
-    fn navigation_opens_the_new_folder_at_the_configured_sort() {
+    fn navigation_uses_configured_sort_and_refresh_preserves_live_sort() {
         let vfs = FakeVfs::builder()
             .dir("/a")
             .dir("/a/sub")
@@ -1286,6 +1296,17 @@ mod tests {
             .map(|r| r.name)
             .collect();
         assert_eq!(names, vec!["b-large.txt", "c-mid.txt", "a-small.txt"]);
+
+        ws.set_sort(SortKey::Size, SortDirection::Asc)
+            .expect("change live sort");
+        ws.refresh().expect("refresh with live sort");
+        let session = ws
+            .column(PaneSide::Left)
+            .active()
+            .file()
+            .expect("file fixture")
+            .session();
+        assert_eq!(session.sort(), (SortKey::Size, SortDirection::Asc));
     }
 
     /// Task 4.3: the headline claim of this whole change — network shares

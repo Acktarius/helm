@@ -64,8 +64,9 @@ means the OS accepted the handoff, not that a window appeared.
 **Ctrl+T** / **Ctrl+W** open and close tabs. **Ctrl+U** swaps panes.
 **Ctrl+Left** / **Ctrl+Right** open the directory under the cursor in the other
 pane. **Alt+F1** / **Alt+F2** open the locations / drive menu for the left /
-right pane. **Ctrl+R** refreshes. **Ctrl+D** opens Favorites & folders (Total
-Commander's directory hotlist). Search saved places, recent folders and open
+right pane. **Ctrl+R** refreshes the active pane and keeps its sort order.
+**Ctrl+D** opens Favorites & folders (Total Commander's directory hotlist).
+Search saved places, recent folders and open
 tabs, or enter a folder path. On a saved favorite, **F2** renames it and
 **Delete** (with the search caret at the end) removes it after asking; the
 row's **More folder actions** menu has Edit, Rename and Remove too. **Manage

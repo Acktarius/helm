@@ -430,8 +430,8 @@ The workspace SHALL mark the session dirty on navigation, tab open/close, active
 
 A newly created tab SHALL adopt the configured default sort key and direction,
 and the configured hidden-entry visibility, rather than a hardcoded default.
-Navigating a tab opens a new listing, which SHALL likewise start from the
-configured defaults. A tab restored from the session store SHALL keep the state it was saved with:
+Folder navigation SHALL likewise start the new listing from the configured
+defaults. A tab restored from the session store SHALL keep the state it was saved with:
 the configured defaults apply to tabs being created, not to tabs being
 restored, so restoring a session never silently rewrites the view the user left.
 
@@ -641,7 +641,13 @@ For a scoped directory transfer with proven shared-folder geometry, confirmation
 - **THEN** it is observable as Preparing and the dialog closes on receipt of its id
 
 ### Requirement: Manual refresh keeps known rows without retaining old action authority
+Manual pane refresh SHALL preserve the tab's current sort key and direction for both cached and streamed rows.
+
 Manual same-folder refresh using the same resolved provider instance and provider-relative path SHALL retain known listing rows during its replacement read while preserving the existing new-source boundary, selection/cursor reset and unchanged history stacks. Captured actions from the previous source SHALL remain stale even when numeric cached entry ids survive. Local route preflight failures SHALL leave the previous tab context untouched.
+
+#### Scenario: Refreshing a pane sorted by date
+- **WHEN** a pane sorted by descending modification time is explicitly refreshed
+- **THEN** its files are ordered by descending modification time during and after the refresh
 
 #### Scenario: A refresh is still reading
 - **WHEN** a settled directory is explicitly refreshed and the new provider read is blocked
