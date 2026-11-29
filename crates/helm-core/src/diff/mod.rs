@@ -57,7 +57,16 @@ pub(crate) fn hash_contents(
     bytes_read: &std::sync::atomic::AtomicU64,
 ) -> Result<(blake3::Hash, u64), String> {
     check_cancel(cancel).map_err(|_| "Directory comparison cancelled".to_owned())?;
-    let mut handle = provider.read(path).map_err(|error| error.to_string())?;
+    let handle = provider.read(path).map_err(|error| error.to_string())?;
+    hash_open_file(handle, expected, cancel, bytes_read)
+}
+
+pub(crate) fn hash_open_file(
+    mut handle: ReadHandle,
+    expected: u64,
+    cancel: &AtomicBool,
+    bytes_read: &std::sync::atomic::AtomicU64,
+) -> Result<(blake3::Hash, u64), String> {
     let mut buffer = vec![0; binary::CHUNK_BYTES];
     let mut hash = blake3::Hasher::new();
     let mut size = 0_u64;

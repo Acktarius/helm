@@ -148,6 +148,9 @@ pub struct SyncPlanPreview {
     /// Existing files replaced by an approved copy.
     pub overwrite_count: u32,
     pub delete_count: u32,
+    /// Reviewed removals that cannot be recovered from provider trash.
+    #[serde(default)]
+    pub permanent_delete_count: u32,
     pub create_directories: u32,
     /// Bytes read from copy sources, including overwrites.
     pub known_bytes: u64,

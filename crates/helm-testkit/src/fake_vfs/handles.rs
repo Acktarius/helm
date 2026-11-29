@@ -71,6 +71,7 @@ pub(crate) struct StagedWriteSink {
     /// Cleared by the first of `finish`/`abandon` to run, so the second is a
     /// no-op rather than a double-publish or a double-free.
     live: bool,
+    sync_parent: Option<(VPath, helm_vfs::ObjectIdentity)>,
 }
 
 impl StagedWriteSink {
@@ -86,7 +87,17 @@ impl StagedWriteSink {
             dest,
             stage,
             live: true,
+            sync_parent: None,
         }
+    }
+
+    pub(crate) fn with_sync_parent(
+        mut self,
+        parent: VPath,
+        identity: helm_vfs::ObjectIdentity,
+    ) -> Self {
+        self.sync_parent = Some((parent, identity));
+        self
     }
 
     fn spent() -> VfsError {
@@ -129,7 +140,14 @@ impl StagedWriteSink {
                 return Err(err);
             }
         }
-        lock_or_recover(&self.tree).publish(self.stage, &self.dest)
+        let mut tree = lock_or_recover(&self.tree);
+        if let Some((parent, identity)) = &self.sync_parent {
+            if !super::sync_identity(&tree, parent).is_ok_and(|current| current == *identity) {
+                tree.discard(self.stage);
+                return Err(super::changed_sync_path(parent));
+            }
+        }
+        tree.publish(self.stage, &self.dest)
     }
 }
 

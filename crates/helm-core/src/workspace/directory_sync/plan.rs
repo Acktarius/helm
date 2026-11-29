@@ -12,12 +12,18 @@ use helm_api::{
     ConflictPolicy, SyncAction as Action, SyncClassification as Class, SyncEntryKind as Kind,
     SyncPlanPreview, SyncStartArgs, SyncStatus,
 };
-use helm_ops::{Engine, JobRequest, JobSpec};
-use helm_vfs::{Metadata, MountedProvider, ObjectIdentity, ProviderKind, VPath, VfsError};
+use helm_ops::{
+    BackupCheckpoint, ControlState, Engine, Executed, ItemContext, ItemMutation, JobRequest,
+    JobSpec, PlanItem,
+};
+use helm_vfs::{
+    Metadata, MountedProvider, MutationProof, ObjectIdentity, ProviderKind, SyncDirectory,
+    UndoBackupTag, VPath, VfsError, WriteOptions,
+};
 use serde::Serialize;
 
 use super::scan::{append, parents, Observation, Root, Row, State};
-use crate::diff::hash_contents;
+use crate::diff::hash_open_file;
 
 pub(super) fn selected(row: &Row, options: &SyncStartArgs, state: &State) -> Action {
     if !row.visible || row.key.is_empty() {
@@ -90,6 +96,7 @@ enum Change {
         overwrite: bool,
     },
     Delete {
+        missing_on_left: String,
         path: String,
         directory: bool,
     },
@@ -100,12 +107,14 @@ struct Step {
     facts: [Option<Metadata>; 2],
     contents: [Option<blake3::Hash>; 2],
     identities: [Option<ObjectIdentity>; 2],
+    target_proof: Option<MutationProof>,
 }
 
 pub(super) struct Plan {
     steps: Vec<Step>,
     pub preview: SyncPlanPreview,
     root_identities: [Option<ObjectIdentity>; 2],
+    directories: BTreeMap<(usize, String), ObjectIdentity>,
 }
 
 fn row_at<'a>(state: &'a State, key: &str) -> Option<&'a Row> {
@@ -182,6 +191,7 @@ fn copy_steps(
                 facts: [None, None],
                 contents: [None, None],
                 identities: [None, None],
+                target_proof: None,
             });
         }
     }
@@ -200,6 +210,7 @@ fn copy_steps(
         facts,
         contents: [None, None],
         identities: [None, None],
+        target_proof: None,
     }))
 }
 
@@ -217,6 +228,7 @@ pub(super) fn seal(
         copy_count: 0,
         overwrite_count: 0,
         delete_count: 0,
+        permanent_delete_count: 0,
         create_directories: 0,
         known_bytes: 0,
         skipped_unreadable: state.unreadable,
@@ -225,7 +237,7 @@ pub(super) fn seal(
             .then(|| "Right-side deletions require a complete, readable scan".into()),
     };
     let mut digest = blake3::Hasher::new();
-    digest.update(b"helm-directory-sync-v1");
+    digest.update(b"helm-directory-sync-v2");
     let mut settings = options.clone();
     settings.left = None;
     settings.right = None;
@@ -282,12 +294,14 @@ pub(super) fn seal(
                 if let Some(target) = &row.entries[1] {
                     deletes.push(Step {
                         change: Change::Delete {
+                            missing_on_left: target_path(state, row, 1)?,
                             path: target.path.clone(),
                             directory,
                         },
                         facts: [metadata(row, 1), None],
                         contents: [None, None],
                         identities: [None, None],
+                        target_proof: None,
                     });
                 }
             }
@@ -309,7 +323,25 @@ pub(super) fn seal(
         &mut digest,
         &root_identities.map(|identity| identity.map(|id| id.0)),
     )?;
+    let mut directories = BTreeMap::new();
     for step in &mut steps {
+        for (side, path) in step.change.paths() {
+            let key = (side, parent_name(path).0.to_owned());
+            if let std::collections::btree_map::Entry::Vacant(slot) = directories.entry(key) {
+                match roots[side].sync_directory(&slot.key().1) {
+                    Ok(bound) => {
+                        if Some(bound.root_identity()) != root_identities[side] {
+                            return Err("A compared root changed while sealing the plan".into());
+                        }
+                        slot.insert(bound.identity().map_err(|error| error.to_string())?);
+                    }
+                    Err(VfsError::NotFound { .. }) => {
+                        // An earlier, reviewed mkdir must produce this parent's identity.
+                    }
+                    Err(error) => return Err(error.to_string()),
+                }
+            }
+        }
         hash_record(&mut digest, &step.change)?;
         match &step.change {
             Change::Mkdir { side, path } => {
@@ -342,7 +374,12 @@ pub(super) fn seal(
                     {
                         return Err("A copy source and target refer to the same file".into());
                     }
+                    let proof = file_proof(target_root, target)?;
                     let target_hash = hash_file(target_root, target, to_meta, cancel)?;
+                    if file_proof(target_root, target)? != proof {
+                        return Err(format!("{target} changed while sealing its replacement"));
+                    }
+                    step.target_proof = Some(proof);
                     digest.update(target_hash.as_bytes());
                     step.contents[1] = Some(target_hash);
                 }
@@ -356,7 +393,9 @@ pub(super) fn seal(
                     preview.copy_count += 1;
                 }
             }
-            Change::Delete { path, directory } => {
+            Change::Delete {
+                path, directory, ..
+            } => {
                 let root = &roots[1];
                 if !root.provider.capabilities().delete {
                     return Err("The right provider does not support deletion".into());
@@ -370,23 +409,37 @@ pub(super) fn seal(
                     );
                 }
                 if !directory {
+                    let proof = file_proof(root, path)?;
                     let hash = hash_file(root, path, expected, cancel)?;
+                    if file_proof(root, path)? != proof {
+                        return Err(format!("{path} changed while sealing its removal"));
+                    }
+                    step.target_proof = Some(proof);
                     digest.update(hash.as_bytes());
                     step.contents[0] = Some(hash);
                 }
                 preview.delete_count += 1;
+                preview.permanent_delete_count += 1;
             }
         }
         hash_record(
             &mut digest,
-            &step.identities.map(|identity| identity.map(|id| id.0)),
+            &(
+                step.identities.map(|identity| identity.map(|id| id.0)),
+                step.target_proof,
+            ),
         )?;
     }
+    for ((side, path), identity) in &directories {
+        hash_record(&mut digest, &(side, path, identity.0))?;
+    }
+    hash_record(&mut digest, &preview.permanent_delete_count)?;
     preview.plan_digest = format!("blake3:{}", digest.finalize().to_hex());
     Ok(Plan {
         steps,
         preview,
         root_identities,
+        directories,
     })
 }
 
@@ -502,11 +555,18 @@ fn check_roots(
 /// accepted only for a new destination that the plan will create.
 fn check_node(root: &Root, relative: &str, expected: Option<&Metadata>) -> Result<(), String> {
     let path = root.path(relative);
+    root.check_route(relative)?;
     let segments = path.segments();
     for end in 0..segments.len() {
         let parent = VPath::from_segments(segments[..end].to_vec());
         match root.provider.metadata_no_follow(&parent) {
-            Ok(meta) if meta.is_dir() => {}
+            Ok(meta) if meta.is_dir() => {
+                if end >= root.relative.segments().len() {
+                    root.provider
+                        .check_sync_boundary(&root.relative, &parent)
+                        .map_err(|error| error.to_string())?;
+                }
+            }
             Err(VfsError::NotFound { .. })
                 if expected.is_none() && end > root.relative.segments().len() =>
             {
@@ -518,7 +578,9 @@ fn check_node(root: &Root, relative: &str, expected: Option<&Metadata>) -> Resul
     }
     match (root.provider.metadata_no_follow(&path), expected) {
         (Ok(actual), Some(expected)) if !actual.is_symlink() && checks_match(&actual, expected) => {
-            Ok(())
+            root.provider
+                .check_sync_boundary(&root.relative, &path)
+                .map_err(|error| error.to_string())
         }
         (Err(VfsError::NotFound { .. }), None) => Ok(()),
         _ => Err(format!(
@@ -551,6 +613,25 @@ fn observe_identity(root: &Root, path: &str) -> Result<Option<ObjectIdentity>, S
     }
 }
 
+fn parent_name(path: &str) -> (&str, &str) {
+    path.rsplit_once('/').unwrap_or(("", path))
+}
+
+fn file_proof(root: &Root, relative: &str) -> Result<MutationProof, String> {
+    let (parent, name) = parent_name(relative);
+    let directory = root
+        .sync_directory(parent)
+        .map_err(|error| error.to_string())?;
+    let leaf = append(directory.directory(), name);
+    directory
+        .check_leaf(&leaf)
+        .map_err(|error| error.to_string())?;
+    directory
+        .provider()
+        .capture_mutation_proof(&leaf)
+        .map_err(|error| error.to_string())
+}
+
 fn hash_file(
     root: &Root,
     relative: &str,
@@ -559,13 +640,18 @@ fn hash_file(
 ) -> Result<blake3::Hash, String> {
     check_node(root, relative, Some(expected))?;
     let path = root.path(relative);
-    let (hash, size) = hash_contents(
-        &*root.provider,
-        &path,
-        expected.size,
-        cancel,
-        &AtomicU64::new(0),
-    )?;
+    let (parent, name) = parent_name(relative);
+    let directory = root
+        .sync_directory(parent)
+        .map_err(|error| error.to_string())?;
+    let leaf = append(directory.directory(), name);
+    let (handle, identity) = directory
+        .read_file(&leaf)
+        .map_err(|error| error.to_string())?;
+    if observe_identity(root, relative)? != Some(identity) {
+        return Err(format!("File identity changed at {path}; compare again"));
+    }
+    let (hash, size) = hash_open_file(handle, expected.size, cancel, &AtomicU64::new(0))?;
     if size != expected.size {
         return Err(format!("File size changed at {path}; compare again"));
     }
@@ -573,63 +659,286 @@ fn hash_file(
     Ok(hash)
 }
 
-impl Step {
-    fn check_before_queue(&self, roots: &[Root; 2], cancel: &AtomicBool) -> Result<(), String> {
-        match &self.change {
-            Change::Mkdir { side, path } => check_node(&roots[*side], path, None),
+impl Change {
+    fn paths(&self) -> impl Iterator<Item = (usize, &str)> {
+        let paths = match self {
+            Self::Mkdir { side, path } => [Some((*side, path.as_str())), None],
+            Self::Copy {
+                from,
+                source,
+                target,
+                ..
+            } => [
+                Some((*from, source.as_str())),
+                Some((1 - *from, target.as_str())),
+            ],
+            Self::Delete { path, .. } => [Some((1, path.as_str())), None],
+        };
+        paths.into_iter().flatten()
+    }
+}
+
+fn stale(path: &str) -> VfsError {
+    VfsError::InvalidInput {
+        message: format!("Filesystem evidence changed at {path}; compare again"),
+    }
+}
+
+struct ReviewedStep {
+    step: Step,
+    roots: [Root; 2],
+    directory_ids: [Option<ObjectIdentity>; 2],
+    root_ids: [Option<ObjectIdentity>; 2],
+    revision: u64,
+}
+
+impl ReviewedStep {
+    fn check_routes(&self) -> helm_vfs::Result<()> {
+        if self.roots[0].mounts.routing_revision() != self.revision {
+            return Err(stale("the provider mounts"));
+        }
+        Ok(())
+    }
+
+    fn bind(
+        &self,
+        side: usize,
+        path: &str,
+    ) -> helm_vfs::Result<(Box<dyn SyncDirectory + '_>, VPath)> {
+        let (parent, name) = parent_name(path);
+        let root = &self.roots[side];
+        root.check_route(path)
+            .map_err(|message| VfsError::InvalidInput { message })?;
+        let dir = root.sync_directory(parent)?;
+        if Some(dir.root_identity()) != self.root_ids[side]
+            || Some(dir.identity()?) != self.directory_ids[side]
+        {
+            return Err(stale(path));
+        }
+        let leaf = append(dir.directory(), name);
+        Ok((dir, leaf))
+    }
+
+    fn run(
+        &self,
+        ctx: &ItemContext<'_>,
+        created: &std::sync::Mutex<Option<ObjectIdentity>>,
+    ) -> helm_vfs::Result<Executed> {
+        self.check_routes()?;
+        let stage = ctx
+            .staging_tag
+            .as_ref()
+            .ok_or_else(|| stale("the queued operation"))?;
+        let temporary = UndoBackupTag::new(format!("sync-{stage}"))?;
+        match &self.step.change {
+            Change::Mkdir { side, path } => {
+                let (dir, leaf) = self.bind(*side, path)?;
+                self.check_routes()?;
+                if ctx.control.state() != ControlState::Run {
+                    return Ok(Executed::Interrupted);
+                }
+                let identity = dir.create_directory(&leaf, &temporary)?;
+                *created
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(identity);
+                let mutations = dir
+                    .provider()
+                    .capture_mutation_proof(&leaf)
+                    .ok()
+                    .filter(|_| {
+                        dir.provider().observe_identity(&leaf).ok().flatten() == Some(identity)
+                    })
+                    .map_or_else(
+                        || irreversible("The created directory could not be proved for Undo"),
+                        |proof| {
+                            vec![ItemMutation::Created {
+                                target: append(&self.roots[*side].absolute, path),
+                                proof,
+                            }]
+                        },
+                    );
+                Ok(Executed::Done {
+                    bytes: 0,
+                    mutations,
+                })
+            }
             Change::Copy {
                 from,
                 source,
                 target,
                 ..
+            } => self.copy(ctx, *from, source, target, &temporary),
+            Change::Delete {
+                path,
+                directory,
+                missing_on_left,
             } => {
-                self.check_file(0, &roots[*from], source, cancel)?;
-                if self.facts[1].is_some() {
-                    self.check_file(1, &roots[1 - *from], target, cancel)?;
+                let (dir, leaf) = self.bind(1, path)?;
+                check_node(&self.roots[0], missing_on_left, None)
+                    .map_err(|message| VfsError::InvalidInput { message })?;
+                dir.check_leaf(&leaf)?;
+                self.check_routes()?;
+                if ctx.control.state() != ControlState::Run {
+                    return Ok(Executed::Interrupted);
+                }
+                if *directory {
+                    let identity = self.step.identities[0].ok_or_else(|| stale(path))?;
+                    dir.remove_empty(&leaf, identity, &temporary)?;
                 } else {
-                    check_node(&roots[1 - *from], target, None)?;
+                    let proof = self.step.target_proof.as_ref().ok_or_else(|| stale(path))?;
+                    dir.stash_file(&leaf, proof, &temporary)?;
+                    if let Err(error) = dir.provider().discard_undo_backup(&leaf, &temporary) {
+                        return Ok(Executed::FailedWithMutations {
+                            error: VfsError::Other { message: format!(
+                                "Could not complete permanent deletion of {path}; recovery tag {temporary} ({error})"
+                            ) },
+                            mutations: irreversible("A sync removal requires recovery"),
+                        });
+                    }
                 }
-                Ok(())
-            }
-            Change::Delete {
-                path,
-                directory: false,
-            } => self.check_file(0, &roots[1], path, cancel),
-            Change::Delete {
-                path,
-                directory: true,
-            } => {
-                // Approved child removals change the directory metadata. Confirm
-                // it is still the same directory and queue only a nonrecursive delete.
-                let root = &roots[1];
-                let actual = root
-                    .provider
-                    .metadata_no_follow(&root.path(path))
-                    .map_err(|error| error.to_string())?;
-                let identity = observe_identity(root, path)?;
-                if !actual.is_dir() || identity.is_none() || identity != self.identities[0] {
-                    return Err(format!("Deletion target {path} changed after review"));
-                }
-                check_node(root, path, Some(&actual))
+                Ok(Executed::Done {
+                    bytes: 0,
+                    mutations: irreversible("Permanently removed by the reviewed sync plan"),
+                })
             }
         }
     }
 
-    fn check_file(
+    fn copy(
         &self,
-        slot: usize,
-        root: &Root,
-        path: &str,
-        cancel: &AtomicBool,
-    ) -> Result<(), String> {
-        let expected = self.facts[slot].as_ref().ok_or("Missing file evidence")?;
-        let current = hash_file(root, path, expected, cancel)?;
-        if self.contents[slot] != Some(current)
-            || observe_identity(root, path)? != self.identities[slot]
-        {
-            return Err(format!("File contents changed at {path}; compare again"));
+        ctx: &ItemContext<'_>,
+        side: usize,
+        source: &str,
+        target: &str,
+        temporary: &UndoBackupTag,
+    ) -> helm_vfs::Result<Executed> {
+        let (from, read_path) = self.bind(side, source)?;
+        let (to, write_path) = self.bind(1 - side, target)?;
+        let (mut read, identity) = from.read_file(&read_path)?;
+        if Some(identity) != self.step.identities[0] {
+            return Err(stale(source));
         }
-        Ok(())
+        let expected = self.step.facts[0]
+            .as_ref()
+            .ok_or_else(|| stale(source))?
+            .size;
+        let mut write = to.stage_file(
+            &write_path,
+            WriteOptions {
+                staging_tag: ctx.staging_tag.clone(),
+                require_proof: ctx.require_copy_proof,
+                no_replace: true,
+            },
+        )?;
+        let mut hash = blake3::Hasher::new();
+        let mut bytes = 0_u64;
+        let mut buffer = vec![0; 64 * 1024];
+        loop {
+            if ctx.control.state() != ControlState::Run {
+                return Ok(Executed::Interrupted);
+            }
+            let want = expected
+                .saturating_sub(bytes)
+                .saturating_add(1)
+                .min(buffer.len() as u64) as usize;
+            let count = read.read(&mut buffer[..want])?;
+            if count == 0 {
+                break;
+            }
+            bytes = bytes.saturating_add(count as u64);
+            if bytes > expected {
+                return Err(stale(source));
+            }
+            hash.update(&buffer[..count]);
+            write.write_all(&buffer[..count])?;
+            if let Some(progress) = ctx.progress {
+                progress(bytes);
+            }
+        }
+        if bytes != expected || self.step.contents[0] != Some(hash.finalize()) {
+            return Err(stale(source));
+        }
+        self.check_routes()?;
+        if ctx.control.state() != ControlState::Run {
+            return Ok(Executed::Interrupted);
+        }
+        let backup = ctx.overwrite_backup.as_ref();
+        let tag = backup.map_or(temporary, |backup| backup.ownership.tag());
+        if let Some(proof) = &self.step.target_proof {
+            if let Some(backup) = backup {
+                (backup.checkpoint)(BackupCheckpoint::Owned, &backup.ownership)?;
+            }
+            to.stash_file(&write_path, proof, tag)?;
+            if let Some(backup) = backup {
+                if let Err(error) =
+                    (backup.checkpoint)(BackupCheckpoint::Stashed, &backup.ownership)
+                {
+                    return restore_failed_copy(&*to, &write_path, tag, error);
+                }
+            }
+        }
+        let proof = match write.finish_with_proof() {
+            Ok(publication) => publication.proof,
+            Err(error) if self.step.target_proof.is_some() => {
+                return restore_failed_copy(&*to, &write_path, tag, error);
+            }
+            Err(error) => return Err(error),
+        };
+        let public = append(&self.roots[1 - side].absolute, target);
+        let mutations = match (self.step.target_proof, backup, proof) {
+            (Some(_), Some(backup), Some(proof)) => {
+                (backup.checkpoint)(BackupCheckpoint::Published, &backup.ownership)?;
+                vec![ItemMutation::Replaced {
+                    target: public,
+                    backup: backup.ownership.clone(),
+                    proof,
+                }]
+            }
+            (Some(_), Some(backup), None) => {
+                (backup.checkpoint)(BackupCheckpoint::Published, &backup.ownership)?;
+                irreversible("The new version could not be proved for Undo")
+            }
+            (Some(_), None, _) => {
+                if let Err(error) = to.provider().discard_undo_backup(&write_path, tag) {
+                    return Ok(Executed::FailedWithMutations {
+                        error: VfsError::Other {
+                            message: format!(
+                                "Copied {target}; cleanup of recovery tag {tag} failed ({error})"
+                            ),
+                        },
+                        mutations: irreversible("A sync replacement requires recovery"),
+                    });
+                }
+                irreversible("The operation queue has no durable Undo for this replacement")
+            }
+            (None, _, Some(proof)) => vec![ItemMutation::Created {
+                target: public,
+                proof,
+            }],
+            (None, _, None) => irreversible("The new file could not be proved for Undo"),
+        };
+        Ok(Executed::Done { bytes, mutations })
+    }
+}
+
+fn irreversible(reason: &str) -> Vec<ItemMutation> {
+    vec![ItemMutation::Irreversible {
+        reason: reason.into(),
+    }]
+}
+
+fn restore_failed_copy(
+    dir: &dyn SyncDirectory,
+    path: &VPath,
+    tag: &UndoBackupTag,
+    error: VfsError,
+) -> helm_vfs::Result<Executed> {
+    match dir.provider().restore_undo_backup(path, tag) {
+        Ok(()) => Err(error),
+        Err(rollback) => Ok(Executed::FailedWithMutations {
+            error: VfsError::Other { message: format!("Copy failed ({error}); restore failed ({rollback}); the reviewed file remains under recovery tag {tag}") },
+            mutations: irreversible("A sync replacement requires recovery"),
+        }),
     }
 }
 
@@ -643,6 +952,7 @@ impl Plan {
         cancel: &AtomicBool,
         mut progress: impl FnMut(Option<helm_api::JobId>),
     ) -> Result<(), String> {
+        let mut directories = self.directories;
         for step in self.steps {
             if cancel.load(Relaxed) {
                 return Err("Synchronization cancelled".into());
@@ -652,52 +962,110 @@ impl Plan {
                     return Err("A compared root changed after review".into());
                 }
             }
-            step.check_before_queue(roots, cancel)?;
             if mounts.routing_revision() != route_revision {
                 return Err("A provider mount changed after review".into());
             }
-            let (request, conflict) = match step.change {
-                Change::Mkdir { side, path } => (
-                    JobRequest::Mkdir {
-                        path: append(&roots[side].absolute, &path),
-                    },
-                    ConflictPolicy::Fail,
-                ),
+            let (request, item) = match &step.change {
+                Change::Mkdir { side, path } => {
+                    let path = append(&roots[*side].absolute, path);
+                    (
+                        JobRequest::Mkdir { path: path.clone() },
+                        PlanItem::create_dir(path),
+                    )
+                }
                 Change::Copy {
                     from,
                     source,
                     target,
-                    overwrite,
-                } => (
-                    JobRequest::CopyTo {
-                        source: append(&roots[from].absolute, &source),
-                        target: append(&roots[1 - from].absolute, &target),
-                    },
-                    if overwrite {
-                        ConflictPolicy::Overwrite
-                    } else {
-                        ConflictPolicy::Fail
-                    },
-                ),
-                Change::Delete { path, .. } => (
-                    JobRequest::Delete {
-                        targets: vec![append(&roots[1].absolute, &path)],
-                        recursive: false,
-                    },
-                    ConflictPolicy::Fail,
-                ),
+                    ..
+                } => {
+                    let source = append(&roots[*from].absolute, source);
+                    let target = append(&roots[1 - *from].absolute, target);
+                    let bytes = step.facts[0]
+                        .as_ref()
+                        .ok_or("Copy source facts are missing")?
+                        .size;
+                    (
+                        JobRequest::CopyTo {
+                            source: source.clone(),
+                            target: target.clone(),
+                        },
+                        PlanItem::copy_file(source, target, bytes),
+                    )
+                }
+                Change::Delete {
+                    path, directory, ..
+                } => {
+                    let path = append(&roots[1].absolute, path);
+                    let mut item = PlanItem::remove(path.clone(), 0);
+                    if *directory {
+                        item = item.as_directory();
+                    }
+                    (
+                        JobRequest::Delete {
+                            targets: vec![path],
+                            recursive: false,
+                        },
+                        item,
+                    )
+                }
             };
+            let mkdir = match &step.change {
+                Change::Mkdir { side, path } => Some((*side, path.clone())),
+                _ => None,
+            };
+            let mut directory_ids = [None; 2];
+            for (side, path) in step.change.paths() {
+                directory_ids[side] = directories
+                    .get(&(side, parent_name(path).0.to_owned()))
+                    .copied();
+            }
+            let reviewed = ReviewedStep {
+                step,
+                roots: roots.clone(),
+                directory_ids,
+                root_ids: self.root_identities,
+                revision: route_revision,
+            };
+            let created = Arc::new(std::sync::Mutex::new(None));
+            let result = Arc::clone(&created);
             let job = engine
-                .submit_deferred(JobSpec::new(request, conflict))
+                .submit_reviewed(
+                    JobSpec::new(request, ConflictPolicy::Fail)
+                        .with_error_policy(helm_api::ErrorPolicy::Stop),
+                    item,
+                    move |ctx| reviewed.run(ctx, &result).unwrap_or_else(Executed::Failed),
+                )
                 .map_err(|error| error.to_string())?;
             progress(Some(job));
             if !engine
                 .wait(job)
                 .is_some_and(helm_api::JobState::is_clean_success)
             {
-                return Err(format!("Synchronization stopped at queued job {job}"));
+                let reason = engine
+                    .failures(job, 0, 1)
+                    .and_then(|window| window.failures.into_iter().next())
+                    .map_or_else(
+                        || {
+                            engine.job(job).map_or_else(
+                                || "job is unavailable".into(),
+                                |job| format!("{:?}", job.state),
+                            )
+                        },
+                        |failure| format!("{}: {}", failure.path, failure.error),
+                    );
+                return Err(format!("Synchronization stopped at job {job}: {reason}"));
             }
             progress(None);
+            if let Some(key) = mkdir {
+                let identity = *created
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                directories.insert(
+                    key,
+                    identity.ok_or("The created directory could not be identified")?,
+                );
+            }
         }
         Ok(())
     }

@@ -53,8 +53,8 @@ use std::time::Duration;
 use helm_vfs::{
     Capabilities, DeleteMode, DirEntry, GuardedBackupRestoreOutcome, GuardedDeleteOutcome,
     GuardedRelocationOutcome, ListOptions, ListingStream, Metadata, MutationProof, ReadHandle,
-    RenameOptions, Result as VfsResult, StagingTag, UndoBackupTag, VPath, VfsProvider, WatchStream,
-    WriteHandle, WriteOptions,
+    RenameOptions, Result as VfsResult, StagingTag, UndoBackupTag, VPath, VfsError, VfsProvider,
+    WatchStream, WriteHandle, WriteOptions,
 };
 
 pub use faults::{Fault, FaultReport, FaultRule, HangGate, OpKind};
@@ -331,7 +331,147 @@ pub(crate) fn consult(
     }
 }
 
+struct SyncBinding<'a> {
+    fixture: &'a FakeVfs,
+    directory: VPath,
+    identity: helm_vfs::ObjectIdentity,
+    root_identity: helm_vfs::ObjectIdentity,
+}
+
+fn sync_identity(tree: &Tree, path: &VPath) -> VfsResult<helm_vfs::ObjectIdentity> {
+    tree.metadata_no_follow(path)?
+        .object_identity
+        .ok_or_else(|| changed_sync_path(path))
+}
+
+fn changed_sync_path(path: &VPath) -> VfsError {
+    VfsError::InvalidInput {
+        message: format!("{} changed after review", path.display()),
+    }
+}
+
+impl SyncBinding<'_> {
+    fn check_directory(&self, tree: &Tree) -> VfsResult<()> {
+        if sync_identity(tree, &self.directory)? != self.identity {
+            return Err(changed_sync_path(&self.directory));
+        }
+        Ok(())
+    }
+}
+
+impl helm_vfs::SyncDirectory for SyncBinding<'_> {
+    fn provider(&self) -> &dyn VfsProvider {
+        self.fixture
+    }
+    fn directory(&self) -> &VPath {
+        &self.directory
+    }
+    fn identity(&self) -> VfsResult<helm_vfs::ObjectIdentity> {
+        Ok(self.identity)
+    }
+    fn root_identity(&self) -> helm_vfs::ObjectIdentity {
+        self.root_identity
+    }
+
+    fn check_leaf(&self, path: &VPath) -> VfsResult<()> {
+        let tree = lock_or_recover(&self.fixture.tree);
+        self.check_directory(&tree)?;
+        if tree.metadata_no_follow(path)?.is_symlink() {
+            return Err(changed_sync_path(path));
+        }
+        Ok(())
+    }
+
+    fn stage_file(&self, path: &VPath, opts: WriteOptions) -> VfsResult<WriteHandle> {
+        self.fixture.check(OpKind::Write, path)?;
+        let mut tree = lock_or_recover(&self.fixture.tree);
+        self.check_directory(&tree)?;
+        let stage = tree.begin_write(path, opts.staging_tag, opts.no_replace)?;
+        let sink = StagedWriteSink::new(
+            Arc::clone(&self.fixture.tree),
+            Arc::clone(&self.fixture.faults),
+            path.clone(),
+            stage,
+        )
+        .with_sync_parent(self.directory.clone(), self.identity);
+        Ok(WriteHandle::new(Box::new(sink)))
+    }
+
+    fn read_file(&self, path: &VPath) -> VfsResult<(ReadHandle, helm_vfs::ObjectIdentity)> {
+        self.fixture.check(OpKind::Read, path)?;
+        let tree = lock_or_recover(&self.fixture.tree);
+        self.check_directory(&tree)?;
+        if tree.metadata_no_follow(path)?.file_type != helm_vfs::FileType::File {
+            return Err(changed_sync_path(path));
+        }
+        Ok((tree.open_read(path)?, sync_identity(&tree, path)?))
+    }
+
+    fn stash_file(
+        &self,
+        path: &VPath,
+        proof: &MutationProof,
+        tag: &UndoBackupTag,
+    ) -> VfsResult<()> {
+        self.fixture.check(OpKind::StashUndoBackup, path)?;
+        let mut tree = lock_or_recover(&self.fixture.tree);
+        self.check_directory(&tree)?;
+        if tree.metadata_no_follow(path)?.file_type != helm_vfs::FileType::File
+            || !tree.mutation_proof_matches(path, proof)?
+        {
+            return Err(changed_sync_path(path));
+        }
+        tree.stash_undo_backup(path, tag)
+    }
+
+    fn remove_empty(
+        &self,
+        path: &VPath,
+        identity: helm_vfs::ObjectIdentity,
+        _tag: &UndoBackupTag,
+    ) -> VfsResult<()> {
+        self.fixture.check(OpKind::Delete, path)?;
+        let mut tree = lock_or_recover(&self.fixture.tree);
+        self.check_directory(&tree)?;
+        if sync_identity(&tree, path)? != identity || !tree.metadata_no_follow(path)?.is_dir() {
+            return Err(changed_sync_path(path));
+        }
+        tree.delete(path, DeleteMode::Single)
+    }
+
+    fn create_directory(
+        &self,
+        path: &VPath,
+        _tag: &UndoBackupTag,
+    ) -> VfsResult<helm_vfs::ObjectIdentity> {
+        self.fixture.check(OpKind::Mkdir, path)?;
+        let mut tree = lock_or_recover(&self.fixture.tree);
+        self.check_directory(&tree)?;
+        tree.mkdir(path)?;
+        sync_identity(&tree, path)
+    }
+}
+
 impl VfsProvider for FakeVfs {
+    fn bind_sync_directory(
+        &self,
+        root: &VPath,
+        directory: &VPath,
+    ) -> VfsResult<Box<dyn helm_vfs::SyncDirectory + '_>> {
+        let tree = lock_or_recover(&self.tree);
+        Ok(Box::new(SyncBinding {
+            fixture: self,
+            directory: directory.clone(),
+            identity: sync_identity(&tree, directory)?,
+            root_identity: sync_identity(&tree, root)?,
+        }))
+    }
+
+    fn check_sync_boundary(&self, _root: &VPath, _path: &VPath) -> VfsResult<()> {
+        // This provider has one in-memory tree and no native mount points.
+        Ok(())
+    }
+
     fn kind(&self) -> helm_vfs::ProviderKind {
         self.provider_kind
     }

@@ -55,6 +55,7 @@ impl Workspace {
                 absolute,
                 relative,
                 provider,
+                mounts: self.mounts.clone(),
             })
         };
         let [left, right] = paths;

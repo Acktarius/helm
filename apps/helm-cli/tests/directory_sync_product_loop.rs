@@ -151,6 +151,7 @@ fn mirror_removes_reviewed_descendants_and_leaves_unscanned_directories() {
     let full_options = ["--asymmetric", "--skip", "keepers/nested/protected.txt"];
     let full = success(run(root, "compare", &full_options));
     assert_eq!(full["preview"]["delete_count"], 3);
+    assert_eq!(full["preview"]["permanent_delete_count"], 3);
     let _ = success(run(
         root,
         "apply",
@@ -164,4 +165,58 @@ fn mirror_removes_reviewed_descendants_and_leaves_unscanned_directories() {
     ));
     assert!(!root.join("right/orphans").exists());
     assert_eq!(fs::read(&protected).unwrap(), b"skip the child");
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_junction_blocks_mirror_approval_and_preserves_the_owned_fixture() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    fs::create_dir(root.join("left")).unwrap();
+    fs::create_dir(root.join("right")).unwrap();
+    let outside = root.join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("kept.txt"), b"junction target").unwrap();
+    fs::write(root.join("right/keeper.txt"), b"right fixture").unwrap();
+    let junction = root.join("left/junction");
+    let created = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", "New-Item -ItemType Junction -Path $env:HELM_SYNC_FIXTURE_LINK -Target $env:HELM_SYNC_FIXTURE_TARGET -ErrorAction Stop | Out-Null"])
+        .env("HELM_SYNC_FIXTURE_LINK", &junction)
+        .env("HELM_SYNC_FIXTURE_TARGET", &outside)
+        .output()
+        .unwrap();
+    assert!(
+        created.status.success(),
+        "{}",
+        String::from_utf8_lossy(&created.stderr)
+    );
+    let options = ["--asymmetric", "--by-content"];
+    let compared = success(run(root, "compare", &options));
+    let mut apply = options.to_vec();
+    apply.extend([
+        "--plan-digest",
+        compared["preview"]["plan_digest"].as_str().unwrap(),
+    ]);
+    let refused = run(root, "apply", &apply);
+    fs::remove_dir(&junction).unwrap();
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("complete, readable scan"));
+    let rows = compared["rows"].as_array().unwrap();
+    assert!(
+        rows.iter()
+            .any(|row| row["relative_path"] == "junction" && row["classification"] == "unreadable"),
+        "{compared}"
+    );
+    assert!(rows
+        .iter()
+        .all(|row| row["relative_path"] != "junction/kept.txt"));
+    assert_eq!(compared["preview"]["deletions_blocked"], true);
+    assert_eq!(
+        fs::read(outside.join("kept.txt")).unwrap(),
+        b"junction target"
+    );
+    assert_eq!(
+        fs::read(root.join("right/keeper.txt")).unwrap(),
+        b"right fixture"
+    );
 }

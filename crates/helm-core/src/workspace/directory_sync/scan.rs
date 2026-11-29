@@ -15,11 +15,18 @@ use helm_api::{
     SyncPlanStatus, SyncRow, SyncSetActionArgs, SyncStartArgs, SyncStatus, SyncWindowAnswer,
     MAX_SYNC_ENTRIES_PER_SIDE, MAX_SYNC_WINDOW_ROWS,
 };
-use helm_vfs::{FileType, ListOptions, Metadata, MountedProvider, VPath, VfsName, VfsProvider};
+use helm_vfs::{
+    FileType, ListOptions, Metadata, MountedProvider, ProviderKind, VPath, VfsError, VfsName,
+    VfsProvider,
+};
 
 use super::plan;
 
-use crate::{diff::hash_contents, name_filter::glob_match, TaggedEvent};
+use crate::{
+    diff::{hash_contents, hash_open_file},
+    name_filter::glob_match,
+    TaggedEvent,
+};
 
 const MAX_DEPTH: usize = 64;
 const MAX_PATH_BYTES: usize = 4096;
@@ -29,11 +36,28 @@ pub(super) struct Root {
     pub absolute: VPath,
     pub relative: VPath,
     pub provider: Arc<dyn VfsProvider + Send + Sync>,
+    pub mounts: MountedProvider,
 }
 
 impl Root {
     pub fn path(&self, relative: &str) -> VPath {
         append(&self.relative, relative)
+    }
+
+    pub fn sync_directory(
+        &self,
+        relative: &str,
+    ) -> helm_vfs::Result<Box<dyn helm_vfs::SyncDirectory + '_>> {
+        self.provider
+            .bind_sync_directory(&self.relative, &self.path(relative))
+    }
+
+    pub fn check_route(&self, relative: &str) -> Result<(), String> {
+        let path = append(&self.absolute, relative);
+        if let Some(ancestor) = self.mounts.descendant_mount_at(&self.absolute, &path) {
+            return Err(format!("Synchronization excludes mounted entry {ancestor}"));
+        }
+        Ok(())
     }
 }
 
@@ -595,6 +619,10 @@ fn walk(
             continue;
         }
         let directory = root.path(&path);
+        if let Err(error) = root.check_route(&path) {
+            mark_issue(&mut tree, &key, error);
+            continue;
+        }
         if caps.metadata_no_follow {
             match root.provider.metadata_no_follow(&directory) {
                 Ok(current) if current.is_dir() => {}
@@ -612,12 +640,30 @@ fn walk(
                 }
             }
         }
-        let mut list = match root.provider.list(
-            &directory,
-            ListOptions {
-                max_workers: Some(0),
-            },
-        ) {
+        let binding = match root.sync_directory(&path) {
+            Ok(binding) => Some(binding),
+            Err(VfsError::Unsupported { .. }) if root.provider.kind() == ProviderKind::Archive => {
+                None
+            }
+            Err(error) => {
+                mark_issue(&mut tree, &key, error.to_string());
+                continue;
+            }
+        };
+        let (provider, list_path) = binding
+            .as_ref()
+            .map_or((&*root.provider as &dyn VfsProvider, &directory), |bound| {
+                (bound.provider(), bound.directory())
+            });
+        let mut list = match match &binding {
+            Some(bound) => bound.list(),
+            None => provider.list(
+                list_path,
+                ListOptions {
+                    max_workers: Some(0),
+                },
+            ),
+        } {
             Ok(list) => list,
             Err(error) => {
                 mark_issue(&mut tree, &key, error.to_string());
@@ -666,23 +712,42 @@ fn walk(
                 name
             };
             let child_key = join_relative(&key, name);
+            let leaf = append(list_path, child.rsplit('/').next().unwrap_or(&child));
+            let boundary = root.check_route(&child).and_then(|()| {
+                binding
+                    .as_ref()
+                    .map_or(Ok(()), |bound| bound.check_leaf(&leaf))
+                    .map_err(|error| error.to_string())
+            });
             let is_dir = entry.metadata.is_dir();
+            let safe_to_descend = boundary.is_ok();
             let mut item = Observation {
                 path: child.clone(),
-                metadata: Some(entry.metadata),
-                issue: None,
+                metadata: safe_to_descend.then_some(entry.metadata),
+                issue: boundary.err(),
                 content: None,
             };
             if item.metadata.as_ref().is_some_and(Metadata::is_symlink) {
                 item.issue = Some("Symbolic links are excluded from synchronization".into());
-            } else if options.by_content && !is_dir {
-                match hash_contents(
-                    &*root.provider,
-                    &root.path(&child),
-                    item.metadata.as_ref().map_or(0, |m| m.size),
-                    &shared.cancel,
-                    &shared.bytes[side],
-                ) {
+            } else if safe_to_descend && options.by_content && !is_dir {
+                let expected = item.metadata.as_ref().map_or(0, |m| m.size);
+                let hash = if let Some(bound) = &binding {
+                    bound
+                        .read_file(&leaf)
+                        .map_err(|error| error.to_string())
+                        .and_then(|(handle, _)| {
+                            hash_open_file(handle, expected, &shared.cancel, &shared.bytes[side])
+                        })
+                } else {
+                    hash_contents(
+                        provider,
+                        &leaf,
+                        expected,
+                        &shared.cancel,
+                        &shared.bytes[side],
+                    )
+                };
+                match hash {
                     Ok((hash, size))
                         if item
                             .metadata
@@ -698,7 +763,7 @@ fn walk(
             match tree.entry(child_key.clone()) {
                 std::collections::btree_map::Entry::Vacant(slot) => {
                     slot.insert(item);
-                    if is_dir && options.subdirs {
+                    if is_dir && safe_to_descend && options.subdirs {
                         if depth == MAX_DEPTH {
                             return (tree, true);
                         }
@@ -710,6 +775,42 @@ fn walk(
                 }
             }
         }
+    }
+    for mount in root.mounts.nested_mount_points(&root.absolute) {
+        let relative = &mount.segments()[root.absolute.segments().len()..];
+        let Some(parts) = relative
+            .iter()
+            .map(|name| name.as_os_str().to_str())
+            .collect::<Option<Vec<_>>>()
+        else {
+            mark_issue(
+                &mut tree,
+                "",
+                "A descendant provider mount has an unrepresentable name".into(),
+            );
+            continue;
+        };
+        let path = parts.join("/");
+        let key = if fold {
+            path.to_lowercase()
+        } else {
+            path.clone()
+        };
+        if tree.contains_key(&key) {
+            continue;
+        }
+        if tree.len() > limit as usize {
+            return (tree, true);
+        }
+        tree.insert(
+            key,
+            Observation {
+                path,
+                metadata: None,
+                issue: Some(format!("Synchronization excludes mounted entry {mount}")),
+                content: None,
+            },
+        );
     }
     (tree, false)
 }

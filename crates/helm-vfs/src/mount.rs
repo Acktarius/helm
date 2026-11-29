@@ -389,6 +389,37 @@ impl MountedProvider {
         self.with_table(|table| table.resolve(path))
     }
 
+    /// Explicit descendant mounts, including overlays with no underlying entry.
+    pub fn nested_mount_points(&self, folder: &VPath) -> Vec<VPath> {
+        self.with_table(|table| {
+            table
+                .mounts
+                .iter()
+                .filter(|mount| {
+                    mount.at.segments().len() > folder.segments().len()
+                        && mount.at.segments().starts_with(folder.segments())
+                })
+                .map(|mount| mount.at.clone())
+                .collect()
+        })
+    }
+
+    /// Find an explicit provider boundary between the chosen root and a descendant.
+    pub fn descendant_mount_at(&self, root: &VPath, path: &VPath) -> Option<VPath> {
+        self.with_table(|table| {
+            table
+                .mounts
+                .iter()
+                .find(|mount| {
+                    let point = mount.at.segments();
+                    point.len() > root.segments().len()
+                        && point.starts_with(root.segments())
+                        && path.segments().starts_with(point)
+                })
+                .map(|mount| mount.at.clone())
+        })
+    }
+
     /// Whether a descendant can be routed differently from this folder.
     /// Folder-level proofs may be shared only when this is false. Callers
     /// must fence the routing revision around any proof they retain.

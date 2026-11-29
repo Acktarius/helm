@@ -207,7 +207,15 @@ fn wait(
             return Err(CliError::Msg("Unexpected synchronization result".into()));
         };
         if let Some(error) = answer.plan_error {
-            return Err(CliError::Msg(error));
+            let message = if answer.completed_jobs == 0 {
+                error
+            } else {
+                format!(
+                    "{} jobs completed before synchronization stopped. {error}",
+                    answer.completed_jobs
+                )
+            };
+            return Err(CliError::Msg(message));
         }
         if finished(&answer) {
             return Ok(answer);
@@ -246,6 +254,13 @@ fn format_window(answer: &SyncWindowAnswer) -> String {
             preview.known_bytes,
             preview.skipped_unreadable
         );
+        if preview.permanent_delete_count != 0 {
+            let _ = writeln!(
+                output,
+                "Permanently delete {} entries",
+                preview.permanent_delete_count
+            );
+        }
         if let Some(reason) = &preview.blocked_reason {
             let _ = writeln!(output, "{reason}");
         }

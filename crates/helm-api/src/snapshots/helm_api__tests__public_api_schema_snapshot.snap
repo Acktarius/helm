@@ -22830,6 +22830,13 @@ expression: rendered
           "format": "uint32",
           "minimum": 0.0
         },
+        "permanent_delete_count": {
+          "description": "Reviewed removals that cannot be recovered from provider trash.",
+          "default": 0,
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
         "plan_digest": {
           "type": "string"
         },
