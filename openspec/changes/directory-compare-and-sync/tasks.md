@@ -34,10 +34,14 @@
 
 - [x] 4.1 Regenerate desktop API types and build the side-by-side Diff overlay (text/hex, hunk navigation, options) and Synchronize Directories modal (filter buttons, direction overrides, explicit preview step); verify Vitest tests, contrast gate, row-motion gate, and `vite build`.
 
-  Windows Vitest exercised both rendered overlays, including hunk navigation, retry of the same hex window, cancellation, session replacement, a row override, and approval of the latest displayed digest. The full suite passed with a 20-second per-test timeout. Type checking, Vite build, contrast, and row-motion passed.
+  Windows Vitest exercised both rendered overlays, including hunk navigation, retry of the same hex window, cancellation, session replacement, a row override, and approval of the latest displayed digest. All 4,618 Vitest tests passed on the final layout with a 20-second per-test timeout. Type checking, Vite build, contrast, row-motion, icon-clamp, and text-fit passed.
 
   The Windows WebView2 run against the integrated safety revision opened both commands through the keyboard palette. Both text and hex columns fit the normal viewport, and Escape restored pane focus. The preview showed one copy and one permanent deletion. The disposable trees stayed unchanged before approval and contained the exact approved changes afterward. The Linux WebKitGTK Playwright spec was collected but was not run on Windows.
-- [ ] 4.2 Add TUI Diff screen and Synchronize Directories screen over the same core queries; verify `cargo test -p helm-tui`.
+- [x] 4.2 Add TUI Diff screen and Synchronize Directories screen over the same core queries; verify `cargo test -p helm-tui`.
 
-  The native Windows terminal fixture opened both screens through Commands, rendered aligned text and hex bytes, and restored browse mode on Escape. It copied exact bytes only after a fresh preview and approval. A second preview identified a permanent deletion and left the file intact when dismissed.
+  The native Windows terminal fixture opened both screens through Commands, rendered aligned text and hex bytes, and restored browse mode on Escape. It copied exact bytes only after a fresh preview and approval. A second preview identified a permanent deletion and left the file intact when dismissed. The full package passed on the staged rerun. An existing Favorites identity assertion failed once in the first full run and passed when retried alone.
 - [ ] 4.3 Update `docs/tc-migration.md`, `docs/user-guide.md`, and `docs/roadmap.md` (R6); verify workspace clippy, `cargo fmt --check`, and non-soak workspace tests pass.
+
+  The three guides are updated. Workspace Clippy passed with warnings denied. The Windows command-line length limit required splitting rustfmt by target, and every batch passed.
+
+  The staged native Windows non-soak run covered all nine workspace packages and all 460 non-soak integration targets. It recorded 6,617 passes, 18 failures, and 31 tests marked ignored by the harness across 60 batches. The eight CLI comparison and sync product tests passed. Older binaries reproduced the same-path retry, pane-chrome response, Favorites landing, empty-list selection, editor, and rename failures. The older CLI already emits the SFTP flags missing from the help snapshot, and the layering audit flags the existing SFTP provider call. Three Project Places cases passed on isolated retries. The remaining Favorites cancellation and preset cases failed their isolated retries and have no verified older result. The workspace test pass criterion stays open.
