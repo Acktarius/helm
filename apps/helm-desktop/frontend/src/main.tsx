@@ -153,6 +153,7 @@ import { FindBackgroundStatus } from "./overlays/FindBackgroundStatus";
 import { createWorkspaceFindController, FindOverlay } from "./overlays/FindOverlay";
 import { MultiRenameOverlay } from "./overlays/MultiRenameOverlay";
 import { ViewerOverlay } from "./overlays/ViewerOverlay";
+import { ComparisonOverlay } from "./overlays/ComparisonOverlay";
 import { QuickView } from "./overlays/QuickViewPane";
 import {
   isQuickViewEditableShortcut,
@@ -1365,6 +1366,7 @@ function App(props: AppProps) {
   // F3 viewer modal (phase-7-iii). Opened after `view.open` executes; closed
   // via dismissViewer (Esc / Close / re-F3) which also runs `view.close`.
   const [viewerOpen, setViewerOpen] = createSignal(false);
+  const [comparisonOpen, setComparisonOpen] = createSignal<{ kind: "diff" | "sync"; args?: Record<string, unknown> }>();
   // Alt+F7 find panel (phase-7-iii). Opened after `find.start` executes.
   // Every close route (Close, X, Escape, re-Alt+F7, jump, feed) hides it
   // without cancelling (workspace-find-redesign 4.1): ONE controller for the
@@ -4321,7 +4323,7 @@ function App(props: AppProps) {
       ?? document.querySelector<HTMLElement>(`.pane[data-side="${capturedSide}"] .tabstrip`)?.getBoundingClientRect() });
   }
 
-  function openShellOverlayFor(id: string, pane?: ExecutedPane, pickerArgs?: HotlistGoArgs) {
+  function openShellOverlayFor(id: string, pane?: ExecutedPane, pickerArgs?: HotlistGoArgs, comparisonArgs?: Record<string, unknown>) {
     routeExecutedShellOverlay(id, (target) => {
       if (target === "palette") setPaletteOpen(true);
       else if (target === "history") setHistoryOpen(true);
@@ -4342,6 +4344,7 @@ function App(props: AppProps) {
       } else if (target === "settings") setSettingsOpen(true);
       else if (target === "help") helpLifecycle.open();
       else if (target === "viewer") setViewerOpen(true);
+      else if (target === "diff" || target === "sync") setComparisonOpen({ kind: target, args: comparisonArgs });
       else if (target === "find") setFindOpen(true);
       else if (target === "multi-rename") setMultiRenameOpen(true);
       else if (target === "connections") setConnectionsOpen(true);
@@ -4519,7 +4522,7 @@ function App(props: AppProps) {
   function handleExecutedCommand(
     id: string,
     pane?: ExecutedPane,
-    options: { refresh?: boolean } = {},
+    options: { refresh?: boolean; comparisonArgs?: Record<string, unknown> } = {},
   ) {
     // Undo owns its status feedback; its job events refresh affected panes.
     if (isClipboardCommand(id) || id === "file.undo") return;
@@ -4570,6 +4573,10 @@ function App(props: AppProps) {
     if (id === "view.quick_toggle") {
       setQuickViewRevision(0);
       void refetch();
+      return;
+    }
+    if (id === "compare.files" || id === "sync.start") {
+      openShellOverlayFor(id, pane, undefined, options.comparisonArgs);
       return;
     }
     if (id === "panel.compare_dirs") {
@@ -5195,6 +5202,7 @@ function App(props: AppProps) {
     settingsMenuOpen: settingsMenuOpen(),
     helpHandoffActive: helpHandoffOpen(),
     viewerOpen: viewerOpen(),
+    comparisonOpen: comparisonOpen() != null,
     findOpen: findOpen(),
     multiRenameOpen: multiRenameOpen(),
     connectionsOpen: connectionsOpen(),
@@ -5266,8 +5274,8 @@ function App(props: AppProps) {
       isQuickViewPreviewFocused: (keyEvent) => isQuickViewPreviewFocusTarget(keyEvent.target),
       restoreQuickViewFocus: () => focusPaneRows(resolveActiveSide()),
       setPending,
-      onExecuted: (id, pane, _rows, folderOpen) => {
-        if (!folderOpen) { handleExecutedCommand(id, pane); return; }
+      onExecuted: (id, pane, _rows, folderOpen, comparisonArgs) => {
+        if (!folderOpen) { handleExecutedCommand(id, pane, { comparisonArgs }); return; }
         setFavoriteChordFailure(undefined);
         handleExecutedCommand(id, pane, { refresh: false });
         void finishFavoriteChordOpen(folderOpen, { refresh: refetch, focus: focusPaneRows,
@@ -6073,6 +6081,12 @@ function App(props: AppProps) {
           }}
         />
       </Show>
+      <Show keyed when={comparisonOpen()}>{(comparison) =>
+        <ComparisonOverlay kind={comparison.kind} startArgs={comparison.args} onClose={() => {
+          setComparisonOpen(undefined);
+          focusPaneRows(resolveActiveSide());
+        }} />
+      }</Show>
       <Show when={viewerOpen()}>
         <ViewerOverlay onClose={() => closeViewerOverlay()} />
       </Show>

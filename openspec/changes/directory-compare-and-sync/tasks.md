@@ -32,6 +32,8 @@
 
 ## 4. Desktop, TUI, and docs
 
-- [ ] 4.1 Regenerate desktop API types and build the side-by-side Diff overlay (text/hex, hunk navigation, options) and Synchronize Directories modal (filter buttons, direction overrides, explicit preview step); verify Vitest tests, contrast gate, row-motion gate, and `vite build`.
+- [x] 4.1 Regenerate desktop API types and build the side-by-side Diff overlay (text/hex, hunk navigation, options) and Synchronize Directories modal (filter buttons, direction overrides, explicit preview step); verify Vitest tests, contrast gate, row-motion gate, and `vite build`.
+
+  Windows Vitest exercised both rendered overlays, including hunk navigation, retry of the same hex window, cancellation, session replacement, a row override, and approval of the latest displayed digest. The full suite passed with a 20-second per-test timeout. Type checking, Vite build, contrast, and row-motion passed. The isolated Tauri Playwright spec was collected. Native webview execution requires the existing Linux WebKitGTK harness and remains unverified here.
 - [ ] 4.2 Add TUI Diff screen and Synchronize Directories screen over the same core queries; verify `cargo test -p helm-tui`.
 - [ ] 4.3 Update `docs/tc-migration.md`, `docs/user-guide.md`, and `docs/roadmap.md` (R6); verify workspace clippy, `cargo fmt --check`, and non-soak workspace tests pass.

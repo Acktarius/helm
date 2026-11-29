@@ -31,6 +31,7 @@ export interface OverlayChordState {
   /** F3 viewer modal (phase-7-iii). Workspace chords must not leak while
    *  it owns focus. Quick-view (Ctrl+Q) is a pane swap, not this flag. */
   viewerOpen: boolean;
+  comparisonOpen?: boolean;
   /** Alt+F7 find panel (phase-7-iii). Workspace chords must not leak while
    *  the form/results own focus. */
   findOpen: boolean;
@@ -79,6 +80,7 @@ export function shouldSuppressChords(state: OverlayChordState): boolean {
     state.settingsOpen ||
     state.confirmDeleteOpen ||
     state.viewerOpen ||
+    state.comparisonOpen === true ||
     state.findOpen ||
     state.multiRenameOpen ||
     state.connectionsOpen ||

@@ -4,6 +4,7 @@
  * what it cannot run and lifts recent / bound commands for an empty filter.
  */
 import { query } from "../api";
+import { isComparisonControl } from "./routing";
 import { execute } from "../coreCommandGateway";
 import type { CommandInfo, QueryResult } from "../generated/api";
 import { formatBindingsForIntro } from "../intro/registry";
@@ -37,7 +38,7 @@ export function resetPaletteRecent(): void {
  * in its own prompt (inline rename, name / pack / pattern dialogs).
  */
 export function paletteCanRun(command: CommandInfo): boolean {
-  if (command.internal) return false;
+  if (command.internal || isComparisonControl(command.id)) return false;
   if (!command.requires_arguments) return true;
   return requiresInlineRename(command.id) || requiresNamePrompt(command.id);
 }

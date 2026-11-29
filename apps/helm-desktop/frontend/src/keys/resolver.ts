@@ -13,7 +13,7 @@ import type { FavoriteRelocationHandoff } from "../overlays/favoriteRelocation";
 import type { ChordResolution, FolderOpenResult, HotlistGoArgs, QueryResult } from "../generated/api";
 import { requiresHotlistPicker, targetedFavoriteArgs, waitForFolderOpen } from "../overlays/hotlist";
 import { CoreError } from "../coreError";
-import { opensFindPanelWithoutExecute, opensQuickMenuWithoutExecute } from "../overlays/routing";
+import { isComparisonControl, opensFindPanelWithoutExecute, opensQuickMenuWithoutExecute } from "../overlays/routing";
 import {
   combinedCursorMovementCommand,
   cursorMovementDispatch,
@@ -89,7 +89,7 @@ interface HeldResolution {
 export type FeedOutcome =
   | { kind: "ignored" }
   | { kind: "pending"; sequence: readonly string[] }
-  | { kind: "executed"; id: string; pane?: ExecutedPane; rows?: number; folderOpen?: FolderOpenResult }
+  | { kind: "executed"; id: string; pane?: ExecutedPane; rows?: number; folderOpen?: FolderOpenResult; comparisonArgs?: Record<string, unknown> }
   /** mkdir / create — collect a name in the UI dialog before Execute. */
   | { kind: "needsName"; id: string }
   /**
@@ -316,6 +316,10 @@ export class ChordResolver {
     const bindingChord = (candidate ?? [...this.#sequence, chord]).join(", ");
     this.#sequence = [];
     const { id, args } = resolution.Command;
+    if (isComparisonControl(id)) {
+      delivery?.release();
+      return { kind: "failed", message: "Use the controls on the comparison screen." };
+    }
     if (shellAction !== undefined && await shellAction(id)) {
       delivery?.release();
       return { kind: "executed", id };
@@ -563,6 +567,7 @@ export class ChordResolver {
         ...(pane === undefined ? {} : { pane }),
         ...(rows === undefined ? {} : { rows }),
         ...(folderOpen ? { folderOpen } : {}),
+        ...((id === "compare.files" || id === "sync.start") && isRecord(args) ? { comparisonArgs: args } : {}),
       };
     } catch (err) {
       settlePreview?.(false);

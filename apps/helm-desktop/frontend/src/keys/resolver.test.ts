@@ -1376,3 +1376,15 @@ describe("find.start chord opens the panel without executing", () => {
     expect(executeMock).toHaveBeenCalledWith("find.start", { name: "*.log" }, "Alt+F7");
   });
 });
+
+it("opens comparison with binding options but refuses a direct sync approval chord", async () => {
+  const resolver = new ChordResolver();
+  const comparisonArgs = { by_content: true, asymmetric: true };
+  resolves({ Command: { id: "sync.start", args: comparisonArgs } });
+  expect(await resolver.feed(press("s", { altKey: true }))).toMatchObject({
+    kind: "executed", id: "sync.start", comparisonArgs,
+  });
+  resolves({ Command: { id: "sync.apply", args: { plan_digest: "already computed" } } });
+  expect(await resolver.feed(press("a", { altKey: true }))).toMatchObject({ kind: "failed" });
+  expect(executeMock).toHaveBeenCalledTimes(1);
+});

@@ -11,6 +11,11 @@
 
 import { requiresHotlistPicker } from "./hotlist";
 
+export function isComparisonControl(id: string): boolean {
+  return id === "sync.apply" || id === "sync.preview" || id === "sync.set_action" ||
+    id === "sync.cancel" || id === "compare.cancel";
+}
+
 export type ShellOverlayTarget =
   | "palette"
   | "history"
@@ -20,6 +25,8 @@ export type ShellOverlayTarget =
   | "settings"
   | "help"
   | "viewer"
+  | "diff"
+  | "sync"
   | "find"
   | "multi-rename"
   | "connections"
@@ -38,6 +45,8 @@ export function shellOverlayForCommand(id: string): ShellOverlayTarget | null {
   if (id === "ui.settings_open") return "settings";
   if (id === "ui.help_open") return "help";
   if (id === "view.open") return "viewer";
+  if (id === "compare.files") return "diff";
+  if (id === "sync.start") return "sync";
   if (id === "find.start") return "find";
   if (id === "file.multi_rename.preview") return "multi-rename";
   if (id === "connections.manager_open") return "connections";

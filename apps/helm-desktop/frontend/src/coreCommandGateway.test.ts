@@ -552,3 +552,28 @@ describe("CoreCommandGateway drag transfer", () => {
     ]);
   });
 });
+
+it("refuses to apply the same digest after another scan replaces its session", async () => {
+  let session = 12;
+  const digest = "same filesystem facts";
+  const sent: Command[] = [];
+  const gateway = new CoreCommandGateway(async command => {
+    sent.push(command);
+    session += 1;
+    return null;
+  }, async () => ({
+    SyncWindow: {
+      session, left: "/left", right: "/right", status: "ready", observed_entries: [1, 0],
+      bytes_read: [0, 0], unreadable: 0, total_rows: 1, offset: 0, rows: [],
+      plan_status: "previewed", completed_jobs: 0,
+      preview: { plan_digest: digest, copy_count: 1, overwrite_count: 0, delete_count: 0,
+        create_directories: 0, known_bytes: 4, skipped_unreadable: 0, deletions_blocked: false },
+    },
+  }));
+  const restart = gateway.execute("sync.start");
+  await expect(gateway.applyReviewedSync(12, digest)).rejects.toThrow("comparison changed");
+  await restart;
+  expect(sent).toEqual([{ Execute: { id: "sync.start" } }]);
+  await gateway.applyReviewedSync(session, digest);
+  expect(sent.at(-1)).toEqual({ Execute: { id: "sync.apply", args: { plan_digest: digest } } });
+});
