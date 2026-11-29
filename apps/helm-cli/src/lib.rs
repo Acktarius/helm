@@ -87,6 +87,7 @@ mod alias_paths;
 #[cfg(feature = "dev-fixtures")]
 mod dynamic_bench;
 mod dynamic_cli;
+mod file_diff;
 mod hotlist;
 mod project_places;
 #[cfg(feature = "dev-fixtures")]
@@ -1167,6 +1168,8 @@ pub enum Commands {
         #[arg(long, default_value_t = 50)]
         len: u32,
     },
+    /// Compare two files and print a bounded text or binary window.
+    Diff(file_diff::DiffArgs),
     /// Open a file in the internal viewer and print a bounded window
     /// (text lines, hex dump rows, or image metadata).
     #[command(visible_alias = "viewer")]
@@ -2173,6 +2176,10 @@ fn run_main_inner() -> Result<(), CliError> {
                 len,
             )?;
             print!("{out}");
+            Ok(())
+        }
+        Commands::Diff(args) => {
+            println!("{}", args.run()?.trim_end_matches('\n'));
             Ok(())
         }
         Commands::View {
@@ -4800,6 +4807,11 @@ pub fn run_watch_local(os_path: &Path, take: Option<u64>) -> Result<(), CliError
             }
             Some(Event::RecoveryChanged { generation }) => {
                 println!("RecoveryChanged generation={generation}");
+                io::stdout().flush()?;
+                printed += 1;
+            }
+            Some(Event::DiffChanged { session }) => {
+                println!("DiffChanged session={session}");
                 io::stdout().flush()?;
                 printed += 1;
             }

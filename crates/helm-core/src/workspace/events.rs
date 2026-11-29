@@ -105,6 +105,8 @@ pub enum TaggedEvent {
     /// so a consumer that missed it recovers by reading
     /// `Query::RecoverySnapshot` / `Query::RestoreSnapshot`.
     RecoveryChanged { generation: u64 },
+    /// Re-query the diff for progress, completion, or a loaded window.
+    DiffChanged { session: u64 },
     /// A pane's project status or revision changed. The revision matches
     /// [`crate::Workspace::project_places_state`]; the payload is the pane
     /// and that counter, never the project entries.
@@ -119,7 +121,8 @@ impl TaggedEvent {
             Self::Job { .. }
             | Self::LocationsChanged { .. }
             | Self::ConnectionAttemptsChanged { .. }
-            | Self::RecoveryChanged { .. } => None,
+            | Self::RecoveryChanged { .. }
+            | Self::DiffChanged { .. } => None,
             Self::ProjectPlacesChanged { pane, .. } => Some(*pane),
         }
     }
@@ -132,6 +135,7 @@ impl TaggedEvent {
             | Self::LocationsChanged { .. }
             | Self::ConnectionAttemptsChanged { .. }
             | Self::RecoveryChanged { .. }
+            | Self::DiffChanged { .. }
             | Self::ProjectPlacesChanged { .. } => None,
         }
     }
@@ -444,6 +448,9 @@ mod tests {
             TaggedEvent::LocationsChanged { generation }
             | TaggedEvent::ConnectionAttemptsChanged { generation }
             | TaggedEvent::RecoveryChanged { generation }
+            | TaggedEvent::DiffChanged {
+                session: generation,
+            }
             | TaggedEvent::ProjectPlacesChanged {
                 revision: generation,
                 ..

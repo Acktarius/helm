@@ -596,6 +596,8 @@ pub enum CoreError {
     /// active [`crate::ViewerSession`] on the workspace.
     #[error("no viewer session is active")]
     NoViewerSession,
+    #[error("no active file comparison")]
+    NoDiffSession,
     /// `Query::QuickView` while quick-view mode is disabled (distinct from
     /// [`Self::NoViewerSession`], which covers an enabled quick-view with no
     /// preview session — e.g. cursor on a directory).
@@ -1846,6 +1848,11 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             },
             Some(pattern.clone()),
             Some("fix the name regex and retry find.start"),
+        ),
+        CoreError::NoDiffSession => (
+            Kind::NoDiffSession,
+            None,
+            Some("open two files with compare.files first"),
         ),
         CoreError::NoViewerSession => (
             Kind::NoViewerSession,

@@ -1036,6 +1036,18 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
         .with_description(
             "Forgets the recently submitted find criteria; recording stays as set and the              current search and its results stay as they are.",
         ),
+        CommandMeta::new::<Option<helm_api::CompareFilesArgs>>(
+            CommandId::new("compare.files"),
+            "Compare Files by Content",
+            Category::File,
+            None,
+        ),
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("compare.cancel"),
+            "Cancel File Comparison",
+            Category::File,
+            None,
+        ),
         // --- Internal viewer (Phase 6) ---------------------------------
         CommandMeta::new::<ViewOpenArgs>(
             CommandId::new("view.open"),

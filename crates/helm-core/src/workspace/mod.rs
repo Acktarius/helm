@@ -78,6 +78,7 @@ mod favorite_capture_tests;
 mod favorite_health;
 #[cfg(test)]
 mod favorite_observation_tests;
+mod file_diff;
 mod health_settings;
 mod quick_search;
 pub use health_settings::{FavoriteHealthSettingsOutcome, PreparedFavoriteHealthSettings};
@@ -532,6 +533,9 @@ pub struct Workspace {
     find_time: find::FindTime,
     /// Active internal viewer session (`view.*`), if any.
     viewer_session: Option<ViewerSession>,
+    diff: Option<crate::diff::DiffSession>,
+    diff_session_id: u64,
+    retired_diff: Option<std::thread::JoinHandle<()>>,
     /// Window offset for `view.goto` / scripting queries (line or hex row).
     viewer_offset: u64,
     /// Quick-view overlay enabled (`view.quick_toggle`). Independent of
@@ -928,6 +932,9 @@ impl Workspace {
             find_session: None,
             find_time: find::FindTime::system(),
             viewer_session: None,
+            diff: None,
+            diff_session_id: 0,
+            retired_diff: None,
             viewer_offset: 0,
             quick_view_enabled: false,
             quick_view_session: None,

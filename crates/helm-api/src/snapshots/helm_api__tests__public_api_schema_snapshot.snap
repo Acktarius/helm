@@ -9,6 +9,7 @@ expression: rendered
   "type": "object",
   "required": [
     "command",
+    "compare_files_args",
     "cursor_to_args",
     "error",
     "event",
@@ -95,6 +96,9 @@ expression: rendered
   "properties": {
     "command": {
       "$ref": "#/definitions/Command"
+    },
+    "compare_files_args": {
+      "$ref": "#/definitions/CompareFilesArgs"
     },
     "cursor_to_args": {
       "$ref": "#/definitions/CursorToArgs"
@@ -1872,6 +1876,13 @@ expression: rendered
           "type": "string",
           "enum": [
             "NoViewerSession"
+          ]
+        },
+        {
+          "description": "A diff query or cancellation ran before a comparison was opened.",
+          "type": "string",
+          "enum": [
+            "NoDiffSession"
           ]
         },
         {
@@ -4154,6 +4165,48 @@ expression: rendered
         }
       }
     },
+    "CompareFilesArgs": {
+      "description": "Arguments to the registered `compare.files` command.",
+      "type": "object",
+      "properties": {
+        "ignore_case": {
+          "description": "Compare Unicode lowercase text.",
+          "default": false,
+          "type": "boolean"
+        },
+        "ignore_whitespace": {
+          "description": "Ignore Unicode whitespace within a line.",
+          "default": false,
+          "type": "boolean"
+        },
+        "left": {
+          "description": "Supply both paths, or omit both to use the workspace selection/cursors.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "right": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text_limit_bytes": {
+          "description": "Lower the default 32 MiB per-file text limit. Zero selects binary mode for nonempty files.",
+          "default": null,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        }
+      },
+      "additionalProperties": false
+    },
     "ConflictDecision": {
       "description": "What a caller answers a parked job with.\n\nDeliberately not [`ConflictPolicy`]: `Ask` is not an answer, and a type that could carry it would let a frontend resolve a parked job by parking it again.",
       "type": "string",
@@ -5178,6 +5231,315 @@ expression: rendered
         "utf8",
         "utf8-lossy"
       ]
+    },
+    "DiffBinaryReason": {
+      "description": "The reason comparison switched to binary mode.",
+      "type": "string",
+      "enum": [
+        "binary_content",
+        "text_size_limit",
+        "text_line_limit",
+        "text_work_limit"
+      ]
+    },
+    "DiffEncoding": {
+      "type": "string",
+      "enum": [
+        "utf8",
+        "utf8_bom",
+        "utf16_le",
+        "utf16_be"
+      ]
+    },
+    "DiffHexRow": {
+      "type": "object",
+      "required": [
+        "different_offsets",
+        "left",
+        "offset",
+        "right"
+      ],
+      "properties": {
+        "different_offsets": {
+          "description": "Absolute offsets, including bytes present on only one side.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0.0
+          }
+        },
+        "left": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint8",
+            "minimum": 0.0
+          }
+        },
+        "offset": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "right": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint8",
+            "minimum": 0.0
+          }
+        }
+      }
+    },
+    "DiffLine": {
+      "type": "object",
+      "required": [
+        "number",
+        "text"
+      ],
+      "properties": {
+        "number": {
+          "description": "One-based source line number.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "text": {
+          "type": "string"
+        }
+      }
+    },
+    "DiffMode": {
+      "type": "string",
+      "enum": [
+        "text",
+        "binary"
+      ]
+    },
+    "DiffRows": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "rows"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "text"
+              ]
+            },
+            "rows": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/DiffTextRow"
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "rows"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "binary"
+              ]
+            },
+            "rows": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/DiffHexRow"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "DiffStatus": {
+      "description": "Progress is retained even when the event stream is missed.",
+      "type": "string",
+      "enum": [
+        "comparing",
+        "ready",
+        "cancelled",
+        "failed"
+      ]
+    },
+    "DiffTextRow": {
+      "type": "object",
+      "properties": {
+        "hunk": {
+          "description": "Zero-based aligned row where this change hunk begins.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "left": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/DiffLine"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "right": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/DiffLine"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "DiffWindowAnswer": {
+      "type": "object",
+      "required": [
+        "bytes_read",
+        "left",
+        "right",
+        "session",
+        "status",
+        "window_pending"
+      ],
+      "properties": {
+        "binary_reason": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/DiffBinaryReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "bytes_read": {
+          "description": "Furthest byte reached per side. Restarting in binary mode preserves progress.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0.0
+          },
+          "maxItems": 2,
+          "minItems": 2
+        },
+        "different_bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "encodings": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/definitions/DiffEncoding"
+          },
+          "maxItems": 2,
+          "minItems": 2
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ApiError"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hunk_count": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "left": {
+          "type": "string"
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/DiffMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "next_hunk": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "previous_hunk": {
+          "description": "Closest hunk starts strictly before and after the requested offset.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "right": {
+          "type": "string"
+        },
+        "session": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "status": {
+          "$ref": "#/definitions/DiffStatus"
+        },
+        "total_rows": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "window": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/DiffRows"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "window_pending": {
+          "description": "A ready binary session can still be loading the requested window.",
+          "type": "boolean"
+        }
+      }
     },
     "DiscoveredKind": {
       "description": "Product-facing action classification for one LAN discovery candidate.",
@@ -6768,6 +7130,29 @@ expression: rendered
               ],
               "properties": {
                 "generation": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Diff progress, completion, or a binary window changed. Re-query the current session and ignore events from a superseded session.",
+          "type": "object",
+          "required": [
+            "DiffChanged"
+          ],
+          "properties": {
+            "DiffChanged": {
+              "type": "object",
+              "required": [
+                "session"
+              ],
+              "properties": {
+                "session": {
                   "type": "integer",
                   "format": "uint64",
                   "minimum": 0.0
@@ -18480,6 +18865,35 @@ expression: rendered
           "additionalProperties": false
         },
         {
+          "description": "Active file comparison. Offset is an aligned row in text mode or an absolute byte offset in binary mode. Length is bounded in both modes.",
+          "type": "object",
+          "required": [
+            "DiffWindow"
+          ],
+          "properties": {
+            "DiffWindow": {
+              "type": "object",
+              "required": [
+                "len",
+                "offset"
+              ],
+              "properties": {
+                "len": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0.0
+                },
+                "offset": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "Bounded window over the quick-view preview session (synced to the active cursor). Same answer shape as [`Self::View`] ([`QueryResult::View`]).\n\nRequires a live workspace. Refused with [`ApiErrorKind::QuickViewDisabled`] when quick-view mode is off; [`ApiErrorKind::NoViewerSession`] when enabled but no preview session exists (e.g. cursor on a directory).",
           "type": "object",
           "required": [
@@ -20015,6 +20429,19 @@ expression: rendered
                 "string",
                 "null"
               ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answers [`Query::DiffWindow`] with retained progress and bounded rows.",
+          "type": "object",
+          "required": [
+            "DiffWindow"
+          ],
+          "properties": {
+            "DiffWindow": {
+              "$ref": "#/definitions/DiffWindowAnswer"
             }
           },
           "additionalProperties": false

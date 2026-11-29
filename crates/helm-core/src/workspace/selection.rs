@@ -1937,6 +1937,7 @@ mod tests {
             | TaggedEvent::LocationsChanged { .. }
             | TaggedEvent::ConnectionAttemptsChanged { .. }
             | TaggedEvent::RecoveryChanged { .. }
+            | TaggedEvent::DiffChanged { .. }
             | TaggedEvent::ProjectPlacesChanged { .. } => false,
         };
         match poll_for_tagged_event(events, within, POLL_TICK, matches)? {
@@ -1948,6 +1949,7 @@ mod tests {
             | TaggedEvent::LocationsChanged { .. }
             | TaggedEvent::ConnectionAttemptsChanged { .. }
             | TaggedEvent::RecoveryChanged { .. }
+            | TaggedEvent::DiffChanged { .. }
             | TaggedEvent::ProjectPlacesChanged { .. } => None,
         }
     }

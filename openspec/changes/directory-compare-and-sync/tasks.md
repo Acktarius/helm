@@ -6,8 +6,13 @@
 
 ## 2. Stage 2 — Compare by Content (`DiffSession`)
 
-- [ ] 2.1 Implement streaming chunked byte-compare and bounded text line-diff engine in `helm-core` with cancellation, `ignore_whitespace`, `ignore_case`, and hunk indexing; verify with `cargo test -p helm-core diff` including large-binary streaming and hostile non-UTF-8 inputs.
-- [ ] 2.2 Wire `compare.files` command, `Query::DiffWindow`, and `helm-api` snapshots; verify `cargo test -p helm-api` and `helm-cli diff` end-to-end integration tests across local and archive files.
+- [x] 2.1 Implement streaming chunked byte-compare and bounded text line-diff engine in `helm-core` with cancellation, `ignore_whitespace`, `ignore_case`, and hunk indexing; verify with `cargo test -p helm-core diff` including large-binary streaming and hostile non-UTF-8 inputs.
+
+  The Windows core tests verified bounded reads over a 34 MiB binary fixture, exact offsets for an unequal tail, text encoding and work limits, cancellation during a blocked provider read, and retained progress after a read error.
+
+- [x] 2.2 Wire `compare.files` command, `Query::DiffWindow`, and `helm-api` snapshots; verify `cargo test -p helm-api` and `helm-cli diff` end-to-end integration tests across local and archive files.
+
+  The Windows product loop passed with `cargo test -p helm-cli --test file_diff_product_loop --jobs 2 -- --test-threads=2`. The executable returned aligned local text and hunk targets, applied whitespace and case options across a ZIP member and a local file, and reported exact binary offsets for changed and missing bytes. The API and command registry snapshots passed with updates disabled after regeneration. Desktop type generation and type checking passed.
 
 ## 3. Stage 3 — Synchronize Directories (`SyncSession`)
 

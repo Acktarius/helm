@@ -1058,6 +1058,13 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
             ws.clear_recent_searches()
         })?;
 
+    registry.attach_handler::<Option<helm_api::CompareFilesArgs>, _>(
+        CommandId::new("compare.files"),
+        |ws, args: Option<helm_api::CompareFilesArgs>| ws.compare_files(args.unwrap_or_default()),
+    )?;
+    registry.attach_handler::<NoArgs, _>(CommandId::new("compare.cancel"), |ws, _: NoArgs| {
+        ws.cancel_file_diff()
+    })?;
     registry.attach_handler::<ViewOpenArgs, _>(
         CommandId::new("view.open"),
         |ws, args: ViewOpenArgs| {

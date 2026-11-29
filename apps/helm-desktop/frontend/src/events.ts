@@ -125,6 +125,7 @@ export function routeCoreEvent(event: CoreEvent, handlers: CoreEventHandlers): v
     // listing views have no project observation to refresh here.
     return;
   }
+  if ("DiffChanged" in event) return;
   event satisfies never;
 }
 

@@ -4,6 +4,78 @@ expression: rendered
 ---
 [
   {
+    "id": "compare.cancel",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "binding_args_schema": null,
+    "bindings": []
+  },
+  {
+    "id": "compare.files",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "anyOf": [
+        {
+          "$ref": "#/definitions/CompareFilesArgs"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "definitions": {
+        "CompareFilesArgs": {
+          "additionalProperties": false,
+          "description": "Arguments to the registered `compare.files` command.",
+          "properties": {
+            "ignore_case": {
+              "default": false,
+              "description": "Compare Unicode lowercase text.",
+              "type": "boolean"
+            },
+            "ignore_whitespace": {
+              "default": false,
+              "description": "Ignore Unicode whitespace within a line.",
+              "type": "boolean"
+            },
+            "left": {
+              "default": null,
+              "description": "Supply both paths, or omit both to use the workspace selection/cursors.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "right": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "text_limit_bytes": {
+              "default": null,
+              "description": "Lower the default 32 MiB per-file text limit. Zero selects binary mode for nonempty files.",
+              "format": "uint32",
+              "minimum": 0.0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        }
+      },
+      "title": "Nullable_CompareFilesArgs"
+    },
+    "binding_args_schema": null,
+    "bindings": []
+  },
+  {
     "id": "connections.attempt.begin",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
