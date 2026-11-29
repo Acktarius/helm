@@ -158,7 +158,7 @@ export function ToolsSection() {
       if (picked) {
         if (target === "default") {
           editor.setDraft(picked);
-          scheduleValidation(picked);
+          await editor.submit();
         } else {
           setRuleEditorDraft(picked);
         }
@@ -226,8 +226,9 @@ export function ToolsSection() {
 
         <Show when={detectedEditors().length > 0}>
           <div class="settings-editor__detected" data-testid="tools-editor-detected">
+            <p class="appearance-choice__label">Default F4 editor</p>
             <p class="appearance-choice__help">
-              Quick select an installed editor (saves immediately):
+              Click an installed editor to set it as your default F4 editor immediately:
             </p>
             <div class="settings-editor__chips" role="group" aria-label="Detected editors">
               <button
@@ -326,10 +327,17 @@ export function ToolsSection() {
           </Show>
         </form>
 
-        <div class="settings-editor__rules" data-testid="tools-editor-rules">
-          <p class="appearance-choice__label">Editor overrides by file extension</p>
+        <details
+          class="settings-editor__rules"
+          data-testid="tools-editor-rules"
+          open={editorRules().length > 0}
+        >
+          <summary class="settings-editor__rules-summary">
+            Per-extension overrides
+            {editorRules().length > 0 ? ` (${editorRules().length})` : " (optional)"}
+          </summary>
           <p class="appearance-choice__help">
-            First matching rule wins when pressing F4; other files use the default editor above.
+            Use a different F4 editor for specific extensions (for example: rs, toml, md). First matching rule wins; all other files use the default F4 editor above.
           </p>
           <Show when={editorRules().length > 0}>
             <ul class="settings-editor__rule-list" data-testid="tools-editor-rule-list">
@@ -382,16 +390,16 @@ export function ToolsSection() {
             <Show when={detectedEditors().length > 0}>
               <select
                 class="find-overlay__select settings-editor__rule-preset"
-                aria-label="Pick a detected editor for this rule"
+                aria-label="Fill command from a detected editor"
                 data-testid="tools-editor-rule-preset"
                 disabled={savingRules()}
-                value=""
                 onChange={(e) => {
                   const chosen = e.currentTarget.value;
                   if (chosen) setRuleEditorDraft(chosen);
+                  e.currentTarget.value = "";
                 }}
               >
-                <option value="">Detected editor…</option>
+                <option value="">Fill detected…</option>
                 <For each={detectedEditors()}>
                   {(item) => <option value={item.command}>{item.name}</option>}
                 </For>
@@ -429,7 +437,7 @@ export function ToolsSection() {
               Add rule
             </button>
           </form>
-        </div>
+        </details>
 
         <hr class="settings-overlay__divider" />
 

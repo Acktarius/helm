@@ -8679,6 +8679,17 @@ img.row__icon {
   margin-top: var(--space-4);
 }
 
+.settings-editor__rules-summary {
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.settings-editor__rules[open] > .settings-editor__rules-summary {
+  margin-bottom: var(--space-1);
+}
+
 .settings-editor__rule-list {
   display: flex;
   flex-direction: column;
