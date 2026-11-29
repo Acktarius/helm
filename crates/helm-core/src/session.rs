@@ -533,6 +533,13 @@ impl DirectorySizeHandle {
     }
 }
 
+/// Serialized state for explicit background rescans on watchless sessions.
+#[derive(Default)]
+struct RescanState {
+    running: bool,
+    pending: bool,
+}
+
 /// State shared between a [`ListingSession`] handle and its worker thread(s).
 type ProjectPlacesWatchHook = Arc<dyn Fn(&VPath) + Send + Sync>;
 
@@ -541,6 +548,7 @@ struct Shared {
     initial_outcome: Arc<OnceLock<(u64, EnumerationTerminal)>>,
     table: Mutex<ListingTable>,
     identity_probes: Mutex<HashMap<(u64, EntryId, u64, u64), bool>>,
+    rescan_state: Mutex<RescanState>,
     /// A refresh keeps its cached table visible until this replacement is complete.
     refresh_entries: Mutex<Option<Vec<DirEntry>>>,
     cached_refresh: bool,
@@ -739,6 +747,7 @@ pub struct ListingSession {
     /// [`Query::ListWindow`]: helm_api::Query::ListWindow
     path: VPath,
     provider: std::sync::Weak<dyn VfsProvider + Send + Sync>,
+    watch_active: bool,
 }
 
 /// Bounded session-save intent. Slot stamps prevent deferred name lookup
@@ -839,6 +848,7 @@ fn new_shared_with_cache(cache: Option<ListingTable>) -> Arc<Shared> {
         initial_outcome: Arc::new(OnceLock::new()),
         table: Mutex::new(cache.unwrap_or_else(ListingTable::empty)),
         identity_probes: Mutex::new(HashMap::new()),
+        rescan_state: Mutex::new(RescanState::default()),
         refresh_entries: Mutex::new(cached_refresh.then(Vec::new)),
         cached_refresh,
         generation: AtomicU64::new(0),
@@ -976,6 +986,7 @@ impl ListingSession {
             shared,
             path,
             provider: provider_ref,
+            watch_active: false,
         })
     }
 
@@ -1079,6 +1090,7 @@ impl ListingSession {
             );
         });
 
+        let mut watch_active = false;
         if provider.capabilities().watch {
             if let Ok(watch_stream) = provider.watch(&path) {
                 // F77 diagnosis: clone the stream's diag (depth, peak)
@@ -1102,6 +1114,7 @@ impl ListingSession {
                         clock.as_ref(),
                     );
                 });
+                watch_active = true;
             }
             // `provider.watch` erroring is the same graceful degradation as
             // an unsupported capability: no worker, no error surfaced here.
@@ -1111,7 +1124,53 @@ impl ListingSession {
             shared,
             path,
             provider: provider_ref,
+            watch_active,
         })
+    }
+
+    /// Whether a live watch worker thread is feeding this session.
+    pub(crate) fn has_watch_worker(&self) -> bool {
+        self.watch_active
+    }
+
+    /// Whether an explicit background rescan is currently running.
+    pub(crate) fn has_pending_rescan(&self) -> bool {
+        lock_or_recover(&self.shared.rescan_state).running
+    }
+
+    /// Schedule one background in-place [`rescan`] for this session.
+    ///
+    /// Serialized per session: at most one rescan thread runs at a time, and
+    /// concurrent requests coalesce into a single follow-up pass so an older
+    /// listing can never overwrite a newer mutation.
+    pub(crate) fn request_rescan(&self) {
+        if self.shared.cancel.load(Ordering::SeqCst) {
+            return;
+        }
+        let Some(provider) = self.provider.upgrade() else {
+            return;
+        };
+        {
+            let mut state = lock_or_recover(&self.shared.rescan_state);
+            if state.running {
+                state.pending = true;
+                return;
+            }
+            state.running = true;
+            state.pending = false;
+        }
+        let shared = Arc::clone(&self.shared);
+        let path = self.path.clone();
+        let spawned = thread::Builder::new()
+            .name("helm-rescan".to_owned())
+            .spawn(move || {
+                rescan_worker_loop(&shared, provider.as_ref(), &path);
+            });
+        if spawned.is_err() {
+            let mut state = lock_or_recover(&self.shared.rescan_state);
+            state.running = false;
+            state.pending = false;
+        }
     }
 
     /// Subscribe to [`ListingUpdated`] notifications.
@@ -3303,6 +3362,39 @@ fn apply_watch_batch(
 /// it was. Either way, bumps the generation and emits a [`ListingUpdated`].
 ///
 /// [`EntryId`]: crate::EntryId
+fn rescan_worker_loop(
+    shared: &Arc<Shared>,
+    provider: &(dyn VfsProvider + Send + Sync),
+    watched_path: &VPath,
+) {
+    loop {
+        while !shared.complete.load(Ordering::SeqCst) {
+            if shared.cancel.load(Ordering::SeqCst) {
+                let mut state = lock_or_recover(&shared.rescan_state);
+                state.running = false;
+                state.pending = false;
+                return;
+            }
+            thread::sleep(WATCH_POLL_TICK);
+        }
+        if shared.cancel.load(Ordering::SeqCst) {
+            let mut state = lock_or_recover(&shared.rescan_state);
+            state.running = false;
+            state.pending = false;
+            return;
+        }
+        rescan(shared, provider, watched_path);
+        let mut state = lock_or_recover(&shared.rescan_state);
+        if state.pending && !shared.cancel.load(Ordering::SeqCst) {
+            state.pending = false;
+        } else {
+            state.running = false;
+            state.pending = false;
+            return;
+        }
+    }
+}
+
 fn rescan(shared: &Arc<Shared>, provider: &(dyn VfsProvider + Send + Sync), watched_path: &VPath) {
     #[cfg(test)]
     if shared.test_superseding_rescans.load(Ordering::SeqCst) {
@@ -3317,6 +3409,9 @@ fn rescan(shared: &Arc<Shared>, provider: &(dyn VfsProvider + Send + Sync), watc
                 .map(|entry| entry.map_err(CoreError::from))
                 .collect::<Result<Vec<_>>>()
         });
+    if shared.cancel.load(Ordering::SeqCst) {
+        return;
+    }
     match fresh {
         Ok(entries) => {
             let mut table = lock_or_recover(&shared.table);
@@ -6943,6 +7038,7 @@ mod cached_refresh_tests {
                 shared: new_shared(),
                 path: path.clone(),
                 provider: Arc::downgrade(&provider),
+                watch_active: false,
             };
             let empty = serde_json::to_value(session.query_window(0, 1)).expect("window");
             assert_eq!(
@@ -6994,6 +7090,7 @@ mod cached_refresh_tests {
             shared: new_shared(),
             path: path.clone(),
             provider: Arc::downgrade(&provider),
+            watch_active: false,
         };
         let entries = provider
             .list(&path, ListOptions::default())
@@ -7042,6 +7139,7 @@ mod cached_refresh_tests {
             shared,
             path,
             provider: Arc::downgrade(&provider),
+            watch_active: false,
         };
         let window = session.query_window(0, 10);
         assert!(!window.complete);
@@ -7152,6 +7250,7 @@ mod cached_refresh_tests {
             shared: Arc::clone(&shared),
             path,
             provider: Arc::downgrade(&erased),
+            watch_active: false,
         };
         drop(session);
         assert!(shared.cancel.load(Ordering::SeqCst));

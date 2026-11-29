@@ -3726,8 +3726,11 @@ fn wait_workspace_ready(ws: &mut Workspace, ctx: &DispatchContext) -> Result<(),
     let deadline = Instant::now() + SESSION_COMPLETE_TIMEOUT;
     let spin_until = Instant::now() + WAIT_SPIN_WINDOW;
     loop {
-        if all_tab_windows(ws, ctx)?.iter().all(|w| w.complete) {
-            return Ok(());
+        if all_tab_windows(ws, ctx)?.iter().all(|w| w.complete) && !ws.has_pending_rescans() {
+            ws.reconcile_completed_operations();
+            if !ws.has_pending_rescans() {
+                return Ok(());
+            }
         }
         if Instant::now() >= deadline {
             return Err(CliError::Msg(format!(

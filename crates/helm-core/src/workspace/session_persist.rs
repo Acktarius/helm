@@ -452,6 +452,7 @@ impl Workspace {
             multi_rename_preview: None,
             last_multi_rename_apply_job: None,
             operation_captures: Vec::new(),
+            watchless_rescan_cursor: 0,
             previous_selections: std::collections::HashMap::new(),
             pending_cursor_continuity: std::collections::HashMap::new(),
             closed_tabs: std::collections::VecDeque::new(),

@@ -1012,6 +1012,7 @@ impl Workspace {
     pub fn reconcile_completed_operations(&mut self) -> Vec<OperationReconciliation> {
         self.poll_missing_creations();
         self.resolve_pending_cursor_continuity();
+        self.rescan_watchless_tabs_for_settled_jobs();
         if self.operation_captures.is_empty() {
             return Vec::new();
         }
@@ -1042,6 +1043,56 @@ impl Workspace {
         }
         self.operation_captures = still_running;
         reports
+    }
+
+    /// Schedule an in-place background rescan for any open watchless file tab
+    /// (archives, SFTP, or watch-degraded directories) whose path was mutated
+    /// by a job that settled since the last watermark.
+    fn rescan_watchless_tabs_for_settled_jobs(&mut self) {
+        let Some(engine) = self.engine.as_ref() else {
+            return;
+        };
+        let cursor = engine.terminal_sequence_cursor();
+        if cursor <= self.watchless_rescan_cursor {
+            return;
+        }
+        let mut watchless: Vec<(PaneSide, usize, VPath, bool)> = Vec::new();
+        for side in [PaneSide::Left, PaneSide::Right] {
+            for (index, tab) in self.column(side).tabs().iter().enumerate() {
+                let Ok(file) = tab.file() else {
+                    continue;
+                };
+                if file.session().has_watch_worker() {
+                    continue;
+                }
+                let path = file.path().clone();
+                let include_descendants = self
+                    .mounts
+                    .resolve(&path)
+                    .is_ok_and(|(provider, _)| provider.kind() == helm_vfs::ProviderKind::Archive);
+                watchless.push((side, index, path, include_descendants));
+            }
+        }
+        let targets: Vec<helm_ops::MutationTarget<'_>> = watchless
+            .iter()
+            .map(
+                |(_, _, path, include_descendants)| helm_ops::MutationTarget {
+                    path,
+                    include_descendants: *include_descendants,
+                },
+            )
+            .collect();
+        let (matched, next_cursor) =
+            engine.settled_mutated_targets(self.watchless_rescan_cursor, &targets);
+        self.watchless_rescan_cursor = next_cursor;
+        for idx in matched {
+            let (side, tab_index, _, _) = &watchless[idx];
+            if let Some(tab) = self.column(*side).tab(*tab_index) {
+                if let Ok(file) = tab.file() {
+                    file.session().request_rescan();
+                }
+            }
+        }
     }
 
     /// The last completed operation's bounded outcome for `tab`, or `None`
@@ -2305,6 +2356,250 @@ mod tab_lifetime_tests {
         assert!(
             ws.previous_selections.contains_key(&kept),
             "the surviving tab keeps its own snapshot"
+        );
+    }
+
+    fn zip_fixture_bytes(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        use std::io::{Cursor, Write};
+        use zip::write::SimpleFileOptions;
+        use zip::{CompressionMethod, ZipWriter};
+
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut writer = ZipWriter::new(&mut cursor);
+            let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+            for (name, bytes) in entries {
+                writer.start_file(*name, opts).expect("start zip entry");
+                writer.write_all(bytes).expect("write zip bytes");
+            }
+            writer.finish().expect("finish zip");
+        }
+        cursor.into_inner()
+    }
+
+    fn wait_session_ready(session: &crate::session::ListingSession) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !session.is_complete() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "listing session did not complete"
+            );
+            std::thread::yield_now();
+        }
+    }
+
+    fn wait_rescan_done(ws: &mut Workspace) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while ws.has_pending_rescans() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "watchless rescan did not complete"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        ws.reconcile_completed_operations();
+    }
+
+    fn list_row_names(ws: &mut Workspace, tab: TabId) -> Vec<String> {
+        ws.query_list_window(tab, 0, 100)
+            .expect("query_list_window")
+            .rows
+            .into_iter()
+            .filter(|row| !row.is_parent)
+            .map(|row| row.name)
+            .collect()
+    }
+
+    #[test]
+    fn copy_into_and_delete_inside_zip_auto_refresh_without_manual_refresh() {
+        use helm_testkit::FakeVfs;
+        use helm_vfs::MountTable;
+        use std::time::{Duration, Instant};
+
+        let zip_bytes = zip_fixture_bytes(&[("alpha.txt", b"alpha"), ("beta.txt", b"beta")]);
+        let vfs = Arc::new(
+            FakeVfs::builder()
+                .dir("/work")
+                .dir("/out")
+                .file_with_content("/work/gamma.txt", b"gamma".to_vec())
+                .file_with_content("/work/bundle.zip", zip_bytes)
+                .build(),
+        );
+        let mut table = MountTable::new();
+        table.mount(
+            VPath::parse("/").expect("root"),
+            Arc::clone(&vfs) as Arc<dyn helm_vfs::VfsProvider + Send + Sync>,
+        );
+        let mut ws = Workspace::new(
+            table,
+            VPath::parse("/work").unwrap(),
+            VPath::parse("/work").unwrap(),
+        )
+        .expect("workspace");
+        let engine = Arc::new(helm_ops::Engine::new(
+            ws.vfs_provider(),
+            ws.job_event_sink(),
+        ));
+        ws.attach_engine(Arc::clone(&engine));
+
+        let left_tab = ws.column(PaneSide::Left).active().id();
+        let right_tab = ws.column(PaneSide::Right).active().id();
+        wait_session_ready(ws.find_tab(left_tab).unwrap().file().unwrap().session());
+        wait_session_ready(ws.find_tab(right_tab).unwrap().file().unwrap().session());
+
+        // Enter bundle.zip in the right pane so it mounts ZipArchiveProvider (watch: false).
+        ws.set_active_side(PaneSide::Right);
+        let right_names = list_row_names(&mut ws, right_tab);
+        let zip_idx = right_names
+            .iter()
+            .position(|name| name == "bundle.zip")
+            .expect("bundle.zip listed");
+        ws.cursor_to((zip_idx + 1) as u64)
+            .expect("cursor onto bundle.zip");
+        ws.enter().expect("enter bundle.zip");
+        wait_session_ready(ws.find_tab(right_tab).unwrap().file().unwrap().session());
+        assert_eq!(
+            list_row_names(&mut ws, right_tab),
+            vec!["alpha.txt", "beta.txt"]
+        );
+        assert!(
+            !ws.find_tab(right_tab)
+                .unwrap()
+                .file()
+                .unwrap()
+                .session()
+                .has_watch_worker(),
+            "zip archive session must have no watch worker"
+        );
+
+        let rx = ws.subscribe();
+
+        // 1. Copy an unmarked file from Left (/work/gamma.txt) into Right (/work/bundle.zip).
+        ws.set_active_side(PaneSide::Left);
+        let copy_job = engine
+            .submit(helm_ops::JobSpec::new(
+                helm_ops::JobRequest::Copy {
+                    sources: vec![VPath::parse("/work/gamma.txt").unwrap()],
+                    destination: VPath::parse("/work/bundle.zip").unwrap(),
+                },
+                helm_ops::ConflictPolicy::Fail,
+            ))
+            .expect("submit copy into zip");
+        assert_eq!(engine.wait(copy_job), Some(JobState::Completed));
+
+        let gen_before_copy = ws
+            .find_tab(right_tab)
+            .unwrap()
+            .file()
+            .unwrap()
+            .session()
+            .generation();
+        ws.reconcile_completed_operations();
+        wait_rescan_done(&mut ws);
+
+        assert_eq!(
+            list_row_names(&mut ws, right_tab),
+            vec!["alpha.txt", "beta.txt", "gamma.txt"],
+            "copied file must appear in the open zip pane without manual refresh"
+        );
+        let gen_after_copy = ws
+            .find_tab(right_tab)
+            .unwrap()
+            .file()
+            .unwrap()
+            .session()
+            .generation();
+        assert!(
+            gen_after_copy > gen_before_copy,
+            "rescan must bump the zip session generation"
+        );
+        let mut saw_right_invalidation = false;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            match rx.try_recv() {
+                Some(crate::TaggedEvent::Listing {
+                    tab,
+                    event: crate::WorkspaceEvent::Listing(updated),
+                    ..
+                }) if tab == right_tab && updated.generation >= gen_after_copy => {
+                    saw_right_invalidation = true;
+                    break;
+                }
+                Some(_) => continue,
+                None => std::thread::sleep(Duration::from_millis(5)),
+            }
+        }
+        assert!(
+            saw_right_invalidation,
+            "zip rescan must emit a Listing invalidation event for the open zip tab"
+        );
+
+        // 2. Delete alpha.txt inside /work/bundle.zip while cursor is on alpha.txt.
+        ws.set_active_side(PaneSide::Right);
+        // Index 0 is synthetic parent `..`, index 1 is `alpha.txt`.
+        ws.cursor_to(1).expect("cursor onto alpha.txt");
+        let registry = crate::build_registry().expect("registry");
+        registry
+            .dispatch(
+                &mut ws,
+                "file.delete_permanent",
+                serde_json::json!({"confirmed": true}),
+            )
+            .expect("delete alpha.txt inside zip");
+        let delete_job = engine
+            .jobs()
+            .into_iter()
+            .map(|j| j.id)
+            .max()
+            .expect("delete job id");
+        assert_eq!(engine.wait(delete_job), Some(JobState::Completed));
+
+        ws.reconcile_completed_operations();
+        wait_rescan_done(&mut ws);
+
+        assert_eq!(
+            list_row_names(&mut ws, right_tab),
+            vec!["beta.txt", "gamma.txt"],
+            "deleted file must vanish from the open zip pane without manual refresh"
+        );
+        assert_eq!(
+            ws.cursor_path().expect("cursor landed").display(),
+            "/work/bundle.zip/beta.txt",
+            "cursor continuity must settle onto the nearest surviving zip entry"
+        );
+
+        // 3. Copying OUT of the zip into /out must NOT spuriously rescan the zip tab.
+        let gen_before_extract = ws
+            .find_tab(right_tab)
+            .unwrap()
+            .file()
+            .unwrap()
+            .session()
+            .generation();
+        let extract_job = engine
+            .submit(helm_ops::JobSpec::new(
+                helm_ops::JobRequest::Copy {
+                    sources: vec![VPath::parse("/work/bundle.zip/beta.txt").unwrap()],
+                    destination: VPath::parse("/out").unwrap(),
+                },
+                helm_ops::ConflictPolicy::Fail,
+            ))
+            .expect("submit extract from zip");
+        assert_eq!(engine.wait(extract_job), Some(JobState::Completed));
+
+        ws.reconcile_completed_operations();
+        assert!(
+            !ws.has_pending_rescans(),
+            "read-only copy out of zip must not trigger a rescan of the zip tab"
+        );
+        assert_eq!(
+            ws.find_tab(right_tab)
+                .unwrap()
+                .file()
+                .unwrap()
+                .session()
+                .generation(),
+            gen_before_extract
         );
     }
 }

@@ -856,6 +856,143 @@ pub struct JobEvent {
     pub generation: u64,
 }
 
+/// One directory path to test against newly settled job mutations.
+#[derive(Debug, Clone, Copy)]
+pub struct MutationTarget<'a> {
+    pub path: &'a helm_vfs::VPath,
+    /// When `true`, mutations deeper beneath `path` also match (used for
+    /// archive mounts where nested members synthesize or remove implied parent
+    /// directories).
+    pub include_descendants: bool,
+}
+
+fn entry_segments_affect_target(entry: &[helm_vfs::VfsName], target: MutationTarget<'_>) -> bool {
+    let t = target.path.segments();
+    // Target is the mutated entry itself or inside a mutated ancestor entry.
+    if entry == t || (!entry.is_empty() && t.starts_with(entry)) {
+        return true;
+    }
+    // Mutated entry is a direct child of target.
+    if entry.len() == t.len() + 1 && entry.starts_with(t) {
+        return true;
+    }
+    // Archive listings synthesize implied parent directories from deeper paths.
+    target.include_descendants && entry.starts_with(t)
+}
+
+fn entry_affects_target(entry: &helm_vfs::VPath, target: MutationTarget<'_>) -> bool {
+    entry_segments_affect_target(entry.segments(), target)
+}
+
+fn dir_affects_target(dir: &helm_vfs::VPath, target: MutationTarget<'_>) -> bool {
+    let d = dir.segments();
+    let t = target.path.segments();
+    d == t || (target.include_descendants && d.starts_with(t))
+}
+
+fn child_segments_affect_target(
+    parent: &helm_vfs::VPath,
+    names: &[helm_vfs::VfsName],
+    target: MutationTarget<'_>,
+) -> bool {
+    let p = parent.segments();
+    let t = target.path.segments();
+    if t.len() <= p.len() || !t.starts_with(p) {
+        return false;
+    }
+    let child = &t[p.len()];
+    names.iter().any(|name| name == child)
+}
+
+fn record_may_mutate_target(record: &JobRecord, target: MutationTarget<'_>) -> bool {
+    use crate::{ItemAction, JobRequest, ReversePlanItem};
+
+    let request_mutates = match &record.spec.request {
+        JobRequest::TransferChildren {
+            operation,
+            parent,
+            names,
+            destination,
+        } => {
+            dir_affects_target(destination, target)
+                || (*operation == helm_api::TransferOperation::Move
+                    && (dir_affects_target(parent, target)
+                        || child_segments_affect_target(parent, names, target)))
+        }
+        JobRequest::Copy { destination, .. } => dir_affects_target(destination, target),
+        JobRequest::Move {
+            sources,
+            destination,
+        } => {
+            dir_affects_target(destination, target)
+                || sources
+                    .iter()
+                    .any(|source| entry_affects_target(source, target))
+        }
+        JobRequest::CopyTo { target: dest, .. }
+        | JobRequest::Pack {
+            destination: dest, ..
+        } => entry_affects_target(dest, target),
+        JobRequest::MoveTo {
+            source: from,
+            target: to,
+        }
+        | JobRequest::Rename { from, to } => {
+            entry_affects_target(from, target) || entry_affects_target(to, target)
+        }
+        JobRequest::Delete { targets, .. } | JobRequest::Trash { targets } => targets
+            .iter()
+            .any(|path| entry_affects_target(path, target)),
+        JobRequest::MultiRename { pairs } => pairs.iter().any(|(from, to)| {
+            entry_affects_target(from, target) || entry_affects_target(to, target)
+        }),
+        JobRequest::Mkdir { path } | JobRequest::CreateFile { path } => {
+            entry_affects_target(path, target)
+        }
+        JobRequest::MkdirAll { path, levels } => {
+            let segs = path.segments();
+            let count = (*levels as usize).clamp(1, segs.len().max(1));
+            let start = segs.len().saturating_sub(count);
+            (start..segs.len()).any(|idx| entry_segments_affect_target(&segs[..=idx], target))
+        }
+        JobRequest::Undo { .. } => record.reverse_items.as_ref().is_none_or(|items| {
+            items.iter().any(|item| match item {
+                ReversePlanItem::RemoveCreated { target: effect, .. } => {
+                    entry_affects_target(effect.path(), target)
+                }
+                ReversePlanItem::Relocate {
+                    source,
+                    destination,
+                    ..
+                } => {
+                    entry_affects_target(source.path(), target)
+                        || entry_affects_target(destination.path(), target)
+                }
+                ReversePlanItem::RestoreReplaced {
+                    target: effect,
+                    backup,
+                    ..
+                } => {
+                    entry_affects_target(effect.path(), target)
+                        || entry_affects_target(backup.destination().path(), target)
+                }
+                ReversePlanItem::RestoreTrashed { original, .. } => {
+                    entry_affects_target(original.path(), target)
+                }
+            })
+        }),
+    };
+
+    request_mutates
+        || record.items.iter().any(|item| {
+            entry_affects_target(item.target(), target)
+                || (item.action() == ItemAction::MoveEntry
+                    && item
+                        .source()
+                        .is_some_and(|source| entry_affects_target(source, target)))
+        })
+}
+
 /// Semantic undo facts captured from items that actually mutated storage.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct JobUndoFacts {
@@ -2781,7 +2918,7 @@ impl Shared {
             self.order_generation.fetch_add(1, Ordering::Relaxed);
         }
         if group == ActiveGroup::Terminal && record.terminal_sequence.is_none() {
-            record.terminal_sequence = Some(self.next_terminal_seq.fetch_add(1, Ordering::Relaxed));
+            record.terminal_sequence = Some(self.next_terminal_seq.fetch_add(1, Ordering::Release));
             record.finish_time = Some(self.clock.wall_now());
         }
     }
@@ -4396,6 +4533,58 @@ impl Engine {
                 }))
             .then_some(JobId::new(*id))
         })
+    }
+
+    /// Current monotonic terminal-settlement watermark.
+    ///
+    /// Callers snapshot this once when attaching to an engine, then pass it to
+    /// [`Self::settled_mutated_targets`] so only newly settled jobs are tested.
+    pub fn terminal_sequence_cursor(&self) -> u64 {
+        self.shared.next_terminal_seq.load(Ordering::Acquire)
+    }
+
+    /// Indices into `targets` whose listings may have been mutated by jobs that
+    /// settled since `since`, paired with the new watermark for the next call.
+    ///
+    /// Fast-paths without taking the jobs lock when no job settled since
+    /// `since` or when `targets` is empty (advancing the watermark either way).
+    pub fn settled_mutated_targets(
+        &self,
+        since: u64,
+        targets: &[MutationTarget<'_>],
+    ) -> (Vec<usize>, u64) {
+        let current = self.shared.next_terminal_seq.load(Ordering::Acquire);
+        if current <= since {
+            return (Vec::new(), since);
+        }
+        if targets.is_empty() {
+            return (Vec::new(), current);
+        }
+        let jobs = lock(&self.shared.jobs);
+        let end = self.shared.next_terminal_seq.load(Ordering::Acquire);
+        let mut matched = vec![false; targets.len()];
+        for record in jobs.values() {
+            let Some(seq) = record.terminal_sequence else {
+                continue;
+            };
+            if seq < since || seq >= end {
+                continue;
+            }
+            for (idx, target) in targets.iter().enumerate() {
+                if !matched[idx] && record_may_mutate_target(record, *target) {
+                    matched[idx] = true;
+                }
+            }
+            if matched.iter().all(|&m| m) {
+                break;
+            }
+        }
+        let indices = matched
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, m)| m.then_some(i))
+            .collect();
+        (indices, end)
     }
 
     /// Whether `id`'s terminal issues still need a look in this engine
@@ -8160,5 +8349,116 @@ mod phase3_skip_boundary_tests {
             1,
             "only the initial scan can inspect the final target"
         );
+    }
+
+    #[test]
+    fn settled_mutated_targets_tracks_copy_delete_and_archive_descendants() {
+        let vfs = Arc::new(
+            FakeVfs::builder()
+                .dir("/src")
+                .dir("/dst")
+                .dir("/dst/archive.zip")
+                .dir("/dst/archive.zip/sub")
+                .dir("/other")
+                .file_with_content("/src/a.txt", b"hello".to_vec())
+                .file_with_content("/src/b.txt", b"world".to_vec())
+                .file_with_content("/dst/archive.zip/sub/old.txt", b"old".to_vec())
+                .build(),
+        );
+        let engine = Engine::new(vfs, |_| {});
+        let cursor = engine.terminal_sequence_cursor();
+
+        // Copy /src/a.txt -> /dst/archive.zip
+        let copy_job = engine
+            .submit(JobSpec::new(
+                JobRequest::Copy {
+                    sources: vec![vp("/src/a.txt")],
+                    destination: vp("/dst/archive.zip"),
+                },
+                ConflictPolicy::Fail,
+            ))
+            .expect("submit copy");
+        assert_eq!(engine.wait(copy_job), Some(JobState::Completed));
+
+        let src_path = vp("/src");
+        let dst_path = vp("/dst");
+        let archive_path = vp("/dst/archive.zip");
+        let other_path = vp("/other");
+        let targets = [
+            MutationTarget {
+                path: &src_path,
+                include_descendants: false,
+            },
+            MutationTarget {
+                path: &dst_path,
+                include_descendants: false,
+            },
+            MutationTarget {
+                path: &archive_path,
+                include_descendants: true,
+            },
+            MutationTarget {
+                path: &other_path,
+                include_descendants: false,
+            },
+        ];
+        let (matched, cursor) = engine.settled_mutated_targets(cursor, &targets);
+        assert_eq!(
+            matched,
+            vec![2],
+            "copy must match destination archive only, never read-only source or parent dir"
+        );
+
+        // Watermark advanced: calling again with no new settled jobs matches nothing.
+        let (again, cursor) = engine.settled_mutated_targets(cursor, &targets);
+        assert!(again.is_empty());
+
+        // Copy into parent /dst must NOT spuriously match nested /dst/archive.zip.
+        let sibling_copy = engine
+            .submit(JobSpec::new(
+                JobRequest::Copy {
+                    sources: vec![vp("/src/b.txt")],
+                    destination: vp("/dst"),
+                },
+                ConflictPolicy::Fail,
+            ))
+            .expect("submit sibling copy");
+        assert_eq!(engine.wait(sibling_copy), Some(JobState::Completed));
+        let (matched, cursor) = engine.settled_mutated_targets(cursor, &targets);
+        assert_eq!(
+            matched,
+            vec![1],
+            "copying b.txt into /dst must match /dst only, not /dst/archive.zip"
+        );
+
+        // Delete inside /dst/archive.zip/sub matches both /dst/archive.zip/sub and archive root
+        // (include_descendants: true), but not a non-archive ancestor with include_descendants: false.
+        let delete_job = engine
+            .submit(JobSpec::new(
+                JobRequest::Delete {
+                    targets: vec![vp("/dst/archive.zip/sub/old.txt")],
+                    recursive: false,
+                },
+                ConflictPolicy::Fail,
+            ))
+            .expect("submit delete");
+        assert_eq!(engine.wait(delete_job), Some(JobState::Completed));
+        let sub_path = vp("/dst/archive.zip/sub");
+        let delete_targets = [
+            MutationTarget {
+                path: &dst_path,
+                include_descendants: false,
+            },
+            MutationTarget {
+                path: &archive_path,
+                include_descendants: true,
+            },
+            MutationTarget {
+                path: &sub_path,
+                include_descendants: true,
+            },
+        ];
+        let (matched, _cursor) = engine.settled_mutated_targets(cursor, &delete_targets);
+        assert_eq!(matched, vec![1, 2]);
     }
 }

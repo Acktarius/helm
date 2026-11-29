@@ -510,3 +510,54 @@ fn phase4_real_cli_follows_rename_and_new_folder_after_watch_arrival() {
     assert!(child.wait().expect("CLI exited").success());
     reader.join().expect("stdout reader");
 }
+
+#[test]
+fn copy_into_and_delete_inside_zip_become_visible_without_manual_refresh() {
+    let dir = two_directories();
+    let stdout = run_ok(
+        dir.path(),
+        &format!(
+            "{PANES_APART}\
+             exec select.pattern {{\"pattern\":\"*.txt\"}}\n\
+             exec file.pack {{\"name\":\"bundle.zip\"}}\n\
+             exec panel.switch\n\
+             exec nav.refresh\n\
+             exec cursor.to {{\"index\":1}}\n\
+             exec nav.enter\n\
+             exec panel.switch\n\
+             exec select.clear\n\
+             exec cursor.to {{\"index\":3}}\n\
+             exec file.copy\n\
+             query window left\n\
+             exec panel.switch\n\
+             exec cursor.to {{\"index\":1}}\n\
+             exec file.delete_permanent {{\"confirmed\":true}}\n\
+             query window left\n"
+        ),
+    );
+
+    let mut windows: Vec<Vec<&str>> = Vec::new();
+    let mut current: Vec<&str> = Vec::new();
+    for line in stdout.lines() {
+        if line.contains('\t') {
+            current.push(line.split('\t').next().unwrap_or(line));
+        } else if !current.is_empty() {
+            windows.push(std::mem::take(&mut current));
+        }
+    }
+    if !current.is_empty() {
+        windows.push(current);
+    }
+
+    assert_eq!(windows.len(), 2, "expected two window dumps, got {stdout}");
+    assert_eq!(
+        windows[0],
+        vec!["..", "alpha.txt", "beta.txt", "gamma.log"],
+        "copied file must appear in the zip pane without manual nav.refresh"
+    );
+    assert_eq!(
+        windows[1],
+        vec!["..", "beta.txt", "gamma.log"],
+        "deleted file must vanish from the zip pane without manual nav.refresh"
+    );
+}

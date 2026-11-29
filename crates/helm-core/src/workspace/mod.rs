@@ -579,6 +579,9 @@ pub struct Workspace {
     /// kept, why it lives here rather than on the wire, and how it is
     /// bounded.
     operation_captures: Vec<reconcile::CapturedOperation>,
+    /// Engine terminal-sequence watermark already reflected into watchless tabs
+    /// (archives, SFTP, or watch-degraded folders).
+    watchless_rescan_cursor: u64,
     /// The one previous completed-copy selection each tab remembers, keyed
     /// by [`helm_api::TabId`] — see [`reconcile::PreviousSelection`] for what
     /// is kept and [`Workspace::restore_previous_selection`] for how it is
@@ -937,6 +940,7 @@ impl Workspace {
             multi_rename_preview: None,
             last_multi_rename_apply_job: None,
             operation_captures: Vec::new(),
+            watchless_rescan_cursor: 0,
             previous_selections: HashMap::new(),
             pending_cursor_continuity: HashMap::new(),
             closed_tabs: std::collections::VecDeque::new(),
@@ -1185,7 +1189,18 @@ impl Workspace {
     /// `helm-cli`'s queue subcommands and the workspace's `file.*` commands
     /// are two callers of one queue.
     pub fn attach_engine(&mut self, engine: std::sync::Arc<helm_ops::Engine>) {
+        self.watchless_rescan_cursor = engine.terminal_sequence_cursor();
         self.engine = Some(engine);
+    }
+
+    /// Whether any open file tab has a background rescan still in flight.
+    pub fn has_pending_rescans(&self) -> bool {
+        [PaneSide::Left, PaneSide::Right].into_iter().any(|side| {
+            self.column(side).tabs().iter().any(|tab| {
+                tab.file()
+                    .is_ok_and(|file| file.session().has_pending_rescan())
+            })
+        })
     }
 
     /// A sink that republishes an engine's events onto this workspace's bus.
