@@ -1,0 +1,157 @@
+//! Directory comparison and synchronization contracts.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::VPathRepr;
+
+pub const MAX_SYNC_WINDOW_ROWS: u32 = 256;
+pub const MAX_SYNC_ENTRIES_PER_SIDE: u32 = 125_000;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct SyncStartArgs {
+    /// Supply both roots, or omit both to use the current pane roots.
+    pub left: Option<VPathRepr>,
+    pub right: Option<VPathRepr>,
+    pub subdirs: bool,
+    pub by_content: bool,
+    pub ignore_date: bool,
+    pub asymmetric: bool,
+    pub timestamp_tolerance_secs: u64,
+    /// Whole-basename wildcard. Directories are traversed independently of the filter.
+    pub filter: Option<String>,
+    /// Lower the per-side maximum. Filtered observations also count against it.
+    pub entry_limit: Option<u32>,
+}
+
+impl Default for SyncStartArgs {
+    fn default() -> Self {
+        Self {
+            left: None,
+            right: None,
+            subdirs: true,
+            by_content: false,
+            ignore_date: false,
+            asymmetric: false,
+            timestamp_tolerance_secs: 0,
+            filter: None,
+            entry_limit: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncStatus {
+    Scanning,
+    Ready,
+    Cancelled,
+    Truncated,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncClassification {
+    LeftOnly,
+    RightOnly,
+    LeftNewer,
+    RightNewer,
+    MetadataDiffers,
+    ContentDiffers,
+    EqualContent,
+    EqualMetadata,
+    TypeConflict,
+    Unreadable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncEntryKind {
+    File,
+    Directory,
+    Link,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SyncRow {
+    /// Path relative to the compared roots. Empty denotes the roots themselves.
+    pub relative_path: String,
+    pub classification: SyncClassification,
+    pub kinds: [Option<SyncEntryKind>; 2],
+    pub size_bytes: [Option<u64>; 2],
+    pub mtimes: [Option<i64>; 2],
+    pub issue: Option<String>,
+    /// Proposed direction. The plan preview includes any deletion safety barriers.
+    pub action: SyncAction,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SyncWindowAnswer {
+    pub session: u64,
+    pub left: VPathRepr,
+    pub right: VPathRepr,
+    pub status: SyncStatus,
+    pub observed_entries: [u32; 2],
+    pub bytes_read: [u64; 2],
+    pub unreadable: u32,
+    pub total_rows: u32,
+    pub offset: u64,
+    pub rows: Vec<SyncRow>,
+    pub plan_status: SyncPlanStatus,
+    pub preview: Option<SyncPlanPreview>,
+    pub plan_error: Option<String>,
+    pub current_job: Option<crate::JobId>,
+    pub completed_jobs: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncAction {
+    Automatic,
+    CopyLeftToRight,
+    CopyRightToLeft,
+    DeleteRight,
+    Skip,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SyncSetActionArgs {
+    pub relative_path: String,
+    pub action: SyncAction,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SyncApplyArgs {
+    pub plan_digest: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncPlanStatus {
+    #[default]
+    Idle,
+    Preparing,
+    Previewed,
+    Applying,
+    Applied,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SyncPlanPreview {
+    pub plan_digest: String,
+    /// Files copied to previously absent destinations.
+    pub copy_count: u32,
+    /// Existing files replaced by an approved copy.
+    pub overwrite_count: u32,
+    pub delete_count: u32,
+    pub create_directories: u32,
+    /// Bytes read from copy sources, including overwrites.
+    pub known_bytes: u64,
+    pub skipped_unreadable: u32,
+    pub deletions_blocked: bool,
+    pub blocked_reason: Option<String>,
+}

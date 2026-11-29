@@ -1938,6 +1938,7 @@ mod tests {
             | TaggedEvent::ConnectionAttemptsChanged { .. }
             | TaggedEvent::RecoveryChanged { .. }
             | TaggedEvent::DiffChanged { .. }
+            | TaggedEvent::SyncChanged { .. }
             | TaggedEvent::ProjectPlacesChanged { .. } => false,
         };
         match poll_for_tagged_event(events, within, POLL_TICK, matches)? {
@@ -1950,6 +1951,7 @@ mod tests {
             | TaggedEvent::ConnectionAttemptsChanged { .. }
             | TaggedEvent::RecoveryChanged { .. }
             | TaggedEvent::DiffChanged { .. }
+            | TaggedEvent::SyncChanged { .. }
             | TaggedEvent::ProjectPlacesChanged { .. } => None,
         }
     }

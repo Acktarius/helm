@@ -923,7 +923,7 @@ impl App {
                     // observation on the next draw; this notice never
                     // resumes a job or starts a provider retry.
                 }
-                ApiEvent::DiffChanged { .. } => {}
+                ApiEvent::DiffChanged { .. } | ApiEvent::SyncChanged { .. } => {}
                 ApiEvent::ProjectPlacesChanged { pane, .. } => {
                     project_changed |= self
                         .favorites

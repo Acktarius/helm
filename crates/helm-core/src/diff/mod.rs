@@ -47,6 +47,42 @@ impl Input {
     }
 }
 
+/// Hash a file through the same cancellable chunk reader as binary comparison.
+/// The expected size also caps a stream whose file grows during inspection.
+pub(crate) fn hash_contents(
+    provider: &dyn VfsProvider,
+    path: &VPath,
+    expected: u64,
+    cancel: &AtomicBool,
+    bytes_read: &std::sync::atomic::AtomicU64,
+) -> Result<(blake3::Hash, u64), String> {
+    check_cancel(cancel).map_err(|_| "Directory comparison cancelled".to_owned())?;
+    let mut handle = provider.read(path).map_err(|error| error.to_string())?;
+    let mut buffer = vec![0; binary::CHUNK_BYTES];
+    let mut hash = blake3::Hasher::new();
+    let mut size = 0_u64;
+    loop {
+        let max_read = expected.saturating_sub(size).saturating_add(1);
+        let want = max_read.min(buffer.len() as u64) as usize;
+        let count =
+            binary::read(0, &mut handle, &mut buffer[..want], cancel).map_err(
+                |error| match error {
+                    ReadFailure::Cancelled => "Directory comparison cancelled".into(),
+                    ReadFailure::Provider { error, .. } => error.to_string(),
+                },
+            )?;
+        if count == 0 {
+            return Ok((hash.finalize(), size));
+        }
+        size = size.saturating_add(count as u64);
+        bytes_read.fetch_add(count as u64, Ordering::Relaxed);
+        if size > expected {
+            return Err("File size changed during inspection".into());
+        }
+        hash.update(&buffer[..count]);
+    }
+}
+
 enum Outcome {
     Comparing,
     Text(TextDiff),

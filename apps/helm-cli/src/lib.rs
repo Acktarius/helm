@@ -84,6 +84,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 mod alias_paths;
+mod directory_sync;
 #[cfg(feature = "dev-fixtures")]
 mod dynamic_bench;
 mod dynamic_cli;
@@ -1170,6 +1171,9 @@ pub enum Commands {
     },
     /// Compare two files and print a bounded text or binary window.
     Diff(file_diff::DiffArgs),
+    /// Compare folders and apply an explicitly reviewed synchronization plan.
+    #[command(subcommand)]
+    Sync(directory_sync::SyncCommand),
     /// Open a file in the internal viewer and print a bounded window
     /// (text lines, hex dump rows, or image metadata).
     #[command(visible_alias = "viewer")]
@@ -2176,6 +2180,10 @@ fn run_main_inner() -> Result<(), CliError> {
                 len,
             )?;
             print!("{out}");
+            Ok(())
+        }
+        Commands::Sync(args) => {
+            println!("{}", args.run()?.trim_end());
             Ok(())
         }
         Commands::Diff(args) => {
@@ -4809,6 +4817,9 @@ pub fn run_watch_local(os_path: &Path, take: Option<u64>) -> Result<(), CliError
                 println!("RecoveryChanged generation={generation}");
                 io::stdout().flush()?;
                 printed += 1;
+            }
+            Some(Event::SyncChanged { session }) => {
+                println!("SyncChanged session={session}");
             }
             Some(Event::DiffChanged { session }) => {
                 println!("DiffChanged session={session}");

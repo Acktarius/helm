@@ -442,6 +442,8 @@ impl Workspace {
             viewer_offset: 0,
             diff: None,
             retired_diff: None,
+            sync: None,
+            sync_session_id: 0,
             diff_session_id: 0,
             quick_view_enabled: snapshot.quick_view_enabled,
             quick_view_session: None,

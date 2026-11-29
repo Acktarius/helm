@@ -16,9 +16,17 @@
 
 ## 3. Stage 3 — Synchronize Directories (`SyncSession`)
 
-- [ ] 3.1 Implement read-only recursive `SyncSession` walker with bounded progress, cancellation, metadata vs streaming content comparison, and explicit `Unreadable` / `TypeConflict` states; verify with `FakeVfs` and fault-injection tests in `helm-core`.
-- [ ] 3.2 Implement `SyncPlanPreview` (`plan_digest`, counts, bytes, partial-scan delete barrier) and `sync.apply` dispatching queued `helm-ops` jobs; verify with `FakeVfs` tests that stale digests and partial-scan deletions are refused.
-- [ ] 3.3 Add `helm-cli sync compare` and `helm-cli sync apply --plan-digest`; verify headless product loop in `cargo test -p helm-cli`.
+- [x] 3.1 Implement read-only recursive `SyncSession` walker with bounded progress, cancellation, metadata vs streaming content comparison, and explicit `Unreadable` / `TypeConflict` states; verify with `FakeVfs` and fault-injection tests in `helm-core`.
+
+  Native Windows `FakeVfs` coverage verified wildcard traversal, matching sizes with different bytes, type conflicts, a blocked directory read, cancellation, and the result-window and entry limits.
+
+- [x] 3.2 Implement `SyncPlanPreview` (`plan_digest`, counts, bytes, partial-scan delete barrier) and `sync.apply` dispatching queued `helm-ops` jobs; verify with `FakeVfs` tests that stale digests and partial-scan deletions are refused.
+
+  Forge recorded the native test failures before implementation and the passing `directory_sync_plan` tests. Changed directions and changed filesystem facts invalidate approval. An unreadable, cancelled, or truncated scan cannot authorize asymmetric deletion.
+
+- [x] 3.3 Add `helm-cli sync compare` and `helm-cli sync apply --plan-digest`; verify headless product loop in `cargo test -p helm-cli`.
+
+  The native Windows product loop passed with `cargo test -p helm-cli --test directory_sync_product_loop --jobs 2 -- --test-threads=2`. Separate CLI invocations copied and replaced exact fixture bytes, refused changed files and directions, and preserved skipped or uninspected files. A complete mirror removed only the reviewed files and empty directories.
 
 ## 4. Desktop, TUI, and docs
 

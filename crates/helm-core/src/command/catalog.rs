@@ -1048,6 +1048,21 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Category::File,
             None,
         ),
+        CommandMeta::new::<Option<helm_api::SyncStartArgs>>(
+            CommandId::new("sync.start"), "Compare Directory Trees", Category::File, None,
+        ),
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("sync.cancel"), "Cancel Directory Comparison", Category::File, None,
+        ),
+        CommandMeta::new::<helm_api::SyncSetActionArgs>(
+            CommandId::new("sync.set_action"), "Change Synchronization Action", Category::File, None,
+        ),
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("sync.preview"), "Preview Synchronization Plan", Category::File, None,
+        ),
+        CommandMeta::new::<helm_api::SyncApplyArgs>(
+            CommandId::new("sync.apply"), "Apply Reviewed Synchronization Plan", Category::File, None,
+        ),
         // --- Internal viewer (Phase 6) ---------------------------------
         CommandMeta::new::<ViewOpenArgs>(
             CommandId::new("view.open"),

@@ -87,6 +87,9 @@ expression: rendered
     "quick_search_args",
     "row",
     "suggestion_contracts",
+    "sync_apply_args",
+    "sync_set_action_args",
+    "sync_start_args",
     "view_goto_line_args",
     "view_search_args",
     "view_search_navigate_args",
@@ -350,6 +353,15 @@ expression: rendered
           "$ref": "#/definitions/FolderSuggestionContracts"
         }
       ]
+    },
+    "sync_apply_args": {
+      "$ref": "#/definitions/SyncApplyArgs"
+    },
+    "sync_set_action_args": {
+      "$ref": "#/definitions/SyncSetActionArgs"
+    },
+    "sync_start_args": {
+      "$ref": "#/definitions/SyncStartArgs"
     },
     "view_goto_line_args": {
       "$ref": "#/definitions/ViewGotoLineArgs"
@@ -7147,6 +7159,29 @@ expression: rendered
           ],
           "properties": {
             "DiffChanged": {
+              "type": "object",
+              "required": [
+                "session"
+              ],
+              "properties": {
+                "session": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Re-query the directory scan for progress and results.",
+          "type": "object",
+          "required": [
+            "SyncChanged"
+          ],
+          "properties": {
+            "SyncChanged": {
               "type": "object",
               "required": [
                 "session"
@@ -18894,6 +18929,35 @@ expression: rendered
           "additionalProperties": false
         },
         {
+          "description": "Bounded directory comparison window.",
+          "type": "object",
+          "required": [
+            "SyncWindow"
+          ],
+          "properties": {
+            "SyncWindow": {
+              "type": "object",
+              "required": [
+                "len",
+                "offset"
+              ],
+              "properties": {
+                "len": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0.0
+                },
+                "offset": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "Bounded window over the quick-view preview session (synced to the active cursor). Same answer shape as [`Self::View`] ([`QueryResult::View`]).\n\nRequires a live workspace. Refused with [`ApiErrorKind::QuickViewDisabled`] when quick-view mode is off; [`ApiErrorKind::NoViewerSession`] when enabled but no preview session exists (e.g. cursor on a directory).",
           "type": "object",
           "required": [
@@ -20442,6 +20506,18 @@ expression: rendered
           "properties": {
             "DiffWindow": {
               "$ref": "#/definitions/DiffWindowAnswer"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "SyncWindow"
+          ],
+          "properties": {
+            "SyncWindow": {
+              "$ref": "#/definitions/SyncWindowAnswer"
             }
           },
           "additionalProperties": false
@@ -22658,6 +22734,388 @@ expression: rendered
           "additionalProperties": false
         }
       ]
+    },
+    "SyncAction": {
+      "type": "string",
+      "enum": [
+        "automatic",
+        "copy_left_to_right",
+        "copy_right_to_left",
+        "delete_right",
+        "skip"
+      ]
+    },
+    "SyncApplyArgs": {
+      "type": "object",
+      "required": [
+        "plan_digest"
+      ],
+      "properties": {
+        "plan_digest": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "SyncClassification": {
+      "type": "string",
+      "enum": [
+        "left_only",
+        "right_only",
+        "left_newer",
+        "right_newer",
+        "metadata_differs",
+        "content_differs",
+        "equal_content",
+        "equal_metadata",
+        "type_conflict",
+        "unreadable"
+      ]
+    },
+    "SyncEntryKind": {
+      "type": "string",
+      "enum": [
+        "file",
+        "directory",
+        "link"
+      ]
+    },
+    "SyncPlanPreview": {
+      "type": "object",
+      "required": [
+        "copy_count",
+        "create_directories",
+        "delete_count",
+        "deletions_blocked",
+        "known_bytes",
+        "overwrite_count",
+        "plan_digest",
+        "skipped_unreadable"
+      ],
+      "properties": {
+        "blocked_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "copy_count": {
+          "description": "Files copied to previously absent destinations.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "create_directories": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "delete_count": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "deletions_blocked": {
+          "type": "boolean"
+        },
+        "known_bytes": {
+          "description": "Bytes read from copy sources, including overwrites.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "overwrite_count": {
+          "description": "Existing files replaced by an approved copy.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "plan_digest": {
+          "type": "string"
+        },
+        "skipped_unreadable": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        }
+      }
+    },
+    "SyncPlanStatus": {
+      "type": "string",
+      "enum": [
+        "idle",
+        "preparing",
+        "previewed",
+        "applying",
+        "applied",
+        "failed"
+      ]
+    },
+    "SyncRow": {
+      "type": "object",
+      "required": [
+        "action",
+        "classification",
+        "kinds",
+        "mtimes",
+        "relative_path",
+        "size_bytes"
+      ],
+      "properties": {
+        "action": {
+          "description": "Proposed direction. The plan preview includes any deletion safety barriers.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/SyncAction"
+            }
+          ]
+        },
+        "classification": {
+          "$ref": "#/definitions/SyncClassification"
+        },
+        "issue": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kinds": {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/SyncEntryKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "maxItems": 2,
+          "minItems": 2
+        },
+        "mtimes": {
+          "type": "array",
+          "items": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "maxItems": 2,
+          "minItems": 2
+        },
+        "relative_path": {
+          "description": "Path relative to the compared roots. Empty denotes the roots themselves.",
+          "type": "string"
+        },
+        "size_bytes": {
+          "type": "array",
+          "items": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0.0
+          },
+          "maxItems": 2,
+          "minItems": 2
+        }
+      }
+    },
+    "SyncSetActionArgs": {
+      "type": "object",
+      "required": [
+        "action",
+        "relative_path"
+      ],
+      "properties": {
+        "action": {
+          "$ref": "#/definitions/SyncAction"
+        },
+        "relative_path": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "SyncStartArgs": {
+      "type": "object",
+      "properties": {
+        "asymmetric": {
+          "default": false,
+          "type": "boolean"
+        },
+        "by_content": {
+          "default": false,
+          "type": "boolean"
+        },
+        "entry_limit": {
+          "description": "Lower the per-side maximum. Filtered observations also count against it.",
+          "default": null,
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "filter": {
+          "description": "Whole-basename wildcard. Directories are traversed independently of the filter.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ignore_date": {
+          "default": false,
+          "type": "boolean"
+        },
+        "left": {
+          "description": "Supply both roots, or omit both to use the current pane roots.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "right": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "subdirs": {
+          "default": true,
+          "type": "boolean"
+        },
+        "timestamp_tolerance_secs": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      },
+      "additionalProperties": false
+    },
+    "SyncStatus": {
+      "type": "string",
+      "enum": [
+        "scanning",
+        "ready",
+        "cancelled",
+        "truncated"
+      ]
+    },
+    "SyncWindowAnswer": {
+      "type": "object",
+      "required": [
+        "bytes_read",
+        "completed_jobs",
+        "left",
+        "observed_entries",
+        "offset",
+        "plan_status",
+        "right",
+        "rows",
+        "session",
+        "status",
+        "total_rows",
+        "unreadable"
+      ],
+      "properties": {
+        "bytes_read": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0.0
+          },
+          "maxItems": 2,
+          "minItems": 2
+        },
+        "completed_jobs": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "current_job": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "left": {
+          "type": "string"
+        },
+        "observed_entries": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0.0
+          },
+          "maxItems": 2,
+          "minItems": 2
+        },
+        "offset": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "plan_error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "plan_status": {
+          "$ref": "#/definitions/SyncPlanStatus"
+        },
+        "preview": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SyncPlanPreview"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "right": {
+          "type": "string"
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/SyncRow"
+          }
+        },
+        "session": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "status": {
+          "$ref": "#/definitions/SyncStatus"
+        },
+        "total_rows": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "unreadable": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        }
+      }
     },
     "TabHistory": {
       "description": "Bounded back/forward directory history for the active tab of the active pane — answers [`Query::TabHistory`].\n\nBoth stacks are oldest-first: `back.last()` / `forward.last()` are what `nav.history_back` / `nav.history_forward` would open next. Paths only — never directory listings (ADR-0002).",
