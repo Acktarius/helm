@@ -78,6 +78,18 @@ it("keeps keys pressed on a pane inside the card: F8 never reaches the workspace
   window.removeEventListener("keydown", workspace);
 });
 
+it("UX-05: Enter from the pane skips the displayed conflict exactly once", async () => {
+  const { pane, onResolve } = mount();
+  await flush();
+  pane.focus();
+  const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+  pane.dispatchEvent(enter);
+  await flush();
+  expect(onResolve).toHaveBeenCalledTimes(1);
+  expect(onResolve).toHaveBeenCalledWith("Skip", false, parked);
+  expect(enter.defaultPrevented).toBe(true);
+});
+
 it("names the item once and marks the newer and the larger side", async () => {
   const { host } = mount();
   await flush();

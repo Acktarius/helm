@@ -132,6 +132,15 @@ export function ConflictCard(props: ConflictCardProps) {
             focusDefault();
             if (!card.contains(document.activeElement)) return;
             if (e.key === "Tab") { e.preventDefault(); e.stopPropagation(); return; }
+            if (e.key === "Enter") {
+              // Native activation still targets the pane that received keydown.
+              e.preventDefault();
+              e.stopPropagation();
+              const button = document.activeElement;
+              if (!e.repeat && !e.isComposing && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey &&
+                  button instanceof HTMLButtonElement && button.dataset.decision === "Skip") button.click();
+              return;
+            }
             onCardKey(e, card);
           };
           window.addEventListener("keydown", redirect, true);
