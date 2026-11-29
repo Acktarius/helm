@@ -1,0 +1,16 @@
+## 1. Viewer regex search and Markdown/CSV engines (`helm-core`)
+
+- [ ] 1.1 Extend `ViewerSession` search with `regex: bool` and `case_sensitive: bool` (linear-time `regex` bounds, invalid-pattern refusal, window match highlights); verify `cargo test -p helm-core viewer`.
+- [ ] 1.2 Implement bounded, XSS-safe Markdown block parser (recording crate evaluation against `docs/tech-stack.md`) and streaming windowed CSV/TSV table reader in `helm-core`; verify unit tests cover unsafe HTML stripping, oversized fallback, quoted fields, and zero full-file load on large CSV fixtures.
+
+## 2. Bounded PDF preview port
+
+- [ ] 2.1 Evaluate cross-platform PDF rendering options (pure-Rust vs OS native adapters), record an ADR on the dependency/security boundary, and implement `PdfPreviewPort` with page-at-a-time rendering, memory/timeout caps, cancellation, and corrupt/encrypted fallback; verify with hostile PDF fixtures in `cargo test -p helm-core`.
+- [ ] 2.2 Add additive `helm-api` types and update schema snapshots; verify `cargo test -p helm-api`.
+
+## 3. CLI, Desktop, TUI, and docs
+
+- [ ] 3.1 Extend `helm-cli view` with `--regex` search and `--mode markdown|table|pdf --page N` flags and integration tests in `cargo test -p helm-cli`.
+- [ ] 3.2 Regenerate desktop API types and implement desktop F3 / Quick View regex toggle, typed Markdown renderer, virtualized CSV grid, and PDF page canvas; verify Vitest tests, contrast gate, row-motion gate, and `vite build`.
+- [ ] 3.3 Implement TUI regex search toggle and Markdown/CSV table rendering in `apps/helm-tui`; verify `cargo test -p helm-tui`.
+- [ ] 3.4 Update `docs/user-guide.md` and `docs/roadmap.md` (R3); verify workspace clippy, `cargo fmt --check`, and non-soak workspace tests pass.

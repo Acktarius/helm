@@ -1,0 +1,20 @@
+## 1. Stage 1 — In-pane Compare Directories (`Shift+F2`)
+
+- [ ] 1.1 Implement `panel.compare_dirs` in `helm-core`, bind `Shift+F2` in `default.toml`, and update command/keymap snapshots; verify with `FakeVfs` unit tests covering unique, newer, equal, unknown-mtime, and `..` exclusion.
+
+## 2. Stage 2 — Compare by Content (`DiffSession`)
+
+- [ ] 2.1 Implement streaming chunked byte-compare and bounded text line-diff engine in `helm-core` with cancellation, `ignore_whitespace`, `ignore_case`, and hunk indexing; verify with `cargo test -p helm-core diff` including large-binary streaming and hostile non-UTF-8 inputs.
+- [ ] 2.2 Wire `compare.files` command, `Query::DiffWindow`, and `helm-api` snapshots; verify `cargo test -p helm-api` and `helm-cli diff` end-to-end integration tests across local and archive files.
+
+## 3. Stage 3 — Synchronize Directories (`SyncSession`)
+
+- [ ] 3.1 Implement read-only recursive `SyncSession` walker with bounded progress, cancellation, metadata vs streaming content comparison, and explicit `Unreadable` / `TypeConflict` states; verify with `FakeVfs` and fault-injection tests in `helm-core`.
+- [ ] 3.2 Implement `SyncPlanPreview` (`plan_digest`, counts, bytes, partial-scan delete barrier) and `sync.apply` dispatching queued `helm-ops` jobs; verify with `FakeVfs` tests that stale digests and partial-scan deletions are refused.
+- [ ] 3.3 Add `helm-cli sync compare` and `helm-cli sync apply --plan-digest`; verify headless product loop in `cargo test -p helm-cli`.
+
+## 4. Desktop, TUI, and docs
+
+- [ ] 4.1 Regenerate desktop API types and build the side-by-side Diff overlay (text/hex, hunk navigation, options) and Synchronize Directories modal (filter buttons, direction overrides, explicit preview step); verify Vitest tests, contrast gate, row-motion gate, and `vite build`.
+- [ ] 4.2 Add TUI Diff screen and Synchronize Directories screen over the same core queries; verify `cargo test -p helm-tui`.
+- [ ] 4.3 Update `docs/tc-migration.md`, `docs/user-guide.md`, and `docs/roadmap.md` (R6); verify workspace clippy, `cargo fmt --check`, and non-soak workspace tests pass.

@@ -1,0 +1,34 @@
+## Context
+
+See `proposal.md` — Why and `docs/roadmap.md` R3. Helm's `ViewerSession` streams over any `VfsProvider` without loading full files (ADR-0042), owns bounded cancellable search state (ADR-0080), and reports detected `DocumentKind` as answer fields rather than forcing mode lock-in (ADR-0082).
+
+## Goals / Non-Goals
+
+**Goals:**
+- Treat every previewed Markdown, CSV, and PDF file as **untrusted input** — zero panics, zero XSS/script execution, zero network fetches, and strict memory/byte/time caps.
+- Keep `Ctrl+Q` Quick View instant when arrowing down a directory (cancel stale previews immediately on cursor move).
+- Preserve one-keystroke fallback to raw `Text` and `Hex` modes for every document.
+
+**Non-Goals:**
+- Office suite rendering (`.docx`/`.xlsx`/`.pptx`) or video/audio playback in this change.
+- Editing Markdown, CSV, or PDF inside the viewer (F3 remains strictly read-only).
+- Full-text search across rendered PDF graphics (viewer search operates on text/CSV/Markdown streams; PDF page text search is a follow-up if needed).
+
+## Decisions
+
+1. **Regex search reuses `regex` crate with explicit DFA/size limits and single-line streaming.**
+   - *Rationale:* `regex` guarantees linear-time matching (no catastrophic backtracking / ReDoS) and is already approved in ADR-0073. Invalid regexes fail argument validation cleanly naming the syntax error; searches stay chunked and cancellable per ADR-0080.
+
+2. **Markdown renders from a structured, sanitized core representation — never raw untrusted HTML.**
+   - *Rationale:* Core parses Markdown (up to a bounded size cap, e.g., 4 MiB; larger `.md` files fall back to streaming `Text` with an informational banner) into typed safe blocks (headings, paragraphs, lists, fenced code, tables, links) stripping raw HTML/scripts and disallowing automatic remote URL fetches. Both desktop and TUI consume the same typed block model (P2).
+
+3. **CSV / TSV table view streams row windows from bounded file offsets.**
+   - *Rationale:* A 500 MiB `.csv` log must open instantly just like a 500 MiB `.txt` file. Core indexes line/record offsets incrementally up to the requested window (handling quoted multi-line fields up to a bounded record byte cap), sniffs delimiter from the first 16 KiB, and returns only the visible row/column slice to the frontend.
+
+4. **PDF rendering is strictly page-at-a-time behind an isolated, memory-capped adapter.**
+   - *Rationale:* PDFs are notoriously complex untrusted inputs. Core exposes a `PdfPreviewPort` trait with explicit page count, bounded page-render size cap (max DPI/pixels), and cancellation/timeout. If the chosen backend (e.g., pure-Rust renderer or OS PDFkit/WinRT/Poppler adapter — finalized via ADR during implementation) cannot decode an encrypted or malformed PDF, Helm degrades gracefully to the existing document card without crashing.
+
+## Risks / Trade-offs
+
+- [Untrusted Markdown links (`javascript:`, `file://`, remote images) in desktop WebView] → Never pass raw HTML into `innerHTML`; render typed AST nodes with SolidJS components, block external image loads, and allow only safe link inspection/confirmation.
+- [PDF native dependency weight or licensing across Windows/Linux/macOS] → Require explicit dependency/license/packaging ADR before locking in a PDF crate or OS API; keep PDF support cleanly gated behind `PdfPreviewPort` so Markdown, CSV, and regex search never block on PDF packaging.
