@@ -13,6 +13,7 @@ use std::fs;
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
+use std::time::{Duration, UNIX_EPOCH};
 
 fn helm_cli() -> Command {
     Command::new(env!("CARGO_BIN_EXE_helm-cli"))
@@ -204,6 +205,42 @@ fn navigate_into_subdirectory_lists_exactly_its_entries() {
         "index 1 is the only directory (`sub`; the parent entry is index 0, \
          then dirs sort first); nav.enter must descend into it, and the window \
          must be the parent entry plus exactly its one file, not the root's contents"
+    );
+}
+
+#[test]
+fn refresh_preserves_date_sort_key_and_direction() {
+    let dir = sample_dir();
+    // Both date orders differ from the name order.
+    for (name, seconds) in [("alpha.txt", 20), ("beta.txt", 30), ("gamma.log", 10)] {
+        fs::File::options()
+            .write(true)
+            .open(dir.path().join(name))
+            .expect("open fixture file")
+            .set_modified(UNIX_EPOCH + Duration::from_secs(1_700_000_000 + seconds))
+            .expect("set fixture modification time");
+    }
+    let names = window_lines(
+        dir.path(),
+        "exec view.sort {\"key\":\"Mtime\",\"direction\":\"Desc\"}\n\
+         query window left\n\
+         exec nav.refresh\n\
+         query window left\n\
+         exec view.sort {\"key\":\"Mtime\"}\n\
+         exec nav.refresh\n\
+         query window left\n",
+    );
+    let descending = ["..", "sub", "beta.txt", "alpha.txt", "gamma.log"];
+    assert_eq!(names.len(), 15);
+    assert_eq!(&names[..5], &descending);
+    assert_eq!(
+        &names[5..10],
+        &descending,
+        "refresh reset descending date sort"
+    );
+    assert_eq!(
+        &names[10..],
+        &["..", "sub", "gamma.log", "alpha.txt", "beta.txt"]
     );
 }
 
