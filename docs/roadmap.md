@@ -126,6 +126,9 @@ blocker that warrants adjusting this order.
 
 ### R6 stages: comparison before synchronization
 
+The in-pane comparison is available on **Shift+F2**. It marks unique and newer
+files in the two loaded listings. [Compare Directories](user-guide.md#navigation)
+
 1. **Read-only comparison:** compare files/folder trees, optionally recursively,
    with bounded progress/cancellation and explicit unreadable or uncertain results.
    Offer content verification when metadata is insufficient.

@@ -9,7 +9,7 @@ use helm_api::{Row, WindowResult};
 use helm_vfs::VPath;
 
 use crate::listing::EntryId;
-use crate::session::ListingSession;
+use crate::session::{DirectoryCompareView, ListingSession};
 use crate::view_shape::ViewShape;
 
 /// Where the cursor rests in the view.
@@ -1392,6 +1392,31 @@ impl FileTab {
     pub fn selection_mut(&mut self) -> &mut HashSet<EntryId> {
         self.touch_selection();
         &mut self.selection
+    }
+
+    pub(super) fn replace_comparison_marks(
+        left: &mut Self,
+        right: &mut Self,
+        views: [&DirectoryCompareView; 2],
+        [left_marks, right_marks]: [HashSet<EntryId>; 2],
+    ) -> bool {
+        if left.enumeration_epoch != views[0].epoch || right.enumeration_epoch != views[1].epoch {
+            return false;
+        }
+        let applied = left
+            .session
+            .apply_if_compare_views_current(&right.session, views, || {
+                left.selection = left_marks;
+                right.selection = right_marks;
+            });
+        if applied {
+            for tab in [left, right] {
+                tab.touch_selection();
+                tab.pending_selected_names = None;
+                tab.clear_keyboard_range();
+            }
+        }
+        applied
     }
 
     pub(super) fn keyboard_range(&self) -> Option<&KeyboardRangeSession> {

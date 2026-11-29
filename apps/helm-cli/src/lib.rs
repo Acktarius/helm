@@ -1336,6 +1336,7 @@ pub enum Commands {
 Stdin grammar:
   exec <command-id>
   exec <command-id> <JSON argument object>
+  compare-dirs [JSON argument object]   # mark unique and newer files in both loaded panes
   exec-nowait <command-id> [<JSON argument object>]
   exec-refused <command-id> [<JSON argument object>]   # must be refused; prints a refused: record and continues
   input-add <JSON HotlistAddArgs>   # entered template text: core canonical target + undefined warnings BEFORE Save
@@ -5521,15 +5522,19 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
             }
             Ok(Directive::FlushSession)
         }
-        "exec" | "exec-nowait" | "exec-refused" => {
-            let mut it = rest.splitn(2, char::is_whitespace);
-            let id = it.next().unwrap_or("").trim().to_string();
+        "exec" | "exec-nowait" | "exec-refused" | "compare-dirs" => {
+            let (id, json_text) = if keyword == "compare-dirs" {
+                ("panel.compare_dirs", rest)
+            } else {
+                let mut it = rest.splitn(2, char::is_whitespace);
+                (it.next().unwrap_or("").trim(), it.next().unwrap_or("").trim())
+            };
             if id.is_empty() {
                 return Err(CliError::Msg(format!(
                     "malformed `{keyword}` directive (no command id): {line:?}"
                 )));
             }
-            let json_text = it.next().unwrap_or("").trim();
+            let id = id.to_owned();
             let args = if json_text.is_empty() {
                 serde_json::Value::Null
             } else {
@@ -5742,7 +5747,7 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
             }
         }
         other => Err(CliError::Msg(format!(
-            "unknown directive `{other}` (expected `command`, `command-nowait`, `command-refused`, `query-api`, `wait-file-tool`, `exec`, `exec-nowait`, `exec-refused`, `navigate`, `wait`, `flush-session`, or `query`): {line:?}"
+            "unknown directive `{other}` (expected `command`, `command-nowait`, `command-refused`, `query-api`, `wait-file-tool`, `exec`, `exec-nowait`, `exec-refused`, `compare-dirs`, `navigate`, `wait`, `flush-session`, or `query`): {line:?}"
         ))),
     }
 }

@@ -13112,6 +13112,62 @@ mod tests {
     }
 
     #[test]
+    fn shift_f2_compares_both_panes() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let fixture = fixture();
+        let right = fixture.path().join("right");
+        std::fs::create_dir(&right).unwrap();
+        std::fs::write(right.join("gamma.txt"), b"c").unwrap();
+        let mut app = open_app(fixture.path());
+        app.execute_command("panel.switch", serde_json::Value::Null)
+            .unwrap();
+        move_active_cursor_to_name(&mut app, "right");
+        app.execute_command("nav.enter", serde_json::Value::Null)
+            .unwrap();
+        move_active_cursor_to_name(&mut app, "gamma.txt");
+        let before = app.workspace_snapshot().unwrap();
+        let window = |app: &App, tab| {
+            app.shell
+                .with_workspace(|ws, reg, km| {
+                    query_list_window(ws, reg, km, tab, &WindowRequest { offset: 0, len: 16 })
+                })
+                .unwrap()
+        };
+        let tabs = [before.left.active_tab, before.right.active_tab];
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while tabs.iter().any(|tab| !window(&app, *tab).complete) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "both panes must settle"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let cursors = tabs.map(|tab| window(&app, tab).cursor_index);
+
+        assert_eq!(
+            app.handle_key(KeyEvent::new(KeyCode::F(2), KeyModifiers::SHIFT)),
+            FeedOutcome::Executed {
+                id: "panel.compare_dirs".into()
+            }
+        );
+        let marks = tabs.map(|tab| {
+            window(&app, tab)
+                .rows
+                .into_iter()
+                .filter(|row| row.selected)
+                .map(|row| row.name)
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(marks, [vec!["alpha.txt", "beta.txt"], vec!["gamma.txt"]]);
+        assert_eq!(
+            app.workspace_snapshot().unwrap().active_side,
+            before.active_side
+        );
+        assert_eq!(tabs.map(|tab| window(&app, tab).cursor_index), cursors);
+    }
+
+    #[test]
     fn drive_menu_route_opens_locations_for_command_target_pane() {
         let fixture = fixture();
         let mut app = open_app(fixture.path());

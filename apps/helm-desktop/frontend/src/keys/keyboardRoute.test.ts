@@ -138,6 +138,15 @@ const CONFIRMATION: FeedOutcome = {
   target: "/w/left/beta.txt",
 };
 
+it("passes Shift+F2 through the workspace resolver", async () => {
+  const h = harness(() => Promise.resolve({ kind: "executed", id: "panel.compare_dirs" }));
+
+  await routeKeyDown(event(h, "F2"), h.deps);
+
+  expect(h.fed).toEqual([expect.objectContaining({ key: "F2", shiftKey: true })]);
+  expect(h.executed).toEqual([{ id: "panel.compare_dirs" }]);
+});
+
 describe("chord suppression while modal chrome owns focus", () => {
   it("does not feed or execute a bound workspace key while only Help is open", async () => {
     const h = harness(() => Promise.resolve({ kind: "executed", id: "file.copy" }));

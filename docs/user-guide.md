@@ -52,6 +52,14 @@ double-click on it goes up; the cursor starts on it when you enter a folder;
 it can't be selected and file operations ignore it; it doesn't appear at a
 drive root. The TUI shows it as `↑ ..`.
 
+Press **Shift+F2** (Compare Directories) to replace the marks in both panes
+with regular files found only in that pane or newer than their matching file
+in the other pane. Helm compares the loaded rows using each pane's filters and
+hidden-file setting. Equal or unknown modification times leave matching files
+unmarked. The comparison keeps both cursors and the active pane in place and
+uses only the metadata already loaded in the two listings.
+Basenames match exactly unless both providers report case-insensitive names.
+
 **Runnable types.** Linux (natively tested here): a regular file with execute
 permission and a supported shebang or binary is launched with that exact path as
 argv0 and the containing directory as cwd. macOS application bundles (`.app`)

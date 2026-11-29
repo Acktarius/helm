@@ -1,6 +1,8 @@
 ## 1. Stage 1 — In-pane Compare Directories (`Shift+F2`)
 
-- [ ] 1.1 Implement `panel.compare_dirs` in `helm-core`, bind `Shift+F2` in `default.toml`, and update command/keymap snapshots; verify with `FakeVfs` unit tests covering unique, newer, equal, unknown-mtime, and `..` exclusion.
+- [x] 1.1 Implement `panel.compare_dirs` in `helm-core`, bind `Shift+F2` in `default.toml`, and update command/keymap snapshots; verify with `FakeVfs` unit tests covering unique, newer, equal, unknown-mtime, and `..` exclusion.
+
+  The native Windows product loop passed with `cargo test -p helm-cli --test compare_dirs_product_loop --jobs 2 -- --test-threads=2 --nocapture`. The exact comparison marked `left-only.txt` and `new-left.txt` on the left, and `new-right.txt` and `right-only.txt` on the right. A two-second tolerance removed the right pane's `new-right.txt` mark.
 
 ## 2. Stage 2 — Compare by Content (`DiffSession`)
 

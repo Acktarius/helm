@@ -411,6 +411,10 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     })?;
     registry
         .attach_handler::<NoArgs, _>(CommandId::new("panel.swap"), |ws, NoArgs| ws.swap_panes())?;
+    registry.attach_handler::<Option<crate::command::CompareDirsArgs>, _>(
+        CommandId::new("panel.compare_dirs"),
+        |ws, args| ws.compare_directories(args.unwrap_or_default().timestamp_tolerance_secs),
+    )?;
     registry.attach_handler::<NoArgs, _>(CommandId::new("panel.toggle_hidden"), |ws, NoArgs| {
         ws.toggle_hidden()
     })?;

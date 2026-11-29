@@ -83,6 +83,12 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Category::Panel,
             Some("Ctrl+U"),
         ),
+        CommandMeta::new::<Option<super::CompareDirsArgs>>(
+            CommandId::new("panel.compare_dirs"),
+            "Compare Directories",
+            Category::Panel,
+            Some("Shift+F2"),
+        ),
         // `Alt+F1`/`Alt+F2` (§7.1): the drive/mount menu for the left/right
         // pane — one command, disambiguated by `PaneArgs`. The only
         // user-facing consumer of the drive enumeration groups 1 and 2

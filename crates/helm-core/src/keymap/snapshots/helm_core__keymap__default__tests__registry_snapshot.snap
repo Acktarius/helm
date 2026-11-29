@@ -12562,6 +12562,40 @@ expression: rendered
     ]
   },
   {
+    "id": "panel.compare_dirs",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "anyOf": [
+        {
+          "$ref": "#/definitions/CompareDirsArgs"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "definitions": {
+        "CompareDirsArgs": {
+          "additionalProperties": false,
+          "properties": {
+            "timestamp_tolerance_secs": {
+              "default": 0,
+              "description": "Treat modification times at most this many seconds apart as equal.",
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "title": "Nullable_CompareDirsArgs"
+    },
+    "binding_args_schema": null,
+    "bindings": [
+      "Shift+F2"
+    ]
+  },
+  {
     "id": "panel.drive_menu",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",

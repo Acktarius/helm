@@ -816,6 +816,12 @@ impl ListingTable {
         self.filtered.as_deref().unwrap_or(&self.view)
     }
 
+    pub(crate) fn visible_entries(&self) -> impl Iterator<Item = (EntryId, ChosenEntryRef<'_>)> {
+        self.active_view()
+            .iter()
+            .filter_map(|&id| self.chosen_entry(id).map(|entry| (id, entry)))
+    }
+
     /// Every id in the active view (post sort and filter), in view order.
     ///
     /// Task 6.5 (`select.invert`/`select.all`): both operations need

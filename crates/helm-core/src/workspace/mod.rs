@@ -66,6 +66,7 @@ mod activate;
 mod arrival;
 mod catalogue;
 mod chrome;
+mod compare_dirs;
 mod connection_attempts;
 mod connections;
 mod cursor;

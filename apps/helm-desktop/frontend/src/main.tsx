@@ -4572,6 +4572,16 @@ function App(props: AppProps) {
       void refetch();
       return;
     }
+    if (id === "panel.compare_dirs") {
+      if (options.refresh !== false && workspace.error == null) {
+        const ws = workspace();
+        if (ws) {
+          setStale(ws.left.active_tab, (n) => n + 1);
+          setStale(ws.right.active_tab, (n) => n + 1);
+        }
+      }
+      return;
+    }
     // Cursor / selection only change marks inside an unchanged directory —
     // re-query the active tab window instead of remounting both panes via
     // a full Workspace reload (that was the Up/Down flicker).

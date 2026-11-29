@@ -750,6 +750,20 @@ pub struct ListingSession {
     watch_active: bool,
 }
 
+pub(crate) struct DirectoryCompareView {
+    pub epoch: u64,
+    generation: u64,
+    pub case_insensitive: bool,
+    pub entries: Vec<DirectoryCompareEntry>,
+}
+
+pub(crate) struct DirectoryCompareEntry {
+    pub id: EntryId,
+    pub name: VfsName,
+    pub regular: bool,
+    pub mtime: Option<i64>,
+}
+
 /// Bounded session-save intent. Slot stamps prevent deferred name lookup
 /// from persisting a replacement that recycled an earlier selected slot.
 pub(crate) struct ListingNameCapture {
@@ -2151,6 +2165,46 @@ impl ListingSession {
         let table = lock_or_recover(&self.shared.table);
         let epoch = self.shared.enumeration_epoch.load(Ordering::SeqCst);
         (table.view_ids(), epoch)
+    }
+
+    pub(crate) fn directory_compare_view(&self) -> DirectoryCompareView {
+        let case_insensitive = self
+            .provider
+            .upgrade()
+            .is_some_and(|provider| provider.case_insensitive_names(&self.path));
+        let table = lock_or_recover(&self.shared.table);
+        DirectoryCompareView {
+            epoch: self.enumeration_epoch(),
+            generation: self.generation(),
+            case_insensitive,
+            entries: table
+                .visible_entries()
+                .map(|(id, entry)| DirectoryCompareEntry {
+                    id,
+                    name: entry.name.clone(),
+                    regular: !entry.flags.is_dir() && !entry.flags.is_symlink(),
+                    mtime: entry.mtime,
+                })
+                .collect(),
+        }
+    }
+
+    /// Compare outside the table locks, then check both generations before
+    /// installing either selection. A watch update can recycle an entry ID.
+    pub(crate) fn apply_if_compare_views_current(
+        &self,
+        other: &Self,
+        [left, right]: [&DirectoryCompareView; 2],
+        apply: impl FnOnce(),
+    ) -> bool {
+        // Each pane owns its own session, even when both paths are the same.
+        let _left = lock_or_recover(&self.shared.table);
+        let _right = lock_or_recover(&other.shared.table);
+        if self.generation() != left.generation || other.generation() != right.generation {
+            return false;
+        }
+        apply();
+        true
     }
 
     /// Ids in the current active view matching `pattern`, **together with the

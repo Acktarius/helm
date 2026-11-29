@@ -7,6 +7,7 @@ Open one real workspace rooted at --root and drive it with newline-delimited dir
 Stdin grammar:
   exec <command-id>
   exec <command-id> <JSON argument object>
+  compare-dirs [JSON argument object]   # mark unique and newer files in both loaded panes
   exec-nowait <command-id> [<JSON argument object>]
   exec-refused <command-id> [<JSON argument object>]   # must be refused; prints a refused: record and continues
   input-add <JSON HotlistAddArgs>   # entered template text: core canonical target + undefined warnings BEFORE Save
