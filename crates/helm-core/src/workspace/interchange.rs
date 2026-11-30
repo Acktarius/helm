@@ -1072,7 +1072,7 @@ impl Workspace {
         let mut paths = Vec::with_capacity(sources.len());
         for source in sources {
             add_bytes(&mut bytes, text_bytes(&source).saturating_add(1))?;
-            let path = self.native_import_path(&source).map_err(refused)?;
+            let path = self.native_transfer_path(&source).map_err(refused)?;
             paths.push(path);
         }
         paths.sort_by(|a, b| a.segments().cmp(b.segments()));
@@ -1104,10 +1104,30 @@ impl Workspace {
         })
     }
 
-    /// Pure projection and inverse checks shared by paste and recorded drops.
     pub(super) fn native_import_path(
         &self,
         source: &str,
+    ) -> std::result::Result<VPath, &'static str> {
+        self.native_import_path_with(source, VPath::from_os_path)
+    }
+
+    /// Pure projection and inverse checks shared by paste and recorded drops.
+    pub(super) fn native_transfer_path(
+        &self,
+        source: &str,
+    ) -> std::result::Result<VPath, &'static str> {
+        self.native_import_path_with(source, |native| {
+            #[cfg(windows)]
+            return VPath::from_os_path(native).or_else(|_| VPath::from_windows_unc(native));
+            #[cfg(not(windows))]
+            VPath::from_os_path(native)
+        })
+    }
+
+    fn native_import_path_with(
+        &self,
+        source: &str,
+        parse: impl Fn(&std::path::Path) -> std::result::Result<VPath, helm_vfs::VPathError>,
     ) -> std::result::Result<VPath, &'static str> {
         if source.contains('\0') {
             return Err("Native file paths must not contain NUL");
@@ -1122,14 +1142,14 @@ impl Workspace {
         {
             return Err("Supply absolute native file paths, without URLs or '.'/'..' components");
         }
-        let path = VPath::from_os_path(native).map_err(|_| {
+        let path = parse(native).map_err(|_| {
             "Supply absolute native file paths, without URLs or '.'/'..' components"
         })?;
         let mapped = self
             .mounts
             .project_os_path(&path)
             .map_err(|_| "The imported path is not accessible through a native provider")?;
-        if !VPath::from_os_path(&mapped).is_ok_and(|physical| physical == path) {
+        if !parse(&mapped).is_ok_and(|physical| physical == path) {
             return Err("The imported native path maps to a different file in this workspace");
         }
         Ok(path)

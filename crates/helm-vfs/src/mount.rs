@@ -9,6 +9,11 @@ use crate::local::LocalProvider;
 use crate::provider::VfsProvider;
 use crate::vpath::VPath;
 
+#[cfg(windows)]
+type NativeUncProviders = std::sync::Mutex<
+    std::collections::HashMap<[crate::VfsName; 2], std::sync::Weak<LocalProvider>>,
+>;
+
 /// A registered mount: the absolute [`VPath`] it is mounted at, plus the
 /// provider serving everything under that path.
 ///
@@ -39,15 +44,14 @@ struct Mount {
 pub struct MountTable {
     mounts: Vec<Mount>,
     revision: u64,
+    #[cfg(windows)]
+    native_unc: Option<Arc<NativeUncProviders>>,
 }
 
 impl MountTable {
     /// Create an empty mount table.
     pub fn new() -> Self {
-        Self {
-            mounts: Vec::new(),
-            revision: 0,
-        }
+        Self::default()
     }
 
     /// Register `provider` to serve paths under `at`.
@@ -79,17 +83,51 @@ impl MountTable {
     /// Returns [`VfsError::NoMount`] — never panics — when no registered mount
     /// covers `path`.
     pub fn resolve(&self, path: &VPath) -> Result<(Arc<dyn VfsProvider + Send + Sync>, VPath)> {
-        let path_segments = path.segments();
-
-        match self.best_mount(path) {
-            Some(mount) => {
-                let relative = path_segments[mount.at.segments().len()..].to_vec();
-                Ok((Arc::clone(&mount.provider), VPath::from_segments(relative)))
-            }
-            None => Err(VfsError::NoMount {
-                path: path.display(),
-            }),
+        if let Some(route) = self.resolve_registered(path) {
+            return Ok(route);
         }
+        #[cfg(windows)]
+        if let Some(route) = self.resolve_native_unc(path) {
+            return Ok(route);
+        }
+        Err(VfsError::NoMount {
+            path: path.display(),
+        })
+    }
+
+    fn resolve_registered(
+        &self,
+        path: &VPath,
+    ) -> Option<(Arc<dyn VfsProvider + Send + Sync>, VPath)> {
+        let mount = self.best_mount(path)?;
+        let relative = path.segments()[mount.at.segments().len()..].to_vec();
+        Some((Arc::clone(&mount.provider), VPath::from_segments(relative)))
+    }
+
+    #[cfg(windows)]
+    fn resolve_native_unc(
+        &self,
+        path: &VPath,
+    ) -> Option<(Arc<dyn VfsProvider + Send + Sync>, VPath)> {
+        let cache = self.native_unc.as_ref()?;
+        let (share_root, relative) = path.windows_unc_parts()?;
+        let mut providers = cache.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(provider) = providers.get(share_root).and_then(std::sync::Weak::upgrade) {
+            return Some((provider, VPath::from_segments(relative.to_vec())));
+        }
+        // Keep one shared provider while any caller holds it. Discard expired
+        // cache entries in batches so browsing many shares retains no idle providers.
+        if providers.len() >= 64 {
+            providers.retain(|_, provider| provider.strong_count() != 0);
+        }
+        let [server, share] = share_root;
+        let mut root = std::ffi::OsString::from(r"\\");
+        root.push(server.as_os_str());
+        root.push(r"\");
+        root.push(share.as_os_str());
+        let provider = Arc::new(LocalProvider::new(root.into()));
+        providers.insert(share_root.clone(), Arc::downgrade(&provider));
+        Some((provider, VPath::from_segments(relative.to_vec())))
     }
 
     /// Resolve the coarse identity of the provider serving `path`.
@@ -98,8 +136,14 @@ impl MountTable {
     /// An uncovered path has no serving provider and therefore returns
     /// [`crate::ProviderKind::Unknown`] rather than inventing an identity.
     pub fn provider_kind(&self, path: &VPath) -> crate::ProviderKind {
-        self.best_mount(path)
-            .map_or(crate::ProviderKind::Unknown, |mount| mount.provider.kind())
+        if let Some(mount) = self.best_mount(path) {
+            return mount.provider.kind();
+        }
+        #[cfg(windows)]
+        if self.native_unc.is_some() && path.windows_unc_parts().is_some() {
+            return crate::ProviderKind::Local;
+        }
+        crate::ProviderKind::Unknown
     }
 
     fn best_mount(&self, path: &VPath) -> Option<&Mount> {
@@ -177,6 +221,10 @@ impl MountTable {
     /// retried or logged — this crate has no logging.
     pub fn from_drive_snapshot(snapshot: &DriveSnapshot) -> Self {
         let mut table = Self::new();
+        #[cfg(windows)]
+        {
+            table.native_unc = Some(Arc::default());
+        }
         for entry in &snapshot.entries {
             let Some(mount_point) = mount_point_for(entry) else {
                 continue;
@@ -494,12 +542,18 @@ impl MountedProvider {
 impl VfsProvider for MountedProvider {
     fn transfer_scope(&self, path: &VPath) -> u64 {
         use std::hash::{Hash, Hasher};
-        let (revision, resolved) = self.with_table(|table| (table.revision, table.resolve(path)));
+        let (revision, resolved) =
+            self.with_table(|table| (table.revision, table.resolve_registered(path)));
         let mut scope = std::collections::hash_map::DefaultHasher::new();
         revision.hash(&mut scope);
-        if let Ok((provider, relative)) = resolved {
+        if let Some((provider, relative)) = resolved {
             (Arc::as_ptr(&provider) as *const () as usize).hash(&mut scope);
             provider.transfer_scope(&relative).hash(&mut scope);
+        } else {
+            #[cfg(windows)]
+            if let Some((share_root, _)) = path.windows_unc_parts() {
+                share_root.hash(&mut scope);
+            }
         }
         scope.finish()
     }
@@ -1120,6 +1174,26 @@ mod tests {
             .resolve(&vp(&query))
             .expect("platform_local must mount the boot drive on windows");
         assert_eq!(relative.display(), "/some/path");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn platform_local_projects_unc_shares_without_changing_the_mount_table() {
+        let mounted = MountedProvider::platform_local();
+        let path = vp("/:unc/test-host/dev-share/zip files/archive.zip");
+        let revision = mounted.routing_revision();
+        let identity = mounted.stable_undo_identity();
+        let scope = mounted.transfer_scope(&path);
+        assert_eq!(
+            mounted.project_os_path(&path).unwrap(),
+            std::path::Path::new(r"\\?\UNC\test-host\dev-share\zip files\archive.zip")
+        );
+        assert_eq!(mounted.transfer_scope(&path), scope);
+        assert_eq!(mounted.routing_revision(), revision);
+        assert_eq!(mounted.stable_undo_identity(), identity);
+        assert!(mounted
+            .project_os_path(&vp(r"/:unc/test-host/dev-share/D:\outside.txt"))
+            .is_err());
     }
 
     /// The regression guard for the process-wide cache itself (as opposed to

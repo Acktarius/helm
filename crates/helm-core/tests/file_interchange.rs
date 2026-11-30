@@ -176,6 +176,14 @@ fn desktop_file_tools_refuses_stale_exports_and_invalid_imports_without_jobs() {
         json!(["relative"]),
         json!(["/tmp/../bad"]),
         json!(["/tmp/\u{0}bad"]),
+        #[cfg(windows)]
+        json!([r"\\server\share\folder\.\archive.zip"]),
+        #[cfg(windows)]
+        json!([r"\\server\share\archive.zip:stream"]),
+        #[cfg(windows)]
+        json!([r"\\?\GLOBALROOT\Device\HarddiskVolume1\archive.zip"]),
+        #[cfg(windows)]
+        json!([r"\\.\pipe\archive.zip"]),
     ] {
         let mut value = serde_json::to_value(&import).unwrap();
         value["ImportFiles"]["sources"] = sources;

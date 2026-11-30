@@ -648,7 +648,7 @@ impl Workspace {
                         &mut bytes,
                         super::interchange::text_bytes(&text).saturating_add(1),
                     )?;
-                    let path = self.native_import_path(&text).map_err(|reason| {
+                    let path = self.native_transfer_path(&text).map_err(|reason| {
                         CoreError::TransferSourceInvalid {
                             reason: reason.into(),
                         }

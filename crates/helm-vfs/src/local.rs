@@ -36,7 +36,7 @@ use crate::vpath::VPath;
 /// provider-local: virtual and Unix namespaces have different naming rules.
 /// https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file
 #[cfg(windows)]
-fn valid_windows_component(name: &OsStr) -> bool {
+pub(crate) fn valid_windows_component(name: &OsStr) -> bool {
     use std::os::windows::ffi::OsStrExt;
     let units: Vec<u16> = name.encode_wide().collect();
     if units

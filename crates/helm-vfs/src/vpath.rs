@@ -102,6 +102,54 @@ impl VPath {
         Ok(Self { segments })
     }
 
+    /// Encode an absolute Windows share path for native file transfers.
+    /// The reserved prefix cannot be a Windows drive or file component.
+    #[cfg(windows)]
+    pub fn from_windows_unc(path: &Path) -> Result<Self, VPathError> {
+        let mut components = path.components();
+        let prefix = match components.next() {
+            Some(Component::Prefix(prefix)) if path.is_absolute() => prefix.kind(),
+            _ => return Err(VPathError::new("expected an absolute Windows UNC path")),
+        };
+        let (server, share) = match prefix {
+            Prefix::UNC(server, share) | Prefix::VerbatimUNC(server, share) => (server, share),
+            _ => return Err(VPathError::new("expected a Windows UNC share")),
+        };
+        let mut segments = vec![
+            VfsName::from(":unc"),
+            VfsName::from(server),
+            VfsName::from(share),
+        ];
+        for component in components {
+            match component {
+                Component::RootDir => {}
+                Component::Normal(name) => segments.push(VfsName::from(name)),
+                _ => return Err(VPathError::new("expected a normalized Windows UNC path")),
+            }
+        }
+        let path = Self::from_segments(segments);
+        if path.windows_unc_parts().is_none() {
+            return Err(VPathError::new("invalid Windows UNC path component"));
+        }
+        Ok(path)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn windows_unc_parts(&self) -> Option<(&[VfsName; 2], &[VfsName])> {
+        let (namespace, parts) = self.segments.split_first()?;
+        if namespace.as_os_str() != std::ffi::OsStr::new(":unc") {
+            return None;
+        }
+        let (root, relative) = parts.split_first_chunk::<2>()?;
+        parts
+            .iter()
+            .all(|name| {
+                !name.as_os_str().is_empty()
+                    && crate::local::valid_windows_component(name.as_os_str())
+            })
+            .then_some((root, relative))
+    }
+
     /// Append one segment to this path.
     pub fn push(&mut self, name: VfsName) {
         self.segments.push(name);
@@ -309,6 +357,21 @@ mod tests {
     #[cfg(windows)]
     fn windows_unc_path_rejected() {
         assert!(VPath::from_os_path(Path::new(r"\\server\share\foo")).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_unc_transfer_paths_preserve_the_share_and_member() {
+        let expected = VPath::parse("/:unc/Server/Share/archive test.zip").unwrap();
+        for spelling in [
+            r"\\Server\Share\archive test.zip",
+            r"\\?\UNC\Server\Share\archive test.zip",
+        ] {
+            assert_eq!(
+                VPath::from_windows_unc(Path::new(spelling)).unwrap(),
+                expected
+            );
+        }
     }
 
     /// Strategy for valid [`VPath`] values used in the round-trip property.
