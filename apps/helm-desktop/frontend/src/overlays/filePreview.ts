@@ -34,6 +34,7 @@ import type {
   ViewTargetArgs,
   ViewTextLine,
   ViewGotoLineArgs,
+  ViewPdfPageArgs,
 } from "../generated/api";
 import { needsRefetch, windowFor, type Viewport, type WindowRequest } from "../panel/window";
 
@@ -45,6 +46,8 @@ export type PreviewCommandId =
   | "view.search_previous"
   | "view.search_clear"
   | "view.goto_line"
+  | "view.set_mode"
+  | "view.pdf_page"
   | "file.open_system";
 
 /** Wire args for `file.open_system` (helm-core `FileOpenSystemArgs`: path optional, omitted → cursor entry). */
@@ -57,6 +60,8 @@ export type PreviewCommandArgs =
   | ViewSearchNavigateArgs
   | ViewTargetArgs
   | ViewGotoLineArgs
+  | ViewPdfPageArgs
+  | { target: PreviewSourceKind; mode: PreviewMode }
   | FileOpenSystemArgs;
 
 export type PreviewExecuteFn = (
@@ -71,6 +76,7 @@ export interface PreviewSettingsOperations {
 
 /** Which core session this preview renders. */
 export type PreviewSourceKind = "view" | "quick-view";
+export type PreviewMode = "auto" | "text" | "hex" | "image";
 
 /** Bytes per hex row on the wire (core hex window formatting). */
 export const HEX_ROW_BYTES = 16;
@@ -145,6 +151,7 @@ export interface FilePreviewSnapshot {
   barFocusRevision: number;
   searchDraft: string;
   matchCase: boolean;
+  regex: boolean;
   /** Search Next/Previous continue past the end/start of the file (UX-27). */
   searchWrap: boolean;
   gotoDraft: string;
@@ -163,6 +170,10 @@ export interface FilePreviewController {
   subscribe: (listener: () => void) => () => void;
   /** (Re)load from row zero under a fresh generation. */
   attach: () => Promise<void>;
+  query: PreviewQueryFn;
+  source: PreviewSourceKind;
+  requestMode: (mode: PreviewMode) => Promise<void>;
+  navigatePdf: (args: ViewPdfPageArgs) => Promise<unknown>;
   /** Debounced attach — cursor-follow bursts collapse to one reload. */
   attachDebounced: () => void;
   /** The scroller moved / resized: fetch the window it needs, coalesced. */
@@ -172,6 +183,7 @@ export interface FilePreviewController {
   closeBar: () => void;
   setSearchDraft: (needle: string) => void;
   setMatchCase: (matchCase: boolean) => void;
+  setRegex: (regex: boolean) => void;
   setSearchWrap: (searchWrap: boolean) => void;
   setGotoDraft: (line: string) => void;
   startSearch: () => Promise<void>;
@@ -235,7 +247,8 @@ export function activatePreviewSearch(
   const landedCriteria =
     snapshot.search != null &&
     snapshot.search.criteria.needle === snapshot.searchDraft &&
-    snapshot.search.criteria.match_case === snapshot.matchCase;
+    snapshot.search.criteria.match_case === snapshot.matchCase &&
+    (snapshot.search.criteria.regex ?? false) === snapshot.regex;
   if (!landedCriteria) return controller.startSearch();
   return direction === "previous" ? controller.previousMatch() : controller.nextMatch();
 }
@@ -264,6 +277,7 @@ function emptySnapshot(wrap: boolean): FilePreviewSnapshot {
     barFocusRevision: 0,
     searchDraft: "",
     matchCase: false,
+    regex: false,
     searchWrap: true,
     gotoDraft: "",
     search: null,
@@ -669,7 +683,7 @@ export function createFilePreviewController(deps: {
     return run;
   }
 
-  async function attach(): Promise<void> {
+  async function attach(explicit = false): Promise<void> {
     const gen = ++generation;
     cancelPoll();
     queuedViewport = null;
@@ -686,7 +700,7 @@ export function createFilePreviewController(deps: {
       // A fresh load is always auto-resolved until a `view.set_mode` lands
       // for THIS session — carrying a previous file's explicit flag
       // forward would wrongly suppress that file's document card.
-      modeExplicit: false,
+      modeExplicit: explicit,
     });
     await enqueue(FIRST_WINDOW, gen);
     if (gen === generation && state.loading) {
@@ -705,7 +719,7 @@ export function createFilePreviewController(deps: {
     navigationRequest = null;
     navigationLanding = null;
     pendingScroll = null;
-    commit(clearSearchPresentation(state));
+    commit({ ...clearSearchPresentation(state), loading: true });
     if (debounceTimer != null) unschedule(debounceTimer);
     debounceTimer = schedule(() => {
       debounceTimer = null;
@@ -832,6 +846,23 @@ export function createFilePreviewController(deps: {
       };
     },
     attach,
+    query: deps.query,
+    source: target,
+    requestMode: async (mode) => {
+      cancelPoll();
+      const gen = ++generation;
+      const wasExplicit = state.modeExplicit;
+      commit({ ...state, loading: true, modeExplicit: mode !== "auto" });
+      try {
+        await executeOrThrow("view.set_mode", { target, mode });
+        if (gen === generation) await attach(mode !== "auto");
+      } catch (err) {
+        if (gen !== generation) return;
+        const { message, kind } = errorText(err);
+        commit({ ...state, modeExplicit: wasExplicit, loading: false, error: message, errorKind: kind });
+      }
+    },
+    navigatePdf: (args) => executeOrThrow("view.pdf_page", { ...args, target }),
     attachDebounced,
     ensureWindow,
     openSearch: () =>
@@ -841,6 +872,7 @@ export function createFilePreviewController(deps: {
     closeBar: () => commit({ ...state, barMode: "closed" }),
     setSearchDraft: (searchDraft) => commit({ ...state, searchDraft }),
     setMatchCase: (matchCase) => commit({ ...state, matchCase }),
+    setRegex: (regex) => commit({ ...state, regex }),
     setSearchWrap: (searchWrap) => commit({ ...state, searchWrap }),
     setGotoDraft: (gotoDraft) => commit({ ...state, gotoDraft }),
     startSearch: () =>
@@ -848,6 +880,7 @@ export function createFilePreviewController(deps: {
         target,
         needle: state.searchDraft,
         match_case: state.matchCase,
+        ...(state.regex ? { regex: true } : {}),
       }),
     // `wrap` here is wrap-AROUND search, never the line-wrap display setting.
     nextMatch: () => runSearchCommand("view.search_next", { target, wrap: state.searchWrap }),

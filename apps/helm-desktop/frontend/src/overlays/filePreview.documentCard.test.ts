@@ -55,6 +55,7 @@ describe("showsDocumentCard", () => {
       barFocusRevision: 0,
       searchDraft: "",
       matchCase: false,
+      regex: false,
       searchWrap: true,
       gotoDraft: "",
       search: null,

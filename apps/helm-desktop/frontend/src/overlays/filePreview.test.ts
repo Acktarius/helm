@@ -299,6 +299,32 @@ describe("the file-preview controller", () => {
 });
 
 describe("viewer_search_controller", () => {
+  it("restarts an unchanged needle when Regex is enabled and targets the Quick View session", async () => {
+    const execute = vi.fn();
+    const controller = createFilePreviewController({
+      source: "quick-view",
+      execute,
+      query: async () => ({
+        View: textView({
+          lines: [{ line_index: 0, byte_offset: 0, text: "target" }],
+          indexed_lines: 1,
+          search: searchState({ phase: "found" }),
+        }),
+      }),
+    });
+    await controller.attach();
+    controller.setSearchDraft("target");
+    controller.setRegex(true);
+    await activatePreviewSearch(controller, "next");
+    expect(execute).toHaveBeenCalledExactlyOnceWith("view.search", {
+      target: "quick-view", needle: "target", match_case: false, regex: true,
+    });
+    await controller.requestMode("hex");
+    expect(execute).toHaveBeenLastCalledWith("view.set_mode", { mode: "hex", target: "quick-view" });
+    expect(controller.snapshot().modeExplicit).toBe(true);
+    controller.dispose();
+  });
+
   it("routes typed search commands to its surface and polls only until settlement", async () => {
     vi.useFakeTimers();
     try {

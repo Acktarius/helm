@@ -13781,6 +13781,25 @@ expression: rendered
             "auto"
           ],
           "type": "string"
+        },
+        "ViewTarget": {
+          "description": "Viewer session addressed by search and line-navigation commands.",
+          "oneOf": [
+            {
+              "description": "The full-screen F3 viewer.",
+              "enum": [
+                "view"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The Ctrl+Q quick-view pane.",
+              "enum": [
+                "quick-view"
+              ],
+              "type": "string"
+            }
+          ]
         }
       },
       "description": "Switch viewer mode on an open session (`view.set_mode`).",
@@ -13792,6 +13811,14 @@ expression: rendered
             }
           ],
           "description": "Target mode (`text` / `hex` / `image` / `auto`)."
+        },
+        "target": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/ViewTarget"
+            }
+          ],
+          "default": "view"
         }
       },
       "required": [

@@ -1101,7 +1101,13 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
         .attach_handler::<NoArgs, _>(CommandId::new("view.close"), |ws, NoArgs| ws.close_view())?;
     registry.attach_handler::<ViewSetModeArgs, _>(
         CommandId::new("view.set_mode"),
-        |ws, args: ViewSetModeArgs| ws.set_view_mode(view_mode_from_arg(args.mode)),
+        |ws, args: ViewSetModeArgs| {
+            let mode = view_mode_from_arg(args.mode);
+            match args.target {
+                ViewTarget::View => ws.set_view_mode(mode),
+                ViewTarget::QuickView => ws.document_viewer_mut(args.target)?.set_mode(mode),
+            }
+        },
     )?;
     registry.attach_handler::<ViewGotoArgs, _>(
         CommandId::new("view.goto"),

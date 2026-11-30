@@ -1993,6 +1993,8 @@ impl<'de> Deserialize<'de> for ClipboardCaptureArgs {
 pub struct ViewSetModeArgs {
     /// Target mode (`text` / `hex` / `image` / `auto`).
     pub mode: ViewModeArg,
+    #[serde(default)]
+    pub target: ViewTarget,
 }
 
 /// Set the scripting window offset (`view.goto`).

@@ -15,6 +15,8 @@
 import { createEffect, createSignal, For, Index, onCleanup, onMount, Show } from "solid-js";
 
 import type { QuickViewFolderSummary, ViewImageInfo } from "../generated/api";
+import { RichPreview } from "./DocumentPreview";
+import { richKind } from "./richPreview";
 import { formatBytes } from "../panel/format";
 import {
   activatePreviewSearch,
@@ -32,6 +34,7 @@ export interface FilePreviewProps {
   testIdPrefix: string;
   /** Modal surface joins the tab order (keyboard scrolling); pane does not. */
   focusable?: boolean;
+  richEnabled?: boolean;
   /** Called after the inline bar closes so its owner can restore surface focus. */
   onBarClosed?: () => void;
 }
@@ -98,6 +101,7 @@ function basename(path: string | null): string {
 export function FilePreview(props: FilePreviewProps) {
   const [tick, setTick] = createSignal(0);
   const [gotoError, setGotoError] = createSignal<string | null>(null);
+  const [richFallback, setRichFallback] = createSignal<string | null>(null);
   let scroller: HTMLDivElement | undefined;
   let searchInput: HTMLInputElement | undefined;
   let gotoInput: HTMLInputElement | undefined;
@@ -115,6 +119,33 @@ export function FilePreview(props: FilePreviewProps) {
     onCleanup(props.controller.subscribe(() => setTick((n) => n + 1)));
     void props.controller.initializeWrap();
   });
+
+  const richDocument = () => props.richEnabled ? richKind(snap().path, snap().documentKind) : null;
+  const rich = () => {
+    const snapshot = snap();
+    const kind = richDocument();
+    if (snapshot.loading || snapshot.error || snapshot.modeExplicit || richFallback()) return null;
+    if (kind !== "pdf" && (snapshot.barMode !== "closed" || snapshot.search)) return null;
+    return kind;
+  };
+  const documentCard = () => !snap().loading && !rich() && showsDocumentCard(snap());
+
+  createEffect(() => {
+    if (snap().loading) setRichFallback(null);
+  });
+
+  function previewModeKey(event: KeyboardEvent) {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || !richDocument()) return;
+    if (!(event.target instanceof HTMLElement) || !event.target.hasAttribute("data-preview-body")) return;
+    const modes = { a: "auto", h: "hex", t: "text" } as const;
+    if (!(event.key === "a" || event.key === "h" || event.key === "t")) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const root = event.currentTarget as HTMLElement;
+    void props.controller.requestMode(modes[event.key]).then(() =>
+      root.querySelector<HTMLElement>("[data-preview-body]")?.focus()
+    );
+  }
 
   function currentViewport() {
     return {
@@ -188,7 +219,14 @@ export function FilePreview(props: FilePreviewProps) {
   }
 
   return (
-    <div class="file-preview" data-testid={`${props.testIdPrefix}-preview`}>
+    <div class="file-preview" onKeyDown={previewModeKey} data-testid={`${props.testIdPrefix}-preview`}>
+      <Show when={richDocument() && props.controller.source === "quick-view" && !snap().loading}>
+        <div class="file-preview__toolbar" role="group" aria-label="Quick view mode">
+          <button type="button" class="file-preview__button" onClick={() => void props.controller.requestMode("auto")}>Preview</button>
+          <button type="button" class="file-preview__button" onClick={() => void props.controller.requestMode("text")}>Text</button>
+          <button type="button" class="file-preview__button" onClick={() => void props.controller.requestMode("hex")}>Hex</button>
+        </div>
+      </Show>
       <Show when={snap().barMode === "search"}>
         <form
           class="file-preview__toolbar"
@@ -219,6 +257,12 @@ export function FilePreview(props: FilePreviewProps) {
               onChange={(event) => props.controller.setMatchCase(event.currentTarget.checked)}
             />
             Match case
+          </label>
+          <label class="file-preview__check">
+            <input type="checkbox" checked={snap().regex}
+              data-testid={`${props.testIdPrefix}-search-regex`}
+              onChange={(event) => props.controller.setRegex(event.currentTarget.checked)} />
+            Regex
           </label>
           <label class="file-preview__check" title="Continue past the end or start of the file">
             <input
@@ -388,7 +432,12 @@ export function FilePreview(props: FilePreviewProps) {
         }}
       </Show>
 
-      <Show when={showsDocumentCard(snap())}>
+      <Show when={rich()} keyed>
+        {(kind) => <RichPreview kind={kind} controller={props.controller} prefix={props.testIdPrefix}
+          focusable={props.focusable} fallback={setRichFallback} />}
+      </Show>
+      <Show when={richFallback()}>{(message) => <p class="file-preview__status" role="status">{message()}</p>}</Show>
+      <Show when={documentCard()}>
         <div class="file-preview__card" data-testid={`${props.testIdPrefix}-document-card`}>
           <p class="file-preview__card-kind">{documentKindLabel(snap().documentKind ?? "")}</p>
           <p class="file-preview__card-name">{basename(snap().path)}</p>
@@ -406,7 +455,7 @@ export function FilePreview(props: FilePreviewProps) {
         </div>
       </Show>
 
-      <Show when={!showsDocumentCard(snap()) && (snap().textRows != null || snap().hexRows != null)}>
+      <Show when={!snap().loading && !rich() && !documentCard() && (snap().textRows != null || snap().hexRows != null)}>
         <div
           class="file-preview__scroller"
           classList={{ "file-preview__scroller--wrap": snap().wrap }}

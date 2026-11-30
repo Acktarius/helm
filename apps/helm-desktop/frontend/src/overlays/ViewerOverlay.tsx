@@ -92,7 +92,6 @@ export function ViewerOverlay(props: ViewerOverlayProps) {
   // The REQUESTED mode drives button highlighting: snapshot.mode is the
   // RESOLVED mode and is never "auto", so comparing it against the Auto
   // button left Auto permanently unlit (review nit 7).
-  const [requestedMode, setRequestedMode] = createSignal<ViewerModeArg>("auto");
   const [maximized, setMaximized] = createSignal(false);
   let dialogRef: HTMLDialogElement | undefined;
 
@@ -100,6 +99,8 @@ export function ViewerOverlay(props: ViewerOverlayProps) {
     tick();
     return controller.snapshot();
   };
+
+  const requestedMode = () => snap().modeExplicit ? snap().mode : "auto";
 
   onMount(() => {
     onCleanup(controller.subscribe(() => setTick((n) => n + 1)));
@@ -167,16 +168,8 @@ export function ViewerOverlay(props: ViewerOverlayProps) {
 
   async function onMode(mode: ViewerModeArg) {
     setBusy(true);
-    setRequestedMode(mode);
     try {
-      await dispatch({ Execute: { id: "view.set_mode", args: { mode } } });
-      await controller.attach();
-      // After attach — attach() itself resets modeExplicit to false, so
-      // recording the explicit request has to land once the reload settles.
-      // "auto" is a request to re-resolve, not an override: explicit hex
-      // still wins the document card per desktop-viewer spec, but explicit
-      // auto is indistinguishable from a fresh open.
-      controller.setModeExplicit(mode !== "auto");
+      await controller.requestMode(mode);
     } catch (err) {
       console.error("view.set_mode failed", err);
     } finally {
@@ -305,6 +298,7 @@ export function ViewerOverlay(props: ViewerOverlayProps) {
           controller={controller}
           testIdPrefix="viewer"
           focusable
+          richEnabled
           onBarClosed={focusBody}
         />
       </div>

@@ -102,7 +102,7 @@ describe("ViewerOverlay chrome: toolbar", () => {
     expect(source).toContain("viewer-overlay__segmented");
     expect(source).toContain("viewer-overlay__segment");
     expect(source).toContain("data-testid={`viewer-mode-${option.id}`}");
-    expect(source).toContain('"view.set_mode"');
+    expect(source).toContain("controller.requestMode(mode)");
     expect(source).toContain("controller.attach()");
   });
 

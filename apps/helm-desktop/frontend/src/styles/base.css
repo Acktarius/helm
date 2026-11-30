@@ -11259,3 +11259,47 @@ td.catalogue__name-cell {
 .suggestion-exclusions__add input { flex: 1; min-width: 0; }
 .suggestion-settings__confirm { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin: var(--space-2) 0 var(--space-2) var(--space-6); padding: var(--space-2) var(--space-3); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); background: var(--surface-raised); }
 .suggestion-settings__confirm p { margin: 0; flex-basis: 100%; }
+
+.file-preview__rich {
+  padding: var(--space-3);
+  font-family: var(--font-ui);
+}
+
+.file-preview__rich article {
+  max-width: 72ch;
+  overflow-wrap: anywhere;
+}
+
+.file-preview__rich pre {
+  overflow: auto;
+  padding: var(--space-2);
+  background: var(--surface-raised);
+}
+
+.file-preview__rich table {
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.file-preview__rich th,
+.file-preview__rich td {
+  border: 1px solid var(--border-subtle);
+  padding: var(--space-1) var(--space-2);
+  text-align: start;
+  white-space: pre-wrap;
+}
+
+.file-preview__rich th {
+  background: var(--surface-raised);
+}
+
+.file-preview__link {
+  text-decoration: underline;
+}
+
+.file-preview__rich canvas {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin-inline: auto;
+}

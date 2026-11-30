@@ -38,6 +38,13 @@
     {
       "file": "api.ts",
       "local": "invoke",
+      "command": "pick_editor_executable",
+      "line": 72,
+      "column": 10
+    },
+    {
+      "file": "api.ts",
+      "local": "invoke",
       "command": "queue_status",
       "line": 36,
       "column": 10
@@ -1548,13 +1555,6 @@
       "file": "overlays/ViewerOverlay.tsx",
       "imported": "dispatch",
       "local": "dispatch",
-      "line": 172,
-      "column": 13
-    },
-    {
-      "file": "overlays/ViewerOverlay.tsx",
-      "imported": "dispatch",
-      "local": "dispatch",
       "line": 85,
       "column": 17
     },
@@ -1879,7 +1879,7 @@
       "file": "overlays/FileToolsOverlay.tsx",
       "imported": "dispatch",
       "local": "dispatch",
-      "line": 65,
+      "line": 68,
       "column": 7
     },
     {
@@ -1984,7 +1984,7 @@
       "file": "overlays/ViewerOverlay.tsx",
       "imported": "dispatch",
       "local": "dispatch",
-      "line": 131,
+      "line": 132,
       "column": 27
     },
     {

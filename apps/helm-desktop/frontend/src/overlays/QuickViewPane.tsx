@@ -130,6 +130,7 @@ export function QuickView(props: QuickViewProps) {
           controller={controller}
           testIdPrefix="quick-view"
           focusable
+          richEnabled
           onBarClosed={props.onBarClosed}
         />
       </div>

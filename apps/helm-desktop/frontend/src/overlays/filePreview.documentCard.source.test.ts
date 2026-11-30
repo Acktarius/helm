@@ -12,6 +12,7 @@ import { describe, expect, it } from "vitest";
  * pre-existing and edit-denied.
  */
 const component = readFileSync(new URL("./FilePreview.tsx", import.meta.url), "utf8");
+const controller = readFileSync(new URL("./filePreview.ts", import.meta.url), "utf8");
 const viewerOverlay = readFileSync(new URL("./ViewerOverlay.tsx", import.meta.url), "utf8");
 const css = readFileSync(new URL("../styles/base.css", import.meta.url), "utf8");
 const tokens = readFileSync(new URL("../styles/tokens.css", import.meta.url), "utf8");
@@ -80,7 +81,11 @@ describe("--syntax-number token (source audit)", () => {
 });
 
 describe("explicit view.set_mode marks the session non-auto-resolved (source audit)", () => {
-  it("the F3 viewer records setModeExplicit after the mode change lands", () => {
-    expect(compact(viewerOverlay)).toContain("controller.setModeExplicit(mode!==\"auto\")");
+  it("the shared controller reattaches the requested raw mode after dispatch", () => {
+    expect(compact(viewerOverlay)).toContain("controller.requestMode(mode)");
+    const code = compact(controller);
+    expect(code.indexOf('executeOrThrow("view.set_mode",{target,mode})')).toBeLessThan(
+      code.indexOf('awaitattach(mode!=="auto")'),
+    );
   });
 });

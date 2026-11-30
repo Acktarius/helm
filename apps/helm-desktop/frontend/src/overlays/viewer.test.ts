@@ -128,7 +128,7 @@ describe("ViewerOverlay source shape", () => {
     // No private window queries: the controller owns every Query::View.
     expect(source).not.toContain("View: {");
     // Mode switches re-attach under a fresh generation.
-    expect(source).toContain('"view.set_mode"');
+    expect(source).toContain("controller.requestMode(mode)");
     expect(source).toContain("controller.attach()");
     // view.close belongs to the parent dismiss path, never this file.
     expect(source).not.toContain('"view.close"');
