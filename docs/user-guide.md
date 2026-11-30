@@ -1550,8 +1550,11 @@ to cancel active comparison work.
   **Ctrl+G** jumps to a line. **Ctrl+F** still focuses the active pane filter.
   Moving the cursor preserves the search draft and cancels the previous
   file's search and PDF preview.
-- The terminal viewer also presents Markdown and table windows. In F3,
-  **T** opens Text, **H** opens Hex, and **A** returns to automatic preview.
+- The terminal viewer also renders Markdown and shows a window of CSV or TSV
+  cells. In F3, use **Up** and **Down** or **Page Up** and **Page Down** to
+  move through the document. In a table, **Left** and **Right** move between
+  columns. **T** opens Text, **H** opens Hex, and **A** returns to automatic
+  preview.
   In terminal Quick View, use **Alt+T**, **Alt+H**, or **Alt+A** for those
   modes. Use **/** to open F3 search and **Alt+R** to toggle Regex in the
   search field. Invalid or oversized patterns leave the field open and show

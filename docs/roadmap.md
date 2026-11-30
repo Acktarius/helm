@@ -118,7 +118,7 @@ complexity, not delivery estimates.
 | 3 — highest daily productivity gain | **R2: One fast Go to search** | Jump among recent folders, favorites, tabs, and saved locations by typing part of a name | Complements fast browsing inside large directories. Start with known locations; no global index is required. Consider find results and usage-based ranking later |
 | 4 — highest-value major feature | **R6: File/folder comparison, then explicit sync** | Answer “What differs between this folder and Atheneum?” with left-only, right-only, changed, identical, and unreadable states | Start read-only. Distinguish content-verified equality from metadata-based similarity; add mutation in separate stages |
 | 5 — bounded workflow improvement | **R5: Better batch rename** | Regex replacement, name/extension templates, reusable presets over the live preview | Preserve collision checks and safe undo. Editor-driven bulk rename is a follow-up, not assumed low-cost |
-| 6 — audience dependent | **R3: Richer document previews** | Desktop PDF pages and Markdown and CSV/TSV previews reduce switching applications | Text and hex remain available for inspection. PDF text search and Office rendering remain follow-ups |
+| 6 — audience dependent | **R3: Richer document previews** | Markdown and CSV/TSV previews in desktop and terminal viewers, scrolling desktop PDFs, and single-line regex search in raw text | Text and hex remain available for inspection. PDF text search and Office rendering remain follow-ups |
 
 R16 and R17 are approved additions to the stable-release work. Their new change
 defines supported OS handoffs explicitly; this does not retroactively rewrite
