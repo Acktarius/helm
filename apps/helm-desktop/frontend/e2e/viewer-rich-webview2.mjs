@@ -108,6 +108,16 @@ try {
     return [...canvas.getContext("2d").getImageData(canvas.width / 2, canvas.height / 2, 1, 1).data];
   });
   await expect.poll(center).toEqual([255, 0, 0, 255]);
+  await page.keyboard.press("Control+f");
+  await expect(page.getByTestId("viewer-search-regex")).not.toBeChecked();
+  const pdfMarker = "%PDF-1.4";
+  await search.fill(pdfMarker);
+  await search.press("Enter");
+  await expect(page.getByTestId("viewer-scroller")
+    .locator("mark.file-preview__match--active").getByText(pdfMarker, { exact: true })).toBeVisible();
+  await page.getByTestId("viewer-mode-auto").click();
+  await expect(search).toBeHidden();
+  await expect.poll(center).toEqual([255, 0, 0, 255]);
   await page.getByRole("button", { name: "Next page" }).click();
   await expect.poll(center).toEqual([0, 0, 255, 255]);
   await expect(page.getByText("Page 2 of 2", { exact: true })).toBeVisible();
