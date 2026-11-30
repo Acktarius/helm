@@ -16,3 +16,7 @@ Windows can put an absolute UNC path on the file clipboard when a user copies a 
 ## Impact
 
 The Windows VFS and shared core import path change. The desktop and CLI keep their current command shapes.
+
+## Decision record
+
+[ADR-0151](../../../../docs/adr/0151-route-windows-unc-file-imports-through-native-shares.md) records the Windows UNC routing decision.
