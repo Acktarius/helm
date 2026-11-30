@@ -178,8 +178,8 @@ export interface FilePreviewController {
   attachDebounced: () => void;
   /** The scroller moved / resized: fetch the window it needs, coalesced. */
   ensureWindow: (viewport: Viewport) => void;
-  openSearch: () => void;
-  openGoto: () => void;
+  openSearch: () => void | Promise<void>;
+  openGoto: () => void | Promise<void>;
   closeBar: () => void;
   setSearchDraft: (needle: string) => void;
   setMatchCase: (matchCase: boolean) => void;
@@ -837,6 +837,35 @@ export function createFilePreviewController(deps: {
     }
   }
 
+  function showBar(barMode: "search" | "goto") {
+    commit({ ...state, barMode, barFocusRevision: state.barFocusRevision + 1 });
+  }
+
+  async function requestMode(mode: PreviewMode, bar?: "search" | "goto"): Promise<void> {
+    cancelPoll();
+    const gen = ++generation;
+    const wasExplicit = state.modeExplicit;
+    commit({ ...state, loading: true, modeExplicit: mode !== "auto" });
+    try {
+      await executeOrThrow("view.set_mode", { target, mode });
+      if (gen !== generation) return;
+      if (bar) showBar(bar);
+      else if (state.documentKind === "pdf" && mode !== "text") commit({ ...state, barMode: "closed" });
+      await attach(mode !== "auto");
+    } catch (err) {
+      if (gen !== generation) return;
+      const { message, kind } = errorText(err);
+      commit({ ...state, modeExplicit: wasExplicit, loading: false, error: message, errorKind: kind });
+    }
+  }
+
+  function openTextBar(bar: "search" | "goto") {
+    if (state.documentKind === "pdf" && !(state.modeExplicit && state.mode === "text")) {
+      return requestMode("text", bar);
+    }
+    showBar(bar);
+  }
+
   return {
     snapshot: () => ({ ...state }),
     subscribe: (listener) => {
@@ -848,27 +877,12 @@ export function createFilePreviewController(deps: {
     attach,
     query: deps.query,
     source: target,
-    requestMode: async (mode) => {
-      cancelPoll();
-      const gen = ++generation;
-      const wasExplicit = state.modeExplicit;
-      commit({ ...state, loading: true, modeExplicit: mode !== "auto" });
-      try {
-        await executeOrThrow("view.set_mode", { target, mode });
-        if (gen === generation) await attach(mode !== "auto");
-      } catch (err) {
-        if (gen !== generation) return;
-        const { message, kind } = errorText(err);
-        commit({ ...state, modeExplicit: wasExplicit, loading: false, error: message, errorKind: kind });
-      }
-    },
+    requestMode,
     navigatePdf: (args) => executeOrThrow("view.pdf_page", { ...args, target }),
     attachDebounced,
     ensureWindow,
-    openSearch: () =>
-      commit({ ...state, barMode: "search", barFocusRevision: state.barFocusRevision + 1 }),
-    openGoto: () =>
-      commit({ ...state, barMode: "goto", barFocusRevision: state.barFocusRevision + 1 }),
+    openSearch: () => openTextBar("search"),
+    openGoto: () => openTextBar("goto"),
     closeBar: () => commit({ ...state, barMode: "closed" }),
     setSearchDraft: (searchDraft) => commit({ ...state, searchDraft }),
     setMatchCase: (matchCase) => commit({ ...state, matchCase }),

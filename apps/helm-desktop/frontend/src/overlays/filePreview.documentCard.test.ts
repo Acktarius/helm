@@ -107,6 +107,28 @@ describe("documentKindLabel", () => {
 });
 
 describe("the controller tracks document_kind and mode-explicitness", () => {
+  it.each(["search", "goto"] as const)("opens PDF %s against the raw text window", async (bar) => {
+    let textMode = false;
+    const execute = vi.fn(async () => { textMode = true; });
+    const controller = createFilePreviewController({
+      source: "view",
+      query: async () => ({ View: textMode ? {
+        ...hexDocumentView({}), mode: "text", encoding: "utf8",
+        payload: { Text: { lines: [{ line_index: 0, byte_offset: 0, text: "%PDF-" }],
+          spans: [], indexed_lines: 1, exhausted: true, match_spans: [] } },
+      } : hexDocumentView({}) }),
+      execute,
+    });
+    await controller.attach();
+    if (bar === "search") await controller.openSearch();
+    else await controller.openGoto();
+    expect(execute).toHaveBeenCalledWith("view.set_mode", { target: "view", mode: "text" });
+    expect(controller.snapshot()).toMatchObject({ mode: "text", modeExplicit: true, barMode: bar });
+    expect(controller.snapshot().textRows).toHaveLength(1);
+    await controller.requestMode("auto");
+    expect(controller.snapshot().barMode).toBe("closed");
+  });
+
   it("lands document_kind from the view answer", async () => {
     const controller = createFilePreviewController({
       source: "view",
