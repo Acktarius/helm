@@ -14,6 +14,30 @@ if (process.platform !== "win32" || !process.env.HELM_DESKTOP_BIN) {
 const binary = await realpath(process.env.HELM_DESKTOP_BIN);
 const fixture = await createSmokeFixture();
 const { root, isolation } = fixture;
+
+function scrollingPdf(pageCount) {
+  const kids = Array.from({ length: pageCount }, (_, index) => `${3 + index * 2} 0 R`);
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    `<< /Type /Pages /Count ${pageCount} /Kids [${kids.join(" ")}] >>`,
+  ];
+  for (let index = 0; index < pageCount; index++) {
+    const color = index % 2 === 0 ? "1 0 0" : "0 0 1";
+    const content = `${color} rg 0 0 100 80 re f\n`;
+    objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 80] /Contents ${4 + index * 2} 0 R >>`,
+      `<< /Length ${content.length} >>\nstream\n${content}endstream`);
+  }
+  let pdf = "%PDF-1.4\n";
+  const offsets = ["0000000000 65535 f \n"];
+  for (const [index, object] of objects.entries()) {
+    offsets.push(`${String(pdf.length).padStart(10, "0")} 00000 n \n`);
+    pdf += `${index + 1} 0 obj\n${object}\nendobj\n`;
+  }
+  const xref = pdf.length;
+  return pdf + `xref\n0 ${offsets.length}\n${offsets.join("")}trailer\n`
+    + `<< /Size ${offsets.length} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+}
+
 await writeFile(join(root, "rich.md"),
   "# Rendered fixture\n\n**NEEDLE 42**\n\nNEEDLE 81\n\n"
   + "<script>alert(1)</script>\n\n"
@@ -25,6 +49,7 @@ await copyFile(
   new URL("../../../../crates/helm-core/tests/fixtures/pdf/pages.pdf", import.meta.url),
   join(root, "rich.pdf"),
 );
+await writeFile(join(root, "scroll.pdf"), scrollingPdf(9));
 await writeFile(join(root, "retarget.txt"), "New quick view target\n");
 const listener = createServer();
 await new Promise((done, reject) => listener.once("error", reject).listen(0, "127.0.0.1", done));
@@ -68,6 +93,39 @@ try {
   const select = (name) => page.getByTestId("pane-left-rows").locator(`.row[aria-label=${JSON.stringify(name)}]`).click();
   const viewerBody = page.getByTestId("viewer-scroller");
   const search = page.getByTestId("viewer-search-input");
+  const pdfArea = (prefix) => page.getByTestId(prefix === "viewer" ? "viewer-overlay" : "quick-view");
+  const pdfCanvas = (prefix, number) => pdfArea(prefix).locator(`[data-pdf-page="${number}"] canvas`);
+  const center = (prefix, number) => pdfCanvas(prefix, number).evaluate((canvas) => {
+    return [...canvas.getContext("2d").getImageData(canvas.width / 2, canvas.height / 2, 1, 1).data];
+  });
+  const red = [255, 0, 0, 255];
+  const blue = [0, 0, 255, 255];
+  async function expectPdfPage(prefix, number, total) {
+    const area = pdfArea(prefix);
+    await expect(area.getByText(`Page ${number} of ${total}`, { exact: true })).toBeVisible();
+    await expect(pdfCanvas(prefix, number)).toBeInViewport();
+    await expect.poll(() => center(prefix, number)).toEqual(number % 2 === 1 ? red : blue);
+    const nearby = number === 1 || number === total ? 2 : 3;
+    await expect(area.locator("[data-pdf-page]")).toHaveCount(nearby);
+    await expect(area.locator("[data-pdf-page] canvas")).toHaveCount(nearby);
+  }
+  async function exercisePdfScroll(prefix) {
+    const area = pdfArea(prefix);
+    const body = page.getByTestId(`${prefix}-scroller`);
+    const nav = area.getByRole("group", { name: "PDF page navigation" });
+    await expectPdfPage(prefix, 1, 9);
+    const height = await body.locator("[data-pdf-page]").first().evaluate((slot) => slot.offsetHeight);
+    await body.hover();
+    await page.mouse.wheel(0, height * 5);
+    await expectPdfPage(prefix, 6, 9);
+    await page.mouse.wheel(0, -height * 4);
+    await expectPdfPage(prefix, 2, 9);
+    await nav.getByRole("spinbutton", { name: "Page" }).fill("9");
+    await nav.getByRole("button", { name: "Go" }).click();
+    await expectPdfPage(prefix, 9, 9);
+    await nav.getByRole("button", { name: "Previous page" }).click();
+    await expectPdfPage(prefix, 8, 9);
+  }
   async function open(name) {
     await select(name);
     await page.keyboard.press("F3");
@@ -105,10 +163,7 @@ try {
   await close();
 
   await open("rich.pdf");
-  const center = () => page.locator("[data-preview-body] canvas").evaluate((canvas) => {
-    return [...canvas.getContext("2d").getImageData(canvas.width / 2, canvas.height / 2, 1, 1).data];
-  });
-  await expect.poll(center).toEqual([255, 0, 0, 255]);
+  await expectPdfPage("viewer", 1, 2);
   await viewerBody.press("Control+f");
   await expect(search).toBeVisible();
   await expect(page.getByTestId("viewer-search-regex")).not.toBeChecked();
@@ -119,10 +174,16 @@ try {
     .getByText(pdfMarker, { exact: true })).toBeVisible();
   await page.getByTestId("viewer-mode-auto").click();
   await expect(search).toBeHidden();
-  await expect.poll(center).toEqual([255, 0, 0, 255]);
+  await expectPdfPage("viewer", 1, 2);
   await page.getByRole("button", { name: "Next page" }).click();
-  await expect.poll(center).toEqual([0, 0, 255, 255]);
-  await expect(page.getByText("Page 2 of 2", { exact: true })).toBeVisible();
+  await expectPdfPage("viewer", 2, 2);
+  await close();
+
+  await open("scroll.pdf");
+  await exercisePdfScroll("viewer");
+  await close();
+  await open("rich.pdf");
+  await expectPdfPage("viewer", 1, 2);
   await close();
 
   await select("rich.md");
@@ -132,7 +193,10 @@ try {
   await expect(page.getByTestId("quick-view-scroller")).toContainText("# Rendered fixture");
   await page.keyboard.press("Control+Shift+f");
   await expect(page.getByTestId("quick-view-search-regex")).toBeVisible();
+  await select("scroll.pdf");
+  await exercisePdfScroll("quick-view");
   await select("rich.pdf");
+  await expectPdfPage("quick-view", 1, 2);
   await select("retarget.txt");
   await expect(page.getByTestId("quick-view-scroller")).toContainText("New quick view target");
   await expect(page.getByTestId("quick-view").locator("canvas")).toHaveCount(0);

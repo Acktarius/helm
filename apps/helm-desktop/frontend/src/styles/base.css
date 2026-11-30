@@ -11297,9 +11297,28 @@ td.catalogue__name-cell {
   text-decoration: underline;
 }
 
-.file-preview__rich canvas {
+.file-preview__pdf {
+  padding: 0;
+  overflow-anchor: none;
+}
+
+.file-preview__pdf-page {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  padding: var(--space-2);
+}
+
+.file-preview__pdf-page canvas {
   display: block;
-  max-width: 100%;
+  max-width: min(100%, var(--pdf-page-width));
+  max-height: 100%;
   height: auto;
-  margin-inline: auto;
+}
+
+.file-preview__pdf-placeholder {
+  width: min(100%, var(--pdf-page-width));
+  height: 100%;
+  background: var(--surface-raised);
 }

@@ -433,7 +433,7 @@ export function FilePreview(props: FilePreviewProps) {
       </Show>
 
       <Show when={rich()} keyed>
-        {(kind) => <RichPreview kind={kind} controller={props.controller} prefix={props.testIdPrefix}
+        {(kind) => <RichPreview kind={kind} path={snap().path} controller={props.controller} prefix={props.testIdPrefix}
           focusable={props.focusable} fallback={setRichFallback} />}
       </Show>
       <Show when={richFallback()}>{(message) => <p class="file-preview__status" role="status">{message()}</p>}</Show>

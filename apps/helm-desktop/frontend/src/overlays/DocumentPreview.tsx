@@ -1,7 +1,8 @@
 import { createEffect, createSignal, For, onCleanup, Show, type JSX } from "solid-js";
 import { Dynamic } from "solid-js/web";
-import type { MarkdownNode, PdfPageSnapshot, PdfPreviewSnapshot, TableWindow, ViewPdfPageArgs } from "../generated/api";
+import type { MarkdownNode, TableWindow } from "../generated/api";
 import type { FilePreviewController } from "./filePreview";
+import { PdfPreview } from "./PdfPreview";
 import { readRichTable, TABLE_COLUMNS, type RichKind } from "./richPreview";
 
 function Markdown({ node }: { node: MarkdownNode }): JSX.Element {
@@ -46,61 +47,41 @@ function alignment(value: string | undefined): "left" | "center" | "right" {
   return value === "center" || value === "right" ? value : "left";
 }
 
-function PdfCanvas(props: { page: PdfPageSnapshot }) {
-  let canvas!: HTMLCanvasElement;
-  createEffect(() => {
-    const page = props.page;
-    canvas.width = page.width;
-    canvas.height = page.height;
-    const image = new Image();
-    image.onload = () => canvas.getContext("2d")?.drawImage(image, 0, 0);
-    image.src = "data:image/png;base64," + page.png_base64;
-    onCleanup(() => { image.onload = null; });
-  });
-  return <canvas ref={canvas} role="img" aria-label={`PDF page ${props.page.page} of ${props.page.page_count}`} />;
-}
-
-export function RichPreview(props: {
+interface RichPreviewProps {
   kind: RichKind;
+  path: string | null;
   controller: FilePreviewController;
   prefix: string;
   focusable?: boolean;
   fallback: (message: string | null) => void;
-}) {
+}
+
+export function RichPreview(props: RichPreviewProps) {
+  if (props.kind === "pdf") {
+    return <Show when={props.path} keyed>{(_path) => <PdfPreview controller={props.controller}
+      prefix={props.prefix} focusable={props.focusable} fallback={props.fallback} />}</Show>;
+  }
+  return <TextDocumentPreview {...props} />;
+}
+
+function TextDocumentPreview(props: RichPreviewProps) {
   const { query, source } = props.controller;
   const [rows, setRows] = createSignal<TableWindow>();
   const [blocks, setBlocks] = createSignal<MarkdownNode[]>();
-  const [pdf, setPdf] = createSignal<PdfPreviewSnapshot>();
   const [tablePosition, setTablePosition] = createSignal({ row: 0, col: 0 });
-  const [pageAction, setPageAction] = createSignal<ViewPdfPageArgs>();
   const [pending, setPending] = createSignal(true);
 
   createEffect(() => {
     const kind = props.kind;
     const position = kind === "table" ? tablePosition() : undefined;
-    const action = kind === "pdf" ? pageAction() : undefined;
     let cancelled = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
     onCleanup(() => {
       cancelled = true;
-      clearTimeout(timer);
     });
     setPending(true);
     const failed = (error: unknown) => {
       if (!cancelled) props.fallback(error instanceof Error ? error.message : String(error));
     };
-    async function readPdf() {
-      const result = await query({ ViewerDocumentPreview: { target: source, kind: "pdf" } });
-      if (cancelled) return;
-      if (!("ViewerDocumentPreview" in result) || result.ViewerDocumentPreview.kind !== "pdf") {
-        throw new Error("Expected a PDF preview");
-      }
-      const preview = result.ViewerDocumentPreview.preview;
-      setPdf(preview);
-      if (preview.state === "loading") timer = setTimeout(() => void readPdf().catch(failed), 80);
-      else if (preview.state === "fallback") props.fallback(`PDF preview unavailable (${preview.reason})`);
-      else setPending(false);
-    }
     async function load() {
       if (position) {
         const result = await readRichTable(query, source, position.row, position.col, () => !cancelled);
@@ -116,23 +97,18 @@ export function RichPreview(props: {
         const preview = result.ViewerDocumentPreview.preview;
         if (preview.status === "raw-text") props.fallback(`Markdown preview unavailable (${preview.value})`);
         else setBlocks(preview.value.blocks);
-      } else {
-        if (action) await props.controller.navigatePdf(action);
-        if (!cancelled) await readPdf();
-        return;
       }
       setPending(false);
     }
     void load().catch(failed);
   });
 
-  function goTo(event: SubmitEvent, unit: "row" | "page") {
+  function goToRow(event: SubmitEvent) {
     event.preventDefault();
     const input = (event.currentTarget as HTMLFormElement).elements.namedItem("number") as HTMLInputElement;
     const value = input.valueAsNumber;
     if (!Number.isSafeInteger(value) || value < 1) return;
-    if (unit === "page") setPageAction({ action: "goto", page: value });
-    else setTablePosition({ row: value - 1, col: tablePosition().col });
+    setTablePosition({ row: value - 1, col: tablePosition().col });
   }
 
   return <>
@@ -146,21 +122,8 @@ export function RichPreview(props: {
           onClick={() => setTablePosition({ row: table().row_offset, col: Math.max(0, table().column_offset - TABLE_COLUMNS) })}>Previous columns</button>
         <button type="button" class="file-preview__button" disabled={pending() || table().column_offset + TABLE_COLUMNS >= table().total_columns}
           onClick={() => setTablePosition({ row: table().row_offset, col: table().column_offset + TABLE_COLUMNS })}>Next columns</button>
-        <form onSubmit={(event) => goTo(event, "row")}>
+        <form onSubmit={goToRow}>
           <label> Row <input name="number" type="number" min="1" step="1" required class="file-preview__input file-preview__input--line" /></label>
-          <button type="submit" class="file-preview__button">Go</button>
-        </form>
-      </div>}
-    </Show>
-    <Show when={pdf()?.state === "ready" && (pdf() as Extract<PdfPreviewSnapshot, { state: "ready" }>).snapshot}>
-      {(page) => <div class="file-preview__toolbar" role="group" aria-label="PDF page navigation">
-        <button type="button" class="file-preview__button" disabled={pending() || page().page <= 1}
-          onClick={() => setPageAction({ action: "previous" })}>Previous page</button>
-        <span>Page {page().page} of {page().page_count}</span>
-        <button type="button" class="file-preview__button" disabled={pending() || page().page >= page().page_count}
-          onClick={() => setPageAction({ action: "next" })}>Next page</button>
-        <form onSubmit={(event) => goTo(event, "page")}>
-          <label> Page <input name="number" type="number" min="1" max={page().page_count} step="1" required class="file-preview__input file-preview__input--line" /></label>
           <button type="submit" class="file-preview__button">Go</button>
         </form>
       </div>}
@@ -177,9 +140,6 @@ export function RichPreview(props: {
           <Show when={table().header}>{(header) => <thead><tr><For each={header()}>{(cell) => <th>{cell}</th>}</For></tr></thead>}</Show>
           <tbody><For each={table().rows}>{(row) => <tr><For each={row}>{(cell) => <td>{cell}</td>}</For></tr>}</For></tbody>
         </table>}
-      </Show>
-      <Show when={pdf()?.state === "ready" && (pdf() as Extract<PdfPreviewSnapshot, { state: "ready" }>).snapshot}>
-        {(page) => <PdfCanvas page={page()} />}
       </Show>
     </div>
   </>;
