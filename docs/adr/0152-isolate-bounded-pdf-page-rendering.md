@@ -70,5 +70,5 @@ document actions, JavaScript, external files, or URLs.
 - Rendering in a thread of the main application leaves allocation failure
   and unchecked library work in the viewer process.
 
-References: [OpenSpec change](../../openspec/changes/rich-previews-and-viewer-search/proposal.md),
+References: [OpenSpec change](../../openspec/changes/archive/2026-12-01-rich-previews-and-viewer-search/proposal.md),
 ADR-0042, ADR-0080 and ADR-0082.

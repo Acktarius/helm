@@ -1,8 +1,10 @@
 # desktop-viewer Specification
 
 ## Purpose
-TBD - created by archiving change phase-7-iii-deferred-chrome. Update Purpose after archive.
+Describe how F3 opens the selected file on the desktop and how the reader searches, navigates, and switches preview modes.
+
 ## Requirements
+
 ### Requirement: F3 opens a viewer window over the active cursor file
 
 The desktop shell SHALL render a modal viewer when `view.open` executes,
@@ -242,3 +244,14 @@ same file.
 - **WHEN** a document-kind file is open and `view.set_mode` selects hex
 - **THEN** the preview shows hex rows for that file
 
+### Requirement: Desktop viewer renders regex search, Markdown prose, CSV tables, and PDF pages
+The desktop F3 viewer and `Ctrl+Q` Quick View SHALL provide a regex toggle in the search bar, a Markdown prose renderer built from typed core blocks (never unescaped HTML), a virtualized CSV/TSV table grid, a continuously scrolling PDF viewport with page controls, and one-key switching back to raw Text or Hex.
+
+#### Scenario: Switching between rendered Markdown and raw Text preserves viewer session
+- **WHEN** the user views `README.md` in desktop F3 viewer and toggles from Rendered to Text mode
+- **THEN** the viewer displays the raw Markdown source with line numbers and search continues working seamlessly
+
+#### Scenario: PDF scrolling and page controls share a bounded viewport
+- **WHEN** the user scrolls forward or backward through a PDF or jumps to a page number
+- **THEN** the page indicator follows the visible page and Previous, Next, and Go continue to work
+- **AND** only the visible page and its immediate neighbors have page slots and cached rasters, with the visible page rendered first

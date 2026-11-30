@@ -30,7 +30,7 @@ See `proposal.md` — Why and `docs/roadmap.md` R3. Helm's `ViewerSession` strea
 
 4. **PDF rendering is strictly page-at-a-time behind an isolated, memory-capped adapter.**
    - *Rationale:* PDFs are notoriously complex untrusted inputs. Core exposes a `PdfPreviewPort` trait with explicit page count, bounded page-render size cap (max DPI/pixels), and cancellation/timeout. If the chosen backend (e.g., pure-Rust renderer or OS PDFkit/WinRT/Poppler adapter — finalized via ADR during implementation) cannot decode an encrypted or malformed PDF, Helm degrades gracefully to the existing document card without crashing.
-   - *Dependency choice:* [ADR-0152](../../../docs/adr/0152-isolate-bounded-pdf-page-rendering.md) adopts Hayro in a resource-limited worker. Page requests are one-based and return one raster or a typed fallback. Raw text and hex keep their existing viewer modes.
+   - *Dependency choice:* [ADR-0152](../../../../docs/adr/0152-isolate-bounded-pdf-page-rendering.md) adopts Hayro in a resource-limited worker. Page requests are one-based and return one raster or a typed fallback. Raw text and hex keep their existing viewer modes.
    - *Desktop scrolling:* F3 and Quick View share one viewport. Spacers represent pages outside the current page and its immediate neighbors. The client keeps at most three rasters and sends one page request at a time, prioritizing the current page and then the scroll direction. A file switch discards the old window and pending answers. Page controls move the same viewport used for scrolling.
 
 ## Risks / Trade-offs

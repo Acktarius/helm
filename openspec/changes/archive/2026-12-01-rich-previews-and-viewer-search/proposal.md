@@ -28,3 +28,7 @@ None.
 - `crates/helm-api`: additive viewer search & rich-preview response types; schema snapshots.
 - `apps/helm-cli`, `apps/helm-desktop`, `apps/helm-tui`: CLI `view --regex` / `--mode table|markdown|pdf`, Desktop viewer & Quick View renderers, TUI Markdown/table views.
 - Docs: update `docs/user-guide.md` and `docs/roadmap.md` (R3).
+
+## Decision record
+
+[ADR-0152](../../../../docs/adr/0152-isolate-bounded-pdf-page-rendering.md) records the PDF renderer choice and the limits enforced by its worker process.
