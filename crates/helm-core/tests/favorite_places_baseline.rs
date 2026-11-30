@@ -84,18 +84,6 @@ fn mounts_of(vfs: &Arc<FakeVfs>) -> MountTable {
     mounts
 }
 
-/// Names the engine shows for `files` at its defaults: hidden off, Name ascending.
-fn engine_default_names(files: &[Spec]) -> Vec<String> {
-    let mut names: Vec<String> = files
-        .iter()
-        .filter(|(_, _, hidden)| !hidden)
-        .map(|(name, _, _)| (*name).to_owned())
-        .collect();
-    names.sort_by_key(|name| name.to_lowercase());
-    names.insert(0, "..".to_owned());
-    names
-}
-
 fn open_args(ws: &Workspace, intent: &str, mode: FolderOpenMode, target: &str) -> FolderOpenArgs {
     FolderOpenArgs {
         expected: None,
@@ -173,12 +161,10 @@ fn tab_paths(ws: &Workspace, side: PaneSide) -> Vec<VPath> {
 // Characterization: these pass today and must keep passing.
 // ---------------------------------------------------------------------------
 
-/// The view a user built (sort, filter, hidden) belongs to the listing session. A
-/// navigation opens a new session, so the next folder, and Back, start at the
-/// engine's defaults. A preset that arrives with an activation therefore ends at
-/// the next navigation with no extra code (design Decision 5).
+/// Normal navigation, including Back, keeps the tab's chosen sort and starts
+/// the new listing with the default filter and hidden-entry visibility.
 #[test]
-fn navigation_resets_sort_filter_and_hidden_to_engine_defaults() {
+fn navigation_preserves_chosen_sort_and_resets_filter_and_hidden() {
     let source: &[Spec] = &[
         ("a-small.txt", 1, false),
         ("b-large.txt", 300, false),
@@ -209,11 +195,7 @@ fn navigation_resets_sort_filter_and_hidden_to_engine_defaults() {
     assert_eq!(session.sort(), (SortKey::Size, SortDirection::Desc));
     assert!(session.show_hidden());
     assert_eq!(session.filter().as_deref(), Some("large"));
-    assert_ne!(
-        row_names(&ws, PaneSide::Left),
-        engine_default_names(source),
-        "the view must be non-default before navigating, or this test proves nothing"
-    );
+    assert_eq!(row_names(&ws, PaneSide::Left), ["..", "b-large.txt"]);
 
     // "large" also matches the destination's y-large.txt, so a carried filter would
     // hide the other two files.
@@ -225,15 +207,15 @@ fn navigation_resets_sort_filter_and_hidden_to_engine_defaults() {
         .file()
         .expect("file")
         .session();
-    assert_eq!(session.sort(), (SortKey::Name, SortDirection::Asc));
+    assert_eq!(session.sort(), (SortKey::Size, SortDirection::Desc));
     assert!(!session.show_hidden());
     assert_eq!(session.filter(), None);
     assert_eq!(
         row_names(&ws, PaneSide::Left),
-        engine_default_names(destination)
+        ["..", "y-large.txt", "z-mid.txt", "x-small.txt"]
     );
 
-    // Back is a navigation too: the first folder does not remember the view.
+    // Back keeps the tab's chosen sort and opens a fresh listing.
     ws.history_back().expect("back");
     wait_pane(&ws, PaneSide::Left);
     let session = ws
@@ -242,10 +224,13 @@ fn navigation_resets_sort_filter_and_hidden_to_engine_defaults() {
         .file()
         .expect("file")
         .session();
-    assert_eq!(session.sort(), (SortKey::Name, SortDirection::Asc));
+    assert_eq!(session.sort(), (SortKey::Size, SortDirection::Desc));
     assert!(!session.show_hidden());
     assert_eq!(session.filter(), None);
-    assert_eq!(row_names(&ws, PaneSide::Left), engine_default_names(source));
+    assert_eq!(
+        row_names(&ws, PaneSide::Left),
+        ["..", "b-large.txt", "c-mid.txt", "a-small.txt"]
+    );
 }
 
 /// F82: configured `[panel]` defaults apply on workspace construction, on path
