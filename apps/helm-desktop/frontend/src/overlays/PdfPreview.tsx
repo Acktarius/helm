@@ -63,11 +63,8 @@ export function PdfPreview(props: {
 
   function remember(page: number, entry: PdfPageSnapshot | string) {
     if (!pages().includes(page)) return;
-    if (typeof entry === "string" && active() === page) {
-      props.fallback(entry);
-      return;
-    }
     setCache((previous) => new Map(previous).set(page, entry));
+    if (typeof entry === "string" && count() === 0) props.fallback(entry);
   }
 
   async function pump() {
@@ -133,9 +130,7 @@ export function PdfPreview(props: {
       setActive(page);
       setCache((previous) => new Map([...previous].filter(([number]) => pages().includes(number))));
     });
-    const entry = cache().get(page);
-    if (typeof entry === "string") props.fallback(entry);
-    else void pump();
+    void pump();
   }
 
   function scroll() {
@@ -174,17 +169,13 @@ export function PdfPreview(props: {
       <Show when={count() > 0} fallback={<p role="status">Loading preview...</p>}>
         {/* Only the current page and its neighbors have DOM slots. */}
         <div aria-hidden="true" style={{ height: `${(pages()[0]! - 1) * height()}px` }} />
-        <For each={pages()}>{(page) => {
-          const raster = () => {
-            const entry = cache().get(page);
-            return entry && typeof entry !== "string" ? entry : undefined;
-          };
-          return <div class="file-preview__pdf-page" data-pdf-page={page} style={{ height: `${height()}px` }}>
-            <Show when={raster()} fallback={<div class="file-preview__pdf-placeholder" aria-hidden="true" />}>
-              {(image) => <PdfCanvas page={image()} />}
+        <For each={pages()}>{(page) =>
+          <div class="file-preview__pdf-page" data-pdf-page={page} style={{ height: `${height()}px` }}>
+            <Show when={cache().get(page)} keyed fallback={<div class="file-preview__pdf-placeholder" aria-hidden="true" />}>
+              {(entry) => typeof entry === "string" ? <p role="status">{entry}</p> : <PdfCanvas page={entry} />}
             </Show>
-          </div>;
-        }}</For>
+          </div>
+        }</For>
         <div aria-hidden="true" style={{ height: `${(count() - pages().at(-1)!) * height()}px` }} />
       </Show>
     </div>

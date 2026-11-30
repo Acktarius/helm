@@ -62,6 +62,43 @@ for (const source of ["view", "quick-view"] as const) {
   });
 }
 
+it("keeps a failed page in its slot and lets the reader continue to the next page", async () => {
+  const host = document.createElement("div");
+  document.body.append(host);
+  let page = 1;
+  const failedReads = vi.fn();
+  const controller = {
+    source: "view",
+    navigatePdf: async (args: ViewPdfPageArgs) => { if (args.action === "goto") page = args.page; },
+    query: async () => {
+      if (page !== 2) return raster(page, 3);
+      failedReads();
+      return { ViewerDocumentPreview: { kind: "pdf", preview: {
+        state: "fallback", page, page_count: 3, reason: "timed-out",
+      } } };
+    },
+  } as unknown as FilePreviewController;
+  const fallback = vi.fn();
+  const dispose = render(() => createComponent(RichPreview, {
+    kind: "pdf", path: "mixed.pdf", controller, prefix: "test", fallback,
+  }), host);
+  try {
+    await vi.waitFor(() => expect(failedReads).toHaveBeenCalledOnce());
+    const next = Array.from(host.querySelectorAll("button")).find((b) => b.textContent === "Next page")!;
+    next.click();
+    expect(host.textContent).toContain("Page 2 of 3");
+    expect(fallback).not.toHaveBeenCalled();
+    expect(host.querySelector('[data-pdf-page="2"]')?.textContent).toContain("timed-out");
+    next.click();
+    await vi.waitFor(() => expect(host.querySelector('[data-pdf-page="3"] canvas')).not.toBeNull());
+    expect(host.textContent).toContain("Page 3 of 3");
+    expect(failedReads).toHaveBeenCalledOnce();
+  } finally {
+    dispose();
+    host.remove();
+  }
+});
+
 it("drops a pending answer when Quick View changes to another PDF", async () => {
   const host = document.createElement("div");
   const [path, setPath] = createSignal("first.pdf");

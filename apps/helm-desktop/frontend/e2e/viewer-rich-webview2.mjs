@@ -15,7 +15,7 @@ const binary = await realpath(process.env.HELM_DESKTOP_BIN);
 const fixture = await createSmokeFixture();
 const { root, isolation } = fixture;
 
-function scrollingPdf(pageCount) {
+function scrollingPdf(pageCount, pageBoxes = []) {
   const kids = Array.from({ length: pageCount }, (_, index) => `${3 + index * 2} 0 R`);
   const objects = [
     "<< /Type /Catalog /Pages 2 0 R >>",
@@ -24,7 +24,8 @@ function scrollingPdf(pageCount) {
   for (let index = 0; index < pageCount; index++) {
     const color = index % 2 === 0 ? "1 0 0" : "0 0 1";
     const content = `${color} rg 0 0 100 80 re f\n`;
-    objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 80] /Contents ${4 + index * 2} 0 R >>`,
+    const box = pageBoxes[index] ?? "100 80";
+    objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${box}] /Contents ${4 + index * 2} 0 R >>`,
       `<< /Length ${content.length} >>\nstream\n${content}endstream`);
   }
   let pdf = "%PDF-1.4\n";
@@ -50,6 +51,8 @@ await copyFile(
   join(root, "rich.pdf"),
 );
 await writeFile(join(root, "scroll.pdf"), scrollingPdf(9));
+// The narrow second page falls below one output pixel at the renderer's width cap.
+await writeFile(join(root, "partial.pdf"), scrollingPdf(3, ["120 100", "4800 1", "120 100"]));
 await writeFile(join(root, "retarget.txt"), "New quick view target\n");
 const listener = createServer();
 await new Promise((done, reject) => listener.once("error", reject).listen(0, "127.0.0.1", done));
@@ -181,6 +184,18 @@ try {
 
   await open("scroll.pdf");
   await exercisePdfScroll("viewer");
+  await close();
+  await open("partial.pdf");
+  await expect.poll(() => center("viewer", 1)).toEqual(red);
+  const paperCorner = () => pdfCanvas("viewer", 1).evaluate((canvas) =>
+    [...canvas.getContext("2d").getImageData(0, 0, 1, 1).data]);
+  await expect.poll(paperCorner).toEqual([255, 255, 255, 255]);
+  const partialNav = pdfArea("viewer").getByRole("group", { name: "PDF page navigation" });
+  await partialNav.getByRole("button", { name: "Next page" }).click();
+  await expect(pdfArea("viewer").locator('[data-pdf-page="2"]')).toContainText("render-limit");
+  await partialNav.getByRole("button", { name: "Next page" }).click();
+  await expect(pdfCanvas("viewer", 3)).toBeInViewport();
+  await expect.poll(() => center("viewer", 3)).toEqual(red);
   await close();
   await open("rich.pdf");
   await expectPdfPage("viewer", 1, 2);
