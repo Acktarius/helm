@@ -1,0 +1,42 @@
+{
+  "change": "rich-previews-and-viewer-search",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "Bounded viewer search",
+      "library": "ViewerSession and the existing search worker",
+      "runtimeOwner": "Viewer search commands and helm-cli view",
+      "writes": "match position and visible highlight ranges",
+      "reads": "selected VFS text stream, pattern and flags",
+      "uiConsumer": "F3 and Quick View search controls",
+      "evidence": "CLI test checks later matches, case sensitivity and invalid-pattern handling."
+    },
+    {
+      "capability": "Markdown and delimited tables",
+      "library": "Core document preview and table window reader",
+      "runtimeOwner": "Viewer open and bounded document queries",
+      "writes": "typed Markdown blocks, table cells or a fallback notice",
+      "reads": "capped Markdown input, bounded CSV/TSV record and column windows",
+      "uiConsumer": "CLI, desktop and terminal viewer",
+      "evidence": "CLI fixture checks headings, safe content and exact cells from a later window. Core checks the bytes read."
+    },
+    {
+      "capability": "PDF pages",
+      "library": "PdfPreviewPort and its production adapter",
+      "runtimeOwner": "Viewer open and requested page navigation",
+      "writes": "page count, requested page, bounded rendered output or typed fallback",
+      "reads": "selected VFS PDF and requested page",
+      "uiConsumer": "CLI and desktop page viewport",
+      "evidence": "Valid multi-page fixture proves actual page output. Unreadable, encrypted or corrupt inputs retain raw access."
+    },
+    {
+      "capability": "Quick View cancellation and presentation",
+      "library": "Core viewer and Quick View session lifetime",
+      "runtimeOwner": "Active-pane cursor change and Quick View window queries",
+      "writes": "current selection's preview and cancellation of superseded work",
+      "reads": "cursor target, preview data and active session identity",
+      "uiConsumer": "Desktop Quick View",
+      "evidence": "Rapid navigation from a pending PDF to text never publishes an old page. Switching presentation preserves access to raw contents."
+    }
+  ]
+}
