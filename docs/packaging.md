@@ -177,3 +177,10 @@ MVP exit criterion green.
 5. Publish the Release only when ready; clean up abandoned drafts deliberately.
 
 Do not treat a green packaging workflow as proof that soak passed.
+
+## PDF renderer notices
+
+Desktop bundles include the locked Hayro and embedded asset notices as a
+Tauri resource. The static TUI release publishes the same notice beside
+the binary and checksum. Refresh these notices from the crate sources
+when upgrading Hayro or its embedded assets.
