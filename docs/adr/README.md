@@ -154,3 +154,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0148 | SFTP signs in with one chosen method: password, key file or agent | Accepted | 2026-11-20 |
 | 0149 | Listing rows mark computed directory sizes | Accepted | 2026-11-20 |
 | 0150 | Windows local Undo uses NTFS file identity | Accepted | 2026-11-20 |
+| 0151 | Directory synchronization requires a reviewed execution plan | Accepted | 2026-11-30 |

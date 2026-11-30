@@ -1,11 +1,12 @@
-## Purpose
+# directory-sync Specification
 
+## Purpose
 Provides staged recursive directory comparison and explicitly previewed synchronization (`sync.start`, `sync.apply`) backed by bounded windows and queued `helm-ops` jobs.
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: Recursive sync compare is read-only, bounded, and truthful about equality
-Helm SHALL expose `sync.start` to recursively compare left and right pane roots (with optional `subdirs`, `by_content`, `ignore_date`, `asymmetric`, `timestamp_tolerance_secs`, and wildcard `filter` options). The scan MUST run off the listing path, support cancellation, and expose results via bounded window queries (`Query::SyncWindow`). Every compared relative path SHALL be classified explicitly as `LeftOnly`, `RightOnly`, `LeftNewer`, `RightNewer`, `ContentDiffers`, `EqualContent`, `EqualMetadata`, `TypeConflict`, or `Unreadable`. Metadata-only equality MUST be distinguished from content-verified equality.
+Helm SHALL expose `sync.start` to recursively compare left and right pane roots (with optional `subdirs`, `by_content`, `ignore_date`, `asymmetric`, `timestamp_tolerance_secs`, and wildcard `filter` options). The scan MUST run off the listing path, support cancellation, and expose results via bounded window queries (`Query::SyncWindow`). Every compared relative path SHALL be classified explicitly as `LeftOnly`, `RightOnly`, `LeftNewer`, `RightNewer`, `MetadataDiffers`, `ContentDiffers`, `EqualContent`, `EqualMetadata`, `TypeConflict`, or `Unreadable`. Metadata-only equality MUST be distinguished from content-verified equality.
 
 #### Scenario: Metadata compare distinguishes equal metadata from content verification
 - **WHEN** `sync.start` runs with `by_content = false` on two files with identical size and mtime

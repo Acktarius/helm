@@ -4,11 +4,11 @@ Comparing folders, diffing two files side by side, and synchronizing directory t
 
 ## What Changes
 
-- **Stage 1 — In-pane Compare Directories (`Shift+F2`, `panel.compare_dirs`):** compare the currently loaded visible listings of the left and right panes without extra filesystem reads, marking entries in each pane that do not exist in the opposite pane or have a strictly newer modification timestamp (plus an optional `panel.compare_dirs_hide_same` filter mode).
+- **Stage 1 — In-pane Compare Directories (`Shift+F2`, `panel.compare_dirs`):** compare the currently loaded visible listings of the left and right panes without extra filesystem reads, marking files in each pane that do not exist in the opposite pane or have a strictly newer modification timestamp.
 - **Stage 2 — Compare by Content (`compare.files`):** open a bounded, cancellable side-by-side file diff session over any two readable VFS paths (local, archive, or SFTP; defaults to the cursor files of left and right panes, or two selected files in the active pane). Supports text line-diff (with ignore-whitespace / ignore-case options and next/prev hunk jumps) and streaming binary byte-offset diff without full-file loading of large binaries.
 - **Stage 3 — Synchronize Directories (`sync.start`, `sync.apply`):**
   - Read-only recursive tree comparison between left and right pane roots with optional wildcard/subdir filters, asymmetric mode, ignore-date option, and opt-in streaming content verification.
-  - Classifies every relative path explicitly as `LeftOnly`, `RightOnly`, `LeftNewer`, `RightNewer`, `ContentDiffers`, `MetadataDiffers`, `Equal`, `TypeConflict`, or `Unreadable` — clearly distinguishing content-verified equality from metadata-only similarity.
+  - Classifies each compared path, distinguishing content-verified equality (`EqualContent`) from metadata-only equality (`EqualMetadata`).
   - Exposes a bounded virtual result window (P1) with per-row direction overrides (`CopyLeftToRight`, `CopyRightToLeft`, `DeleteRight` in asymmetric mode, `Skip`) and a reviewed **operation preview** (counts, known bytes, replacements, deletions — R13) before execution.
   - Executes the approved plan as ordinary queued `helm-ops` jobs with re-validation and `ConflictPolicy`; a partial, cancelled, or errored scan MUST NEVER authorize deletions.
 
@@ -33,3 +33,7 @@ Comparing folders, diffing two files side by side, and synchronizing directory t
 - `apps/helm-cli`: `helm-cli diff`, `helm-cli sync compare`, `helm-cli sync apply --plan-digest`, plus workspace `compare-dirs`.
 - `apps/helm-desktop` & `apps/helm-tui`: side-by-side diff overlay, Synchronize Directories dialog with filter toggles and action preview, and `Shift+F2` pane marks.
 - Docs: update `docs/tc-migration.md`, `docs/user-guide.md`, and `docs/roadmap.md`.
+
+## Decision record
+
+[ADR-0151](../../../../docs/adr/0151-directory-sync-requires-a-reviewed-execution-plan.md) records how reviewed sync plans authorize queued filesystem changes.

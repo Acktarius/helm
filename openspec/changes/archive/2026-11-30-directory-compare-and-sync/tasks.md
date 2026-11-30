@@ -14,6 +14,8 @@
 
   The Windows product loop passed with `cargo test -p helm-cli --test file_diff_product_loop --jobs 2 -- --test-threads=2`. The executable returned aligned local text and hunk targets, applied whitespace and case options across a ZIP member and a local file, and reported exact binary offsets for changed and missing bytes. The API and command registry snapshots passed with updates disabled after regeneration. Desktop type generation and type checking passed.
 
+  Final review caught a display-name collision that could compare the wrong file. Native Windows regression tests proved that cursor and selection inputs keep their original names, a restart keeps the same paths, and an outdated comparison ID is refused. The CLI compared the intended file when a second file had the same display name. Desktop and terminal option changes now refer to the current session. All four final Forge end-to-end steps passed.
+
 ## 3. Stage 3 — Synchronize Directories (`SyncSession`)
 
 - [x] 3.1 Implement read-only recursive `SyncSession` walker with bounded progress, cancellation, metadata vs streaming content comparison, and explicit `Unreadable` / `TypeConflict` states; verify with `FakeVfs` and fault-injection tests in `helm-core`.
@@ -40,12 +42,12 @@
 - [x] 4.2 Add TUI Diff screen and Synchronize Directories screen over the same core queries; verify `cargo test -p helm-tui`.
 
   The native Windows terminal fixture opened both screens through Commands, rendered aligned text and hex bytes, and restored browse mode on Escape. It copied exact bytes only after a fresh preview and approval. A second preview identified a permanent deletion and left the file intact when dismissed. The full package passed on the staged rerun. An existing Favorites identity assertion failed once in the first full run and passed when retried alone.
-- [ ] 4.3 Update `docs/tc-migration.md`, `docs/user-guide.md`, and `docs/roadmap.md` (R6); verify workspace clippy, `cargo fmt --check`, and non-soak workspace tests pass.
+- [x] 4.3 Update `docs/tc-migration.md`, `docs/user-guide.md`, and `docs/roadmap.md` (R6); verify workspace clippy, `cargo fmt --check`, and non-soak workspace tests pass.
 
   The three guides are updated. Workspace Clippy passed with warnings denied. The Windows command-line length limit required splitting rustfmt by target, and every batch passed.
 
-  The staged native Windows non-soak run covered all nine workspace packages and all 460 non-soak integration targets. It recorded 6,617 passes, 18 failures, and 31 tests marked ignored by the harness across 60 batches. The eight CLI comparison and sync product tests passed. Older binaries reproduced the same-path retry, pane-chrome response, Favorites landing, empty-list selection, editor, and rename failures. The older CLI already emits the SFTP flags missing from the help snapshot, and the layering audit flags the existing SFTP provider call. Three Project Places cases passed on isolated retries.
+  The staged native Windows non-soak run covered all nine workspace packages and all 460 non-soak integration targets. It recorded 6,617 passes, 18 failures, and 31 tests marked ignored by the harness across 60 batches. The eight CLI comparison and sync product tests passed. Older binaries reproduced the same-path retry, pane-chrome response, Favorites landing, empty-list selection, editor, and rename failures. The older CLI already emitted the SFTP flags missing from the help snapshot. The layering audit flagged the small-file benchmark's reference-count clone. Three Project Places cases passed on isolated retries.
 
-  The coordinator rebuilt the three remaining Favorites cases from the exact starting commit, `bf2370aa`. All three failed at the same assertions as the feature branch: cancellation during the final folder open, a cancelled remote arrival, and the left cursor after activating a paired preset. Of the 18 failures, 15 now have evidence of older behavior or existing SFTP audit drift, and three passed on isolated retry. The workspace pass criterion remains open.
+  The coordinator rebuilt the remaining Favorites cases from the exact starting commit, `bf2370aa`, and reproduced the same failures. The follow-up restored the newest-file landing and corrected fixtures for parent rows, background discovery, rename identity, editor settings, and CLI and desktop contracts. The full set of 13 failing targets passed on Windows after the fixes, with 313 tests and no failures. Forge accepted this retry against the recorded non-soak workspace run. Both small-file benchmark regression tests passed, and Clippy and rustfmt passed for the changed code.
 
   All four checks in `forge e2e run` passed on the feature branch, covering pane selection, file comparison, reviewed synchronization, and approval from the terminal.
