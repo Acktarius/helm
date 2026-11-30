@@ -262,8 +262,8 @@ fn has_encrypt_name(data: &[u8]) -> bool {
 
 pub(super) struct PdfJob {
     page: u32,
-    deadline: Instant,
     cancellation: PdfCancellation,
+    pending: Option<(PdfSource, Arc<dyn PdfPreviewPort>)>,
     result: Option<mpsc::Receiver<Snapshot>>,
     last: Snapshot,
 }
@@ -296,42 +296,56 @@ impl Drop for Permit {
 
 impl PdfJob {
     pub(super) fn start(source: PdfSource, port: Arc<dyn PdfPreviewPort>, page: u32) -> Self {
-        let deadline = Instant::now() + TIME_LIMIT;
+        let refused = if page == 0 {
+            Some(Fallback::PageOutOfRange)
+        } else if source.file_size > INPUT_LIMIT as u64 {
+            Some(Fallback::InputLimit)
+        } else {
+            None
+        };
         let mut job = Self {
             page,
-            deadline,
             cancellation: PdfCancellation::default(),
+            pending: refused.is_none().then_some((source, port)),
             result: None,
-            last: Snapshot::Loading { page },
+            last: refused.map_or(Snapshot::Loading { page }, |reason| fallback(page, reason)),
         };
-        if page == 0 {
-            job.last = fallback(page, Fallback::PageOutOfRange);
-        } else if source.file_size > INPUT_LIMIT as u64 {
-            job.last = fallback(page, Fallback::InputLimit);
-        } else if let Some(permit) = Permit::acquire() {
-            let cancellation = job.cancellation.clone();
-            let (send, receive) = mpsc::channel();
-            let worker = std::thread::Builder::new()
-                .name("helm-pdf-preview".into())
-                .spawn(move || {
-                    let _permit = permit;
-                    let result = match read_pdf(source, deadline, &cancellation) {
-                        Ok(bytes) => port.render(bytes, page, deadline, &cancellation),
-                        Err(reason) => fallback(page, reason),
-                    };
-                    if !cancellation.is_cancelled() {
-                        let _ = send.send(result);
-                    }
-                });
-            if worker.is_ok() {
-                job.result = Some(receive);
-            } else {
-                job.last = fallback(page, Fallback::IsolationUnavailable);
-            }
-        } else {
-            job.last = fallback(page, Fallback::Busy);
-        }
+        job.launch_pending();
         job
+    }
+
+    fn launch_pending(&mut self) {
+        let Some(request) = self.pending.take() else {
+            return;
+        };
+        let Some(permit) = Permit::acquire() else {
+            self.pending = Some(request);
+            return;
+        };
+        let (source, port) = request;
+        let page = self.page;
+        let cancellation = self.cancellation.clone();
+        let (send, receive) = mpsc::channel();
+        let worker = std::thread::Builder::new()
+            .name("helm-pdf-preview".into())
+            .spawn(move || {
+                let result = match read_pdf(source, &cancellation) {
+                    Ok(bytes) if !cancellation.is_cancelled() => {
+                        port.render(bytes, page, Instant::now() + TIME_LIMIT, &cancellation)
+                    }
+                    Ok(_) => return,
+                    Err(reason) => fallback(page, reason),
+                };
+                drop(permit);
+                if !cancellation.is_cancelled() {
+                    let _ = send.send(result);
+                }
+            });
+        if worker.is_ok() {
+            self.result = Some(receive);
+        } else {
+            self.last = fallback(page, Fallback::IsolationUnavailable);
+        }
     }
 
     pub(super) fn page(&self) -> u32 {
@@ -339,15 +353,12 @@ impl PdfJob {
     }
 
     pub(super) fn snapshot(&mut self) -> Snapshot {
+        self.launch_pending();
         if let Some(receiver) = &self.result {
             self.last = match receiver.try_recv() {
                 Ok(snapshot) => snapshot,
                 Err(mpsc::TryRecvError::Disconnected) => {
                     fallback(self.page, Fallback::RendererFailed)
-                }
-                Err(mpsc::TryRecvError::Empty) if Instant::now() >= self.deadline => {
-                    self.cancellation.cancel();
-                    fallback(self.page, Fallback::TimedOut)
                 }
                 Err(mpsc::TryRecvError::Empty) => return Snapshot::Loading { page: self.page },
             };
@@ -363,14 +374,10 @@ impl Drop for PdfJob {
     }
 }
 
-fn read_pdf(
-    source: PdfSource,
-    deadline: Instant,
-    cancellation: &PdfCancellation,
-) -> Result<Vec<u8>, Fallback> {
+fn read_pdf(source: PdfSource, cancellation: &PdfCancellation) -> Result<Vec<u8>, Fallback> {
     let verify = || {
-        if Instant::now() >= deadline || cancellation.is_cancelled() {
-            Err(Fallback::TimedOut)
+        if cancellation.is_cancelled() {
+            Err(Fallback::ReadFailed)
         } else {
             Ok(())
         }
@@ -436,7 +443,6 @@ mod tests {
                 file_size: PDF.len() as u64,
                 chunk_size: 31,
             },
-            Instant::now() + TIME_LIMIT,
             &PdfCancellation::default(),
         )
         .expect("read archive member");
@@ -495,6 +501,146 @@ mod tests {
         );
     }
 
+    static JOB_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    struct RecordDeadline(mpsc::Sender<Instant>);
+
+    impl PdfPreviewPort for RecordDeadline {
+        fn render(
+            &self,
+            data: Vec<u8>,
+            page: u32,
+            deadline: Instant,
+            _: &PdfCancellation,
+        ) -> Snapshot {
+            self.0.send(deadline).expect("record renderer deadline");
+            render_page(data, page)
+        }
+    }
+
+    fn wait_for_page(job: &mut PdfJob) -> Snapshot {
+        let stop = Instant::now() + TIME_LIMIT;
+        loop {
+            match job.snapshot() {
+                Snapshot::Loading { .. } if Instant::now() < stop => {
+                    std::thread::yield_now();
+                }
+                result => return result,
+            }
+        }
+    }
+
+    fn source(provider: Arc<dyn VfsProvider + Send + Sync>, path: &str) -> PdfSource {
+        PdfSource {
+            provider,
+            path: VPath::parse(path).expect("fixture path"),
+            file_size: PDF.len() as u64,
+            chunk_size: 64 * 1024,
+        }
+    }
+
+    #[test]
+    fn viewer_pdf_review_retries_the_latest_request_when_a_slot_frees() {
+        let _serial = JOB_TESTS.lock().unwrap_or_else(|err| err.into_inner());
+        let slot_one = Permit::acquire().expect("first slot");
+        let slot_two = Permit::acquire().expect("second slot");
+        let provider = Arc::new(
+            FakeVfs::builder()
+                .dir("/")
+                .file_with_content("/obsolete.pdf", PDF)
+                .file_with_content("/current.pdf", PDF)
+                .build(),
+        );
+        provider.schedule(
+            helm_testkit::FaultRule::fail(
+                helm_testkit::OpKind::Read,
+                helm_vfs::VfsError::Other {
+                    message: "obsolete request read".into(),
+                },
+            )
+            .on_path(&VPath::parse("/obsolete.pdf").expect("obsolete path")),
+        );
+        let (reports, deadlines) = mpsc::channel();
+        let port = Arc::new(RecordDeadline(reports));
+
+        let mut previous =
+            PdfJob::start(source(provider.clone(), "/obsolete.pdf"), port.clone(), 1);
+        let mut current = PdfJob::start(source(provider.clone(), "/current.pdf"), port, 2);
+        let waiting = previous.snapshot();
+        drop(previous);
+        let latest_waiting = current.snapshot();
+        drop(slot_one);
+        let result = wait_for_page(&mut current);
+        drop(slot_two);
+
+        assert_eq!(waiting, Snapshot::Loading { page: 1 });
+        assert_eq!(latest_waiting, Snapshot::Loading { page: 2 });
+        assert!(matches!(result, Snapshot::Ready { snapshot } if snapshot.page == 2));
+        assert_eq!(deadlines.try_iter().count(), 1);
+        assert_eq!(
+            provider.unfired_faults().len(),
+            1,
+            "retired request never opened"
+        );
+    }
+
+    #[test]
+    fn viewer_pdf_review_gives_a_slow_provider_the_full_render_budget() {
+        let _serial = JOB_TESTS.lock().unwrap_or_else(|err| err.into_inner());
+        let provider = Arc::new(
+            FakeVfs::builder()
+                .dir("/")
+                .file_with_content("/slow.pdf", PDF)
+                .build(),
+        );
+        let (rule, gate) = helm_testkit::FaultRule::hang(helm_testkit::OpKind::Read);
+        provider.schedule(rule.on_path(&VPath::parse("/slow.pdf").expect("slow path")));
+        let (reports, deadlines) = mpsc::channel();
+        let mut job = PdfJob::start(
+            source(provider, "/slow.pdf"),
+            Arc::new(RecordDeadline(reports)),
+            1,
+        );
+        if !gate.wait_until_entered(TIME_LIMIT) {
+            gate.release();
+            panic!("provider did not start reading");
+        }
+        // This read deliberately outlasts the separate renderer budget.
+        std::thread::sleep(TIME_LIMIT);
+        let during_read = job.snapshot();
+        let released = Instant::now();
+        gate.release();
+        let result = wait_for_page(&mut job);
+
+        assert_eq!(during_read, Snapshot::Loading { page: 1 });
+        assert!(matches!(result, Snapshot::Ready { snapshot } if snapshot.page == 1));
+        assert!(deadlines.try_recv().expect("render did start") >= released + TIME_LIMIT);
+    }
+
+    #[test]
+    fn viewer_pdf_review_rejects_failed_reads_and_a_source_that_grew() {
+        let _serial = JOB_TESTS.lock().unwrap_or_else(|err| err.into_inner());
+        let provider = Arc::new(
+            FakeVfs::builder()
+                .dir("/")
+                .file("/growing.pdf", INPUT_LIMIT as u64 + 1)
+                .build(),
+        );
+        let (reports, deadlines) = mpsc::channel();
+        let port = Arc::new(RecordDeadline(reports));
+        let mut missing = PdfJob::start(source(provider.clone(), "/missing.pdf"), port.clone(), 1);
+        assert_eq!(
+            wait_for_page(&mut missing),
+            fallback(1, Fallback::ReadFailed)
+        );
+        let mut grew = PdfJob::start(source(provider, "/growing.pdf"), port, 1);
+        assert_eq!(wait_for_page(&mut grew), fallback(1, Fallback::InputLimit));
+        assert!(
+            deadlines.try_recv().is_err(),
+            "failed reads never reach renderer"
+        );
+    }
+
     struct GatedRender {
         started: mpsc::Sender<u32>,
         cancelled: mpsc::Sender<u32>,
@@ -524,6 +670,7 @@ mod tests {
 
     #[test]
     fn viewer_pdf_navigation_cancels_old_work_and_never_publishes_its_page() {
+        let _serial = JOB_TESTS.lock().unwrap_or_else(|err| err.into_inner());
         let provider = Arc::new(
             FakeVfs::builder()
                 .dir("/")

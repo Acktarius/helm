@@ -18,28 +18,34 @@ re-enters its own executable in a private worker mode. Packaging uses the
 existing binaries. Binary distributions need the renderer notices and the
 separate notices for its embedded assets. Hayro's fonts carry the PDFium
 BSD notice, Adobe CMaps carry their own redistribution terms, and the
-bundled color profiles are CC0.
+bundled color profiles are CC0. The desktop bundle carries the
+[locked renderer notices](../../apps/helm-desktop/resources/PDF-THIRD-PARTY-NOTICES.txt)
+as a resource. The static TUI release includes the same notices beside
+the executable.
 
 The worker receives PDF bytes and a one-based page number over pipes. It
 receives no VFS path or credentials and returns one bounded PNG and a page
 count. The parent validates the response before exposing it. Helm admits up
-to two outstanding preview jobs and limits each input to 12 MiB, output to
+to two active preview jobs and limits each input to 12 MiB, output to
 1,048,576 pixels and 1,536 pixels on either axis, and raster scale to
-144 DPI. A five-second deadline covers work after submission. The process
+144 DPI. Each live viewer keeps only its latest request while the slots
+are occupied. A subsequent poll starts that request when a slot is free,
+without a waiting thread. The five-second deadline starts when the PDF
+bytes are ready and the page is submitted to the renderer. The process
 uses a 768 MiB hard memory limit established before parsing. Windows uses
 a [Job object](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-jobobject_extended_limit_information).
 Linux uses [RLIMIT_AS](https://man7.org/linux/man-pages/man2/setrlimit.2.html).
 macOS uses [RLIMIT_AS enforced by XNU](https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/vm/vm_map.c).
 
 Closing or replacing the viewer, or requesting a different page, cancels
-the old generation. Cancellation and timeout terminate the worker. A VFS
-read already in progress can finish later under the provider's own timeout.
-Provider-side buffering, including opening an archive, is governed by the
-provider. The PDF input cap applies to the member sent to the renderer.
-Results from cancelled reads belong to the retired generation. Parser
-failure, encryption, invalid dimensions, failed isolation setup and resource
-limits produce typed fallback notices. The document card and raw modes
-remain available.
+the old generation. Cancellation and timeout terminate the worker. VFS
+opening and reads use the provider's own timeout. A call already in
+progress can return after cancellation, and the retired job discards its
+bytes before rendering. Provider-side buffering, including opening an
+archive, is governed by the provider. The PDF input cap applies to the
+member sent to the renderer. Parser failure, encryption, invalid dimensions,
+failed isolation setup and resource limits produce typed fallback notices.
+The document card and raw modes remain available.
 Encryption detection is conservative because Hayro can open some encrypted
 files with an empty password. A PDF name token for its encryption dictionary,
 including an escaped spelling, sends the document to metadata fallback.
