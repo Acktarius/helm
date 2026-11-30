@@ -5,8 +5,8 @@ use helm_vfs::VPath;
 
 use crate::error::{CoreError, Result};
 use crate::viewer::{
-    HexWindow, ImageInfo, NavigationState, SearchCriteria, TextSnapshot, TextWindow, ViewerMode,
-    ViewerOpenOptions, ViewerSession,
+    DocumentPreview, HexWindow, ImageInfo, MarkdownPreview, NavigationState, SearchCriteria,
+    TableWindow, TextSnapshot, TextWindow, ViewerMode, ViewerOpenOptions, ViewerSession,
 };
 
 use super::Workspace;
@@ -111,6 +111,28 @@ impl Workspace {
             .as_mut()
             .ok_or(CoreError::NoViewerSession)?;
         session.query_text_window(offset, len)
+    }
+
+    /// Structured Markdown for the active viewer or a raw-text fallback reason.
+    pub fn query_view_markdown_preview(&self) -> Result<DocumentPreview<MarkdownPreview>> {
+        self.viewer_session
+            .as_ref()
+            .ok_or(CoreError::NoViewerSession)?
+            .query_markdown_preview()
+    }
+
+    /// Delimited records and columns from the active viewer.
+    pub fn query_view_table_window(
+        &mut self,
+        row_offset: u64,
+        row_len: u32,
+        column_offset: u32,
+        column_len: u32,
+    ) -> Result<DocumentPreview<TableWindow>> {
+        self.viewer_session
+            .as_mut()
+            .ok_or(CoreError::NoViewerSession)?
+            .query_table_window(row_offset, row_len, column_offset, column_len)
     }
 
     pub(crate) fn query_view_text_snapshot(

@@ -1,7 +1,7 @@
 ## 1. Viewer regex search and Markdown/CSV engines (`helm-core`)
 
 - [x] 1.1 Extend `ViewerSession` search with `regex: bool` and `case_sensitive: bool` (linear-time `regex` bounds, invalid-pattern refusal, window match highlights); verify `cargo test -p helm-core viewer`.
-- [ ] 1.2 Implement bounded, XSS-safe Markdown block parser (recording crate evaluation against `docs/tech-stack.md`) and streaming windowed CSV/TSV table reader in `helm-core`; verify unit tests cover unsafe HTML stripping, oversized fallback, quoted fields, and zero full-file load on large CSV fixtures.
+- [x] 1.2 Implement bounded, XSS-safe Markdown block parser (recording crate evaluation against `docs/tech-stack.md`) and streaming windowed CSV/TSV table reader in `helm-core`; verify unit tests cover unsafe HTML stripping, oversized fallback, quoted fields, and zero full-file load on large CSV fixtures.
 
 ## 2. Bounded PDF preview port
 

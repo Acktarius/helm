@@ -31,6 +31,8 @@ serde_json = { workspace = true }
 blake3 = { workspace = true }
 rand = { workspace = true }
 regex = { workspace = true }
+pulldown-cmark = { version = "0.13", default-features = false }
+csv-core = "0.1.13"
 quick-xml = { workspace = true }
 # Task 4.1: the keymap loader parses TOML keymap data
 # (`crates/helm-core/src/keymap/loader.rs`) — same crate already used by

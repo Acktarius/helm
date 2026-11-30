@@ -488,6 +488,8 @@ pub enum CliViewMode {
     Text,
     Hex,
     Image,
+    Markdown,
+    Table,
     #[default]
     Auto,
 }
@@ -1187,6 +1189,12 @@ pub enum Commands {
         /// Maximum number of text lines or hex rows to print.
         #[arg(long, default_value_t = 50)]
         len: u32,
+        /// First table column (zero-based).
+        #[arg(long, default_value_t = 0)]
+        column_offset: u32,
+        /// Maximum number of table columns to return.
+        #[arg(long, default_value_t = 16)]
+        columns: u32,
         /// Find text starting at the window offset and display the match.
         #[arg(long)]
         search: Option<String>,
@@ -2188,6 +2196,8 @@ fn run_main_inner() -> Result<(), CliError> {
             mode,
             offset,
             len,
+            column_offset,
+            columns,
             search,
             regex,
             case_sensitive,
@@ -2199,7 +2209,8 @@ fn run_main_inner() -> Result<(), CliError> {
                 regex,
                 anchor_line: Some(offset),
             });
-            let out = run_view_with_search(&path, mode, offset, len, search)?;
+            let out =
+                run_view_with_options(&path, mode, offset, len, column_offset, columns, search)?;
             print!("{out}");
             Ok(())
         }
@@ -4070,7 +4081,7 @@ pub fn run_find(
 fn cli_view_mode_wire(mode: Option<CliViewMode>) -> Option<&'static str> {
     match mode? {
         CliViewMode::Auto => Some("auto"),
-        CliViewMode::Text => Some("text"),
+        CliViewMode::Text | CliViewMode::Markdown | CliViewMode::Table => Some("text"),
         CliViewMode::Hex => Some("hex"),
         CliViewMode::Image => Some("image"),
     }
@@ -4087,16 +4098,21 @@ pub fn run_view(
     offset: u64,
     len: u32,
 ) -> Result<String, CliError> {
-    run_view_with_search(path, mode, offset, len, None)
+    run_view_with_options(path, mode, offset, len, 0, 16, None)
 }
 
-fn run_view_with_search(
+fn run_view_with_options(
     path: &Path,
     mode: Option<CliViewMode>,
     offset: u64,
     len: u32,
+    column_offset: u32,
+    columns: u32,
     search: Option<helm_api::ViewSearchArgs>,
 ) -> Result<String, CliError> {
+    if search.is_some() && matches!(mode, Some(CliViewMode::Markdown | CliViewMode::Table)) {
+        return Err(CliError::Msg("use --mode text to search a document".into()));
+    }
     let file_vpath = canonicalize_to_vpath(path)?;
     let parent = path
         .parent()
@@ -4117,6 +4133,28 @@ fn run_view_with_search(
         },
     )
     .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+    let preview = match mode {
+        Some(CliViewMode::Markdown) => Some(
+            ws.query_view_markdown_preview()
+                .map(|view| view.map(|view| serde_json::to_string(&view))),
+        ),
+        Some(CliViewMode::Table) => Some(
+            ws.query_view_table_window(offset, len, column_offset, columns)
+                .map(|view| view.map(|view| serde_json::to_string(&view))),
+        ),
+        _ => None,
+    };
+    if let Some(preview) = preview {
+        return match preview.map_err(|error| CliError::Msg(describe_api_error(&error.into())))? {
+            helm_core::DocumentPreview::Ready(json) => json
+                .map(|json| format!("{json}\n"))
+                .map_err(|error| CliError::Msg(error.to_string())),
+            helm_core::DocumentPreview::RawText(reason) => {
+                let text = format_active_view(&mut ws, &ctx, offset, len)?;
+                Ok(format!("preview_fallback: {reason}\n{text}"))
+            }
+        };
+    }
     let offset = if let Some(search) = search {
         let args = serde_json::to_value(search).map_err(|e| CliError::Msg(e.to_string()))?;
         handle_command(

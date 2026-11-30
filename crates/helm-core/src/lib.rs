@@ -167,9 +167,11 @@ pub use settings::{
     SELECTION_OPACITY_DEFAULT, SELECTION_OPACITY_MAX, SELECTION_OPACITY_MIN,
 };
 pub use viewer::{
-    DetectedEncoding, HexRow, HexWindow, ImageFormat, ImageInfo, MatchSpan, NavigationState,
-    ResolvedMode, SearchCriteria, SearchDirection, SearchMatch, SearchPhase, SearchState,
-    SyntaxKind, SyntaxSpan, TextLine, TextWindow, ViewerMode, ViewerOpenOptions, ViewerSession,
+    DetectedEncoding, DocumentPreview, HexRow, HexWindow, ImageFormat, ImageInfo,
+    MarkdownAlignment, MarkdownKind, MarkdownNode, MarkdownPreview, MatchSpan, NavigationState,
+    PreviewFallback, ResolvedMode, SearchCriteria, SearchDirection, SearchMatch, SearchPhase,
+    SearchState, SyntaxKind, SyntaxSpan, TableWindow, TextLine, TextWindow, ViewerMode,
+    ViewerOpenOptions, ViewerSession,
 };
 pub use workspace::{
     commands::build_registry, merge_pending_executable_launch, normalize_discovered_result,

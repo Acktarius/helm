@@ -7,9 +7,11 @@
 
 mod hex;
 mod image;
+mod markdown;
 mod search;
 mod session;
 mod syntax;
+mod table;
 mod text;
 
 #[cfg(test)]
@@ -17,13 +19,43 @@ mod search_tests;
 
 pub use hex::{HexRow, HexWindow};
 pub use image::{ImageFormat, ImageInfo};
+pub use markdown::{MarkdownAlignment, MarkdownKind, MarkdownNode, MarkdownPreview};
 pub use search::{
     NavigationState, SearchCriteria, SearchDirection, SearchMatch, SearchPhase, SearchState,
 };
 pub(crate) use session::TextSnapshot;
 pub use session::{DetectedEncoding, ResolvedMode, ViewerMode, ViewerOpenOptions, ViewerSession};
 pub use syntax::{SyntaxKind, SyntaxSpan};
+pub use table::TableWindow;
 pub use text::{MatchSpan, TextLine, TextWindow};
+
+/// A bounded rich preview or a reason to display the original text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DocumentPreview<T> {
+    Ready(T),
+    RawText(PreviewFallback),
+}
+
+impl<T> DocumentPreview<T> {
+    pub fn map<U>(self, convert: impl FnOnce(T) -> U) -> DocumentPreview<U> {
+        match self {
+            Self::Ready(value) => DocumentPreview::Ready(convert(value)),
+            Self::RawText(reason) => DocumentPreview::RawText(reason),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum PreviewFallback {
+    #[error("markdown-too-large")]
+    MarkdownTooLarge,
+    #[error("markdown-invalid-utf8")]
+    MarkdownInvalidUtf8,
+    #[error("markdown-too-complex")]
+    MarkdownTooComplex,
+    #[error("table-record-limit")]
+    TableRecordLimit,
+}
 
 #[cfg(test)]
 mod tests {
@@ -37,8 +69,8 @@ mod tests {
     };
 
     use super::{
-        DetectedEncoding, ImageFormat, ResolvedMode, SyntaxKind, ViewerMode, ViewerOpenOptions,
-        ViewerSession,
+        DetectedEncoding, DocumentPreview, ImageFormat, PreviewFallback, ResolvedMode, SyntaxKind,
+        ViewerMode, ViewerOpenOptions, ViewerSession,
     };
     use crate::CoreError;
 
@@ -294,6 +326,7 @@ mod tests {
         let provider = Arc::new(ChunkSpyProvider {
             inner: Arc::new(inner),
             max_buf: Arc::clone(&max_buf),
+            bytes_read: Arc::default(),
         });
         let chunk_size = 64 * 1024;
         let mut session = ViewerSession::open(
@@ -334,6 +367,7 @@ mod tests {
         let provider = Arc::new(ChunkSpyProvider {
             inner: Arc::new(inner),
             max_buf: Arc::clone(&max_buf),
+            bytes_read: Arc::default(),
         });
         let chunk_size = 4 * 1024;
         let mut session = ViewerSession::open(
@@ -679,9 +713,137 @@ mod tests {
         !crc
     }
 
+    #[test]
+    fn viewer_preview_oversized_markdown_needs_no_preview_reads() {
+        let bytes_read = Arc::new(AtomicUsize::new(0));
+        let provider = Arc::new(ChunkSpyProvider {
+            inner: Arc::new(
+                FakeVfs::builder()
+                    .dir("/")
+                    .file("/large.md", super::markdown::MAX_MARKDOWN_BYTES + 1)
+                    .build(),
+            ),
+            max_buf: Arc::default(),
+            bytes_read: Arc::clone(&bytes_read),
+        });
+        let session = ViewerSession::open(provider, vp("/large.md"), opts(ViewerMode::Text))
+            .expect("open Markdown");
+        let before = bytes_read.load(Ordering::SeqCst);
+        assert_eq!(
+            session.query_markdown_preview().expect("fallback"),
+            DocumentPreview::RawText(PreviewFallback::MarkdownTooLarge)
+        );
+        assert_eq!(bytes_read.load(Ordering::SeqCst), before);
+    }
+
+    #[test]
+    fn viewer_preview_reads_only_a_small_prefix_of_a_large_table() {
+        let bytes_read = Arc::new(AtomicUsize::new(0));
+        let max_buf = Arc::new(AtomicUsize::new(0));
+        let mut body = "id,name\n".to_owned();
+        body.push_str(&"1,a-big-test-row\n".repeat(300_000));
+        let provider = Arc::new(ChunkSpyProvider {
+            inner: Arc::new(
+                FakeVfs::builder()
+                    .dir("/")
+                    .file_with_content("/large.csv", body)
+                    .build(),
+            ),
+            max_buf: Arc::clone(&max_buf),
+            bytes_read: Arc::clone(&bytes_read),
+        });
+        let chunk_size = 4096;
+        let mut session = ViewerSession::open(
+            provider,
+            vp("/large.csv"),
+            ViewerOpenOptions {
+                mode: ViewerMode::Text,
+                chunk_size,
+                ..ViewerOpenOptions::default()
+            },
+        )
+        .expect("open table");
+        let before = bytes_read.load(Ordering::SeqCst);
+        let DocumentPreview::Ready(window) =
+            session.query_table_window(0, 3, 1, 1).expect("window")
+        else {
+            panic!("valid CSV should render");
+        };
+        assert_eq!(window.rows, vec![vec!["a-big-test-row"]; 3]);
+        assert_eq!(window.header, Some(vec!["name".to_owned()]));
+        let read = bytes_read.load(Ordering::SeqCst) - before;
+        assert!(read > 0 && read <= super::table::SNIFF_BYTES + chunk_size);
+        assert!(max_buf.load(Ordering::SeqCst) <= chunk_size);
+    }
+
+    #[test]
+    fn viewer_preview_tsv_streams_a_multiline_record_and_rewinds_by_row() {
+        let note = format!("{}\nsecond\tline", "x".repeat(17 * 1024));
+        let body = format!("number\tnote\r\n1\t\"{note}\"\r\n2\tlast");
+        let provider = Arc::new(
+            FakeVfs::builder()
+                .dir("/")
+                .file_with_content("/sample.tsv", body)
+                .build(),
+        );
+        let mut session = ViewerSession::open(provider, vp("/sample.tsv"), opts(ViewerMode::Text))
+            .expect("open TSV");
+        let DocumentPreview::Ready(later) =
+            session.query_table_window(1, 1, 1, 1).expect("later row")
+        else {
+            panic!("valid TSV should render");
+        };
+        assert_eq!(later.delimiter, '\t');
+        assert_eq!(later.rows, vec![vec!["last"]]);
+        let DocumentPreview::Ready(earlier) =
+            session.query_table_window(0, 1, 1, 1).expect("rewind")
+        else {
+            panic!("valid TSV should render");
+        };
+        assert_eq!(earlier.rows, vec![vec![note]]);
+    }
+
+    #[test]
+    fn viewer_preview_refuses_csv_records_over_the_byte_cap() {
+        let bytes_read = Arc::new(AtomicUsize::new(0));
+        let mut body = "number,note\n1,\"".to_owned();
+        body.push_str(&"x".repeat(400_000));
+        let provider = Arc::new(ChunkSpyProvider {
+            inner: Arc::new(
+                FakeVfs::builder()
+                    .dir("/")
+                    .file_with_content("/huge.csv", body)
+                    .build(),
+            ),
+            max_buf: Arc::default(),
+            bytes_read: Arc::clone(&bytes_read),
+        });
+        let mut session = ViewerSession::open(
+            provider,
+            vp("/huge.csv"),
+            ViewerOpenOptions {
+                mode: ViewerMode::Text,
+                chunk_size: 4096,
+                ..ViewerOpenOptions::default()
+            },
+        )
+        .expect("open oversized CSV");
+        let before = bytes_read.load(Ordering::SeqCst);
+        assert_eq!(
+            session.query_table_window(0, 1, 0, 2).expect("fallback"),
+            DocumentPreview::RawText(PreviewFallback::TableRecordLimit)
+        );
+        assert!(bytes_read.load(Ordering::SeqCst) - before < 280 * 1024);
+        assert_eq!(
+            session.query_text_window(0, 1).expect("raw window").lines[0].text,
+            "number,note"
+        );
+    }
+
     struct ChunkSpyProvider {
         inner: Arc<FakeVfs>,
         max_buf: Arc<AtomicUsize>,
+        bytes_read: Arc<AtomicUsize>,
     }
 
     impl VfsProvider for ChunkSpyProvider {
@@ -706,6 +868,7 @@ mod tests {
             Ok(ReadHandle::new(Box::new(SpyRead {
                 inner,
                 max_buf: Arc::clone(&self.max_buf),
+                bytes_read: Arc::clone(&self.bytes_read),
             })))
         }
     }
@@ -713,12 +876,15 @@ mod tests {
     struct SpyRead {
         inner: ReadHandle,
         max_buf: Arc<AtomicUsize>,
+        bytes_read: Arc<AtomicUsize>,
     }
 
     impl ReadSource for SpyRead {
         fn read_chunk(&mut self, buf: &mut [u8]) -> helm_vfs::Result<usize> {
             self.max_buf.fetch_max(buf.len(), Ordering::SeqCst);
-            self.inner.read(buf)
+            let read = self.inner.read(buf)?;
+            self.bytes_read.fetch_add(read, Ordering::SeqCst);
+            Ok(read)
         }
     }
 

@@ -7,6 +7,12 @@
       "cmd": "cargo test -p helm-cli --test viewer --jobs 2 viewer_regex -- --test-threads=2",
       "expect": "viewer_regex_crosses_read_chunks_and_lands_outside_first_window \\.\\.\\. ok",
       "timeoutMs": 240000
+    },
+    {
+      "name": "CLI viewer renders safe Markdown and reads a delimited row and column window",
+      "cmd": "cargo test -p helm-cli --test viewer_previews --jobs 2 viewer_preview -- --test-threads=2",
+      "expect": "viewer_preview_table_sniffs_and_returns_the_requested_cells \\.\\.\\. ok",
+      "timeoutMs": 240000
     }
   ]
 }

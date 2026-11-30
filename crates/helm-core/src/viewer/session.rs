@@ -8,12 +8,15 @@ use crate::error::{CoreError, Result};
 
 use super::hex::{self, HexWindow};
 use super::image::{self, ImageInfo};
+use super::markdown::{self, MarkdownPreview};
 use super::search::{
     NavigationState, SearchAnchor, SearchController, SearchCriteria, SearchDirection,
     SearchRequest, SearchState,
 };
 use super::syntax;
+use super::table::{TablePreview, TableWindow};
 use super::text::{self, TextWindow};
+use super::DocumentPreview;
 
 /// Caller-requested open / switch mode (includes Auto).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,6 +87,8 @@ pub struct ViewerSession {
     /// extension already computed for `syntax` — no extra content read —
     /// and never influences [`Self::resolve_mode`].
     document_kind: Option<&'static str>,
+    /// Streaming table cursor, created only when a table window is requested.
+    table: Option<TablePreview>,
     /// One cancellable worker for the current search generation.
     search: Option<SearchController>,
     /// Shared monotonic source for search landings and goto-line targets.
@@ -141,6 +146,7 @@ impl ViewerSession {
             image_cache: None,
             document_kind: document_kind_for_extension(&extension),
             extension,
+            table: None,
             search: None,
             next_navigation_revision: 0,
             navigation: None,
@@ -174,6 +180,33 @@ impl ViewerSession {
     /// the life of the session (only [`Self::open`] recomputes it).
     pub fn document_kind(&self) -> Option<&'static str> {
         self.document_kind
+    }
+
+    /// Parse a bounded Markdown file into safe, structured content.
+    pub fn query_markdown_preview(&self) -> Result<DocumentPreview<MarkdownPreview>> {
+        markdown::preview(self)
+    }
+
+    /// Get a bounded window over logical CSV or TSV records and columns.
+    pub fn query_table_window(
+        &mut self,
+        row_offset: u64,
+        row_len: u32,
+        column_offset: u32,
+        column_len: u32,
+    ) -> Result<DocumentPreview<TableWindow>> {
+        let mut table = match self.table.take() {
+            Some(table) => table,
+            None => match TablePreview::open(self, self.extension == "tsv")? {
+                DocumentPreview::Ready(table) => table,
+                DocumentPreview::RawText(reason) => return Ok(DocumentPreview::RawText(reason)),
+            },
+        };
+        let result = table.window(self, row_offset, row_len, column_offset, column_len);
+        if matches!(result, Ok(DocumentPreview::Ready(_))) {
+            self.table = Some(table);
+        }
+        result
     }
 
     /// Switch display mode. `Auto` re-runs detection.
