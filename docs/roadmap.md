@@ -59,7 +59,7 @@ See the [user guide](user-guide.md) for behavior and limits.
 | File operations | Copy, move, rename, create, trash/permanent delete, queue progress, conflicts, pause/resume/cancel, and durable recovery machinery | Current real-machine and failure-path acceptance remains a release responsibility |
 | Undo | One durable workspace-global step through `file.undo`, including supported overwrite restoration | No multi-step history or redo; provider proofs and exact trash receipts govern availability |
 | Archives | ZIP/TAR/TAR.GZ browsing and writing, 7z reading, optional RAR reading | No 7z/RAR creation; RAR is off by default behind the `unrar` feature |
-| Search and preview | Name/content find, regex name matching, results in a pane, F3/Ctrl+Q text/hex/image previews, basic syntax highlighting, text search, goto, and wrapping | Document cards are not PDF/Office rendering; no full Markdown/CSV presentation; viewer search remains literal and single-line |
+| Search and preview | Name/content find, regex name matching, results in a pane, F3/Ctrl+Q text, hex, image, Markdown, and CSV/TSV previews, desktop PDF pages, and single-line literal or regex search | Office files use a document summary. PDF text search is deferred |
 | Batch rename | Live preview, literal replacement, counters, case conversion, and supported global undo | Regex replacement, name/extension templates, reusable presets, and editor-driven bulk rename remain candidates |
 | Networking | Built-in SFTP and credential/host-key handling, saved connections, discovery, local-first restore with retained unavailable remotes, exact SMB identity, persistent server browsing, and per-share controls | SMB credentials/mounts remain OS-owned; discovery cannot guarantee every server is reachable or discoverable; SFTP retry vs explicit SMB remount; no SMB offset-resume promise |
 | Network setup | Address-first Connect to server, preserved protocol drafts, explicit saving, invoking-pane continuity, share browsing/manual entry, selected-share disconnect | Linux disconnect covers supported GVfs mounts; Windows disconnect is mapped-drive-only; macOS share enumeration is unsupported |
@@ -70,8 +70,8 @@ Corrections to the previous roadmap:
 
 - **Undo already exists.** R1 now means extending history. Trash reversal is
   conditional, not trivial; see [ADR-0084](adr/0084-global-undo-is-one-durable-operation-slot.md).
-- **Basic syntax highlighting and image previews already exist.** R3 now means
-  richer document presentation.
+- **R3 adds document presentation.** Markdown and delimited tables use
+  bounded core answers, and desktop PDF preview renders one page at a time.
 - **LAN discovery, SFTP reconnect-before-restore (Slice 7 / ADR-0091), and SMB share management have
   progressed beyond the old blanket deferrals.** Workspace-refresh recovery (2026-09-19)
   amends that restore to local-first Unavailable remotes; see [ADR-0095](adr/0095-os-assisted-smb-lifecycle-uses-exact-share-identity.md)
@@ -117,7 +117,7 @@ complexity, not delivery estimates.
 | 3 — highest daily productivity gain | **R2: One fast Go to search** | Jump among recent folders, favorites, tabs, and saved locations by typing part of a name | Complements fast browsing inside large directories. Start with known locations; no global index is required. Consider find results and usage-based ranking later |
 | 4 — highest-value major feature | **R6: File/folder comparison, then explicit sync** | Answer “What differs between this folder and Atheneum?” with left-only, right-only, changed, identical, and unreadable states | Start read-only. Distinguish content-verified equality from metadata-based similarity; add mutation in separate stages |
 | 5 — bounded workflow improvement | **R5: Better batch rename** | Regex replacement, name/extension templates, reusable presets over the live preview | Preserve collision checks and safe undo. Editor-driven bulk rename is a follow-up, not assumed low-cost |
-| 6 — audience dependent | **R3: Richer document previews** | PDF pages, readable CSV tables, rendered Markdown reduce switching applications | Extend working image/text/highlighting surfaces; bound parsing, treat content as untrusted, and review dependencies |
+| 6 — audience dependent | **R3: Richer document previews** | Desktop PDF pages and Markdown and CSV/TSV previews reduce switching applications | Text and hex remain available for inspection. PDF text search and Office rendering remain follow-ups |
 
 R16 and R17 are approved additions to the stable-release work. Their new change
 defines supported OS handoffs explicitly; this does not retroactively rewrite

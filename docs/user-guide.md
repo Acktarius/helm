@@ -1491,20 +1491,29 @@ in and out with the normal F5/F6 path. `.rar` needs a build with the optional
     cannot be read; they are counted under the skipped items.
   - The dialog's automated native tests run on Linux only. On Windows the
     behavior was checked by driving the running app; macOS is not covered.
-- **F3** — internal viewer (text / hex / image metadata); does not load huge
-  files into memory all at once. In text mode, **Ctrl+F** opens literal,
-  single-line search, **Enter** finds next, **Shift+Enter** finds previous,
-  and **Ctrl+G** goes to a one-based line number. Search runs in the
-  background with bounded reads and reports progress, no match, wrap, and
-  failures. Case-insensitive search folds ASCII letters only; other UTF-8
-  bytes stay exact. Use **Match case** for exact matching and **Wrap** to cross
-  a file boundary once. Hex/image search, multiline text, and regex are not
-  supported.
-- **Ctrl+Q** — quick view in the inactive pane; follows the cursor. Its text
-  search uses **Ctrl+Shift+F** and goto uses **Ctrl+G**. **Ctrl+F** still
-  focuses the active pane filter, including while the Quick View search input
-  is focused. Moving the cursor keeps the Quick View search draft but clears
-  old marks/results and does not search the replacement file automatically.
+- **F3** opens the internal viewer. Desktop shows rendered Markdown, a
+  window of CSV or TSV rows and columns, or one PDF page. Table controls
+  move through rows and columns or jump to a numbered row. PDF controls
+  move to the previous or next page, or jump to a page number. A PDF that
+  cannot be rendered shows its document summary. Use **Text** or **Hex**
+  for the original file, and **Auto** to return to the preview.
+- Desktop **Ctrl+F** opens F3 search in text mode. Enable **Regex** to use
+  a regular expression on each line. **Match case** controls case sensitivity,
+  **Wrap around** allows one boundary crossing, and **Enter** and
+  **Shift+Enter** move through matches. Invalid or oversized patterns are
+  reported before the search starts. **Ctrl+G** jumps to a one-based line.
+- **Ctrl+Q** opens Quick View in the inactive pane and follows the cursor.
+  It has the same desktop previews and **Text** and **Hex** controls.
+  With the preview body focused, press **T** for Text, **H** for Hex, or
+  **A** to return to the preview. **Ctrl+Shift+F** opens its search and
+  **Ctrl+G** jumps to a line. **Ctrl+F** still focuses the active pane filter.
+  Moving the cursor preserves the search draft and cancels the previous
+  file's search and PDF preview.
+- The terminal viewer also presents Markdown and table windows. In F3,
+  **T** opens Text, **H** opens Hex, and **A** returns to automatic preview.
+  In terminal Quick View, use **Alt+T**, **Alt+H**, or **Alt+A** for those
+  modes. Use **/** to open F3 search and **Alt+R** to toggle Regex in the
+  search field.
 - **Ctrl+M** — multi-rename with live preview; a completed apply can own the
   same global **Ctrl+Z** undo step as every other file job.
 
