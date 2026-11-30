@@ -122,6 +122,8 @@ fn run_workspace(root: &Path, script: &str, editor: &Path) -> Output {
         .arg(root)
         .arg("--session-store")
         .arg(&session_path)
+        .arg("--settings-store")
+        .arg(session_dir.path().join("settings.toml"))
         .env_remove("VISUAL")
         .env("EDITOR", editor)
         .stdin(Stdio::piped())

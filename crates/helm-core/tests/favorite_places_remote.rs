@@ -2448,7 +2448,12 @@ fn a_cancelled_initial_arrival_stays_cancelled_when_its_provider_is_lost() {
             "{order}"
         );
         let window = list_window(&mut fx.ws, right_tab).expect("window");
-        assert_eq!(window.cursor_index, None, "{order}: no newest-file landing");
+        assert_eq!(
+            window.cursor_index,
+            Some(0),
+            "{order}: ordinary parent landing"
+        );
+        assert_eq!(window.rows[0].name, "..", "{order}: no newest-file landing");
         assert_eq!(
             fx.ws.folder_open_result(&intent).expect("receipt").status,
             FolderWorkStatus::Cancelled,

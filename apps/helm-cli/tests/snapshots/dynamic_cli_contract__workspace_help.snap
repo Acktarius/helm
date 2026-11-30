@@ -122,6 +122,21 @@ Options:
 
           [env: HELM_SFTP_PASSWORD=]
 
+      --sftp-auth <SFTP_AUTH>
+          Default SFTP sign-in method for `exec locations.connect` (also `HELM_SFTP_AUTH`). With `key`, `--sftp-password` is the key's passphrase
+
+          Possible values:
+          - password
+          - key:      Private key file (`--sftp-key-file` / `--key-file`)
+          - agent:    The running SSH agent (`SSH_AUTH_SOCK`; on Windows also the OpenSSH agent pipe or Pageant)
+
+          [env: HELM_SFTP_AUTH=]
+
+      --sftp-key-file <PATH>
+          Private key file for `--sftp-auth key` (also `HELM_SFTP_KEY_FILE`)
+
+          [env: HELM_SFTP_KEY_FILE=]
+
       --sftp-remote-root <SFTP_REMOTE_ROOT>
           Default remote start path for `exec locations.connect` (also `HELM_SFTP_REMOTE_ROOT`)
 

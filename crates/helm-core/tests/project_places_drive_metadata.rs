@@ -90,8 +90,9 @@ fn fixture(drives: DriveCache) -> (Arc<FakeVfs>, Workspace) {
     wait_until(|| {
         listed(&workspace, PaneSide::Left)
             && listed(&workspace, PaneSide::Right)
-            && workspace.project_discovery_busy() == 0
             && workspace.project_places_state(PaneSide::Left).status == ProjectPlacesStatus::Active
+            && workspace.project_places_state(PaneSide::Right).status == ProjectPlacesStatus::None
+            && workspace.project_discovery_busy() == 0
     });
     (vfs, workspace)
 }

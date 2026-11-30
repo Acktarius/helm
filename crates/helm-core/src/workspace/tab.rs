@@ -923,19 +923,14 @@ impl FileTab {
             let settled =
                 !newest || self.session.enumeration_phase() == crate::EnumerationPhase::Complete;
             if settled && (self.cursor.is_none() || (newest && self.provisional_cursor)) {
-                if !newest && self.has_parent {
-                    // View index 0 is the parent entry. It has no id.
-                    let epoch = self.session.enumeration_epoch();
-                    self.adopt_epoch_of(epoch);
-                    self.record_cursor(Some(TabCursor::Parent));
-                } else {
-                    let landing = if newest { self.newest_file() } else { None };
-                    let (id, epoch) = match landing {
-                        Some(landing) => landing,
-                        None => self.session.resolve_id_at(0),
-                    };
+                let landing = if newest { self.newest_file() } else { None };
+                if let Some((id, epoch)) = landing {
                     self.adopt_epoch_of(epoch);
                     self.record_cursor(id.map(TabCursor::Entry));
+                } else {
+                    // This default cursor can be replaced by an arrival preset
+                    // queued after installation, even when the listing is ready.
+                    self.land_first_available();
                 }
             }
             if let Some(selected) = selected_names {

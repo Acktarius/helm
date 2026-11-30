@@ -1141,10 +1141,8 @@ fn a_rename_moves_the_cursor_with_the_row_into_its_new_sort_position() {
     let payload = fs::read(dir.path().join(renamed)).expect("fixture bytes");
     let provider = helm_vfs::LocalProvider::new(dir.path().to_path_buf());
     let source_path = helm_vfs::VPath::parse(&format!("/{renamed}")).expect("source path");
-    let identity_available = helm_vfs::VfsProvider::metadata(&provider, &source_path)
-        .expect("source metadata")
-        .object_identity
-        .is_some();
+    let identity_available = helm_vfs::VfsProvider::observe_identity(&provider, &source_path)
+        .is_ok_and(|identity| identity.is_some());
 
     let mut session = Session::open(dir.path());
     let before = session.rows();

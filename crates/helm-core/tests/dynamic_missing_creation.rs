@@ -1350,10 +1350,15 @@ fn cancellation_during_final_normal_open_remains_cancelled_with_completed_effect
     )
     .expect("accept");
     assert!(gate.wait_until_entered(Duration::from_secs(10)));
+    let job = f.engine.jobs()[0].id;
+    gate.release();
+    assert_eq!(f.engine.wait(job), Some(JobState::Completed));
+
+    // Let destination validation and receipt revalidation finish, then
+    // pause the metadata check in the ordinary folder-open worker.
     let (metadata_hang, metadata_gate) = FaultRule::hang(OpKind::Metadata);
     f.vfs
         .schedule(metadata_hang.on_path(&path("base/new")).after_calls(2));
-    gate.release();
     let until = Instant::now() + Duration::from_secs(15);
     loop {
         let r = query(

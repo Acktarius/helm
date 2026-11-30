@@ -635,13 +635,7 @@ fn pair_preset_activation_loop_across_fresh_processes() {
         &left_rows(),
         left_newest(),
     );
-    assert_pane(
-        &mut session,
-        "right",
-        right_view(&fx),
-        &right_rows(),
-        "(none)",
-    );
+    assert_pane(&mut session, "right", right_view(&fx), &right_rows(), "..");
     // The default order and the unfiltered total are not what is shown.
     assert_ne!(left_rows(), names(&LEFT_FILES));
     assert_ne!(right_rows(), names(&RIGHT_FILES));
@@ -678,13 +672,7 @@ fn pair_preset_activation_loop_across_fresh_processes() {
         &left_rows(),
         left_newest(),
     );
-    assert_pane(
-        &mut session,
-        "right",
-        right_view(&fx),
-        &right_rows(),
-        "(none)",
-    );
+    assert_pane(&mut session, "right", right_view(&fx), &right_rows(), "..");
     session.focus("right");
     assert_eq!(
         session.back(),
@@ -703,13 +691,7 @@ fn pair_preset_activation_loop_across_fresh_processes() {
         json!({"id": id, "pair_mode": "current_tabs", "swap": true})
     ));
     session.run("wait");
-    assert_pane(
-        &mut session,
-        "left",
-        right_view(&fx),
-        &right_rows(),
-        "(none)",
-    );
+    assert_pane(&mut session, "left", right_view(&fx), &right_rows(), "..");
     assert_pane(
         &mut session,
         "right",

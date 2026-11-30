@@ -36,9 +36,9 @@ pub(crate) fn run(
         names.push(VfsName::from(name));
     }
     let names: Arc<[VfsName]> = names.into();
-    let provider = Arc::new(helm_vfs::MountedProvider::new(
-        helm_vfs::MountTable::platform_local(),
-    ));
+    let provider: Arc<dyn helm_vfs::VfsProvider + Send + Sync> = Arc::new(
+        helm_vfs::MountedProvider::new(helm_vfs::MountTable::platform_local()),
+    );
     let source_path = canonicalize_to_vpath(&source)?;
     let mut seconds = Vec::with_capacity(iterations);
     for sample in 0..iterations {
@@ -47,7 +47,7 @@ pub(crate) fn run(
         let target: VPath = canonicalize_to_vpath(&destination)?;
         let journal = Journal::open(root.path().join(format!("queue-{sample}.jsonl")))
             .map_err(|error| CliError::Msg(error.to_string()))?;
-        let engine = Engine::open(provider.clone() as Arc<_>, journal, |_| {})
+        let engine = Engine::open(Arc::clone(&provider), journal, |_| {})
             .map_err(|error| CliError::Msg(error.to_string()))?;
         let started = Instant::now();
         let job = engine

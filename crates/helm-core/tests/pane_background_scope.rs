@@ -261,7 +261,7 @@ fn select_clear_removes_every_mark_and_keeps_the_existing_cursor() {
 }
 
 #[test]
-fn select_clear_on_an_empty_listing_succeeds_without_a_cursor() {
+fn select_clear_on_an_empty_listing_keeps_the_parent_cursor() {
     let mut ws = open_fake("/empty");
     let registry = build_registry().unwrap();
     assert_eq!(window(&ws, PaneSide::Left).total, 0);
@@ -269,7 +269,7 @@ fn select_clear_on_an_empty_listing_succeeds_without_a_cursor() {
     exec(&mut ws, &registry, "select.clear", Value::Null);
 
     assert_eq!(selection_summary(&mut ws, PaneSide::Left).selected_count, 0);
-    assert_eq!(window(&ws, PaneSide::Left).cursor_index, None);
+    assert_eq!(cursor_name(&ws, PaneSide::Left).as_deref(), Some(".."));
 }
 
 #[test]
