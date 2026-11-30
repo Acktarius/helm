@@ -7,13 +7,28 @@ use crate::{CoreError, PaneSide, Result};
 
 impl Workspace {
     pub(super) fn compare_files(&mut self, args: CompareFilesArgs) -> Result<()> {
-        let paths = match (args.left, args.right) {
-            (Some(left), Some(right)) => {
+        let paths = match (args.session, args.left.as_ref(), args.right.as_ref()) {
+            (None, Some(left), Some(right)) => {
                 [VPath::parse(left.as_str())?, VPath::parse(right.as_str())?]
             }
-            (None, None) => self.default_diff_paths()?,
-            _ => return Err(diff_argument("Supply both file paths or omit both.")),
+            (None, None, None) => self.default_diff_paths()?,
+            (Some(session), None, None) => self
+                .diff
+                .as_ref()
+                .and_then(|diff| diff.paths_for(session))
+                .ok_or_else(|| diff_argument("This file comparison is no longer current."))?,
+            _ => {
+                return Err(diff_argument(
+                    "Supply both file paths, a comparison session, or neither.",
+                ))
+            }
         };
+        self.compare_file_paths(paths, &args)
+    }
+
+    /// Start a comparison of native VFS paths. Only the comparison options in
+    /// `args` are used because the caller already resolved both input paths.
+    pub fn compare_file_paths(&mut self, paths: [VPath; 2], args: &CompareFilesArgs) -> Result<()> {
         let limit = args
             .text_limit_bytes
             .map_or(MAX_TEXT_BYTES, |bytes| bytes as usize);
@@ -85,15 +100,13 @@ impl Workspace {
             let active = tab.file()?;
             if active.selection().len() == 2 {
                 let ids: Vec<_> = active.selection().iter().copied().collect();
-                if let Some(mut rows) = active.rows_within_epoch(&ids) {
-                    rows.sort_unstable_by(|a, b| a.name.cmp(&b.name));
-                    if let [left, right] = &rows[..] {
-                        if !left.is_dir && !right.is_dir {
-                            return Ok([
-                                join(active.path(), &left.name),
-                                join(active.path(), &right.name),
-                            ]);
-                        }
+                if let Some(mut names) = active
+                    .session()
+                    .file_names_within_epoch(active.enumeration_epoch(), &ids)
+                {
+                    names.sort_unstable();
+                    if let Ok([left, right]) = <[VfsName; 2]>::try_from(names) {
+                        return Ok([join(active.path(), left), join(active.path(), right)]);
                     }
                 }
             }
@@ -109,19 +122,21 @@ impl Workspace {
                     .ok_or(CoreError::NothingChosen);
             }
             let file = tab.file()?;
-            let row = file
-                .cursor_row_within_epoch()
-                .filter(|row| !row.is_dir)
+            let (id, epoch) = file.cursor_with_epoch();
+            let name = file
+                .session()
+                .file_names_within_epoch(epoch, &[id.ok_or(CoreError::NothingChosen)?])
+                .and_then(|mut names| names.pop())
                 .ok_or(CoreError::NothingChosen)?;
-            Ok(join(file.path(), &row.name))
+            Ok(join(file.path(), name))
         };
         Ok([cursor(PaneSide::Left)?, cursor(PaneSide::Right)?])
     }
 }
 
-fn join(root: &VPath, name: &str) -> VPath {
+fn join(root: &VPath, name: VfsName) -> VPath {
     let mut path = root.clone();
-    path.push(VfsName::from(name));
+    path.push(name);
     path
 }
 

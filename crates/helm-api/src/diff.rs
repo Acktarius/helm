@@ -18,6 +18,8 @@ pub struct CompareFilesArgs {
     /// Supply both paths, or omit both to use the workspace selection/cursors.
     pub left: Option<VPathRepr>,
     pub right: Option<VPathRepr>,
+    /// Restart the current comparison on its retained paths. Omit both explicit paths.
+    pub session: Option<u64>,
     /// Ignore Unicode whitespace within a line.
     pub ignore_whitespace: bool,
     /// Compare Unicode lowercase text.

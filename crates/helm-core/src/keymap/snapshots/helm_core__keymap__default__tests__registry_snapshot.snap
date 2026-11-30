@@ -56,6 +56,16 @@ expression: rendered
                 "null"
               ]
             },
+            "session": {
+              "default": null,
+              "description": "Restart the current comparison on its retained paths. Omit both explicit paths.",
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
             "text_limit_bytes": {
               "default": null,
               "description": "Lower the default 32 MiB per-file text limit. Zero selects binary mode for nonempty files.",

@@ -2,13 +2,12 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use clap::Args;
-use helm_api::{Command, CompareFilesArgs, DiffRows, DiffStatus, Query, QueryResult};
+use helm_api::{CompareFilesArgs, DiffRows, DiffStatus, Query, QueryResult};
 use helm_core::PaneSide;
 use helm_vfs::{VPath, VfsName};
 
 use crate::{
-    canonicalize_to_vpath, describe_api_error, handle_command, handle_query, open_workspace_pair,
-    CliError,
+    canonicalize_to_vpath, describe_api_error, handle_query, open_workspace_pair, CliError,
 };
 
 #[derive(Debug, Args)]
@@ -61,24 +60,16 @@ impl DiffArgs {
         if self.right_member.is_some() && (self.left_member.is_none() || left != right) {
             ws.open_archive(PaneSide::Right, right)?;
         }
-        let args = serde_json::to_value(CompareFilesArgs {
-            left: Some(left_file.display().into()),
-            right: Some(right_file.display().into()),
-            ignore_whitespace: self.ignore_whitespace,
-            ignore_case: self.ignore_case,
-            text_limit_bytes: self.text_limit_bytes,
-        })
-        .map_err(|error| CliError::Msg(error.to_string()))?;
-        handle_command(
-            &mut ws,
-            &ctx.registry,
-            Command::Execute {
-                id: "compare.files".into(),
-                args,
-                binding_chord: None,
+        ws.compare_file_paths(
+            [left_file, right_file],
+            &CompareFilesArgs {
+                ignore_whitespace: self.ignore_whitespace,
+                ignore_case: self.ignore_case,
+                text_limit_bytes: self.text_limit_bytes,
+                ..Default::default()
             },
         )
-        .map_err(|error| CliError::Msg(describe_api_error(&error)))?;
+        .map_err(|error| CliError::Msg(describe_api_error(&error.into())))?;
         let mut retried_window = false;
         loop {
             let result = handle_query(

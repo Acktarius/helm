@@ -218,7 +218,7 @@ export function ComparisonOverlay(props: { kind: "diff" | "sync"; startArgs?: Re
     const view = diff();
     if (!view) return;
     void command(() => execute("compare.files", {
-      ...initialDiff, left: view.left, right: view.right, ignore_whitespace: whitespace, ignore_case: caseInsensitive, text_limit_bytes: limit,
+      session: view.session, ignore_whitespace: whitespace, ignore_case: caseInsensitive, text_limit_bytes: limit,
     }), () => {
       setIgnoreWhitespace(whitespace);
       setIgnoreCase(caseInsensitive);

@@ -360,8 +360,9 @@ impl App {
             }
             KeyCode::Char('w' | 'i' | 'h') => {
                 let mut next = options.clone();
-                next.left = Some(view.left.clone());
-                next.right = Some(view.right.clone());
+                next.left = None;
+                next.right = None;
+                next.session = Some(view.session);
                 match key {
                     KeyCode::Char('w') => next.ignore_whitespace = !next.ignore_whitespace,
                     KeyCode::Char('i') => next.ignore_case = !next.ignore_case,

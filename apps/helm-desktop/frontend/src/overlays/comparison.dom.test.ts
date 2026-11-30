@@ -2,7 +2,7 @@
 import { render } from "solid-js/web";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { query } from "../api";
-import { applyReviewedSync, executeComparisonControl } from "../coreCommandGateway";
+import { applyReviewedSync, execute, executeComparisonControl } from "../coreCommandGateway";
 import type { Event as CoreEvent } from "../generated/api";
 import { ComparisonOverlay } from "./ComparisonOverlay";
 import { shellOverlayForCommand } from "./routing";
@@ -100,6 +100,22 @@ it("invalidates a reviewed sync preview on selection changes and applies only th
   await vi.waitFor(() => expect(button("Approve and apply")?.disabled).toBe(false));
   button("Approve and apply")!.click();
   await vi.waitFor(() => expect(applyReviewedSync).toHaveBeenLastCalledWith(21, "reviewed"));
+});
+
+it("restarts diff options on the displayed session", async () => {
+  vi.mocked(execute).mockResolvedValue(null);
+  vi.mocked(query).mockResolvedValue({ DiffWindow: {
+    session: 12, left: "/bad\uFFFD.txt", right: "/other.txt", status: "ready", mode: "text",
+    bytes_read: [4, 5], total_rows: 0, window: { kind: "text", rows: [] },
+  } } as never);
+  const { host } = mount("diff");
+  await vi.waitFor(() => expect(host.textContent).toContain("/bad\uFFFD.txt"));
+  const ignoreCase = [...host.querySelectorAll("label")]
+    .find((label) => label.textContent?.includes("Ignore case"))!.querySelector("input")!;
+  ignoreCase.click();
+  await vi.waitFor(() => expect(execute).toHaveBeenLastCalledWith("compare.files", {
+    session: 12, ignore_whitespace: false, ignore_case: true, text_limit_bytes: undefined,
+  }));
 });
 
 

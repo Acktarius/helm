@@ -184,6 +184,10 @@ impl DiffSession {
         self.shared.publish();
     }
 
+    pub(crate) fn paths_for(&self, session: u64) -> Option<[VPath; 2]> {
+        (self.shared.session == session).then(|| self.paths.clone())
+    }
+
     pub(crate) fn retire(mut self) -> Option<JoinHandle<()>> {
         self.cancel();
         self.worker.take()

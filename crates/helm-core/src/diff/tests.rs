@@ -376,3 +376,133 @@ fn workspace_diff_defaults_to_cursors_then_two_selected_files_and_clamps_windows
     assert_eq!(selected.left.as_str(), "/left/a.txt");
     assert_eq!(selected.right.as_str(), "/left/b.txt");
 }
+
+#[cfg(any(unix, windows))]
+#[test]
+fn workspace_diff_default_and_restart_preserve_native_names() {
+    use std::ffi::OsString;
+    use std::time::Instant;
+
+    use helm_api::{Command, DiffRows, PaneSide, Query, QueryResult};
+    use helm_vfs::MountTable;
+
+    use crate::{build_registry, default_keymap, handle_command, handle_query, Workspace};
+
+    #[cfg(unix)]
+    let name = {
+        use std::os::unix::ffi::OsStringExt;
+        OsString::from_vec(b"bad\xff.txt".to_vec())
+    };
+    #[cfg(windows)]
+    let name = {
+        use std::os::windows::ffi::OsStringExt;
+        let mut name: Vec<_> = "bad".encode_utf16().collect();
+        name.push(0xd800);
+        name.extend(".txt".encode_utf16());
+        OsString::from_wide(&name)
+    };
+    let alias = format!("/left/{}", name.to_string_lossy());
+    let fixture = FakeVfs::builder()
+        .dir("/left")
+        .dir("/right")
+        .file_named("/left", name, 4)
+        .file(&alias, 7)
+        .file("/left/other.txt", 2)
+        .file("/right/right.txt", 3)
+        .build();
+    let mut mounts = MountTable::new();
+    mounts.mount(VPath::root(), Arc::new(fixture));
+    let mut ws = Workspace::new(
+        mounts,
+        VPath::parse("/left").unwrap(),
+        VPath::parse("/right").unwrap(),
+    )
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    for pane in [PaneSide::Left, PaneSide::Right] {
+        let file = ws.column(pane).active().file().unwrap();
+        while !file.session().is_complete() {
+            assert!(Instant::now() < deadline, "listing did not finish");
+            std::thread::yield_now();
+        }
+    }
+
+    let rows = ws
+        .column(PaneSide::Left)
+        .active()
+        .file()
+        .unwrap()
+        .query_window(0, 8)
+        .rows;
+    let index_of = |size| rows.iter().position(|row| row.size == size).unwrap() as u64;
+    ws.set_active_side(PaneSide::Left);
+    ws.cursor_to(index_of(4)).unwrap();
+    ws.set_active_side(PaneSide::Right);
+    ws.cursor_to(1).unwrap();
+    ws.set_active_side(PaneSide::Left);
+
+    let registry = build_registry().unwrap();
+    let keymap = default_keymap().unwrap();
+    let run = |ws: &mut Workspace, args| {
+        handle_command(
+            ws,
+            &registry,
+            Command::Execute {
+                id: "compare.files".into(),
+                args,
+                binding_chord: None,
+            },
+        )
+    };
+    let read = |ws: &mut Workspace| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let QueryResult::DiffWindow(answer) = handle_query(
+                Some(ws),
+                &registry,
+                &keymap,
+                Query::DiffWindow { offset: 0, len: 1 },
+            )
+            .unwrap() else {
+                panic!("expected a diff window");
+            };
+            if let Some(DiffRows::Binary { rows }) = answer.window {
+                return (answer.session, [rows[0].left.len(), rows[0].right.len()]);
+            }
+            assert!(answer.error.is_none(), "{:?}", answer.error);
+            assert!(Instant::now() < deadline, "diff window did not finish");
+            std::thread::yield_now();
+        }
+    };
+    run(&mut ws, serde_json::json!({"text_limit_bytes":0})).unwrap();
+    let (cursor_session, lengths) = read(&mut ws);
+    assert_eq!(
+        lengths,
+        [4, 3],
+        "implicit cursor paths keep the native name"
+    );
+
+    ws.toggle_selection_at(index_of(4)).unwrap();
+    ws.toggle_selection_at(index_of(2)).unwrap();
+    run(&mut ws, serde_json::json!({"text_limit_bytes":0})).unwrap();
+    let (selection_session, lengths) = read(&mut ws);
+    assert_eq!(
+        lengths,
+        [4, 2],
+        "implicit selected paths keep the native name"
+    );
+
+    ws.toggle_selection_at(index_of(4)).unwrap();
+    ws.toggle_selection_at(index_of(2)).unwrap();
+    assert!(run(&mut ws, serde_json::json!({"session":cursor_session})).is_err());
+    run(
+        &mut ws,
+        serde_json::json!({"session":selection_session,"ignore_case":true,"text_limit_bytes":0}),
+    )
+    .unwrap();
+    assert_eq!(
+        read(&mut ws).1,
+        [4, 2],
+        "options restart the captured inputs"
+    );
+}

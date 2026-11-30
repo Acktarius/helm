@@ -1,5 +1,47 @@
 use std::{fs, io::Write, process::Command};
 
+#[cfg(any(unix, windows))]
+#[test]
+fn diff_does_not_read_the_display_alias_of_a_native_file() {
+    use std::ffi::OsString;
+
+    #[cfg(unix)]
+    let name = {
+        use std::os::unix::ffi::OsStringExt;
+        OsString::from_vec(b"left\xff.txt".to_vec())
+    };
+    #[cfg(windows)]
+    let name = {
+        use std::os::windows::ffi::OsStringExt;
+        let mut name: Vec<_> = "left".encode_utf16().collect();
+        name.push(0xd800);
+        name.extend(".txt".encode_utf16());
+        OsString::from_wide(&name)
+    };
+
+    let dir = tempfile::tempdir().expect("fixture directory");
+    let left = dir.path().join(&name);
+    let right = dir.path().join("right.txt");
+    fs::write(&left, "native\n").expect("native file");
+    fs::write(dir.path().join(name.to_string_lossy().as_ref()), "alias\n").expect("display alias");
+    fs::write(&right, "right\n").expect("right file");
+    let output = Command::new(env!("CARGO_BIN_EXE_helm-cli"))
+        .arg("diff")
+        .arg(left)
+        .arg(right)
+        .arg("--json")
+        .output()
+        .expect("run helm-cli diff");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let answer: serde_json::Value = serde_json::from_slice(&output.stdout).expect("diff JSON");
+    assert_eq!(answer["window"]["rows"][0]["left"]["text"], "native");
+    assert_eq!(answer["window"]["rows"][0]["right"]["text"], "right");
+}
+
 #[test]
 fn diff_reports_aligned_text_and_hunk_targets() {
     let dir = tempfile::tempdir().expect("fixture directory");
