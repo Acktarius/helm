@@ -1513,7 +1513,8 @@ in and out with the normal F5/F6 path. `.rar` needs a build with the optional
   **T** opens Text, **H** opens Hex, and **A** returns to automatic preview.
   In terminal Quick View, use **Alt+T**, **Alt+H**, or **Alt+A** for those
   modes. Use **/** to open F3 search and **Alt+R** to toggle Regex in the
-  search field.
+  search field. Invalid or oversized patterns leave the field open and show
+  the reason in the viewer status.
 - **Ctrl+M** — multi-rename with live preview; a completed apply can own the
   same global **Ctrl+Z** undo step as every other file job.
 

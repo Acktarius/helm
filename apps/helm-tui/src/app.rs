@@ -3146,6 +3146,7 @@ impl App {
                             serde_json::json!({ "mode": mode, "target": target }),
                         ) {
                             Ok(()) => {
+                                self.quick_document.get_mut().clear();
                                 self.quick_raw = (mode != "auto").then_some(path);
                                 self.sync_quick_view(ViewerOffsets::default());
                                 self.record_outcome(FeedOutcome::Executed {
@@ -5584,6 +5585,7 @@ impl App {
         if self.viewer_result(target).is_some_and(|r| {
             r.search.is_none()
                 && self.quick_raw.as_ref() != Some(&r.path)
+                && !self.quick_document.borrow().shows_raw(r.path.as_str())
                 && crate::viewer_document::is_rich(r.path.as_str())
         }) {
             if let Some(quick) = self.quick_view.as_mut() {
@@ -5684,7 +5686,9 @@ impl App {
             && self
                 .viewer_result(helm_api::ViewTarget::View)
                 .is_some_and(|r| {
-                    r.search.is_none() && crate::viewer_document::is_rich(r.path.as_str())
+                    r.search.is_none()
+                        && !self.full_document.borrow().shows_raw(r.path.as_str())
+                        && crate::viewer_document::is_rich(r.path.as_str())
                 })
         {
             if let Some(viewer) = self.viewer.as_mut() {
@@ -5758,10 +5762,7 @@ impl App {
                 }
             }
             (helm_api::ViewTarget::QuickView, Ok(result)) => {
-                self.quick_view = Some(QuickViewerState {
-                    offsets,
-                    content: QuickViewContent::Preview(Box::new(result)),
-                });
+                self.publish_quick_preview(offsets, result);
             }
             (helm_api::ViewTarget::View, Err(error)) => {
                 self.record_viewer_failure(error);
@@ -7995,13 +7996,13 @@ impl App {
         );
     }
 
-    fn document_lines(
+    fn document_preview(
         &self,
         result: &ViewResult,
         offsets: ViewerOffsets,
         area: Rect,
         target: helm_api::ViewTarget,
-    ) -> Option<Vec<Line<'static>>> {
+    ) -> Option<crate::viewer_document::DocumentDisplay> {
         if result.search.is_some()
             || self
                 .viewer_input
@@ -8128,16 +8129,18 @@ impl App {
                 }
             }
         }
-        if let Some(document) = self.viewer.as_ref().and_then(|state| {
-            self.document_lines(
-                state.last_good.as_ref()?,
-                state.offsets,
-                inner,
-                helm_api::ViewTarget::View,
-            )
-        }) {
-            lines = document;
-        }
+        let notice = self
+            .viewer
+            .as_ref()
+            .and_then(|state| {
+                self.document_preview(
+                    state.last_good.as_ref()?,
+                    state.offsets,
+                    inner,
+                    helm_api::ViewTarget::View,
+                )
+            })
+            .and_then(|document| document.apply(&mut lines));
         frame.render_widget(Paragraph::new(lines), inner);
         self.draw_viewer_controls(
             frame,
@@ -8147,6 +8150,12 @@ impl App {
             theme,
             helm_api::ViewTarget::View,
         );
+        if let Some(notice) = notice {
+            frame.render_widget(
+                Paragraph::new(notice).style(theme.warning),
+                layout.quick_filter,
+            );
+        }
         if self.viewer_input.is_none() && matches!(self.mode, UiMode::ViewerGoto) {
             self.draw_status(frame, layout.status, theme, settings_error);
         }
@@ -9644,7 +9653,7 @@ impl App {
             self.active_side.set(active);
         }
 
-        self.draw_quick_preview(frame, view_area, theme);
+        let notice = self.draw_quick_preview(frame, view_area, theme);
         self.draw_activity(frame, layout.progress, theme);
         self.draw_status(frame, layout.status, theme, settings_error);
         if self.viewer_input.is_some() {
@@ -9666,9 +9675,20 @@ impl App {
                 helm_api::ViewTarget::QuickView,
             );
         }
+        if let Some(notice) = notice {
+            frame.render_widget(
+                Paragraph::new(notice).style(theme.warning),
+                layout.quick_filter,
+            );
+        }
     }
 
-    fn draw_quick_preview(&self, frame: &mut Frame, area: Rect, theme: &TuiTheme) {
+    fn draw_quick_preview(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        theme: &TuiTheme,
+    ) -> Option<String> {
         let block = Block::default()
             .borders(Borders::ALL)
             .border_style(theme.border)
@@ -9741,17 +9761,20 @@ impl App {
                 lines.truncate(usize::from(inner.height));
             }
         }
-        if let Some(document) = self.quick_view.as_ref().and_then(|state| {
-            self.document_lines(
-                self.viewer_result(helm_api::ViewTarget::QuickView)?,
-                state.offsets,
-                inner,
-                helm_api::ViewTarget::QuickView,
-            )
-        }) {
-            lines = document;
-        }
+        let notice = self
+            .quick_view
+            .as_ref()
+            .and_then(|state| {
+                self.document_preview(
+                    self.viewer_result(helm_api::ViewTarget::QuickView)?,
+                    state.offsets,
+                    inner,
+                    helm_api::ViewTarget::QuickView,
+                )
+            })
+            .and_then(|document| document.apply(&mut lines));
         frame.render_widget(Paragraph::new(lines), inner);
+        notice
     }
 
     fn fetch_workspace_layout(
@@ -11880,25 +11903,32 @@ impl App {
         })
     }
 
+    fn publish_quick_preview(&mut self, offsets: ViewerOffsets, result: ViewResult) {
+        if self
+            .viewer_result(helm_api::ViewTarget::QuickView)
+            .is_none_or(|current| current.path != result.path)
+        {
+            self.quick_document.get_mut().clear();
+            self.quick_raw = None;
+        }
+        self.quick_view = Some(QuickViewerState {
+            offsets,
+            content: QuickViewContent::Preview(Box::new(result)),
+        });
+    }
+
     fn sync_quick_view(&mut self, offsets: ViewerOffsets) {
-        match self.query_quick_view(offsets.domain) {
+        let answer = self.query_quick_view(offsets.domain);
+        if answer.is_err() {
+            self.quick_document.get_mut().clear();
+            self.quick_raw = None;
+        }
+        match answer {
             Ok(result) => {
-                if self
-                    .viewer_result(helm_api::ViewTarget::QuickView)
-                    .is_none_or(|r| r.path != result.path)
-                {
-                    self.quick_document.get_mut().clear();
-                    self.quick_raw = None;
-                }
-                self.quick_view = Some(QuickViewerState {
-                    offsets,
-                    content: QuickViewContent::Preview(Box::new(result)),
-                });
+                self.publish_quick_preview(offsets, result);
                 self.last_error = None;
             }
             Err(err) if err.kind == helm_api::ApiErrorKind::QuickViewDisabled => {
-                self.quick_document.get_mut().clear();
-                self.quick_raw = None;
                 self.quick_view = None;
                 self.last_error = None;
             }
@@ -22218,6 +22248,38 @@ theme = \"dark\"
             panic!("right cursor must preview beta");
         };
         assert!(beta.path.as_str().ends_with("beta.txt"));
+    }
+
+    #[test]
+    fn rich_review_shows_fallback_reasons_alongside_raw_source() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        let root = tempfile::tempdir().expect("fixture");
+        let raw = "# **raw Markdown witness**\n";
+        std::fs::write(
+            root.path().join("oversized.md"),
+            raw.repeat(4 * 1024 * 1024 / raw.len() + 1),
+        )
+        .expect("oversized Markdown");
+        std::fs::write(
+            root.path().join("oversized.csv"),
+            format!("id,label\n1,{}\n", "x".repeat(257 * 1024)),
+        )
+        .expect("oversized table record");
+
+        let mut app = open_app(root.path());
+        render_buffer(&mut app, 100, 14);
+        move_active_cursor_to_name(&mut app, "oversized.md");
+        app.handle_chord(Chord::from_str("F3").expect("F3"));
+        let frame = buffer_text(&render_buffer(&mut app, 100, 14));
+        assert!(frame.contains("# **raw Markdown witness**"), "{frame}");
+        assert!(frame.contains("markdown-too-large"), "{frame}");
+        app.handle_key(KeyEvent::from(KeyCode::Esc));
+
+        move_active_cursor_to_name(&mut app, "oversized.csv");
+        app.handle_chord(Chord::from_str("Ctrl+Q").expect("Quick View"));
+        let frame = buffer_text(&render_buffer(&mut app, 100, 14));
+        assert!(frame.contains("id,label"), "{frame}");
+        assert!(frame.contains("table-record-limit"), "{frame}");
     }
 
     #[test]
