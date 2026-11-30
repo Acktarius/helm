@@ -430,8 +430,11 @@ The workspace SHALL mark the session dirty on navigation, tab open/close, active
 
 A newly created tab SHALL adopt the configured default sort key and direction,
 and the configured hidden-entry visibility, rather than a hardcoded default.
-Folder navigation SHALL likewise start the new listing from the configured
-defaults. A tab restored from the session store SHALL keep the state it was saved with:
+Folder navigation SHALL preserve the sort key and direction last chosen for
+the destination tab. When the tab has no chosen sort, its new listing SHALL
+use the configured sort. Hidden-entry visibility SHALL use the configured
+default on navigation. A tab restored from the session store SHALL keep the
+state it was saved with:
 the configured defaults apply to tabs being created, not to tabs being
 restored, so restoring a session never silently rewrites the view the user left.
 
@@ -441,12 +444,18 @@ restored, so restoring a session never silently rewrites the view the user left.
   opened
 - **THEN** that tab's listing is ordered by the configured key and direction
 
-#### Scenario: Navigation opens at the configured sort
+#### Scenario: Navigation without a chosen sort opens at the configured sort
 
 - **WHEN** a default sort key and direction are configured and a tab
-  navigates into another folder
+  navigates into another folder without having chosen a sort
 - **THEN** the new folder's listing is ordered by the configured key and
   direction
+
+#### Scenario: A tab keeps its chosen sort during folder navigation
+
+- **WHEN** the user chooses Modified descending and opens a child folder,
+  goes to the parent, or uses Back or Forward in the same tab
+- **THEN** the destination's listing is ordered by Modified descending
 
 #### Scenario: A new tab honours configured hidden-entry visibility
 
@@ -457,7 +466,7 @@ restored, so restoring a session never silently rewrites the view the user left.
 
 - **WHEN** a session is restored whose saved tab used a sort different from
   the configured default
-- **THEN** the restored tab keeps its saved sort
+- **THEN** the restored tab keeps its saved sort, including during folder navigation
 
 #### Scenario: Absent configuration keeps today's behavior
 
@@ -530,7 +539,7 @@ Versioned Network and Server routes SHALL restore their catalogue/query intent a
 - **THEN** restart restores both route types without a fake network directory or OS sign-in
 
 ### Requirement: View presets apply once when a favorite activation arrives
-When a favorite activation navigates a tab to a target that carries a preset, or creates a tab there, the workspace SHALL apply the preset's sort, filter and hidden-entry visibility to that arrival listing. This applies to a single folder, a pair side or a group entry, in any destination mode. Preset fields SHALL override the defaults the tab would otherwise receive, including configured `[panel]` defaults for a created tab. Absent fields SHALL leave those defaults in effect. The first listing window observed after the activation SHALL already reflect the preset.
+When a favorite activation navigates a tab to a target that carries a preset, or creates a tab there, the workspace SHALL apply the preset's sort, filter and hidden-entry visibility to that arrival listing. This applies to a single folder, a pair side or a group entry, in any destination mode. Preset fields SHALL override the view the tab would otherwise receive on arrival, including its chosen sort or the configured defaults for a created tab. Absent fields SHALL leave that view in effect. The first listing window observed after the activation SHALL already reflect the preset.
 
 An activation can reach a tab already at its target, either as the same-folder current tab or as a reused tab. If the target has a preset, the workspace SHALL apply the preset to that tab's live listing in place, without a new listing, history entry or selection change. If the target has no preset, the existing same-folder behavior SHALL remain a no-op.
 

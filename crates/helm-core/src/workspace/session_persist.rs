@@ -1198,6 +1198,8 @@ fn open_restored_tab(
             .session()
             .set_sort(restored_sort.0, restored_sort.1);
     }
+    // The restored sort becomes the tab's choice for subsequent navigation.
+    tab.preferred_sort = Some(restored_sort);
     if tab_session.show_hidden {
         tab.file()?.session().set_show_hidden(true);
     }
@@ -1983,6 +1985,7 @@ mod tests {
     fn restored_tab_keeps_its_saved_sort_while_a_new_tab_honours_the_configured_default() {
         let vfs = FakeVfs::builder()
             .dir("/a")
+            .dir("/b")
             .file("/a/a-small.txt", 1)
             .file("/a/b-large.txt", 300)
             .file("/a/c-mid.txt", 50)
@@ -2059,6 +2062,21 @@ mod tests {
             vec!["a-small.txt", "c-mid.txt", "b-large.txt"],
             "restored tab must genuinely list rows in the saved Size/Asc order"
         );
+
+        ws.navigate(PaneSide::Left, vp("/b")).expect("open /b");
+        assert_eq!(
+            ws.active_tab()
+                .file()
+                .expect("file fixture")
+                .session()
+                .sort(),
+            (
+                crate::listing::SortKey::Size,
+                crate::listing::SortDirection::Asc
+            ),
+            "navigation must keep the restored sort"
+        );
+        ws.navigate(PaneSide::Left, vp("/a")).expect("return to /a");
 
         ws.new_tab(PaneSide::Left).expect("new tab must succeed");
         wait_workspace(&ws);

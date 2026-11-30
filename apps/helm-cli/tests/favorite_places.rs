@@ -511,6 +511,36 @@ fn assert_pane(
     assert_eq!(session.cursor(pane), cursor, "{pane} cursor");
 }
 
+#[test]
+fn favorite_folder_open_keeps_tab_sort_unless_arrival_specifies_one() {
+    let fx = Fixture::new(&["start", "plain"]);
+    let mut record = FavoriteRecord::folder("", "with sort", local(&fx.dir("left")));
+    let FavoritePlace::Folder(place) = &mut record.place else {
+        panic!("expected a folder favorite");
+    };
+    place.view = Some(left_preset());
+    fx.mutate(FavoriteMutation::Add { record });
+    fx.folder("plain", None);
+
+    let mut session = fx.start();
+    session.go(&fx, "left", "start");
+    let (_, original_tab) = session.strip("left");
+    session.run(r#"exec view.sort {"key":"Ext","direction":"Desc"}"#);
+
+    session.run(r#"exec hotlist.go {"name":"with sort","mode":"current"}"#);
+    session.run("wait");
+    assert_eq!(view_of(&session.active("left")), left_view(&fx));
+
+    session.run(r#"exec hotlist.go {"name":"plain","mode":"current"}"#);
+    session.run("wait");
+    assert_eq!(
+        view_of(&session.active("left")),
+        (canonical(&fx.dir("plain")), "Ext/Desc".into(), None, 1)
+    );
+    assert_eq!(session.strip("left").1, original_tab);
+    session.finish();
+}
+
 /// Add both panes (v2 store -> v3 with a backup), a preset, new-tabs / current
 /// tabs / swapped activation, Undo open, then removal back to v2, each step
 /// observed from the store file, a fresh process or a later query.

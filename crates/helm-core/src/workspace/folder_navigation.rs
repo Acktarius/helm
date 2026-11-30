@@ -3032,6 +3032,7 @@ impl Workspace {
                                 target,
                                 result?,
                                 remote,
+                                preset.as_ref(),
                             );
                         }
                         self.captured_folder_index(&args.context.source)?;
@@ -3056,12 +3057,12 @@ impl Workspace {
                             id
                         } else {
                             self.install_folder_session(
-                                capture.pane,
-                                index,
+                                (capture.pane, index),
                                 target,
                                 session,
                                 HistoryMode::Push,
                                 remote,
+                                preset.as_ref(),
                             )?;
                             capture.tab
                         };
@@ -3335,15 +3336,16 @@ impl Workspace {
         target: VPath,
         session: ListingSession,
         remote: Option<helm_api::RemoteRouteIdentity>,
+        preset: Option<&helm_api::FavoriteViewPreset>,
     ) -> Result<helm_api::TabId> {
         let index = self.placeholder_index(placeholder)?;
         self.install_folder_session(
-            placeholder.pane,
-            index,
+            (placeholder.pane, index),
             target,
             session,
             HistoryMode::Refresh,
             remote,
+            preset,
         )?;
         self.note_folder_navigation(placeholder.pane, index);
         self.bump_recovery_generation();

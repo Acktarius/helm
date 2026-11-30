@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use helm_api::{Row, WindowResult};
 use helm_vfs::VPath;
 
-use crate::listing::EntryId;
+use crate::listing::{EntryId, SortDirection, SortKey};
 use crate::session::ListingSession;
 use crate::view_shape::ViewShape;
 
@@ -171,6 +171,8 @@ pub struct Tab {
     /// destination in a new tab beside it instead (Total Commander's locked
     /// tab). Session-scoped: not persisted.
     locked: bool,
+    /// The sort chosen for this tab, independent of a favorite's arrival view.
+    pub(super) preferred_sort: Option<(SortKey, SortDirection)>,
 }
 
 enum TabState {
@@ -260,6 +262,7 @@ impl Tab {
             route_generation: 0,
             route_liveness: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             locked: false,
+            preferred_sort: None,
         }
     }
 
@@ -287,6 +290,7 @@ impl Tab {
             route_generation: 0,
             route_liveness: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             locked: false,
+            preferred_sort: None,
         })
     }
 
@@ -317,6 +321,7 @@ impl Tab {
             route_generation: 0,
             route_liveness: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             locked: false,
+            preferred_sort: None,
         }
     }
 

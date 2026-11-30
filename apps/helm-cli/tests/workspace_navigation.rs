@@ -244,6 +244,47 @@ fn refresh_preserves_date_sort_key_and_direction() {
     );
 }
 
+#[test]
+fn folder_navigation_preserves_date_sort_key_and_direction() {
+    let dir = sample_dir();
+    let child = dir.path().join("sub");
+    fs::write(child.join("newer.txt"), b"newer").expect("write newer child file");
+    for (folder, name, seconds) in [
+        (dir.path(), "alpha.txt", 20),
+        (dir.path(), "beta.txt", 30),
+        (dir.path(), "gamma.log", 10),
+        (&child, "inner.txt", 10),
+        (&child, "newer.txt", 20),
+    ] {
+        fs::File::options()
+            .write(true)
+            .open(folder.join(name))
+            .expect("open fixture file")
+            .set_modified(UNIX_EPOCH + Duration::from_secs(1_700_000_000 + seconds))
+            .expect("set fixture modification time");
+    }
+
+    let names = window_lines(
+        dir.path(),
+        "exec view.sort {\"key\":\"Mtime\",\"direction\":\"Desc\"}\n\
+         exec cursor.to {\"index\":1}\n\
+         exec nav.enter\n\
+         query window left\n\
+         exec nav.parent\n\
+         query window left\n\
+         exec nav.history_back\n\
+         query window left\n\
+         exec nav.history_forward\n\
+         query window left\n",
+    );
+    let in_child = ["..", "newer.txt", "inner.txt"];
+    let in_parent = ["..", "sub", "beta.txt", "alpha.txt", "gamma.log"];
+    assert_eq!(
+        names,
+        [in_child.as_slice(), &in_parent, &in_child, &in_parent].concat()
+    );
+}
+
 /// The mutation-testing guard the group brief calls out by name: two tabs on
 /// DIFFERENT directories with DISJOINT contents must list independently.
 /// Asserted as exact `Vec<String>` equality on two SEPARATE process runs

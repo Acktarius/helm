@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use helm_api::{SortDirection as ApiSortDirection, SortKey as ApiSortKey};
+use helm_api::{FavoriteViewPreset, SortDirection as ApiSortDirection, SortKey as ApiSortKey};
 use helm_vfs::{
     is_archive_extension, sniff_archive, ArchiveKind, MountedProvider, SevenZArchiveProvider,
     TarArchiveProvider, VPath, VfsName, VfsProvider, ZipArchiveProvider,
@@ -280,25 +280,39 @@ impl Workspace {
             }
         }
 
-        self.install_folder_session(side, index, target, new_session, mode, remote)
+        self.install_folder_session((side, index), target, new_session, mode, remote, None)
     }
 
     /// Publish a session whose provider work already ran outside the workspace.
+    /// The preset, when present, has already been applied to the session.
     pub(super) fn install_folder_session(
         &mut self,
-        side: PaneSide,
-        index: usize,
+        (side, index): (PaneSide, usize),
         target: VPath,
         new_session: crate::ListingSession,
         mode: HistoryMode,
         remote: Option<helm_api::RemoteRouteIdentity>,
+        preset: Option<&FavoriteViewPreset>,
     ) -> Result<()> {
         self.record_successful_folder_visits();
         self.poll_favorite_health();
-        self.column(side)
+        let tab = self
+            .column(side)
             .tab(index)
             .ok_or(CoreError::FolderTargetStale)?;
-        if self.redirects_navigation(side, index, mode) {
+        let redirects = self.redirects_navigation(side, index, mode);
+        // A normal refresh already carries the visible sort. A remote
+        // arrival replacing a placeholder also uses Refresh to keep history.
+        let uses_tab_sort = !redirects
+            && (!matches!(mode, HistoryMode::Refresh) || tab.is_unavailable())
+            && preset.and_then(|preset| preset.sort.as_ref()).is_none();
+        if let Some((key, direction)) = tab
+            .preferred_sort
+            .filter(|&sort| uses_tab_sort && new_session.sort() != sort)
+        {
+            new_session.set_sort(key, direction);
+        }
+        if redirects {
             // UX-31: a locked tab keeps its folder; the destination opens in
             // a new tab beside it, already at the target.
             let id = self.next_tab_id();
@@ -314,11 +328,7 @@ impl Workspace {
             self.note_folder_navigation_with_origin(side, at, origin);
             return Ok(());
         }
-        let tab_id = self
-            .column(side)
-            .tab(index)
-            .ok_or(CoreError::FolderTargetStale)?
-            .id();
+        let tab_id = tab.id();
         self.before_favorite_health_route_change(tab_id);
 
         self.bus.spawn_pump(side, tab_id, new_session.events());
@@ -823,18 +833,13 @@ impl Workspace {
             return Ok(());
         }
         self.clear_keyboard_range_session();
-        self.column(self.active_side)
-            .active()
-            .file()?
-            .session()
-            .set_sort(key, direction);
+        let tab = self.active_tab_mut();
+        let file = tab.file_mut()?;
+        file.session().set_sort(key, direction);
         // A re-sort moves every row the user was looking at — see
         // `Tab::context_revision`.
-        let side = self.active_side;
-        self.column_mut(side)
-            .active_mut()
-            .file_mut()?
-            .touch_context();
+        file.touch_context();
+        tab.preferred_sort = Some((key, direction));
         Ok(())
     }
 
@@ -1256,7 +1261,7 @@ mod tests {
     /// navigating swapped in a fresh session at the engine's Name/Asc
     /// default, so entering a folder silently dropped `sort_key = "size"`.
     #[test]
-    fn navigation_uses_configured_sort_and_refresh_preserves_live_sort() {
+    fn navigation_uses_configured_sort_until_user_chooses_a_sort() {
         let vfs = FakeVfs::builder()
             .dir("/a")
             .dir("/a/sub")
@@ -1306,6 +1311,10 @@ mod tests {
             .file()
             .expect("file fixture")
             .session();
+        assert_eq!(session.sort(), (SortKey::Size, SortDirection::Asc));
+
+        ws.parent().expect("navigate to the parent");
+        let session = ws.active_tab().file().expect("file fixture").session();
         assert_eq!(session.sort(), (SortKey::Size, SortDirection::Asc));
     }
 

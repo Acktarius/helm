@@ -558,12 +558,12 @@ impl Workspace {
                     PairOpenMode::CurrentTabs => {
                         let index = self.captured_folder_index(&plan.capture)?;
                         self.install_folder_session(
-                            plan.pane,
-                            index,
+                            (plan.pane, index),
                             path,
                             session,
                             HistoryMode::Push,
                             None,
+                            plan.place.view.as_ref(),
                         )?;
                         self.activate_tab_in_pane(plan.pane, plan.capture.tab)?;
                         self.queue_arrival_landing(plan.capture.tab, plan.place.view.as_ref());
