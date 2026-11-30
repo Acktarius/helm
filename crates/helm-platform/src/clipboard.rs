@@ -374,7 +374,8 @@ pub mod native;
 /// Preferred DropEffect is a DWORD; an HGLOBAL may contain allocation slack.
 pub fn decode_drop_effect(data: &[u8]) -> Result<bool> {
     match data.get(..4) {
-        Some([1, 0, 0, 0]) => Ok(false),
+        // Explorer Copy can advertise both DROPEFFECT_COPY and DROPEFFECT_LINK.
+        Some([1 | 5, 0, 0, 0]) => Ok(false),
         Some([2, 0, 0, 0]) => Ok(true),
         _ => Err("Clipboard has an unsupported drop effect".into()),
     }

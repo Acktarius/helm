@@ -140,3 +140,11 @@ fn windows_drop_effect_reads_dword_without_interpreting_allocation_slack() {
     assert!(decode_drop_effect(&[2, 0]).is_err());
     assert!(decode_drop_effect(&[4, 0, 0, 0]).is_err());
 }
+
+#[test]
+fn windows_drop_effect_accepts_explorer_copy_with_link_option() {
+    use helm_platform::clipboard::decode_drop_effect;
+    assert!(!decode_drop_effect(&5u32.to_le_bytes()).unwrap());
+    assert!(decode_drop_effect(&3u32.to_le_bytes()).is_err());
+    assert!(decode_drop_effect(&6u32.to_le_bytes()).is_err());
+}

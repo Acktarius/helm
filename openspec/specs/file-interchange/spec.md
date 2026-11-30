@@ -12,6 +12,10 @@ The desktop SHALL offer Copy, Cut and Paste for files using native file-list cli
 - **WHEN** files are copied in either application and pasted into the other
 - **THEN** the receiving application obtains the exact file paths and copies the files without deleting the sources
 
+#### Scenario: Windows clipboard offers copy and shortcut creation
+- **WHEN** a native Windows file list specifies both `DROPEFFECT_COPY` and `DROPEFFECT_LINK` as its preferred drop effect
+- **THEN** Helm accepts the offer as a copy and preserves the source files
+
 #### Scenario: Cut is a deferred move
 - **WHEN** Cut is invoked and paste is cancelled, refused, or fails
 - **THEN** Cut itself has removed no source, successful moves are accounted for, and clipboard handling does not repeat a destructive move or overwrite a newer clipboard owner
