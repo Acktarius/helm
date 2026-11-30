@@ -328,7 +328,8 @@ impl ViewerSession {
         self.search.as_ref().map(|controller| {
             let mut state = controller.snapshot();
             if let Some(found) = state.active_match.as_mut() {
-                if found.line == 0 {
+                // Only the literal scanner counts the BOM in its first-line column.
+                if found.line == 0 && !state.criteria.regex {
                     found.byte_column = found.byte_column.saturating_sub(self.content_start);
                 }
             }

@@ -561,6 +561,24 @@ fn viewer_search_cli_default_target_reports_matches_navigation_and_spans() {
 }
 
 #[test]
+fn viewer_regex_bom_reports_content_column_and_absolute_range() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("bom.txt");
+    fs::write(&path, "\u{feff}éhit\n").expect("BOM fixture");
+    for regex in [false, true] {
+        let mut command = helm_cli();
+        command.args(["view", "--search", "hit"]);
+        if regex {
+            command.arg("--regex");
+        }
+        let output = command.arg(&path).output().expect("run viewer");
+        assert!(output.status.success());
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains("viewer_match: byte_start=5 byte_end=8 line_zero_based=0 line_one_based=1 byte_column=2"), "regex={regex}: {stdout}");
+    }
+}
+
+#[test]
 fn viewer_regex_crosses_read_chunks_and_lands_outside_first_window() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("regex.txt");
