@@ -1,0 +1,70 @@
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { expect, test } from "./fixtures.ts";
+import { startDesktopWithFixture, stopDesktop } from "./helpers/app.ts";
+import { createSmokeFixture } from "./helpers/fixture.ts";
+
+test("opens comparisons from Commands and copies only after the displayed plan is approved", async ({ tauriPage }) => {
+  test.setTimeout(120_000);
+  const fixture = await createSmokeFixture();
+  const left = join(fixture.root, "left");
+  const right = join(fixture.root, "right");
+  const payload = "sync fixture bytes";
+  await mkdir(left);
+  await mkdir(right);
+  await writeFile(join(left, "content.txt"), "left version\n");
+  await writeFile(join(right, "content.txt"), "right version\n");
+  await writeFile(join(left, "one-way.txt"), payload);
+
+  const desktop = await startDesktopWithFixture(fixture);
+  try {
+    const page = await tauriPage.waitForWindow((window) => window.label === "main" || window.visible);
+    const rows = (side: "left" | "right") => page.getByTestId(`pane-${side}-rows`);
+    const row = (side: "left" | "right", name: string) => rows(side).locator(`.row[aria-label="${name}"]`);
+    const run = async (title: string) => {
+      await page.keyboard.press("Control+P");
+      const palette = page.locator('dialog[aria-label="Command palette"]');
+      await expect(palette).toBeVisible();
+      await page.keyboard.type(title);
+      await expect(palette.locator(".shell-overlay__row--active")).toContainText(title);
+      await page.keyboard.press("Enter");
+    };
+
+    const enter = async (side: "left" | "right") => {
+      await row(side, side).click();
+      await page.keyboard.press("Enter");
+      await expect(row(side, "content.txt")).toBeVisible();
+      await row(side, "content.txt").click();
+    };
+    await enter("left");
+    await page.keyboard.press("Tab");
+    await enter("right");
+    await page.keyboard.press("Tab");
+    await run("Compare Files by Content");
+    const diff = page.locator('dialog[aria-label="Compare Files by Content"]');
+    await expect(diff).toContainText("left version");
+    await expect(diff).toContainText("right version");
+    const aligned = await page.evaluate(`(() => {
+      const window = document.querySelector("dialog[open] .comparison-window")?.getBoundingClientRect();
+      const right = document.querySelector("dialog[open] .comparison-diff tbody td:nth-child(4) code")?.getBoundingClientRect();
+      return !!(window && right && right.left >= window.left && right.right <= window.right);
+    })()`);
+    expect(aligned).toBe(true);
+    await diff.getByTestId("comparison-close").click();
+    await expect(rows("left")).toBeFocused();
+
+    await run("Compare Directory Trees");
+    const sync = page.locator('dialog[aria-label="Synchronize Directories"]');
+    await expect(sync).toContainText("one-way.txt");
+    await expect(sync.getByTestId("sync-approve")).toHaveCount(0);
+    await sync.getByTestId("sync-preview").click();
+    const approval = sync.getByTestId("sync-approve");
+    await expect(approval).toBeVisible();
+    await expect(sync).toContainText("Copy 1");
+    await expect(readFile(join(right, "one-way.txt"), "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+    await approval.click();
+    await expect.poll(() => readFile(join(right, "one-way.txt"), "utf8").catch(() => "")).toBe(payload);
+  } finally {
+    await stopDesktop(desktop.process);
+  }
+});

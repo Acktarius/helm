@@ -13,6 +13,9 @@ helm-cli keymap list
 | Chord | Total Commander | Helm |
 | ----- | --------------- | ---- |
 | Tab | Other panel | Other pane |
+| Shift+F2 | Compare Directories | Mark unique and newer files in both loaded pane listings |
+| Ctrl+P → Compare Files by Content | Compare by Content | Aligned text and hex comparison in desktop and terminal |
+| Ctrl+P → Compare Directory Trees | Synchronize Dirs | Recursive comparison, row overrides, and explicit plan preview and approval |
 | F3 | View | Internal viewer |
 | F4 | Edit | External editor |
 | Shift+F4 | New file + edit | **Create empty file only** (no editor) |

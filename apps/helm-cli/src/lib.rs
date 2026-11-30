@@ -84,9 +84,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 mod alias_paths;
+mod directory_sync;
 #[cfg(feature = "dev-fixtures")]
 mod dynamic_bench;
 mod dynamic_cli;
+mod file_diff;
 mod hotlist;
 mod project_places;
 #[cfg(feature = "dev-fixtures")]
@@ -1170,6 +1172,11 @@ pub enum Commands {
         #[arg(long, default_value_t = 50)]
         len: u32,
     },
+    /// Compare two files and print a bounded text or binary window.
+    Diff(file_diff::DiffArgs),
+    /// Compare folders and apply an explicitly reviewed synchronization plan.
+    #[command(subcommand)]
+    Sync(directory_sync::SyncCommand),
     /// Open a file in the internal viewer and print a bounded window
     /// (text lines, hex dump rows, or image metadata).
     #[command(visible_alias = "viewer")]
@@ -1357,6 +1364,7 @@ pub enum Commands {
 Stdin grammar:
   exec <command-id>
   exec <command-id> <JSON argument object>
+  compare-dirs [JSON argument object]   # mark unique and newer files in both loaded panes
   exec-nowait <command-id> [<JSON argument object>]
   exec-refused <command-id> [<JSON argument object>]   # must be refused; prints a refused: record and continues
   input-add <JSON HotlistAddArgs>   # entered template text: core canonical target + undefined warnings BEFORE Save
@@ -2193,6 +2201,14 @@ fn run_main_inner() -> Result<(), CliError> {
                 len,
             )?;
             print!("{out}");
+            Ok(())
+        }
+        Commands::Sync(args) => {
+            println!("{}", args.run()?.trim_end());
+            Ok(())
+        }
+        Commands::Diff(args) => {
+            println!("{}", args.run()?.trim_end_matches('\n'));
             Ok(())
         }
         Commands::View {
@@ -4984,6 +5000,14 @@ pub fn run_watch_local(os_path: &Path, take: Option<u64>) -> Result<(), CliError
                 io::stdout().flush()?;
                 printed += 1;
             }
+            Some(Event::SyncChanged { session }) => {
+                println!("SyncChanged session={session}");
+            }
+            Some(Event::DiffChanged { session }) => {
+                println!("DiffChanged session={session}");
+                io::stdout().flush()?;
+                printed += 1;
+            }
             Some(Event::ProjectPlacesChanged { pane, revision }) => {
                 let pane = match pane {
                     PaneSide::Left => "left",
@@ -5703,15 +5727,19 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
             }
             Ok(Directive::FlushSession)
         }
-        "exec" | "exec-nowait" | "exec-refused" => {
-            let mut it = rest.splitn(2, char::is_whitespace);
-            let id = it.next().unwrap_or("").trim().to_string();
+        "exec" | "exec-nowait" | "exec-refused" | "compare-dirs" => {
+            let (id, json_text) = if keyword == "compare-dirs" {
+                ("panel.compare_dirs", rest)
+            } else {
+                let mut it = rest.splitn(2, char::is_whitespace);
+                (it.next().unwrap_or("").trim(), it.next().unwrap_or("").trim())
+            };
             if id.is_empty() {
                 return Err(CliError::Msg(format!(
                     "malformed `{keyword}` directive (no command id): {line:?}"
                 )));
             }
-            let json_text = it.next().unwrap_or("").trim();
+            let id = id.to_owned();
             let args = if json_text.is_empty() {
                 serde_json::Value::Null
             } else {
@@ -5924,7 +5952,7 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
             }
         }
         other => Err(CliError::Msg(format!(
-            "unknown directive `{other}` (expected `command`, `command-nowait`, `command-refused`, `query-api`, `wait-file-tool`, `exec`, `exec-nowait`, `exec-refused`, `navigate`, `wait`, `flush-session`, or `query`): {line:?}"
+            "unknown directive `{other}` (expected `command`, `command-nowait`, `command-refused`, `query-api`, `wait-file-tool`, `exec`, `exec-nowait`, `exec-refused`, `compare-dirs`, `navigate`, `wait`, `flush-session`, or `query`): {line:?}"
         ))),
     }
 }

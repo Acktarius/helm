@@ -863,6 +863,18 @@ mod tests {
             helm_api::QueryResult::PaneChrome(chrome) => chrome,
             other => panic!("expected pane chrome response, got {other:?}"),
         };
+        let window = super::ask(
+            &state,
+            helm_api::Query::ListWindow {
+                tab,
+                offset: 0,
+                len: 0,
+            },
+        )
+        .expect("listing query must pass through ask");
+        let helm_api::QueryResult::Window(window) = window else {
+            panic!("expected listing window, got {window:?}");
+        };
         let canonical = std::fs::canonicalize(root.path()).expect("canonical workspace root");
         let logical = helm_vfs::VPath::from_os_path(&canonical).expect("absolute workspace root");
         let mut breadcrumbs = vec![serde_json::json!({"label": "/", "target": "/"})];
@@ -887,6 +899,7 @@ mod tests {
                     "sort_direction": "Asc",
                     "filter": null,
                     "listing_kind": "directory",
+                    "source_id": window.source_id,
                 }
             })
         );

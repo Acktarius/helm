@@ -204,6 +204,9 @@ const ALLOWED: &[(&str, &str)] = &[
     // and the `--- the operation queue ---` comment in src/lib.rs, which
     // this case extends.
     ("remote_transfer.rs::run_remote_transfer", CALLS),
+    // The small-file budget check hands a local mount to the durable engine.
+    // The benchmark creates and checks its own fixtures through std::fs.
+    ("small_file_bench.rs::run", HANDS_ON),
     // Only converts an absolute OS path to a `VPath` for a favorite target.
     // No provider is built or touched.
     ("suggestions.rs::local_target", HANDS_ON),

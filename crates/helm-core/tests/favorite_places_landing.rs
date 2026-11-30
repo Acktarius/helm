@@ -478,11 +478,13 @@ fn no_eligible_file_falls_back_to_the_first_row() {
         let window = list_window(&mut fx.ws, tab);
         assert!(window.total > 0, "{dir}");
         assert_eq!(newest_row(&window), None, "{dir}: nothing is eligible");
+        assert!(window.has_parent_entry, "{dir}");
         assert_eq!(
             window.cursor_index,
-            Some(u64::from(window.has_parent_entry)),
-            "{dir}"
+            Some(0),
+            "{dir}: ordinary parent landing"
         );
+        assert_eq!(window.rows[0].name, "..", "{dir}");
     }
 }
 
@@ -573,7 +575,13 @@ fn failure_cancel_and_navigation_drop_the_pending_landing() {
             _ => EnumerationPhase::Complete,
         };
         assert_eq!(phase, expected_phase, "{case}");
-        assert_eq!(list_window(&mut fx.ws, tab).cursor_index, None, "{case}");
+        let window = list_window(&mut fx.ws, tab);
+        assert_eq!(
+            window.cursor_index,
+            Some(0),
+            "{case}: ordinary parent cursor"
+        );
+        assert_eq!(window.rows[0].name, "..", "{case}");
 
         if case != "navigate" {
             fx.ws
@@ -586,7 +594,12 @@ fn failure_cancel_and_navigation_drop_the_pending_landing() {
             newest_row(&next).is_some(),
             "{case}: /other has a newest file"
         );
-        assert_eq!(next.cursor_index, None, "{case}: the next listing too");
+        assert_eq!(
+            next.cursor_index,
+            Some(0),
+            "{case}: ordinary parent landing"
+        );
+        assert_eq!(next.rows[0].name, "..", "{case}");
         assert_eq!(visits(&fx.ws, tab), 0, "{case}: no landing walk");
     }
 }

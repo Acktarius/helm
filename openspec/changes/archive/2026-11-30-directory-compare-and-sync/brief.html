@@ -1,0 +1,26 @@
+<!-- forge-brief-specs-hash:8f8de3760d50dae8 -->
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Compare and synchronize directories in Helm</title>
+<style>body{max-width:48rem;margin:3rem auto;padding:0 1rem;font:1.05rem/1.55 system-ui;color:#20252b}h1,h2{line-height:1.2}li{margin:.4em 0}</style>
+<main>
+<h1>Compare and synchronize directories in Helm</h1>
+<p>Press <kbd>Shift+F2</kbd> to mark files that are unique or newer in either pane. For a closer look, compare file contents or scan two folder trees before choosing which differences to copy.</p>
+<h2>What you can do</h2>
+<ul>
+<li>Compare the two open file lists using the names and times Helm already has. Unknown times cannot establish that a file is newer.</li>
+<li>Jump between changes in text or inspect differing byte offsets in a large binary file. Compare local, archive or remote files through the same interface.</li>
+<li>Review unmatched files, type conflicts, read failures and differences in two trees. See whether Helm checked the bytes or compared only metadata.</li>
+</ul>
+<h2>From comparison to a file operation</h2>
+<ol><li>Run a read-only scan and inspect its results.</li><li>Choose a direction for each action, or skip it. Review copy, replacement and deletion counts and the known byte total.</li><li>Approve the specific preview. Helm rechecks the plan and submits the approved operations to its normal queue.</li></ol>
+<h2>Controls</h2>
+<p>Use the pane shortcut for immediate selection. Open Compare by Content or Synchronize Directories for a detailed comparison. The CLI exposes the same operations for scripts and testing.</p>
+<h2>Limits</h2>
+<p>A cancelled, incomplete or unreadable scan can leave gaps. Those gaps cannot authorize a deletion. Large text files can use byte comparison to keep memory bounded. Recurring or automatic two-way synchronization is outside this change.</p>
+<h2>Delivery</h2>
+<ol><li>Pane comparison and keyboard binding (one task).</li><li>Text and binary comparison, with a headless product test (two tasks).</li><li>Recursive comparison, preview and approved queue submission (three tasks).</li><li>Desktop, terminal and user documentation (three tasks).</li></ol>
+</main>
+</html>

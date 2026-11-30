@@ -38,6 +38,8 @@ mod fuzzy;
 mod meta;
 mod registry;
 
+pub(crate) use args::CompareDirsArgs;
+
 pub use args::{
     CaseArg, ClipboardCaptureArgs, ClipboardOfferLostArgs, ConnectionsConnectArgs,
     ConnectionsCreateArgs, ConnectionsDeleteArgs, ConnectionsForgetArgs, ConnectionsRenameArgs,

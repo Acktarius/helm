@@ -83,6 +83,12 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Category::Panel,
             Some("Ctrl+U"),
         ),
+        CommandMeta::new::<Option<super::CompareDirsArgs>>(
+            CommandId::new("panel.compare_dirs"),
+            "Compare Directories",
+            Category::Panel,
+            Some("Shift+F2"),
+        ),
         // `Alt+F1`/`Alt+F2` (§7.1): the drive/mount menu for the left/right
         // pane — one command, disambiguated by `PaneArgs`. The only
         // user-facing consumer of the drive enumeration groups 1 and 2
@@ -1029,6 +1035,33 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
         )
         .with_description(
             "Forgets the recently submitted find criteria; recording stays as set and the              current search and its results stay as they are.",
+        ),
+        CommandMeta::new::<Option<helm_api::CompareFilesArgs>>(
+            CommandId::new("compare.files"),
+            "Compare Files by Content",
+            Category::File,
+            None,
+        ),
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("compare.cancel"),
+            "Cancel File Comparison",
+            Category::File,
+            None,
+        ),
+        CommandMeta::new::<Option<helm_api::SyncStartArgs>>(
+            CommandId::new("sync.start"), "Compare Directory Trees", Category::File, None,
+        ),
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("sync.cancel"), "Cancel Directory Comparison", Category::File, None,
+        ),
+        CommandMeta::new::<helm_api::SyncSetActionArgs>(
+            CommandId::new("sync.set_action"), "Change Synchronization Action", Category::File, None,
+        ),
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("sync.preview"), "Preview Synchronization Plan", Category::File, None,
+        ),
+        CommandMeta::new::<helm_api::SyncApplyArgs>(
+            CommandId::new("sync.apply"), "Apply Reviewed Synchronization Plan", Category::File, None,
         ),
         // --- Internal viewer (Phase 6) ---------------------------------
         CommandMeta::new::<ViewOpenArgs>(

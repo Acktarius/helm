@@ -40,6 +40,15 @@ export function onProjectPlacesChanged(onInvalidated: (pane: PaneSide) => void):
  * a tab. It returns `null`; job invalidation goes through {@link affectedJob}
  * / {@link onJobUpdated} instead.
  */
+export function onComparisonChanged(
+  callback: (kind: "diff" | "sync", session: number) => void,
+): Promise<UnlistenFn> {
+  return listen<CoreEvent>(CHANNEL, ({ payload }) => {
+    if ("DiffChanged" in payload) callback("diff", payload.DiffChanged.session);
+    if ("SyncChanged" in payload) callback("sync", payload.SyncChanged.session);
+  });
+}
+
 export function affectedTab(event: CoreEvent): number | null {
   if ("ListingUpdated" in event) return event.ListingUpdated.tab;
   if ("ListingInvalidated" in event) return event.ListingInvalidated.tab;
@@ -125,6 +134,7 @@ export function routeCoreEvent(event: CoreEvent, handlers: CoreEventHandlers): v
     // listing views have no project observation to refresh here.
     return;
   }
+  if ("DiffChanged" in event || "SyncChanged" in event) return;
   event satisfies never;
 }
 

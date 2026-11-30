@@ -1615,6 +1615,16 @@ fn handle_query_core(
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
             Ok(QueryResult::CursorPath(cursor_path_snapshot(workspace)))
         }
+        Query::SyncWindow { offset, len } => workspace
+            .ok_or(CoreError::NoWorkspace)?
+            .sync_window(offset, len)
+            .map(QueryResult::SyncWindow),
+        Query::DiffWindow { offset, len } => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            Ok(QueryResult::DiffWindow(
+                workspace.file_diff_window(offset, len)?,
+            ))
+        }
         Query::View { offset, len } => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
             Ok(QueryResult::View(view_query_result(
@@ -3949,6 +3959,8 @@ pub fn to_api_event(tagged: TaggedEvent) -> Option<Event> {
             Some(Event::ConnectionAttemptsChanged { generation })
         }
         TaggedEvent::RecoveryChanged { generation } => Some(Event::RecoveryChanged { generation }),
+        TaggedEvent::DiffChanged { session } => Some(Event::DiffChanged { session }),
+        TaggedEvent::SyncChanged { session } => Some(Event::SyncChanged { session }),
         TaggedEvent::ProjectPlacesChanged { pane, revision } => Some(Event::ProjectPlacesChanged {
             pane,
             revision: revision.to_string(),

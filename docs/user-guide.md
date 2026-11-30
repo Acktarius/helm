@@ -52,6 +52,14 @@ double-click on it goes up; the cursor starts on it when you enter a folder;
 it can't be selected and file operations ignore it; it doesn't appear at a
 drive root. The TUI shows it as `↑ ..`.
 
+Press **Shift+F2** (Compare Directories) to replace the marks in both panes
+with regular files found only in that pane or newer than their matching file
+in the other pane. Helm compares the loaded rows using each pane's filters and
+hidden-file setting. Equal or unknown modification times leave matching files
+unmarked. The comparison keeps both cursors and the active pane in place and
+uses only the metadata already loaded in the two listings.
+Basenames match exactly unless both providers report case-insensitive names.
+
 **Runnable types.** Linux (natively tested here): a regular file with execute
 permission and a supported shebang or binary is launched with that exact path as
 argv0 and the containing directory as cwd. macOS application bundles (`.app`)
@@ -1340,6 +1348,38 @@ in and out with the normal F5/F6 path. `.rar` needs a build with the optional
 
 ## Find, view, and rename
 
+### Compare files and synchronize folders
+
+Open **Commands** with **Ctrl+P** on desktop or in the terminal.
+
+- **Compare Files by Content** (`compare.files`) compares two marked files in the
+  active pane or the file under each cursor. Text differences have aligned rows
+  with line numbers and previous/next change controls. Turn on **Ignore
+  whitespace** or **Ignore case** to compare the same pair again. **Hex** shows
+  byte offsets and highlights changed bytes. Binary files and files beyond the
+  text limits open in hex automatically. In the terminal, **n/p** jump between
+  changes, **w/i** toggle text options, and **h** selects hex. Use **Page Up /
+  Page Down** to fetch another window and **r** to retry a failed window.
+- **Compare Directory Trees** (`sync.start`) opens **Synchronize Directories**
+  for the two pane folders. Choose whether to include subdirectories or verify
+  file contents, set a file wildcard or timestamp tolerance, and select
+  **Compare** to run with those settings. The result distinguishes **equal
+  metadata** from **equal content** and shows unreadable paths and type
+  conflicts. The result buttons filter the current page. Select a row to
+  override its direction or skip it. **Mirror left to right** can propose
+  deleting items found only on the right.
+- Select **Preview plan** and review the copy, overwrite, and new-folder
+  counts before choosing **Approve and apply**. The preview separates items
+  that go to Trash from items that will be permanently removed. Changing the
+  options or row selection, or replacing the comparison, requires a fresh preview. An
+  incomplete or unreadable scan cannot authorize mirror deletions. Approved
+  work runs through the job queue. In the terminal, use **c** to compare,
+  **p** to preview, and **y** to approve the preview shown on screen. The
+  terminal shows the keys for changing options, filtering and overriding rows.
+
+**Escape** returns to the panes. Use **Stop** on desktop or **x** in the terminal
+to cancel active comparison work.
+
 - **Alt+F7** — find files by name (optional content search, which skips
   binary files); jump to a hit or feed matches into the panel. **Search in**
   takes one folder, both panes' folders, the folders selected in the active
@@ -1785,8 +1825,9 @@ same values are scriptable as `viewer.wrap_f3` and
   as Playwright-proven — see the evidence README
   [`nativeLimits`](../design/workspace-refresh/evidence/workspace-network-recovery/README.md).
   Linux WebKitGTK native proof only; Windows and macOS runtime are not claimed.
-- No internal editor (F4 is external only); no FTP client mode; no directory sync
-  tool; cloud object storage is out of scope.
+- F4 uses an external editor. FTP client mode and cloud object storage are out of scope.
+- Synchronization runs from a reviewed comparison. Recurring plans and automatic
+  two-way synchronization are future work.
 - Scrolling a 100k listing at a hard 60 fps gate still needs real GPU hardware
   (R9) — filter/sort budgets are already enforced in CI.
 

@@ -40,9 +40,9 @@ pub use provider::{
     FastCopyProgress, FastCopyReport, FileType, GuardedBackupRestoreOutcome, GuardedDeleteOutcome,
     GuardedRelocationOutcome, ListOptions, ListingStream, Metadata, MutationProof, ObjectIdentity,
     ProviderKind, ProviderRecoveryOutcome, ProviderRecoveryRef, ProviderRecoveryStage, ReadHandle,
-    ReadSource, RenameOptions, RenamePublication, StagingTag, TargetKind, TryRecvResult,
-    UndoBackupTag, VfsProvider, WatchEvent, WatchEventKind, WatchGuard, WatchSender, WatchStream,
-    WriteHandle, WriteOptions, WritePublication, WriteSink, WATCH_CHANNEL_CAPACITY,
+    ReadSource, RenameOptions, RenamePublication, StagingTag, SyncDirectory, TargetKind,
+    TryRecvResult, UndoBackupTag, VfsProvider, WatchEvent, WatchEventKind, WatchGuard, WatchSender,
+    WatchStream, WriteHandle, WriteOptions, WritePublication, WriteSink, WATCH_CHANNEL_CAPACITY,
 };
 pub use sftp::SftpProvider;
 pub use sftp_conn::{

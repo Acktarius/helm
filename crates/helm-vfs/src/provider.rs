@@ -1347,6 +1347,39 @@ pub enum ProviderKind {
     Virtual,
 }
 
+/// A provider-owned directory binding for reviewed sync work. The directory
+/// and its mount are pinned for the life of this object. Paths delegated to
+/// the provider are single children of that directory.
+pub trait SyncDirectory {
+    fn provider(&self) -> &dyn VfsProvider;
+    fn directory(&self) -> &VPath;
+    fn list(&self) -> Result<ListingStream> {
+        self.provider().list(
+            self.directory(),
+            ListOptions {
+                max_workers: Some(0),
+            },
+        )
+    }
+    fn identity(&self) -> Result<ObjectIdentity>;
+    fn root_identity(&self) -> ObjectIdentity;
+    fn check_leaf(&self, path: &VPath) -> Result<()>;
+    fn create_directory(&self, path: &VPath, tag: &UndoBackupTag) -> Result<ObjectIdentity>;
+    fn stage_file(&self, path: &VPath, options: WriteOptions) -> Result<WriteHandle> {
+        self.provider().write(path, options)
+    }
+    fn read_file(&self, path: &VPath) -> Result<(ReadHandle, ObjectIdentity)>;
+    /// Keep exactly the reviewed file under a restorable backup tag.
+    fn stash_file(&self, path: &VPath, proof: &MutationProof, tag: &UndoBackupTag) -> Result<()>;
+    /// Remove the reviewed directory only if the kernel can remove it as empty.
+    fn remove_empty(
+        &self,
+        path: &VPath,
+        identity: ObjectIdentity,
+        tag: &UndoBackupTag,
+    ) -> Result<()>;
+}
+
 /// Central VFS abstraction (ARCHITECTURE §5.2).
 ///
 /// Required methods: [`list`](Self::list), [`metadata`](Self::metadata),
@@ -1424,6 +1457,30 @@ pub enum ProviderKind {
 /// `false` obliges the operation to return [`VfsError::Unsupported`] having
 /// changed nothing.
 pub trait VfsProvider {
+    /// Bind an existing regular directory within the selected sync root.
+    /// Providers must refuse if they cannot keep subsequent operations on
+    /// the directory that was opened, or prove a descendant mount boundary.
+    fn bind_sync_directory(
+        &self,
+        root: &VPath,
+        directory: &VPath,
+    ) -> Result<Box<dyn SyncDirectory + '_>> {
+        let _ = (root, directory);
+        unsupported("bind_sync_directory")
+    }
+
+    /// Check that an existing sync entry is on the same filesystem mount as
+    /// the selected root and does not traverse a link. A selected root may
+    /// itself be a mount point. Physical providers must supply native proof.
+    fn check_sync_boundary(&self, root: &VPath, path: &VPath) -> Result<()> {
+        let _ = (root, path);
+        if self.kind() == ProviderKind::Archive {
+            Ok(())
+        } else {
+            unsupported("check_sync_boundary")
+        }
+    }
+
     /// Return a stable, provider-owned identity for durable undo records.
     ///
     /// The token must identify the same storage namespace across process

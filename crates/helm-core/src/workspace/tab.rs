@@ -9,7 +9,7 @@ use helm_api::{Row, WindowResult};
 use helm_vfs::VPath;
 
 use crate::listing::{EntryId, SortDirection, SortKey};
-use crate::session::ListingSession;
+use crate::session::{DirectoryCompareView, ListingSession};
 use crate::view_shape::ViewShape;
 
 /// Where the cursor rests in the view.
@@ -928,19 +928,14 @@ impl FileTab {
             let settled =
                 !newest || self.session.enumeration_phase() == crate::EnumerationPhase::Complete;
             if settled && (self.cursor.is_none() || (newest && self.provisional_cursor)) {
-                if !newest && self.has_parent {
-                    // View index 0 is the parent entry. It has no id.
-                    let epoch = self.session.enumeration_epoch();
-                    self.adopt_epoch_of(epoch);
-                    self.record_cursor(Some(TabCursor::Parent));
-                } else {
-                    let landing = if newest { self.newest_file() } else { None };
-                    let (id, epoch) = match landing {
-                        Some(landing) => landing,
-                        None => self.session.resolve_id_at(0),
-                    };
+                let landing = if newest { self.newest_file() } else { None };
+                if let Some((id, epoch)) = landing {
                     self.adopt_epoch_of(epoch);
                     self.record_cursor(id.map(TabCursor::Entry));
+                } else {
+                    // This default cursor can be replaced by an arrival preset
+                    // queued after installation, even when the listing is ready.
+                    self.land_first_available();
                 }
             }
             if let Some(selected) = selected_names {
@@ -1397,6 +1392,31 @@ impl FileTab {
     pub fn selection_mut(&mut self) -> &mut HashSet<EntryId> {
         self.touch_selection();
         &mut self.selection
+    }
+
+    pub(super) fn replace_comparison_marks(
+        left: &mut Self,
+        right: &mut Self,
+        views: [&DirectoryCompareView; 2],
+        [left_marks, right_marks]: [HashSet<EntryId>; 2],
+    ) -> bool {
+        if left.enumeration_epoch != views[0].epoch || right.enumeration_epoch != views[1].epoch {
+            return false;
+        }
+        let applied = left
+            .session
+            .apply_if_compare_views_current(&right.session, views, || {
+                left.selection = left_marks;
+                right.selection = right_marks;
+            });
+        if applied {
+            for tab in [left, right] {
+                tab.touch_selection();
+                tab.pending_selected_names = None;
+                tab.clear_keyboard_range();
+            }
+        }
+        applied
     }
 
     pub(super) fn keyboard_range(&self) -> Option<&KeyboardRangeSession> {

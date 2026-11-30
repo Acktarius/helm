@@ -411,6 +411,10 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     })?;
     registry
         .attach_handler::<NoArgs, _>(CommandId::new("panel.swap"), |ws, NoArgs| ws.swap_panes())?;
+    registry.attach_handler::<Option<crate::command::CompareDirsArgs>, _>(
+        CommandId::new("panel.compare_dirs"),
+        |ws, args| ws.compare_directories(args.unwrap_or_default().timestamp_tolerance_secs),
+    )?;
     registry.attach_handler::<NoArgs, _>(CommandId::new("panel.toggle_hidden"), |ws, NoArgs| {
         ws.toggle_hidden()
     })?;
@@ -1054,6 +1058,31 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
             ws.clear_recent_searches()
         })?;
 
+    registry.attach_handler::<Option<helm_api::CompareFilesArgs>, _>(
+        CommandId::new("compare.files"),
+        |ws, args: Option<helm_api::CompareFilesArgs>| ws.compare_files(args.unwrap_or_default()),
+    )?;
+    registry.attach_handler::<NoArgs, _>(CommandId::new("compare.cancel"), |ws, _: NoArgs| {
+        ws.cancel_file_diff()
+    })?;
+    registry.attach_handler::<Option<helm_api::SyncStartArgs>, _>(
+        CommandId::new("sync.start"),
+        |ws, args: Option<helm_api::SyncStartArgs>| ws.start_sync(args.unwrap_or_default()),
+    )?;
+    registry.attach_handler::<NoArgs, _>(CommandId::new("sync.cancel"), |ws, _: NoArgs| {
+        ws.cancel_sync()
+    })?;
+    registry.attach_handler::<helm_api::SyncSetActionArgs, _>(
+        CommandId::new("sync.set_action"),
+        |ws, args| ws.set_sync_action(args),
+    )?;
+    registry.attach_handler::<NoArgs, _>(CommandId::new("sync.preview"), |ws, _: NoArgs| {
+        ws.preview_sync()
+    })?;
+    registry.attach_handler::<helm_api::SyncApplyArgs, _>(
+        CommandId::new("sync.apply"),
+        |ws, args| ws.apply_sync(args),
+    )?;
     registry.attach_handler::<ViewOpenArgs, _>(
         CommandId::new("view.open"),
         |ws, args: ViewOpenArgs| {

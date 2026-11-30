@@ -49,7 +49,9 @@ use crate::undo::{BackupOwnership, UndoReceipt, UndoUnavailable};
 /// A journal whose version this build does not understand is refused rather
 /// than guessed at: acting on a half-understood record is how a recovery
 /// deletes the wrong file.
-const FORMAT_VERSION: u32 = CHILDREN_FORMAT_VERSION;
+const FORMAT_VERSION: u32 = REVIEWED_FORMAT_VERSION;
+/// Format 8: incomplete sync jobs require fresh approval after restart.
+const REVIEWED_FORMAT_VERSION: u32 = 8;
 /// Format 7: one source parent plus exact native child names.
 /// Declared lazily before the first compact request, in the same durable write.
 const CHILDREN_FORMAT_VERSION: u32 = 7;
@@ -233,6 +235,8 @@ enum Record {
     Submitted {
         #[serde(default)]
         deferred_scan: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        reviewed: bool,
         job: u64,
         request: RequestRecord,
         conflict: ConflictPolicy,
@@ -1314,6 +1318,7 @@ impl Journal {
         // completes.
         self.write_record(&Record::Submitted {
             deferred_scan: false,
+            reviewed: false,
             job: job.get(),
             request: RequestRecord::of(request),
             conflict,
@@ -1321,6 +1326,30 @@ impl Journal {
         })?;
         self.write_plan_items(job, items)?;
         self.scan_coverage(job, errors)?;
+        self.write_record(&Record::Planned { job: job.get() })?;
+        self.sync()
+    }
+
+    pub(crate) fn submitted_reviewed(
+        &mut self,
+        job: JobId,
+        spec: &crate::JobSpec,
+        items: &[PlanItem],
+    ) -> Result<()> {
+        self.declare_request(&spec.request, spec.error_policy)?;
+        if self.format < REVIEWED_FORMAT_VERSION {
+            self.write_record(&Record::Version(REVIEWED_FORMAT_VERSION))?;
+            self.format = REVIEWED_FORMAT_VERSION;
+        }
+        self.write_record(&Record::Submitted {
+            deferred_scan: false,
+            reviewed: true,
+            job: job.get(),
+            request: RequestRecord::of(&spec.request),
+            conflict: spec.conflict_policy,
+            error: spec.error_policy,
+        })?;
+        self.write_plan_items(job, items)?;
         self.write_record(&Record::Planned { job: job.get() })?;
         self.sync()
     }
@@ -1347,6 +1376,7 @@ impl Journal {
         self.declare_request(&spec.request, spec.error_policy)?;
         self.write_record(&Record::Submitted {
             deferred_scan: true,
+            reviewed: false,
             job: job.get(),
             request: RequestRecord::of(&spec.request),
             conflict: spec.conflict_policy,
@@ -1462,6 +1492,7 @@ impl Journal {
     ) -> Result<()> {
         self.write_record(&Record::Submitted {
             deferred_scan: false,
+            reviewed: false,
             job: job.get(),
             request: RequestRecord::Undo {
                 source_job: source_job.get(),
@@ -2285,12 +2316,14 @@ fn fold(records: Vec<Record>) -> Recovered {
     let mut last_id = 0;
     let mut undo = RecoveredUndo::Empty;
     let mut undo_sequence = None;
+    let mut reviewed_jobs = BTreeSet::new();
 
     for record in records {
         match record {
             Record::Version(_) => {}
             Record::Submitted {
                 deferred_scan,
+                reviewed,
                 job,
                 request,
                 conflict,
@@ -2298,6 +2331,9 @@ fn fold(records: Vec<Record>) -> Recovered {
             } => {
                 last_id = last_id.max(job);
                 let exact = request.is_exact();
+                if reviewed {
+                    reviewed_jobs.insert(job);
+                }
                 progress.insert(job, ItemProgress::default());
                 jobs.insert(
                     job,
@@ -2883,6 +2919,9 @@ fn fold(records: Vec<Record>) -> Recovered {
 
     let mut in_flight_items = BTreeMap::new();
     for (id, entry) in &mut jobs {
+        if reviewed_jobs.contains(id) && !entry.state.is_terminal() {
+            entry.state = JobState::Cancelled;
+        }
         if entry.request.has_exact_target() {
             for item in &mut entry.items {
                 item.strict_target();
@@ -3544,6 +3583,7 @@ mod tests {
                     .with_error_policy(error);
                     let expected = serde_json::to_vec(&Record::Submitted {
                         deferred_scan: true,
+                        reviewed: false,
                         job: 17,
                         request: RequestRecord::of(&spec.request),
                         conflict: spec.conflict_policy,
@@ -3597,6 +3637,7 @@ mod tests {
                 .with_error_policy(ErrorPolicy::Continue);
                 let mut expected = serde_json::to_vec(&Record::Submitted {
                     deferred_scan: true,
+                    reviewed: false,
                     job: 17,
                     request: RequestRecord::of(&spec.request),
                     conflict: spec.conflict_policy,
@@ -3824,5 +3865,29 @@ mod phase3_plan_write_tests {
         let recovered = replay(&path).expect("replay after return");
         assert_eq!(recovered.jobs[0].items.len(), 500);
         assert!(!recovered.jobs[0].deferred_scan);
+    }
+    #[test]
+    fn a_restarted_reviewed_job_cannot_publish_with_discarded_live_evidence() {
+        let dir = tempfile::tempdir().expect("queue directory");
+        let path = dir.path().join("queue.jsonl");
+        let target = helm_vfs::VPath::parse("/fixture/approved").expect("target");
+        let request = crate::JobSpec::new(
+            crate::JobRequest::Mkdir {
+                path: target.clone(),
+            },
+            ConflictPolicy::Fail,
+        );
+        let job = JobId::new(1);
+        let mut journal = Journal::open(&path).expect("journal");
+        journal
+            .submitted_reviewed(job, &request, &[PlanItem::create_dir(target)])
+            .expect("reviewed submission");
+        let pending = replay(&path).expect("pending replay");
+        assert_eq!(pending.jobs[0].state, JobState::Cancelled);
+        journal
+            .terminal(job, JobState::Completed)
+            .expect("completed checkpoint");
+        let complete = replay(&path).expect("completed replay");
+        assert_eq!(complete.jobs[0].state, JobState::Completed);
     }
 }

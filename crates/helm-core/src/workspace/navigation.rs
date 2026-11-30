@@ -121,6 +121,12 @@ pub(super) fn smb_identity_at(
 }
 
 impl Workspace {
+    /// Open an explicitly addressed archive in a pane, using the same
+    /// provider and mount lifecycle as entering it from the cursor.
+    pub fn open_archive(&mut self, side: PaneSide, path: VPath) -> Result<()> {
+        self.mount_and_navigate_archive(side, self.column(side).active_index(), path)
+    }
+
     /// Sniff `archive_abs`, mount the matching archive provider at that
     /// path on the shared table, then navigate `(side, index)` into it.
     ///

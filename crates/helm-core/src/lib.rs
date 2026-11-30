@@ -6,6 +6,7 @@ mod availability;
 mod clock;
 mod command;
 mod connections;
+mod diff;
 mod dispatch;
 mod dynamic_resolution;
 mod dynamic_targets;

@@ -32,6 +32,10 @@ use crate::provider::{
 };
 use crate::vpath::VPath;
 
+#[cfg(any(target_os = "linux", windows))]
+#[path = "local_sync.rs"]
+mod sync;
+
 /// Pure Win32 component checks, before any native path projection. Keep this
 /// provider-local: virtual and Unix namespaces have different naming rules.
 /// https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file
@@ -83,6 +87,7 @@ pub(crate) fn valid_windows_component(name: &OsStr) -> bool {
 /// segments `["a", "..", "b"]` — with a typed [`VfsError`] rather than
 /// silently joining it into the resolved path.
 pub struct LocalProvider {
+    sync_prefix: Option<VPath>,
     root: PathBuf,
     /// Geometry of the per-entry `stat` pool [`Self::list`] fans work
     /// across (Task 7.3). Defaults to [`PoolConfig::detect`]; overridable
@@ -321,6 +326,7 @@ fn physical_candidate_key(candidate: &LocatedBackup, dest: &VPath) -> Result<Phy
 }
 
 pub(crate) struct BoundRoot {
+    sync_prefix: Option<VPath>,
     #[cfg(target_os = "linux")]
     _descriptor: fs::File,
     #[cfg(target_os = "linux")]
@@ -594,6 +600,7 @@ impl BoundRoot {
                 });
             }
             Ok(Self {
+                sync_prefix: None,
                 _descriptor: descriptor,
                 accepted_entry: root_identity(&root_entry),
                 accepted_directory: root_identity(&accepted),
@@ -637,6 +644,7 @@ impl BoundRoot {
             let ntfs = helm_platform::fs_no_follow::volume_file_system(&handle)
                 .is_ok_and(|name| name == "NTFS");
             Ok(Self {
+                sync_prefix: None,
                 _handle: handle,
                 accepted_entry,
                 accepted_directory: accepted,
@@ -648,6 +656,7 @@ impl BoundRoot {
         #[cfg(not(any(target_os = "linux", windows)))]
         {
             Ok(Self {
+                sync_prefix: None,
                 textual_root: root.to_path_buf(),
                 base: root.to_path_buf(),
             })
@@ -655,7 +664,10 @@ impl BoundRoot {
     }
 
     pub(crate) fn resolve(&self, path: &VPath) -> Result<PathBuf> {
-        resolve_from_root(&self.base, path)
+        resolve_from_root(
+            &self.base,
+            sync_relative(self.sync_prefix.as_ref(), path)?.as_ref(),
+        )
     }
 
     pub(crate) fn revalidate(&self) -> Result<()> {
@@ -707,6 +719,9 @@ impl BoundRoot {
     }
 
     fn strong_path_geometry(&self, path: &VPath) -> StrongPathGeometry {
+        let Ok(path) = sync_relative(self.sync_prefix.as_ref(), path) else {
+            return StrongPathGeometry::Unsupported;
+        };
         #[cfg(target_os = "linux")]
         {
             use std::os::unix::fs::MetadataExt;
@@ -978,6 +993,7 @@ impl LocalProvider {
         let mutation_lock = Arc::new(RootMutationLock::new(root.clone()));
         Self {
             root,
+            sync_prefix: None,
             stat_pool: PoolConfig::detect(),
             live_watchers: Arc::new(AtomicUsize::new(0)),
             mutation_lock,
@@ -1375,7 +1391,9 @@ impl LocalProvider {
     }
 
     fn bind_root(&self) -> Result<BoundRoot> {
-        BoundRoot::open(&self.root)
+        let mut root = BoundRoot::open(&self.root)?;
+        root.sync_prefix = self.sync_prefix.clone();
+        Ok(root)
     }
 
     fn bind_strong_path(
@@ -2129,7 +2147,29 @@ impl LocalProvider {
     /// safe to pass directly to `std::fs` / platform trash calls regardless of
     /// path length.
     fn resolve(&self, path: &VPath) -> Result<PathBuf> {
-        resolve_from_root(&self.root, path)
+        resolve_from_root(
+            &self.root,
+            sync_relative(self.sync_prefix.as_ref(), path)?.as_ref(),
+        )
+    }
+}
+
+fn sync_relative<'a>(
+    prefix: Option<&VPath>,
+    path: &'a VPath,
+) -> Result<std::borrow::Cow<'a, VPath>> {
+    match prefix {
+        None => Ok(std::borrow::Cow::Borrowed(path)),
+        Some(prefix) => {
+            let Some(relative) = path.segments().strip_prefix(prefix.segments()) else {
+                return Err(VfsError::InvalidInput {
+                    message: format!("{} escaped its bound directory", path.display()),
+                });
+            };
+            Ok(std::borrow::Cow::Owned(VPath::from_segments(
+                relative.to_vec(),
+            )))
+        }
     }
 }
 
@@ -2215,6 +2255,30 @@ fn resolve_fs_path(real: PathBuf) -> io::Result<PathBuf> {
 }
 
 impl VfsProvider for LocalProvider {
+    fn check_sync_boundary(&self, root: &VPath, path: &VPath) -> Result<()> {
+        #[cfg(any(target_os = "linux", windows))]
+        return sync::check_boundary(self, root, path);
+        #[cfg(not(any(target_os = "linux", windows)))]
+        {
+            let _ = (root, path);
+            crate::unsupported("check_sync_boundary")
+        }
+    }
+
+    fn bind_sync_directory(
+        &self,
+        root: &VPath,
+        directory: &VPath,
+    ) -> Result<Box<dyn crate::SyncDirectory + '_>> {
+        #[cfg(any(target_os = "linux", windows))]
+        return Ok(Box::new(sync::Directory::open(self, root, directory)?));
+        #[cfg(not(any(target_os = "linux", windows)))]
+        {
+            let _ = (root, directory);
+            crate::unsupported("bind_sync_directory")
+        }
+    }
+
     fn stable_undo_identity(&self) -> Option<String> {
         #[cfg(target_os = "linux")]
         {

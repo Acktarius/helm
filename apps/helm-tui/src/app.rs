@@ -3,6 +3,9 @@
 #[path = "filename_search.rs"]
 mod filename_search;
 
+#[path = "comparison.rs"]
+mod comparison;
+
 use helm_api::{
     ApiError, ChordResolution, Command, ConflictDecision, EnumerationPhase, Event as ApiEvent,
     FileOutcomeWindow, JobErrorWindow, JobId, JobInfo, JobState, Observation, PaneSide, Query,
@@ -535,6 +538,7 @@ pub struct App {
     dynamic_chords: Vec<String>,
     shell: ShellState,
     mode: UiMode,
+    comparison: Option<comparison::Comparison>,
     pending_chords: Vec<String>,
     name_prompt_input: String,
     name_dialog: Option<NameDialog>,
@@ -718,6 +722,7 @@ impl App {
             dynamic_chords: Vec::new(),
             shell,
             mode: UiMode::default(),
+            comparison: None,
             pending_chords: Vec::new(),
             name_prompt_input: String::new(),
             name_dialog: None,
@@ -894,6 +899,7 @@ impl App {
         let mut saw_listing = false;
         let mut attempt_notice_changed = false;
         let mut project_changed = false;
+        let mut comparison_changed = false;
         for event in events {
             match event {
                 ApiEvent::JobUpdated { job, generation } => {
@@ -931,6 +937,18 @@ impl App {
                     // observation on the next draw; this notice never
                     // resumes a job or starts a provider retry.
                 }
+                ApiEvent::DiffChanged { session } => {
+                    comparison_changed |= self
+                        .comparison
+                        .as_ref()
+                        .is_some_and(|screen| screen.matches_event(true, session));
+                }
+                ApiEvent::SyncChanged { session } => {
+                    comparison_changed |= self
+                        .comparison
+                        .as_ref()
+                        .is_some_and(|screen| screen.matches_event(false, session));
+                }
                 ApiEvent::ProjectPlacesChanged { pane, .. } => {
                     project_changed |= self
                         .favorites
@@ -938,6 +956,9 @@ impl App {
                         .is_some_and(|picker| picker.context().source.pane == pane);
                 }
             }
+        }
+        if comparison_changed {
+            self.refresh_comparison();
         }
         if project_changed {
             if let Err(error) = self.refresh_favorites_search() {
@@ -956,7 +977,11 @@ impl App {
             attempt_notice_changed |= self.observe_connection_recovery();
         }
         if !saw_job || (jobs.is_empty() && !saw_offscreen_job) {
-            return saw_listing || search_changed || attempt_notice_changed || project_changed;
+            return saw_listing
+                || search_changed
+                || attempt_notice_changed
+                || project_changed
+                || comparison_changed;
         }
         if !self.queue_surface_visible() {
             self.prune_job_caches();
@@ -1172,6 +1197,7 @@ impl App {
             | UiMode::QuickFilter { .. }
             | UiMode::Jobs { .. }
             | UiMode::Search
+            | UiMode::Comparison
             | UiMode::Palette
             | UiMode::Connections
             | UiMode::Locations
@@ -2888,6 +2914,14 @@ impl App {
         args: serde_json::Value,
         binding_chord: Option<String>,
     ) -> FeedOutcome {
+        if matches!(
+            id,
+            "sync.apply" | "sync.preview" | "sync.set_action" | "sync.cancel" | "compare.cancel"
+        ) {
+            return self.record_outcome(FeedOutcome::Failed {
+                message: "Use the controls on the comparison screen.".into(),
+            });
+        }
         let (args, result) = if matches!(id, "file.trash" | "file.delete_permanent") {
             self.shell.with_workspace_mut(|ws, reg| {
                 let mut args = args;
@@ -2924,6 +2958,13 @@ impl App {
         };
         match result {
             Ok(()) => {
+                if matches!(id, "compare.files" | "sync.start") {
+                    if let Err(err) = self.open_comparison(id, args.clone()) {
+                        return self.record_outcome(FeedOutcome::Failed {
+                            message: format_api_error(&err),
+                        });
+                    }
+                }
                 if id == "view.open" {
                     self.enter_full_view();
                 }
@@ -3049,6 +3090,9 @@ impl App {
     pub fn handle_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
         use crossterm::event::{KeyCode, KeyModifiers};
 
+        if self.mode == UiMode::Comparison {
+            return self.handle_comparison_key(event);
+        }
         self.poll_transfer();
         if self.relocation.is_some() {
             return self.handle_relocation_key(event);
@@ -3204,7 +3248,7 @@ impl App {
             UiMode::Jobs { .. } => unreachable!("jobs returned above"),
             UiMode::Viewer => return FeedOutcome::Ignored,
             UiMode::ViewerGoto => return FeedOutcome::Ignored,
-            UiMode::Search => return FeedOutcome::Ignored,
+            UiMode::Search | UiMode::Comparison => return FeedOutcome::Ignored,
             UiMode::Palette => return FeedOutcome::Ignored,
             UiMode::Connections => return FeedOutcome::Ignored,
             UiMode::Locations => return FeedOutcome::Ignored,
@@ -7396,6 +7440,10 @@ impl App {
             self.draw_relocation(frame, area, &theme);
             return;
         }
+        if self.mode == UiMode::Comparison {
+            self.draw_comparison(frame, area, &theme);
+            return;
+        }
         let viewer_layout = calculate_viewer_layout(area, ViewerSurface::Full);
         let viewer_rows = viewer_layout
             .view_area()
@@ -11126,6 +11174,7 @@ impl App {
                 .map(|error| (format!("Search: {error}"), theme.failure))
                 .unwrap_or_else(|| ("Search".to_string(), theme.muted)),
             UiMode::Palette => ("Commands".to_string(), theme.muted),
+            UiMode::Comparison => ("Comparison".into(), theme.muted),
             UiMode::Connections => ("Connections".to_string(), theme.muted),
             UiMode::Locations => ("Locations".to_string(), theme.muted),
             UiMode::Favorites => ("Favorites".to_string(), theme.muted),
@@ -13280,6 +13329,62 @@ mod tests {
     /// one run in twelve on tests that never touched the environment (F40).
     fn open_app(root: &Path) -> crate::test_support::IsolatedApp {
         crate::test_support::open_isolated_app(root)
+    }
+
+    #[test]
+    fn shift_f2_compares_both_panes() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let fixture = fixture();
+        let right = fixture.path().join("right");
+        std::fs::create_dir(&right).unwrap();
+        std::fs::write(right.join("gamma.txt"), b"c").unwrap();
+        let mut app = open_app(fixture.path());
+        app.execute_command("panel.switch", serde_json::Value::Null)
+            .unwrap();
+        move_active_cursor_to_name(&mut app, "right");
+        app.execute_command("nav.enter", serde_json::Value::Null)
+            .unwrap();
+        move_active_cursor_to_name(&mut app, "gamma.txt");
+        let before = app.workspace_snapshot().unwrap();
+        let window = |app: &App, tab| {
+            app.shell
+                .with_workspace(|ws, reg, km| {
+                    query_list_window(ws, reg, km, tab, &WindowRequest { offset: 0, len: 16 })
+                })
+                .unwrap()
+        };
+        let tabs = [before.left.active_tab, before.right.active_tab];
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while tabs.iter().any(|tab| !window(&app, *tab).complete) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "both panes must settle"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let cursors = tabs.map(|tab| window(&app, tab).cursor_index);
+
+        assert_eq!(
+            app.handle_key(KeyEvent::new(KeyCode::F(2), KeyModifiers::SHIFT)),
+            FeedOutcome::Executed {
+                id: "panel.compare_dirs".into()
+            }
+        );
+        let marks = tabs.map(|tab| {
+            window(&app, tab)
+                .rows
+                .into_iter()
+                .filter(|row| row.selected)
+                .map(|row| row.name)
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(marks, [vec!["alpha.txt", "beta.txt"], vec!["gamma.txt"]]);
+        assert_eq!(
+            app.workspace_snapshot().unwrap().active_side,
+            before.active_side
+        );
+        assert_eq!(tabs.map(|tab| window(&app, tab).cursor_index), cursors);
     }
 
     #[test]
@@ -16390,6 +16495,99 @@ id = "c{id:016x}"
             1,
             "later usable-to-usable resizes only change projection"
         );
+    }
+
+    #[test]
+    fn comparisons_render_from_palette_and_approve_only_the_reviewed_sync() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        use std::fs;
+
+        let root = tempfile::tempdir().unwrap();
+        let left = root.path().join("left");
+        let right = root.path().join("right");
+        fs::create_dir(&left).unwrap();
+        fs::create_dir(&right).unwrap();
+        fs::write(left.join("diff.txt"), "old line\n").unwrap();
+        fs::write(right.join("diff.txt"), "new line\n").unwrap();
+        fs::write(left.join("copy.txt"), b"fixture").unwrap();
+        let mut app = open_app(root.path());
+        let events = app.shell.subscribe();
+        for folder in ["left", "right"] {
+            move_active_cursor_to_name(&mut app, folder);
+            app.execute_command("nav.enter", serde_json::Value::Null)
+                .unwrap();
+            move_active_cursor_to_name(&mut app, "diff.txt");
+            app.execute_command("panel.switch", serde_json::Value::Null)
+                .unwrap();
+        }
+        let key = |app: &mut App, code| app.handle_key(KeyEvent::from(code));
+        let palette = |app: &mut App, title: &str| {
+            app.handle_resize(160, 24);
+            app.handle_chord(Chord::from_str("Ctrl+P").unwrap());
+            for ch in title.chars() {
+                key(app, KeyCode::Char(ch));
+            }
+            key(app, KeyCode::Enter);
+        };
+        let await_render = |app: &mut App, expected: &str| {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                let rendered = buffer_text(&render_buffer(app, 160, 24));
+                if rendered.contains(expected) {
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < until,
+                    "missing {expected}: {rendered}"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                app.handle_events(
+                    events
+                        .drain()
+                        .into_iter()
+                        .filter_map(helm_core::to_api_event),
+                );
+            }
+        };
+        move_active_cursor_to_name(&mut app, "diff.txt");
+        palette(&mut app, "compare.files");
+        await_render(&mut app, "new line");
+        assert!(buffer_text(&render_buffer(&mut app, 160, 24)).contains("old line"));
+        key(&mut app, KeyCode::Char('h'));
+        await_render(&mut app, "6f 6c 64");
+        assert!(buffer_text(&render_buffer(&mut app, 160, 24)).contains("6e 65 77"));
+        key(&mut app, KeyCode::Esc);
+        assert_eq!(app.mode(), &UiMode::Normal);
+        palette(&mut app, "sync.start");
+        await_render(&mut app, "copy.txt");
+        key(&mut app, KeyCode::Char('y'));
+        assert!(!right.join("copy.txt").exists());
+        key(&mut app, KeyCode::Char('p'));
+        await_render(&mut app, "Copy 1");
+        assert!(!right.join("copy.txt").exists());
+        key(&mut app, KeyCode::Down);
+        key(&mut app, KeyCode::Char('y'));
+        assert!(!right.join("copy.txt").exists());
+        key(&mut app, KeyCode::Char('p'));
+        await_render(&mut app, "Copy 1");
+        key(&mut app, KeyCode::Char('y'));
+        await_render(&mut app, "Applied");
+        assert_eq!(fs::read(right.join("copy.txt")).unwrap(), b"fixture");
+
+        let right_only = right.join("right-only.txt");
+        fs::write(&right_only, b"review without applying").unwrap();
+        key(&mut app, KeyCode::Char('m'));
+        assert_eq!(
+            key(&mut app, KeyCode::Char('c')),
+            FeedOutcome::Executed {
+                id: "sync.start".into()
+            }
+        );
+        await_render(&mut app, "Ready ·");
+        key(&mut app, KeyCode::Char('p'));
+        await_render(&mut app, "Permanently delete 1");
+        key(&mut app, KeyCode::Esc);
+        assert_eq!(fs::read(right_only).unwrap(), b"review without applying");
     }
 
     #[test]

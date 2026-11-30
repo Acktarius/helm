@@ -79,12 +79,17 @@ pub enum TaggedEvent {
     /// Invalidation-shaped like everything else here: identity and a monotonic
     /// counter, never progress numbers. A consumer that missed it recovers by
     /// querying the job.
-    Job { job: JobId, generation: u64 },
+    Job {
+        job: JobId,
+        generation: u64,
+    },
     /// The bounded workspace discovery snapshot changed.
     ///
     /// Global and invalidation-only. A consumer that missed it recovers via
     /// `Query::DiscoveredLocations`.
-    LocationsChanged { generation: u64 },
+    LocationsChanged {
+        generation: u64,
+    },
     /// The connection-attempt registry advanced — an attempt was admitted, a
     /// stage was retained, a terminal outcome landed, or a retry rewrote one
     /// half.
@@ -94,7 +99,9 @@ pub enum TaggedEvent {
     /// reading `Query::ConnectionAttempts` (or `Query::ConnectionAttempt` for
     /// the id it already holds). The event stream never becomes load-bearing
     /// (ADR-0004).
-    ConnectionAttemptsChanged { generation: u64 },
+    ConnectionAttemptsChanged {
+        generation: u64,
+    },
     /// The workspace's recovery/restore state changed: an Unavailable tab
     /// appeared, was reclassified or reopened live, a provider retry
     /// attempt was stopped, or the startup auto-reconnect/restore report
@@ -104,11 +111,23 @@ pub enum TaggedEvent {
     /// / [`Self::ConnectionAttemptsChanged`]: a generation and nothing else,
     /// so a consumer that missed it recovers by reading
     /// `Query::RecoverySnapshot` / `Query::RestoreSnapshot`.
-    RecoveryChanged { generation: u64 },
+    RecoveryChanged {
+        generation: u64,
+    },
+    /// Re-query the diff for progress, completion, or a loaded window.
+    DiffChanged {
+        session: u64,
+    },
+    SyncChanged {
+        session: u64,
+    },
     /// A pane's project status or revision changed. The revision matches
     /// [`crate::Workspace::project_places_state`]; the payload is the pane
     /// and that counter, never the project entries.
-    ProjectPlacesChanged { pane: PaneSide, revision: u64 },
+    ProjectPlacesChanged {
+        pane: PaneSide,
+        revision: u64,
+    },
 }
 
 impl TaggedEvent {
@@ -119,7 +138,9 @@ impl TaggedEvent {
             Self::Job { .. }
             | Self::LocationsChanged { .. }
             | Self::ConnectionAttemptsChanged { .. }
-            | Self::RecoveryChanged { .. } => None,
+            | Self::RecoveryChanged { .. }
+            | Self::DiffChanged { .. }
+            | Self::SyncChanged { .. } => None,
             Self::ProjectPlacesChanged { pane, .. } => Some(*pane),
         }
     }
@@ -132,6 +153,8 @@ impl TaggedEvent {
             | Self::LocationsChanged { .. }
             | Self::ConnectionAttemptsChanged { .. }
             | Self::RecoveryChanged { .. }
+            | Self::DiffChanged { .. }
+            | Self::SyncChanged { .. }
             | Self::ProjectPlacesChanged { .. } => None,
         }
     }
@@ -444,6 +467,12 @@ mod tests {
             TaggedEvent::LocationsChanged { generation }
             | TaggedEvent::ConnectionAttemptsChanged { generation }
             | TaggedEvent::RecoveryChanged { generation }
+            | TaggedEvent::DiffChanged {
+                session: generation,
+            }
+            | TaggedEvent::SyncChanged {
+                session: generation,
+            }
             | TaggedEvent::ProjectPlacesChanged {
                 revision: generation,
                 ..

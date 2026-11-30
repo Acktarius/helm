@@ -1,0 +1,33 @@
+{
+  "change": "directory-compare-and-sync",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "directory-compare and keymap",
+      "library": "helm-core workspace selection and default keymap",
+      "runtimeOwner": "panel.compare_dirs",
+      "writes": "left and right pane selections",
+      "reads": "loaded entries in the two visible listings",
+      "uiConsumer": "workspace compare-dirs, Shift+F2 in desktop and TUI",
+      "evidence": "apps/helm-cli/tests/compare_dirs_product_loop.rs"
+    },
+    {
+      "capability": "file-diff and frontend-api",
+      "library": "helm-core file comparison and helm-api window projection",
+      "runtimeOwner": "compare.files and helm-cli diff",
+      "writes": "bounded aligned text hunks or differing byte ranges",
+      "reads": "readable VFS files",
+      "uiConsumer": "desktop and terminal diff views and helm-cli diff",
+      "evidence": "apps/helm-cli/tests/file_diff_product_loop.rs"
+    },
+    {
+      "capability": "directory-sync and frontend-api",
+      "library": "helm-core directory scan and plan preview, helm-ops queue",
+      "runtimeOwner": "sync.start and sync.apply",
+      "writes": "comparison results, plan digest and queued copies or deletions",
+      "reads": "VFS listings and streams, overrides and approved digest",
+      "uiConsumer": "synchronization dialogs and helm-cli sync",
+      "evidence": "apps/helm-cli/tests/directory_sync_product_loop.rs"
+    }
+  ]
+}

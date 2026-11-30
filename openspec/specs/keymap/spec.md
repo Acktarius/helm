@@ -1,7 +1,7 @@
 # keymap Specification
 
 ## Purpose
-TBD - created by archiving change phase-2a-core-ui-state. Update Purpose after archive.
+Defines Helm's keyboard bindings and how core resolves chords to registered commands. It covers the shared default map, frontend variant layers, and validation of binding data.
 
 ## Requirements
 
@@ -337,3 +337,10 @@ Filename quick search SHALL use the configured typing mode only while a file lis
 #### Scenario: A preview shortcut keeps its meaning
 - **WHEN** the existing preview-content search shortcut executes
 - **THEN** it opens search within the preview and is labeled accordingly rather than implying filename search
+
+### Requirement: Shift+F2 binds in-pane directory comparison
+The default keymap SHALL bind `Shift+F2` to `panel.compare_dirs`, matching Total Commander's Compare Directories chord, covered by the default keymap snapshot.
+
+#### Scenario: Shift+F2 resolves to panel.compare_dirs
+- **WHEN** `Shift+F2` is resolved against the default keymap
+- **THEN** it yields `panel.compare_dirs`

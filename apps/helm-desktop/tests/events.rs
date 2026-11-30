@@ -148,7 +148,9 @@ fn opening_a_workspace_produces_listing_events() {
             Event::RecoveryChanged { .. } => {
                 panic!("opening a workspace must not emit recovery events")
             }
-            Event::ProjectPlacesChanged { .. } => {}
+            Event::ProjectPlacesChanged { .. }
+            | Event::DiffChanged { .. }
+            | Event::SyncChanged { .. } => {}
         }
     }
 }
@@ -177,7 +179,9 @@ fn a_directory_change_produces_an_event_for_that_tab() {
             | Event::LocationsChanged { .. }
             | Event::ConnectionAttemptsChanged { .. }
             | Event::RecoveryChanged { .. }
-            | Event::ProjectPlacesChanged { .. } => false,
+            | Event::ProjectPlacesChanged { .. }
+            | Event::DiffChanged { .. }
+            | Event::SyncChanged { .. } => false,
         })
     });
 
@@ -189,7 +193,9 @@ fn a_directory_change_produces_an_event_for_that_tab() {
             | Event::LocationsChanged { .. }
             | Event::ConnectionAttemptsChanged { .. }
             | Event::RecoveryChanged { .. }
-            | Event::ProjectPlacesChanged { .. } => false,
+            | Event::ProjectPlacesChanged { .. }
+            | Event::DiffChanged { .. }
+            | Event::SyncChanged { .. } => false,
         }),
         "a change under the watched directory must invalidate that tab; saw {events:?}"
     );

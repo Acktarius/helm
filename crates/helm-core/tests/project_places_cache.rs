@@ -69,7 +69,12 @@ fn wait_status(workspace: &Workspace, side: PaneSide, status: ProjectPlacesStatu
 }
 
 fn wait_idle(workspace: &Workspace) {
-    wait_until(|| workspace.project_discovery_busy() == 0);
+    wait_until(|| {
+        [PaneSide::Left, PaneSide::Right]
+            .into_iter()
+            .all(|side| workspace.project_places_state(side).status != ProjectPlacesStatus::Pending)
+            && workspace.project_discovery_busy() == 0
+    });
 }
 
 fn settle(workspace: &Workspace) {

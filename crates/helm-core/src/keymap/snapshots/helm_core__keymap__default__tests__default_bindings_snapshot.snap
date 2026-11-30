@@ -38,6 +38,7 @@ nav.parent -> Ctrl+PgUp
 nav.refresh -> Ctrl+R
 nav.root -> Ctrl+\
 palette.open -> Ctrl+P
+panel.compare_dirs -> Shift+F2
 panel.drive_menu -> Alt+F1 {"pane":"left"}
 panel.drive_menu -> Alt+F2 {"pane":"right"}
 panel.swap -> Ctrl+U

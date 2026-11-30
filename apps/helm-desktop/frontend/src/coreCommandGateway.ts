@@ -93,6 +93,31 @@ export class CoreCommandGateway {
     });
   }
 
+  executeComparisonControl(
+    session: number,
+    id: "compare.cancel" | "sync.cancel" | "sync.preview" | "sync.set_action",
+    args?: Record<string, unknown>,
+  ): Promise<QueryResult | null> {
+    return this.#enqueue(async raw => {
+      const range = { offset: 0, len: 0 };
+      const result = await this.read(id === "compare.cancel" ? { DiffWindow: range } : { SyncWindow: range });
+      const active = "DiffWindow" in result ? result.DiffWindow : "SyncWindow" in result ? result.SyncWindow : undefined;
+      if (active?.session !== session) throw new Error("The comparison changed.");
+      return raw({ Execute: { id, ...(args === undefined ? {} : { args }) } });
+    });
+  }
+
+  applyReviewedSync(session: number, digest: string): Promise<QueryResult | null> {
+    return this.#enqueue(async raw => {
+      const result = await this.read({ SyncWindow: { offset: 0, len: 0 } });
+      if (!("SyncWindow" in result) || result.SyncWindow.session !== session ||
+          result.SyncWindow.plan_status !== "previewed" || result.SyncWindow.preview?.plan_digest !== digest) {
+        throw new Error("The comparison changed. Review a new preview.");
+      }
+      return raw({ Execute: { id: "sync.apply", args: { plan_digest: digest } } });
+    });
+  }
+
   execute(id: string, args?: unknown, bindingChord?: string): Promise<QueryResult | null> {
     const record = typeof args === "object" && args !== null ? args as Record<string, unknown> : undefined;
     if ((id === "file.copy" || id === "file.move") && record?.destination == null) {
@@ -236,4 +261,6 @@ export const coreCommands = new CoreCommandGateway(sendCoreCommand);
 export const dispatch = coreCommands.dispatch.bind(coreCommands);
 export const rebindFavoriteShortcut = coreCommands.rebindFavoriteShortcut.bind(coreCommands);
 export const execute = coreCommands.execute.bind(coreCommands);
+export const executeComparisonControl = coreCommands.executeComparisonControl.bind(coreCommands);
+export const applyReviewedSync = coreCommands.applyReviewedSync.bind(coreCommands);
 export const executeFavoriteActivation = coreCommands.favoriteActivation.bind(coreCommands);

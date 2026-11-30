@@ -829,6 +829,13 @@ covered by Playwright against the real webview.
 is *stateful* — panes, tabs, cursor, selection and history persist across directives — which a
 one-shot command cannot express.
 
+`compare-dirs` replaces the selections in both panes with files unique to their
+loaded, filtered listing or newer than a same-name file in the opposite pane.
+Use `query selection left` and `query selection right` to read the marks.
+`compare-dirs {"timestamp_tolerance_secs":2}` treats times within two seconds
+as equal, which can help with FAT or NAS timestamps. The default is zero
+seconds. `exec panel.compare_dirs` accepts the same optional argument object.
+
 File handoffs use `query export left` (selection, otherwise cursor) and `query destination right`.
 `query destination <pane>` alone captures the pane's current folder (`source_id`/`row` both `null`).
 Add a row's exact name — `query destination right child` — to capture that row's identity too: the

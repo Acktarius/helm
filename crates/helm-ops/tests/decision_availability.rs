@@ -61,6 +61,9 @@ impl VfsProvider for ReadOnce {
         }
         self.inner.metadata(path)
     }
+    fn observe_identity(&self, path: &VPath) -> helm_vfs::Result<Option<helm_vfs::ObjectIdentity>> {
+        self.inner.observe_identity(path)
+    }
     fn capabilities(&self) -> helm_vfs::Capabilities {
         helm_vfs::Capabilities {
             metadata_no_follow: false,

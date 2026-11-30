@@ -125,19 +125,24 @@ defines supported OS handoffs explicitly; this does not retroactively rewrite
 V2's historical exclusions. Outside testing may identify a recurring
 blocker that warrants adjusting this order.
 
-### R6 stages: comparison before synchronization
+### R6 comparison and synchronization
 
-1. **Read-only comparison:** compare files/folder trees, optionally recursively,
-   with bounded progress/cancellation and explicit unreadable or uncertain results.
-   Offer content verification when metadata is insufficient.
-2. **Copy selected differences:** choose direction and items, review the resulting
-   plan, then use normal queued operations and conflict handling.
-3. **Saved one-way synchronization plans:** preview every copy, replacement, and
-   deletion; recheck assumptions before execution. A partial or failed scan must
-   never be interpreted as proof that a source item was deleted.
-4. **Automatic two-way sync:** later investigation, outside the initial comparison
-   feature. Conflict history, concurrent edits, and deletion propagation need a
-   separate design.
+[Compare Directories](user-guide.md#navigation) (**Shift+F2**) marks unique and
+newer files in the two loaded listings. [Compare Files by Content and Compare
+Directory Trees](user-guide.md#compare-files-and-synchronize-folders) are
+available from Commands in the desktop and terminal.
+
+1. **Read-only comparison is implemented.** File comparison shows aligned text
+   or hex windows. Directory comparison supports recursion, metadata or
+   content checks, cancellation, and explicit unreadable and type-conflict
+   results.
+2. **Reviewed synchronization is implemented.** Users can override individual
+   actions and approve a preview before queueing copies, overwrites or
+   left-to-right mirror deletions. Partial or unreadable scans cannot authorize
+   mirror deletions.
+3. **Saved synchronization plans remain future work.**
+4. **Automatic two-way sync remains future work.** Conflict history, concurrent
+   edits, and deletion propagation need a separate design.
 
 **R13 operation preview** belongs alongside the mutating stages: counts, sizes
 where known, conflicts, and destructive effects before execution. A journal alone
@@ -223,8 +228,8 @@ or assigning a release number.
    large-directory speed without introducing navigation regressions.
 2. **Make navigation a reason to stay:** R2, with R5 as a bounded companion where
    it fits. Begin with known-folder jumping instead of a new indexing service.
-3. **Deliver comparison as the next flagship:** R6 read-only, then selected copying
-   and saved one-way plans with R13. R8 follows if shared work and demand justify it.
+3. **Build on reviewed synchronization:** pair saved one-way plans with R13.
+   R8 follows if shared work and demand justify it.
 4. **Choose the next focus from evidence:** R3 for document-heavy use, R4/R7 for
    developer/tool workflows, or another candidate supported by feedback.
 

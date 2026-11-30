@@ -533,8 +533,12 @@ pub use suggestions::{
     SuggestionSettingsTransition,
 };
 mod catalogue;
+mod diff;
 mod favorite_health;
 mod favorites;
+mod sync;
+pub use diff::*;
+pub use sync::*;
 mod favorites_interchange;
 mod favorites_interchange_query;
 pub use favorite_health::{
@@ -1892,6 +1896,17 @@ pub enum Query {
         offset: u64,
         len: u32,
     },
+    /// Active file comparison. Offset is an aligned row in text mode or an
+    /// absolute byte offset in binary mode. Length is bounded in both modes.
+    DiffWindow {
+        offset: u64,
+        len: u32,
+    },
+    /// Bounded directory comparison window.
+    SyncWindow {
+        offset: u64,
+        len: u32,
+    },
     /// Bounded window over the quick-view preview session (synced to the
     /// active cursor). Same answer shape as [`Self::View`]
     /// ([`QueryResult::View`]).
@@ -2407,6 +2422,9 @@ pub enum QueryResult {
     /// [`Self::Job`] already uses, so a caller cannot mistake "nothing under
     /// the cursor" for a path that happens to render empty.
     CursorPath(Option<VPathRepr>),
+    /// Answers [`Query::DiffWindow`] with retained progress and bounded rows.
+    DiffWindow(DiffWindowAnswer),
+    SyncWindow(SyncWindowAnswer),
     /// Answers [`Query::View`] and [`Query::QuickView`] — session metadata
     /// plus a mode-tagged bounded window. Both queries share this shape so
     /// a frontend can render F3 and Ctrl+Q with one payload type.
@@ -4724,6 +4742,11 @@ pub enum Event {
     /// [`Query::RecoverySnapshot`] or [`Query::RestoreSnapshot`] — the event
     /// stream never becomes load-bearing (ADR-0004).
     RecoveryChanged { generation: u64 },
+    /// Diff progress, completion, or a binary window changed. Re-query the
+    /// current session and ignore events from a superseded session.
+    DiffChanged { session: u64 },
+    /// Re-query the directory scan for progress and results.
+    SyncChanged { session: u64 },
 }
 
 /// One row in a directory listing window.
@@ -7052,6 +7075,8 @@ pub enum ApiErrorKind {
     UnknownRecentSearch,
     /// A viewer command or query ran with no active viewer session.
     NoViewerSession,
+    /// A diff query or cancellation ran before a comparison was opened.
+    NoDiffSession,
     /// `Query::QuickView` (or a quick-view command) ran while quick-view
     /// mode is disabled — distinct from [`Self::NoViewerSession`] (enabled
     /// but no preview file, e.g. directory cursor).
@@ -7246,6 +7271,10 @@ pub struct ApiError {
 /// this struct ever constructed one (independent-review fix-round finding).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct PublicApiSurface {
+    pub compare_files_args: CompareFilesArgs,
+    pub sync_start_args: SyncStartArgs,
+    pub sync_set_action_args: SyncSetActionArgs,
+    pub sync_apply_args: SyncApplyArgs,
     pub favorites_interchange: FavoritesInterchangeContracts,
     pub project_places_contracts: ProjectPlacesContracts,
     pub query_result_project_places: QueryResult,
@@ -8406,6 +8435,10 @@ mod tests {
             error: None,
         };
         let surface = PublicApiSurface {
+            compare_files_args: CompareFilesArgs::default(),
+            sync_start_args: SyncStartArgs::default(),
+            sync_set_action_args: SyncSetActionArgs { relative_path: "a.txt".into(), action: SyncAction::Skip },
+            sync_apply_args: SyncApplyArgs { plan_digest: "reviewed".into() },
             favorites_interchange: FavoritesInterchangeContracts {
                 preview: FavoritesImportPreviewArgs {
                     source: FavoritesImportSource::TotalCommander,

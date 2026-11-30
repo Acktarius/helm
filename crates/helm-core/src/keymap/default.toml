@@ -50,6 +50,10 @@ chord = "Ctrl+U"
 command = "panel.swap"
 
 [[binding]]
+chord = "Shift+F2"
+command = "panel.compare_dirs"
+
+[[binding]]
 chord = "Alt+F1"
 command = "panel.drive_menu"
 args = { pane = "left" }

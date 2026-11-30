@@ -23,6 +23,14 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 pub struct NoArgs;
 
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CompareDirsArgs {
+    /// Treat modification times at most this many seconds apart as equal.
+    #[serde(default)]
+    pub timestamp_tolerance_secs: u64,
+}
+
 /// A single filter/select pattern string, shared by every Phase-2A command
 /// that takes one (`nav.quick_filter`, `select.pattern`,
 /// `select.pattern_deselect`).

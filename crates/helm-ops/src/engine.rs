@@ -1041,7 +1041,10 @@ impl JobUndoFacts {
     }
 }
 
+type ReviewedItem = Arc<dyn Fn(&crate::ItemContext<'_>) -> Executed + Send + Sync>;
+
 struct JobRecord {
+    reviewed: Option<ReviewedItem>,
     pending_failures: BTreeMap<FailureIdentity, PendingFailure>,
     needs_scan: bool,
     spec: Arc<JobSpec>,
@@ -2046,6 +2049,7 @@ impl JobRecord {
             JobState::Failed
         };
         Self {
+            reviewed: None,
             pending_failures: job.pending_failures.clone(),
             needs_scan: job.deferred_scan,
             spec: Arc::new(JobSpec {
@@ -2593,6 +2597,10 @@ fn set_finalizing(shared: &Arc<Shared>, id: u64, value: bool) {
 }
 
 fn arm_terminal_job(shared: &Arc<Shared>, id: u64) {
+    let review = lock(&shared.jobs)
+        .get_mut(&id)
+        .and_then(|record| record.reviewed.take());
+    drop(review);
     let Some(candidate) = terminal_candidate(shared, id) else {
         return;
     };
@@ -2662,6 +2670,7 @@ fn reverse_job_record(
     awaiting_resume: bool,
 ) -> JobRecord {
     JobRecord {
+        reviewed: None,
         needs_scan: false,
         spec: Arc::new(
             JobSpec::new(
@@ -3662,7 +3671,7 @@ impl Engine {
     /// [`OpsError::InvalidRequest`] if the request cannot mean anything. The
     /// job is not queued and nothing was touched.
     pub fn submit(&self, spec: JobSpec) -> Result<JobId> {
-        self.submit_inner(spec, false, None)
+        self.submit_inner(spec, false, None, None)
     }
 
     /// Accept explicit copy/move/delete/trash or mkdir intent without probing storage.
@@ -3719,7 +3728,23 @@ impl Engine {
                 message: "prepared request belongs to another engine".into(),
             });
         }
-        self.submit_inner(prepared.spec, true, Some((prepared.id, prepared.encoded)))
+        self.submit_inner(
+            prepared.spec,
+            true,
+            Some((prepared.id, prepared.encoded)),
+            None,
+        )
+    }
+
+    /// Queue one exactly reviewed item. The provider-bound execution context
+    /// is live-session evidence, so recovery requires a fresh sync review.
+    pub fn submit_reviewed(
+        &self,
+        spec: JobSpec,
+        item: PlanItem,
+        run: impl Fn(&crate::ItemContext<'_>) -> Executed + Send + Sync + 'static,
+    ) -> Result<JobId> {
+        self.submit_inner(spec, false, None, Some((item, Arc::new(run))))
     }
 
     fn submit_inner(
@@ -3727,8 +3752,9 @@ impl Engine {
         spec: JobSpec,
         needs_scan: bool,
         prepared: Option<(JobId, crate::journal::PreparedSubmissionRecord)>,
+        reviewed: Option<(PlanItem, ReviewedItem)>,
     ) -> Result<JobId> {
-        if prepared.is_none() {
+        if prepared.is_none() && reviewed.is_none() {
             if let JobRequest::CopyTo { target, .. } | JobRequest::MoveTo { target, .. } =
                 &spec.request
             {
@@ -3736,7 +3762,10 @@ impl Engine {
             }
         }
         let _submission = lock(&self.shared.submission_lock);
-        let plan = if needs_scan {
+        let (reviewed_plan, reviewed) = reviewed.unzip();
+        let plan = if let Some(item) = reviewed_plan {
+            crate::Plan::new(vec![item], Vec::new())
+        } else if needs_scan {
             crate::Plan::default()
         } else {
             crate::plan::scan(&*self.shared.provider, &spec)?
@@ -3747,6 +3776,7 @@ impl Engine {
         );
 
         let record = JobRecord {
+            reviewed,
             pending_failures: scan_pending_failures(&plan, spec.error_policy),
             needs_scan,
             progress: Progress {
@@ -3818,6 +3848,9 @@ impl Engine {
             }
             if needs_scan {
                 return journal.submitted_deferred(JobId::new(id), &record.spec, None);
+            }
+            if record.reviewed.is_some() {
+                return journal.submitted_reviewed(JobId::new(id), &record.spec, &record.items);
             }
             if plan.scan_errors().is_empty() {
                 return journal.submitted(
@@ -5918,7 +5951,16 @@ fn run_item(
     } else {
         None
     };
-    let mut outcome = if is_pack_member {
+    let reviewed = lock(&shared.jobs)
+        .get(&id)
+        .and_then(|record| record.reviewed.clone());
+    let mut outcome = if let Some(run) = reviewed {
+        if ctx.control.state() == ControlState::Run {
+            run(&ctx)
+        } else {
+            Executed::Interrupted
+        }
+    } else if is_pack_member {
         // `record.finalizing` is set from inside `sink` above, the moment its
         // cumulative total reaches every member's summed bytes — the real
         // boundary between "still reading" and the archive encode-and-publish,

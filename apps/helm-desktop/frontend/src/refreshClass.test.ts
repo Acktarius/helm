@@ -6,6 +6,11 @@ import { describe, expect, it } from "vitest";
 import { isCursorOrSelectionOnly, paneChromeIdentity, reordersActiveWindow } from "./refreshClass";
 
 describe("workspace refresh class", () => {
+  it("refreshes both active tab windows after Compare Directories", () => {
+    const shell = readFileSync(join(__dirname, "main.tsx"), "utf8");
+    expect(shell).toMatch(/if \(id === "panel\.compare_dirs"\) \{[\s\S]*?setStale\(ws\.left\.active_tab,[^\n]*\);\s*setStale\(ws\.right\.active_tab,/);
+  });
+
   it("treats cursor and selection chords as light refreshes", () => {
     expect(isCursorOrSelectionOnly("cursor.down")).toBe(true);
     expect(isCursorOrSelectionOnly("cursor.page_up")).toBe(true);
