@@ -176,8 +176,21 @@ fn cli_6_4_folder_retry_reports_denial_then_recovers_exact_remote_bytes_without_
     let original = cli.snapshot().expect("settled initial folder denial");
     cli.send("query-api \"Locations\"");
     let original_locations = cli.snapshot().expect("actual locations");
-    cli.send("query-api \"Workspace\"");
-    let original_panes = cli.snapshot().expect("actual pane routes");
+    // The connection attempt can settle before the pane's own listing. Capture
+    // the unavailable route before testing what the later probes leave alone.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let original_panes = loop {
+        cli.send("wait");
+        cli.send("query-api \"Workspace\"");
+        let panes = cli.snapshot().expect("actual pane routes");
+        if panes["Workspace"]["left"]["tabs"][0]["route"]["kind"] == "unavailable" {
+            break panes;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "initial denied listing must settle before retry: {panes}"
+        );
+    };
     cli.send("exec connections.attempt.retry_listing {\"attempt\":695}");
     cli.send("query connection-attempt 695");
     let denied_again = cli.snapshot().expect("settled retry denial");
