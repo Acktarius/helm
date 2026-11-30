@@ -169,7 +169,7 @@ fn render_page(data: Vec<u8>, number: u32) -> Snapshot {
     };
     let Some(page) = number
         .checked_sub(1)
-        .and_then(|index| pdf.pages().iter().nth(index as usize))
+        .and_then(|index| pdf.pages().get(index as usize))
     else {
         return Snapshot::Fallback {
             page: number,
