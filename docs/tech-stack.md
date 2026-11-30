@@ -37,7 +37,7 @@
 | Frontend API | `helm-api` | Commands, queries, events — no internal crate deps |
 | Test harness | `helm-testkit` | FakeVfs, fixtures (`toml`), fault injection |
 | Property tests | `proptest` | Where present (e.g. core, vfs) |
-| Pattern matching | `regex` 1.13 | Find name patterns only (`helm-core`); names, not content — ADR-0073 |
+| Pattern matching | `regex` 1.13 | Find name patterns (ADR-0073) and opt-in single-line viewer search with compile and line limits (`helm-core`) |
 | Content digests | `blake3` 1.8 | Fixed-size local VFS mutation proofs, collision-safe private undo-backup names, favorites-import source/connection snapshot digests and exact favorite target guards |
 | Favorite state event nonces | Workspace `rand` 0.10 `SysRng` | Fallible secure OS entropy; recording drops an update on entropy failure |
 | FS watching (planned) | `notify` | Debounced per-pane subscriptions |

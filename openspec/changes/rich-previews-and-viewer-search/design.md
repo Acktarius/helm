@@ -17,7 +17,8 @@ See `proposal.md` — Why and `docs/roadmap.md` R3. Helm's `ViewerSession` strea
 ## Decisions
 
 1. **Regex search reuses `regex` crate with explicit DFA/size limits and single-line streaming.**
-   - *Rationale:* `regex` guarantees linear-time matching (no catastrophic backtracking / ReDoS) and is already approved in ADR-0073. Invalid regexes fail argument validation cleanly naming the syntax error; searches stay chunked and cancellable per ADR-0080.
+   - *Rationale:* Each `regex` match takes linear time in the input for a fixed pattern. The line limit bounds the input when enumerating matches. Invalid patterns fail validation before a worker starts. Searches stay chunked and cancellable per ADR-0080.
+   - *Limits:* Patterns are limited to 4 KiB and the compiled pattern and DFA cache each have a 256 KiB limit. A physical line can span multiple reads. Regex search skips lines over 128 KiB and continues from the next line. Navigation uses non-overlapping matches with non-empty byte ranges. Literal search retains its existing comparison and overlap behavior.
 
 2. **Markdown renders from a structured, sanitized core representation — never raw untrusted HTML.**
    - *Rationale:* Core parses Markdown (up to a bounded size cap, e.g., 4 MiB; larger `.md` files fall back to streaming `Text` with an informational banner) into typed safe blocks (headings, paragraphs, lists, fenced code, tables, links) stripping raw HTML/scripts and disallowing automatic remote URL fetches. Both desktop and TUI consume the same typed block model (P2).

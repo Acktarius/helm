@@ -1889,6 +1889,13 @@ expression: rendered
           ]
         },
         {
+          "description": "A viewer regular expression is invalid or exceeds compilation limits.",
+          "type": "string",
+          "enum": [
+            "InvalidViewerRegex"
+          ]
+        },
+        {
           "description": "The operating system refused to start the search worker.",
           "type": "string",
           "enum": [
@@ -23133,7 +23140,7 @@ expression: rendered
       }
     },
     "ViewMatchSpan": {
-      "description": "One literal match within a returned text line. Byte positions are local to that line's decoded UTF-8 bytes.",
+      "description": "One match within a returned text line. Byte positions are local to that line's decoded UTF-8 bytes.",
       "type": "object",
       "required": [
         "active",
@@ -23324,6 +23331,11 @@ expression: rendered
         "needle": {
           "type": "string"
         },
+        "regex": {
+          "description": "Interpret the needle as a regular expression.",
+          "default": false,
+          "type": "boolean"
+        },
         "target": {
           "default": "view",
           "allOf": [
@@ -23335,7 +23347,7 @@ expression: rendered
       }
     },
     "ViewSearchCriteria": {
-      "description": "Literal and comparison mode retained by one viewer search.",
+      "description": "Pattern and comparison mode retained by one viewer search.",
       "type": "object",
       "required": [
         "match_case",
@@ -23347,6 +23359,10 @@ expression: rendered
         },
         "needle": {
           "type": "string"
+        },
+        "regex": {
+          "default": false,
+          "type": "boolean"
         }
       }
     },
@@ -23611,7 +23627,7 @@ expression: rendered
           }
         },
         "match_spans": {
-          "description": "Literal matches only for lines present in this returned window.",
+          "description": "Matches only for lines present in this returned window.",
           "default": [],
           "type": "array",
           "items": {

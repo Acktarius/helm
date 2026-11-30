@@ -1187,6 +1187,15 @@ pub enum Commands {
         /// Maximum number of text lines or hex rows to print.
         #[arg(long, default_value_t = 50)]
         len: u32,
+        /// Find text starting at the window offset and display the match.
+        #[arg(long)]
+        search: Option<String>,
+        /// Interpret --search as a single-line regular expression.
+        #[arg(long, requires = "search")]
+        regex: bool,
+        /// Match letter case in --search.
+        #[arg(long, requires = "search")]
+        case_sensitive: bool,
     },
     /// Open a local file using VISUAL, then EDITOR, then the platform default.
     ///
@@ -2179,8 +2188,18 @@ fn run_main_inner() -> Result<(), CliError> {
             mode,
             offset,
             len,
+            search,
+            regex,
+            case_sensitive,
         } => {
-            let out = run_view(&path, mode, offset, len)?;
+            let search = search.map(|needle| helm_api::ViewSearchArgs {
+                target: helm_api::ViewTarget::View,
+                needle,
+                match_case: case_sensitive,
+                regex,
+                anchor_line: Some(offset),
+            });
+            let out = run_view_with_search(&path, mode, offset, len, search)?;
             print!("{out}");
             Ok(())
         }
@@ -4068,6 +4087,16 @@ pub fn run_view(
     offset: u64,
     len: u32,
 ) -> Result<String, CliError> {
+    run_view_with_search(path, mode, offset, len, None)
+}
+
+fn run_view_with_search(
+    path: &Path,
+    mode: Option<CliViewMode>,
+    offset: u64,
+    len: u32,
+    search: Option<helm_api::ViewSearchArgs>,
+) -> Result<String, CliError> {
     let file_vpath = canonicalize_to_vpath(path)?;
     let parent = path
         .parent()
@@ -4088,6 +4117,26 @@ pub fn run_view(
         },
     )
     .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+    let offset = if let Some(search) = search {
+        let args = serde_json::to_value(search).map_err(|e| CliError::Msg(e.to_string()))?;
+        handle_command(
+            &mut ws,
+            &ctx.registry,
+            Command::Execute {
+                binding_chord: None,
+                id: "view.search".into(),
+                args,
+            },
+        )
+        .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+        wait_viewer_searches_ready(&ws)?;
+        ws.viewer_session()
+            .and_then(|session| session.search_state())
+            .and_then(|state| state.active_match)
+            .map_or(offset, |found| found.line)
+    } else {
+        offset
+    };
     format_active_view(&mut ws, &ctx, offset, len)
 }
 
@@ -4469,8 +4518,13 @@ fn format_view_search(search: &ViewSearchState) -> Result<String, CliError> {
     let needle = serde_json::to_string(&search.criteria.needle).map_err(|error| {
         CliError::Msg(format!("failed to format viewer search needle: {error}"))
     })?;
+    let regex = if search.criteria.regex {
+        " regex=true"
+    } else {
+        ""
+    };
     let mut out = format!(
-        "viewer_search: generation={} phase={} bytes_scanned={} total_bytes={} direction={} match_case={} wrapped={} needle={}\n",
+        "viewer_search: generation={} phase={} bytes_scanned={} total_bytes={} direction={} match_case={} wrapped={}{regex} needle={}\n",
         search.generation,
         view_search_phase_name(search.phase),
         search.bytes_scanned,
@@ -13815,6 +13869,7 @@ mod tests {
                 criteria: ViewSearchCriteria {
                     needle: "hit".into(),
                     match_case: true,
+                    regex: false,
                 },
                 direction: ViewSearchDirection::Backward,
                 phase: ViewSearchPhase::Found,
@@ -13867,6 +13922,7 @@ mod tests {
             criteria: ViewSearchCriteria {
                 needle: "hit".into(),
                 match_case: true,
+                regex: false,
             },
             direction: ViewSearchDirection::Forward,
             phase: ViewSearchPhase::Failed,

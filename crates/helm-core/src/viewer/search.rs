@@ -1,18 +1,24 @@
-//! Bounded background literal search shared by full viewer and quick view.
+//! Bounded background search shared by full viewer and quick view.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use helm_vfs::{VPath, VfsProvider};
+use helm_vfs::{ReadHandle, VPath, VfsProvider};
+use regex::bytes::{Regex, RegexBuilder};
 
 use crate::error::{CoreError, Result};
 use crate::find::LiteralFinder;
 
-/// Literal text and comparison choice for one viewer search.
+const MAX_REGEX_PATTERN_BYTES: usize = 4 * 1024;
+const MAX_REGEX_COMPILED_BYTES: usize = 256 * 1024;
+pub(super) const MAX_REGEX_LINE_BYTES: usize = 128 * 1024;
+
+/// Pattern and comparison choices for one viewer search.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchCriteria {
     pub needle: String,
     pub match_case: bool,
+    pub regex: bool,
 }
 
 /// Direction used to choose one eligible match.
@@ -75,12 +81,14 @@ pub(super) struct SearchRequest {
     pub direction: SearchDirection,
     pub anchor: SearchAnchor,
     pub wrap: bool,
+    pub content_start: u64,
 }
 
 /// Cancellation and snapshot handle for one background scan.
 pub(super) struct SearchController {
     validity: Arc<SearchValidity>,
     state: Arc<Mutex<SearchState>>,
+    regex: Option<Regex>,
 }
 
 struct SearchValidity {
@@ -111,7 +119,7 @@ impl SearchController {
         generation: u64,
         request: SearchRequest,
     ) -> Result<Self> {
-        validate_criteria(&request.criteria)?;
+        let regex = compile_criteria(&request.criteria)?;
         let state = Arc::new(Mutex::new(SearchState {
             generation,
             criteria: request.criteria.clone(),
@@ -131,6 +139,7 @@ impl SearchController {
         });
         let worker_state = Arc::clone(&state);
         let worker_validity = Arc::clone(&validity);
+        let worker_regex = regex.clone();
         std::thread::Builder::new()
             .name("helm-viewer-search".to_owned())
             .spawn(move || {
@@ -139,6 +148,7 @@ impl SearchController {
                     path,
                     chunk_size.max(1),
                     request,
+                    worker_regex.as_ref(),
                     &worker_validity,
                     &worker_state,
                 );
@@ -146,11 +156,19 @@ impl SearchController {
             .map_err(|error| CoreError::ViewerSearchWorkerStart {
                 reason: error.to_string(),
             })?;
-        Ok(Self { validity, state })
+        Ok(Self {
+            validity,
+            state,
+            regex,
+        })
     }
 
     pub(super) fn snapshot(&self) -> SearchState {
         lock_or_recover(&self.state).clone()
+    }
+
+    pub(super) fn regex(&self) -> Option<&Regex> {
+        self.regex.as_ref()
     }
 
     pub(super) fn cancel(&self) {
@@ -164,7 +182,27 @@ impl Drop for SearchController {
     }
 }
 
-pub(super) fn validate_criteria(criteria: &SearchCriteria) -> Result<()> {
+fn compile_criteria(criteria: &SearchCriteria) -> Result<Option<Regex>> {
+    if criteria.regex {
+        let pattern = &criteria.needle;
+        let refuse = |reason| CoreError::InvalidViewerRegex { reason };
+        if pattern.is_empty() || pattern.contains(['\n', '\r']) {
+            return Err(refuse("enter a non-empty, single-line pattern".to_owned()));
+        }
+        if pattern.len() > MAX_REGEX_PATTERN_BYTES {
+            return Err(refuse(format!(
+                "the pattern exceeds {MAX_REGEX_PATTERN_BYTES} bytes"
+            )));
+        }
+        return RegexBuilder::new(pattern)
+            .case_insensitive(!criteria.match_case)
+            .nest_limit(64)
+            .size_limit(MAX_REGEX_COMPILED_BYTES)
+            .dfa_size_limit(MAX_REGEX_COMPILED_BYTES)
+            .build()
+            .map(Some)
+            .map_err(|error| refuse(error.to_string()));
+    }
     if criteria.needle.is_empty() {
         return Err(CoreError::InvalidViewerSearchNeedle {
             reason: "the literal must not be empty".to_owned(),
@@ -175,7 +213,7 @@ pub(super) fn validate_criteria(criteria: &SearchCriteria) -> Result<()> {
             reason: "multiline literals are not supported".to_owned(),
         });
     }
-    Ok(())
+    Ok(None)
 }
 
 fn run_worker(
@@ -183,9 +221,13 @@ fn run_worker(
     path: VPath,
     chunk_size: usize,
     request: SearchRequest,
+    regex: Option<&Regex>,
     validity: &SearchValidity,
     shared: &Mutex<SearchState>,
 ) {
+    if validity.obsolete() {
+        return;
+    }
     let mut handle = match provider.read(&path) {
         Ok(handle) => handle,
         Err(error) => {
@@ -193,6 +235,10 @@ fn run_worker(
             return;
         }
     };
+    if let Some(regex) = regex {
+        run_regex(handle, chunk_size, &request, regex, validity, shared);
+        return;
+    }
     let needle = request.criteria.needle.as_bytes();
     let finder = LiteralFinder::new(needle, request.criteria.match_case);
     let overlap = needle.len().saturating_sub(1);
@@ -264,6 +310,107 @@ fn run_worker(
         (carry_line, carry_column) = advance_position(carry_line, carry_column, &window[..removed]);
         carry.clear();
         carry.extend_from_slice(&window[removed..]);
+    }
+}
+
+fn run_regex(
+    mut handle: ReadHandle,
+    chunk_size: usize,
+    request: &SearchRequest,
+    regex: &Regex,
+    validity: &SearchValidity,
+    shared: &Mutex<SearchState>,
+) {
+    let mut candidate = None;
+    let mut visit_line = |body: &[u8], start: u64, line: u64| {
+        let past_anchor = match request.anchor {
+            SearchAnchor::Byte(anchor) => start.saturating_add(body.len() as u64) >= anchor,
+            SearchAnchor::Line(anchor) => line >= anchor,
+        };
+        if request.wrap || request.direction == SearchDirection::Backward || past_anchor {
+            // Each find is linear in its input. The haystack is a complete,
+            // capped line, including when it arrived in several VFS reads.
+            for found in regex.find_iter(body) {
+                if validity.obsolete() {
+                    return true;
+                }
+                if found.is_empty() {
+                    continue;
+                }
+                let byte_column = found.start() as u64;
+                let found = SearchMatch {
+                    byte_start: start + byte_column,
+                    byte_end: start + found.end() as u64,
+                    line,
+                    byte_column,
+                };
+                if choose_match(request, found, &mut candidate, shared, validity) {
+                    return true;
+                }
+            }
+        }
+        if request.direction == SearchDirection::Backward
+            && past_anchor
+            && (!request.wrap || candidate.as_ref().is_some_and(|(_, wrapped)| !wrapped))
+        {
+            land_candidate(shared, candidate.take(), validity);
+            return true;
+        }
+        false
+    };
+    let mut buffer = vec![0; chunk_size];
+    let mut body = Vec::new();
+    let mut line = 0;
+    let mut line_start = request.content_start;
+    let mut scanned = 0u64;
+    let mut line_bytes = 0u64;
+    while !validity.obsolete() {
+        let n = match handle.read(&mut buffer) {
+            Ok(n) => n,
+            Err(error) => {
+                land_failure(shared, error.into(), validity);
+                return;
+            }
+        };
+        if validity.obsolete() {
+            return;
+        }
+        if n == 0 {
+            if line_bytes > 0
+                && line_bytes <= MAX_REGEX_LINE_BYTES as u64
+                && visit_line(&body, line_start, line)
+            {
+                return;
+            }
+            land_candidate(shared, candidate, validity);
+            return;
+        }
+        let prefix = request.content_start.saturating_sub(scanned);
+        scanned += n as u64;
+        publish_progress(shared, scanned, validity);
+        for part in buffer[(prefix as usize).min(n)..n].split_inclusive(|&b| b == b'\n') {
+            if validity.obsolete() {
+                return;
+            }
+            let fragment = part.strip_suffix(b"\n").unwrap_or(part);
+            line_bytes += fragment.len() as u64;
+            // Keep one extra byte for a possible CRLF terminator.
+            if line_bytes <= MAX_REGEX_LINE_BYTES as u64 + 1 {
+                body.extend_from_slice(fragment);
+            }
+            if fragment.len() != part.len() {
+                if line_bytes <= MAX_REGEX_LINE_BYTES as u64 + 1 {
+                    let text = body.strip_suffix(b"\r").unwrap_or(&body);
+                    if text.len() <= MAX_REGEX_LINE_BYTES && visit_line(text, line_start, line) {
+                        return;
+                    }
+                }
+                line_start += line_bytes + 1;
+                line += 1;
+                line_bytes = 0;
+                body.clear();
+            }
+        }
     }
 }
 

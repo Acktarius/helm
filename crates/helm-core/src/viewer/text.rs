@@ -1,9 +1,11 @@
 //! Windowed text reads with a sparse line-offset index (re-open + skip).
 
+use regex::bytes::Regex;
+
 use crate::error::Result;
 use crate::find::LiteralFinder;
 
-use super::search::{SearchCriteria, SearchMatch};
+use super::search::{SearchCriteria, SearchMatch, MAX_REGEX_LINE_BYTES};
 use super::session::{DetectedEncoding, ViewerSession};
 use super::syntax::SyntaxSpan;
 
@@ -26,7 +28,7 @@ pub struct TextLine {
     pub text: String,
 }
 
-/// One literal occurrence within a returned line. Byte positions are local
+/// One match within a returned line. Byte positions are local
 /// to that line's decoded UTF-8 bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MatchSpan {
@@ -42,7 +44,7 @@ pub struct TextWindow {
     pub lines: Vec<TextLine>,
     /// Best-effort syntax spans over the concatenated window text (optional).
     pub spans: Vec<SyntaxSpan>,
-    /// Literal spans only for lines in this window.
+    /// Match spans only for lines in this window.
     pub match_spans: Vec<MatchSpan>,
     /// True when no further lines exist past this window.
     pub exhausted: bool,
@@ -82,6 +84,7 @@ pub(super) fn query_window(
     session: &mut ViewerSession,
     offset: u64,
     len: u32,
+    regex_search: Option<(&Regex, Option<&SearchMatch>)>,
 ) -> Result<TextWindow> {
     if len == 0 {
         let indexed_lines = indexed_real_lines(session);
@@ -134,6 +137,7 @@ pub(super) fn query_window(
     let bytes = read_exact_bounded(session, &mut handle, need)?;
 
     let mut lines = Vec::new();
+    let mut match_spans = Vec::new();
     let mut cursor = 0usize;
     let mut line_no = offset;
     let mut lossy = matches!(session.encoding(), Some(DetectedEncoding::Utf8Lossy));
@@ -162,11 +166,26 @@ pub(super) fn query_window(
         if was_lossy {
             lossy = true;
         }
-        lines.push(TextLine {
+        let line = TextLine {
             line_index: line_no,
             byte_offset: start_byte + cursor as u64,
             text,
-        });
+        };
+        if let Some((regex, active)) = regex_search {
+            if (rel.is_some() || start_byte + next as u64 >= session.file_size())
+                && line_bytes.len() <= MAX_REGEX_LINE_BYTES
+            {
+                append_regex_spans(
+                    &mut match_spans,
+                    regex,
+                    &line,
+                    line_bytes,
+                    was_lossy,
+                    active,
+                );
+            }
+        }
+        lines.push(line);
         line_no += 1;
         cursor = next;
         if rel.is_none() {
@@ -185,10 +204,61 @@ pub(super) fn query_window(
     Ok(TextWindow {
         lines,
         spans: Vec::new(),
-        match_spans: Vec::new(),
+        match_spans,
         exhausted,
         indexed_lines,
     })
+}
+
+fn append_regex_spans(
+    spans: &mut Vec<MatchSpan>,
+    regex: &Regex,
+    line: &TextLine,
+    raw: &[u8],
+    lossy: bool,
+    active: Option<&SearchMatch>,
+) {
+    const MAX_WINDOW_SPANS: usize = 4096;
+    let make_span = |start, end| {
+        let offset = |byte| {
+            if lossy {
+                String::from_utf8_lossy(&raw[..byte]).len()
+            } else {
+                byte
+            }
+        };
+        let byte_start = offset(start);
+        let byte_end = offset(end);
+        line.text
+            .get(byte_start..byte_end)
+            .filter(|text| !text.is_empty())?;
+        Some(MatchSpan {
+            line_index: line.line_index,
+            byte_start: byte_start as u64,
+            byte_end: byte_end as u64,
+            active: active.is_some_and(|matched| {
+                matched.byte_start == line.byte_offset + start as u64
+                    && matched.byte_end == line.byte_offset + end as u64
+            }),
+        })
+    };
+    let first = spans.len();
+    spans.extend(
+        regex
+            .find_iter(raw)
+            .filter(|found| !found.is_empty())
+            .take(MAX_WINDOW_SPANS.saturating_sub(first))
+            .filter_map(|found| make_span(found.start(), found.end())),
+    );
+    if let Some(matched) = active.filter(|matched| matched.line == line.line_index) {
+        let start = matched.byte_start.saturating_sub(line.byte_offset);
+        let end = matched.byte_end.saturating_sub(line.byte_offset);
+        if end <= raw.len() as u64 && !spans[first..].iter().any(|span| span.active) {
+            if let Some(span) = make_span(start as usize, end as usize).filter(|span| span.active) {
+                spans.push(span);
+            }
+        }
+    }
 }
 
 fn decode_line(bytes: &[u8]) -> (String, bool) {

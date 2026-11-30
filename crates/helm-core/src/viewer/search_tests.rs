@@ -35,10 +35,12 @@ fn request(
         criteria: SearchCriteria {
             needle: needle.to_owned(),
             match_case,
+            regex: false,
         },
         direction,
         anchor,
         wrap,
+        content_start: 0,
     }
 }
 
@@ -294,35 +296,62 @@ fn viewer_search_worker_reports_no_match_and_provider_failure() {
 }
 
 #[test]
-fn viewer_search_worker_cancellation_prevents_landing_after_an_inflight_read() {
+fn viewer_regex_worker_cancellation_prevents_landing_after_an_inflight_read() {
     let body = b"needle after cancellation".to_vec();
     let gate = Arc::new(ReadGate::default());
     let provider = Arc::new(SpyProvider::gated(body.clone(), Arc::clone(&gate)));
-    let controller = start(
-        provider,
-        body.len(),
-        body.len(),
-        request(
-            "needle",
-            true,
-            SearchDirection::Forward,
-            SearchAnchor::Byte(0),
-            false,
-        ),
+    let mut regex = request(
+        "n[e]+dle",
+        true,
+        SearchDirection::Forward,
+        SearchAnchor::Byte(0),
+        false,
     );
+    regex.criteria.regex = true;
+    let controller = start(provider, body.len(), body.len(), regex);
 
     gate.wait_until_entered();
     controller.cancel();
     gate.release();
 
-    let deadline = Instant::now() + WAIT;
-    while controller.snapshot().bytes_scanned == 0 && Instant::now() < deadline {
-        thread::yield_now();
-        thread::sleep(Duration::from_millis(1));
-    }
+    gate.wait_until_closed();
     let state = controller.snapshot();
     assert_ne!(state.phase, SearchPhase::Found);
     assert!(state.active_match.is_none());
+}
+
+#[test]
+fn viewer_regex_refusal_reads_nothing_and_preserves_navigation() {
+    let provider = Arc::new(SpyProvider::new(
+        b"one\nsecond ERR-042\n".to_vec(),
+        Arc::new(AtomicUsize::new(0)),
+    ));
+    let mut session = ViewerSession::open(
+        provider.clone(),
+        vp("/file.txt"),
+        ViewerOpenOptions {
+            mode: ViewerMode::Text,
+            ..ViewerOpenOptions::default()
+        },
+    )
+    .expect("open viewer");
+    let navigation = session.goto_line(2).expect("land on line two");
+    let opened = provider.read_opens.load(Ordering::SeqCst);
+    for needle in ["[".to_owned(), "x".repeat(4097), "\\w{99999}".to_owned()] {
+        assert!(matches!(
+            session.start_search(
+                SearchCriteria {
+                    needle,
+                    match_case: false,
+                    regex: true
+                },
+                None
+            ),
+            Err(crate::CoreError::InvalidViewerRegex { .. })
+        ));
+        assert_eq!(provider.read_opens.load(Ordering::SeqCst), opened);
+        assert_eq!(session.navigation_state(), Some(navigation));
+    }
 }
 
 #[test]
@@ -350,6 +379,7 @@ fn viewer_session_search_replacement_and_mode_switch_cancel_obsolete_generations
             SearchCriteria {
                 needle: "old".to_owned(),
                 match_case: true,
+                regex: false,
             },
             Some(0),
         )
@@ -361,6 +391,7 @@ fn viewer_session_search_replacement_and_mode_switch_cancel_obsolete_generations
             SearchCriteria {
                 needle: "new".to_owned(),
                 match_case: true,
+                regex: false,
             },
             Some(0),
         )
@@ -407,6 +438,7 @@ fn viewer_session_search_refuses_bad_input_without_discarding_the_text_window() 
             SearchCriteria {
                 needle: "kept\nwindow".to_owned(),
                 match_case: false,
+                regex: false,
             },
             None,
         )
@@ -427,6 +459,7 @@ fn viewer_session_search_refuses_bad_input_without_discarding_the_text_window() 
             SearchCriteria {
                 needle: "kept".to_owned(),
                 match_case: false,
+                regex: false,
             },
             None,
         )
@@ -467,6 +500,7 @@ fn viewer_session_search_exposes_window_local_overlaps_and_goto_revision() {
             SearchCriteria {
                 needle: "ana".to_owned(),
                 match_case: true,
+                regex: false,
             },
             Some(0),
         )
@@ -648,9 +682,18 @@ impl ReadSource for SpySource {
     }
 }
 
+impl Drop for SpySource {
+    fn drop(&mut self) {
+        if let Some(gate) = &self.gate {
+            lock_or_recover(&gate.state).2 = true;
+            gate.changed.notify_all();
+        }
+    }
+}
+
 #[derive(Default)]
 struct ReadGate {
-    state: Mutex<(bool, bool)>,
+    state: Mutex<(bool, bool, bool)>,
     changed: Condvar,
 }
 
@@ -684,5 +727,13 @@ impl ReadGate {
         let mut state = lock_or_recover(&self.state);
         state.1 = true;
         self.changed.notify_all();
+    }
+
+    fn wait_until_closed(&self) {
+        let (state, _) = self
+            .changed
+            .wait_timeout_while(lock_or_recover(&self.state), WAIT, |state| !state.2)
+            .unwrap_or_else(PoisonError::into_inner);
+        assert!(state.2, "worker did not close the read handle");
     }
 }

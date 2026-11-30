@@ -4366,8 +4366,11 @@ pub struct ViewSearchArgs {
     #[serde(default)]
     pub target: ViewTarget,
     pub needle: String,
-    #[serde(default)]
+    #[serde(default, alias = "case_sensitive")]
     pub match_case: bool,
+    /// Interpret the needle as a regular expression.
+    #[serde(default)]
+    pub regex: bool,
     /// Optional zero-based line from which the initial search starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anchor_line: Option<u64>,
@@ -4435,11 +4438,13 @@ pub struct ViewGotoLineArgs {
     pub line: u64,
 }
 
-/// Literal and comparison mode retained by one viewer search.
+/// Pattern and comparison mode retained by one viewer search.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ViewSearchCriteria {
     pub needle: String,
     pub match_case: bool,
+    #[serde(default)]
+    pub regex: bool,
 }
 
 /// Direction used to choose the active viewer match.
@@ -4526,7 +4531,7 @@ pub struct ViewTextWindow {
     pub lines: Vec<ViewTextLine>,
     /// Best-effort syntax spans over the concatenated window text.
     pub spans: Vec<ViewSyntaxSpan>,
-    /// Literal matches only for lines present in this returned window.
+    /// Matches only for lines present in this returned window.
     #[serde(default)]
     pub match_spans: Vec<ViewMatchSpan>,
     /// True when no further lines exist past this window.
@@ -4538,7 +4543,7 @@ pub struct ViewTextWindow {
     pub indexed_lines: u64,
 }
 
-/// One literal match within a returned text line. Byte positions are local
+/// One match within a returned text line. Byte positions are local
 /// to that line's decoded UTF-8 bytes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ViewMatchSpan {
@@ -7028,6 +7033,8 @@ pub enum ApiErrorKind {
     QuickViewDisabled,
     /// A viewer search literal was empty or contained a line break.
     InvalidViewerSearchNeedle,
+    /// A viewer regular expression is invalid or exceeds compilation limits.
+    InvalidViewerRegex,
     /// The operating system refused to start the search worker.
     ViewerSearchWorkerStart,
     /// Search or goto-line was requested for a non-text viewer mode.
@@ -8901,6 +8908,7 @@ mod tests {
                 target: ViewTarget::QuickView,
                 needle: "hello".into(),
                 match_case: true,
+                regex: false,
                 anchor_line: Some(3),
             },
             view_target_args: ViewTargetArgs {
@@ -9371,6 +9379,7 @@ quick_search: Default::default(),
                     criteria: ViewSearchCriteria {
                         needle: "hello".into(),
                         match_case: false,
+                        regex: false,
                     },
                     direction: ViewSearchDirection::Forward,
                     phase: ViewSearchPhase::Found,

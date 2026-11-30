@@ -682,6 +682,7 @@ mod tests {
             crate::viewer::SearchCriteria {
                 needle: "f3".to_owned(),
                 match_case: true,
+                regex: false,
             },
             None,
         )
@@ -690,6 +691,7 @@ mod tests {
             crate::viewer::SearchCriteria {
                 needle: "quick".to_owned(),
                 match_case: true,
+                regex: false,
             },
             None,
         )
@@ -801,6 +803,7 @@ mod tests {
             crate::viewer::SearchCriteria {
                 needle: "old needle".to_owned(),
                 match_case: true,
+                regex: false,
             },
             None,
         )

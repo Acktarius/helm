@@ -1113,6 +1113,7 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
             let criteria = SearchCriteria {
                 needle: args.needle,
                 match_case: args.match_case,
+                regex: args.regex,
             };
             match args.target {
                 ViewTarget::View => ws.start_view_search(criteria, args.anchor_line),

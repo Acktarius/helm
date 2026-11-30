@@ -1956,6 +1956,7 @@ fn to_api_view_search_state(state: crate::viewer::SearchState) -> helm_api::View
         criteria: helm_api::ViewSearchCriteria {
             needle: state.criteria.needle,
             match_case: state.criteria.match_case,
+            regex: state.criteria.regex,
         },
         direction: match state.direction {
             crate::viewer::SearchDirection::Forward => helm_api::ViewSearchDirection::Forward,
@@ -6112,6 +6113,7 @@ mod dispatch_tests {
                     crate::SearchCriteria {
                         needle: "needle".into(),
                         match_case: false,
+                        regex: false,
                     },
                     None,
                 )

@@ -607,6 +607,9 @@ pub enum CoreError {
         /// Why the literal cannot be searched.
         reason: String,
     },
+    /// A viewer regular expression is invalid or exceeds compilation limits.
+    #[error("invalid viewer regex: {reason}")]
+    InvalidViewerRegex { reason: String },
     /// The operating system refused to start a viewer search thread.
     #[error("viewer search worker could not start: {reason}")]
     ViewerSearchWorkerStart {
@@ -1861,6 +1864,11 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Kind::InvalidViewerSearchNeedle,
             None,
             Some("enter a non-empty, single-line literal"),
+        ),
+        CoreError::InvalidViewerRegex { .. } => (
+            Kind::InvalidViewerRegex,
+            None,
+            Some("enter a valid, bounded regular expression"),
         ),
         CoreError::ViewerSearchWorkerStart { .. } => (
             Kind::ViewerSearchWorkerStart,

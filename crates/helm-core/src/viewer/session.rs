@@ -9,8 +9,8 @@ use crate::error::{CoreError, Result};
 use super::hex::{self, HexWindow};
 use super::image::{self, ImageInfo};
 use super::search::{
-    validate_criteria, NavigationState, SearchAnchor, SearchController, SearchCriteria,
-    SearchDirection, SearchRequest, SearchState,
+    NavigationState, SearchAnchor, SearchController, SearchCriteria, SearchDirection,
+    SearchRequest, SearchState,
 };
 use super::syntax;
 use super::text::{self, TextWindow};
@@ -194,10 +194,19 @@ impl ViewerSession {
         if self.encoding.is_none() {
             self.detect_bom_and_encoding()?;
         }
-        let mut window = text::query_window(self, offset, len)?;
-        window.spans = syntax::spans_for_window(&self.extension, &window.lines);
         let search = self.search_state();
-        if let Some(state) = search.as_ref() {
+        let regex = self
+            .search
+            .as_ref()
+            .and_then(SearchController::regex)
+            .cloned();
+        let active = search
+            .as_ref()
+            .and_then(|state| state.active_match.as_ref());
+        let mut window =
+            text::query_window(self, offset, len, regex.as_ref().map(|r| (r, active)))?;
+        window.spans = syntax::spans_for_window(&self.extension, &window.lines);
+        if let Some(state) = search.as_ref().filter(|state| !state.criteria.regex) {
             window.match_spans = text::match_spans_for_window(
                 &window.lines,
                 &state.criteria,
@@ -219,12 +228,12 @@ impl ViewerSession {
         anchor_line: Option<u64>,
     ) -> Result<()> {
         self.ensure_text_searchable()?;
-        validate_criteria(&criteria)?;
         self.replace_search(SearchRequest {
             criteria,
             direction: SearchDirection::Forward,
             anchor: SearchAnchor::Line(anchor_line.unwrap_or(0)),
             wrap: false,
+            content_start: self.content_start,
         })
     }
 
@@ -238,13 +247,18 @@ impl ViewerSession {
             .active_match
             .as_ref()
             .map_or(SearchAnchor::Byte(0), |found| {
-                SearchAnchor::Byte(found.byte_start.saturating_add(1))
+                SearchAnchor::Byte(if current.criteria.regex {
+                    found.byte_end
+                } else {
+                    found.byte_start.saturating_add(1)
+                })
             });
         self.replace_search(SearchRequest {
             criteria: current.criteria,
             direction: SearchDirection::Forward,
             anchor,
             wrap,
+            content_start: self.content_start,
         })
     }
 
@@ -265,6 +279,7 @@ impl ViewerSession {
             direction: SearchDirection::Backward,
             anchor,
             wrap,
+            content_start: self.content_start,
         })
     }
 
@@ -469,7 +484,7 @@ impl ViewerSession {
     }
 
     fn replace_search(&mut self, request: SearchRequest) -> Result<()> {
-        let revision = self.take_navigation_revision();
+        let revision = self.next_navigation_revision.saturating_add(1);
         let replacement = SearchController::spawn(
             Arc::clone(&self.vfs),
             self.path.clone(),
@@ -478,6 +493,7 @@ impl ViewerSession {
             revision,
             request,
         )?;
+        self.next_navigation_revision = revision;
         self.clear_search();
         self.search = Some(replacement);
         Ok(())

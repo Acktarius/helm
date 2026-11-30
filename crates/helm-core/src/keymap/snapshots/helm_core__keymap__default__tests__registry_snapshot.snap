@@ -13517,6 +13517,11 @@ expression: rendered
         "needle": {
           "type": "string"
         },
+        "regex": {
+          "default": false,
+          "description": "Interpret the needle as a regular expression.",
+          "type": "boolean"
+        },
         "target": {
           "allOf": [
             {

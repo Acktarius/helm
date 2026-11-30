@@ -383,6 +383,40 @@ fn viewer_search_contract_bad_args_and_targets_fail_without_starting_search() {
 }
 
 #[test]
+fn viewer_regex_typed_refusals_preserve_the_landed_match() {
+    let (mut ws, registry) = text_workspace();
+    execute(
+        &mut ws,
+        &registry,
+        "view.search",
+        json!({"needle": "full-hit", "anchor_line": 1}),
+    )
+    .expect("literal search starts on second line");
+    let before = wait_for_phase(&mut ws, &registry, false, ViewSearchPhase::Found);
+
+    for pattern in [
+        "[unclosed".to_owned(),
+        "a".repeat(4097),
+        "\\w{99999}".to_owned(),
+    ] {
+        let error = execute(
+            &mut ws,
+            &registry,
+            "view.search",
+            json!({"needle": pattern, "regex": true}),
+        )
+        .expect_err("unusable regex is refused immediately");
+        assert_eq!(
+            serde_json::to_value(error.kind).expect("error kind"),
+            "InvalidViewerRegex"
+        );
+        let after = query_view(&mut ws, &registry, false);
+        assert_eq!(before.search, after.search);
+        assert_eq!(before.navigation, after.navigation);
+    }
+}
+
+#[test]
 fn viewer_search_contract_quick_search_open_validates_live_text_target() {
     let registry = build_registry().expect("registry builds");
     let mut disabled = workspace(

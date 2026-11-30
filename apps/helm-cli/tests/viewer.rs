@@ -561,6 +561,79 @@ fn viewer_search_cli_default_target_reports_matches_navigation_and_spans() {
 }
 
 #[test]
+fn viewer_regex_crosses_read_chunks_and_lands_outside_first_window() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("regex.txt");
+    let mut input = "err-001\n".repeat(60);
+    let line_start = input.len();
+    let match_start = 64 * 1024 - 2;
+    input.push_str(&"a".repeat(match_start - line_start));
+    input.push_str("ERR-042\n");
+    fs::write(&path, input).expect("regex fixture");
+    let output = helm_cli()
+        .args([
+            "view",
+            "--search",
+            "ERR-[0-9]{3}",
+            "--regex",
+            "--case-sensitive",
+        ])
+        .arg(&path)
+        .output()
+        .expect("run viewer");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains(&format!(
+        "viewer_match: byte_start={match_start} byte_end={} line_zero_based=60 line_one_based=61 byte_column={}",
+        match_start + 7, match_start - line_start
+    )), "{stdout}");
+    assert!(stdout.contains(&format!(
+        "viewer_match_span: line_zero_based=60 line_one_based=61 byte_start={} byte_end={} active=true",
+        match_start - line_start, match_start + 7 - line_start
+    )), "{stdout}");
+}
+
+#[test]
+fn viewer_regex_is_opt_in_and_zero_width_results_do_not_land() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("regex.txt");
+    fs::write(&path, "err-013\nERR-042\nERR-[0-9]{3}\n").expect("regex fixture");
+    let cli_search = |pattern, regex| {
+        let mut command = helm_cli();
+        command.args(["view", "--search", pattern]).arg(&path);
+        if regex {
+            command.arg("--regex");
+        }
+        let output = command.output().expect("run viewer");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).expect("UTF-8 viewer output")
+    };
+    let folded = cli_search("ERR-[0-9]{3}", true);
+    assert!(
+        folded.contains("viewer_match: byte_start=0 byte_end=7 line_zero_based=0"),
+        "{folded}"
+    );
+    let literal = cli_search("ERR-[0-9]{3}", false);
+    assert!(
+        literal.contains("viewer_match: byte_start=16 byte_end=28 line_zero_based=2"),
+        "{literal}"
+    );
+    let empty = cli_search("^", true);
+    assert!(
+        empty.contains("phase=not-found") && !empty.contains("viewer_match:"),
+        "{empty}"
+    );
+}
+
+#[test]
 fn viewer_search_cli_quick_view_reports_no_match_and_targeted_goto() {
     let dir = tempfile::tempdir().expect("tempdir");
     let content = "quick first\nquick second\nquick third\n";

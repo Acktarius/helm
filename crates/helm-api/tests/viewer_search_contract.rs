@@ -17,7 +17,16 @@ fn viewer_search_contract_command_args_default_and_reject_unknown_targets() {
     .expect("omitted search target and match_case use their defaults");
     assert_eq!(search.target, ViewTarget::View);
     assert!(!search.match_case);
+    assert!(!search.regex);
     assert_eq!(search.anchor_line, Some(4));
+
+    let regex_search: ViewSearchArgs = serde_json::from_value(json!({
+        "needle": "ERR-[0-9]{3}",
+        "regex": true,
+        "case_sensitive": true
+    }))
+    .expect("regex and case sensitivity are accepted");
+    assert!(regex_search.regex && regex_search.match_case);
 
     let target: ViewTargetArgs =
         serde_json::from_value(json!({})).expect("omitted target defaults to F3 view");
@@ -73,6 +82,7 @@ fn viewer_search_contract_bounded_result_round_trips_with_typed_state() {
             criteria: ViewSearchCriteria {
                 needle: "needle".into(),
                 match_case: true,
+                regex: false,
             },
             direction: ViewSearchDirection::Backward,
             phase: ViewSearchPhase::Failed,
