@@ -445,6 +445,7 @@ fn viewer_frames(frames: &mut Vec<Value>) {
         kind: ViewerInputKind::Search,
         draft: String::new(),
         match_case: false,
+        regex: false,
         editing: false,
         error: None,
     });

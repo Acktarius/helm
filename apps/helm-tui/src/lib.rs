@@ -44,6 +44,7 @@ mod transfer;
 // Pure viewer pieces are wired into the input/draw loop in the next work groups.
 #[allow(dead_code)]
 mod viewer;
+mod viewer_document;
 mod window;
 
 pub use app::{App, FeedOutcome};

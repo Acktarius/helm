@@ -569,6 +569,10 @@ pub struct App {
     search_rows: std::cell::Cell<u32>,
     palette_size: std::cell::Cell<(u16, u16)>,
     viewer: Option<FullViewerState>,
+    full_document: std::cell::RefCell<crate::viewer_document::DocumentCache>,
+    quick_document: std::cell::RefCell<crate::viewer_document::DocumentCache>,
+    full_raw: bool,
+    quick_raw: Option<helm_api::VPathRepr>,
     quick_view: Option<QuickViewerState>,
     viewer_input: Option<ViewerInput>,
     search: Option<SearchState>,
@@ -733,6 +737,10 @@ impl App {
             search_rows: std::cell::Cell::new(0),
             palette_size: std::cell::Cell::new((80, 24)),
             viewer: None,
+            full_document: Default::default(),
+            quick_document: Default::default(),
+            full_raw: false,
+            quick_raw: None,
             quick_view: None,
             viewer_input: None,
             search: None,
@@ -3014,6 +3022,8 @@ impl App {
     }
 
     fn enter_full_view(&mut self) {
+        self.full_document.get_mut().clear();
+        self.full_raw = false;
         let offsets = ViewerOffsets::default();
         let query = self.query_view(offsets.domain);
         self.viewer = Some(match query {
@@ -3116,6 +3126,38 @@ impl App {
                 && self.dynamic_missing.is_some()
             {
                 return self.prompt_dynamic_missing();
+            }
+            if event.modifiers == KeyModifiers::ALT {
+                let target = helm_api::ViewTarget::QuickView;
+                if let Some(result) = self
+                    .viewer_result(target)
+                    .filter(|r| crate::viewer_document::is_rich(r.path.as_str()))
+                {
+                    let mode = match event.code {
+                        KeyCode::Char('a') => Some("auto"),
+                        KeyCode::Char('t') => Some("text"),
+                        KeyCode::Char('h') => Some("hex"),
+                        _ => None,
+                    };
+                    if let Some(mode) = mode {
+                        let path = result.path.clone();
+                        return match self.dispatch_execute(
+                            "view.set_mode",
+                            serde_json::json!({ "mode": mode, "target": target }),
+                        ) {
+                            Ok(()) => {
+                                self.quick_raw = (mode != "auto").then_some(path);
+                                self.sync_quick_view(ViewerOffsets::default());
+                                self.record_outcome(FeedOutcome::Executed {
+                                    id: "view.set_mode".into(),
+                                })
+                            }
+                            Err(err) => self.record_outcome(FeedOutcome::Failed {
+                                message: format_typed_api_error(&err),
+                            }),
+                        };
+                    }
+                }
             }
             if let Some(outcome) = self.handle_network_key(event) {
                 return outcome;
@@ -5538,7 +5580,18 @@ impl App {
             }
             _ => return None,
         }
-        self.sync_quick_view(proposed);
+        let target = helm_api::ViewTarget::QuickView;
+        if self.viewer_result(target).is_some_and(|r| {
+            r.search.is_none()
+                && self.quick_raw.as_ref() != Some(&r.path)
+                && crate::viewer_document::is_rich(r.path.as_str())
+        }) {
+            if let Some(quick) = self.quick_view.as_mut() {
+                quick.offsets = proposed;
+            }
+        } else {
+            self.sync_quick_view(proposed);
+        }
         Some(FeedOutcome::Ignored)
     }
 
@@ -5626,6 +5679,18 @@ impl App {
             }
             KeyCode::Home => proposed.reset(),
             _ => return FeedOutcome::Ignored,
+        }
+        if !self.full_raw
+            && self
+                .viewer_result(helm_api::ViewTarget::View)
+                .is_some_and(|r| {
+                    r.search.is_none() && crate::viewer_document::is_rich(r.path.as_str())
+                })
+        {
+            if let Some(viewer) = self.viewer.as_mut() {
+                viewer.offsets = proposed;
+            }
+            return FeedOutcome::Ignored;
         }
         self.refresh_full_view(proposed)
     }
@@ -5753,6 +5818,14 @@ impl App {
             input.editing = !input.editing;
             return FeedOutcome::Ignored;
         }
+        if event.code == KeyCode::Char('r')
+            && event.modifiers == KeyModifiers::ALT
+            && input.kind == ViewerInputKind::Search
+        {
+            input.regex = !input.regex;
+            input.error = None;
+            return FeedOutcome::Ignored;
+        }
         if event.code == KeyCode::Char('c') && event.modifiers == KeyModifiers::ALT {
             input.match_case = !input.match_case;
             return FeedOutcome::Ignored;
@@ -5799,7 +5872,7 @@ impl App {
                 let (id, args) = match input.kind {
                     ViewerInputKind::Search => (
                         "view.search",
-                        serde_json::json!({"target": target, "needle": input.draft, "match_case": input.match_case,
+                        serde_json::json!({"target": target, "needle": input.draft, "match_case": input.match_case, "regex": input.regex,
                         "anchor_line": anchor}),
                     ),
                     ViewerInputKind::Line => {
@@ -5933,11 +6006,16 @@ impl App {
     }
 
     fn set_full_view_mode(&mut self, mode: &str) -> FeedOutcome {
-        self.dispatch_and_refresh_view(
+        let outcome = self.dispatch_and_refresh_view(
             "view.set_mode",
             serde_json::json!({ "mode": mode }),
             ViewerOffsets::default(),
-        )
+        );
+        if matches!(outcome, FeedOutcome::Executed { .. }) {
+            self.full_raw = mode != "auto";
+            self.full_document.get_mut().clear();
+        }
+        outcome
     }
 
     fn dispatch_and_refresh_view(
@@ -7917,6 +7995,41 @@ impl App {
         );
     }
 
+    fn document_lines(
+        &self,
+        result: &ViewResult,
+        offsets: ViewerOffsets,
+        area: Rect,
+        target: helm_api::ViewTarget,
+    ) -> Option<Vec<Line<'static>>> {
+        if result.search.is_some()
+            || self
+                .viewer_input
+                .as_ref()
+                .is_some_and(|input| input.target == target)
+        {
+            return None;
+        }
+        let cache = match target {
+            helm_api::ViewTarget::View if !self.full_raw => &self.full_document,
+            helm_api::ViewTarget::QuickView if self.quick_raw.as_ref() != Some(&result.path) => {
+                &self.quick_document
+            }
+            _ => return None,
+        };
+        cache.borrow_mut().lines(
+            result.path.as_str(),
+            target,
+            offsets,
+            area.width,
+            area.height,
+            |query| {
+                self.shell
+                    .with_workspace(|ws, reg, km| handle_query(Some(ws), reg, km, query))
+            },
+        )
+    }
+
     fn draw_viewer_shell(
         &self,
         frame: &mut Frame,
@@ -8015,6 +8128,16 @@ impl App {
                 }
             }
         }
+        if let Some(document) = self.viewer.as_ref().and_then(|state| {
+            self.document_lines(
+                state.last_good.as_ref()?,
+                state.offsets,
+                inner,
+                helm_api::ViewTarget::View,
+            )
+        }) {
+            lines = document;
+        }
         frame.render_widget(Paragraph::new(lines), inner);
         self.draw_viewer_controls(
             frame,
@@ -8041,13 +8164,12 @@ impl App {
         let input = self.viewer_input.as_ref().filter(|i| i.target == target);
         if let Some(input) = input {
             let label = match input.kind {
-                ViewerInputKind::Search => {
-                    if input.match_case {
-                        "Find exact"
-                    } else {
-                        "Find"
-                    }
-                }
+                ViewerInputKind::Search => match (input.regex, input.match_case) {
+                    (true, true) => "Regex exact",
+                    (true, false) => "Regex",
+                    (false, true) => "Find exact",
+                    (false, false) => "Find",
+                },
                 ViewerInputKind::Line => "Line (1-based)",
             };
             frame.render_widget(
@@ -8136,7 +8258,7 @@ impl App {
                 if actions.width < 60 {
                     "Enter Go Tab Keys Esc"
                 } else {
-                    "Enter Go | Tab Actions | Alt+C Exact case | Esc Cancel"
+                    "Enter Go | Alt+R Regex | Alt+C Exact case | Tab Actions | Esc"
                 }
             }
             Some(_) => {
@@ -9618,6 +9740,16 @@ impl App {
                 lines.remove(0);
                 lines.truncate(usize::from(inner.height));
             }
+        }
+        if let Some(document) = self.quick_view.as_ref().and_then(|state| {
+            self.document_lines(
+                self.viewer_result(helm_api::ViewTarget::QuickView)?,
+                state.offsets,
+                inner,
+                helm_api::ViewTarget::QuickView,
+            )
+        }) {
+            lines = document;
         }
         frame.render_widget(Paragraph::new(lines), inner);
     }
@@ -11751,6 +11883,13 @@ impl App {
     fn sync_quick_view(&mut self, offsets: ViewerOffsets) {
         match self.query_quick_view(offsets.domain) {
             Ok(result) => {
+                if self
+                    .viewer_result(helm_api::ViewTarget::QuickView)
+                    .is_none_or(|r| r.path != result.path)
+                {
+                    self.quick_document.get_mut().clear();
+                    self.quick_raw = None;
+                }
                 self.quick_view = Some(QuickViewerState {
                     offsets,
                     content: QuickViewContent::Preview(Box::new(result)),
@@ -11758,6 +11897,8 @@ impl App {
                 self.last_error = None;
             }
             Err(err) if err.kind == helm_api::ApiErrorKind::QuickViewDisabled => {
+                self.quick_document.get_mut().clear();
+                self.quick_raw = None;
                 self.quick_view = None;
                 self.last_error = None;
             }
@@ -22077,6 +22218,63 @@ theme = \"dark\"
             panic!("right cursor must preview beta");
         };
         assert!(beta.path.as_str().ends_with("beta.txt"));
+    }
+
+    #[test]
+    fn rich_viewer_uses_typed_blocks_tables_and_regex_through_terminal() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        use helm_api::ViewSearchPhase;
+        let root = tempfile::tempdir().expect("fixture");
+        std::fs::write(
+            root.path().join("readme.md"),
+            "# Overview\n
+**READY 42**\n",
+        )
+        .expect("Markdown");
+        std::fs::write(root.path().join("data.csv"), "name,status\nwidget,ready\n").expect("CSV");
+        let mut app = open_app(root.path());
+        render_buffer(&mut app, 90, 14);
+        move_active_cursor_to_name(&mut app, "readme.md");
+        app.handle_chord(Chord::from_str("F3").expect("F3"));
+        let rendered = buffer_text(&render_buffer(&mut app, 90, 14));
+        assert!(
+            rendered.contains("Overview") && rendered.contains("READY 42"),
+            "{rendered}"
+        );
+        assert!(!rendered.contains("**READY"), "{rendered}");
+        app.handle_key(KeyEvent::from(KeyCode::Char('t')));
+        assert!(buffer_text(&render_buffer(&mut app, 90, 14)).contains("**READY 42**"));
+        app.handle_key(KeyEvent::from(KeyCode::Char('/')));
+        app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::ALT));
+        for ch in r"READY \d+".chars() {
+            app.handle_key(KeyEvent::from(KeyCode::Char(ch)));
+        }
+        app.handle_key(KeyEvent::from(KeyCode::Enter));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            render_buffer(&mut app, 90, 14);
+            if let Some(search) = app
+                .viewer_result(helm_api::ViewTarget::View)
+                .and_then(|r| r.search.as_ref())
+            {
+                if search.phase != ViewSearchPhase::Searching {
+                    assert_eq!(search.phase, ViewSearchPhase::Found);
+                    assert!(search.criteria.regex);
+                    break;
+                }
+            }
+            assert!(std::time::Instant::now() < deadline, "regex did not settle");
+            std::thread::yield_now();
+        }
+        app.handle_key(KeyEvent::from(KeyCode::Esc));
+        move_active_cursor_to_name(&mut app, "data.csv");
+        app.handle_chord(Chord::from_str("Ctrl+Q").expect("Quick View"));
+        let rendered = buffer_text(&render_buffer(&mut app, 100, 14));
+        assert!(
+            rendered.contains("widget") && rendered.contains("ready"),
+            "{rendered}"
+        );
+        assert!(!rendered.contains("widget,ready"), "{rendered}");
     }
 
     #[test]

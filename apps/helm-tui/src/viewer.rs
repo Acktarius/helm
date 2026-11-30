@@ -77,6 +77,7 @@ pub(crate) struct ViewerInput {
     pub kind: ViewerInputKind,
     pub draft: String,
     pub match_case: bool,
+    pub regex: bool,
     pub editing: bool,
     pub error: Option<String>,
 }
@@ -88,6 +89,7 @@ impl ViewerInput {
             kind,
             draft: String::new(),
             match_case: false,
+            regex: false,
             editing: true,
             error: None,
         }
