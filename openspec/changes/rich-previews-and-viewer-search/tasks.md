@@ -11,6 +11,6 @@
 ## 3. CLI, Desktop, TUI, and docs
 
 - [x] 3.1 Extend `helm-cli view` with `--regex` search and `--mode markdown|table|pdf --page N` flags and integration tests in `cargo test -p helm-cli`.
-- [ ] 3.2 Regenerate desktop API types and implement desktop F3 / Quick View regex toggle, typed Markdown renderer, virtualized CSV grid, and PDF page canvas; verify Vitest tests, contrast gate, row-motion gate, and `vite build`.
+- [x] 3.2 Regenerate desktop API types and implement desktop F3 / Quick View regex toggle, typed Markdown renderer, virtualized CSV grid, and PDF page canvas; verify Vitest tests, contrast gate, row-motion gate, and `vite build`.
 - [ ] 3.3 Implement TUI regex search toggle and Markdown/CSV table rendering in `apps/helm-tui`; verify `cargo test -p helm-tui`.
 - [ ] 3.4 Update `docs/user-guide.md` and `docs/roadmap.md` (R3); verify workspace clippy, `cargo fmt --check`, and non-soak workspace tests pass.

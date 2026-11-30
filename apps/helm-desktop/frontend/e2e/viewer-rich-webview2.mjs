@@ -66,6 +66,8 @@ try {
   const network = [];
   page.on("request", (request) => network.push(request.url()));
   const select = (name) => page.getByTestId("pane-left-rows").locator(`.row[aria-label=${JSON.stringify(name)}]`).click();
+  const viewerBody = page.getByTestId("viewer-scroller");
+  const search = page.getByTestId("viewer-search-input");
   async function open(name) {
     await select(name);
     await page.keyboard.press("F3");
@@ -80,10 +82,9 @@ try {
   await expect(page.getByTestId("viewer-markdown").getByRole("heading", { name: "Rendered fixture" })).toBeVisible();
   await expect(page.getByTestId("viewer-markdown").locator("script,img")).toHaveCount(0);
   await page.getByTestId("viewer-mode-text").click();
-  await expect(page.getByTestId("viewer-scroller")).toContainText("# Rendered fixture");
-  await page.keyboard.press("Control+f");
+  await expect(viewerBody).toContainText("# Rendered fixture");
+  await viewerBody.press("Control+f");
   await page.getByTestId("viewer-search-regex").check();
-  const search = page.getByTestId("viewer-search-input");
   await search.fill("(");
   await search.press("Enter");
   await expect(page.locator('[data-error-kind="InvalidViewerRegex"]')).toBeVisible();
@@ -108,13 +109,14 @@ try {
     return [...canvas.getContext("2d").getImageData(canvas.width / 2, canvas.height / 2, 1, 1).data];
   });
   await expect.poll(center).toEqual([255, 0, 0, 255]);
-  await page.keyboard.press("Control+f");
+  await viewerBody.press("Control+f");
+  await expect(search).toBeVisible();
   await expect(page.getByTestId("viewer-search-regex")).not.toBeChecked();
   const pdfMarker = "%PDF-1.4";
   await search.fill(pdfMarker);
   await search.press("Enter");
-  await expect(page.getByTestId("viewer-scroller")
-    .locator("mark.file-preview__match--active").getByText(pdfMarker, { exact: true })).toBeVisible();
+  await expect(viewerBody.locator("mark.file-preview__match--active")
+    .getByText(pdfMarker, { exact: true })).toBeVisible();
   await page.getByTestId("viewer-mode-auto").click();
   await expect(search).toBeHidden();
   await expect.poll(center).toEqual([255, 0, 0, 255]);
