@@ -189,7 +189,7 @@ fn render_page(data: Vec<u8>, number: u32) -> Snapshot {
         &PixmapSettings {
             x_scale: scale,
             y_scale: scale,
-            ..PixmapSettings::default()
+            bg_color: hayro::vello_cpu::color::palette::css::WHITE,
         },
     );
     let Ok(png) = pixmap.into_png() else {
@@ -458,6 +458,29 @@ mod tests {
                 snapshot.height
             ),
             (2, 2, 200, 160)
+        );
+    }
+
+    #[test]
+    fn viewer_pdf_unpainted_paper_matches_an_opaque_white_page() {
+        // Keep stream lengths and xref offsets intact in both fixture variants.
+        let render = |paint: u8| {
+            let mut pdf = PDF.to_vec();
+            let rectangle = b"1 0 0 rg 0 0 100 80 re f";
+            let start = pdf
+                .windows(rectangle.len())
+                .position(|s| s == rectangle)
+                .unwrap();
+            pdf[start..start + 5].copy_from_slice(b"1 1 1");
+            pdf[start + rectangle.len() - 1] = paint;
+            let Snapshot::Ready { snapshot } = render_page(pdf, 1) else {
+                panic!("expected rendered page")
+            };
+            snapshot.png_base64
+        };
+        assert!(
+            render(b'n') == render(b'f'),
+            "unpainted paper should render white"
         );
     }
 
