@@ -7,7 +7,7 @@ Total Commander's Lister (`F3` / `Ctrl+Q` Quick View) with common plugins gives 
 - **Regex search in `internal-viewer`:** extend the existing bounded, cancellable viewer search (`ADR-0080`) with an explicit `regex: bool` flag (using the `regex` crate already accepted by `ADR-0073`) and `case_sensitive: bool`, enforcing strict pattern compile/size limits and returning match highlight spans on visible text windows.
 - **Rendered Markdown preview (`Markdown` view presentation):** parse bounded Markdown files in core into a safe, sanitized structured AST/block model (no raw script execution or remote image fetching!) so desktop renders clean themed prose/tables/code blocks and TUI renders styled readable blocks, with instant toggle back to raw `Text` / `Hex`.
 - **Windowed CSV / TSV table preview (`Table` view presentation):** sniff delimiter (`,`, `\t`, `;`) and header row from bounded byte windows without loading full multi-GB CSV files, exposing row/column windows (`Query::ViewerTableWindow`) with column alignment and horizontal scroll in desktop, TUI, and CLI.
-- **Bounded PDF page preview (`Pdf` view presentation):** render one bounded page at a time (page count, current page index, page navigation, and bounded raster/text extraction) with strict page-size, memory, and timeout caps, falling back cleanly to the existing document summary card if a PDF is corrupt, encrypted, or unsupported.
+- **Bounded PDF page preview (`Pdf` view presentation):** render one bounded page per request with strict page-size, memory, and timeout caps. Desktop F3 and Quick View scroll through a bounded window with page navigation. Corrupt, encrypted, or unsupported PDFs fall back to the existing document summary card.
 
 ## Capabilities
 

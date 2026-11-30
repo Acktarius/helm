@@ -71,7 +71,8 @@ Corrections to the previous roadmap:
 - **Undo already exists.** R1 now means extending history. Trash reversal is
   conditional, not trivial; see [ADR-0084](adr/0084-global-undo-is-one-durable-operation-slot.md).
 - **R3 adds document presentation.** Markdown and delimited tables use
-  bounded core answers, and desktop PDF preview renders one page at a time.
+  bounded core answers. Desktop PDFs scroll through a three-page window
+  backed by one-page render requests.
 - **LAN discovery, SFTP reconnect-before-restore (Slice 7 / ADR-0091), and SMB share management have
   progressed beyond the old blanket deferrals.** Workspace-refresh recovery (2026-09-19)
   amends that restore to local-first Unavailable remotes; see [ADR-0095](adr/0095-os-assisted-smb-lifecycle-uses-exact-share-identity.md)

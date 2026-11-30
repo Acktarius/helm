@@ -1492,10 +1492,11 @@ in and out with the normal F5/F6 path. `.rar` needs a build with the optional
   - The dialog's automated native tests run on Linux only. On Windows the
     behavior was checked by driving the running app; macOS is not covered.
 - **F3** opens the internal viewer. Desktop shows rendered Markdown, a
-  window of CSV or TSV rows and columns, or one PDF page. Table controls
-  move through rows and columns or jump to a numbered row. PDF controls
-  move to the previous or next page, or jump to a page number. A PDF that
-  cannot be rendered shows its document summary. Use **Text** or **Hex**
+  window of CSV or TSV rows and columns, or a scrolling PDF. Table controls
+  move through rows and columns or jump to a numbered row. In a PDF, scroll
+  in either direction or use the page controls to move or jump. The page
+  indicator follows the viewport. A PDF that cannot be rendered shows its
+  document summary. Use **Text** or **Hex**
   for the original file, and **Auto** to return to the preview.
 - Desktop **Ctrl+F** opens F3 search in text mode. Enable **Regex** to use
   a regular expression on each line. **Match case** controls case sensitivity,
