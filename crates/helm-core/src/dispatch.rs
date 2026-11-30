@@ -1656,6 +1656,34 @@ fn handle_query_core(
                 workspace.quick_view_folder_summary()?,
             ))
         }
+        Query::ViewerDocumentPreview { target, kind } => {
+            use helm_api::{ViewerDocumentKind, ViewerDocumentPreview};
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            let viewer = workspace.document_viewer_mut(target)?;
+            let preview = match kind {
+                ViewerDocumentKind::Markdown => {
+                    ViewerDocumentPreview::Markdown(viewer.query_markdown_preview()?)
+                }
+                ViewerDocumentKind::Pdf => ViewerDocumentPreview::Pdf(viewer.query_pdf_preview()),
+            };
+            Ok(QueryResult::ViewerDocumentPreview(preview))
+        }
+        Query::ViewerTableWindow {
+            target,
+            row_offset,
+            row_len,
+            column_offset,
+            column_len,
+        } => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            let viewer = workspace.document_viewer_mut(target)?;
+            Ok(QueryResult::ViewerTableWindow(viewer.query_table_window(
+                row_offset,
+                row_len,
+                column_offset,
+                column_len,
+            )?))
+        }
         Query::Find { offset, len } => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
             let session = workspace.find_session().ok_or(CoreError::NoFindSession)?;

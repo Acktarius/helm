@@ -12,6 +12,38 @@ use crate::viewer::{
 use super::Workspace;
 
 impl Workspace {
+    /// Whether an existing PDF request still needs to settle.
+    pub fn pdf_preview_pending(&mut self) -> bool {
+        let full = self
+            .viewer_session
+            .as_mut()
+            .is_some_and(ViewerSession::pdf_preview_pending);
+        let quick = self
+            .quick_view_session
+            .as_mut()
+            .is_some_and(ViewerSession::pdf_preview_pending);
+        full || quick
+    }
+
+    pub(crate) fn document_viewer_mut(
+        &mut self,
+        target: helm_api::ViewTarget,
+    ) -> Result<&mut ViewerSession> {
+        let viewer = match target {
+            helm_api::ViewTarget::View => &mut self.viewer_session,
+            helm_api::ViewTarget::QuickView => {
+                if !self.quick_view_enabled() {
+                    return Err(CoreError::QuickViewDisabled);
+                }
+                if self.quick_view_session().is_none() {
+                    self.apply_pending_session_rebinds();
+                }
+                &mut self.quick_view_session
+            }
+        };
+        viewer.as_mut().ok_or(CoreError::NoViewerSession)
+    }
+
     /// Borrow the active viewer session, if any.
     pub fn viewer_session(&self) -> Option<&ViewerSession> {
         self.viewer_session.as_ref()

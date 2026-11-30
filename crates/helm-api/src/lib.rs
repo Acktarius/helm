@@ -545,10 +545,16 @@ pub use favorites_interchange::*;
 mod project_places;
 pub use project_places::*;
 mod routes;
+mod viewer_preview;
 pub use catalogue::{
     CatalogueCapabilities, CatalogueMount, CatalogueProtocol, CatalogueQuery, CatalogueResult,
     CatalogueRow, CatalogueWindow, DiscoveryCompletion, DiscoveryObservation, DiscoveryStatus,
     DiscoveryStatusSnapshot, ObservationState, CATALOGUE_DEFAULT_LEN, CATALOGUE_MAX_LEN,
+};
+pub use viewer_preview::{
+    DocumentPreview, MarkdownAlignment, MarkdownKind, MarkdownNode, MarkdownPreview, PdfPageAction,
+    PdfPageSnapshot, PdfPreviewFallback, PdfPreviewSnapshot, PreviewFallback, TableWindow,
+    ViewPdfPageArgs, ViewerDocumentKind, ViewerDocumentPreview,
 };
 mod dynamic_targets;
 pub use dynamic_targets::{
@@ -1898,6 +1904,21 @@ pub enum Query {
         offset: u64,
         len: u32,
     },
+    /// Structured Markdown or the current bounded PDF page of a viewer.
+    ViewerDocumentPreview {
+        #[serde(default)]
+        target: ViewTarget,
+        kind: ViewerDocumentKind,
+    },
+    /// Logical record and column window over the selected viewer's VFS stream.
+    ViewerTableWindow {
+        #[serde(default)]
+        target: ViewTarget,
+        row_offset: u64,
+        row_len: u32,
+        column_offset: u32,
+        column_len: u32,
+    },
     /// Summary of the folder under the cursor while quick view is on
     /// ([`QueryResult::QuickViewFolder`]): recursive file / subfolder counts
     /// and total bytes from a bounded background walk that restarts when the
@@ -2390,6 +2411,10 @@ pub enum QueryResult {
     /// plus a mode-tagged bounded window. Both queries share this shape so
     /// a frontend can render F3 and Ctrl+Q with one payload type.
     View(ViewResult),
+    /// Answers [`Query::ViewerDocumentPreview`].
+    ViewerDocumentPreview(ViewerDocumentPreview),
+    /// Answers [`Query::ViewerTableWindow`].
+    ViewerTableWindow(DocumentPreview<TableWindow>),
     /// Answers [`Query::QuickViewFolder`].
     QuickViewFolder(QuickViewFolderSummary),
     /// Answers [`Query::Find`] — hit window plus find-results cursor.
@@ -7302,6 +7327,7 @@ pub struct PublicApiSurface {
     pub view_target_args: ViewTargetArgs,
     pub view_search_navigate_args: ViewSearchNavigateArgs,
     pub view_goto_line_args: ViewGotoLineArgs,
+    pub view_pdf_page_args: ViewPdfPageArgs,
     /// Suggestion command arguments and outcomes, so the schema lists them
     /// before any command returns one.
     pub suggestion_contracts: FolderSuggestionContracts,
@@ -8921,6 +8947,10 @@ mod tests {
             view_goto_line_args: ViewGotoLineArgs {
                 target: ViewTarget::QuickView,
                 line: 9,
+            },
+            view_pdf_page_args: ViewPdfPageArgs {
+                target: ViewTarget::QuickView,
+                action: PdfPageAction::Goto { page: 2 },
             },
             suggestion_contracts: FolderSuggestionContracts {
                 forget_args: ForgetSuggestionArgs {

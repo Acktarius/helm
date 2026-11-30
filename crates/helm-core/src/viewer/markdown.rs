@@ -1,75 +1,17 @@
 //! Bounded CommonMark input, represented entirely as data.
 
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag};
-use serde::Serialize;
 
 use crate::error::Result;
 
-use super::{DocumentPreview, PreviewFallback, ViewerSession};
+use super::{
+    DocumentPreview, MarkdownAlignment, MarkdownKind, MarkdownNode, MarkdownPreview,
+    PreviewFallback, ViewerSession,
+};
 
 pub(super) const MAX_MARKDOWN_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_MARKDOWN_EVENTS: usize = 32 * 1024;
 const MAX_MARKDOWN_DEPTH: usize = 48;
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct MarkdownPreview {
-    pub blocks: Vec<MarkdownNode>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct MarkdownNode {
-    #[serde(flatten)]
-    pub kind: MarkdownKind,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub children: Vec<MarkdownNode>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum MarkdownAlignment {
-    None,
-    Left,
-    Center,
-    Right,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(tag = "kind", rename_all = "kebab-case")]
-pub enum MarkdownKind {
-    Heading {
-        level: u8,
-    },
-    Paragraph,
-    BlockQuote,
-    List {
-        start: Option<u64>,
-    },
-    ListItem,
-    CodeBlock {
-        language: Option<String>,
-    },
-    Table {
-        alignments: Vec<MarkdownAlignment>,
-    },
-    TableHead,
-    TableRow,
-    TableCell,
-    Emphasis,
-    Strong,
-    Strikethrough,
-    /// URL for inspection or explicit action by the frontend.
-    Link {
-        url: Option<String>,
-    },
-    Text {
-        text: String,
-    },
-    Code {
-        text: String,
-    },
-    Break,
-    Rule,
-}
 
 pub(super) fn preview(session: &ViewerSession) -> Result<DocumentPreview<MarkdownPreview>> {
     if session.file_size() > MAX_MARKDOWN_BYTES {

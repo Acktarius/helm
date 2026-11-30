@@ -4,11 +4,10 @@ use std::collections::{BTreeMap, HashSet};
 
 use csv_core::{ReadRecordResult, Reader, ReaderBuilder};
 use helm_vfs::ReadHandle;
-use serde::Serialize;
 
 use crate::error::Result;
 
-use super::{DocumentPreview, PreviewFallback, ViewerSession};
+use super::{DocumentPreview, PreviewFallback, TableWindow, ViewerSession};
 
 pub(super) const SNIFF_BYTES: usize = 16 * 1024;
 const MAX_RECORD_BYTES: usize = 256 * 1024;
@@ -17,19 +16,6 @@ const MAX_QUERY_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_WINDOW_ROWS: usize = 128;
 const MAX_WINDOW_COLUMNS: usize = 64;
 const MAX_CHECKPOINTS: usize = 2048;
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct TableWindow {
-    pub delimiter: char,
-    pub row_offset: u64,
-    pub column_offset: u32,
-    pub header: Option<Vec<String>>,
-    pub rows: Vec<Vec<String>>,
-    pub total_columns: u32,
-    /// Lower bound until the input has been exhausted.
-    pub indexed_rows: u64,
-    pub exhausted: bool,
-}
 
 pub(super) struct TablePreview {
     delimiter: u8,

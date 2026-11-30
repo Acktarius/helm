@@ -1,6 +1,9 @@
 //! Binary entry for `helm-cli`.
 
 fn main() {
+    if let Some(code) = helm_core::run_pdf_worker_if_requested() {
+        std::process::exit(code);
+    }
     if let Err(err) = helm_cli::run_main() {
         eprintln!("{err}");
         std::process::exit(err.exit_code());

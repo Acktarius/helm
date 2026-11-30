@@ -14,8 +14,11 @@ boundary that can stop decoding and rendering when the selected file changes.
 Use [Hayro](https://github.com/LaurenzV/hayro), an MIT or Apache-2.0 licensed
 Rust CPU renderer. Use its embedded fonts and CMaps, with no V8, shell tools,
 renderer downloads, or machine font lookup. Each shipped application
-re-enters its own executable in a private worker mode. Packaging therefore
-uses the existing binaries and includes the renderer's license notices.
+re-enters its own executable in a private worker mode. Packaging uses the
+existing binaries. Binary distributions need the renderer notices and the
+separate notices for its embedded assets. Hayro's fonts carry the PDFium
+BSD notice, Adobe CMaps carry their own redistribution terms, and the
+bundled color profiles are CC0.
 
 The worker receives PDF bytes and a one-based page number over pipes. It
 receives no VFS path or credentials and returns one bounded PNG and a page
@@ -31,9 +34,15 @@ macOS uses [RLIMIT_AS enforced by XNU](https://github.com/apple-oss-distribution
 Closing or replacing the viewer, or requesting a different page, cancels
 the old generation. Cancellation and timeout terminate the worker. A VFS
 read already in progress can finish later under the provider's own timeout.
-Its result belongs to the retired generation. Parser failure, encryption,
-invalid dimensions, failed isolation setup and resource limits produce
-typed fallback notices. The document card and raw modes remain available.
+Provider-side buffering, including opening an archive, is governed by the
+provider. The PDF input cap applies to the member sent to the renderer.
+Results from cancelled reads belong to the retired generation. Parser
+failure, encryption, invalid dimensions, failed isolation setup and resource
+limits produce typed fallback notices. The document card and raw modes
+remain available.
+Encryption detection is conservative because Hayro can open some encrypted
+files with an empty password. A PDF name token for its encryption dictionary,
+including an escaped spelling, sends the document to metadata fallback.
 
 The subprocess provides crash and resource isolation. It runs under the
 user's account. Hayro interprets page graphics and the worker never invokes

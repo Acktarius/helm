@@ -13,6 +13,12 @@
       "cmd": "cargo test -p helm-cli --test viewer_previews --jobs 2 viewer_preview -- --test-threads=2",
       "expect": "viewer_preview_table_sniffs_and_returns_the_requested_cells \\.\\.\\. ok",
       "timeoutMs": 240000
+    },
+    {
+      "name": "CLI viewer renders different PDF pages and keeps raw inspection available",
+      "cmd": "cargo test -p helm-cli --test viewer_previews --jobs 2 viewer_pdf -- --test-threads=2",
+      "expect": "viewer_pdf_renders_two_distinct_pages \\.\\.\\. ok",
+      "timeoutMs": 300000
     }
   ]
 }

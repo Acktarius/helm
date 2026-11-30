@@ -167,6 +167,9 @@ pub use settings::{
     SELECTION_OPACITY_DEFAULT, SELECTION_OPACITY_MAX, SELECTION_OPACITY_MIN,
 };
 pub use viewer::{
+    run_pdf_worker_if_requested, PdfCancellation, PdfPreviewPort, ProcessPdfPreviewPort,
+};
+pub use viewer::{
     DetectedEncoding, DocumentPreview, HexRow, HexWindow, ImageFormat, ImageInfo,
     MarkdownAlignment, MarkdownKind, MarkdownNode, MarkdownPreview, MatchSpan, NavigationState,
     PreviewFallback, ResolvedMode, SearchCriteria, SearchDirection, SearchMatch, SearchPhase,

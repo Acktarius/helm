@@ -1085,6 +1085,12 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Category::File,
             None,
         ),
+        CommandMeta::new::<helm_api::ViewPdfPageArgs>(
+            CommandId::new("view.pdf_page"),
+            "Navigate PDF Page",
+            Category::File,
+            None,
+        ),
         CommandMeta::new::<NoArgs>(
             CommandId::new("view.quick_search_open"),
             "Search in Preview",

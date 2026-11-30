@@ -17,6 +17,9 @@ use helm_tui::{App, ShellError, ShellState};
 type TuiTerminal = Terminal<CrosstermBackend<Stdout>>;
 
 fn main() {
+    if let Some(code) = helm_core::run_pdf_worker_if_requested() {
+        std::process::exit(code);
+    }
     let root = std::env::args()
         .nth(1)
         .map(PathBuf::from)

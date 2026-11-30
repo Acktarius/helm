@@ -9,6 +9,39 @@ use helm_api::{
 use serde_json::json;
 
 #[test]
+fn viewer_preview_wire_round_trips_document_and_table_answers() {
+    let queries = [
+        json!({"ViewerDocumentPreview": {"target": "quick-view", "kind": "pdf"}}),
+        json!({"ViewerTableWindow": {
+            "target": "view", "row_offset": 8, "row_len": 2, "column_offset": 4, "column_len": 3
+        }}),
+    ];
+    for wire in queries {
+        let query: helm_api::Query = serde_json::from_value(wire.clone()).expect("preview query");
+        assert_eq!(serde_json::to_value(query).expect("wire query"), wire);
+    }
+    let answers = [
+        json!({"ViewerDocumentPreview": {"kind":"pdf", "preview":{
+            "state":"ready", "snapshot":{"page":2,"page_count":3,"width":20,"height":10,"png_base64":"png"}
+        }}}),
+        json!({"ViewerDocumentPreview": {"kind":"pdf", "preview":{
+            "state":"fallback", "page":2, "reason":"encrypted"
+        }}}),
+        json!({"ViewerDocumentPreview": {"kind":"markdown", "preview":{
+            "status":"ready", "value":{"blocks":[{"kind":"heading","level":1,"children":[{"kind":"text","text":"A"}]}]}
+        }}}),
+        json!({"ViewerTableWindow":{"status":"ready","value":{
+            "delimiter":";","row_offset":1,"column_offset":2,"header":["Name"],"rows":[["Ada"]],
+            "total_columns":5,"indexed_rows":2,"exhausted":false
+        }}}),
+    ];
+    for wire in answers {
+        let answer: QueryResult = serde_json::from_value(wire.clone()).expect("preview answer");
+        assert_eq!(serde_json::to_value(answer).expect("wire answer"), wire);
+    }
+}
+
+#[test]
 fn viewer_search_contract_command_args_default_and_reject_unknown_targets() {
     let search: ViewSearchArgs = serde_json::from_value(json!({
         "needle": "token",

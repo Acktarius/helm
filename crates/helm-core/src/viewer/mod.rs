@@ -8,6 +8,7 @@
 mod hex;
 mod image;
 mod markdown;
+mod pdf;
 mod search;
 mod session;
 mod syntax;
@@ -17,45 +18,22 @@ mod text;
 #[cfg(test)]
 mod search_tests;
 
+pub use helm_api::{
+    DocumentPreview, MarkdownAlignment, MarkdownKind, MarkdownNode, MarkdownPreview,
+    PreviewFallback, TableWindow,
+};
 pub use hex::{HexRow, HexWindow};
 pub use image::{ImageFormat, ImageInfo};
-pub use markdown::{MarkdownAlignment, MarkdownKind, MarkdownNode, MarkdownPreview};
+pub use pdf::{
+    run_pdf_worker_if_requested, PdfCancellation, PdfPreviewPort, ProcessPdfPreviewPort,
+};
 pub use search::{
     NavigationState, SearchCriteria, SearchDirection, SearchMatch, SearchPhase, SearchState,
 };
 pub(crate) use session::TextSnapshot;
 pub use session::{DetectedEncoding, ResolvedMode, ViewerMode, ViewerOpenOptions, ViewerSession};
 pub use syntax::{SyntaxKind, SyntaxSpan};
-pub use table::TableWindow;
 pub use text::{MatchSpan, TextLine, TextWindow};
-
-/// A bounded rich preview or a reason to display the original text.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DocumentPreview<T> {
-    Ready(T),
-    RawText(PreviewFallback),
-}
-
-impl<T> DocumentPreview<T> {
-    pub fn map<U>(self, convert: impl FnOnce(T) -> U) -> DocumentPreview<U> {
-        match self {
-            Self::Ready(value) => DocumentPreview::Ready(convert(value)),
-            Self::RawText(reason) => DocumentPreview::RawText(reason),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum PreviewFallback {
-    #[error("markdown-too-large")]
-    MarkdownTooLarge,
-    #[error("markdown-invalid-utf8")]
-    MarkdownInvalidUtf8,
-    #[error("markdown-too-complex")]
-    MarkdownTooComplex,
-    #[error("table-record-limit")]
-    TableRecordLimit,
-}
 
 #[cfg(test)]
 mod tests {

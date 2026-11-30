@@ -9,6 +9,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
+    if let Some(code) = helm_core::run_pdf_worker_if_requested() {
+        std::process::exit(code);
+    }
     // One optional positional: the directory to open. Not `clap` — a shell
     // that grows a command-line surface is a CLI, and Helm already has one.
     let root = std::env::args_os().nth(1).map(std::path::PathBuf::from);

@@ -16,6 +16,7 @@
 //! - [`credentials`] — OS keychain port (`CredentialStore`, `OsKeychain`, …)
 //! - [`discovery`] — bounded DNS-SD + WS-Discovery LAN browse (`DiscoveryProbe`, …)
 //! - [`paths`] — Helm data-directory resolution
+//! - [`pdf_process`] — resource limits and pipe transport for PDF page workers
 //! - [`local_time`] — local time-zone identifier and UTC offsets (find's
 //!   calendar date ranges)
 //!
@@ -161,6 +162,7 @@ pub mod native_copy;
 pub mod native_names;
 pub mod opener;
 pub mod paths;
+pub mod pdf_process;
 pub mod quick_access;
 mod rename_no_replace;
 pub mod smb_mount;

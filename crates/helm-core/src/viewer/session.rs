@@ -8,15 +8,18 @@ use crate::error::{CoreError, Result};
 
 use super::hex::{self, HexWindow};
 use super::image::{self, ImageInfo};
-use super::markdown::{self, MarkdownPreview};
+use super::markdown;
+use super::pdf::{PdfJob, PdfSource};
 use super::search::{
     NavigationState, SearchAnchor, SearchController, SearchCriteria, SearchDirection,
     SearchRequest, SearchState,
 };
 use super::syntax;
-use super::table::{TablePreview, TableWindow};
+use super::table::TablePreview;
 use super::text::{self, TextWindow};
-use super::DocumentPreview;
+use super::{DocumentPreview, MarkdownPreview, TableWindow};
+use super::{PdfPreviewPort, ProcessPdfPreviewPort};
+use helm_api::{PdfPageAction, PdfPreviewSnapshot};
 
 /// Caller-requested open / switch mode (includes Auto).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,6 +92,9 @@ pub struct ViewerSession {
     document_kind: Option<&'static str>,
     /// Streaming table cursor, created only when a table window is requested.
     table: Option<TablePreview>,
+    pdf_job: Option<PdfJob>,
+    pdf_port: Arc<dyn PdfPreviewPort>,
+    pdf_page_count: Option<u32>,
     /// One cancellable worker for the current search generation.
     search: Option<SearchController>,
     /// Shared monotonic source for search landings and goto-line targets.
@@ -147,6 +153,9 @@ impl ViewerSession {
             document_kind: document_kind_for_extension(&extension),
             extension,
             table: None,
+            pdf_job: None,
+            pdf_port: Arc::new(ProcessPdfPreviewPort),
+            pdf_page_count: None,
             search: None,
             next_navigation_revision: 0,
             navigation: None,
@@ -187,6 +196,75 @@ impl ViewerSession {
         markdown::preview(self)
     }
 
+    /// Snapshot of the current PDF page. The first query starts page one.
+    pub fn query_pdf_preview(&mut self) -> PdfPreviewSnapshot {
+        if self.pdf_job.is_none() {
+            self.navigate_pdf(PdfPageAction::Goto { page: 1 });
+        }
+        let Some(job) = self.pdf_job.as_mut() else {
+            return PdfPreviewSnapshot::Loading { page: 1 };
+        };
+        let snapshot = job.snapshot();
+        match &snapshot {
+            PdfPreviewSnapshot::Ready { snapshot } => {
+                self.pdf_page_count = Some(snapshot.page_count)
+            }
+            PdfPreviewSnapshot::Fallback {
+                page_count: Some(count),
+                ..
+            } => self.pdf_page_count = Some(*count),
+            _ => {}
+        }
+        snapshot
+    }
+
+    pub(crate) fn pdf_preview_pending(&mut self) -> bool {
+        self.pdf_job
+            .as_mut()
+            .is_some_and(|job| matches!(job.snapshot(), PdfPreviewSnapshot::Loading { .. }))
+    }
+
+    /// Request a PDF page without blocking the viewer or its command gateway.
+    pub fn navigate_pdf(&mut self, action: PdfPageAction) {
+        let current = self.pdf_job.as_ref().map_or(1, PdfJob::page);
+        let page = match action {
+            PdfPageAction::Goto { page } => page,
+            PdfPageAction::Next => {
+                if self.pdf_page_count.is_some_and(|count| current >= count) {
+                    return;
+                }
+                current.saturating_add(1)
+            }
+            PdfPageAction::Previous => current.saturating_sub(1).max(1),
+        };
+        if !matches!(action, PdfPageAction::Goto { .. })
+            && self.pdf_job.is_some()
+            && page == current
+        {
+            return;
+        }
+        self.pdf_job = None;
+        self.pdf_job = Some(PdfJob::start(
+            self.pdf_source(),
+            Arc::clone(&self.pdf_port),
+            page,
+        ));
+    }
+
+    fn pdf_source(&self) -> PdfSource {
+        PdfSource {
+            provider: Arc::clone(&self.vfs),
+            path: self.path.clone(),
+            file_size: self.file_size,
+            chunk_size: self.chunk_size,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_pdf_preview_port(&mut self, port: Arc<dyn PdfPreviewPort>) {
+        self.pdf_port = port;
+    }
+
     /// Get a bounded window over logical CSV or TSV records and columns.
     pub fn query_table_window(
         &mut self,
@@ -212,6 +290,7 @@ impl ViewerSession {
     /// Switch display mode. `Auto` re-runs detection.
     pub fn set_mode(&mut self, mode: ViewerMode) -> Result<()> {
         self.clear_search();
+        self.pdf_job = None;
         self.mode = self.resolve_mode(mode)?;
         if matches!(self.mode, ResolvedMode::Text) && self.encoding.is_none() {
             self.detect_bom_and_encoding()?;

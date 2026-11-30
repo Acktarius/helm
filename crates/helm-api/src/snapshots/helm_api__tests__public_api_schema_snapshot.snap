@@ -87,6 +87,7 @@ expression: rendered
     "row",
     "suggestion_contracts",
     "view_goto_line_args",
+    "view_pdf_page_args",
     "view_search_args",
     "view_search_navigate_args",
     "view_target_args",
@@ -349,6 +350,9 @@ expression: rendered
     },
     "view_goto_line_args": {
       "$ref": "#/definitions/ViewGotoLineArgs"
+    },
+    "view_pdf_page_args": {
+      "$ref": "#/definitions/ViewPdfPageArgs"
     },
     "view_search_args": {
       "$ref": "#/definitions/ViewSearchArgs"
@@ -5531,6 +5535,86 @@ expression: rendered
           "type": "string"
         }
       }
+    },
+    "DocumentPreview_for_MarkdownPreview": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "status",
+            "value"
+          ],
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": [
+                "ready"
+              ]
+            },
+            "value": {
+              "$ref": "#/definitions/MarkdownPreview"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "status",
+            "value"
+          ],
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": [
+                "raw-text"
+              ]
+            },
+            "value": {
+              "$ref": "#/definitions/PreviewFallback"
+            }
+          }
+        }
+      ]
+    },
+    "DocumentPreview_for_TableWindow": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "status",
+            "value"
+          ],
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": [
+                "ready"
+              ]
+            },
+            "value": {
+              "$ref": "#/definitions/TableWindow"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "status",
+            "value"
+          ],
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": [
+                "raw-text"
+              ]
+            },
+            "value": {
+              "$ref": "#/definitions/PreviewFallback"
+            }
+          }
+        }
+      ]
     },
     "DroppedFavoriteDraft": {
       "description": "A dropped-folder offer has no pane identity. Save remains explicit hotlist.add.",
@@ -15400,6 +15484,336 @@ expression: rendered
         }
       ]
     },
+    "MarkdownAlignment": {
+      "type": "string",
+      "enum": [
+        "none",
+        "left",
+        "center",
+        "right"
+      ]
+    },
+    "MarkdownNode": {
+      "type": "object",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "level"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "heading"
+              ]
+            },
+            "level": {
+              "type": "integer",
+              "format": "uint8",
+              "minimum": 0.0
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "paragraph"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "block-quote"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "list"
+              ]
+            },
+            "start": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0.0
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "list-item"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "code-block"
+              ]
+            },
+            "language": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "alignments",
+            "kind"
+          ],
+          "properties": {
+            "alignments": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/MarkdownAlignment"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "table"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "table-head"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "table-row"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "table-cell"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "emphasis"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "strong"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "strikethrough"
+              ]
+            }
+          }
+        },
+        {
+          "description": "URL for inspection or explicit action by the frontend.",
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "link"
+              ]
+            },
+            "url": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "text"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "text"
+              ]
+            },
+            "text": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "text"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "code"
+              ]
+            },
+            "text": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "break"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "rule"
+              ]
+            }
+          }
+        }
+      ],
+      "properties": {
+        "children": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/MarkdownNode"
+          }
+        }
+      }
+    },
+    "MarkdownPreview": {
+      "type": "object",
+      "required": [
+        "blocks"
+      ],
+      "properties": {
+        "blocks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/MarkdownNode"
+          }
+        }
+      }
+    },
     "MissingFolderBlockedBy": {
       "type": "string",
       "enum": [
@@ -16447,6 +16861,132 @@ expression: rendered
         }
       ]
     },
+    "PdfPageSnapshot": {
+      "description": "A single bounded page raster. Page indices start at one.",
+      "type": "object",
+      "required": [
+        "height",
+        "page",
+        "page_count",
+        "png_base64",
+        "width"
+      ],
+      "properties": {
+        "height": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0.0
+        },
+        "page": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "page_count": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "png_base64": {
+          "type": "string"
+        },
+        "width": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0.0
+        }
+      }
+    },
+    "PdfPreviewFallback": {
+      "type": "string",
+      "enum": [
+        "corrupt",
+        "encrypted",
+        "unsupported",
+        "input-limit",
+        "render-limit",
+        "page-out-of-range",
+        "read-failed",
+        "isolation-unavailable",
+        "renderer-failed",
+        "timed-out",
+        "busy"
+      ]
+    },
+    "PdfPreviewSnapshot": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "page",
+            "state"
+          ],
+          "properties": {
+            "page": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0.0
+            },
+            "state": {
+              "type": "string",
+              "enum": [
+                "loading"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "snapshot",
+            "state"
+          ],
+          "properties": {
+            "snapshot": {
+              "$ref": "#/definitions/PdfPageSnapshot"
+            },
+            "state": {
+              "type": "string",
+              "enum": [
+                "ready"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "page",
+            "reason",
+            "state"
+          ],
+          "properties": {
+            "page": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0.0
+            },
+            "page_count": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 0.0
+            },
+            "reason": {
+              "$ref": "#/definitions/PdfPreviewFallback"
+            },
+            "state": {
+              "type": "string",
+              "enum": [
+                "fallback"
+              ]
+            }
+          }
+        }
+      ]
+    },
     "PendingConnectionAttemptInfo": {
       "description": "The in-flight half of one attempt.",
       "type": "object",
@@ -16829,6 +17369,15 @@ expression: rendered
           "minimum": 0.0
         }
       }
+    },
+    "PreviewFallback": {
+      "type": "string",
+      "enum": [
+        "markdown-too-large",
+        "markdown-invalid-utf8",
+        "markdown-too-complex",
+        "table-record-limit"
+      ]
     },
     "ProjectPlaceAddFavoriteArgs": {
       "description": "Resolve the stable identity against the captured pane's current project cache, then use the existing personal favorites Add semantics.",
@@ -18516,6 +19065,84 @@ expression: rendered
           "additionalProperties": false
         },
         {
+          "description": "Structured Markdown or the current bounded PDF page of a viewer.",
+          "type": "object",
+          "required": [
+            "ViewerDocumentPreview"
+          ],
+          "properties": {
+            "ViewerDocumentPreview": {
+              "type": "object",
+              "required": [
+                "kind"
+              ],
+              "properties": {
+                "kind": {
+                  "$ref": "#/definitions/ViewerDocumentKind"
+                },
+                "target": {
+                  "default": "view",
+                  "allOf": [
+                    {
+                      "$ref": "#/definitions/ViewTarget"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Logical record and column window over the selected viewer's VFS stream.",
+          "type": "object",
+          "required": [
+            "ViewerTableWindow"
+          ],
+          "properties": {
+            "ViewerTableWindow": {
+              "type": "object",
+              "required": [
+                "column_len",
+                "column_offset",
+                "row_len",
+                "row_offset"
+              ],
+              "properties": {
+                "column_len": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0.0
+                },
+                "column_offset": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0.0
+                },
+                "row_len": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0.0
+                },
+                "row_offset": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "target": {
+                  "default": "view",
+                  "allOf": [
+                    {
+                      "$ref": "#/definitions/ViewTarget"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "Summary of the folder under the cursor while quick view is on ([`QueryResult::QuickViewFolder`]): recursive file / subfolder counts and total bytes from a bounded background walk that restarts when the cursor moves. Poll until `state` is no longer `counting`.\n\nRefused with [`ApiErrorKind::QuickViewDisabled`] when quick-view mode is off; [`ApiErrorKind::NoViewerSession`] when the cursor is not on a folder (a file preview answers [`Self::QuickView`] instead).",
           "type": "string",
           "enum": [
@@ -20035,6 +20662,32 @@ expression: rendered
           "properties": {
             "View": {
               "$ref": "#/definitions/ViewResult"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answers [`Query::ViewerDocumentPreview`].",
+          "type": "object",
+          "required": [
+            "ViewerDocumentPreview"
+          ],
+          "properties": {
+            "ViewerDocumentPreview": {
+              "$ref": "#/definitions/ViewerDocumentPreview"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answers [`Query::ViewerTableWindow`].",
+          "type": "object",
+          "required": [
+            "ViewerTableWindow"
+          ],
+          "properties": {
+            "ViewerTableWindow": {
+              "$ref": "#/definitions/DocumentPreview_for_TableWindow"
             }
           },
           "additionalProperties": false
@@ -22344,6 +22997,67 @@ expression: rendered
         }
       }
     },
+    "TableWindow": {
+      "type": "object",
+      "required": [
+        "column_offset",
+        "delimiter",
+        "exhausted",
+        "indexed_rows",
+        "row_offset",
+        "rows",
+        "total_columns"
+      ],
+      "properties": {
+        "column_offset": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "delimiter": {
+          "type": "string",
+          "maxLength": 1,
+          "minLength": 1
+        },
+        "exhausted": {
+          "type": "boolean"
+        },
+        "header": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "indexed_rows": {
+          "description": "Lower bound until the input has been exhausted.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "row_offset": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "total_columns": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        }
+      }
+    },
     "TemplateProblem": {
       "type": "string",
       "enum": [
@@ -23230,6 +23944,69 @@ expression: rendered
         }
       ]
     },
+    "ViewPdfPageArgs": {
+      "type": "object",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "action"
+          ],
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "next"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "action"
+          ],
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "previous"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "action",
+            "page"
+          ],
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "goto"
+              ]
+            },
+            "page": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0.0
+            }
+          }
+        }
+      ],
+      "properties": {
+        "target": {
+          "default": "view",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ViewTarget"
+            }
+          ]
+        }
+      }
+    },
     "ViewResult": {
       "description": "Wire answer for [`Query::View`] / [`Query::QuickView`].\n\nMirrors core's viewer session metadata + a mode-tagged window; DTOs live here (serde + schema) rather than on helm-core viewer types.",
       "type": "object",
@@ -23666,6 +24443,53 @@ expression: rendered
           "enum": [
             "hex"
           ]
+        }
+      ]
+    },
+    "ViewerDocumentKind": {
+      "type": "string",
+      "enum": [
+        "markdown",
+        "pdf"
+      ]
+    },
+    "ViewerDocumentPreview": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "preview"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "markdown"
+              ]
+            },
+            "preview": {
+              "$ref": "#/definitions/DocumentPreview_for_MarkdownPreview"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "preview"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "pdf"
+              ]
+            },
+            "preview": {
+              "$ref": "#/definitions/PdfPreviewSnapshot"
+            }
+          }
         }
       ]
     },

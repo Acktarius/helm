@@ -490,6 +490,7 @@ pub enum CliViewMode {
     Image,
     Markdown,
     Table,
+    Pdf,
     #[default]
     Auto,
 }
@@ -1195,6 +1196,9 @@ pub enum Commands {
         /// Maximum number of table columns to return.
         #[arg(long, default_value_t = 16)]
         columns: u32,
+        /// PDF page number, starting at one.
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+        page: Option<u32>,
         /// Find text starting at the window offset and display the match.
         #[arg(long)]
         search: Option<String>,
@@ -2198,6 +2202,7 @@ fn run_main_inner() -> Result<(), CliError> {
             len,
             column_offset,
             columns,
+            page,
             search,
             regex,
             case_sensitive,
@@ -2209,8 +2214,15 @@ fn run_main_inner() -> Result<(), CliError> {
                 regex,
                 anchor_line: Some(offset),
             });
-            let out =
-                run_view_with_options(&path, mode, offset, len, column_offset, columns, search)?;
+            let out = run_view_with_options(
+                &path,
+                mode,
+                offset,
+                len,
+                (column_offset, columns),
+                page,
+                search,
+            )?;
             print!("{out}");
             Ok(())
         }
@@ -4082,6 +4094,7 @@ fn cli_view_mode_wire(mode: Option<CliViewMode>) -> Option<&'static str> {
     match mode? {
         CliViewMode::Auto => Some("auto"),
         CliViewMode::Text | CliViewMode::Markdown | CliViewMode::Table => Some("text"),
+        CliViewMode::Pdf => Some("hex"),
         CliViewMode::Hex => Some("hex"),
         CliViewMode::Image => Some("image"),
     }
@@ -4098,7 +4111,7 @@ pub fn run_view(
     offset: u64,
     len: u32,
 ) -> Result<String, CliError> {
-    run_view_with_options(path, mode, offset, len, 0, 16, None)
+    run_view_with_options(path, mode, offset, len, (0, 16), None, None)
 }
 
 fn run_view_with_options(
@@ -4106,11 +4119,19 @@ fn run_view_with_options(
     mode: Option<CliViewMode>,
     offset: u64,
     len: u32,
-    column_offset: u32,
-    columns: u32,
+    (column_offset, columns): (u32, u32),
+    page: Option<u32>,
     search: Option<helm_api::ViewSearchArgs>,
 ) -> Result<String, CliError> {
-    if search.is_some() && matches!(mode, Some(CliViewMode::Markdown | CliViewMode::Table)) {
+    if page.is_some() && mode != Some(CliViewMode::Pdf) {
+        return Err(CliError::Msg("--page requires --mode pdf".into()));
+    }
+    if search.is_some()
+        && matches!(
+            mode,
+            Some(CliViewMode::Markdown | CliViewMode::Table | CliViewMode::Pdf)
+        )
+    {
         return Err(CliError::Msg("use --mode text to search a document".into()));
     }
     let file_vpath = canonicalize_to_vpath(path)?;
@@ -4134,18 +4155,33 @@ fn run_view_with_options(
     )
     .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
     let preview = match mode {
-        Some(CliViewMode::Markdown) => Some(
-            ws.query_view_markdown_preview()
-                .map(|view| view.map(|view| serde_json::to_string(&view))),
-        ),
-        Some(CliViewMode::Table) => Some(
-            ws.query_view_table_window(offset, len, column_offset, columns)
-                .map(|view| view.map(|view| serde_json::to_string(&view))),
-        ),
+        Some(CliViewMode::Pdf) => return format_pdf_preview(&mut ws, &ctx, page.unwrap_or(1)),
+        Some(CliViewMode::Markdown) => Some(Query::ViewerDocumentPreview {
+            target: helm_api::ViewTarget::View,
+            kind: helm_api::ViewerDocumentKind::Markdown,
+        }),
+        Some(CliViewMode::Table) => Some(Query::ViewerTableWindow {
+            target: helm_api::ViewTarget::View,
+            row_offset: offset,
+            row_len: len,
+            column_offset,
+            column_len: columns,
+        }),
         _ => None,
     };
-    if let Some(preview) = preview {
-        return match preview.map_err(|error| CliError::Msg(describe_api_error(&error.into())))? {
+    if let Some(query) = preview {
+        let preview = handle_query(Some(&mut ws), &ctx.registry, &ctx.keymap, query)
+            .map_err(|error| CliError::Msg(describe_api_error(&error)))?;
+        let json = match preview {
+            QueryResult::ViewerDocumentPreview(helm_api::ViewerDocumentPreview::Markdown(
+                preview,
+            )) => preview.map(|value| serde_json::to_string(&value)),
+            QueryResult::ViewerTableWindow(preview) => {
+                preview.map(|value| serde_json::to_string(&value))
+            }
+            _ => return Err(CliError::Msg("unexpected viewer preview response".into())),
+        };
+        return match json {
             helm_core::DocumentPreview::Ready(json) => json
                 .map(|json| format!("{json}\n"))
                 .map_err(|error| CliError::Msg(error.to_string())),
@@ -4176,6 +4212,60 @@ fn run_view_with_options(
         offset
     };
     format_active_view(&mut ws, &ctx, offset, len)
+}
+
+fn format_pdf_preview(
+    ws: &mut Workspace,
+    ctx: &DispatchContext,
+    page: u32,
+) -> Result<String, CliError> {
+    use helm_api::{PdfPreviewSnapshot, ViewTarget, ViewerDocumentKind, ViewerDocumentPreview};
+    handle_command(
+        ws,
+        &ctx.registry,
+        Command::Execute {
+            binding_chord: None,
+            id: "view.pdf_page".into(),
+            args: serde_json::json!({ "action": "goto", "page": page }),
+        },
+    )
+    .map_err(|error| CliError::Msg(describe_api_error(&error)))?;
+    let deadline = Instant::now() + SESSION_COMPLETE_TIMEOUT;
+    loop {
+        let answer = handle_query(
+            Some(ws),
+            &ctx.registry,
+            &ctx.keymap,
+            Query::ViewerDocumentPreview {
+                target: ViewTarget::View,
+                kind: ViewerDocumentKind::Pdf,
+            },
+        )
+        .map_err(|error| CliError::Msg(describe_api_error(&error)))?;
+        match answer {
+            QueryResult::ViewerDocumentPreview(ViewerDocumentPreview::Pdf(
+                PdfPreviewSnapshot::Ready { snapshot },
+            )) => {
+                return serde_json::to_string(&snapshot)
+                    .map(|json| format!("{json}\n"))
+                    .map_err(|error| CliError::Msg(error.to_string()));
+            }
+            QueryResult::ViewerDocumentPreview(ViewerDocumentPreview::Pdf(
+                PdfPreviewSnapshot::Fallback { reason, .. },
+            )) => {
+                let code = serde_json::to_string(&reason)
+                    .map_err(|error| CliError::Msg(error.to_string()))?;
+                return Ok(format!(
+                    "pdf_preview_fallback: {}\n",
+                    code.trim_matches('"')
+                ));
+            }
+            QueryResult::ViewerDocumentPreview(ViewerDocumentPreview::Pdf(
+                PdfPreviewSnapshot::Loading { .. },
+            )) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
+            _ => return Err(CliError::Msg("PDF preview did not settle".into())),
+        }
+    }
 }
 
 /// Open `path` in an external editor via `file.edit`.
@@ -7227,6 +7317,13 @@ pub fn run_workspace_with_queue(
                 groups.wait(&mut ws)?;
                 wait_workspace_ready(&mut ws, &ctx)?;
                 wait_viewer_searches_ready(&ws)?;
+                let deadline = Instant::now() + SESSION_COMPLETE_TIMEOUT;
+                while ws.pdf_preview_pending() {
+                    if Instant::now() >= deadline {
+                        return Err(CliError::Msg("timed out waiting for PDF preview".into()));
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
             }
             Directive::FlushSession => {
                 handle_command(&mut ws, &ctx.registry, Command::SessionFlush)

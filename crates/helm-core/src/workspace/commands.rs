@@ -1107,6 +1107,14 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
         CommandId::new("view.goto"),
         |ws, args: ViewGotoArgs| ws.goto_view(args.offset),
     )?;
+    registry.attach_handler::<helm_api::ViewPdfPageArgs, _>(
+        CommandId::new("view.pdf_page"),
+        |ws, args: helm_api::ViewPdfPageArgs| {
+            ws.document_viewer_mut(args.target)?
+                .navigate_pdf(args.action);
+            Ok(())
+        },
+    )?;
     registry.attach_handler::<ViewSearchArgs, _>(
         CommandId::new("view.search"),
         |ws, args: ViewSearchArgs| {

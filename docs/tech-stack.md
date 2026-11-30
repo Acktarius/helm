@@ -40,6 +40,7 @@
 | Pattern matching | `regex` 1.13 | Find name patterns (ADR-0073) and opt-in single-line viewer search with compile and line limits (`helm-core`) |
 | Markdown preview | `pulldown-cmark` 0.13 (MIT) | CommonMark event parser with HTML output features disabled. Core keeps typed blocks and applies input, event, and nesting limits. |
 | Delimited table preview | `csv-core` 0.1.13 (MIT option) | Incremental CSV parser with caller-owned buffers and configurable delimiter. Its sole parser dependency, `memchr`, is already in the workspace. |
+| PDF page preview | `hayro` 0.9.0 (MIT or Apache-2.0) | Isolated CPU rendering with embedded fonts and CMaps, hard process memory caps, and bounded PNG output. See [ADR-0152](adr/0152-isolate-bounded-pdf-page-rendering.md). |
 | Content digests | `blake3` 1.8 | Fixed-size local VFS mutation proofs, collision-safe private undo-backup names, favorites-import source/connection snapshot digests and exact favorite target guards |
 | Favorite state event nonces | Workspace `rand` 0.10 `SysRng` | Fallible secure OS entropy; recording drops an update on entropy failure |
 | FS watching (planned) | `notify` | Debounced per-pane subscriptions |

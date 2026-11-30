@@ -13449,6 +13449,97 @@ expression: rendered
     ]
   },
   {
+    "id": "view.pdf_page",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "definitions": {
+        "ViewTarget": {
+          "description": "Viewer session addressed by search and line-navigation commands.",
+          "oneOf": [
+            {
+              "description": "The full-screen F3 viewer.",
+              "enum": [
+                "view"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The Ctrl+Q quick-view pane.",
+              "enum": [
+                "quick-view"
+              ],
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "action": {
+              "enum": [
+                "next"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "action"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "action": {
+              "enum": [
+                "previous"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "action"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "action": {
+              "enum": [
+                "goto"
+              ],
+              "type": "string"
+            },
+            "page": {
+              "format": "uint32",
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "action",
+            "page"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "target": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/ViewTarget"
+            }
+          ],
+          "default": "view"
+        }
+      },
+      "title": "ViewPdfPageArgs",
+      "type": "object"
+    },
+    "binding_args_schema": null,
+    "bindings": []
+  },
+  {
     "id": "view.quick_search_open",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
