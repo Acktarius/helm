@@ -1,7 +1,7 @@
 //! Saved annotations follow durable typed identity and cached store publication.
 #![allow(clippy::expect_used)]
 use helm_api::{FavoriteGroup, FavoriteRecord, PaneSide};
-use helm_core::{favorite_local_target, FavoriteStore, Workspace};
+use helm_core::{favorite_local_target, FavoriteStore, SortDirection, SortKey, Workspace};
 use helm_testkit::{FakeVfs, FaultRule, OpKind};
 use helm_vfs::{MountTable, ProviderKind, VPath};
 use std::sync::Arc;
@@ -292,53 +292,50 @@ fn saved_chrome_publication_and_diagnostic_changes_invalidate_existing_pane_even
     let (_dir, mut workspace, store, vfs) =
         fixture(ProviderKind::Local, vec![record("first", "First", "/Case")]);
     let events = workspace.subscribe();
-    let expected: Vec<_> = [PaneSide::Left, PaneSide::Right]
-        .into_iter()
-        .map(|side| {
-            let tab = workspace.column(side).active();
-            let window = tab.file().expect("file").session().query_window(0, 0);
-            (side, tab.id(), window.generation, window.total)
-        })
-        .collect();
-    let receive_panes = |initial: bool| {
-        let mut seen = std::collections::HashSet::new();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        while seen.len() < expected.len() && std::time::Instant::now() < deadline {
+    let expected = [PaneSide::Left, PaneSide::Right].map(|side| {
+        let tab = workspace.column(side).active();
+        let window = tab.file().expect("file").session().query_window(0, 0);
+        (side, tab.id(), window.generation, window.total)
+    });
+    let next_listing = |deadline| {
+        while std::time::Instant::now() < deadline {
             if let Some(helm_core::TaggedEvent::Listing {
                 side,
                 tab,
                 event: helm_core::WorkspaceEvent::Listing(update),
             }) = events.try_recv()
             {
-                if initial
-                    && expected
-                        .iter()
-                        .any(|(expected_side, expected_tab, generation, _)| {
-                            side == *expected_side
-                                && tab == *expected_tab
-                                && update.generation < *generation
-                        })
-                {
-                    continue;
-                }
-                assert!(
-                    expected.contains(&(side, tab, update.generation, update.total)),
-                    "payload is the real cached session state"
-                );
-                seen.insert(tab);
-            } else {
-                std::thread::yield_now();
+                return Some((side, tab, update.generation, update.total));
             }
+            std::thread::yield_now();
         }
-        assert_eq!(
-            seen.len(),
-            expected.len(),
-            "both panes must hear the cache publication"
-        );
-        events.drain();
+        None
     };
-    // Consume the actual terminal initial listing events before the mutation.
-    receive_panes(true);
+    let receive_panes = |copies| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut remaining = [copies; 2];
+        while remaining != [0; 2] {
+            let observed = next_listing(deadline).expect("both panes must hear the publication");
+            let (side, tab, generation, _) = observed;
+            let pane = match side {
+                PaneSide::Left => 0,
+                PaneSide::Right => 1,
+            };
+            let (_, expected_tab, final_generation, _) = expected[pane];
+            if copies == 2 && tab == expected_tab && generation < final_generation {
+                continue;
+            }
+            assert_eq!(
+                observed, expected[pane],
+                "payload is the cached session state"
+            );
+            assert_ne!(remaining[pane], 0, "unexpected duplicate for {side:?}");
+            remaining[pane] -= 1;
+        }
+    };
+    // Both listing completion and the fixture's store attachment send the same
+    // final generation. Their messages can arrive in either order.
+    receive_panes(2);
     let before = vfs.fault_reports();
     workspace
         .hotlist_mutate(helm_api::FavoriteMutationArgs {
@@ -352,7 +349,7 @@ fn saved_chrome_publication_and_diagnostic_changes_invalidate_existing_pane_even
             },
         })
         .expect("mutation");
-    receive_panes(false);
+    receive_panes(1);
     assert_eq!(annotation(&mut workspace, PaneSide::Right)["id"], "new");
     let result = workspace.take_favorite_mutation_result().expect("receipt");
     workspace
@@ -364,30 +361,37 @@ fn saved_chrome_publication_and_diagnostic_changes_invalidate_existing_pane_even
             },
         })
         .expect("undo");
-    receive_panes(false);
+    receive_panes(1);
     assert!(annotation(&mut workspace, PaneSide::Right).is_null());
     write_store(&store, 8, vec![record("external", "External", "/Case")]);
     workspace.hotlist_refresh().expect("external publication");
-    receive_panes(false);
+    receive_panes(1);
     assert_eq!(annotation(&mut workspace, PaneSide::Left)["id"], "external");
-    workspace.hotlist_refresh().expect("unchanged refresh");
-    assert!(
-        events.try_recv().is_none(),
-        "unchanged observation does not invalidate again"
-    );
     std::fs::write(store.path(), "broken TOML [").expect("corrupt");
     assert!(workspace.hotlist_refresh().is_err());
-    receive_panes(false);
+    receive_panes(1);
     assert_eq!(
         annotation(&mut workspace, PaneSide::Left)["kind"],
         "unavailable"
     );
     write_store(&store, 9, vec![record("recovered", "Recovered", "/Case")]);
     workspace.hotlist_refresh().expect("recover");
-    receive_panes(false);
+    receive_panes(1);
     assert_eq!(
         annotation(&mut workspace, PaneSide::Left)["id"],
         "recovered"
+    );
+    workspace.hotlist_refresh().expect("unchanged refresh");
+    // A sort queues a listing event with a new generation. It must arrive
+    // after any invalidation sent by the refresh on the same event bus.
+    let left = workspace.column(PaneSide::Left).active();
+    let session = left.file().expect("file").session();
+    session.set_sort(SortKey::Size, SortDirection::Desc);
+    let sorted = session.query_window(0, 0);
+    assert_eq!(
+        next_listing(std::time::Instant::now() + std::time::Duration::from_secs(2)),
+        Some((PaneSide::Left, left.id(), sorted.generation, sorted.total)),
+        "unchanged observation does not invalidate again"
     );
     assert_eq!(
         vfs.fault_reports(),
