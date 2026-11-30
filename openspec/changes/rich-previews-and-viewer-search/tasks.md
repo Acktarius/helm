@@ -14,4 +14,5 @@
 - [x] 3.2 Regenerate desktop API types and implement desktop F3 / Quick View regex toggle, typed Markdown renderer, virtualized CSV grid, and PDF page canvas; verify Vitest tests, contrast gate, row-motion gate, and `vite build`.
 - [ ] 3.3 Implement TUI regex search toggle and Markdown/CSV table rendering in `apps/helm-tui`; verify `cargo test -p helm-tui`.
 - [ ] 3.4 Update `docs/user-guide.md` and `docs/roadmap.md` (R3); verify workspace clippy, `cargo fmt --check`, and non-soak workspace tests pass.
-- [ ] 3.5 Add continuous desktop PDF scrolling with at most three adjacent page rasters, visible-page render priority, and file retargeting. Verify F3 and Quick View scrolling in both directions, page controls, and raw search with frontend regressions and the native Windows viewer fixture.
+- [x] 3.5 Add continuous desktop PDF scrolling with at most three adjacent page rasters, visible-page render priority, and file retargeting. Verify F3 and Quick View scrolling in both directions, page controls, and raw search with frontend regressions and the native Windows viewer fixture.
+  Windows WebView2 verified wheel scrolling, page jumps, bounded canvases, and file switches on a nine-page fixture in both views. The standalone executable also displayed opaque white paper on all three pages of the reported document in Quick View.
