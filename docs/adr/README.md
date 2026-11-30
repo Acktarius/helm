@@ -155,3 +155,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0149 | Listing rows mark computed directory sizes | Accepted | 2026-11-20 |
 | 0150 | Windows local Undo uses NTFS file identity | Accepted | 2026-11-20 |
 | 0151 | Route Windows UNC file imports through native shares | Accepted | 2026-11-30 |
+| 0152 | Isolate bounded PDF page rendering | Accepted | 2026-11-30 |
