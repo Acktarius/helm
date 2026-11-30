@@ -1,0 +1,12 @@
+{
+  "change": "windows-unc-file-interchange",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "Windows SMB import copies exact bytes and refuses malformed paths",
+      "cmd": "powershell.exe -NoProfile -NonInteractive -File openspec/changes/archive/2026-11-30-windows-unc-file-interchange/verify-windows-unc.ps1",
+      "expect": "Windows UNC import verified",
+      "timeoutMs": 120000
+    }
+  ]
+}
