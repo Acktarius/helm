@@ -1528,3 +1528,10 @@ The shared frontend API SHALL expose OverwriteOlder as a conflict policy and dec
 #### Scenario: API snapshot covers viewer regex and rich-preview contracts
 - **WHEN** `helm-api` schema snapshot tests run
 - **THEN** the additive viewer search and rich-preview shapes match the committed snapshot
+
+### Requirement: API carries archive-search criteria and archive coverage counters
+`helm-api` SHALL expose additive `search_archives` and `max_archive_depth` fields on `FindCriteriaSnapshot` / `find.start` arguments, plus archive inspection and skipped-archive counters on `FindProgress` / `FindCoverage`, guarded by the API schema snapshot.
+
+#### Scenario: API snapshot covers archive-search Find fields
+- **WHEN** `helm-api` schema snapshot tests run
+- **THEN** the updated Find criteria and coverage shapes match the committed snapshot

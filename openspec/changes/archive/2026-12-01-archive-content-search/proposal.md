@@ -27,3 +27,7 @@ None.
 - `crates/helm-api`: additive Find criteria and progress/coverage fields; schema snapshots.
 - `apps/helm-cli`, `apps/helm-desktop`, `apps/helm-tui`: `--search-archives` CLI flag, Desktop/TUI Find dialog checkbox and coverage summary.
 - Docs: update `docs/user-guide.md` and `docs/tc-migration.md`.
+
+## Decision record
+
+This change is recorded as ADR-0154 (`docs/adr/0154-ephemeral-archive-search-and-on-demand-mount.md`).
