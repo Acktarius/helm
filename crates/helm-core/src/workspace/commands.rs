@@ -215,8 +215,12 @@ fn attach_file_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
         CommandId::new("file.copy"),
         |ws, args| {
             let destination = ws.transfer_destination("file.copy", args)?;
+            let sources = ws.chosen_paths()?;
+            if ws.active_tab_in_find_mode() {
+                ws.ensure_archive_chains_mounted(&sources)?;
+            }
             let request = helm_ops::JobRequest::Copy {
-                sources: ws.chosen_paths()?,
+                sources,
                 destination,
             };
             ws.submit_job(request)
@@ -226,8 +230,12 @@ fn attach_file_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
         CommandId::new("file.move"),
         |ws, args| {
             let destination = ws.transfer_destination("file.move", args)?;
+            let sources = ws.chosen_paths()?;
+            if ws.active_tab_in_find_mode() {
+                ws.ensure_archive_chains_mounted(&sources)?;
+            }
             let request = helm_ops::JobRequest::Move {
-                sources: ws.chosen_paths()?,
+                sources,
                 destination,
             };
             ws.submit_job(request)
@@ -361,6 +369,9 @@ fn attach_file_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     )?;
     registry.attach_handler::<NameArgs, _>(CommandId::new("file.pack"), |ws, args: NameArgs| {
         let sources = ws.chosen_paths()?;
+        if ws.active_tab_in_find_mode() {
+            ws.ensure_archive_chains_mounted(&sources)?;
+        }
         let mut destination = ws.other_pane_path()?;
         destination.push(VfsName::from(args.name.as_str()));
         ws.submit_job(helm_ops::JobRequest::Pack {

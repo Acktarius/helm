@@ -104,9 +104,10 @@
 use helm_api::{
     FindAgeUnit, FindContentMode, FindCriteriaProblem, FindHidden, FindModified, FindNameMode,
     FindNameTarget, FindQueryInfo, FindQueryRoot, FindQueryTarget, FindQueryText, FindRoot,
-    FindScope, RemoteRouteIdentity, FIND_AGE_MAX_AMOUNT, FIND_EXCLUDE_PATTERN_MAX_BYTES,
-    FIND_EXTENSION_GROUP_ID_MAX_BYTES, FIND_MAX_EXCLUDE_PATTERNS, FIND_MAX_EXTENSION_GROUPS,
-    FIND_MAX_ROOTS, FIND_QUERY_TEXT_MAX_BYTES, FIND_ROOT_PATH_MAX_BYTES, FIND_TIMEZONE_MAX_BYTES,
+    FindScope, RemoteRouteIdentity, FIND_AGE_MAX_AMOUNT, FIND_ARCHIVE_DEPTH_DEFAULT,
+    FIND_ARCHIVE_DEPTH_MAX, FIND_EXCLUDE_PATTERN_MAX_BYTES, FIND_EXTENSION_GROUP_ID_MAX_BYTES,
+    FIND_MAX_EXCLUDE_PATTERNS, FIND_MAX_EXTENSION_GROUPS, FIND_MAX_ROOTS,
+    FIND_QUERY_TEXT_MAX_BYTES, FIND_ROOT_PATH_MAX_BYTES, FIND_TIMEZONE_MAX_BYTES,
 };
 use helm_vfs::VPath;
 
@@ -168,6 +169,10 @@ pub struct FindCriteria {
     pub exclude_files: Vec<String>,
     /// Folder basename exclusion patterns.
     pub exclude_folders: Vec<String>,
+    /// Whether Find inspects allowlisted archives.
+    pub search_archives: bool,
+    /// Maximum archive nesting depth (`1..=FIND_ARCHIVE_DEPTH_MAX`).
+    pub max_archive_depth: u8,
 }
 
 fn refuse(
@@ -324,6 +329,18 @@ impl FindStartArgs {
         }
         let modified = self.modified.clone().or(legacy_age);
 
+        // --- archives ------------------------------------------------------
+        let max_archive_depth = match self.max_archive_depth {
+            Some(depth) if !(1..=FIND_ARCHIVE_DEPTH_MAX).contains(&depth) => {
+                return Err(invalid(
+                    "max_archive_depth",
+                    format!("archive depth must be between 1 and {FIND_ARCHIVE_DEPTH_MAX}"),
+                ));
+            }
+            Some(depth) => depth,
+            None => FIND_ARCHIVE_DEPTH_DEFAULT,
+        };
+
         Ok(FindCriteria {
             scope,
             roots,
@@ -350,6 +367,8 @@ impl FindStartArgs {
             max_depth: self.max_depth,
             exclude_files: self.exclude_files.clone(),
             exclude_folders: self.exclude_folders.clone(),
+            search_archives: self.search_archives,
+            max_archive_depth,
         })
     }
 }
@@ -565,6 +584,8 @@ impl FindCriteria {
             max_depth: self.max_depth,
             exclude_files: self.exclude_files.clone(),
             exclude_folders: self.exclude_folders.clone(),
+            search_archives: self.search_archives,
+            max_archive_depth: self.max_archive_depth,
         }
     }
 
@@ -616,6 +637,8 @@ impl FindCriteria {
             hidden: self.hidden,
             exclude_files: self.exclude_files.clone(),
             exclude_folders: self.exclude_folders.clone(),
+            search_archives: self.search_archives,
+            max_archive_depth: self.max_archive_depth,
         }
     }
 }

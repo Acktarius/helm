@@ -1,0 +1,33 @@
+{
+  "change": "archive-content-search",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "frontend-api: archive-search criteria and archive coverage counters",
+      "library": "crates/helm-api/src/lib.rs",
+      "runtimeOwner": "helm_core::command::FindStartArgs::criteria and helm_core::find::FindSession::coverage",
+      "writes": "FindQueryInfo, FindCriteriaDraft, FindCoverage archive counters, FindSkipReason archive variants, public_api_schema_snapshot.snap, generated/api.ts",
+      "reads": "FindStartArgs, Query::FindStatus, Query::FindSkipped",
+      "uiConsumer": "apps/helm-cli, apps/helm-desktop/frontend/src/overlays/FindOverlay.tsx, apps/helm-tui/src/find_controls.rs",
+      "evidence": "cargo test -p helm-api --jobs 2 -- --test-threads=2"
+    },
+    {
+      "capability": "find-files: bounded archive traversal, content search, and on-demand jump/feed mount",
+      "library": "crates/helm-vfs/src/archive/inspect.rs, crates/helm-core/src/find/engine.rs, crates/helm-core/src/workspace/find.rs",
+      "runtimeOwner": "helm_core::Workspace::start_find, jump_find, open_viewer, sync_quick_view, and fed-view file.copy/file.copy_path",
+      "writes": "FindSession archive member hits, FindCoverage archive counters, skip_log entries, and on-demand MountTable archive mounts",
+      "reads": "VfsProvider::list/read, helm_vfs::archive::sniff_archive, FindCriteria",
+      "uiConsumer": "apps/helm-cli (find --search-archives, workspace exec find.*), apps/helm-desktop, apps/helm-tui",
+      "evidence": "cargo test -p helm-cli --test find_archive_search --jobs 2 -- --test-threads=2"
+    },
+    {
+      "capability": "desktop-find: Search archives toggle persistence and archive coverage UI",
+      "library": "apps/helm-desktop/frontend/src/overlays/find.ts, apps/helm-desktop/frontend/src/overlays/FindOverlay.tsx, apps/helm-tui/src/find_controls.rs, apps/helm-tui/src/search.rs",
+      "runtimeOwner": "FindOverlay (Alt+F7) and helm-tui Find screen",
+      "writes": "find.start arguments (search_archives, max_archive_depth)",
+      "reads": "Query::FindStatus (query.search_archives, coverage.archives_inspected, coverage.skipped_archives_*), Query::FindSkipped",
+      "uiConsumer": "apps/helm-desktop/frontend/src/overlays/FindOverlay.tsx, apps/helm-tui/src/search.rs",
+      "evidence": "npm --prefix apps/helm-desktop/frontend run test -- --run src/overlays/FindOverlay.archiveSearch.dom.test.ts"
+    }
+  ]
+}

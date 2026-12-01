@@ -121,6 +121,10 @@ impl Workspace {
                 return;
             }
         };
+        if self.active_tab_in_find_mode() && self.ensure_archive_chain_mounted(&path).is_err() {
+            self.quick_view_session = None;
+            return;
+        }
         // Cancel an in-flight search before opening the replacement. Opening
         // a remote target may itself block; the old worker must not keep
         // scanning or land while that retarget is in progress.

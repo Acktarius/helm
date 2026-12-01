@@ -3344,6 +3344,16 @@ expression: rendered
               "description": "Legacy: case-sensitive name and content matching (default false). `true` is the default of both `name_match_case` and `content_match_case`; a per-field flag set to `false` contradicts it.",
               "type": "boolean"
             },
+            "max_archive_depth": {
+              "default": null,
+              "description": "Maximum archive nesting depth (`1..=FIND_ARCHIVE_DEPTH_MAX`; omitted → [`helm_api::FIND_ARCHIVE_DEPTH_DEFAULT`]).",
+              "format": "uint8",
+              "minimum": 0.0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
             "max_depth": {
               "default": null,
               "description": "Walk depth cap: `0` = root entries only, `1` = one level down, omitted = unlimited.",
@@ -3448,6 +3458,11 @@ expression: rendered
               ],
               "default": null,
               "description": "Where to search. Omitted → `custom` when `root`/`roots` is given, else `current_pane`. Pane scopes resolve at submission."
+            },
+            "search_archives": {
+              "default": false,
+              "description": "Also inspect allowlisted archive files (default `false`).",
+              "type": "boolean"
             },
             "size_max": {
               "default": null,
@@ -4379,6 +4394,16 @@ expression: rendered
           "description": "Legacy: case-sensitive name and content matching (default false). `true` is the default of both `name_match_case` and `content_match_case`; a per-field flag set to `false` contradicts it.",
           "type": "boolean"
         },
+        "max_archive_depth": {
+          "default": null,
+          "description": "Maximum archive nesting depth (`1..=FIND_ARCHIVE_DEPTH_MAX`; omitted → [`helm_api::FIND_ARCHIVE_DEPTH_DEFAULT`]).",
+          "format": "uint8",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "max_depth": {
           "default": null,
           "description": "Walk depth cap: `0` = root entries only, `1` = one level down, omitted = unlimited.",
@@ -4483,6 +4508,11 @@ expression: rendered
           ],
           "default": null,
           "description": "Where to search. Omitted → `custom` when `root`/`roots` is given, else `current_pane`. Pane scopes resolve at submission."
+        },
+        "search_archives": {
+          "default": false,
+          "description": "Also inspect allowlisted archive files (default `false`).",
+          "type": "boolean"
         },
         "size_max": {
           "default": null,

@@ -322,6 +322,8 @@ fn find_outcome_submitted_query_records_every_find_start_criterion() {
         hidden: helm_api::FindHidden::Include,
         exclude_files: Vec::new(),
         exclude_folders: Vec::new(),
+        search_archives: false,
+        max_archive_depth: helm_api::FIND_ARCHIVE_DEPTH_DEFAULT,
     };
     assert_eq!(wire.find(10).query, Some(expected.clone()));
     assert_eq!(wire.status(None).expect("status").query, Some(expected));
