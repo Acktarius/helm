@@ -74,6 +74,9 @@ impl Workspace {
             Some(p) => p,
             None => self.cursor_path()?,
         };
+        if self.active_tab_in_find_mode() {
+            self.ensure_archive_chain_mounted(&path)?;
+        }
         let mode = match mode {
             Some(mode) => mode,
             None => self.configured_default_viewer_mode(),

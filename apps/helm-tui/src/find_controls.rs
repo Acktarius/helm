@@ -39,6 +39,8 @@ pub(crate) enum CriteriaField {
     Timezone,
     Hidden,
     Depth,
+    SearchArchives,
+    ArchiveDepth,
     ExcludeFiles,
     ExcludeFolders,
     Extension(usize),
@@ -64,6 +66,7 @@ pub(crate) struct FindControls {
     pub size_min: String,
     pub size_max: String,
     pub depth: String,
+    pub archive_depth: String,
     pub age: String,
     pub age_unit: FindAgeUnit,
     pub modified_mode: usize,
@@ -118,12 +121,15 @@ impl Default for FindControls {
                 max_depth: None,
                 exclude_files: Vec::new(),
                 exclude_folders: Vec::new(),
+                search_archives: false,
+                max_archive_depth: helm_api::FIND_ARCHIVE_DEPTH_DEFAULT,
             },
             initial_root: String::new(),
             scope_chosen: false,
             size_min: String::new(),
             size_max: String::new(),
             depth: String::new(),
+            archive_depth: String::new(),
             age: "1".into(),
             age_unit: FindAgeUnit::Days,
             modified_mode: 0,
@@ -170,6 +176,8 @@ impl FindControls {
             !self.size_min.is_empty(),
             !self.size_max.is_empty(),
             !self.depth.is_empty(),
+            c.search_archives,
+            !self.archive_depth.is_empty(),
             self.modified_mode != 0,
             !self.exclude_files.is_empty(),
             !self.exclude_folders.is_empty(),
@@ -201,6 +209,8 @@ impl FindControls {
             Timezone,
             Hidden,
             Depth,
+            SearchArchives,
+            ArchiveDepth,
             ExcludeFiles,
             ExcludeFolders,
         ];
@@ -222,6 +232,7 @@ impl FindControls {
             SizeMin => Some(&mut self.size_min),
             SizeMax => Some(&mut self.size_max),
             Depth => Some(&mut self.depth),
+            ArchiveDepth => Some(&mut self.archive_depth),
             Age => Some(&mut self.age),
             From => Some(&mut self.from),
             To => Some(&mut self.to),
@@ -289,6 +300,7 @@ impl FindControls {
                 ]
             ),
             Hidden => cycle!(c.hidden, [FindHidden::Include, FindHidden::Exclude]),
+            SearchArchives => c.search_archives = !c.search_archives,
             ModifiedMode => {
                 self.modified_mode = (self.modified_mode + if backwards { 3 } else { 1 }) % 4
             }
@@ -340,6 +352,11 @@ impl FindControls {
             Timezone => format!("Timezone (local or machine zone): {}", self.timezone),
             Hidden => format!("Hidden entries: {:?}", c.hidden),
             Depth => format!("Maximum depth (empty unlimited, 0 root): {}", self.depth),
+            SearchArchives => format!("Search archives: {}", c.search_archives),
+            ArchiveDepth => format!(
+                "Max archive depth (1..=8, empty default 2): {}",
+                self.archive_depth
+            ),
             ExcludeFiles => format!("Exclude files (; wildcards): {}", self.exclude_files),
             ExcludeFolders => format!("Exclude folders (; wildcards): {}", self.exclude_folders),
             Extension(i) => self
@@ -400,6 +417,8 @@ impl FindControls {
         c.size_min = unsigned(&self.size_min, "size_min")?;
         c.size_max = unsigned(&self.size_max, "size_max")?;
         c.max_depth = unsigned(&self.depth, "max_depth")?;
+        c.max_archive_depth = unsigned(&self.archive_depth, "max_archive_depth")?
+            .unwrap_or(helm_api::FIND_ARCHIVE_DEPTH_DEFAULT);
         c.modified = match self.modified_mode {
             1 | 2 => {
                 let amount = unsigned(&self.age, "modified.amount")?
@@ -445,6 +464,11 @@ impl FindControls {
             .max_depth
             .map(|n| n.to_string())
             .unwrap_or_default();
+        self.archive_depth = if criteria.max_archive_depth != helm_api::FIND_ARCHIVE_DEPTH_DEFAULT {
+            criteria.max_archive_depth.to_string()
+        } else {
+            String::new()
+        };
         self.modified_mode = 0;
         match &criteria.modified {
             Some(FindModified::Within { amount, unit })
@@ -490,6 +514,8 @@ impl FindControls {
                 "size_min" => CriteriaField::SizeMin,
                 "size_max" => CriteriaField::SizeMax,
                 "max_depth" => CriteriaField::Depth,
+                "search_archives" => CriteriaField::SearchArchives,
+                "max_archive_depth" => CriteriaField::ArchiveDepth,
                 "hidden" => CriteriaField::Hidden,
                 "modified.amount" => CriteriaField::Age,
                 "modified.unit" => CriteriaField::AgeUnit,

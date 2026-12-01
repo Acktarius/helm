@@ -1,6 +1,7 @@
 //! Find session, query types, and recursive walk worker.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::io::{Cursor, Read};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -10,9 +11,16 @@ use helm_api::{
     ApiError, EnumerationPhase as ApiEnumerationPhase, FindCoverage, FindCriteriaProblem,
     FindOutcome, FindQueryInfo, FindQueryText, FindResultsPage, FindRootState, FindRootStatus,
     FindSkipReason, FindSkippedEntry, FindSkippedPage, FindStatus, Row, WindowResult,
+    FIND_ARCHIVE_DEPTH_DEFAULT, FIND_ARCHIVE_MAX_EXPANSION_RATIO,
+    FIND_ARCHIVE_MEMBER_SCAN_LIMIT_BYTES, FIND_ARCHIVE_SCAN_LIMIT_BYTES,
     FIND_CONTENT_SCAN_LIMIT_BYTES, FIND_SKIPPED_PAGE_MAX, FIND_SKIPPED_RETAINED_MAX,
 };
-use helm_vfs::{DirEntry, FileType, ListOptions, TargetKind, VPath, VfsName, VfsProvider};
+use helm_vfs::{
+    inspect_archive_bytes, inspect_archive_from_provider, is_archive_extension, sniff_archive,
+    sniff_archive_bytes, ArchiveInspectLimits, ArchiveInspectOutcome, ArchiveKind,
+    ArchiveMemberInfo, ArchiveVisitor, DirEntry, FileType, ListOptions, MemberAction, Metadata,
+    TargetKind, VPath, VfsError, VfsName, VfsProvider,
+};
 
 use crate::clock::{Clock, SystemClock};
 use crate::error::{CoreError, Result};
@@ -22,7 +30,9 @@ use crate::name_filter::{BasenameExclusions, FindNameMatcher};
 use super::extension_groups::has_extension;
 use super::results::ResultView;
 
-use super::content::{content_scan, ContentMatchOptions, ContentMatcher, ContentScan};
+use super::content::{
+    content_scan, content_scan_reader, ContentMatchOptions, ContentMatcher, ContentScan,
+};
 use super::preview::{preview_hit, PreviewSource};
 
 fn lock_or_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -43,8 +53,8 @@ pub enum FindTarget {
 
 /// Power-search filters on a find walk. `Default` reproduces the original
 /// behavior: case-insensitive plain name match, no type/size/date/depth
-/// restriction.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+/// restriction, and `search_archives = false`.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FindFilters {
     /// Case-sensitive name matching (default: insensitive) — and content
     /// matching too, unless [`Self::content_case_sensitive`] says otherwise.
@@ -102,6 +112,38 @@ pub struct FindFilters {
     /// Basename wildcards: a matching folder (or link to one) is neither a
     /// hit nor listed. Roots themselves are always searched.
     pub exclude_folders: Vec<String>,
+    /// Also search inside allowlisted archive files (default `false`).
+    pub search_archives: bool,
+    /// Maximum archive nesting depth (`1` = top-level archives only,
+    /// `FIND_ARCHIVE_DEPTH_DEFAULT` = 2).
+    pub max_archive_depth: u8,
+}
+
+impl Default for FindFilters {
+    fn default() -> Self {
+        Self {
+            case_sensitive: false,
+            regex: false,
+            name_mode: helm_api::FindNameMode::default(),
+            name_target: helm_api::FindNameTarget::default(),
+            content_case_sensitive: None,
+            content_regex: false,
+            whole_words: false,
+            content_negated: false,
+            target: FindTarget::default(),
+            size_min: None,
+            size_max: None,
+            extensions: Vec::new(),
+            modified_after: None,
+            modified_before: None,
+            max_depth: None,
+            exclude_hidden: false,
+            exclude_files: Vec::new(),
+            exclude_folders: Vec::new(),
+            search_archives: false,
+            max_archive_depth: FIND_ARCHIVE_DEPTH_DEFAULT,
+        }
+    }
 }
 
 /// Name (+ optional content) find parameters.
@@ -175,12 +217,24 @@ pub struct FindOptions {
     /// ([`helm_api::FIND_CONTENT_SCAN_LIMIT_BYTES`] by default): a longer
     /// file without a match in them is skipped, never a negative hit.
     pub content_scan_limit: u64,
+    /// Most uncompressed bytes of one archive member inspected during content
+    /// search ([`helm_api::FIND_ARCHIVE_MEMBER_SCAN_LIMIT_BYTES`] by default).
+    pub archive_member_scan_limit: u64,
+    /// Most total uncompressed bytes decompressed per archive container
+    /// ([`helm_api::FIND_ARCHIVE_SCAN_LIMIT_BYTES`] by default).
+    pub archive_scan_limit: u64,
+    /// Maximum uncompressed-to-compressed ratio before tripping the zip-bomb
+    /// safety guard ([`helm_api::FIND_ARCHIVE_MAX_EXPANSION_RATIO`] by default).
+    pub archive_max_expansion_ratio: u64,
 }
 
 impl Default for FindOptions {
     fn default() -> Self {
         Self {
             content_scan_limit: FIND_CONTENT_SCAN_LIMIT_BYTES,
+            archive_member_scan_limit: FIND_ARCHIVE_MEMBER_SCAN_LIMIT_BYTES,
+            archive_scan_limit: FIND_ARCHIVE_SCAN_LIMIT_BYTES,
+            archive_max_expansion_ratio: FIND_ARCHIVE_MAX_EXPANSION_RATIO,
             chunk_size: 64 * 1024,
             workers: thread::available_parallelism()
                 .map_or(1, |n| n.get())
@@ -263,6 +317,12 @@ struct Shared {
     skipped_listing_failures: AtomicU64,
     /// Files opened to read content — `0` for a name/metadata-only walk.
     content_reads: AtomicU64,
+    /// Allowlisted archives opened and inspected — `0` when disabled.
+    archives_inspected: AtomicU64,
+    /// Archives skipped by reason — see [`FindCoverage`].
+    skipped_archives_encrypted: AtomicU64,
+    skipped_archives_corrupt: AtomicU64,
+    skipped_archives_truncated: AtomicU64,
     /// Skipped entries retained for [`FindSession::skipped_page`].
     skip_log: Mutex<SkipLog>,
     /// Set once `skip_log` holds [`FIND_SKIPPED_RETAINED_MAX`] entries: later
@@ -439,6 +499,9 @@ impl Shared {
                 FindSkipReason::Binary => Some(&self.skipped_binary),
                 FindSkipReason::OverLimit => Some(&self.skipped_over_limit),
                 FindSkipReason::ListingFailed => Some(&self.skipped_listing_failures),
+                FindSkipReason::ArchiveEncrypted => Some(&self.skipped_archives_encrypted),
+                FindSkipReason::ArchiveCorrupt => Some(&self.skipped_archives_corrupt),
+                FindSkipReason::ArchiveTruncated => Some(&self.skipped_archives_truncated),
                 // Counted by its root's `failed` status.
                 FindSkipReason::RootFailed => None,
             };
@@ -801,6 +864,10 @@ impl FindSession {
             skipped_over_limit: AtomicU64::new(0),
             skipped_listing_failures: AtomicU64::new(0),
             content_reads: AtomicU64::new(0),
+            archives_inspected: AtomicU64::new(0),
+            skipped_archives_encrypted: AtomicU64::new(0),
+            skipped_archives_corrupt: AtomicU64::new(0),
+            skipped_archives_truncated: AtomicU64::new(0),
             skip_log: Mutex::new(SkipLog::default()),
             skip_log_full: AtomicBool::new(false),
             current_dir: Mutex::new(None),
@@ -839,6 +906,9 @@ impl FindSession {
             content_matcher,
             chunk_size: options.chunk_size,
             content_scan_limit: options.content_scan_limit,
+            archive_member_scan_limit: options.archive_member_scan_limit,
+            archive_scan_limit: options.archive_scan_limit,
+            archive_max_expansion_ratio: options.archive_max_expansion_ratio,
             max_workers: options.workers.max(1),
             clock,
             policy,
@@ -927,6 +997,9 @@ impl FindSession {
             &shared.skipped_binary,
             &shared.skipped_over_limit,
             &shared.skipped_listing_failures,
+            &shared.skipped_archives_encrypted,
+            &shared.skipped_archives_corrupt,
+            &shared.skipped_archives_truncated,
         ]
         .iter()
         .any(|counter| counter.load(Ordering::SeqCst) > 0);
@@ -949,6 +1022,10 @@ impl FindSession {
             skipped_over_limit: self.shared.skipped_over_limit.load(Ordering::SeqCst),
             skipped_listing_failures: shared.skipped_listing_failures.load(Ordering::SeqCst),
             content_reads: shared.content_reads.load(Ordering::SeqCst),
+            archives_inspected: shared.archives_inspected.load(Ordering::SeqCst),
+            skipped_archives_encrypted: shared.skipped_archives_encrypted.load(Ordering::SeqCst),
+            skipped_archives_corrupt: shared.skipped_archives_corrupt.load(Ordering::SeqCst),
+            skipped_archives_truncated: shared.skipped_archives_truncated.load(Ordering::SeqCst),
             complete,
         }
     }
@@ -1450,6 +1527,9 @@ struct WalkContext {
     content_matcher: Option<Arc<ContentMatcher>>,
     chunk_size: usize,
     content_scan_limit: u64,
+    archive_member_scan_limit: u64,
+    archive_scan_limit: u64,
+    archive_max_expansion_ratio: u64,
     max_workers: usize,
     clock: Arc<dyn Clock>,
     policy: ListingDeadlinePolicy,
@@ -1715,7 +1795,10 @@ fn list_dir(
                 false
             }
         };
-        if !descend && !passes {
+        let archive_candidate = context.filters.search_archives
+            && matches!(entry.metadata.file_type, FileType::File)
+            && is_archive_extension(&display);
+        if !descend && !passes && !archive_candidate {
             // Most entries end here; a full path costs an allocation per
             // segment, so it is built only for entries that need one.
             continue;
@@ -1732,6 +1815,44 @@ fn list_dir(
             })
         {
             outcome.subdirs.push((child.clone(), task.depth + 1));
+        }
+        if archive_candidate {
+            match sniff_archive(context.provider.as_ref(), &child) {
+                Ok(kind) => {
+                    // When content search is off, the archive file itself can
+                    // still match (e.g. `*.zip`); with content search on, the
+                    // container is searched through its members rather than
+                    // counted as a skipped binary blob.
+                    if passes && context.content_matcher.is_none() {
+                        outcome
+                            .hits
+                            .push(Some(FindHit::from_entry(child.clone(), &entry)));
+                    }
+                    shared.archives_inspected.fetch_add(1, Ordering::SeqCst);
+                    search_archive_from_provider(
+                        context,
+                        matchers,
+                        task.root,
+                        &child,
+                        kind,
+                        &mut outcome,
+                    );
+                    continue;
+                }
+                // Wrong magic bytes: silently treat as an ordinary file.
+                Err(VfsError::InvalidInput { .. }) => {}
+                Err(err) => {
+                    outcome.skips.push(Skip::new(
+                        shared,
+                        (outcome.hits.len(), 0),
+                        || child.clone(),
+                        FindSkipReason::ArchiveCorrupt,
+                        Some(CoreError::from(err)),
+                    ));
+                    shared.mark_partial(task.root);
+                    continue;
+                }
+            }
         }
         if !passes {
             continue;
@@ -1779,6 +1900,537 @@ fn child_path(dir: &VPath, name: &VfsName) -> VPath {
     segments.extend_from_slice(dir.segments());
     segments.push(name.clone());
     VPath::from_segments(segments)
+}
+
+/// `archive` + member `segments`, allocated at its final size.
+fn archive_member_path(archive: &VPath, member: &[VfsName]) -> VPath {
+    let mut segments = Vec::with_capacity(archive.segments().len() + member.len());
+    segments.extend_from_slice(archive.segments());
+    segments.extend_from_slice(member);
+    VPath::from_segments(segments)
+}
+
+fn archive_member_entry(info: &ArchiveMemberInfo) -> DirEntry {
+    DirEntry {
+        name: VfsName::from(info.name.as_str()),
+        metadata: Metadata {
+            object_identity: None,
+            file_type: if info.is_dir {
+                FileType::Dir
+            } else {
+                FileType::File
+            },
+            is_hidden: info.is_hidden,
+            size: info.size,
+            mtime: info.mtime,
+        },
+    }
+}
+
+fn archive_limits(context: &WalkContext) -> ArchiveInspectLimits {
+    ArchiveInspectLimits {
+        max_archive_bytes: context.archive_scan_limit,
+        max_buffered_archive_bytes: context.archive_scan_limit,
+        max_expansion_ratio: context.archive_max_expansion_ratio,
+        chunk_size: context.chunk_size,
+        ..ArchiveInspectLimits::default()
+    }
+}
+
+fn archive_member_excluded(
+    context: &WalkContext,
+    matchers: &mut Matchers,
+    info: &ArchiveMemberInfo,
+    entry: &DirEntry,
+) -> Option<bool> {
+    // Check parent directory segments inside the archive against folder exclusions
+    // and hidden-folder exclusion.
+    if info.segments.len() > 1 {
+        for seg in &info.segments[..info.segments.len() - 1] {
+            let dir_name = seg.display();
+            if (context.filters.exclude_hidden && dir_name.starts_with('.'))
+                || matchers.exclude_folders.matches(&dir_name)
+            {
+                return Some(true);
+            }
+        }
+    }
+    excluded(context, matchers, entry, &info.name)
+}
+
+/// Inspect a top-level archive on `context.provider` without mounting it.
+fn search_archive_from_provider(
+    context: &WalkContext,
+    matchers: &mut Matchers,
+    root: usize,
+    archive_path: &VPath,
+    kind: ArchiveKind,
+    outcome: &mut DirOutcome,
+) {
+    search_archive_inner(
+        context,
+        matchers,
+        root,
+        archive_path,
+        kind,
+        None,
+        1,
+        outcome,
+    );
+}
+
+struct FindArchiveVisitor<'a> {
+    context: &'a WalkContext,
+    matchers: &'a mut Matchers,
+    root: usize,
+    archive_path: &'a VPath,
+    archive_depth: u8,
+    limits: ArchiveInspectLimits,
+    member_scan_limit: u64,
+    relative_archive_prefix: Option<String>,
+    content_candidates: HashSet<String>,
+    nested_archives: Vec<(VPath, ArchiveKind, Vec<u8>)>,
+    unreadable_members: Vec<(usize, VPath, CoreError)>,
+    outcome: &'a mut DirOutcome,
+}
+
+impl ArchiveVisitor for FindArchiveVisitor<'_> {
+    fn decide(&mut self, info: &ArchiveMemberInfo) -> MemberAction {
+        let shared = &self.context.shared;
+        if shared.cancelled() {
+            return MemberAction::Stop;
+        }
+        shared.scanned.fetch_add(1, Ordering::SeqCst);
+        let entry = archive_member_entry(info);
+        if let Some(folder) = archive_member_excluded(self.context, self.matchers, info, &entry) {
+            let counter = if folder {
+                &shared.excluded_folders
+            } else {
+                &shared.excluded_files
+            };
+            counter.fetch_add(1, Ordering::SeqCst);
+            return MemberAction::Skip;
+        }
+
+        let is_nested_candidate = !info.is_dir && is_archive_extension(&info.name);
+        let subject_owned;
+        let subject: &str = match &self.relative_archive_prefix {
+            Some(prefix) => {
+                subject_owned = format!("{prefix}{}", info.relative_path);
+                &subject_owned
+            }
+            None => &info.name,
+        };
+        let passes = match entry_passes_filters(
+            &mut self.matchers.name,
+            subject,
+            &info.name,
+            &entry,
+            &self.context.filters,
+        ) {
+            Verdict::Pass => true,
+            Verdict::Fail => false,
+            Verdict::UnknownMetadata => {
+                let member_path = archive_member_path(self.archive_path, &info.segments);
+                self.outcome.skips.push(Skip::new(
+                    shared,
+                    (self.outcome.hits.len(), 0),
+                    || member_path,
+                    FindSkipReason::UnknownMetadata,
+                    None,
+                ));
+                false
+            }
+        };
+
+        if !passes {
+            return if is_nested_candidate {
+                MemberAction::ReadContent
+            } else {
+                MemberAction::Skip
+            };
+        }
+
+        if self.context.content_matcher.is_none() {
+            let member_path = archive_member_path(self.archive_path, &info.segments);
+            self.outcome
+                .hits
+                .push(Some(FindHit::from_entry(member_path, &entry)));
+            return if is_nested_candidate {
+                MemberAction::ReadContent
+            } else {
+                MemberAction::Skip
+            };
+        }
+
+        if info.is_dir {
+            return MemberAction::Skip;
+        }
+        if self.context.filters.content_negated
+            && info.size > self.member_scan_limit
+            && !is_nested_candidate
+        {
+            let member_path = archive_member_path(self.archive_path, &info.segments);
+            self.outcome.skips.push(Skip::new(
+                shared,
+                (self.outcome.hits.len(), 0),
+                || member_path,
+                FindSkipReason::OverLimit,
+                None,
+            ));
+            return MemberAction::Skip;
+        }
+        self.content_candidates.insert(info.relative_path.clone());
+        MemberAction::ReadContent
+    }
+
+    fn read_member(&mut self, info: &ArchiveMemberInfo, stream: &mut dyn Read) -> bool {
+        let shared = &self.context.shared;
+        if shared.cancelled() {
+            return false;
+        }
+        let member_path = archive_member_path(self.archive_path, &info.segments);
+        let wants_content = self.content_candidates.contains(&info.relative_path);
+        let is_nested_candidate = !info.is_dir && is_archive_extension(&info.name);
+
+        if is_nested_candidate {
+            let mut prefix = [0u8; 262];
+            let mut filled = 0usize;
+            while filled < prefix.len() {
+                match stream.read(&mut prefix[filled..]) {
+                    Ok(0) => break,
+                    Ok(n) => filled += n,
+                    Err(err) => {
+                        if !shared.cancelled() {
+                            self.unreadable_members.push((
+                                self.outcome.hits.len(),
+                                member_path,
+                                CoreError::Vfs(VfsError::Io {
+                                    message: err.to_string(),
+                                }),
+                            ));
+                            shared.mark_partial(self.root);
+                        }
+                        return !shared.cancelled();
+                    }
+                }
+            }
+            if let Some(nested_kind) = sniff_archive_bytes(&info.name, &prefix[..filled]) {
+                if self.archive_depth >= self.context.filters.max_archive_depth {
+                    self.outcome.skips.push(Skip::new(
+                        shared,
+                        (self.outcome.hits.len(), 0),
+                        || member_path,
+                        FindSkipReason::ArchiveTruncated,
+                        Some(CoreError::Vfs(VfsError::InvalidInput {
+                            message: format!(
+                                "archive nesting depth exceeded max_archive_depth ({})",
+                                self.context.filters.max_archive_depth
+                            ),
+                        })),
+                    ));
+                    shared.mark_partial(self.root);
+                    return true;
+                }
+                let mut nested = Vec::with_capacity(filled);
+                nested.extend_from_slice(&prefix[..filled]);
+                let mut buf = vec![0u8; self.context.chunk_size.max(1)];
+                let mut over_cap = false;
+                loop {
+                    if shared.cancelled() {
+                        return false;
+                    }
+                    match stream.read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            if (nested.len() as u64).saturating_add(n as u64)
+                                > self.limits.max_buffered_archive_bytes
+                            {
+                                over_cap = true;
+                                break;
+                            }
+                            nested.extend_from_slice(&buf[..n]);
+                        }
+                        Err(err) => {
+                            if !shared.cancelled() {
+                                self.unreadable_members.push((
+                                    self.outcome.hits.len(),
+                                    member_path,
+                                    CoreError::Vfs(VfsError::Io {
+                                        message: err.to_string(),
+                                    }),
+                                ));
+                                shared.mark_partial(self.root);
+                            }
+                            return !shared.cancelled();
+                        }
+                    }
+                }
+                if over_cap {
+                    self.outcome.skips.push(Skip::new(
+                        shared,
+                        (self.outcome.hits.len(), 0),
+                        || member_path,
+                        FindSkipReason::ArchiveTruncated,
+                        Some(CoreError::Vfs(VfsError::InvalidInput {
+                            message: format!(
+                                "nested archive exceeded buffered cap of {} bytes",
+                                self.limits.max_buffered_archive_bytes
+                            ),
+                        })),
+                    ));
+                    shared.mark_partial(self.root);
+                } else {
+                    self.nested_archives
+                        .push((member_path, nested_kind, nested));
+                }
+                return true;
+            }
+            if wants_content {
+                let mut chained = Cursor::new(&prefix[..filled]).chain(stream);
+                scan_archive_member_content(
+                    self.context,
+                    info,
+                    member_path,
+                    &mut chained,
+                    self.member_scan_limit,
+                    self.outcome,
+                    &mut self.unreadable_members,
+                );
+            }
+            return !shared.cancelled();
+        }
+
+        if wants_content {
+            scan_archive_member_content(
+                self.context,
+                info,
+                member_path,
+                stream,
+                self.member_scan_limit,
+                self.outcome,
+                &mut self.unreadable_members,
+            );
+        }
+        !shared.cancelled()
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn search_archive_inner(
+    context: &WalkContext,
+    matchers: &mut Matchers,
+    root: usize,
+    archive_path: &VPath,
+    kind: ArchiveKind,
+    nested_bytes: Option<Vec<u8>>,
+    archive_depth: u8,
+    outcome: &mut DirOutcome,
+) {
+    let shared = &context.shared;
+    if shared.cancelled() {
+        return;
+    }
+    let limits = archive_limits(context);
+    let member_scan_limit = context
+        .archive_member_scan_limit
+        .min(context.content_scan_limit);
+    let relative_archive_prefix = (context.filters.name_target
+        == helm_api::FindNameTarget::RelativePath)
+        .then(|| relative_prefix(context.root_paths.get(root), archive_path));
+
+    let mut visitor = FindArchiveVisitor {
+        context,
+        matchers,
+        root,
+        archive_path,
+        archive_depth,
+        limits,
+        member_scan_limit,
+        relative_archive_prefix,
+        content_candidates: HashSet::new(),
+        nested_archives: Vec::new(),
+        unreadable_members: Vec::new(),
+        outcome,
+    };
+
+    let cancel_check = || shared.cancelled();
+    let inspect_outcome = match nested_bytes {
+        Some(bytes) => inspect_archive_bytes(bytes, kind, limits, &cancel_check, &mut visitor),
+        None => inspect_archive_from_provider(
+            context.provider.as_ref(),
+            archive_path,
+            kind,
+            limits,
+            &cancel_check,
+            &mut visitor,
+        ),
+    };
+
+    let nested_archives = visitor.nested_archives;
+    let unreadable_members = visitor.unreadable_members;
+    let matchers = visitor.matchers;
+    let outcome = visitor.outcome;
+
+    record_archive_inspect_outcome(
+        shared,
+        root,
+        archive_path,
+        &inspect_outcome,
+        unreadable_members,
+        outcome,
+    );
+
+    if !inspect_outcome.cancelled {
+        for (nested_path, nested_kind, bytes) in nested_archives {
+            if shared.cancelled() {
+                break;
+            }
+            shared.archives_inspected.fetch_add(1, Ordering::SeqCst);
+            search_archive_inner(
+                context,
+                matchers,
+                root,
+                &nested_path,
+                nested_kind,
+                Some(bytes),
+                archive_depth.saturating_add(1),
+                outcome,
+            );
+        }
+    }
+}
+
+fn scan_archive_member_content(
+    context: &WalkContext,
+    info: &ArchiveMemberInfo,
+    member_path: VPath,
+    stream: &mut dyn Read,
+    member_scan_limit: u64,
+    outcome: &mut DirOutcome,
+    unreadable_members: &mut Vec<(usize, VPath, CoreError)>,
+) {
+    let Some(matcher) = &context.content_matcher else {
+        return;
+    };
+    let shared = &context.shared;
+    let negated = context.filters.content_negated;
+    shared.content_reads.fetch_add(1, Ordering::SeqCst);
+    let scan = content_scan_reader(
+        stream,
+        matcher,
+        context.chunk_size,
+        member_scan_limit,
+        || shared.cancelled(),
+    );
+    let slot = outcome.hits.len();
+    match scan {
+        Err(err) => {
+            unreadable_members.push((slot, member_path, err));
+        }
+        Ok(ContentScan::Matched) if negated => {}
+        Ok(ContentScan::Matched) => {
+            let entry = archive_member_entry(info);
+            outcome
+                .hits
+                .push(Some(FindHit::from_entry(member_path, &entry)));
+        }
+        Ok(ContentScan::NotFound) if negated => {
+            let entry = archive_member_entry(info);
+            outcome
+                .hits
+                .push(Some(FindHit::from_entry(member_path, &entry)));
+        }
+        Ok(ContentScan::NotFound | ContentScan::Cancelled) => {}
+        Ok(ContentScan::InvalidEncoding) => {
+            outcome.skips.push(Skip::new(
+                shared,
+                (slot, 1),
+                || member_path,
+                FindSkipReason::InvalidEncoding,
+                None,
+            ));
+        }
+        Ok(ContentScan::Binary) => {
+            outcome.skips.push(Skip::new(
+                shared,
+                (slot, 1),
+                || member_path,
+                FindSkipReason::Binary,
+                None,
+            ));
+        }
+        Ok(ContentScan::OverLimit) => {
+            outcome.skips.push(Skip::new(
+                shared,
+                (slot, 1),
+                || member_path,
+                FindSkipReason::OverLimit,
+                None,
+            ));
+        }
+    }
+}
+
+fn record_archive_inspect_outcome(
+    shared: &Shared,
+    root: usize,
+    archive_path: &VPath,
+    inspect_outcome: &ArchiveInspectOutcome,
+    unreadable_members: Vec<(usize, VPath, CoreError)>,
+    outcome: &mut DirOutcome,
+) {
+    if inspect_outcome.cancelled {
+        return;
+    }
+    let failure = inspect_outcome.message.as_ref().map(|msg| {
+        CoreError::Vfs(VfsError::InvalidInput {
+            message: msg.clone(),
+        })
+    });
+    if inspect_outcome.encrypted {
+        outcome.skips.push(Skip::new(
+            shared,
+            (outcome.hits.len(), 0),
+            || archive_path.clone(),
+            FindSkipReason::ArchiveEncrypted,
+            failure.clone(),
+        ));
+        shared.mark_partial(root);
+    }
+    if inspect_outcome.truncated {
+        outcome.skips.push(Skip::new(
+            shared,
+            (outcome.hits.len(), 0),
+            || archive_path.clone(),
+            FindSkipReason::ArchiveTruncated,
+            failure.clone(),
+        ));
+        shared.mark_partial(root);
+    }
+    if inspect_outcome.corrupt {
+        outcome.skips.push(Skip::new(
+            shared,
+            (outcome.hits.len(), 0),
+            || archive_path.clone(),
+            FindSkipReason::ArchiveCorrupt,
+            failure,
+        ));
+        shared.mark_partial(root);
+    }
+    // Only record member-level unreadable skips if the container itself did
+    // not terminate due to truncation/corruption/encryption.
+    if !inspect_outcome.truncated && !inspect_outcome.corrupt && !inspect_outcome.encrypted {
+        for (slot, path, err) in unreadable_members {
+            outcome.skips.push(Skip::new(
+                shared,
+                (slot, 1),
+                || path,
+                FindSkipReason::Unreadable,
+                Some(err),
+            ));
+        }
+    }
 }
 
 /// What a content scan made of one candidate.

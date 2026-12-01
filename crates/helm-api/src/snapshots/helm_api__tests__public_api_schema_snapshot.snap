@@ -10473,6 +10473,13 @@ expression: rendered
       "description": "What a find has covered so far — one status per submitted root, and what it left out on purpose. Intentional exclusions are counted here, apart from anything that could not be searched (a `failed` / `partial` root).",
       "type": "object",
       "properties": {
+        "archives_inspected": {
+          "description": "Allowlisted archives opened and inspected so far — `0` when `search_archives` is `false`.",
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
         "complete": {
           "description": "Everything the criteria allow was searched: the walk is `exhausted`, every root is `complete` (or a `duplicate`), and nothing was skipped (every `skipped_*` counter is `0`). False while running, after a stop or failure, and whenever any root failed or is partial — even though such a multi-root search still ends `exhausted`. Intentional exclusions never make it false. `false` from an older core: unknown.",
           "default": false,
@@ -10506,6 +10513,27 @@ expression: rendered
           "items": {
             "$ref": "#/definitions/FindRootStatus"
           }
+        },
+        "skipped_archives_corrupt": {
+          "description": "Archives skipped because they were corrupt, malformed, or failed to read/decompress. Incomplete coverage.",
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "skipped_archives_encrypted": {
+          "description": "Archives skipped because their headers or members are encrypted / password-protected. Incomplete coverage.",
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "skipped_archives_truncated": {
+          "description": "Archives skipped or stopped early because they hit the per-archive or per-member uncompressed byte cap, zip-bomb ratio guard, or `max_archive_depth` nesting limit. Incomplete coverage.",
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
         },
         "skipped_binary": {
           "description": "Content candidates with a NUL byte in their first 8 KiB (binary; git's rule): not searched as text — never a hit. Incomplete coverage.",
@@ -10623,6 +10651,13 @@ expression: rendered
             }
           ]
         },
+        "max_archive_depth": {
+          "description": "Maximum archive nesting depth (`1` = top-level archives, `2` = default).",
+          "default": 2,
+          "type": "integer",
+          "format": "uint8",
+          "minimum": 0.0
+        },
         "max_depth": {
           "description": "Walk depth cap (`0` = root entries only, `None` = unlimited).",
           "default": null,
@@ -10683,6 +10718,11 @@ expression: rendered
               "$ref": "#/definitions/FindScope"
             }
           ]
+        },
+        "search_archives": {
+          "description": "Whether Find also searches inside allowlisted archives.",
+          "default": false,
+          "type": "boolean"
         },
         "size_max": {
           "description": "Inclusive maximum size in bytes.",
@@ -11399,6 +11439,13 @@ expression: rendered
           "description": "Case-sensitive name and content matching.",
           "type": "boolean"
         },
+        "max_archive_depth": {
+          "description": "Maximum archive nesting depth (`1` = top-level archives, `2` = default).",
+          "default": 2,
+          "type": "integer",
+          "format": "uint8",
+          "minimum": 0.0
+        },
         "max_depth": {
           "description": "Walk depth cap (`0` = root entries only).",
           "type": [
@@ -11488,6 +11535,11 @@ expression: rendered
               "$ref": "#/definitions/FindScope"
             }
           ]
+        },
+        "search_archives": {
+          "description": "Whether Find also searches inside allowlisted archives.",
+          "default": false,
+          "type": "boolean"
         },
         "size_max": {
           "description": "Maximum entry size in bytes.",
@@ -11605,11 +11657,15 @@ expression: rendered
         "coverage": {
           "description": "Per-root status (aligned with `query.roots`). Empty from an older peer.",
           "default": {
+            "archives_inspected": 0,
             "complete": false,
             "content_reads": 0,
             "excluded_files": 0,
             "excluded_folders": 0,
             "roots": [],
+            "skipped_archives_corrupt": 0,
+            "skipped_archives_encrypted": 0,
+            "skipped_archives_truncated": 0,
             "skipped_binary": 0,
             "skipped_invalid_encoding": 0,
             "skipped_listing_failures": 0,
@@ -12124,6 +12180,27 @@ expression: rendered
           "enum": [
             "root_failed"
           ]
+        },
+        {
+          "description": "An archive (or member inside it) is encrypted / password-protected ([`FindCoverage::skipped_archives_encrypted`]).",
+          "type": "string",
+          "enum": [
+            "archive_encrypted"
+          ]
+        },
+        {
+          "description": "An archive was corrupt, truncated on disk, or unreadable during inspection ([`FindCoverage::skipped_archives_corrupt`]).",
+          "type": "string",
+          "enum": [
+            "archive_corrupt"
+          ]
+        },
+        {
+          "description": "An archive exceeded the uncompressed byte cap, expansion ratio guard, or `max_archive_depth` nesting limit ([`FindCoverage::skipped_archives_truncated`]).",
+          "type": "string",
+          "enum": [
+            "archive_truncated"
+          ]
         }
       ]
     },
@@ -12232,11 +12309,15 @@ expression: rendered
         "coverage": {
           "description": "Per-root status (aligned with `query.roots`) — see [`FindCoverage`].",
           "default": {
+            "archives_inspected": 0,
             "complete": false,
             "content_reads": 0,
             "excluded_files": 0,
             "excluded_folders": 0,
             "roots": [],
+            "skipped_archives_corrupt": 0,
+            "skipped_archives_encrypted": 0,
+            "skipped_archives_truncated": 0,
             "skipped_binary": 0,
             "skipped_invalid_encoding": 0,
             "skipped_listing_failures": 0,

@@ -812,7 +812,7 @@ fn is_dir_name(name: &str) -> bool {
 /// That is a wall-clock time with no zone, so it is read as if it were UTC:
 /// the listing shows the stored digits shifted by the viewer's UTC offset
 /// rather than guessing the zone of the machine that packed the archive.
-fn member_mtime<R: Read>(file: &zip::read::ZipFile<'_, R>) -> Option<i64> {
+pub(crate) fn member_mtime<R: Read>(file: &zip::read::ZipFile<'_, R>) -> Option<i64> {
     for field in file.extra_data_fields() {
         match field {
             zip::extra_fields::ExtraField::ExtendedTimestamp(ts) => {

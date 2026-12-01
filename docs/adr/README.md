@@ -158,3 +158,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0152 | Isolate bounded PDF page rendering | Accepted | 2026-11-30 |
 | 0153 | Directory synchronization requires a reviewed execution plan | Accepted | 2026-11-30 |
 | 0154 | Shift+F4 optionally launches the external editor after clean local create | Accepted | 2026-12-01 |
+| 0155 | Ephemeral archive inspection in Find with on-demand mount | Accepted | 2026-12-01 |

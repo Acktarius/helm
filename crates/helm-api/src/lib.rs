@@ -3381,6 +3381,23 @@ pub struct FindCoverage {
     /// ordinary hits there, not skips).
     #[serde(default)]
     pub content_reads: u64,
+    /// Allowlisted archives opened and inspected so far — `0` when
+    /// `search_archives` is `false`.
+    #[serde(default)]
+    pub archives_inspected: u64,
+    /// Archives skipped because their headers or members are encrypted /
+    /// password-protected. Incomplete coverage.
+    #[serde(default)]
+    pub skipped_archives_encrypted: u64,
+    /// Archives skipped because they were corrupt, malformed, or failed to
+    /// read/decompress. Incomplete coverage.
+    #[serde(default)]
+    pub skipped_archives_corrupt: u64,
+    /// Archives skipped or stopped early because they hit the per-archive or
+    /// per-member uncompressed byte cap, zip-bomb ratio guard, or
+    /// `max_archive_depth` nesting limit. Incomplete coverage.
+    #[serde(default)]
+    pub skipped_archives_truncated: u64,
     /// Everything the criteria allow was searched: the walk is `exhausted`,
     /// every root is `complete` (or a `duplicate`), and nothing was skipped
     /// (every `skipped_*` counter is `0`). False while running, after a
@@ -3395,6 +3412,30 @@ pub struct FindCoverage {
 /// them counts; a longer file without one is skipped
 /// ([`FindCoverage::skipped_over_limit`]), never a negative hit.
 pub const FIND_CONTENT_SCAN_LIMIT_BYTES: u64 = 1 << 30;
+
+/// Default maximum archive nesting depth when `search_archives` is enabled
+/// (`1` = top-level archives only, `2` = archives inside archives).
+pub const FIND_ARCHIVE_DEPTH_DEFAULT: u8 = 2;
+
+/// Hard upper bound accepted for `max_archive_depth` in Find criteria.
+pub const FIND_ARCHIVE_DEPTH_MAX: u8 = 8;
+
+/// Default uncompressed byte limit scanned per archive member during Find
+/// content search (16 MiB).
+pub const FIND_ARCHIVE_MEMBER_SCAN_LIMIT_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Default total uncompressed byte budget scanned per archive during Find
+/// (128 MiB). Exceeding it stops scanning that archive and records
+/// [`FindSkipReason::ArchiveTruncated`].
+pub const FIND_ARCHIVE_SCAN_LIMIT_BYTES: u64 = 128 * 1024 * 1024;
+
+/// Default maximum uncompressed-to-compressed expansion ratio before an
+/// archive stream trips the zip-bomb guard ([`FindSkipReason::ArchiveTruncated`]).
+pub const FIND_ARCHIVE_MAX_EXPANSION_RATIO: u64 = 100;
+
+fn default_find_archive_depth() -> u8 {
+    FIND_ARCHIVE_DEPTH_DEFAULT
+}
 
 /// Most entries one [`Query::FindSkipped`] page returns; a larger `len` is
 /// clamped to it.
@@ -3432,6 +3473,16 @@ pub enum FindSkipReason {
     ListingFailed,
     /// A root could not be listed at all; its [`FindRootStatus`] is `failed`.
     RootFailed,
+    /// An archive (or member inside it) is encrypted / password-protected
+    /// ([`FindCoverage::skipped_archives_encrypted`]).
+    ArchiveEncrypted,
+    /// An archive was corrupt, truncated on disk, or unreadable during
+    /// inspection ([`FindCoverage::skipped_archives_corrupt`]).
+    ArchiveCorrupt,
+    /// An archive exceeded the uncompressed byte cap, expansion ratio guard,
+    /// or `max_archive_depth` nesting limit
+    /// ([`FindCoverage::skipped_archives_truncated`]).
+    ArchiveTruncated,
 }
 
 /// One skipped entry ([`Query::FindSkipped`]).
@@ -3931,6 +3982,12 @@ pub struct FindQueryInfo {
     /// Folder basename patterns that are neither hits nor searched.
     #[serde(default)]
     pub exclude_folders: Vec<String>,
+    /// Whether Find also searches inside allowlisted archives.
+    #[serde(default)]
+    pub search_archives: bool,
+    /// Maximum archive nesting depth (`1` = top-level archives, `2` = default).
+    #[serde(default = "default_find_archive_depth")]
+    pub max_archive_depth: u8,
 }
 
 /// Wire answer for [`Query::FindStatus`]: the active find session's status
@@ -4239,6 +4296,12 @@ pub struct FindCriteriaDraft {
     /// Folder basename exclusion patterns.
     #[serde(default)]
     pub exclude_folders: Vec<String>,
+    /// Whether Find also searches inside allowlisted archives.
+    #[serde(default)]
+    pub search_archives: bool,
+    /// Maximum archive nesting depth (`1` = top-level archives, `2` = default).
+    #[serde(default = "default_find_archive_depth")]
+    pub max_archive_depth: u8,
 }
 
 /// One saved search as [`Query::SavedSearches`] lists it.
@@ -8260,6 +8323,8 @@ mod tests {
             hidden: FindHidden::Exclude,
             exclude_files: vec!["*.tmp".into()],
             exclude_folders: vec![".git".into(), "node_modules".into()],
+            search_archives: true,
+            max_archive_depth: 2,
         }
     }
 
@@ -8329,6 +8394,8 @@ mod tests {
             max_depth: None,
             exclude_files: Vec::new(),
             exclude_folders: Vec::new(),
+            search_archives: false,
+            max_archive_depth: FIND_ARCHIVE_DEPTH_DEFAULT,
         };
         let context = FolderOpenContext {
             source: CapturedFolderPane {
@@ -9548,6 +9615,10 @@ quick_search: None,
                     skipped_over_limit: 0,
                     skipped_listing_failures: 0,
                     content_reads: 9,
+                    archives_inspected: 2,
+                    skipped_archives_encrypted: 1,
+                    skipped_archives_corrupt: 0,
+                    skipped_archives_truncated: 0,
                     complete: false,
                 },
             }),
@@ -9577,6 +9648,10 @@ quick_search: None,
                     skipped_over_limit: 1,
                     skipped_listing_failures: 2,
                     content_reads: 4,
+                    archives_inspected: 1,
+                    skipped_archives_encrypted: 0,
+                    skipped_archives_corrupt: 1,
+                    skipped_archives_truncated: 1,
                     complete: false,
                 },
             }),
@@ -9647,6 +9722,8 @@ quick_search: None,
                     max_depth: Some(3),
                     exclude_files: vec!["*.min.js".to_owned()],
                     exclude_folders: vec!["target".to_owned()],
+                    search_archives: true,
+                    max_archive_depth: 3,
                 },
                 roots: vec![SavedSearchRootState::Available],
             }),

@@ -1396,6 +1396,13 @@ pub struct FindStartArgs {
     /// [`helm_api::FIND_MAX_EXCLUDE_PATTERNS`].
     #[serde(default)]
     pub exclude_folders: Vec<String>,
+    /// Also inspect allowlisted archive files (default `false`).
+    #[serde(default)]
+    pub search_archives: bool,
+    /// Maximum archive nesting depth (`1..=FIND_ARCHIVE_DEPTH_MAX`; omitted →
+    /// [`helm_api::FIND_ARCHIVE_DEPTH_DEFAULT`]).
+    #[serde(default)]
+    pub max_archive_depth: Option<u8>,
 }
 
 impl<'de> Deserialize<'de> for FindStartArgs {
@@ -1455,6 +1462,10 @@ impl<'de> Deserialize<'de> for FindStartArgs {
             exclude_files: Vec<String>,
             #[serde(default)]
             exclude_folders: Vec<String>,
+            #[serde(default)]
+            search_archives: bool,
+            #[serde(default)]
+            max_archive_depth: Option<u8>,
         }
         let raw = Option::<Raw>::deserialize(deserializer)?;
         Ok(match raw {
@@ -1485,6 +1496,8 @@ impl<'de> Deserialize<'de> for FindStartArgs {
                 hidden: r.hidden,
                 exclude_files: r.exclude_files,
                 exclude_folders: r.exclude_folders,
+                search_archives: r.search_archives,
+                max_archive_depth: r.max_archive_depth,
             },
         })
     }

@@ -1,5 +1,6 @@
 //! Archive sniffing and archive-backed [`VfsProvider`]s.
 
+mod inspect;
 mod pack;
 #[cfg(feature = "unrar")]
 mod rar;
@@ -8,6 +9,10 @@ mod sniff;
 mod tar;
 mod zip;
 
+pub use inspect::{
+    inspect_archive_bytes, inspect_archive_from_provider, ArchiveInspectLimits,
+    ArchiveInspectOutcome, ArchiveMemberInfo, ArchiveVisitor, MemberAction,
+};
 pub use pack::{
     member_names_for_sources, pack_and_publish, pack_and_publish_with_proof, pack_kind_from_name,
     PackInput, PackPublication,
@@ -15,6 +20,6 @@ pub use pack::{
 #[cfg(feature = "unrar")]
 pub use rar::RarArchiveProvider;
 pub use sevenz::SevenZArchiveProvider;
-pub use sniff::{is_archive_extension, sniff_archive, ArchiveKind};
+pub use sniff::{is_archive_extension, sniff_archive, sniff_archive_bytes, ArchiveKind};
 pub use tar::TarArchiveProvider;
 pub use zip::ZipArchiveProvider;

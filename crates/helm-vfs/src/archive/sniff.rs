@@ -24,6 +24,15 @@ pub fn is_archive_extension(name: &str) -> bool {
     candidate_kind(name).is_some()
 }
 
+/// Confirm an allowlisted archive kind from `name` and leading `prefix` bytes
+/// (at least 262 bytes recommended so plain `.tar` ustar magic at offset 257 is
+/// covered). Returns `None` when the extension is not allowlisted or magic
+/// bytes do not match.
+pub fn sniff_archive_bytes(name: &str, prefix: &[u8]) -> Option<ArchiveKind> {
+    let kind = candidate_kind(name)?;
+    magic_matches(kind, prefix).then_some(kind)
+}
+
 /// Map an allowlisted path to an [`ArchiveKind`] after confirming magic bytes.
 ///
 /// Extension selects the candidate kind; magic on the file contents confirms

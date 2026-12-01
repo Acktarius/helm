@@ -2,7 +2,9 @@
 
 ## Purpose
 TBD - created by archiving change phase-7-iii-deferred-chrome. Update Purpose after archive.
+
 ## Requirements
+
 ### Requirement: Alt+F7 opens the find panel
 Executing `find.start`'s chord SHALL open a find panel containing a query form and a results area. The form SHALL present name pattern, optional content pattern, scope, maximum depth, location prefilled from the active pane with a current-pane refill affordance, and file type on Search. Advanced SHALL provide the full-width matching, entry-kind, size, date and exclusion controls. Invalid input (malformed size/depth, uncompilable regex) SHALL surface inline and refuse to start. Submitting the form SHALL dispatch the shared typed `find.start` criteria; reopening the panel while a find session is live SHALL show that session's current results rather than discarding them. Maximum depth SHALL remain on Search, directly after Search scope, as specified by the criteria-layout requirement.
 
@@ -134,3 +136,10 @@ The dialog SHALL offer result name/path refinement, discovery/name/size/modified
 #### Scenario: Preview closes before the search dialog
 - **WHEN** text context is open and Escape is pressed
 - **THEN** only the preview closes and focus returns to its trigger with search/results intact
+
+### Requirement: Desktop Find dialog exposes Search archives and archive coverage
+The desktop Find Files dialog SHALL expose a "Search archives" checkbox bound to `FindCriteria.search_archives`, and when archive search ran with skipped, encrypted, corrupt, or truncated archives, the dialog and results summary SHALL display the truthful archive coverage notice.
+
+#### Scenario: Search archives toggle persists in reusable criteria
+- **WHEN** the user enables "Search archives", hides the Find dialog with `Esc`, and reopens it with `Alt+F7`
+- **THEN** the "Search archives" state and its archive coverage summary are preserved from core

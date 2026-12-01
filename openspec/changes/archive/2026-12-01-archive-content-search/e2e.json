@@ -1,0 +1,24 @@
+{
+  "change": "archive-content-search",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "CLI find --search-archives searches archives, reports coverage, and mounts on jump/copy",
+      "cmd": "cargo test -p helm-cli --test find_archive_search --jobs 2 -- --test-threads=2",
+      "expect": "test result: ok\\. [1-9][0-9]* passed",
+      "timeoutMs": 300000
+    },
+    {
+      "name": "Desktop Find dialog persists Search archives toggle and shows archive coverage notice",
+      "cmd": "node apps/helm-desktop/frontend/node_modules/vitest/vitest.mjs run --root apps/helm-desktop/frontend src/overlays/FindOverlay.archiveSearch.dom.test.ts",
+      "expect": "1 passed",
+      "timeoutMs": 180000
+    },
+    {
+      "name": "TUI Find screen toggles Search archives and displays archive coverage",
+      "cmd": "cargo test -p helm-tui --lib --jobs 2 archive_search -- --test-threads=2",
+      "expect": "test result: ok\\. [1-9][0-9]* passed",
+      "timeoutMs": 300000
+    }
+  ]
+}

@@ -259,9 +259,27 @@ impl Workspace {
 
     /// `Query::FindPreview`: bounded text context for hit `hit` of
     /// `session` — a replaced session is [`CoreError::StaleFindSession`],
-    /// never answered for the replacement.
+    /// never answered for the replacement. Temporarily mounts any containing
+    /// archive chain if needed and rolls back those mounts afterwards so
+    /// previewing never leaks entries into `MountTable`.
     pub fn find_preview(&mut self, session: u64, hit: u64) -> Result<helm_api::FindPreview> {
-        self.checked_find_session(Some(session))?.preview(hit)
+        let hit_path = {
+            let found_session = self.checked_find_session(Some(session))?;
+            let total = found_session.hit_count();
+            usize::try_from(hit)
+                .ok()
+                .and_then(|index| found_session.hit_at(index))
+                .ok_or(CoreError::FindHitOutOfRange { index: hit, total })?
+                .path
+        };
+        let newly_mounted = self
+            .ensure_archive_chain_mounted(&hit_path)
+            .unwrap_or_default();
+        let preview = self
+            .checked_find_session(Some(session))
+            .and_then(|found_session| found_session.preview(hit));
+        self.rollback_archive_mounts(&newly_mounted);
+        preview
     }
 
     /// `find.refine`: replace the session's refined result view. Rebuilds
@@ -392,6 +410,8 @@ impl Workspace {
             exclude_hidden: criteria.hidden == helm_api::FindHidden::Exclude,
             exclude_files: criteria.exclude_files.clone(),
             exclude_folders: criteria.exclude_folders.clone(),
+            search_archives: criteria.search_archives,
+            max_archive_depth: criteria.max_archive_depth,
         };
         let submitted = criteria.submitted_summary(&roots);
         let query = FindQuery::new(root, criteria.name, criteria.content)
@@ -800,7 +820,7 @@ impl Workspace {
     /// Jump to hit `hit` of the active session (see [`Self::jump_find`]) and
     /// put the result cursor on it.
     pub(super) fn jump_to_find_hit(&mut self, hit: u64) -> Result<()> {
-        let (parent, leaf) = {
+        let (found_path, parent, leaf) = {
             let session = self.find_session.as_mut().ok_or(CoreError::NoFindSession)?;
             session.set_cursor_hit(hit)?;
             let found = usize::try_from(hit)
@@ -811,12 +831,16 @@ impl Workspace {
                     total: session.hit_count(),
                 })?;
             let parent = parent_of(&found.path).unwrap_or_else(|| VPath::from_segments(Vec::new()));
-            (parent, found.display_name.clone())
+            (found.path, parent, found.display_name)
         };
 
+        let newly_mounted = self.ensure_archive_chain_mounted(&found_path)?;
         let side = self.active_side;
         let tab_index = self.column(side).active_index();
-        self.navigate_tab(side, tab_index, parent, HistoryMode::Push)?;
+        if let Err(err) = self.navigate_tab(side, tab_index, parent, HistoryMode::Push) {
+            self.rollback_archive_mounts(&newly_mounted);
+            return Err(err);
+        }
 
         // Wait until the new listing finishes (or the leaf appears) so the
         // cursor can target the hit when present — FakeVfs completes without

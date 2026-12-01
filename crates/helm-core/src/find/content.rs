@@ -190,8 +190,55 @@ pub(crate) enum ContentScan {
 ///
 /// `is_cancelled` is polled before each read, so a cancel mid-file stops
 /// after the read in flight ([`ContentScan::Cancelled`]).
+/// Minimal chunk-read source shared by VFS [`ReadHandle`]s and streaming
+/// archive member readers (`&mut dyn std::io::Read`).
+trait ChunkRead {
+    fn read_chunk(&mut self, buf: &mut [u8]) -> Result<usize>;
+}
+
+impl ChunkRead for ReadHandle {
+    fn read_chunk(&mut self, buf: &mut [u8]) -> Result<usize> {
+        Ok(self.read(buf)?)
+    }
+}
+
+struct IoReader<'a>(&'a mut dyn std::io::Read);
+
+impl ChunkRead for IoReader<'_> {
+    fn read_chunk(&mut self, buf: &mut [u8]) -> Result<usize> {
+        self.0.read(buf).map_err(|err| {
+            crate::error::CoreError::Vfs(helm_vfs::VfsError::Io {
+                message: err.to_string(),
+            })
+        })
+    }
+}
+
 pub(crate) fn content_scan(
     handle: &mut ReadHandle,
+    matcher: &ContentMatcher,
+    chunk_size: usize,
+    limit: u64,
+    is_cancelled: impl FnMut() -> bool,
+) -> Result<ContentScan> {
+    scan_source(handle, matcher, chunk_size, limit, is_cancelled)
+}
+
+/// Same streaming content scan as [`content_scan`], over a borrowed
+/// `std::io::Read` (such as a bounded streaming archive member).
+pub(crate) fn content_scan_reader(
+    reader: &mut dyn std::io::Read,
+    matcher: &ContentMatcher,
+    chunk_size: usize,
+    limit: u64,
+    is_cancelled: impl FnMut() -> bool,
+) -> Result<ContentScan> {
+    let mut source = IoReader(reader);
+    scan_source(&mut source, matcher, chunk_size, limit, is_cancelled)
+}
+
+fn scan_source(
+    source: &mut impl ChunkRead,
     matcher: &ContentMatcher,
     chunk_size: usize,
     limit: u64,
@@ -206,11 +253,11 @@ pub(crate) fn content_scan(
                 return Ok(ContentScan::Matched);
             }
             let mut literal = LiteralScan::new(finder, *whole_words);
-            drive(handle, &mut literal, chunk_size, limit, is_cancelled)
+            drive(source, &mut literal, chunk_size, limit, is_cancelled)
         }
         ContentKind::Regex(regex) => {
             let mut lines = RegexScan::new(regex);
-            drive(handle, &mut lines, chunk_size, limit, is_cancelled)
+            drive(source, &mut lines, chunk_size, limit, is_cancelled)
         }
     }
 }
@@ -239,7 +286,7 @@ trait StreamMatch {
 /// the probe completes waits for it, so the verdict never depends on chunk
 /// size.
 fn drive(
-    handle: &mut ReadHandle,
+    handle: &mut impl ChunkRead,
     matcher: &mut dyn StreamMatch,
     chunk_size: usize,
     limit: u64,
@@ -255,7 +302,7 @@ fn drive(
         if is_cancelled() {
             return Ok(ContentScan::Cancelled);
         }
-        let read = handle.read(&mut buf)?;
+        let read = handle.read_chunk(&mut buf)?;
         if read == 0 {
             if !matched {
                 matched = matcher.finish();

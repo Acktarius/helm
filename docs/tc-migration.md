@@ -250,6 +250,8 @@ rebind or the vanilla-TC preset where noted.
 
 **Close find results** (`find.close_results`) has no default chord. Use the **Close results** button on a pane showing find results, or **Commands** (Ctrl+P → *Close Find Results*); it returns that tab to its own folder and keeps the search. Bind it in your keymap if you want a key.
 
+**Search archives** in **Alt+F7** mirrors Total Commander's archive-search option: it is off by default and lives on the Find dialog's **Advanced** page (and in `helm-tui`'s Advanced criteria or `helm-cli find --search-archives`). Jumping to, viewing (**F3**), or copying a matched archive member mounts the archive chain on demand; encrypted, corrupt, or limit-truncated archives are reported in the coverage notice instead of skipped silently.
+
 The same undo is available from the counter-clockwise arrow at the right edge
 of the desktop's global activity row, above the function-key bar and outside
 both panes. It covers copy, move, rename, multi-rename, create, mkdir, pack, and

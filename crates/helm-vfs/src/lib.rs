@@ -27,8 +27,10 @@ mod favorite_auth_error_tests;
 #[cfg(feature = "unrar")]
 pub use archive::RarArchiveProvider;
 pub use archive::{
-    is_archive_extension, member_names_for_sources, pack_and_publish, pack_and_publish_with_proof,
-    pack_kind_from_name, sniff_archive, ArchiveKind, PackInput, PackPublication,
+    inspect_archive_bytes, inspect_archive_from_provider, is_archive_extension,
+    member_names_for_sources, pack_and_publish, pack_and_publish_with_proof, pack_kind_from_name,
+    sniff_archive, sniff_archive_bytes, ArchiveInspectLimits, ArchiveInspectOutcome, ArchiveKind,
+    ArchiveMemberInfo, ArchiveVisitor, MemberAction, PackInput, PackPublication,
     SevenZArchiveProvider, TarArchiveProvider, ZipArchiveProvider,
 };
 pub use error::{Result, VfsError};

@@ -719,6 +719,12 @@ pub struct CliFindCriteria {
     /// to the folder exclusions; the submitted query lists them.
     #[arg(long)]
     pub exclude_common_project: bool,
+    /// Search inside supported archives (zip, tar, tar.gz, 7z, and rar when enabled).
+    #[arg(long)]
+    pub search_archives: bool,
+    /// Maximum nested archive inspection depth (1..=8, default 2).
+    #[arg(long)]
+    pub max_archive_depth: Option<u8>,
 }
 
 impl CliFindCriteria {
@@ -818,6 +824,12 @@ impl CliFindCriteria {
         }
         if !exclude_folders.is_empty() {
             args["exclude_folders"] = json!(exclude_folders);
+        }
+        if self.search_archives {
+            args["search_archives"] = Value::Bool(true);
+        }
+        if let Some(depth) = self.max_archive_depth {
+            args["max_archive_depth"] = json!(depth);
         }
         Ok(())
     }

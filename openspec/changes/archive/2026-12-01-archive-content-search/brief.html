@@ -1,0 +1,91 @@
+<!-- forge-brief-specs-hash:18f4c39c1c3d0289 -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Archive Content Search — Operator Brief</title>
+  <style>
+    body {
+      max-width: 48rem;
+      margin: 2rem auto;
+      padding: 0 1.25rem;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      line-height: 1.55;
+      color: #1f2328;
+      background: #ffffff;
+    }
+    h1 { font-size: 1.75rem; border-bottom: 1px solid #d0d7de; padding-bottom: 0.4rem; }
+    h2 { font-size: 1.2rem; margin-top: 1.75rem; }
+    ul { padding-left: 1.35rem; }
+    li { margin-bottom: 0.35rem; }
+    code { background: #f6f8fa; padding: 0.1rem 0.35rem; border-radius: 4px; font-size: 0.9em; }
+    pre.mermaid { background: #f6f8fa; padding: 1rem; border-radius: 6px; overflow-x: auto; }
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  <script>mermaid.initialize({ startOnLoad: true });</script>
+</head>
+<body>
+  <h1>Archive Content Search</h1>
+
+  <h2>TL;DR</h2>
+  <p>
+    Helm's Find Files (<code>Alt+F7</code>) will gain an opt-in <strong>Search archives</strong> mode
+    matching Total Commander's workflow. Users can locate filenames and text content buried inside
+    <code>.zip</code>, <code>.tar</code>, <code>.tar.gz</code>/<code>.tgz</code>, <code>.7z</code>
+    (and feature-gated <code>.rar</code>) files without manually entering or extracting each archive,
+    then jump straight to or copy out matched archive members.
+  </p>
+
+  <h2>What you'll get</h2>
+  <ul>
+    <li><strong>Zero-overhead default:</strong> With Search archives off (the default), Find behaves identically to today and never sniffs or opens archive files.</li>
+    <li><strong>Name, metadata, and content search inside archives:</strong> When enabled, Find inspects supported archives up to a configurable nesting depth (default 2) and matches member names, sizes, timestamps, and text content using the same streaming rules as regular files.</li>
+    <li><strong>Safety caps and truthful coverage:</strong> Per-member and per-archive uncompressed byte limits, zip-bomb ratio protection, and bounded chunk cancellation prevent runaway decompression or crashes. Encrypted, corrupt, or cap-truncated archives are counted honestly in coverage summaries.</li>
+    <li><strong>Seamless Jump and Feed to listbox:</strong> Jumping to an archive hit mounts the containing archive chain on demand and places the cursor on the matched member. Fed archive hits support viewing (<code>F3</code>), copying out (<code>F5</code>), and copying paths without manual mounting.</li>
+    <li><strong>Full surface parity:</strong> Available in <code>helm-cli find --search-archives</code>, the desktop Find dialog (with persisted checkbox and coverage notice), and the terminal Find screen.</li>
+  </ul>
+
+  <h2>How it works</h2>
+  <p>
+    During a search walk, files with allowlisted archive extensions are confirmed by magic bytes and
+    inspected ephemerally without polluting the global mount table. Member streams are scanned in
+    bounded chunks under per-member, per-archive, and nesting-depth budgets, honoring Stop/Cancel at
+    every chunk boundary. Only when the user explicitly jumps to, views, or copies an archive hit does
+    Helm mount the containing archive chain on demand.
+  </p>
+  <pre class="mermaid">
+flowchart LR
+  Walk["Find Walk"] -->|allowlisted + magic| Inspect["Ephemeral Archive Inspector (bounded + cancellable)"]
+  Inspect -->|matching member| Hits["Find Hits + Archive Coverage"]
+  Inspect -->|encrypted / corrupt / cap| Coverage["Skipped Archive Counters"]
+  Hits -->|Jump or Fed View/Copy| Mount["On-demand Archive Chain Mount"]
+  Mount --> Action["Pane Cursor / F3 Viewer / F5 Copy Out"]
+  </pre>
+
+  <h2>What changes for you</h2>
+  <ul>
+    <li><strong>Desktop Find (<code>Alt+F7</code>):</strong> Adds a <em>Search archives</em> checkbox that persists across hide/reopen and displays archive coverage notices when archives are skipped, encrypted, corrupt, or truncated.</li>
+    <li><strong>Terminal Find (<code>helm-tui</code>):</strong> Adds a <em>Search archives</em> toggle and archive coverage summary line.</li>
+    <li><strong>Headless CLI:</strong> Adds <code>helm-cli find --search-archives</code> and <code>--max-archive-depth</code>, with archive inspection and skip counters in JSON coverage output.</li>
+  </ul>
+
+  <h2>Risks and open questions</h2>
+  <ul>
+    <li>Solid <code>.7z</code> and <code>.tar.gz</code> archives must decompress sequentially to reach later members; cancellation checks at chunk boundaries and the per-archive scan budget prevent stalls.</li>
+    <li>If an archive is moved or deleted between search completion and a later Jump/View/Copy action on a fed result, on-demand mounting surfaces a clean not-found error.</li>
+  </ul>
+
+  <h2>Out of scope</h2>
+  <ul>
+    <li>Decrypting password-protected archives during Find (reported as skipped encrypted archives).</li>
+    <li>Persistent archive content indexing across searches.</li>
+    <li>Searching inside arbitrary self-extracting <code>.exe</code> binaries.</li>
+  </ul>
+
+  <h2>Work overview</h2>
+  <ul>
+    <li><strong>Group 1 — Core archive search engine (3 tasks):</strong> API criteria/coverage fields &amp; snapshots, bounded ephemeral archive traversal/content scan in core/VFS, and on-demand archive chain mounting for Jump and fed results.</li>
+    <li><strong>Group 2 — CLI, Desktop, TUI, and docs (4 tasks):</strong> Headless CLI flags &amp; integration tests, desktop Find UI &amp; tests, TUI Find screen &amp; tests, and user/TC migration documentation.</li>
+  </ul>
+</body>
+</html>

@@ -250,6 +250,9 @@ fn fresh_status(result: &SearchView) -> String {
                 ("binary", coverage.skipped_binary),
                 ("limit", coverage.skipped_over_limit),
                 ("listing", coverage.skipped_listing_failures),
+                ("encrypted archives", coverage.skipped_archives_encrypted),
+                ("corrupt archives", coverage.skipped_archives_corrupt),
+                ("truncated archives", coverage.skipped_archives_truncated),
             ] {
                 if count != 0 {
                     reasons.push(format!("{label} {count}"));

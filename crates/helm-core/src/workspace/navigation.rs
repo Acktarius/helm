@@ -120,11 +120,121 @@ pub(super) fn smb_identity_at(
         .map(|(_, identity)| identity)
 }
 
+fn build_archive_provider(
+    parent: Arc<dyn VfsProvider + Send + Sync>,
+    relative: VPath,
+    kind: ArchiveKind,
+) -> Result<Arc<dyn VfsProvider + Send + Sync>> {
+    match kind {
+        ArchiveKind::Zip => Ok(Arc::new(ZipArchiveProvider::new(parent, relative))),
+        ArchiveKind::Tar | ArchiveKind::TarGz => {
+            Ok(Arc::new(TarArchiveProvider::new(parent, relative, kind)))
+        }
+        ArchiveKind::SevenZ => Ok(Arc::new(SevenZArchiveProvider::new(parent, relative))),
+        ArchiveKind::Rar => {
+            #[cfg(feature = "unrar")]
+            {
+                Ok(Arc::new(helm_vfs::RarArchiveProvider::new(
+                    parent, relative,
+                )))
+            }
+            #[cfg(not(feature = "unrar"))]
+            {
+                // Sniff never returns Rar without the feature; keep a typed refuse.
+                Err(CoreError::Vfs(helm_vfs::VfsError::Unsupported {
+                    op: "enter",
+                }))
+            }
+        }
+    }
+}
+
 impl Workspace {
     /// Open an explicitly addressed archive in a pane, using the same
     /// provider and mount lifecycle as entering it from the cursor.
     pub fn open_archive(&mut self, side: PaneSide, path: VPath) -> Result<()> {
         self.mount_and_navigate_archive(side, self.column(side).active_index(), path)
+    }
+
+    /// Ensure any allowlisted archive containers along the ancestor chain of
+    /// `path` are mounted on `self.mounts` (outermost to innermost).
+    ///
+    /// Returns the list of mount points newly added by this call so a caller
+    /// can roll them back if a subsequent navigation/operation fails. Already
+    /// mounted archives and ordinary directories are untouched.
+    pub(super) fn ensure_archive_chain_mounted(&mut self, path: &VPath) -> Result<Vec<VPath>> {
+        if self.mounts.metadata(path).is_ok() {
+            return Ok(Vec::new());
+        }
+        let segments = path.segments();
+        let mut newly_mounted = Vec::new();
+        for prefix_len in 1..segments.len() {
+            let last_name = segments[prefix_len - 1].display();
+            if !is_archive_extension(&last_name) {
+                continue;
+            }
+            let prefix = VPath::from_segments(segments[..prefix_len].to_vec());
+            if is_exact_mount_point(&self.mounts, &prefix) {
+                continue;
+            }
+            let (parent, relative) = match self.mounts.resolve(&prefix) {
+                Ok(resolved) => resolved,
+                Err(err) => {
+                    self.rollback_archive_mounts(&newly_mounted);
+                    return Err(err.into());
+                }
+            };
+            let meta = match parent.metadata(&relative) {
+                Ok(meta) => meta,
+                Err(err) => {
+                    self.rollback_archive_mounts(&newly_mounted);
+                    return Err(err.into());
+                }
+            };
+            if meta.is_dir() {
+                continue;
+            }
+            let kind = match sniff_archive(parent.as_ref(), &relative) {
+                Ok(kind) => kind,
+                Err(err) => {
+                    self.rollback_archive_mounts(&newly_mounted);
+                    return Err(err.into());
+                }
+            };
+            let provider = match build_archive_provider(parent, relative, kind) {
+                Ok(provider) => provider,
+                Err(err) => {
+                    self.rollback_archive_mounts(&newly_mounted);
+                    return Err(err);
+                }
+            };
+            self.mounts.mount(prefix.clone(), provider);
+            newly_mounted.push(prefix);
+        }
+        Ok(newly_mounted)
+    }
+
+    /// Ensure archive chains for every path in `paths` are mounted on demand.
+    pub(super) fn ensure_archive_chains_mounted(&mut self, paths: &[VPath]) -> Result<Vec<VPath>> {
+        let mut mounted = Vec::new();
+        for path in paths {
+            match self.ensure_archive_chain_mounted(path) {
+                Ok(added) => mounted.extend(added),
+                Err(err) => {
+                    self.rollback_archive_mounts(&mounted);
+                    return Err(err);
+                }
+            }
+        }
+        Ok(mounted)
+    }
+
+    /// Unmount archive mounts previously added by [`Self::ensure_archive_chain_mounted`],
+    /// innermost first.
+    pub(super) fn rollback_archive_mounts(&mut self, mounts: &[VPath]) {
+        for mount in mounts.iter().rev() {
+            self.mounts.unmount(mount);
+        }
     }
 
     /// Sniff `archive_abs`, mount the matching archive provider at that
@@ -141,26 +251,7 @@ impl Workspace {
     ) -> Result<()> {
         let (parent, relative) = self.mounts.resolve(&archive_abs)?;
         let kind = sniff_archive(parent.as_ref(), &relative)?;
-        let provider: Arc<dyn VfsProvider + Send + Sync> = match kind {
-            ArchiveKind::Zip => Arc::new(ZipArchiveProvider::new(parent, relative)),
-            ArchiveKind::Tar | ArchiveKind::TarGz => {
-                Arc::new(TarArchiveProvider::new(parent, relative, kind))
-            }
-            ArchiveKind::SevenZ => Arc::new(SevenZArchiveProvider::new(parent, relative)),
-            ArchiveKind::Rar => {
-                #[cfg(feature = "unrar")]
-                {
-                    Arc::new(helm_vfs::RarArchiveProvider::new(parent, relative))
-                }
-                #[cfg(not(feature = "unrar"))]
-                {
-                    // Sniff never returns Rar without the feature; keep a typed refuse.
-                    return Err(CoreError::Vfs(helm_vfs::VfsError::Unsupported {
-                        op: "enter",
-                    }));
-                }
-            }
-        };
+        let provider = build_archive_provider(parent, relative, kind)?;
         self.mounts.mount(archive_abs.clone(), provider);
         match self.navigate_tab(side, index, archive_abs.clone(), HistoryMode::Push) {
             Ok(()) => Ok(()),
