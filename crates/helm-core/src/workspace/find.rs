@@ -272,10 +272,9 @@ impl Workspace {
                 .ok_or(CoreError::FindHitOutOfRange { index: hit, total })?
                 .path
         };
-        let newly_mounted = match self.ensure_archive_chain_mounted(&hit_path) {
-            Ok(mounted) => mounted,
-            Err(_) => Vec::new(),
-        };
+        let newly_mounted = self
+            .ensure_archive_chain_mounted(&hit_path)
+            .unwrap_or_default();
         let preview = self
             .checked_find_session(Some(session))
             .and_then(|found_session| found_session.preview(hit));

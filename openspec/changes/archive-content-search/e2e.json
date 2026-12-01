@@ -10,7 +10,7 @@
     },
     {
       "name": "Desktop Find dialog persists Search archives toggle and shows archive coverage notice",
-      "cmd": "npm.cmd --prefix apps/helm-desktop/frontend run test -- --run src/overlays/FindOverlay.archiveSearch.dom.test.ts",
+      "cmd": "node apps/helm-desktop/frontend/node_modules/vitest/vitest.mjs run --root apps/helm-desktop/frontend src/overlays/FindOverlay.archiveSearch.dom.test.ts",
       "expect": "1 passed",
       "timeoutMs": 180000
     },

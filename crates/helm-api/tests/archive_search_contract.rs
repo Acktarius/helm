@@ -1,3 +1,5 @@
+#![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
+
 use helm_api::{
     FindContentMode, FindCoverage, FindCriteriaDraft, FindHidden, FindNameMode, FindNameTarget,
     FindQueryInfo, FindQueryTarget, FindQueryText, FindScope, FindSkipReason,
@@ -8,10 +10,12 @@ use helm_api::{
 #[test]
 fn archive_search_constants_have_documented_bounds() {
     assert_eq!(FIND_ARCHIVE_DEPTH_DEFAULT, 2);
-    assert!(FIND_ARCHIVE_DEPTH_MAX >= FIND_ARCHIVE_DEPTH_DEFAULT);
+    const {
+        assert!(FIND_ARCHIVE_DEPTH_MAX >= FIND_ARCHIVE_DEPTH_DEFAULT);
+        assert!(FIND_ARCHIVE_MAX_EXPANSION_RATIO >= 10);
+    }
     assert_eq!(FIND_ARCHIVE_MEMBER_SCAN_LIMIT_BYTES, 16 * 1024 * 1024);
     assert_eq!(FIND_ARCHIVE_SCAN_LIMIT_BYTES, 128 * 1024 * 1024);
-    assert!(FIND_ARCHIVE_MAX_EXPANSION_RATIO >= 10);
 }
 
 #[test]

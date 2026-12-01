@@ -1,5 +1,7 @@
 //! Task 1.2: bounded, cancellable archive search inside `FindSession`.
 
+#![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
+
 use std::io::Write;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;

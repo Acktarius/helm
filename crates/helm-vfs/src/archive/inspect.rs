@@ -133,13 +133,13 @@ enum RatioBasis {
     /// Per-member compressed size (e.g. a ZIP entry): compared strictly
     /// against that member's own uncompressed bytes so earlier members in a
     /// multi-file archive never distort a small later member's ratio.
-    MemberCompressed(u64),
+    Member(u64),
     /// Whole-archive compressed size (e.g. 7z or in-memory tar.gz): compared
     /// against total uncompressed bytes across the archive.
-    ArchiveCompressed(u64),
+    Archive(u64),
     /// Live compressed bytes read from the underlying stream (e.g. streaming
     /// tar.gz): compared against total uncompressed bytes across the archive.
-    StreamCompressed,
+    Stream,
 }
 
 /// Shared mutable budget state tracked across every decompression read inside
@@ -171,9 +171,9 @@ impl BudgetState {
             return Err(io::Error::new(io::ErrorKind::InvalidData, msg));
         }
         let (uncompressed_for_ratio, basis) = match ratio_basis {
-            RatioBasis::MemberCompressed(c) => (member_uncompressed, c),
-            RatioBasis::ArchiveCompressed(c) => (self.uncompressed_bytes, c),
-            RatioBasis::StreamCompressed => (self.uncompressed_bytes, self.compressed_bytes),
+            RatioBasis::Member(c) => (member_uncompressed, c),
+            RatioBasis::Archive(c) => (self.uncompressed_bytes, c),
+            RatioBasis::Stream => (self.uncompressed_bytes, self.compressed_bytes),
         };
         if uncompressed_for_ratio > limits.ratio_floor_bytes
             && basis > 0
@@ -380,7 +380,7 @@ pub fn inspect_archive_bytes(
                     inner: gz,
                     budget: Rc::clone(&budget),
                     member_uncompressed: 0,
-                    ratio_basis: RatioBasis::ArchiveCompressed(compressed_len),
+                    ratio_basis: RatioBasis::Archive(compressed_len),
                     limits,
                     is_cancelled,
                 };
@@ -390,7 +390,7 @@ pub fn inspect_archive_bytes(
                     inner: cursor,
                     budget: Rc::clone(&budget),
                     member_uncompressed: 0,
-                    ratio_basis: RatioBasis::StreamCompressed,
+                    ratio_basis: RatioBasis::Stream,
                     limits,
                     is_cancelled,
                 };
@@ -580,7 +580,7 @@ fn inspect_zip_seek<R: Read + Seek>(
                     inner: entry,
                     budget: Rc::clone(&budget),
                     member_uncompressed: 0,
-                    ratio_basis: RatioBasis::MemberCompressed(compressed_size),
+                    ratio_basis: RatioBasis::Member(compressed_size),
                     limits,
                     is_cancelled,
                 };
@@ -639,7 +639,7 @@ fn inspect_tar_stream(
             inner: gz,
             budget: Rc::clone(&budget),
             member_uncompressed: 0,
-            ratio_basis: RatioBasis::StreamCompressed,
+            ratio_basis: RatioBasis::Stream,
             limits,
             is_cancelled,
         };
@@ -649,7 +649,7 @@ fn inspect_tar_stream(
             inner: source,
             budget: Rc::clone(&budget),
             member_uncompressed: 0,
-            ratio_basis: RatioBasis::StreamCompressed,
+            ratio_basis: RatioBasis::Stream,
             limits,
             is_cancelled,
         };
@@ -887,7 +887,7 @@ fn inspect_sevenz_seek<R: Read + Seek>(
             inner: stream,
             budget: Rc::clone(&budget),
             member_uncompressed: 0,
-            ratio_basis: RatioBasis::ArchiveCompressed(archive_len),
+            ratio_basis: RatioBasis::Archive(archive_len),
             limits,
             is_cancelled,
         };
