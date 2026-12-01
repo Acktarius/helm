@@ -1,0 +1,103 @@
+<!-- forge-brief-specs-hash:43f8c46d8ab353c4 -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Operator Brief — TC Daily Ergonomics</title>
+  <style>
+    :root { color-scheme: light; }
+    body {
+      max-width: 48rem;
+      margin: 2rem auto;
+      padding: 0 1.25rem 3rem;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      line-height: 1.55;
+      color: #1f2328;
+      background: #ffffff;
+    }
+    h1 { font-size: 1.7rem; margin-bottom: 0.25rem; }
+    h2 { font-size: 1.15rem; margin-top: 1.75rem; border-bottom: 1px solid #d0d7de; padding-bottom: 0.25rem; }
+    .meta { color: #57606a; font-size: 0.9rem; margin-bottom: 1.5rem; }
+    ul { padding-left: 1.25rem; }
+    li { margin: 0.35rem 0; }
+    kbd {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.85em;
+      padding: 0.1rem 0.35rem;
+      border: 1px solid #d0d7de;
+      border-radius: 4px;
+      background: #f6f8fa;
+    }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.9em;
+      background: #f6f8fa;
+      padding: 0.1rem 0.3rem;
+      border-radius: 3px;
+    }
+  </style>
+</head>
+<body>
+  <h1>TC Daily Ergonomics</h1>
+  <p class="meta">OpenSpec change: <code>tc-daily-ergonomics</code></p>
+
+  <h2>TL;DR</h2>
+  <p>
+    Helm adds four everyday Total Commander keyboard habits using existing core building blocks:
+    creating a file and jumping straight into the external editor (<kbd>Shift+F4</kbd>), matching
+    the inactive pane to the active pane's current location (<kbd>Ctrl+=</kbd>), selecting or
+    deselecting all files that share the cursor file's extension (<kbd>Alt+Num +</kbd> /
+    <kbd>Alt+Num -</kbd>), and restoring the previous selection (<kbd>Num /</kbd>).
+  </p>
+
+  <h2>What you'll get</h2>
+  <ul>
+    <li><strong>Create and open in editor:</strong> <kbd>Shift+F4</kbd> can optionally open the newly created local file in your F4 editor immediately after creation succeeds, controlled by a new <em>Open created file in editor</em> setting (off by default) and an inline toggle in the desktop and TUI create dialogs.</li>
+    <li><strong>Match inactive pane:</strong> Pressing <kbd>Ctrl+=</kbd> opens the active pane's current folder (including archive or remote routes, or the underlying folder when viewing find results) in the inactive pane without stealing focus.</li>
+    <li><strong>Select / deselect same extension:</strong> Pressing <kbd>Alt+Num +</kbd> adds all regular files matching the cursor file's extension to the selection; <kbd>Alt+Num -</kbd> removes them. Directories and <code>..</code> are never selected and refuse cleanly when under the cursor.</li>
+    <li><strong>Restore previous selection:</strong> Pressing <kbd>Num /</kbd> restores the previous selection directly from the default keymap.</li>
+    <li><strong>Headless CLI parity:</strong> All actions and the new setting are available through <code>helm-cli</code>.</li>
+  </ul>
+
+  <h2>How it works</h2>
+  <p>
+    All behavior lives in the headless Rust core. <code>file.create</code> gains an optional
+    <code>open_in_editor</code> flag that falls back to the new <code>tools.open_created_file_in_editor</code>
+    setting; only after the create job publishes cleanly does core invoke the existing external-editor
+    launch path (emitting a non-fatal notice on non-local providers while keeping the created file).
+    <code>select.same_extension</code> and <code>select.deselect_same_extension</code> reuse the exact
+    extension extraction rule used by the listing table's <code>Ext</code> column. <code>nav.match_other_pane</code>
+    copies the active tab's typed route to the inactive pane's active tab while preserving focus.
+    Desktop, TUI, and CLI simply project these commands, settings, and keybindings.
+  </p>
+
+  <h2>What changes for you</h2>
+  <ul>
+    <li>New default shortcuts: <kbd>Ctrl+=</kbd>, <kbd>Alt+Num +</kbd>, <kbd>Alt+Num -</kbd>, and <kbd>Num /</kbd>.</li>
+    <li>Settings &rarr; Tools includes a new <em>Open created file in editor</em> toggle (default off so existing scripts and workflows stay unchanged).</li>
+    <li>Desktop and TUI <kbd>Shift+F4</kbd> create-file prompts include an <em>Open in editor</em> toggle pre-filled from that setting.</li>
+    <li><code>helm-cli create</code> accepts <code>--open-editor</code>, and CLI workspace commands expose match-other-pane and same-extension selection.</li>
+  </ul>
+
+  <h2>Risks and open questions</h2>
+  <ul>
+    <li>Because the new setting defaults to off, Total Commander users who always want <kbd>Shift+F4</kbd> to open the editor need to flip the setting or checkbox once.</li>
+    <li>Some terminal emulators cannot distinguish numpad chords or <kbd>Ctrl+=</kbd>; all four commands remain reachable via the command palette (<kbd>Ctrl+P</kbd>), <code>helm-cli</code>, and custom keymaps.</li>
+  </ul>
+
+  <h2>Out of scope</h2>
+  <ul>
+    <li>Calculating all directory sizes (<kbd>Alt+Shift+Enter</kbd>) — moved to the <code>space-usage</code> change.</li>
+    <li>Editing remote or archive files externally after <kbd>Shift+F4</kbd> — tracked in <code>remote-and-archive-external-edit</code>.</li>
+    <li>Rebinding <kbd>Ctrl+L</kbd> away from inline path edit.</li>
+  </ul>
+
+  <h2>Work overview</h2>
+  <ul>
+    <li><strong>Core settings, commands, and keymap</strong> (5 active tasks; 1 moved to <code>space-usage</code>) — settings store &amp; API, create-and-open handoff, same-extension selection, match-other-pane, default keymap and snapshots.</li>
+    <li><strong>Headless CLI product loop</strong> (1 task) — CLI flags, settings CLI, workspace commands, and integration tests.</li>
+    <li><strong>Desktop and TUI presentation</strong> (2 tasks) — API typegen, Shift+F4 toggle, Settings toggle, and key chord forwarding in desktop and TUI.</li>
+    <li><strong>Docs and verification</strong> (1 task) — migration/user guide updates, lint, format, and workspace verification.</li>
+  </ul>
+</body>
+</html>

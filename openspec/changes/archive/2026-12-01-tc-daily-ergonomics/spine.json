@@ -1,0 +1,42 @@
+{
+  "change": "tc-daily-ergonomics",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "Create-file optional editor launch and setting",
+      "library": "crates/helm-core/src/settings.rs and crates/helm-core/src/workspace/edit.rs",
+      "runtimeOwner": "file.create command, reconcile_completed_operations, and helm-cli create --open-editor",
+      "writes": "settings.toml tools.open_created_file_in_editor, created file via helm-ops CreateFile, editor invocation or typed EditorNoticeSnapshot",
+      "reads": "FileCreateArgs.open_in_editor, tools.open_created_file_in_editor, CreateFile terminal job state",
+      "uiConsumer": "Desktop and TUI Shift+F4 create dialogs, Settings Tools toggle, and helm-cli create/settings",
+      "evidence": "cargo test -p helm-cli --test tc_daily_ergonomics create_open_editor"
+    },
+    {
+      "capability": "Same-extension selection and deselect",
+      "library": "crates/helm-core/src/listing.rs and crates/helm-core/src/workspace/selection.rs",
+      "runtimeOwner": "select.same_extension and select.deselect_same_extension commands and helm-cli workspace",
+      "writes": "active tab selection set without selecting directories or parent row",
+      "reads": "active view cursor entry, ListingTable extension rule, provider case sensitivity",
+      "uiConsumer": "Desktop and TUI Alt+Num + / Alt+Num - chords and command palette",
+      "evidence": "cargo test -p helm-cli --test tc_daily_ergonomics same_extension"
+    },
+    {
+      "capability": "Match inactive pane to active route",
+      "library": "crates/helm-core/src/workspace/navigation.rs",
+      "runtimeOwner": "nav.match_other_pane command and helm-cli workspace",
+      "writes": "inactive pane active tab navigation route while preserving active pane focus",
+      "reads": "active tab typed PaneRoute (including underlying folder route under find overlay)",
+      "uiConsumer": "Desktop and TUI Ctrl+Equal chord and command palette",
+      "evidence": "cargo test -p helm-cli --test tc_daily_ergonomics match_other_pane"
+    },
+    {
+      "capability": "Default TC ergonomics keymap bindings",
+      "library": "crates/helm-core/src/keymap/chord.rs and crates/helm-core/src/keymap/default.toml",
+      "runtimeOwner": "keymap loader, resolver, and desktop/TUI chord forwarding",
+      "writes": "default keymap bindings for Ctrl+Equal, Alt+Num +, Alt+Num -, Num /, and Shift+F4",
+      "reads": "default.toml and command catalog registry",
+      "uiConsumer": "Desktop and TUI keyboard handlers, Help overlay, and Command Palette",
+      "evidence": "cargo test -p helm-cli --test tc_daily_ergonomics ergonomics_keymap"
+    }
+  ]
+}

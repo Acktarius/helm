@@ -1,0 +1,36 @@
+{
+  "change": "tc-daily-ergonomics",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "CLI create --open-editor publishes empty file, invokes external editor, and suppresses launch on conflict",
+      "cmd": "cargo test -p helm-cli --test tc_daily_ergonomics --jobs 2 create_open_editor -- --test-threads=2",
+      "expect": "create_open_editor_creates_file_and_invokes_stub_editor \\.\\.\\. ok",
+      "timeoutMs": 240000
+    },
+    {
+      "name": "CLI settings set tools.open_created_file_in_editor persists across reload",
+      "cmd": "cargo test -p helm-cli --test tc_daily_ergonomics --jobs 2 settings_set_open_created_file_in_editor -- --test-threads=2",
+      "expect": "settings_set_open_created_file_in_editor_round_trips \\.\\.\\. ok",
+      "timeoutMs": 240000
+    },
+    {
+      "name": "CLI workspace same-extension selection, deselection, and directory refusal mutate only matching regular files",
+      "cmd": "cargo test -p helm-cli --test tc_daily_ergonomics --jobs 2 same_extension -- --test-threads=2",
+      "expect": "same_extension_select_and_deselect_via_workspace \\.\\.\\. ok",
+      "timeoutMs": 240000
+    },
+    {
+      "name": "CLI workspace match-other-pane navigates inactive pane while preserving active pane focus",
+      "cmd": "cargo test -p helm-cli --test tc_daily_ergonomics --jobs 2 match_other_pane -- --test-threads=2",
+      "expect": "match_other_pane_via_workspace \\.\\.\\. ok",
+      "timeoutMs": 240000
+    },
+    {
+      "name": "CLI workspace resolves all four TC ergonomics chords and Shift+F4",
+      "cmd": "cargo test -p helm-cli --test tc_daily_ergonomics --jobs 2 ergonomics_keymap -- --test-threads=2",
+      "expect": "ergonomics_keymap_resolves_all_four_chords_via_cli \\.\\.\\. ok",
+      "timeoutMs": 240000
+    }
+  ]
+}

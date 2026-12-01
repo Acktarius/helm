@@ -126,7 +126,7 @@ The default keymap SHALL bind `F8` and `Delete` to `file.trash`. Those chords MU
 - **THEN** neither `F8` nor `Delete` names `file.delete_permanent`
 
 ### Requirement: Shift+F4 binds create file
-The default keymap SHALL bind `Shift+F4` to `file.create`. That chord MUST NOT bind to an editor or permanent-delete command in this change.
+The default keymap SHALL bind `Shift+F4` to `file.create`. That chord MUST NOT bind to a permanent-delete command; optional post-create editor launch SHALL be controlled by `file.create` arguments and settings rather than rebinding `Shift+F4`.
 
 #### Scenario: Shift+F4 resolves to create
 - **WHEN** `Shift+F4` is resolved against the default map
@@ -344,3 +344,10 @@ The default keymap SHALL bind `Shift+F2` to `panel.compare_dirs`, matching Total
 #### Scenario: Shift+F2 resolves to panel.compare_dirs
 - **WHEN** `Shift+F2` is resolved against the default keymap
 - **THEN** it yields `panel.compare_dirs`
+
+### Requirement: Daily TC ergonomics chords ship in the default keymap
+The default keymap SHALL bind `Ctrl+Equal` to `nav.match_other_pane`, `Alt+Num +` to `select.same_extension`, `Alt+Num -` to `select.deselect_same_extension`, and `Num /` to `select.restore_previous`. All four chords SHALL be covered by the default keymap snapshot.
+
+#### Scenario: Ergonomics chords resolve to registered commands
+- **WHEN** `Ctrl+Equal`, `Alt+Num +`, `Alt+Num -`, and `Num /` are resolved against the default keymap
+- **THEN** each resolves to its corresponding registered command id without unrecognized chord errors

@@ -1,10 +1,10 @@
 ## ADDED Requirements
 
 ### Requirement: Daily TC ergonomics chords ship in the default keymap
-The default keymap SHALL bind `Alt+Shift+Enter` to `select.calculate_all_dir_sizes`, `Ctrl+Equal` to `nav.match_other_pane`, `Alt+Num +` to `select.same_extension`, `Alt+Num -` to `select.deselect_same_extension`, and `Num /` to `select.restore_previous`. All five chords SHALL be covered by the default keymap snapshot.
+The default keymap SHALL bind `Ctrl+Equal` to `nav.match_other_pane`, `Alt+Num +` to `select.same_extension`, `Alt+Num -` to `select.deselect_same_extension`, and `Num /` to `select.restore_previous`. All four chords SHALL be covered by the default keymap snapshot.
 
 #### Scenario: Ergonomics chords resolve to registered commands
-- **WHEN** `Alt+Shift+Enter`, `Ctrl+Equal`, `Alt+Num +`, `Alt+Num -`, and `Num /` are resolved against the default keymap
+- **WHEN** `Ctrl+Equal`, `Alt+Num +`, `Alt+Num -`, and `Num /` are resolved against the default keymap
 - **THEN** each resolves to its corresponding registered command id without unrecognized chord errors
 
 ## MODIFIED Requirements

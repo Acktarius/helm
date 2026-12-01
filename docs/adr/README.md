@@ -157,3 +157,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0151 | Route Windows UNC file imports through native shares | Accepted | 2026-11-30 |
 | 0152 | Isolate bounded PDF page rendering | Accepted | 2026-11-30 |
 | 0153 | Directory synchronization requires a reviewed execution plan | Accepted | 2026-11-30 |
+| 0154 | Shift+F4 optionally launches the external editor after clean local create | Accepted | 2026-12-01 |
