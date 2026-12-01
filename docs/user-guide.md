@@ -1415,8 +1415,15 @@ to cancel active comparison work.
     after Helm has read all of it as text without finding the words; files it
     could not read that way (binary, not UTF-8, unreadable, over 1 GiB) are
     skipped and counted, never listed as matches.
-  - *Entries* — **Files**, **Directories** or **All**, and hidden entries
-    included or left out.
+  - *Entries* — **Files**, **Directories** or **All**, hidden entries included
+    or left out, and **Search archives** (off by default) with **Max archive
+    depth** (`1`–`8`, default `2`). When enabled (or via
+    `helm-cli find --search-archives [--max-archive-depth N]`), Helm inspects
+    supported archives (`.zip`, `.tar`, `.tar.gz`/`.tgz`, `.7z`, and `.rar`
+    when built with `unrar`) for name, metadata and content matches without
+    mounting them during the search; jumping to a match, previewing/viewing it
+    (**F3**/Quick view), or copying from fed results mounts the archive chain on
+    demand.
   - *Size & modified date* — minimum and maximum size (for example `500K`,
     `10M`; both ends inclusive), and **Modified**: any time, the last 24
     hours / 7 / 30 / 365 days, **Within the last…** or **Older than…** a number
@@ -1529,6 +1536,12 @@ to cancel active comparison work.
   - Content search reads at most the first 1 GiB of a file and skips files
     that look binary (a NUL byte in the first 8 KiB), are not valid UTF-8 or
     cannot be read; they are counted under the skipped items.
+  - Archive search is bounded for safety: nested archives stop at **Max archive
+    depth** (default `2`, maximum `8`), member content scanning caps at 16 MiB
+    per member, total uncompressed archive bytes cap at 128 MiB per archive,
+    and an expansion-ratio guard (100× past 1 MiB) stops bomb-like streams.
+    Encrypted, corrupt, or truncated archives are skipped and reported in the
+    coverage notice and **Skipped items** rather than silently ignored.
   - The dialog's automated native tests run on Linux only. On Windows the
     behavior was checked by driving the running app; macOS is not covered.
 - **F3** opens the internal viewer. Desktop shows rendered Markdown, a

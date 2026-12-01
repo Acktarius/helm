@@ -321,10 +321,7 @@ fn fed_archive_hit_supports_view_copy_path_and_copy_out() {
         Some(&mut ws),
         &registry,
         &keymap,
-        Query::View {
-            offset: 0,
-            len: 20,
-        },
+        Query::View { offset: 0, len: 20 },
     )
     .expect("Query::View");
     match view {

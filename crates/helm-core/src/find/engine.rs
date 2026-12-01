@@ -2181,7 +2181,8 @@ impl ArchiveVisitor for FindArchiveVisitor<'_> {
                     ));
                     shared.mark_partial(self.root);
                 } else {
-                    self.nested_archives.push((member_path, nested_kind, nested));
+                    self.nested_archives
+                        .push((member_path, nested_kind, nested));
                 }
                 return true;
             }
@@ -2315,9 +2316,13 @@ fn scan_archive_member_content(
     let shared = &context.shared;
     let negated = context.filters.content_negated;
     shared.content_reads.fetch_add(1, Ordering::SeqCst);
-    let scan = content_scan_reader(stream, matcher, context.chunk_size, member_scan_limit, || {
-        shared.cancelled()
-    });
+    let scan = content_scan_reader(
+        stream,
+        matcher,
+        context.chunk_size,
+        member_scan_limit,
+        || shared.cancelled(),
+    );
     let slot = outcome.hits.len();
     match scan {
         Err(err) => {
@@ -2378,10 +2383,11 @@ fn record_archive_inspect_outcome(
     if inspect_outcome.cancelled {
         return;
     }
-    let failure = inspect_outcome
-        .message
-        .as_ref()
-        .map(|msg| CoreError::Vfs(VfsError::InvalidInput { message: msg.clone() }));
+    let failure = inspect_outcome.message.as_ref().map(|msg| {
+        CoreError::Vfs(VfsError::InvalidInput {
+            message: msg.clone(),
+        })
+    });
     if inspect_outcome.encrypted {
         outcome.skips.push(Skip::new(
             shared,

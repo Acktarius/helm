@@ -176,14 +176,8 @@ fn search_archives_matches_name_and_content_in_zip_tar_targz_and_7z() {
         ("conf/other.toml", b"port = 9000\n"),
         ("conf/notes.txt", b"port = 8080\n"),
     ]);
-    let tar_bytes = build_tar_via_pack(
-        ArchiveKind::Tar,
-        &[("etc/app.toml", b"port = 8080\n")],
-    );
-    let tgz_bytes = build_tar_via_pack(
-        ArchiveKind::TarGz,
-        &[("cfg/app.toml", b"port = 8080\n")],
-    );
+    let tar_bytes = build_tar_via_pack(ArchiveKind::Tar, &[("etc/app.toml", b"port = 8080\n")]);
+    let tgz_bytes = build_tar_via_pack(ArchiveKind::TarGz, &[("cfg/app.toml", b"port = 8080\n")]);
     let sz_bytes = build_7z(&[("deep/app.toml", b"port = 8080\n")]);
 
     let vfs = FakeVfs::builder()
@@ -194,13 +188,12 @@ fn search_archives_matches_name_and_content_in_zip_tar_targz_and_7z() {
         .file_with_content("/pack.7z", sz_bytes)
         .build();
 
-    let query = FindQuery::new(vp("/"), "*.toml", Some("port = 8080".into())).with_filters(
-        FindFilters {
+    let query =
+        FindQuery::new(vp("/"), "*.toml", Some("port = 8080".into())).with_filters(FindFilters {
             search_archives: true,
             max_archive_depth: 2,
             ..FindFilters::default()
-        },
-    );
+        });
     let session = FindSession::start(Arc::new(vfs), query).expect("start");
     wait_complete(&session);
 
@@ -220,7 +213,10 @@ fn search_archives_matches_name_and_content_in_zip_tar_targz_and_7z() {
     assert_eq!(cov.skipped_archives_encrypted, 0);
     assert_eq!(cov.skipped_archives_corrupt, 0);
     assert_eq!(cov.skipped_archives_truncated, 0);
-    assert!(cov.complete, "clean archive search must have complete coverage: {cov:?}");
+    assert!(
+        cov.complete,
+        "clean archive search must have complete coverage: {cov:?}"
+    );
 }
 
 #[test]
@@ -244,7 +240,11 @@ fn disabled_search_archives_performs_zero_archive_reads() {
     wait_complete(&session);
 
     assert_eq!(hit_paths(&session), vec!["/bundle.zip"]);
-    assert_eq!(reads.load(Ordering::SeqCst), 0, "must not sniff or open archives when disabled");
+    assert_eq!(
+        reads.load(Ordering::SeqCst),
+        0,
+        "must not sniff or open archives when disabled"
+    );
     assert_eq!(session.coverage().archives_inspected, 0);
 }
 
@@ -264,13 +264,12 @@ fn corrupt_and_encrypted_archives_are_reported_in_coverage_without_panicking() {
         .file_with_content("/fake.zip", wrong_magic)
         .build();
 
-    let query = FindQuery::new(vp("/"), "*.toml", Some("port = 8080".into())).with_filters(
-        FindFilters {
+    let query =
+        FindQuery::new(vp("/"), "*.toml", Some("port = 8080".into())).with_filters(FindFilters {
             search_archives: true,
             max_archive_depth: 2,
             ..FindFilters::default()
-        },
-    );
+        });
     let session = FindSession::start(Arc::new(vfs), query).expect("start");
     wait_complete(&session);
 
@@ -279,7 +278,10 @@ fn corrupt_and_encrypted_archives_are_reported_in_coverage_without_panicking() {
     assert_eq!(cov.skipped_archives_encrypted, 1, "cov={cov:?}");
     assert_eq!(cov.skipped_archives_corrupt, 1, "cov={cov:?}");
     assert_eq!(cov.skipped_archives_truncated, 0, "cov={cov:?}");
-    assert!(!cov.complete, "skipped archives must mark coverage incomplete");
+    assert!(
+        !cov.complete,
+        "skipped archives must mark coverage incomplete"
+    );
 
     let skipped = session.skipped_page(0, 50);
     assert!(
@@ -385,7 +387,10 @@ fn archive_uncompressed_byte_cap_truncates_and_records_skip_without_oom() {
     .expect("start");
     wait_complete(&session);
 
-    assert!(hit_paths(&session).is_empty(), "match past cap must not be emitted");
+    assert!(
+        hit_paths(&session).is_empty(),
+        "match past cap must not be emitted"
+    );
     let cov = session.coverage();
     assert_eq!(cov.skipped_archives_truncated, 1, "cov={cov:?}");
     assert!(!cov.complete);
@@ -414,10 +419,7 @@ fn multi_member_zip_past_ratio_floor_still_matches_later_small_member() {
         }
     }
     let small = b"host = \"localhost\"\nport = 8080\n";
-    let zip_bytes = build_zip(&[
-        ("01_large.txt", &big),
-        ("02_conf/app.toml", small),
-    ]);
+    let zip_bytes = build_zip(&[("01_large.txt", &big), ("02_conf/app.toml", small)]);
 
     let vfs = FakeVfs::builder()
         .dir("/")
@@ -436,7 +438,10 @@ fn multi_member_zip_past_ratio_floor_still_matches_later_small_member() {
     let cov = session.coverage();
     assert_eq!(cov.archives_inspected, 1);
     assert_eq!(cov.skipped_archives_truncated, 0, "cov={cov:?}");
-    assert!(cov.complete, "ordinary multi-member zip must stay complete: {cov:?}");
+    assert!(
+        cov.complete,
+        "ordinary multi-member zip must stay complete: {cov:?}"
+    );
 }
 
 #[test]
@@ -444,7 +449,10 @@ fn corrupt_nested_archive_member_stream_marks_coverage_incomplete() {
     // Build a valid outer zip containing a deflated inner.zip, then flip bytes
     // inside the deflated payload of inner.zip so reading it triggers a real
     // inflate/CRC error inside `FindArchiveVisitor::read_member`.
-    let inner = build_zip(&[("deep.txt", b"secret needle content repeated for deflate compression 1234567890")]);
+    let inner = build_zip(&[(
+        "deep.txt",
+        b"secret needle content repeated for deflate compression 1234567890",
+    )]);
     let mut outer = build_zip(&[("inner.zip", &inner)]);
     // Local file header for `inner.zip` is at offset 0: 30 bytes fixed header +
     // 9 bytes filename ("inner.zip") = 39 bytes payload start. Corrupt bytes
@@ -597,7 +605,10 @@ fn cancelling_session_stops_archive_search_promptly() {
     {
         let mut parked = gate.parked.lock().expect("parked");
         while !*parked {
-            assert!(Instant::now() < deadline, "archive read must park mid-stream");
+            assert!(
+                Instant::now() < deadline,
+                "archive read must park mid-stream"
+            );
             let (guard, _) = gate
                 .cv
                 .wait_timeout(parked, Duration::from_millis(20))

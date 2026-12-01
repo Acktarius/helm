@@ -358,6 +358,7 @@ const FIELD_CONTROL: Record<FindField, string> = {
   name: "find-name-input",
   content: "find-content-input",
   maxDepth: "find-max-depth",
+  maxArchiveDepth: "find-max-archive-depth",
   root: "find-root-input",
   scope: "find-scope",
   fileType: "find-file-type",
@@ -2594,6 +2595,49 @@ export function FindOverlay(props: FindOverlayProps) {
                   <option value="include">Include hidden entries</option>
                   <option value="exclude">Leave out hidden entries</option>
                 </select>
+              </div>
+              <div class="find-overlay__options">
+                <label class="find-overlay__check">
+                  <input
+                    type="checkbox"
+                    data-testid="find-search-archives"
+                    checked={form().searchArchives}
+                    disabled={busy()}
+                    onChange={(e) => edit({ searchArchives: e.currentTarget.checked })}
+                  />
+                  Search archives
+                </label>
+              </div>
+              <div class="find-overlay__field">
+                <label class="find-overlay__label" for="find-max-archive-depth">
+                  Max archive depth
+                </label>
+                <input
+                  id="find-max-archive-depth"
+                  class="shell-overlay__filter find-overlay__control"
+                  type="number"
+                  min="1"
+                  max="8"
+                  placeholder="2 (max 8)"
+                  title="Nested archive inspection depth (1 to 8; empty uses default 2)"
+                  value={form().maxArchiveDepth}
+                  data-testid="find-max-archive-depth"
+                  disabled={busy() || !form().searchArchives}
+                  {...invalidProps("maxArchiveDepth", "find-max-archive-depth-error")}
+                  onInput={(e) => edit({ maxArchiveDepth: e.currentTarget.value })}
+                />
+                <Show when={fieldError("maxArchiveDepth")}>
+                  {(message) => (
+                    <p
+                      class="find-overlay__field-error"
+                      id="find-max-archive-depth-error"
+                      data-testid="find-max-archive-depth-error"
+                      role="alert"
+                    >
+                      {message()}
+                    </p>
+                  )}
+                </Show>
               </div>
             </fieldset>
 

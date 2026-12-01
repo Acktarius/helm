@@ -157,6 +157,10 @@ export interface FindFormState {
   modified: FindModifiedChoice;
   /** Raw max walk depth; empty means unlimited, `0` the root's own entries. */
   maxDepth: string;
+  /** Search inside supported archives (zip, tar, tar.gz, 7z, and rar when enabled). */
+  searchArchives: boolean;
+  /** Raw max nested archive depth (`1..=8`); empty means core default (`2`). */
+  maxArchiveDepth: string;
   /**
    * How name parts match. The legacy `regex` flag, when set, wins (it is
    * `name_mode: regex` on the wire); the dialog keeps the two in step.
@@ -215,6 +219,7 @@ export type FindField =
   | "content"
   | "root"
   | "maxDepth"
+  | "maxArchiveDepth"
   | "scope"
   | "fileType"
   | "sizeMin"
@@ -587,6 +592,8 @@ export function defaultFindForm(root = ""): FindFormState {
     sizeMax: "",
     modified: "",
     maxDepth: "",
+    searchArchives: false,
+    maxArchiveDepth: "",
     nameMode: "text",
     nameTarget: "name",
     contentMatchCase: null,
@@ -634,6 +641,10 @@ export function parseSizeInput(raw: string): number | null | undefined {
 
 /** Largest `max_depth` the wire accepts (`u32`). */
 const MAX_DEPTH_LIMIT = 4294967295;
+
+/** Default and maximum nested archive depth (`helm_api::FIND_ARCHIVE_DEPTH_*`). */
+export const FIND_ARCHIVE_DEPTH_DEFAULT = 2;
+export const FIND_ARCHIVE_DEPTH_MAX = 8;
 
 /** Most folders one search covers (`helm_api::FIND_MAX_ROOTS`; `findLocations.test.ts` reads the Rust constant). */
 export const FIND_MAX_ROOTS = 16;
@@ -788,6 +799,16 @@ export function validateFindForm(
     const depth = Number(depthText);
     if (!Number.isInteger(depth) || depth < 0 || depth > MAX_DEPTH_LIMIT) {
       return { field: "maxDepth", message: `Invalid max depth: ${form.maxDepth}` };
+    }
+  }
+  const archiveDepthText = form.maxArchiveDepth.trim();
+  if (archiveDepthText !== "") {
+    const archiveDepth = Number(archiveDepthText);
+    if (!Number.isInteger(archiveDepth) || archiveDepth < 1 || archiveDepth > FIND_ARCHIVE_DEPTH_MAX) {
+      return {
+        field: "maxArchiveDepth",
+        message: `Archive depth must be between 1 and ${FIND_ARCHIVE_DEPTH_MAX}`,
+      };
     }
   }
   if (form.scope === "custom" && form.roots.length === 0 && form.root.trim() === "") {
@@ -987,6 +1008,14 @@ export function advancedSummary(form: FindFormState): string[] {
   }
   if (form.modified === "range") out.push(modifiedLabel(draftModified(form)!));
   if (form.hidden === "exclude") out.push("No hidden");
+  if (form.searchArchives) {
+    const archiveDepth = form.maxArchiveDepth.trim();
+    out.push(
+      archiveDepth !== "" && archiveDepth !== String(FIND_ARCHIVE_DEPTH_DEFAULT)
+        ? `Search archives (depth ${archiveDepth})`
+        : "Search archives",
+    );
+  }
   const files = splitPatterns(form.excludeFiles);
   if (files.length > 0) out.push(`Skip files: ${files.join("; ")}`);
   const folders = splitPatterns(form.excludeFolders);
@@ -1043,6 +1072,12 @@ export function submittedSummary(query: FindQueryInfo): string[] {
       : null);
   if (modified != null) out.push(modifiedLabel(modified));
   if (query.hidden === "exclude") out.push("No hidden");
+  if (query.search_archives) {
+    out.push("Search archives");
+    if (query.max_archive_depth != null && query.max_archive_depth !== FIND_ARCHIVE_DEPTH_DEFAULT) {
+      out.push(`Archive depth ${query.max_archive_depth}`);
+    }
+  }
   if ((query.exclude_files ?? []).length > 0) out.push(`Skip files: ${query.exclude_files!.join("; ")}`);
   if ((query.exclude_folders ?? []).length > 0) {
     out.push(`Skip folders: ${query.exclude_folders!.join("; ")}`);
@@ -1255,6 +1290,13 @@ export function buildFindStartArgs(
   if (depthText !== "") {
     args.max_depth = Number(depthText);
   }
+  if (form.searchArchives) {
+    args.search_archives = true;
+  }
+  const archiveDepthText = form.maxArchiveDepth.trim();
+  if (archiveDepthText !== "") {
+    args.max_archive_depth = Number(archiveDepthText);
+  }
   const fileTypes = [...new Set(form.fileTypes)];
   if (fileTypes.length > 0) {
     args.extension_groups = fileTypes;
@@ -1429,6 +1471,9 @@ const SKIP_REASON_COUNTS: Array<[keyof FindCoverage, string, string]> = [
   ["skipped_over_limit", "too large to scan", "too large to scan"],
   ["skipped_unknown_metadata", "without a modified time", "without a modified time"],
   ["skipped_listing_failures", "folder could not be listed", "folders could not be listed"],
+  ["skipped_archives_encrypted", "encrypted archive", "encrypted archives"],
+  ["skipped_archives_corrupt", "corrupt archive", "corrupt archives"],
+  ["skipped_archives_truncated", "truncated archive", "truncated archives"],
 ];
 
 /**
@@ -1466,6 +1511,9 @@ export const SKIP_REASON_LABEL: Record<FindSkipReason, string> = {
   over_limit: "too large to scan",
   listing_failed: "could not be listed",
   root_failed: "search folder failed",
+  archive_encrypted: "encrypted archive",
+  archive_corrupt: "corrupt archive",
+  archive_truncated: "archive exceeded limit",
 };
 
 /**
@@ -1513,6 +1561,10 @@ export function argsFromQuery(query: FindQueryInfo): Record<string, unknown> | n
   if ((query.exclude_folders ?? []).length > 0) args.exclude_folders = [...query.exclude_folders!];
   if ((query.extension_groups ?? []).length > 0) args.extension_groups = [...query.extension_groups!];
   if (query.max_depth != null) args.max_depth = query.max_depth;
+  if (query.search_archives) args.search_archives = true;
+  if (query.max_archive_depth != null && (query.search_archives || query.max_archive_depth !== FIND_ARCHIVE_DEPTH_DEFAULT)) {
+    args.max_archive_depth = query.max_archive_depth;
+  }
   return args;
 }
 
@@ -1583,6 +1635,11 @@ function formOfCriteria(
     }
   }
   form.maxDepth = criteria.max_depth != null ? String(criteria.max_depth) : "";
+  form.searchArchives = criteria.search_archives === true;
+  form.maxArchiveDepth =
+    criteria.max_archive_depth != null && criteria.max_archive_depth !== FIND_ARCHIVE_DEPTH_DEFAULT
+      ? String(criteria.max_archive_depth)
+      : "";
   form.fileTypes = [...(criteria.extension_groups ?? [])];
   form.hidden = criteria.hidden;
   form.excludeFiles = (criteria.exclude_files ?? []).join("; ");
@@ -2000,6 +2057,8 @@ export function refusedFindField(err: unknown): FindField | null {
       return "excludeFolders";
     case "max_depth":
       return "maxDepth";
+    case "max_archive_depth":
+      return "maxArchiveDepth";
     case "scope":
       return "scope";
     case "root":

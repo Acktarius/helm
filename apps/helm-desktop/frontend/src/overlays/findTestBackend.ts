@@ -193,6 +193,8 @@ export function draftFromArgs(a: Record<string, unknown>): FindCriteriaDraft {
     exclude_folders: Array.isArray(a.exclude_folders) ? (a.exclude_folders as string[]) : [],
     extension_groups: Array.isArray(a.extension_groups) ? (a.extension_groups as string[]) : [],
     max_depth: typeof a.max_depth === "number" ? a.max_depth : null,
+    search_archives: a.search_archives === true,
+    max_archive_depth: typeof a.max_archive_depth === "number" ? a.max_archive_depth : 2,
   };
 }
 
@@ -298,6 +300,8 @@ export function findBackend(options: FindBackendOptions) {
       exclude_files: strings(a.exclude_files),
       exclude_folders: strings(a.exclude_folders),
       extension_groups: strings(a.extension_groups),
+      search_archives: a.search_archives === true,
+      max_archive_depth: typeof a.max_archive_depth === "number" ? a.max_archive_depth : 2,
     };
   }
 

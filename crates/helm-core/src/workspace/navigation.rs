@@ -134,7 +134,9 @@ fn build_archive_provider(
         ArchiveKind::Rar => {
             #[cfg(feature = "unrar")]
             {
-                Ok(Arc::new(helm_vfs::RarArchiveProvider::new(parent, relative)))
+                Ok(Arc::new(helm_vfs::RarArchiveProvider::new(
+                    parent, relative,
+                )))
             }
             #[cfg(not(feature = "unrar"))]
             {

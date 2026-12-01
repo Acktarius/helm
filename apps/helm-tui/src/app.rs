@@ -12102,8 +12102,13 @@ fn criteria_summary(criteria: &helm_api::FindCriteriaDraft) -> String {
         helm_api::FindScope::SelectedFolders => "selected folders",
         helm_api::FindScope::Custom => "custom",
     };
+    let archives = if criteria.search_archives {
+        " | archives"
+    } else {
+        ""
+    };
     format!(
-        "{} | {scope}, {} roots | content {} | {:?}",
+        "{} | {scope}, {} roots | content {} | {:?}{archives}",
         criteria.name,
         criteria.roots.len(),
         criteria.content.as_deref().unwrap_or("none"),

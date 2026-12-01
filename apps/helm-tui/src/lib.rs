@@ -14,6 +14,8 @@ pub mod connections_file;
 mod error;
 mod favorite_observations;
 mod favorites;
+#[cfg(test)]
+mod find_archive_tests;
 mod find_controls;
 pub mod hotlist_file;
 pub mod keymap_file;
