@@ -1561,6 +1561,39 @@ impl ListingTable {
         applied
     }
 
+    /// Clear `size_cached` for occupied directories whose raw names appear in
+    /// `names`, rebuilding the view at most once. Used when a space-usage
+    /// watch hook marks a branch stale (or an in-place rescan is cancelled) so
+    /// open parent listings stop reporting `dir_size_computed = true`.
+    pub(crate) fn clear_dir_sizes_by_name(&mut self, names: &[VfsName]) -> usize {
+        if names.is_empty() {
+            return 0;
+        }
+        let mut cleared = 0usize;
+        for (i, (raw, occupied)) in self
+            .columns
+            .raw_names
+            .iter()
+            .zip(&self.columns.occupied)
+            .enumerate()
+        {
+            if *occupied
+                && self.columns.flags.get(i).is_some_and(|f| f.is_dir())
+                && self.columns.size_cached.get(i) == Some(&true)
+                && names.iter().any(|target| target == raw)
+            {
+                if let Some(cached) = self.columns.size_cached.get_mut(i) {
+                    *cached = false;
+                }
+                cleared += 1;
+            }
+        }
+        if cleared > 0 {
+            self.rebuild_view();
+        }
+        cleared
+    }
+
     #[cfg(test)]
     pub(crate) fn rebuild_count(&self) -> usize {
         self.rebuild_count.0

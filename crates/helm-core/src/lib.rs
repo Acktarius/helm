@@ -45,6 +45,8 @@ mod session_store;
 mod settings;
 mod store_lock;
 pub mod suggestions;
+#[allow(dead_code)] // Wired into Workspace in Group 3 (tasks 3.1–3.3).
+pub(crate) mod usage;
 mod view_shape;
 mod viewer;
 mod workspace;

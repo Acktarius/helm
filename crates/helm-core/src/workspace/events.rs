@@ -128,6 +128,12 @@ pub enum TaggedEvent {
         pane: PaneSide,
         revision: u64,
     },
+    /// The workspace's retained space-usage scan changed (progress, finish,
+    /// cancel, stale, or clear). Global and invalidation-only: consumers
+    /// recover state by querying covered windows.
+    SpaceUsageChanged {
+        generation: u64,
+    },
 }
 
 impl TaggedEvent {
@@ -140,7 +146,8 @@ impl TaggedEvent {
             | Self::ConnectionAttemptsChanged { .. }
             | Self::RecoveryChanged { .. }
             | Self::DiffChanged { .. }
-            | Self::SyncChanged { .. } => None,
+            | Self::SyncChanged { .. }
+            | Self::SpaceUsageChanged { .. } => None,
             Self::ProjectPlacesChanged { pane, .. } => Some(*pane),
         }
     }
@@ -155,7 +162,8 @@ impl TaggedEvent {
             | Self::RecoveryChanged { .. }
             | Self::DiffChanged { .. }
             | Self::SyncChanged { .. }
-            | Self::ProjectPlacesChanged { .. } => None,
+            | Self::ProjectPlacesChanged { .. }
+            | Self::SpaceUsageChanged { .. } => None,
         }
     }
 }
@@ -476,7 +484,8 @@ mod tests {
             | TaggedEvent::ProjectPlacesChanged {
                 revision: generation,
                 ..
-            } => *generation,
+            }
+            | TaggedEvent::SpaceUsageChanged { generation } => *generation,
         });
 
         assert_eq!(

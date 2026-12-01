@@ -551,6 +551,22 @@ impl DirectorySizeHandle {
             self.shared.bump_and_emit_locked(&table);
         }
     }
+
+    /// Clear `dir_size_computed` for the named directories under one table lock
+    /// (epoch-guarded like [`Self::apply_many`]).
+    pub(crate) fn clear_many(&self, names: &[VfsName]) {
+        if names.is_empty() {
+            return;
+        }
+        let mut table = lock_or_recover(&self.shared.table);
+        if self.shared.enumeration_epoch.load(Ordering::SeqCst) != self.epoch {
+            return;
+        }
+        let cleared = table.clear_dir_sizes_by_name(names);
+        if cleared > 0 {
+            self.shared.bump_and_emit_locked(&table);
+        }
+    }
 }
 
 /// Serialized state for explicit background rescans on watchless sessions.

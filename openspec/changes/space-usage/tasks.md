@@ -14,16 +14,16 @@
 
 ## 2. Usage core (`helm-core/src/usage/`)
 
-- [ ] 2.1 Build the retained tree: arena-packed names, directory-only records, roll-up on completion, `MAX_DIR_RECORDS` with `detail_not_retained`. Verify:
+- [x] 2.1 Build the retained tree: arena-packed names, directory-only records, roll-up on completion, `MAX_DIR_RECORDS` with `detail_not_retained`. Verify:
   - unit tests for roll-up, the `incomplete` propagation and the record limit, using a small test-only limit;
   - a test that asserts the record count never exceeds the limit while the root total stays exact.
-- [ ] 2.2 Write the two-worker scanner: LIFO work stack, `ListOptions { max_workers: Some(0) }`, symlink and other-volume exclusion, cancellation checks. Verify:
+- [x] 2.2 Write the two-worker scanner: LIFO work stack, `ListOptions { max_workers: Some(0) }`, symlink and other-volume exclusion, cancellation checks. Verify:
   - a `proptest` over generated `FakeVfs` trees in which every `done` total equals an independent recursive sum;
   - tests for an unreadable subtree (ancestors `incomplete`), a symlinked directory (`excluded`, never listed) and cancellation (finished branches stay `done`);
   - a counted maximum of 2 concurrent `list` calls.
-- [ ] 2.3 Add a coalesced flusher: `apply_many` to the registered open listings and `SpaceUsageChanged { generation }` on `global_sender`, at most every 250 ms plus a final flush. Verify: under the stepped test clock, 10 000 completions within one second produce at most 4 events plus the final one.
-- [ ] 2.4 Implement subtree rescan with generations and an ancestor difference. Verify: tests for a growth of exactly 100 bytes propagated to the ancestors, and for a late older-generation result that cannot clear a newer `stale` mark.
-- [ ] 2.5 Add the usage watch hook: exact subtraction for a deleted `done` directory; `stale` for creates, file modifications, other deletes and `Rescan`; directory `Modified` ignored. Verify: one unit test per rule, including the Windows echo case, where a directory `Modified` with nothing else changed marks nothing.
+- [x] 2.3 Add a coalesced flusher: `apply_many` to the registered open listings and `SpaceUsageChanged { generation }` on `global_sender`, at most every 250 ms plus a final flush. Verify: under the stepped test clock, 10 000 completions within one second produce at most 4 events plus the final one.
+- [x] 2.4 Implement subtree rescan with generations and an ancestor difference. Verify: tests for a growth of exactly 100 bytes propagated to the ancestors, and for a late older-generation result that cannot clear a newer `stale` mark.
+- [x] 2.5 Add the usage watch hook: exact subtraction for a deleted `done` directory; `stale` for creates, file modifications, other deletes and `Rescan`; directory `Modified` ignored. Verify: one unit test per rule, including the Windows echo case, where a directory `Modified` with nothing else changed marks nothing.
 
 ## 3. Workspace wiring and commands
 
