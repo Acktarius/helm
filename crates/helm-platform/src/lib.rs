@@ -146,6 +146,7 @@ pub mod discovery;
 pub mod drives;
 pub mod editor;
 pub mod environment;
+pub mod file_attrs;
 pub mod file_properties;
 pub mod file_tools;
 pub mod file_type_icons;

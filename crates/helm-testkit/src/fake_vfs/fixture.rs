@@ -81,6 +81,9 @@ fn child_segments(parent: &str, name: VfsName) -> Key {
 pub struct FakeVfsBuilder {
     nodes: BTreeMap<Key, Node>,
     parallel_items: usize,
+    set_mtime: bool,
+    set_windows_attrs: bool,
+    set_posix_mode: bool,
 }
 
 impl Default for FakeVfsBuilder {
@@ -96,6 +99,9 @@ impl FakeVfsBuilder {
         Self {
             nodes,
             parallel_items: 1,
+            set_mtime: true,
+            set_windows_attrs: true,
+            set_posix_mode: true,
         }
     }
 
@@ -197,13 +203,35 @@ impl FakeVfsBuilder {
         self
     }
 
+    /// Opt in or out of [`helm_vfs::Capabilities::set_mtime`] (default `true`).
+    pub fn with_set_mtime(mut self, enabled: bool) -> Self {
+        self.set_mtime = enabled;
+        self
+    }
+
+    /// Opt in or out of [`helm_vfs::Capabilities::set_windows_attrs`] (default `true`).
+    pub fn with_set_windows_attrs(mut self, enabled: bool) -> Self {
+        self.set_windows_attrs = enabled;
+        self
+    }
+
+    /// Opt in or out of [`helm_vfs::Capabilities::set_posix_mode`] (default `true`).
+    pub fn with_set_posix_mode(mut self, enabled: bool) -> Self {
+        self.set_posix_mode = enabled;
+        self
+    }
+
     fn insert(mut self, key: Key, node: Node) -> Self {
         self.nodes.insert(key, node);
         self
     }
 
     pub fn build(self) -> FakeVfs {
-        FakeVfs::from_nodes(self.nodes).with_parallel_items(self.parallel_items)
+        FakeVfs::from_nodes(self.nodes)
+            .with_parallel_items(self.parallel_items)
+            .with_set_mtime(self.set_mtime)
+            .with_set_windows_attrs(self.set_windows_attrs)
+            .with_set_posix_mode(self.set_posix_mode)
     }
 }
 

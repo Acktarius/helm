@@ -162,6 +162,7 @@ const ARCHIVE_EXPECTED_SKIPS: &[&str] = &[
     "occupied_restore_refuses_without_losing_either_entry",
     "exact_tag_cleanup_preserves_another_backup_and_a_user_lookalike",
     "ancestor_rename_carries_exact_backup_ownership",
+    "set_attributes_updates_mtime_and_preserves_contents",
 ];
 
 #[test]

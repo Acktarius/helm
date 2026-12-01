@@ -28,8 +28,9 @@ use helm_testkit::conformance::{
 use helm_testkit::FakeVfs;
 use helm_vfs::{
     Capabilities, DeleteMode, GuardedDeleteOutcome, ListOptions, ListingStream, Metadata,
-    MutationProof, ReadHandle, RenameOptions, Result as VfsResult, UndoBackupTag, VPath, VfsError,
-    VfsName, VfsProvider, WatchStream, WriteHandle, WriteOptions, WriteSink,
+    MutationProof, ReadHandle, RenameOptions, Result as VfsResult, SetAttributesRequest,
+    UndoBackupTag, VPath, VfsError, VfsName, VfsProvider, WatchStream, WriteHandle, WriteOptions,
+    WriteSink,
 };
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
@@ -145,6 +146,9 @@ macro_rules! delegate {
         }
         fn discard_undo_backup(&self, dest: &VPath, tag: &UndoBackupTag) -> VfsResult<()> {
             self.0.discard_undo_backup(dest, tag)
+        }
+        fn set_attributes(&self, path: &VPath, req: &SetAttributesRequest) -> VfsResult<()> {
+            self.0.set_attributes(path, req)
         }
     };
     ($($op:ident),+ $(,)?) => {

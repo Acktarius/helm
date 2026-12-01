@@ -1,6 +1,6 @@
 ## 1. VFS attribute mutation
 
-- [ ] 1.1 Add `SetAttributesRequest`, capability flags, and `VfsProvider::set_attributes` to `helm-vfs` (`LocalProvider` Windows/Unix, `SftpProvider`, `FakeVfs`, archive `Unsupported`) plus provider conformance tests; verify `cargo test -p helm-vfs`.
+- [x] 1.1 Add `SetAttributesRequest`, capability flags, and `VfsProvider::set_attributes` to `helm-vfs` (`LocalProvider` Windows/Unix, `SftpProvider`, `FakeVfs`, archive `Unsupported`) plus provider conformance tests; verify `cargo test -p helm-vfs`.
 
 ## 2. Operation engine (`helm-ops`)
 

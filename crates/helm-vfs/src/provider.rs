@@ -132,6 +132,101 @@ pub struct Capabilities {
     /// Whether this provider can keep overwritten entries in private storage
     /// addressed by an exact journal-owned [`UndoBackupTag`].
     pub undo_backup: bool,
+    /// Whether [`VfsProvider::set_attributes`] supports updating modification
+    /// and access timestamps (`mtime` / `atime`).
+    pub set_mtime: bool,
+    /// Whether [`VfsProvider::set_attributes`] supports updating Windows file
+    /// attribute flags (`read_only`, `hidden`, `archive`).
+    pub set_windows_attrs: bool,
+    /// Whether [`VfsProvider::set_attributes`] supports updating POSIX mode
+    /// bits (`posix_mode`).
+    pub set_posix_mode: bool,
+}
+
+/// Tri-state attribute patch for [`VfsProvider::set_attributes`].
+///
+/// Every field is optional: `None` leaves the existing attribute untouched, and
+/// `Some(value)` updates it. Requesting any field whose corresponding
+/// [`Capabilities`] flag is `false` MUST fail with [`VfsError::Unsupported`]
+/// before any other requested attribute is modified.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SetAttributesRequest {
+    /// Modification time in Unix epoch seconds.
+    pub mtime: Option<i64>,
+    /// Access time in Unix epoch seconds.
+    pub atime: Option<i64>,
+    /// Windows read-only attribute flag.
+    pub read_only: Option<bool>,
+    /// Windows hidden attribute flag.
+    pub hidden: Option<bool>,
+    /// Windows archive attribute flag.
+    pub archive: Option<bool>,
+    /// POSIX permission and special mode bits (`0o0000..=0o7777`).
+    pub posix_mode: Option<u32>,
+}
+
+impl SetAttributesRequest {
+    /// Maximum valid POSIX mode bitmask (`rwxrwxrwx` plus setuid/setgid/sticky).
+    pub const MAX_POSIX_MODE: u32 = 0o7777;
+
+    /// True when no attribute change is requested.
+    pub const fn is_empty(&self) -> bool {
+        self.mtime.is_none()
+            && self.atime.is_none()
+            && self.read_only.is_none()
+            && self.hidden.is_none()
+            && self.archive.is_none()
+            && self.posix_mode.is_none()
+    }
+
+    /// True when either `mtime` or `atime` is requested.
+    pub const fn requests_times(&self) -> bool {
+        self.mtime.is_some() || self.atime.is_some()
+    }
+
+    /// True when any Windows attribute flag (`read_only`, `hidden`, `archive`) is requested.
+    pub const fn requests_windows_attrs(&self) -> bool {
+        self.read_only.is_some() || self.hidden.is_some() || self.archive.is_some()
+    }
+
+    /// True when `posix_mode` is requested.
+    pub const fn requests_posix_mode(&self) -> bool {
+        self.posix_mode.is_some()
+    }
+
+    /// Enforce capability honesty and input bounds before any mutation runs.
+    ///
+    /// # Errors
+    ///
+    /// - [`VfsError::Unsupported`] (`op: "set_attributes"`) when the provider
+    ///   supports none of the attribute families or lacks the flag for any
+    ///   requested field.
+    /// - [`VfsError::InvalidInput`] when `posix_mode` exceeds `0o7777`.
+    pub fn validate_against(&self, caps: Capabilities) -> Result<()> {
+        if !caps.set_mtime && !caps.set_windows_attrs && !caps.set_posix_mode {
+            return unsupported("set_attributes");
+        }
+        if self.requests_times() && !caps.set_mtime {
+            return unsupported("set_attributes");
+        }
+        if self.requests_windows_attrs() && !caps.set_windows_attrs {
+            return unsupported("set_attributes");
+        }
+        if self.requests_posix_mode() && !caps.set_posix_mode {
+            return unsupported("set_attributes");
+        }
+        if let Some(mode) = self.posix_mode {
+            if mode > Self::MAX_POSIX_MODE {
+                return Err(VfsError::InvalidInput {
+                    message: format!(
+                        "POSIX mode {mode:#o} exceeds maximum allowed {:#o}",
+                        Self::MAX_POSIX_MODE
+                    ),
+                });
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Options for [`VfsProvider::list`].
@@ -2053,6 +2148,18 @@ pub trait VfsProvider {
     fn watch(&self, path: &VPath) -> Result<WatchStream> {
         let _ = path;
         unsupported("watch")
+    }
+
+    /// Apply a tri-state attribute patch to `path` (optional capability).
+    ///
+    /// Providers declare which attribute families they support via
+    /// [`Capabilities::set_mtime`], [`Capabilities::set_windows_attrs`], and
+    /// [`Capabilities::set_posix_mode`]. Requesting any field whose capability
+    /// flag is `false` MUST return [`VfsError::Unsupported`] with
+    /// `op: "set_attributes"` before modifying any other requested attribute.
+    fn set_attributes(&self, path: &VPath, req: &SetAttributesRequest) -> Result<()> {
+        let _ = (path, req);
+        unsupported("set_attributes")
     }
 
     /// Project a VFS path to its native spelling without any filesystem or

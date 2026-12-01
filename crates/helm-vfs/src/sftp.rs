@@ -29,8 +29,8 @@ use crate::local_write::{is_staging_name, staging_basename, staging_prefix_for};
 use crate::name::VfsName;
 use crate::provider::{
     unsupported, Capabilities, DeleteMode, DirEntry, FileType, ListOptions, ListingStream,
-    Metadata, ReadHandle, ReadSource, RenameOptions, StagingTag, TargetKind, VfsProvider,
-    WriteHandle, WriteOptions, WriteSink,
+    Metadata, ReadHandle, ReadSource, RenameOptions, SetAttributesRequest, StagingTag, TargetKind,
+    VfsProvider, WriteHandle, WriteOptions, WriteSink,
 };
 use crate::sftp_conn::{is_reconnectable, SftpConnectOptions, SftpConnection};
 use crate::vpath::VPath;
@@ -222,6 +222,9 @@ impl VfsProvider for SftpProvider {
             fast_copy: false,
             strong_mutation_proof: false,
             undo_backup: false,
+            set_mtime: true,
+            set_windows_attrs: false,
+            set_posix_mode: true,
         }
     }
 
@@ -334,6 +337,91 @@ impl VfsProvider for SftpProvider {
     fn watch(&self, path: &VPath) -> Result<crate::provider::WatchStream> {
         let _ = path;
         unsupported("watch")
+    }
+
+    fn set_attributes(&self, path: &VPath, req: &SetAttributesRequest) -> Result<()> {
+        req.validate_against(self.capabilities())?;
+        let mtime_u32 = match req.mtime {
+            Some(ts) => Some(u32::try_from(ts).map_err(|_| VfsError::InvalidInput {
+                message: format!(
+                    "SFTP modification time {ts} is outside supported u32 Unix epoch range"
+                ),
+            })?),
+            None => None,
+        };
+        let atime_u32 = match req.atime {
+            Some(ts) => Some(u32::try_from(ts).map_err(|_| VfsError::InvalidInput {
+                message: format!("SFTP access time {ts} is outside supported u32 Unix epoch range"),
+            })?),
+            None => None,
+        };
+        refuse_staging_path(path)?;
+        let remote = self.remote_path(path)?;
+
+        self.conn.run_with_reconnect(|| {
+            self.conn.runtime().block_on(async {
+                let guard = self.conn.lock().await?;
+                let state = SftpConnection::session_ref(&guard)?;
+
+                let existing = state
+                    .sftp
+                    .symlink_metadata(&remote)
+                    .await
+                    .map_err(|err| Self::map_sftp_err(err, path))?;
+
+                if req.is_empty() {
+                    return Ok(());
+                }
+
+                // SFTP v3 `SSH_FXP_SETSTAT` always follows symlinks (there is
+                // no non-following `lsetstat` in SFTP v3). Refuse symlinks so
+                // we never silently mutate the link target or copy link times
+                // onto it.
+                if existing.is_symlink() {
+                    return Err(VfsError::Unsupported {
+                        op: "set_attributes",
+                    });
+                }
+
+                // SFTP v3 encodes atime and mtime together under ACMODTIME.
+                // When only one timestamp is supplied, preserve the server's
+                // existing value for the omitted field; fail closed if the
+                // server did not report it rather than inventing a timestamp.
+                let (final_atime, final_mtime) = match (atime_u32, mtime_u32) {
+                    (Some(a), Some(m)) => (Some(a), Some(m)),
+                    (Some(a), None) => {
+                        let m = existing.mtime.ok_or(VfsError::Unsupported {
+                            op: "set_attributes",
+                        })?;
+                        (Some(a), Some(m))
+                    }
+                    (None, Some(m)) => {
+                        let a = existing.atime.ok_or(VfsError::Unsupported {
+                            op: "set_attributes",
+                        })?;
+                        (Some(a), Some(m))
+                    }
+                    (None, None) => (None, None),
+                };
+
+                let attrs = russh_sftp::protocol::FileAttributes {
+                    size: None,
+                    uid: None,
+                    user: None,
+                    gid: None,
+                    group: None,
+                    permissions: req.posix_mode,
+                    atime: final_atime,
+                    mtime: final_mtime,
+                };
+                state
+                    .sftp
+                    .set_metadata(&remote, attrs)
+                    .await
+                    .map_err(|err| Self::map_sftp_err(err, path))?;
+                Ok(())
+            })
+        })
     }
 
     fn write(&self, path: &VPath, opts: WriteOptions) -> Result<WriteHandle> {

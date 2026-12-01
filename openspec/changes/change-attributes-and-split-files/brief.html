@@ -1,0 +1,111 @@
+<!-- forge-brief-specs-hash:da12d37dd6a00673 -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Operator Brief — Change Attributes and Split / Combine Files</title>
+  <style>
+    body {
+      max-width: 48rem;
+      margin: 2rem auto;
+      padding: 0 1.25rem;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      line-height: 1.55;
+      color: #1f2328;
+      background: #ffffff;
+    }
+    h1, h2 { line-height: 1.25; }
+    h1 { font-size: 1.6rem; border-bottom: 1px solid #d0d7de; padding-bottom: 0.4rem; }
+    h2 { font-size: 1.15rem; margin-top: 1.6rem; }
+    ul, ol { padding-left: 1.35rem; }
+    li { margin: 0.3rem 0; }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.9em;
+      background: #f6f8fa;
+      padding: 0.1rem 0.3rem;
+      border-radius: 4px;
+    }
+    pre.mermaid {
+      background: #f6f8fa;
+      padding: 0.75rem;
+      border-radius: 6px;
+      overflow-x: auto;
+    }
+    .meta { color: #57606a; font-size: 0.9rem; margin-bottom: 1.2rem; }
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  <script>mermaid.initialize({ startOnLoad: true });</script>
+</head>
+<body>
+  <h1>Change Attributes &amp; Split / Combine Files</h1>
+  <p class="meta">Helm · OpenSpec change <code>change-attributes-and-split-files</code></p>
+
+  <h2>TL;DR</h2>
+  <p>
+    Helm gains two classic Total Commander file-management utilities across the CLI, Desktop, and Terminal UI:
+    batch <strong>Change Attributes &amp; Timestamps</strong> (with optional recursion over subfolders and SFTP support)
+    and streaming, checksum-verified <strong>Split / Combine Files</strong>. Both run as queued, cancellable
+    operations that publish outputs atomically and report unsupported providers honestly.
+  </p>
+
+  <h2>What you'll get</h2>
+  <ul>
+    <li><strong>Batch Change Attributes &amp; Timestamps:</strong> update modification/access timestamps, Windows read-only/hidden/archive flags, or Unix permission bits across selected files and folders (optionally recursively), leaving omitted fields untouched.</li>
+    <li><strong>Honest provider limits:</strong> asking for an attribute a provider cannot write (such as Unix permissions on Windows or any attribute change inside an archive) fails clearly per item instead of silently succeeding.</li>
+    <li><strong>Split large files safely:</strong> stream a file into numbered parts (<code>name.001</code>, <code>name.002</code>, …) at a chosen part size (at least 64 KiB, capped at 10,000 parts) with an optional <code>.crc</code> or <code>.sha256</code> manifest.</li>
+    <li><strong>Atomic, verified Combine:</strong> pick <code>name.001</code> (or an explicit ordered list) to reassemble the original file into a single atomic publish; if any part is missing or fails checksum verification, the destination file is never written or overwritten.</li>
+    <li><strong>Global Undo integration:</strong> newly created split/combined outputs support Undo on proof-capable local disks; batch attribute edits record a clear Undo barrier so older history is never corrupted.</li>
+  </ul>
+
+  <h2>How it works</h2>
+  <p>
+    Each storage backend advertises which attribute mutations it supports and implements a tri-state update call
+    where unset fields are left alone. The operation engine executes three new queued job kinds
+    (Change Attributes, Split File, Combine Files) with standard progress, pause/resume/cancel, and conflict
+    handling. Split and Combine stream in fixed-size buffers while computing CRC32/SHA-256 digests on the fly,
+    staging outputs atomically before publishing them.
+  </p>
+  <pre class="mermaid">
+flowchart LR
+  UI["CLI / Desktop / TUI"] --> Core["Core commands &amp; validation"]
+  Core --> Engine["Operation Engine Queue"]
+  Engine --> Attr["ChangeAttributes (tri-state, optional recursion, undo barrier)"]
+  Engine --> Split["SplitFile (stream chunks + .crc/.sha256, per-part atomic publish)"]
+  Engine --> Comb["CombineFiles (auto-discover .001..N, verify manifest, single atomic publish)"]
+  Attr --> VFS["VFS Providers (Local Win/Unix, SFTP, Archives -> Unsupported)"]
+  Split --> VFS
+  Comb --> VFS
+  </pre>
+
+  <h2>What changes for you</h2>
+  <ul>
+    <li><strong>CLI:</strong> new <code>helm-cli attributes</code>, <code>helm-cli split</code>, and <code>helm-cli combine</code> commands plus workspace dispatch for <code>file.change_attributes</code>, <code>file.split</code>, and <code>file.combine</code>.</li>
+    <li><strong>Desktop &amp; Terminal UI:</strong> new Change Attributes, Split File, and Combine Files dialogs reachable from the command palette and Files menu.</li>
+    <li><strong>No existing defaults change:</strong> no default keyboard shortcuts are altered and the existing read-only Properties dialog stays as-is.</li>
+  </ul>
+
+  <h2>Risks and open questions</h2>
+  <ul>
+    <li><strong>Cross-platform verification:</strong> Windows attribute flags (<code>SetFileAttributesW</code>) will be tested natively on this Windows host; POSIX mode bit adapters compile and are covered by platform-gated tests and FakeVfs conformance tests, with Linux runtime execution verified in Linux CI.</li>
+    <li><strong>Part-count safety guard:</strong> splitting a large file with too small a chunk size is rejected before writing if it exceeds 10,000 parts or falls below 64 KiB.</li>
+    <li><strong>Undo on attribute batches:</strong> deliberately recorded as an Undo barrier rather than attempting lossy per-file rollback across recursive trees.</li>
+  </ul>
+
+  <h2>Out of scope</h2>
+  <ul>
+    <li>Privilege elevation (UAC / <code>sudo</code>), Windows NTFS ACL / security-descriptor editing, or file ownership (<code>chown</code>).</li>
+    <li>Self-extracting split executables or encrypted split volumes.</li>
+    <li>New default keybindings.</li>
+  </ul>
+
+  <h2>Work overview</h2>
+  <ol>
+    <li><strong>VFS attribute mutation (1 task):</strong> capability flags and tri-state attribute updates on Local (Windows/Unix), SFTP, FakeVfs, and archive refusal.</li>
+    <li><strong>Operation engine (2 tasks):</strong> ChangeAttributes job (recursion, cancellation, undo barrier) and streaming SplitFile / CombineFiles jobs (manifests, atomic publish, undo receipts).</li>
+    <li><strong>Core, API, and CLI (2 tasks):</strong> command registration, additive API types and snapshots, and headless CLI subcommands with integration tests.</li>
+    <li><strong>Desktop, TUI, and docs (3 tasks):</strong> generated desktop types, Desktop &amp; TUI dialogs, documentation updates, and final workspace verification.</li>
+  </ol>
+</body>
+</html>

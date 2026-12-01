@@ -14,8 +14,8 @@ use std::ffi::OsStr;
 
 use helm_vfs::{
     DeleteMode, FastCopyOptions, FastCopyProgress, GuardedDeleteOutcome, ListOptions, Metadata,
-    RenameOptions, Result as VfsResult, StagingTag, UndoBackupTag, VPath, VfsError, VfsProvider,
-    WriteOptions,
+    RenameOptions, Result as VfsResult, SetAttributesRequest, StagingTag, UndoBackupTag, VPath,
+    VfsError, VfsProvider, WriteOptions,
 };
 
 use super::{Capability, CaseSensitivity, Expectations, RenameOverExisting};
@@ -1503,12 +1503,36 @@ fn capability_flags_are_obligations(
             Capability::UndoBackup => provider
                 .stash_undo_backup(&fixture_file, &undo_tag("caps-refused-backup")?)
                 .map(|_| ()),
+            Capability::SetMtime => provider.set_attributes(
+                &fixture_file,
+                &SetAttributesRequest {
+                    mtime: Some(1_700_000_000),
+                    ..Default::default()
+                },
+            ),
+            Capability::SetWindowsAttrs => provider.set_attributes(
+                &fixture_file,
+                &SetAttributesRequest {
+                    archive: Some(true),
+                    ..Default::default()
+                },
+            ),
+            Capability::SetPosixMode => provider.set_attributes(
+                &fixture_file,
+                &SetAttributesRequest {
+                    posix_mode: Some(0o644),
+                    ..Default::default()
+                },
+            ),
         };
         match outcome {
             Err(VfsError::Unsupported { op }) => {
                 let expected_op = match capability {
                     Capability::StrongMutationProof => "capture_mutation_proof",
                     Capability::UndoBackup => "stash_undo_backup",
+                    Capability::SetMtime
+                    | Capability::SetWindowsAttrs
+                    | Capability::SetPosixMode => "set_attributes",
                     _ => capability.flag(),
                 };
                 ensure_eq!(
@@ -1545,6 +1569,9 @@ fn capability_flags_are_obligations(
             Capability::ReadBoundedNoFollow,
             Capability::Rename,
             Capability::Delete,
+            Capability::SetMtime,
+            Capability::SetWindowsAttrs,
+            Capability::SetPosixMode,
         ]
         .into_iter()
         .find(|capability| capability.is_set(&caps))
@@ -1651,6 +1678,48 @@ fn capability_flags_are_obligations(
         expect_ok(
             "restore_undo_backup into the vacant destination",
             provider.restore_undo_backup(&backup_path, &backup_tag),
+        )?;
+    }
+    if caps.set_mtime {
+        let target_mtime = 1_700_000_000;
+        expect_ok(
+            "set_attributes(mtime) on an existing file",
+            provider.set_attributes(
+                &movable,
+                &SetAttributesRequest {
+                    mtime: Some(target_mtime),
+                    ..Default::default()
+                },
+            ),
+        )?;
+        ensure_eq!(
+            metadata(provider, &movable)?.mtime,
+            Some(target_mtime),
+            "metadata must report the mtime set by set_attributes"
+        );
+    }
+    if caps.set_windows_attrs {
+        expect_ok(
+            "set_attributes(archive) on an existing file",
+            provider.set_attributes(
+                &movable,
+                &SetAttributesRequest {
+                    archive: Some(true),
+                    ..Default::default()
+                },
+            ),
+        )?;
+    }
+    if caps.set_posix_mode {
+        expect_ok(
+            "set_attributes(posix_mode) on an existing file",
+            provider.set_attributes(
+                &movable,
+                &SetAttributesRequest {
+                    posix_mode: Some(0o644),
+                    ..Default::default()
+                },
+            ),
         )?;
     }
     if caps.delete {
@@ -2578,6 +2647,124 @@ fn cancelled_fast_copy_leaves_no_destination_or_enumerable_temporary(
     Ok(())
 }
 
+// --------------------------------------------------------- set_attributes ---
+
+fn set_attributes_updates_mtime_and_preserves_contents(
+    provider: &dyn VfsProvider,
+    _expect: &Expectations,
+) -> CaseResult {
+    let target = vp("/attrs_target.bin")?;
+    let neighbour = vp("/attrs_neighbour.bin")?;
+    let missing = vp("/attrs_missing.bin")?;
+    let body = payload(128);
+    write_file(provider, &target, &body)?;
+    write_file(provider, &neighbour, b"neighbour")?;
+
+    let target_mtime = 1_700_000_123;
+    expect_ok(
+        "set_attributes(mtime) on an existing file",
+        provider.set_attributes(
+            &target,
+            &SetAttributesRequest {
+                mtime: Some(target_mtime),
+                ..Default::default()
+            },
+        ),
+    )?;
+    ensure_eq!(
+        metadata(provider, &target)?.mtime,
+        Some(target_mtime),
+        "metadata must reflect the updated modification time"
+    );
+    ensure_bytes_eq(
+        "file contents after set_attributes",
+        &read_file(provider, &target)?,
+        &body,
+    )?;
+    ensure_bytes_eq(
+        "neighbour contents after set_attributes",
+        &read_file(provider, &neighbour)?,
+        b"neighbour",
+    )?;
+
+    expect_err(
+        "set_attributes(mtime) on a missing path",
+        provider.set_attributes(
+            &missing,
+            &SetAttributesRequest {
+                mtime: Some(target_mtime),
+                ..Default::default()
+            },
+        ),
+        "NotFound",
+    )?;
+    expect_err(
+        "empty set_attributes patch on a missing path",
+        provider.set_attributes(&missing, &SetAttributesRequest::default()),
+        "NotFound",
+    )?;
+
+    let caps = provider.capabilities();
+    if !caps.set_windows_attrs {
+        expect_err(
+            "set_attributes with unsupported Windows flag must fail closed",
+            provider.set_attributes(
+                &target,
+                &SetAttributesRequest {
+                    mtime: Some(1_700_000_999),
+                    hidden: Some(true),
+                    ..Default::default()
+                },
+            ),
+            "Unsupported",
+        )?;
+        ensure_eq!(
+            metadata(provider, &target)?.mtime,
+            Some(target_mtime),
+            "refused set_attributes must not partially apply mtime"
+        );
+    }
+    if !caps.set_posix_mode {
+        expect_err(
+            "set_attributes with unsupported posix_mode must fail closed",
+            provider.set_attributes(
+                &target,
+                &SetAttributesRequest {
+                    mtime: Some(1_700_000_999),
+                    posix_mode: Some(0o644),
+                    ..Default::default()
+                },
+            ),
+            "Unsupported",
+        )?;
+        ensure_eq!(
+            metadata(provider, &target)?.mtime,
+            Some(target_mtime),
+            "refused set_attributes must not partially apply mtime"
+        );
+    } else {
+        expect_err(
+            "set_attributes with out-of-range posix_mode must fail with InvalidInput",
+            provider.set_attributes(
+                &target,
+                &SetAttributesRequest {
+                    mtime: Some(1_700_000_999),
+                    posix_mode: Some(0o10000),
+                    ..Default::default()
+                },
+            ),
+            "InvalidInput",
+        )?;
+        ensure_eq!(
+            metadata(provider, &target)?.mtime,
+            Some(target_mtime),
+            "invalid posix_mode must not partially apply mtime"
+        );
+    }
+
+    Ok(())
+}
+
 // ------------------------------------------------------------- the table ---
 
 /// Every case, in execution order.
@@ -3109,5 +3296,16 @@ pub(super) const CASES: &[Case] = &[
             Capability::AtomicPublish,
         ],
         run: cancelled_fast_copy_leaves_no_destination_or_enumerable_temporary,
+    },
+    Case {
+        name: "set_attributes_updates_mtime_and_preserves_contents",
+        requirement: REQ_SEMANTICS,
+        requires: &[
+            Capability::SetMtime,
+            Capability::Write,
+            Capability::Read,
+            Capability::Metadata,
+        ],
+        run: set_attributes_updates_mtime_and_preserves_contents,
     },
 ];

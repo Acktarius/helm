@@ -42,9 +42,10 @@ pub use provider::{
     FastCopyProgress, FastCopyReport, FileType, GuardedBackupRestoreOutcome, GuardedDeleteOutcome,
     GuardedRelocationOutcome, ListOptions, ListingStream, Metadata, MutationProof, ObjectIdentity,
     ProviderKind, ProviderRecoveryOutcome, ProviderRecoveryRef, ProviderRecoveryStage, ReadHandle,
-    ReadSource, RenameOptions, RenamePublication, StagingTag, SyncDirectory, TargetKind,
-    TryRecvResult, UndoBackupTag, VfsProvider, WatchEvent, WatchEventKind, WatchGuard, WatchSender,
-    WatchStream, WriteHandle, WriteOptions, WritePublication, WriteSink, WATCH_CHANNEL_CAPACITY,
+    ReadSource, RenameOptions, RenamePublication, SetAttributesRequest, StagingTag, SyncDirectory,
+    TargetKind, TryRecvResult, UndoBackupTag, VfsProvider, WatchEvent, WatchEventKind, WatchGuard,
+    WatchSender, WatchStream, WriteHandle, WriteOptions, WritePublication, WriteSink,
+    WATCH_CHANNEL_CAPACITY,
 };
 pub use sftp::SftpProvider;
 pub use sftp_conn::{
@@ -168,6 +169,11 @@ mod provider_tests {
                 provider
                     .restore_backup_if_proof_matches(path, &backup_tag, &proof, &backup_tag)
                     .map(|_| ()),
+            ),
+            (
+                "set_attributes",
+                caps.set_mtime || caps.set_windows_attrs || caps.set_posix_mode,
+                provider.set_attributes(path, &SetAttributesRequest::default()),
             ),
         ]
     }

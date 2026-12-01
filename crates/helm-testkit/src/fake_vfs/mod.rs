@@ -53,12 +53,13 @@ use std::time::Duration;
 use helm_vfs::{
     Capabilities, DeleteMode, DirEntry, GuardedBackupRestoreOutcome, GuardedDeleteOutcome,
     GuardedRelocationOutcome, ListOptions, ListingStream, Metadata, MutationProof, ReadHandle,
-    RenameOptions, Result as VfsResult, StagingTag, UndoBackupTag, VPath, VfsError, VfsProvider,
-    WatchStream, WriteHandle, WriteOptions,
+    RenameOptions, Result as VfsResult, SetAttributesRequest, StagingTag, UndoBackupTag, VPath,
+    VfsError, VfsProvider, WatchStream, WriteHandle, WriteOptions,
 };
 
 pub use faults::{Fault, FaultReport, FaultRule, HangGate, OpKind};
 pub use fixture::{FakeVfsBuilder, FakeVfsError};
+pub use model::NodeAttributes;
 pub use watch::WatchScript;
 
 use crate::clock::TestClock;
@@ -129,6 +130,9 @@ pub struct FakeVfs {
     /// What [`VfsProvider::parallel_items`] reports. One unless a test opts
     /// in, so every deterministic test keeps its serial schedule.
     parallel_items: usize,
+    set_mtime: bool,
+    set_windows_attrs: bool,
+    set_posix_mode: bool,
 }
 
 impl Default for FakeVfs {
@@ -155,6 +159,9 @@ impl FakeVfs {
             clock,
             scripts: Mutex::new(HashMap::new()),
             parallel_items: 1,
+            set_mtime: true,
+            set_windows_attrs: true,
+            set_posix_mode: true,
         }
     }
 
@@ -164,6 +171,30 @@ impl FakeVfs {
     pub fn with_parallel_items(mut self, width: usize) -> Self {
         self.parallel_items = width;
         self
+    }
+
+    /// Opt in or out of [`Capabilities::set_mtime`] (default `true`).
+    pub fn with_set_mtime(mut self, enabled: bool) -> Self {
+        self.set_mtime = enabled;
+        self
+    }
+
+    /// Opt in or out of [`Capabilities::set_windows_attrs`] (default `true`).
+    pub fn with_set_windows_attrs(mut self, enabled: bool) -> Self {
+        self.set_windows_attrs = enabled;
+        self
+    }
+
+    /// Opt in or out of [`Capabilities::set_posix_mode`] (default `true`).
+    pub fn with_set_posix_mode(mut self, enabled: bool) -> Self {
+        self.set_posix_mode = enabled;
+        self
+    }
+
+    /// Out-of-band inspection of stored attribute metadata on `path`
+    /// (does not consult the fault schedule).
+    pub fn attributes_of(&self, path: &VPath) -> VfsResult<NodeAttributes> {
+        lock_or_recover(&self.tree).node_attributes(path)
     }
 
     /// Exercise Local/Network/Archive route policy without touching an OS path.
@@ -502,6 +533,9 @@ impl VfsProvider for FakeVfs {
             fast_copy: false,
             strong_mutation_proof: true,
             undo_backup: true,
+            set_mtime: self.set_mtime,
+            set_windows_attrs: self.set_windows_attrs,
+            set_posix_mode: self.set_posix_mode,
         }
     }
 
@@ -671,6 +705,12 @@ impl VfsProvider for FakeVfs {
 
     fn watch(&self, path: &VPath) -> VfsResult<WatchStream> {
         Ok(self.script_for(path).subscribe())
+    }
+
+    fn set_attributes(&self, path: &VPath, req: &SetAttributesRequest) -> VfsResult<()> {
+        req.validate_against(self.capabilities())?;
+        self.check(OpKind::SetAttributes, path)?;
+        lock_or_recover(&self.tree).set_attributes(path, req)
     }
 }
 

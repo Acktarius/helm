@@ -312,6 +312,9 @@ impl VfsProvider for Medium {
             undo_backup: false,
             metadata_no_follow: false,
             read_bounded_no_follow: false,
+            set_mtime: false,
+            set_windows_attrs: false,
+            set_posix_mode: false,
             ..self.inner.capabilities()
         }
     }

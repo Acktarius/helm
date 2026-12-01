@@ -325,6 +325,9 @@ fn intersect_capabilities(
         fast_copy: a.fast_copy && b.fast_copy,
         strong_mutation_proof: a.strong_mutation_proof && b.strong_mutation_proof,
         undo_backup: a.undo_backup && b.undo_backup,
+        set_mtime: a.set_mtime && b.set_mtime,
+        set_windows_attrs: a.set_windows_attrs && b.set_windows_attrs,
+        set_posix_mode: a.set_posix_mode && b.set_posix_mode,
     }
 }
 
@@ -917,6 +920,15 @@ impl VfsProvider for MountedProvider {
         provider.watch(&relative)
     }
 
+    fn set_attributes(
+        &self,
+        path: &VPath,
+        req: &crate::provider::SetAttributesRequest,
+    ) -> Result<()> {
+        let (provider, relative) = self.route(path)?;
+        provider.set_attributes(&relative, req)
+    }
+
     fn project_os_path(&self, path: &VPath) -> Result<std::path::PathBuf> {
         let (provider, relative) = self.route(path)?;
         provider.project_os_path(&relative)
@@ -1063,6 +1075,9 @@ mod tests {
             fast_copy: false,
             strong_mutation_proof: false,
             undo_backup: false,
+            set_mtime: false,
+            set_windows_attrs: false,
+            set_posix_mode: false,
         }
     }
 
@@ -1084,6 +1099,9 @@ mod tests {
             fast_copy: false,
             strong_mutation_proof: false,
             undo_backup: false,
+            set_mtime: false,
+            set_windows_attrs: false,
+            set_posix_mode: false,
         }
     }
 

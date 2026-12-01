@@ -1,0 +1,42 @@
+{
+  "change": "change-attributes-and-split-files",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "VFS provider attribute mutation (vfs-write)",
+      "library": "crates/helm-vfs/src/provider.rs, local.rs, sftp.rs, and crates/helm-testkit/src/fake_vfs.rs",
+      "runtimeOwner": "VfsProvider::set_attributes invoked by helm-ops ChangeAttributes executor",
+      "writes": "file/directory mtime, atime, Windows attributes, or POSIX mode bits on capable providers; typed Unsupported on archives",
+      "reads": "SetAttributesRequest tri-state fields and VfsCapabilities attribute flags",
+      "uiConsumer": "LocationCapabilities attribute flags in Desktop/TUI Change Attributes dialogs and helm-cli attributes",
+      "evidence": "cargo test -p helm-vfs --jobs 2 -- --test-threads=2"
+    },
+    {
+      "capability": "Batch Change Attributes & Timestamps (file-attributes-edit)",
+      "library": "crates/helm-ops/src/job.rs, crates/helm-ops/src/engine.rs, and crates/helm-core/src/workspace/",
+      "runtimeOwner": "JobRequest::ChangeAttributes, file.change_attributes command, and helm-cli attributes",
+      "writes": "mutated target metadata on capable VFS paths and unavailable-undo barrier in operation journal",
+      "reads": "ChangeAttributesArgs targets, tri-state patch fields, recursive flag, and reference path metadata",
+      "uiConsumer": "Desktop and TUI Change Attributes dialogs and helm-cli attributes / workspace exec",
+      "evidence": "cargo test -p helm-cli --test change_attributes_and_split_files --jobs 2 change_attributes -- --test-threads=2"
+    },
+    {
+      "capability": "Streaming Split File with optional manifest (file-split-combine)",
+      "library": "crates/helm-ops/src/split_combine.rs, crates/helm-ops/src/engine.rs, and crates/helm-core/src/workspace/",
+      "runtimeOwner": "JobRequest::SplitFile, file.split command, and helm-cli split",
+      "writes": "numbered part files (<name>.001..N) published atomically, optional .crc/.sha256 manifest, and undo receipts",
+      "reads": "source file stream, part_size_bytes (>=64 KiB, <=10,000 parts), manifest format, and ConflictPolicy",
+      "uiConsumer": "Desktop and TUI Split File dialogs and helm-cli split / workspace exec",
+      "evidence": "cargo test -p helm-cli --test change_attributes_and_split_files --jobs 2 split_file -- --test-threads=2"
+    },
+    {
+      "capability": "Atomic checksum-verified Combine Files (file-split-combine)",
+      "library": "crates/helm-ops/src/split_combine.rs, crates/helm-ops/src/engine.rs, and crates/helm-core/src/workspace/",
+      "runtimeOwner": "JobRequest::CombineFiles, file.combine command, and helm-cli combine",
+      "writes": "single atomically published reassembled destination file and undo receipt (or abandons staged file on error/mismatch)",
+      "reads": "starter .001 auto-discovered sequence or explicit part list, companion .crc/.sha256 manifest, ConflictPolicy",
+      "uiConsumer": "Desktop and TUI Combine Files dialogs and helm-cli combine / workspace exec",
+      "evidence": "cargo test -p helm-cli --test change_attributes_and_split_files --jobs 2 combine_files -- --test-threads=2"
+    }
+  ]
+}

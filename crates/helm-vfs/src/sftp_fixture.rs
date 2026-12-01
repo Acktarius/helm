@@ -65,6 +65,9 @@ pub struct FixtureServer {
     key_dir: TempDir,
     root: TempDir,
     clients: Arc<ClientRegistry>,
+    /// Simulated POSIX mode bits on non-Unix hosts (where OS permissions do
+    /// not carry full POSIX `0o7777` mode bits).
+    posix_modes: Arc<StdMutex<HashMap<PathBuf, u32>>>,
     /// Signals the accept loop to stop permanently — see [`Self::stop_accepting`].
     stop_accept: Arc<tokio::sync::Notify>,
     _join: std::thread::JoinHandle<()>,
@@ -93,6 +96,9 @@ impl FixtureServer {
         let serve_root = root.path().to_path_buf();
         let clients = Arc::new(ClientRegistry::default());
         let clients_for_loop = Arc::clone(&clients);
+        let posix_modes: Arc<StdMutex<HashMap<PathBuf, u32>>> =
+            Arc::new(StdMutex::new(HashMap::new()));
+        let posix_modes_for_loop = Arc::clone(&posix_modes);
         let stop_accept = Arc::new(tokio::sync::Notify::new());
         let stop_accept_for_loop = Arc::clone(&stop_accept);
         let join = std::thread::Builder::new()
@@ -112,6 +118,7 @@ impl FixtureServer {
                         host_key,
                         client_public_key,
                         clients_for_loop,
+                        posix_modes_for_loop,
                         stop_accept_for_loop,
                     )
                     .await;
@@ -134,6 +141,7 @@ impl FixtureServer {
             key_dir,
             root,
             clients,
+            posix_modes,
             stop_accept,
             _join: join,
         }
@@ -147,6 +155,29 @@ impl FixtureServer {
     /// Local filesystem root the fixture serves (for asserting staging orphans).
     pub fn root_path(&self) -> &Path {
         self.root.path()
+    }
+
+    /// Observe the POSIX mode bits (`0o7777`) for a fixture-relative path.
+    ///
+    /// On Unix this reads the real OS mode bits; on non-Unix hosts it returns
+    /// the mode recorded by [`FsSftp::setstat`].
+    pub fn posix_mode_of(&self, rel: &str) -> Option<u32> {
+        let path = self.root.path().join(rel.trim_start_matches('/'));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let meta = fs::symlink_metadata(path).ok()?;
+            Some(meta.permissions().mode() & 0o7777)
+        }
+        #[cfg(not(unix))]
+        {
+            let canon = path.canonicalize().ok()?;
+            self.posix_modes
+                .lock()
+                .expect("posix_modes lock")
+                .get(&canon)
+                .copied()
+        }
     }
 
     /// Server host public key (for known_hosts pinning tests).
@@ -371,6 +402,7 @@ async fn run_fixture_server(
     host_key: PrivateKey,
     client_key: PublicKey,
     clients: Arc<ClientRegistry>,
+    posix_modes: Arc<StdMutex<HashMap<PathBuf, u32>>>,
     stop_accept: Arc<tokio::sync::Notify>,
 ) {
     let config = russh::server::Config {
@@ -380,7 +412,11 @@ async fn run_fixture_server(
         ..Default::default()
     };
     let config = Arc::new(config);
-    let mut server = FixtureSsh { root, client_key };
+    let mut server = FixtureSsh {
+        root,
+        client_key,
+        posix_modes,
+    };
     loop {
         let (socket, _) = tokio::select! {
             accepted = listener.accept() => match accepted {
@@ -416,6 +452,7 @@ fn addr_dummy() -> SocketAddr {
 struct FixtureSsh {
     root: PathBuf,
     client_key: PublicKey,
+    posix_modes: Arc<StdMutex<HashMap<PathBuf, u32>>>,
 }
 
 impl russh::server::Server for FixtureSsh {
@@ -425,6 +462,7 @@ impl russh::server::Server for FixtureSsh {
         FixtureSshSession {
             root: self.root.clone(),
             client_key: self.client_key.clone(),
+            posix_modes: Arc::clone(&self.posix_modes),
             channels: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -433,6 +471,7 @@ impl russh::server::Server for FixtureSsh {
 struct FixtureSshSession {
     root: PathBuf,
     client_key: PublicKey,
+    posix_modes: Arc<StdMutex<HashMap<PathBuf, u32>>>,
     channels: Arc<Mutex<HashMap<ChannelId, Channel<Msg>>>>,
 }
 
@@ -495,7 +534,7 @@ impl russh::server::Handler for FixtureSshSession {
     ) -> Result<(), Self::Error> {
         if name == "sftp" {
             let channel = self.take_channel(channel_id).await;
-            let sftp = FsSftp::new(self.root.clone());
+            let sftp = FsSftp::new(self.root.clone(), Arc::clone(&self.posix_modes));
             session.channel_success(channel_id)?;
             russh_sftp::server::run(channel.into_stream(), sftp).await;
         } else {
@@ -510,6 +549,7 @@ struct FsSftp {
     next_id: AtomicU16,
     files: HashMap<String, fs::File>,
     dirs: HashMap<String, DirHandle>,
+    posix_modes: Arc<StdMutex<HashMap<PathBuf, u32>>>,
 }
 
 struct DirHandle {
@@ -518,18 +558,50 @@ struct DirHandle {
 }
 
 impl FsSftp {
-    fn new(root: PathBuf) -> Self {
+    fn new(root: PathBuf, posix_modes: Arc<StdMutex<HashMap<PathBuf, u32>>>) -> Self {
         Self {
             root,
             next_id: AtomicU16::new(1),
             files: HashMap::new(),
             dirs: HashMap::new(),
+            posix_modes,
         }
     }
 
     fn alloc_handle(&self, kind: &str) -> String {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         format!("{kind}-{id}")
+    }
+
+    /// Resolve `path` within `self.root` without following a final-component
+    /// symlink, matching `lstat(2)` semantics.
+    fn resolve_no_follow(&self, path: &str) -> Result<PathBuf, StatusCode> {
+        let trimmed = path.trim_start_matches('/');
+        let mut segments: Vec<&str> = Vec::new();
+        if !trimmed.is_empty() {
+            for seg in trimmed.split('/') {
+                if seg.is_empty() || seg == "." {
+                    continue;
+                }
+                if seg == ".." {
+                    return Err(StatusCode::PermissionDenied);
+                }
+                segments.push(seg);
+            }
+        }
+        let root = self.root.canonicalize().map_err(|_| StatusCode::Failure)?;
+        let Some((leaf, parent_segments)) = segments.split_last() else {
+            return Ok(root);
+        };
+        let mut parent = self.root.clone();
+        for seg in parent_segments {
+            parent.push(seg);
+        }
+        let canon_parent = parent.canonicalize().map_err(map_io)?;
+        if !canon_parent.starts_with(&root) {
+            return Err(StatusCode::PermissionDenied);
+        }
+        Ok(canon_parent.join(leaf))
     }
 
     fn resolve(&self, path: &str) -> Result<PathBuf, StatusCode> {
@@ -566,13 +638,33 @@ impl FsSftp {
         }
     }
 
-    fn attrs_for(meta: &fs::Metadata) -> FileAttributes {
+    fn attrs_for(&self, path: Option<&Path>, meta: &fs::Metadata) -> FileAttributes {
         let mut attrs = FileAttributes::from(meta);
         if meta.file_type().is_symlink() {
-            attrs.set_symlink(true);
-            attrs.set_regular(false);
-            attrs.set_dir(false);
+            // Clear the S_IFMT type bits before setting S_IFLNK (0o120000):
+            // `S_IFLNK` shares bit 0o100000 with `S_IFREG`, so calling
+            // `set_regular(false)` after `set_symlink(true)` turns it into
+            // `S_IFCHR` (0o020000).
+            let mode_bits = attrs.permissions.unwrap_or(0o777) & 0o7777;
+            attrs.permissions = Some(0o120_000 | mode_bits);
         }
+        #[cfg(not(unix))]
+        if let Some(real) = path {
+            if let Some(&mode) = self.posix_modes.lock().expect("posix_modes lock").get(real) {
+                let file_type_bits = attrs.permissions.unwrap_or_else(|| {
+                    if meta.file_type().is_symlink() {
+                        0o120_000
+                    } else if meta.is_dir() {
+                        0o040_000
+                    } else {
+                        0o100_000
+                    }
+                }) & !0o7777;
+                attrs.permissions = Some(file_type_bits | (mode & 0o7777));
+            }
+        }
+        #[cfg(unix)]
+        let _ = path;
         attrs
     }
 
@@ -615,7 +707,7 @@ impl russh_sftp::server::Handler for FsSftp {
         }
         // OpenSSH emits "." / ".." on every readdir; do the same so CI catches
         // clients that treat those as real children (e.g. empty-dir Single delete).
-        let dir_attrs = Self::attrs_for(&meta);
+        let dir_attrs = self.attrs_for(Some(&real), &meta);
         let mut entries = vec![
             File::new(".", dir_attrs.clone()),
             File::new("..", dir_attrs),
@@ -623,8 +715,9 @@ impl russh_sftp::server::Handler for FsSftp {
         for ent in fs::read_dir(&real).map_err(map_io)? {
             let ent = ent.map_err(map_io)?;
             let name = ent.file_name().to_string_lossy().into_owned();
+            let ent_path = ent.path().canonicalize().unwrap_or_else(|_| ent.path());
             let meta = ent.metadata().map_err(map_io)?;
-            entries.push(File::new(name, Self::attrs_for(&meta)));
+            entries.push(File::new(name, self.attrs_for(Some(&ent_path), &meta)));
         }
         let handle = self.alloc_handle("dir");
         self.dirs.insert(
@@ -665,11 +758,11 @@ impl russh_sftp::server::Handler for FsSftp {
     }
 
     async fn lstat(&mut self, id: u32, path: String) -> Result<Attrs, Self::Error> {
-        let real = self.resolve(&path)?;
+        let real = self.resolve_no_follow(&path)?;
         let meta = fs::symlink_metadata(&real).map_err(map_io)?;
         Ok(Attrs {
             id,
-            attrs: Self::attrs_for(&meta),
+            attrs: self.attrs_for(Some(&real), &meta),
         })
     }
 
@@ -678,7 +771,7 @@ impl russh_sftp::server::Handler for FsSftp {
         let meta = fs::metadata(&real).map_err(map_io)?;
         Ok(Attrs {
             id,
-            attrs: Self::attrs_for(&meta),
+            attrs: self.attrs_for(Some(&real), &meta),
         })
     }
 
@@ -687,8 +780,44 @@ impl russh_sftp::server::Handler for FsSftp {
         let meta = file.metadata().map_err(map_io)?;
         Ok(Attrs {
             id,
-            attrs: Self::attrs_for(&meta),
+            attrs: self.attrs_for(None, &meta),
         })
+    }
+
+    async fn setstat(
+        &mut self,
+        id: u32,
+        path: String,
+        attrs: FileAttributes,
+    ) -> Result<Status, Self::Error> {
+        let real = self.resolve(&path)?;
+        fs::symlink_metadata(&real).map_err(map_io)?;
+
+        if attrs.atime.is_some() || attrs.mtime.is_some() {
+            helm_platform::file_attrs::set_times(
+                &real,
+                attrs.atime.map(i64::from),
+                attrs.mtime.map(i64::from),
+            )
+            .map_err(map_io)?;
+        }
+
+        if let Some(perms) = attrs.permissions {
+            let mode = perms & 0o7777;
+            #[cfg(unix)]
+            {
+                helm_platform::file_attrs::set_posix_mode(&real, mode).map_err(map_io)?;
+            }
+            #[cfg(not(unix))]
+            {
+                self.posix_modes
+                    .lock()
+                    .expect("posix_modes lock")
+                    .insert(real, mode);
+            }
+        }
+
+        Ok(Self::ok(id))
     }
 
     async fn open(

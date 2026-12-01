@@ -181,6 +181,9 @@ impl VfsProvider for RarArchiveProvider {
             fast_copy: false,
             strong_mutation_proof: false,
             undo_backup: false,
+            set_mtime: false,
+            set_windows_attrs: false,
+            set_posix_mode: false,
         }
     }
 

@@ -108,6 +108,8 @@ pub enum OpKind {
     /// failing rule discards the staged bytes, as a refused no-replace publish
     /// does.
     NoReplacePublish,
+    /// Updating node timestamps, Windows flags, or POSIX mode bits.
+    SetAttributes,
 }
 
 impl fmt::Display for OpKind {
@@ -128,6 +130,7 @@ impl fmt::Display for OpKind {
             Self::RestoreBackupAfterPublish => "restore_backup_after_publish",
             Self::Rename => "rename",
             Self::NoReplacePublish => "no_replace_publish",
+            Self::SetAttributes => "set_attributes",
         };
         f.write_str(name)
     }

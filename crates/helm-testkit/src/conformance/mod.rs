@@ -75,6 +75,9 @@ pub enum Capability {
     FastCopy,
     StrongMutationProof,
     UndoBackup,
+    SetMtime,
+    SetWindowsAttrs,
+    SetPosixMode,
 }
 
 impl Capability {
@@ -95,6 +98,9 @@ impl Capability {
             Self::FastCopy => "fast_copy",
             Self::StrongMutationProof => "strong_mutation_proof",
             Self::UndoBackup => "undo_backup",
+            Self::SetMtime => "set_mtime",
+            Self::SetWindowsAttrs => "set_windows_attrs",
+            Self::SetPosixMode => "set_posix_mode",
         }
     }
 
@@ -115,6 +121,9 @@ impl Capability {
             Self::FastCopy => caps.fast_copy,
             Self::StrongMutationProof => caps.strong_mutation_proof,
             Self::UndoBackup => caps.undo_backup,
+            Self::SetMtime => caps.set_mtime,
+            Self::SetWindowsAttrs => caps.set_windows_attrs,
+            Self::SetPosixMode => caps.set_posix_mode,
         }
     }
 
@@ -137,6 +146,9 @@ impl Capability {
         Self::FastCopy,
         Self::StrongMutationProof,
         Self::UndoBackup,
+        Self::SetMtime,
+        Self::SetWindowsAttrs,
+        Self::SetPosixMode,
     ];
 }
 

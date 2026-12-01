@@ -15,8 +15,8 @@ use helm_testkit::FakeVfs;
 use helm_vfs::{
     Capabilities, DeleteMode, FastCopyMechanism, FastCopyOptions, FastCopyProgress, FastCopyReport,
     GuardedDeleteOutcome, ListOptions, ListingStream, Metadata, MutationProof, ReadHandle,
-    RenameOptions, Result as VfsResult, StagingTag, UndoBackupTag, VPath, VfsError, VfsProvider,
-    WatchStream, WriteHandle, WriteOptions,
+    RenameOptions, Result as VfsResult, SetAttributesRequest, StagingTag, UndoBackupTag, VPath,
+    VfsError, VfsProvider, WatchStream, WriteHandle, WriteOptions,
 };
 
 /// The cases FakeVfs skips because it does not advertise fast copy.
@@ -81,6 +81,9 @@ macro_rules! forward_all_but_write_and_fast_copy {
         }
         fn discard_undo_backup(&self, dest: &VPath, tag: &UndoBackupTag) -> VfsResult<()> {
             self.inner.discard_undo_backup(dest, tag)
+        }
+        fn set_attributes(&self, path: &VPath, req: &SetAttributesRequest) -> VfsResult<()> {
+            self.inner.set_attributes(path, req)
         }
     };
 }

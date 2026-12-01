@@ -29,7 +29,8 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use helm_vfs::{
     DeleteMode, DirEntry, FileType, GuardedBackupRestoreOutcome, GuardedDeleteOutcome,
     GuardedRelocationOutcome, Metadata, MutationProof, ReadHandle, RenameOptions,
-    Result as VfsResult, StagingTag, TargetKind, UndoBackupTag, VPath, VfsError, VfsName,
+    Result as VfsResult, SetAttributesRequest, StagingTag, TargetKind, UndoBackupTag, VPath,
+    VfsError, VfsName,
 };
 
 use super::handles::FakeReadSource;
@@ -102,11 +103,27 @@ pub(crate) enum NodeKind {
     Symlink(Option<TargetKind>),
 }
 
+/// Out-of-band snapshot of stored attribute metadata on a [`FakeVfs`](super::FakeVfs) node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NodeAttributes {
+    pub mtime: Option<i64>,
+    pub atime: Option<i64>,
+    pub read_only: bool,
+    pub hidden: bool,
+    pub archive: bool,
+    pub posix_mode: Option<u32>,
+}
+
 /// One node in the fake tree.
 #[derive(Debug, Clone)]
 pub(crate) struct Node {
     pub(crate) kind: NodeKind,
     pub(crate) is_hidden: bool,
+    pub(crate) mtime: Option<i64>,
+    pub(crate) atime: Option<i64>,
+    pub(crate) read_only: bool,
+    pub(crate) archive: bool,
+    pub(crate) posix_mode: Option<u32>,
     revision: u64,
     identity: u64,
 }
@@ -116,6 +133,11 @@ impl Node {
         Self {
             kind: NodeKind::Dir,
             is_hidden,
+            mtime: None,
+            atime: None,
+            read_only: false,
+            archive: false,
+            posix_mode: None,
             revision: 0,
             identity: 0,
         }
@@ -125,6 +147,11 @@ impl Node {
         Self {
             kind: NodeKind::File(body),
             is_hidden,
+            mtime: None,
+            atime: None,
+            read_only: false,
+            archive: false,
+            posix_mode: None,
             revision: 0,
             identity: 0,
         }
@@ -134,8 +161,24 @@ impl Node {
         Self {
             kind: NodeKind::Symlink(target),
             is_hidden,
+            mtime: None,
+            atime: None,
+            read_only: false,
+            archive: false,
+            posix_mode: None,
             revision: 0,
             identity: 0,
+        }
+    }
+
+    pub(crate) fn attributes(&self) -> NodeAttributes {
+        NodeAttributes {
+            mtime: self.mtime,
+            atime: self.atime,
+            read_only: self.read_only,
+            hidden: self.is_hidden,
+            archive: self.archive,
+            posix_mode: self.posix_mode,
         }
     }
 
@@ -174,9 +217,7 @@ impl Node {
             file_type,
             is_hidden: self.is_hidden,
             size: self.size(),
-            // The fake reports no mtime: a deterministic harness has no clock
-            // of its own, and `TestClock` drives time where it matters.
-            mtime: None,
+            mtime: self.mtime,
         }
     }
 }
@@ -268,6 +309,53 @@ impl Tree {
 
     pub(crate) fn metadata(&self, path: &VPath) -> VfsResult<Metadata> {
         Ok(self.require(path.segments(), path)?.metadata())
+    }
+
+    pub(crate) fn node_attributes(&self, path: &VPath) -> VfsResult<NodeAttributes> {
+        Ok(self.require(path.segments(), path)?.attributes())
+    }
+
+    pub(crate) fn set_attributes(
+        &mut self,
+        path: &VPath,
+        req: &SetAttributesRequest,
+    ) -> VfsResult<()> {
+        let key = path.segments();
+        if !self.nodes.contains_key(key) {
+            return Err(VfsError::NotFound {
+                path: path.display(),
+            });
+        }
+        let next_rev = if req.is_empty() {
+            None
+        } else {
+            Some(self.fresh_revision())
+        };
+        let node = self.nodes.get_mut(key).ok_or_else(|| VfsError::NotFound {
+            path: path.display(),
+        })?;
+        if let Some(mtime) = req.mtime {
+            node.mtime = Some(mtime);
+        }
+        if let Some(atime) = req.atime {
+            node.atime = Some(atime);
+        }
+        if let Some(read_only) = req.read_only {
+            node.read_only = read_only;
+        }
+        if let Some(hidden) = req.hidden {
+            node.is_hidden = hidden;
+        }
+        if let Some(archive) = req.archive {
+            node.archive = archive;
+        }
+        if let Some(mode) = req.posix_mode {
+            node.posix_mode = Some(mode);
+        }
+        if let Some(rev) = next_rev {
+            node.revision = rev;
+        }
+        Ok(())
     }
 
     pub(crate) fn metadata_no_follow(&self, path: &VPath) -> VfsResult<Metadata> {

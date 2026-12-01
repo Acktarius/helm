@@ -27,8 +27,9 @@ use crate::name::VfsName;
 use crate::provider::{
     Capabilities, DeleteMode, DirEntry, FileType, GuardedBackupRestoreOutcome,
     GuardedDeleteOutcome, GuardedRelocationOutcome, ListOptions, ListingStream, Metadata,
-    MutationProof, ReadHandle, RenameOptions, StagingTag, TargetKind, UndoBackupTag, VfsProvider,
-    WatchEvent, WatchEventKind, WatchSender, WatchStream, WriteHandle, WriteOptions,
+    MutationProof, ReadHandle, RenameOptions, SetAttributesRequest, StagingTag, TargetKind,
+    UndoBackupTag, VfsProvider, WatchEvent, WatchEventKind, WatchSender, WatchStream, WriteHandle,
+    WriteOptions,
 };
 use crate::vpath::VPath;
 
@@ -2354,6 +2355,9 @@ impl VfsProvider for LocalProvider {
             strong_mutation_proof: crate::local_undo::stable_identity_supported(),
             undo_backup: crate::local_undo::stable_identity_supported()
                 && helm_platform::rename_no_replace_supported(),
+            set_mtime: helm_platform::file_attrs::supports_timestamps(),
+            set_windows_attrs: helm_platform::file_attrs::supports_windows_attrs(),
+            set_posix_mode: helm_platform::file_attrs::supports_posix_mode(),
         }
     }
 
@@ -3077,6 +3081,71 @@ impl VfsProvider for LocalProvider {
         guard.set_cleanup(move || drop(handle));
 
         Ok(stream.with_guard(guard))
+    }
+
+    fn set_attributes(&self, path: &VPath, req: &SetAttributesRequest) -> Result<()> {
+        req.validate_against(self.capabilities())?;
+        if req.requests_times() {
+            helm_platform::file_attrs::validate_times(req.atime, req.mtime)
+                .map_err(|err| map_io_error(&err, path))?;
+        }
+        let real = self.resolve(path)?;
+        // Verify the entry exists even on an empty patch before any mutation.
+        let meta = fs::symlink_metadata(&real).map_err(|err| map_io_error(&err, path))?;
+        // POSIX chmod always follows symlinks; fail closed before mutating any
+        // other field so a combined patch never partially updates a symlink.
+        if req.posix_mode.is_some() && meta.file_type().is_symlink() {
+            return Err(VfsError::Unsupported {
+                op: "set_posix_mode",
+            });
+        }
+
+        let win_patch = helm_platform::file_attrs::WindowsAttrsPatch {
+            read_only: req.read_only,
+            hidden: req.hidden,
+            archive: req.archive,
+        };
+
+        // Windows read-only ordering: clear read-only before timestamp updates,
+        // and apply read-only after timestamp updates when setting it. Snapshot
+        // previous Windows flags so a failed `set_times` restores them cleanly.
+        let clear_read_only_first = req.read_only == Some(false);
+        #[cfg(windows)]
+        let prev_win_attrs =
+            if clear_read_only_first && !win_patch.is_empty() && req.requests_times() {
+                helm_platform::file_attrs::read_windows_attrs(&real).ok()
+            } else {
+                None
+            };
+        if clear_read_only_first && !win_patch.is_empty() {
+            helm_platform::file_attrs::set_windows_attrs(&real, win_patch)
+                .map_err(|err| map_io_error(&err, path))?;
+        }
+        if req.requests_times() {
+            if let Err(err) = helm_platform::file_attrs::set_times(&real, req.atime, req.mtime) {
+                #[cfg(windows)]
+                if let Some(prev) = prev_win_attrs {
+                    let _ = helm_platform::file_attrs::set_windows_attrs(
+                        &real,
+                        helm_platform::file_attrs::WindowsAttrsPatch {
+                            read_only: Some(prev.read_only),
+                            hidden: Some(prev.hidden),
+                            archive: Some(prev.archive),
+                        },
+                    );
+                }
+                return Err(map_io_error(&err, path));
+            }
+        }
+        if !clear_read_only_first && !win_patch.is_empty() {
+            helm_platform::file_attrs::set_windows_attrs(&real, win_patch)
+                .map_err(|err| map_io_error(&err, path))?;
+        }
+        if let Some(mode) = req.posix_mode {
+            helm_platform::file_attrs::set_posix_mode(&real, mode)
+                .map_err(|err| map_io_error(&err, path))?;
+        }
+        Ok(())
     }
 
     fn project_os_path(&self, path: &VPath) -> Result<PathBuf> {
