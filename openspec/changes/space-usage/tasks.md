@@ -4,13 +4,13 @@
 
 ## 1. Pane seams (each with a failing test first)
 
-- [ ] 1.1 Fix `size_cmp` so directories without a computed total sort after computed ones, in both directions. Verify: a new `listing.rs` test (a 5 MB and a 1 KB computed directory, plus an uncomputed one with raw size 4096) fails first, then passes. The existing sort tests and the 100k re-sort bench stay green.
-- [ ] 1.2 Add `DirectorySizeHandle::apply_many(&[(VfsName, u64)])`: one lock, one view rebuild, epoch-guarded like `apply`. Verify: unit tests show 500 sizes land with exactly one rebuild (counted), a Rescan between minting and applying discards the batch, and unknown names are skipped.
-- [ ] 1.3 Add the optional `known_dir_size` lookup to `ListingSession`, consulted only for directory entries on batch insert, targeted insert and Rescan rebuild. Verify:
+- [x] 1.1 Fix `size_cmp` so directories without a computed total sort after computed ones, in both directions. Verify: a new `listing.rs` test (a 5 MB and a 1 KB computed directory, plus an uncomputed one with raw size 4096) fails first, then passes. The existing sort tests and the 100k re-sort bench stay green.
+- [x] 1.2 Add `DirectorySizeHandle::apply_many(&[(VfsName, u64)])`: one lock, one view rebuild, epoch-guarded like `apply`. Verify: unit tests show 500 sizes land with exactly one rebuild (counted), a Rescan between minting and applying discards the batch, and unknown names are skipped.
+- [x] 1.3 Add the optional `known_dir_size` lookup to `ListingSession`, consulted only for directory entries on batch insert, targeted insert and Rescan rebuild. Verify:
   - tests show seeded rows report `dir_size_computed = true` after enumeration, after Rescan and after a watch re-insert;
   - with the lookup unset, a counter shows zero calls;
   - `keeps_computed_dir_size` behaviour is unchanged.
-- [ ] 1.4 Generalise the pre-patch watch observer slot: move the `.helm` / `places.toml` filter into the project-places closure, and let `Workspace` compose project places with an optional usage hook. Verify: the existing project-places watch tests pass unchanged, and a new test shows the observer runs before the patch is applied.
+- [x] 1.4 Generalise the pre-patch watch observer slot: move the `.helm` / `places.toml` filter into the project-places closure, and let `Workspace` compose project places with an optional usage hook. Verify: the existing project-places watch tests pass unchanged, and a new test shows the observer runs before the patch is applied.
 
 ## 2. Usage core (`helm-core/src/usage/`)
 

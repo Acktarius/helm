@@ -531,6 +531,26 @@ impl DirectorySizeHandle {
             self.shared.bump_and_emit_locked(&table);
         }
     }
+
+    /// Apply a batch of `(directory_name, recursive_size)` updates under one
+    /// table lock with at most one view rebuild and one generation bump.
+    ///
+    /// Discards the batch if a superseding `Rescan` has advanced
+    /// [`ListingSession::enumeration_epoch`] since this handle was minted.
+    /// Unknown names and non-directory rows are skipped.
+    pub fn apply_many(&self, updates: &[(VfsName, u64)]) {
+        if updates.is_empty() {
+            return;
+        }
+        let mut table = lock_or_recover(&self.shared.table);
+        if self.shared.enumeration_epoch.load(Ordering::SeqCst) != self.epoch {
+            return;
+        }
+        let applied = table.set_sizes_by_name(updates);
+        if applied > 0 {
+            self.shared.bump_and_emit_locked(&table);
+        }
+    }
 }
 
 /// Serialized state for explicit background rescans on watchless sessions.
@@ -540,9 +560,11 @@ struct RescanState {
     pending: bool,
 }
 
-/// State shared between a [`ListingSession`] handle and its worker thread(s).
-type ProjectPlacesWatchHook = Arc<dyn Fn(&VPath) + Send + Sync>;
+/// Pre-patch observer invoked with the raw debounced watch batch before
+/// `apply_watch_batch` handles `Rescan` or mutates the table.
+pub(crate) type WatchBatchObserver = Arc<dyn Fn(&[WatchEvent]) + Send + Sync>;
 
+/// State shared between a [`ListingSession`] handle and its worker thread(s).
 struct Shared {
     source_id: u64,
     initial_outcome: Arc<OnceLock<(u64, EnumerationTerminal)>>,
@@ -591,10 +613,12 @@ struct Shared {
     /// ([`ListingSession::events`], `std::sync::mpsc` is not broadcast) —
     /// `None` once taken.
     event_rx: Mutex<Option<Receiver<ListingUpdated>>>,
-    /// Set by the workspace so a watch that names `.helm` or `places.toml`
-    /// can drop the project-places cache. Absent for sessions opened outside
-    /// a workspace. The watch worker reads it without starting another watch.
-    project_watch: Mutex<Option<ProjectPlacesWatchHook>>,
+    /// Pre-patch folder-watch observer installed by the workspace (composing
+    /// project-places invalidation and, when active, space-usage staleness).
+    /// Absent for sessions opened outside a workspace. The watch worker invokes
+    /// it with the raw batch before `Rescan` handling or patching without
+    /// starting another watch.
+    watch_observer: Mutex<Option<WatchBatchObserver>>,
 
     /// Test-only receipt count for synchronizing stepped-clock watch tests
     /// with work accepted by the background worker. Compiled out of product
@@ -874,7 +898,7 @@ fn new_shared_with_cache(cache: Option<ListingTable>) -> Arc<Shared> {
         errors: Mutex::new(ErrorLog::default()),
         event_tx,
         event_rx: Mutex::new(Some(event_rx)),
-        project_watch: Mutex::new(None),
+        watch_observer: Mutex::new(None),
         #[cfg(test)]
         test_watch_events_received: std::sync::atomic::AtomicUsize::new(0),
         #[cfg(test)]
@@ -1039,7 +1063,23 @@ impl ListingSession {
         clock: Arc<dyn Clock>,
         policy: ListingDeadlinePolicy,
     ) -> Result<Self> {
-        Self::open_with_watch_shared(provider, path, clock, policy, new_shared())
+        Self::open_with_watch_deadlines_and_known_dir_size(provider, path, clock, policy, None)
+    }
+
+    /// [`Self::open_with_watch_and_deadlines`] with an optional insert-time
+    /// directory size lookup installed before enumeration begins.
+    pub(crate) fn open_with_watch_deadlines_and_known_dir_size(
+        provider: Arc<dyn VfsProvider + Send + Sync>,
+        path: VPath,
+        clock: Arc<dyn Clock>,
+        policy: ListingDeadlinePolicy,
+        known_dir_size: Option<crate::listing::KnownDirSizeLookup>,
+    ) -> Result<Self> {
+        let shared = new_shared();
+        if let Some(lookup) = known_dir_size {
+            lock_or_recover(&shared.table).set_known_dir_size(Some(lookup));
+        }
+        Self::open_with_watch_shared(provider, path, clock, policy, shared)
     }
 
     pub(crate) fn open_refresh_with_watch(
@@ -1197,10 +1237,22 @@ impl ListingSession {
     /// `try_recv`) for every call after the first, rather than panicking —
     /// misuse here shouldn't crash a caller, it just means only the first
     /// subscriber ever sees anything.
-    /// The workspace installs this so an existing folder watch can invalidate
-    /// project places. It does not subscribe to anything by itself.
-    pub(crate) fn on_project_places_watch(&self, hook: ProjectPlacesWatchHook) {
-        *lock_or_recover(&self.shared.project_watch) = Some(hook);
+    /// The workspace installs a pre-patch watch observer on open folder
+    /// sessions (composing project places and, when active, space-usage
+    /// staleness). It does not subscribe to anything by itself.
+    pub(crate) fn on_watch_batch(&self, observer: WatchBatchObserver) {
+        *lock_or_recover(&self.shared.watch_observer) = Some(observer);
+    }
+
+    /// Install or clear the insert-time directory size lookup on this listing.
+    #[allow(dead_code)] // Wired from Workspace when space-usage scan starts/clears (task 3.2).
+    pub(crate) fn set_known_dir_size(&self, lookup: Option<crate::listing::KnownDirSizeLookup>) {
+        lock_or_recover(&self.shared.table).set_known_dir_size(lookup);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn known_dir_size_lookup_count(&self) -> usize {
+        lock_or_recover(&self.shared.table).known_dir_size_lookup_count()
     }
 
     pub fn events(&self) -> Receiver<ListingUpdated> {
@@ -2613,6 +2665,11 @@ impl ListingSession {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn table_rebuild_count(&self) -> usize {
+        lock_or_recover(&self.shared.table).rebuild_count()
+    }
+
     /// Live entry count landed so far (grows as enumeration proceeds).
     pub fn len(&self) -> usize {
         lock_or_recover(&self.shared.table).len()
@@ -3321,19 +3378,10 @@ fn watch_worker_loop(
     }
 }
 
-fn notify_project_watch(shared: &Shared, events: &[WatchEvent]) {
-    let hook = lock_or_recover(&shared.project_watch).clone();
-    let Some(hook) = hook else {
-        return;
-    };
-    for event in events {
-        let Some(name) = event.path.segments().last() else {
-            continue;
-        };
-        let name = name.display();
-        if name == ".helm" || name == "places.toml" {
-            hook(&event.path);
-        }
+fn notify_watch_observer(shared: &Shared, events: &[WatchEvent]) {
+    let observer = lock_or_recover(&shared.watch_observer).clone();
+    if let Some(observer) = observer {
+        observer(events);
     }
 }
 
@@ -3372,7 +3420,7 @@ fn apply_watch_batch(
     watched_path: &VPath,
     events: Vec<WatchEvent>,
 ) {
-    notify_project_watch(shared, &events);
+    notify_watch_observer(shared, &events);
     if events.iter().any(|e| e.kind == WatchEventKind::Rescan) {
         rescan(shared, provider, watched_path);
         return;
@@ -3547,7 +3595,8 @@ fn superseding_rescan(
     provider: &(dyn VfsProvider + Send + Sync),
     watched_path: &VPath,
 ) {
-    match ListingTable::enumerate(provider, watched_path) {
+    let known_dir_size = lock_or_recover(&shared.table).known_dir_size();
+    match ListingTable::enumerate_with_known_dir_size(provider, watched_path, known_dir_size) {
         Ok(mut fresh) => {
             let mut table = lock_or_recover(&shared.table);
             let (key, direction) = table.sort();
@@ -5711,6 +5760,536 @@ mod tests {
                 session.generation(),
                 generation_before_apply,
                 "a discarded (epoch-mismatched) apply must not even bump generation"
+            );
+        }
+
+        /// Task 1.2 (space-usage): `DirectorySizeHandle::apply_many` applies
+        /// 500 directory sizes under one lock with exactly one view rebuild,
+        /// skips unknown names and non-directories, and performs zero rebuilds
+        /// when nothing matches.
+        #[test]
+        fn apply_many_lands_500_sizes_in_one_rebuild_and_skips_unknown_names() {
+            let path = VPath::parse("/bulk").expect("path");
+            let mut builder = FakeVfs::builder().dir("/bulk").file("/bulk/note.txt", 123);
+            for i in 0..500 {
+                builder = builder.dir(&format!("/bulk/dir_{i:03}"));
+            }
+            let provider = Arc::new(builder.build());
+            let session = ListingSession::open(provider, path).expect("open must succeed");
+            assert!(
+                wait_for(|| session.is_complete(), POLL_TIMEOUT),
+                "initial enumeration never completed"
+            );
+
+            let handle = session.directory_size_handle();
+            let rebuilds_before = session.table_rebuild_count();
+            let gen_before = session.generation();
+
+            let mut updates: Vec<(VfsName, u64)> = (0..500)
+                .map(|i| (VfsName::from(format!("dir_{i:03}")), (i as u64 + 1) * 1000))
+                .collect();
+            updates.push((VfsName::from("ghost_dir"), 9_999));
+            updates.push((VfsName::from("note.txt"), 7_777));
+
+            handle.apply_many(&updates);
+
+            assert_eq!(
+                session.table_rebuild_count(),
+                rebuilds_before + 1,
+                "apply_many must rebuild the view exactly once for all 500 directories"
+            );
+            assert_eq!(
+                session.generation(),
+                gen_before + 1,
+                "apply_many must bump generation exactly once for the batch"
+            );
+
+            let win = session.query_window(0, 600);
+            assert_eq!(win.total, 501);
+            for i in 0..500 {
+                let expected_name = format!("dir_{i:03}");
+                let expected_size = (i as u64 + 1) * 1000;
+                let row = win
+                    .rows
+                    .iter()
+                    .find(|r| r.name == expected_name)
+                    .expect("dir row must be present");
+                assert_eq!(row.size, expected_size, "size mismatch for {expected_name}");
+                assert!(
+                    row.dir_size_computed,
+                    "{expected_name} must report dir_size_computed = true"
+                );
+            }
+            let note = win
+                .rows
+                .iter()
+                .find(|r| r.name == "note.txt")
+                .expect("file row must be present");
+            assert_eq!(note.size, 123, "apply_many must not overwrite file sizes");
+            assert!(!note.dir_size_computed);
+
+            // Unknown-only batch is a complete no-op: no rebuild, no generation bump.
+            let rebuilds_after = session.table_rebuild_count();
+            let gen_after = session.generation();
+            handle.apply_many(&[(VfsName::from("still_missing"), 42)]);
+            assert_eq!(session.table_rebuild_count(), rebuilds_after);
+            assert_eq!(session.generation(), gen_after);
+        }
+
+        /// Task 1.2 (space-usage): a `Rescan` between minting the handle and
+        /// calling `apply_many` discards the batch without mutating the fresh
+        /// table or bumping generation.
+        #[test]
+        fn apply_many_after_rescan_discards_the_batch() {
+            crate::session::use_superseding_rescans_on_this_thread();
+            let path = VPath::parse("/docs").expect("path");
+            let initial = FakeVfs::builder().dir("/docs").dir("/docs/aaa_dir").build();
+            let current = FakeVfs::builder().dir("/docs").dir("/docs/aaa_dir").build();
+            let (provider, script) = two_phase(initial, current, &path);
+            let clock = LocalTestClock::new();
+
+            let session =
+                ListingSession::open_with_watch(provider, path.clone(), Arc::new(clock.clone()))
+                    .expect("open_with_watch must succeed");
+            assert!(
+                wait_for(|| session.is_complete(), POLL_TIMEOUT),
+                "initial enumeration never completed"
+            );
+
+            let handle = session.directory_size_handle();
+            script.emit(WatchEvent {
+                path: path.clone(),
+                kind: WatchEventKind::Rescan,
+            });
+            settle_then_advance_past_debounce(&session, &clock, 1);
+            assert!(
+                wait_for(|| session.enumeration_epoch() > 0, POLL_TIMEOUT),
+                "the rescan never landed"
+            );
+
+            let gen_before = session.generation();
+            let rebuilds_before = session.table_rebuild_count();
+            handle.apply_many(&[(VfsName::from("aaa_dir"), 999_999)]);
+
+            assert_eq!(session.generation(), gen_before);
+            assert_eq!(session.table_rebuild_count(), rebuilds_before);
+            let row = session
+                .query_window(0, 10)
+                .rows
+                .into_iter()
+                .find(|r| r.name == "aaa_dir")
+                .expect("aaa_dir row");
+            assert!(!row.dir_size_computed);
+            assert_eq!(row.size, 0);
+        }
+
+        /// Task 1.3 (space-usage): `known_dir_size` seeds directory rows on
+        /// initial enumeration, watch re-insert (recycled slot / targeted
+        /// insert), and Rescan rebuild, and is consulted only for directories.
+        #[test]
+        fn known_dir_size_seeds_enumeration_rescan_and_watch_reinsert_only_for_dirs() {
+            let path = VPath::parse("/seeded").expect("path");
+            let initial = FakeVfs::builder()
+                .dir("/seeded")
+                .dir("/seeded/sub_a")
+                .dir("/seeded/sub_b")
+                .file("/seeded/file.txt", 77)
+                .build();
+            let mut updated_builder = FakeVfs::builder()
+                .dir("/seeded")
+                .dir("/seeded/sub_a")
+                .dir("/seeded/sub_b")
+                .file("/seeded/file.txt", 77);
+            updated_builder = updated_builder.dir("/seeded/sub_c");
+            let current = updated_builder.build();
+            let (provider, script) = two_phase(initial, current, &path);
+            let clock = LocalTestClock::new();
+
+            let seen_names: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+            let size_for_a: Arc<AtomicU64> = Arc::new(AtomicU64::new(42_000));
+            let seen_clone = Arc::clone(&seen_names);
+            let size_clone = Arc::clone(&size_for_a);
+            let lookup: crate::listing::KnownDirSizeLookup = Arc::new(move |name: &VfsName| {
+                let s = name.display();
+                seen_clone.lock().expect("seen lock").push(s.clone());
+                match s.as_str() {
+                    "sub_a" => Some(size_clone.load(Ordering::SeqCst)),
+                    "sub_c" => Some(12_345),
+                    _ => None,
+                }
+            });
+
+            let session = ListingSession::open_with_watch_deadlines_and_known_dir_size(
+                provider,
+                path.clone(),
+                Arc::new(clock.clone()),
+                ListingDeadlinePolicy::default(),
+                Some(lookup),
+            )
+            .expect("open must succeed");
+            assert!(
+                wait_for(|| session.is_complete(), POLL_TIMEOUT),
+                "initial enumeration never completed"
+            );
+
+            let win = session.query_window(0, 10);
+            let row_a = win.rows.iter().find(|r| r.name == "sub_a").expect("sub_a");
+            let row_b = win.rows.iter().find(|r| r.name == "sub_b").expect("sub_b");
+            assert_eq!((row_a.size, row_a.dir_size_computed), (42_000, true));
+            assert!(!row_b.dir_size_computed);
+            assert!(
+                seen_names
+                    .lock()
+                    .expect("seen lock")
+                    .iter()
+                    .all(|n| n != "file.txt"),
+                "known_dir_size must never be called for files"
+            );
+
+            // Watch re-insert: Delete sub_a then Create sub_a (exercises recycled
+            // slot + insert_sorted) and Create sub_c.
+            let gen_before = session.generation();
+            size_for_a.store(84_000, Ordering::SeqCst);
+            script.emit(WatchEvent {
+                path: VPath::parse("/seeded/sub_a").expect("path"),
+                kind: WatchEventKind::Deleted,
+            });
+            settle_then_advance_past_debounce(&session, &clock, 1);
+            assert!(wait_for(|| session.generation() > gen_before, POLL_TIMEOUT));
+
+            let gen_after_del = session.generation();
+            script.emit(WatchEvent {
+                path: VPath::parse("/seeded/sub_a").expect("path"),
+                kind: WatchEventKind::Created,
+            });
+            script.emit(WatchEvent {
+                path: VPath::parse("/seeded/sub_c").expect("path"),
+                kind: WatchEventKind::Created,
+            });
+            settle_then_advance_past_debounce(&session, &clock, 3);
+            assert!(wait_for(
+                || session.generation() > gen_after_del,
+                POLL_TIMEOUT
+            ));
+            let win = session.query_window(0, 10);
+            let row_a = win.rows.iter().find(|r| r.name == "sub_a").expect("sub_a");
+            let row_c = win.rows.iter().find(|r| r.name == "sub_c").expect("sub_c");
+            assert_eq!((row_a.size, row_a.dir_size_computed), (84_000, true));
+            assert_eq!((row_c.size, row_c.dir_size_computed), (12_345, true));
+
+            // Rescan rebuild (reconcile path): update known size and emit Rescan.
+            let gen_before_rescan = session.generation();
+            size_for_a.store(99_000, Ordering::SeqCst);
+            script.emit(WatchEvent {
+                path: path.clone(),
+                kind: WatchEventKind::Rescan,
+            });
+            settle_then_advance_past_debounce(&session, &clock, 4);
+            assert!(wait_for(
+                || session.generation() > gen_before_rescan,
+                POLL_TIMEOUT
+            ));
+            let win = session.query_window(0, 10);
+            let row_a = win.rows.iter().find(|r| r.name == "sub_a").expect("sub_a");
+            assert_eq!((row_a.size, row_a.dir_size_computed), (99_000, true));
+
+            // keeps_computed_dir_size remains intact when Modified arrives with
+            // unchanged metadata even after lookup is cleared.
+            session.set_known_dir_size(None);
+            let gen_before_echo = session.generation();
+            script.emit(WatchEvent {
+                path: VPath::parse("/seeded/sub_a").expect("path"),
+                kind: WatchEventKind::Modified,
+            });
+            settle_then_advance_past_debounce(&session, &clock, 5);
+            assert!(wait_for(
+                || session.generation() > gen_before_echo,
+                POLL_TIMEOUT
+            ));
+            let win = session.query_window(0, 10);
+            let row_a = win.rows.iter().find(|r| r.name == "sub_a").expect("sub_a");
+            assert_eq!((row_a.size, row_a.dir_size_computed), (99_000, true));
+        }
+
+        /// Task 1.3 (space-usage): superseding Rescan rebuild also consults
+        /// `known_dir_size` for directories.
+        #[test]
+        fn known_dir_size_seeds_superseding_rescan_rebuild() {
+            crate::session::use_superseding_rescans_on_this_thread();
+            let path = VPath::parse("/seeded").expect("path");
+            let initial = FakeVfs::builder()
+                .dir("/seeded")
+                .dir("/seeded/sub_a")
+                .build();
+            let current = FakeVfs::builder()
+                .dir("/seeded")
+                .dir("/seeded/sub_a")
+                .build();
+            let (provider, script) = two_phase(initial, current, &path);
+            let clock = LocalTestClock::new();
+
+            let lookup: crate::listing::KnownDirSizeLookup =
+                Arc::new(|name: &VfsName| (name.display() == "sub_a").then_some(55_555));
+            let session = ListingSession::open_with_watch_deadlines_and_known_dir_size(
+                provider,
+                path.clone(),
+                Arc::new(clock.clone()),
+                ListingDeadlinePolicy::default(),
+                Some(lookup),
+            )
+            .expect("open must succeed");
+            assert!(wait_for(|| session.is_complete(), POLL_TIMEOUT));
+
+            script.emit(WatchEvent {
+                path: path.clone(),
+                kind: WatchEventKind::Rescan,
+            });
+            settle_then_advance_past_debounce(&session, &clock, 1);
+            assert!(wait_for(|| session.enumeration_epoch() > 0, POLL_TIMEOUT));
+
+            let row_a = session
+                .query_window(0, 10)
+                .rows
+                .into_iter()
+                .find(|r| r.name == "sub_a")
+                .expect("sub_a");
+            assert_eq!((row_a.size, row_a.dir_size_computed), (55_555, true));
+        }
+
+        /// Task 1.3 (space-usage): when `known_dir_size` is unset, enumeration,
+        /// watch patching and Rescan perform zero lookups.
+        #[test]
+        fn known_dir_size_unset_records_zero_lookups() {
+            let path = VPath::parse("/idle").expect("path");
+            let initial = FakeVfs::builder()
+                .dir("/idle")
+                .dir("/idle/d1")
+                .file("/idle/f1.txt", 10)
+                .build();
+            let current = FakeVfs::builder()
+                .dir("/idle")
+                .dir("/idle/d1")
+                .dir("/idle/d2")
+                .file("/idle/f1.txt", 10)
+                .build();
+            let (provider, script) = two_phase(initial, current, &path);
+            let clock = LocalTestClock::new();
+
+            let session =
+                ListingSession::open_with_watch(provider, path.clone(), Arc::new(clock.clone()))
+                    .expect("open must succeed");
+            assert!(wait_for(|| session.is_complete(), POLL_TIMEOUT));
+
+            let gen1 = session.generation();
+            script.emit(WatchEvent {
+                path: VPath::parse("/idle/d2").expect("path"),
+                kind: WatchEventKind::Created,
+            });
+            settle_then_advance_past_debounce(&session, &clock, 1);
+            assert!(wait_for(|| session.generation() > gen1, POLL_TIMEOUT));
+
+            let gen2 = session.generation();
+            script.emit(WatchEvent {
+                path: path.clone(),
+                kind: WatchEventKind::Rescan,
+            });
+            settle_then_advance_past_debounce(&session, &clock, 2);
+            assert!(wait_for(|| session.generation() > gen2, POLL_TIMEOUT));
+
+            assert_eq!(
+                session.known_dir_size_lookup_count(),
+                0,
+                "idle session without known_dir_size must perform zero lookups"
+            );
+        }
+
+        /// Regression for Group 1 review (Task 1.3): when `known_dir_size` is
+        /// installed and returns `None` for a surviving directory across a
+        /// `Rescan` (for instance after the pre-patch watch observer marks the
+        /// branch stale), `reconcile` must clear `dir_size_computed` and
+        /// restore the provider's raw size rather than keeping the stale total,
+        /// while a metadata-only `Modified` still keeps a computed total.
+        #[test]
+        fn known_dir_size_miss_on_rescan_clears_surviving_computed_dir() {
+            let path = VPath::parse("/stale_rescan").expect("path");
+            let initial = FakeVfs::builder()
+                .dir("/stale_rescan")
+                .dir("/stale_rescan/sub_a")
+                .build();
+            let current = FakeVfs::builder()
+                .dir("/stale_rescan")
+                .dir("/stale_rescan/sub_a")
+                .build();
+            let (provider, script) = two_phase(initial, current, &path);
+            let clock = LocalTestClock::new();
+
+            let stale = Arc::new(AtomicBool::new(false));
+            let stale_for_lookup = Arc::clone(&stale);
+            let lookup: crate::listing::KnownDirSizeLookup = Arc::new(move |name: &VfsName| {
+                if name.display() == "sub_a" && !stale_for_lookup.load(Ordering::SeqCst) {
+                    Some(77_777)
+                } else {
+                    None
+                }
+            });
+
+            let session = ListingSession::open_with_watch_deadlines_and_known_dir_size(
+                provider,
+                path.clone(),
+                Arc::new(clock.clone()),
+                ListingDeadlinePolicy::default(),
+                Some(lookup),
+            )
+            .expect("open must succeed");
+            assert!(wait_for(|| session.is_complete(), POLL_TIMEOUT));
+
+            let row_a = session
+                .query_window(0, 10)
+                .rows
+                .into_iter()
+                .find(|r| r.name == "sub_a")
+                .expect("sub_a");
+            assert_eq!((row_a.size, row_a.dir_size_computed), (77_777, true));
+
+            // Metadata-only Modified echo (not a Rescan) still keeps the total.
+            let gen_before_mod = session.generation();
+            script.emit(WatchEvent {
+                path: VPath::parse("/stale_rescan/sub_a").expect("path"),
+                kind: WatchEventKind::Modified,
+            });
+            settle_then_advance_past_debounce(&session, &clock, 1);
+            assert!(wait_for(
+                || session.generation() > gen_before_mod,
+                POLL_TIMEOUT
+            ));
+            let row_a = session
+                .query_window(0, 10)
+                .rows
+                .into_iter()
+                .find(|r| r.name == "sub_a")
+                .expect("sub_a");
+            assert_eq!((row_a.size, row_a.dir_size_computed), (77_777, true));
+
+            // Now the pre-patch observer marks the branch stale on Rescan so
+            // `known_dir_size` returns `None` during reconcile.
+            let stale_for_obs = Arc::clone(&stale);
+            session.on_watch_batch(Arc::new(move |events: &[WatchEvent]| {
+                if events.iter().any(|e| e.kind == WatchEventKind::Rescan) {
+                    stale_for_obs.store(true, Ordering::SeqCst);
+                }
+            }));
+            let gen_before_rescan = session.generation();
+            script.emit(WatchEvent {
+                path: path.clone(),
+                kind: WatchEventKind::Rescan,
+            });
+            settle_then_advance_past_debounce(&session, &clock, 2);
+            assert!(wait_for(
+                || session.generation() > gen_before_rescan,
+                POLL_TIMEOUT
+            ));
+
+            let row_a = session
+                .query_window(0, 10)
+                .rows
+                .into_iter()
+                .find(|r| r.name == "sub_a")
+                .expect("sub_a");
+            assert_eq!(
+                (row_a.size, row_a.dir_size_computed),
+                (0, false),
+                "a surviving dir whose installed known_dir_size returns None on Rescan must clear dir_size_computed and restore raw size"
+            );
+        }
+
+        /// Task 1.4 (space-usage): the generalised watch-batch observer sees
+        /// arbitrary non-project events and executes strictly BEFORE the patch
+        /// is applied, so `known_dir_size` during the patch already observes
+        /// mutations made by the observer.
+        #[test]
+        fn watch_batch_observer_runs_before_patch_and_sees_non_project_events() {
+            let path = VPath::parse("/watched").expect("path");
+            let initial = FakeVfs::builder()
+                .dir("/watched")
+                .dir("/watched/existing")
+                .build();
+            let current = FakeVfs::builder()
+                .dir("/watched")
+                .dir("/watched/existing")
+                .dir("/watched/new_sub")
+                .build();
+            let (provider, script) = two_phase(initial, current, &path);
+            let clock = LocalTestClock::new();
+
+            let order: Arc<Mutex<Vec<&'static str>>> = Arc::new(Mutex::new(Vec::new()));
+            let marked_stale = Arc::new(AtomicBool::new(false));
+
+            let order_for_lookup = Arc::clone(&order);
+            let stale_for_lookup = Arc::clone(&marked_stale);
+            let lookup: crate::listing::KnownDirSizeLookup = Arc::new(move |name: &VfsName| {
+                if name.display() == "new_sub" {
+                    order_for_lookup.lock().expect("order lock").push("lookup");
+                    if stale_for_lookup.load(Ordering::SeqCst) {
+                        None
+                    } else {
+                        Some(12_345)
+                    }
+                } else {
+                    None
+                }
+            });
+
+            let session = ListingSession::open_with_watch_deadlines_and_known_dir_size(
+                provider,
+                path.clone(),
+                Arc::new(clock.clone()),
+                ListingDeadlinePolicy::default(),
+                Some(lookup),
+            )
+            .expect("open must succeed");
+            assert!(wait_for(|| session.is_complete(), POLL_TIMEOUT));
+
+            let observed: Arc<Mutex<Vec<(String, WatchEventKind)>>> =
+                Arc::new(Mutex::new(Vec::new()));
+            let observed_clone = Arc::clone(&observed);
+            let order_for_obs = Arc::clone(&order);
+            let stale_for_obs = Arc::clone(&marked_stale);
+            session.on_watch_batch(Arc::new(move |events: &[WatchEvent]| {
+                order_for_obs.lock().expect("order lock").push("observer");
+                stale_for_obs.store(true, Ordering::SeqCst);
+                let mut guard = observed_clone.lock().expect("observed lock");
+                for ev in events {
+                    guard.push((ev.path.to_string(), ev.kind));
+                }
+            }));
+
+            let gen_before = session.generation();
+            script.emit(WatchEvent {
+                path: VPath::parse("/watched/new_sub").expect("path"),
+                kind: WatchEventKind::Created,
+            });
+            settle_then_advance_past_debounce(&session, &clock, 1);
+            assert!(wait_for(|| session.generation() > gen_before, POLL_TIMEOUT));
+
+            assert_eq!(
+                *observed.lock().expect("observed lock"),
+                vec![("/watched/new_sub".to_owned(), WatchEventKind::Created)],
+                "general observer must receive arbitrary non-project watch events"
+            );
+            assert_eq!(
+                *order.lock().expect("order lock"),
+                vec!["observer", "lookup"],
+                "observer must execute strictly before patch applies known_dir_size"
+            );
+            let row = session
+                .query_window(0, 10)
+                .rows
+                .into_iter()
+                .find(|r| r.name == "new_sub")
+                .expect("new_sub row");
+            assert!(
+                !row.dir_size_computed,
+                "stale flag set in pre-patch observer must suppress seeding during patch"
             );
         }
 
