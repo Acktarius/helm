@@ -1,6 +1,6 @@
 ## 0. Baseline (before any code)
 
-- [ ] 0.1 Record a baseline run of `helm-cli bench --check` for the listing benches; save the output in the change folder as `bench-baseline.txt`. Verify: the file exists and the gates pass on unchanged `master`.
+- [x] 0.1 Record a baseline run of `helm-cli bench --check` for the listing benches; save the output in the change folder as `bench-baseline.txt`. Verify: the file exists and the gates pass on unchanged `master`.
 
 ## 1. Pane seams (each with a failing test first)
 
