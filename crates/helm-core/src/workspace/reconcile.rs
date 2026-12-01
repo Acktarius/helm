@@ -1011,6 +1011,7 @@ impl Workspace {
     /// too, before anything else — see this module's "Cursor continuity".
     pub fn reconcile_completed_operations(&mut self) -> Vec<OperationReconciliation> {
         self.poll_missing_creations();
+        self.reconcile_pending_create_edits();
         self.resolve_pending_cursor_continuity();
         self.rescan_watchless_tabs_for_settled_jobs();
         if self.operation_captures.is_empty() {

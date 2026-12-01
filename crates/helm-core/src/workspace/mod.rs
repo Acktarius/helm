@@ -554,6 +554,13 @@ pub struct Workspace {
     /// inject [`helm_platform::editor::FakeEditor`] via
     /// [`Self::set_editor_launcher`].
     editor_launcher: Arc<dyn helm_platform::editor::EditorLauncher>,
+    /// Bounded queue of `file.create` jobs awaiting clean publish before
+    /// launching the external editor.
+    pending_create_edits: std::collections::VecDeque<(helm_api::JobId, VPath)>,
+    /// Most recent non-fatal post-create editor notice (e.g. non-local path).
+    last_create_editor_notice: Option<helm_api::EditorNoticeSnapshot>,
+    /// Monotonic sequence for [`Self::last_create_editor_notice`].
+    next_editor_notice_seq: u64,
     /// Injectable external-terminal launcher (`shell.open_terminal`).
     /// Production uses [`helm_platform::terminal::OsTerminalLauncher`]; tests
     /// inject [`helm_platform::terminal::FakeTerminal`] via
@@ -945,6 +952,9 @@ impl Workspace {
             quick_view_session: None,
             quick_view_folder: None,
             editor_launcher: edit::default_editor_launcher(),
+            pending_create_edits: std::collections::VecDeque::new(),
+            last_create_editor_notice: None,
+            next_editor_notice_seq: 1,
             terminal_launcher: terminal::default_terminal_launcher(),
             system_opener: open_system::default_system_opener(),
             executable_launcher: activate::default_executable_launcher(),

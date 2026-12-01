@@ -831,14 +831,27 @@ pub struct NameArgs {
     pub name: String,
 }
 
+/// Arguments for `file.create` (`Shift+F4`): the basename to create in the
+/// active folder plus an optional post-publish external editor launch override.
+///
+/// When `open_in_editor` is omitted (`None`), core consults
+/// `tools.open_created_file_in_editor` (default `false`); explicit `true` or
+/// `false` overrides the setting for that invocation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FileCreateArgs {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_in_editor: Option<bool>,
+}
+
 /// `file.rename`'s public plain-data argument contract: the new name, plus
 /// the optional captured row identity a frontend holds while an inline editor
 /// is open.
 ///
 /// Deliberately **not** [`NameArgs`], even though the `name` field is
-/// identical: `NameArgs` is shared by `file.mkdir` / `file.pack` /
-/// `file.create`, and a rename-only edit intent has no business appearing in
-/// three other commands' public arg schemas. Same optional-field conventions
+/// identical: `NameArgs` is shared by `file.mkdir` / `file.pack`, and a
+/// rename-only edit intent has no business appearing in other commands'
+/// public arg schemas. Same optional-field conventions
 /// as [`FileActivateArgs`] — `index` is the position in the rendered view,
 /// `generation`/`source_id` are the listing identity that position belongs to,
 /// and `pane`/`tab` say which column and tab captured it. `entry_token` is the

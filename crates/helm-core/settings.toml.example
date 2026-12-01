@@ -53,6 +53,8 @@ preset = "helm-default"
 [tools]
 # One executable path/name. Empty uses VISUAL, EDITOR, then the supported platform default.
 editor = ""
+# When true, Shift+F4 (file.create) launches the external editor after clean local creation.
+open_created_file_in_editor = false
 
 [viewer]
 default_mode = "auto"

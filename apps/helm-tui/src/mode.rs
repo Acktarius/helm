@@ -86,7 +86,7 @@ pub enum JobPanelView {
 
 /// Commands whose chord bindings omit `{ name }` — prompt first, never fake success.
 pub fn requires_name_prompt(command_id: &str) -> bool {
-    matches!(command_id, "file.mkdir" | "file.rename")
+    matches!(command_id, "file.mkdir" | "file.create" | "file.rename")
 }
 
 /// Trim and validate a prompted name for `Execute` args.
@@ -100,10 +100,10 @@ pub fn confirmed_name_args(raw: &str) -> Option<serde_json::Value> {
 
 /// Bottom-line label for a name-requiring command.
 pub fn name_prompt_label(command_id: &str) -> &'static str {
-    if command_id == "file.mkdir" {
-        "New folder"
-    } else {
-        "Rename"
+    match command_id {
+        "file.mkdir" => "New folder",
+        "file.create" => "New file",
+        _ => "Rename",
     }
 }
 

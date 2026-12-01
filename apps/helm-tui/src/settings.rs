@@ -89,6 +89,7 @@ enum FieldId {
     Preset,
     QuickSearch,
     Editor,
+    OpenCreatedFileInEditor,
     Capture,
     Command,
     Display,
@@ -106,6 +107,7 @@ struct Edits {
     preset: Option<KeymapPreset>,
     quick_search: Option<helm_api::QuickSearchMode>,
     editor: Option<String>,
+    open_created_file_in_editor: Option<bool>,
     folder_suggestions: Option<bool>,
     suggest_network_folders: Option<bool>,
     suggest_removable_folders: Option<bool>,
@@ -319,7 +321,11 @@ impl SettingsScreen {
                 &self.command_target,
                 self.edits.quick_search,
             ),
-            Section::Tools => tools_fields(snapshot, self.edits.editor.as_deref()),
+            Section::Tools => tools_fields(
+                snapshot,
+                self.edits.editor.as_deref(),
+                self.edits.open_created_file_in_editor,
+            ),
             Section::General => general_fields(snapshot),
         }
     }
@@ -349,6 +355,21 @@ impl SettingsScreen {
             Some(FieldId::Theme) => self.cycle_theme(),
             Some(FieldId::Preset) => self.cycle_preset(),
             Some(FieldId::QuickSearch) => self.cycle_quick_search(),
+            Some(FieldId::OpenCreatedFileInEditor) => {
+                let current = self
+                    .edits
+                    .open_created_file_in_editor
+                    .or_else(|| {
+                        self.loaded
+                            .as_ref()
+                            .map(|snapshot| snapshot.tools.open_created_file_in_editor)
+                    })
+                    .unwrap_or(false);
+                self.edits.open_created_file_in_editor = Some(!current);
+                self.saved = false;
+                self.save_error = None;
+                return SettingsAction::Save;
+            }
             Some(FieldId::Capture) => {
                 self.capture = Capture::Armed;
                 self.saved = false;
@@ -628,18 +649,30 @@ fn keymap_fields(
     ]
 }
 
-fn tools_fields(snapshot: &SettingsSnapshot, editor: Option<&str>) -> Vec<Field> {
+fn tools_fields(
+    snapshot: &SettingsSnapshot,
+    editor: Option<&str>,
+    open_created_file_in_editor: Option<bool>,
+) -> Vec<Field> {
     let editor = match editor {
         Some(value) => value.to_string(),
         None if snapshot.tools.editor.is_empty() => "(automatic)".to_string(),
         None => snapshot.tools.editor.clone(),
     };
+    let open_created =
+        open_created_file_in_editor.unwrap_or(snapshot.tools.open_created_file_in_editor);
     vec![
         Field {
             id: FieldId::Editor,
             label: "Editor",
             value: editor,
             note: "",
+        },
+        Field {
+            id: FieldId::OpenCreatedFileInEditor,
+            label: "Open created file in editor",
+            value: on_off(open_created),
+            note: "Shift+F4 default",
         },
         Field {
             id: FieldId::Display,
@@ -1057,6 +1090,7 @@ impl SettingsScreen {
                 .map(|preset| preset_id(preset).to_string()),
             editor: self.edits.editor.clone(),
             editor_rules: None,
+            open_created_file_in_editor: self.edits.open_created_file_in_editor,
             default_mode: None,
             wrap_f3: None,
             wrap_quick_view: None,
@@ -1134,6 +1168,7 @@ impl SettingsScreen {
             || self.edits.preset.is_some()
             || self.edits.quick_search.is_some()
             || self.edits.editor.is_some()
+            || self.edits.open_created_file_in_editor.is_some()
             || self.edits.folder_suggestions.is_some()
             || self.edits.suggest_network_folders.is_some()
             || self.edits.suggest_removable_folders.is_some()
@@ -1180,6 +1215,13 @@ impl SettingsScreen {
             .editor
             .as_ref()
             .is_some_and(|editor| &snapshot.tools.editor != editor)
+        {
+            return false;
+        }
+        if self
+            .edits
+            .open_created_file_in_editor
+            .is_some_and(|value| snapshot.tools.open_created_file_in_editor != value)
         {
             return false;
         }

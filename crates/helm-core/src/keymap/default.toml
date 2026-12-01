@@ -104,6 +104,10 @@ chord = "Ctrl+Left"
 command = "nav.open_in_other_pane"
 args = { pane = "left" }
 
+[[binding]]
+chord = "Ctrl+Equal"
+command = "nav.match_other_pane"
+
 # Deviation (§7.2): TC's Ctrl+F is FTP connect.
 [[binding]]
 chord = "Ctrl+F"
@@ -318,6 +322,18 @@ chord = "Num *"
 command = "select.invert"
 
 [[binding]]
+chord = "Alt+Num +"
+command = "select.same_extension"
+
+[[binding]]
+chord = "Alt+Num -"
+command = "select.deselect_same_extension"
+
+[[binding]]
+chord = "Num /"
+command = "select.restore_previous"
+
+[[binding]]
 chord = "Ctrl+A"
 command = "select.all"
 
@@ -327,7 +343,8 @@ command = "select.all"
 # (`view.sort` by name) above.
 #
 # `F4` opens the external editor (`file.edit`) for the cursor file when it
-# has a local OS path. `Shift+F4` stays create-only (`file.create`).
+# has a local OS path. `Shift+F4` stays bound to `file.create`, with optional
+# post-create editor launch controlled by `open_in_editor` / settings.
 #
 # `F9` opens a platform terminal (`shell.open_terminal`) with cwd = the
 # active pane directory when it has a local OS path. Helm default (TC has

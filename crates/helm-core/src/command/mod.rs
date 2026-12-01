@@ -44,7 +44,7 @@ pub use args::{
     CaseArg, ClipboardCaptureArgs, ClipboardOfferLostArgs, ConnectionsConnectArgs,
     ConnectionsCreateArgs, ConnectionsDeleteArgs, ConnectionsForgetArgs, ConnectionsRenameArgs,
     ConnectionsSaveArgs, ConnectionsUpdateArgs, CursorToArgs, DeletePermanentArgs,
-    DiscoverySubscriberArgs, FileActivateArgs, FileEditArgs, FileOpenSystemArgs,
+    DiscoverySubscriberArgs, FileActivateArgs, FileCreateArgs, FileEditArgs, FileOpenSystemArgs,
     FindCloseResultsArgs, FindJumpArgs, FindRefineArgs, FindSavedDeleteArgs, FindSavedRenameArgs,
     FindSavedSaveArgs, FindSetCursorArgs, FindStartArgs, FindTargetArg, HotlistTargetArgs,
     JobIdArgs, LocationsBrowseSharesArgs, LocationsConnectArgs, LocationsDisconnectArgs,

@@ -3858,6 +3858,13 @@ expression: rendered
                     "null"
                   ]
                 },
+                "open_created_file_in_editor": {
+                  "description": "`[tools] open_created_file_in_editor` — launch external editor after `file.create`.",
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
                 "pane_split_percent": {
                   "description": "Left pane's requested share of the dual-pane layout. This is a signed integer rather than `u8` so every out-of-range JSON integer reaches core and earns a typed range refusal. Persisted snapshots remain validated `u8` values in 25..=75.",
                   "default": null,
@@ -6877,6 +6884,24 @@ expression: rendered
         },
         "validation": {
           "$ref": "#/definitions/EditorValidationSnapshot"
+        }
+      }
+    },
+    "EditorNoticeSnapshot": {
+      "description": "Non-fatal post-create editor notice surfaced on [`WorkspaceSnapshot`].\n\nMonotonic `seq` lets frontends display each notice once without losing it across polling queries (ADR-0004).",
+      "type": "object",
+      "required": [
+        "error",
+        "seq"
+      ],
+      "properties": {
+        "error": {
+          "$ref": "#/definitions/ApiError"
+        },
+        "seq": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
         }
       }
     },
@@ -24135,6 +24160,11 @@ expression: rendered
           "items": {
             "$ref": "#/definitions/EditorRuleSnapshot"
           }
+        },
+        "open_created_file_in_editor": {
+          "description": "Launch the resolved F4 external editor automatically after `file.create` publishes cleanly (default `false`).",
+          "default": false,
+          "type": "boolean"
         }
       }
     },
@@ -25568,6 +25598,17 @@ expression: rendered
       "properties": {
         "active_side": {
           "$ref": "#/definitions/PaneSide"
+        },
+        "editor_notice": {
+          "description": "Most recent non-fatal post-create editor notice (e.g. [`ApiErrorKind::EditorPathUnsupported`] when `file.create` with `open_in_editor` succeeded on a non-local provider).",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/EditorNoticeSnapshot"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "left": {
           "$ref": "#/definitions/PaneSnapshot"

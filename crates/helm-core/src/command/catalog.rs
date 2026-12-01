@@ -50,9 +50,9 @@ use super::args::{
     ClipboardCaptureArgs, ClipboardOfferLostArgs, ConnectionsConnectArgs, ConnectionsCreateArgs,
     ConnectionsDeleteArgs, ConnectionsForgetArgs, ConnectionsRenameArgs, ConnectionsSaveArgs,
     ConnectionsUpdateArgs, CursorToArgs, DeletePermanentArgs, DiscoverySubscriberArgs,
-    FileActivateArgs, FileEditArgs, FileOpenSystemArgs, FindCloseResultsArgs, FindJumpArgs,
-    FindRefineArgs, FindSavedDeleteArgs, FindSavedRenameArgs, FindSavedSaveArgs, FindSetCursorArgs,
-    FindStartArgs, JobIdArgs, LocationsBrowseSharesArgs, LocationsConnectArgs,
+    FileActivateArgs, FileCreateArgs, FileEditArgs, FileOpenSystemArgs, FindCloseResultsArgs,
+    FindJumpArgs, FindRefineArgs, FindSavedDeleteArgs, FindSavedRenameArgs, FindSavedSaveArgs,
+    FindSetCursorArgs, FindStartArgs, JobIdArgs, LocationsBrowseSharesArgs, LocationsConnectArgs,
     LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs,
     LocationsOpenSmbAssistArgs, MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs,
     RenameArgs, SelectContextPrepareArgs, SelectContextValidateArgs, SelectRangeMoveArgs,
@@ -144,6 +144,12 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             "Open Under Cursor in Other Pane",
             Category::Navigation,
             Some("Ctrl+Right"),
+        ),
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("nav.match_other_pane"),
+            "Match Other Pane to Active Folder",
+            Category::Navigation,
+            Some("Ctrl+Equal"),
         ),
         CommandMeta::new::<PatternArgs>(
             CommandId::new("nav.quick_filter"),
@@ -524,18 +530,28 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Category::Selection,
             None,
         ),
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("select.same_extension"),
+            "Select Same Extension",
+            Category::Selection,
+            Some("Alt+Num +"),
+        ),
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("select.deselect_same_extension"),
+            "Deselect Same Extension",
+            Category::Selection,
+            Some("Alt+Num -"),
+        ),
         // `pane-operation-reconciliation` task 1.4: replaces the active
         // tab's marks with the surviving, verified sources of the one
         // previous completed-copy selection it remembers
-        // (`Workspace::restore_previous_selection`). No default chord yet —
-        // reachable via the palette/`Command::Execute` until a keymap slot
-        // is chosen; see `hotlist.add` above for the same "metadata exists,
-        // no binding yet" shape.
+        // (`Workspace::restore_previous_selection`). Bound to `Num /` in the
+        // default keymap (`tc-daily-ergonomics`).
         CommandMeta::new::<NoArgs>(
             CommandId::new("select.restore_previous"),
             "Restore Previous Selection",
             Category::Selection,
-            None,
+            Some("Num /"),
         ),
         // ------------------------------------------------------ file ops ---
         //
@@ -658,7 +674,7 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Category::File,
             Some("Alt+F5"),
         ),
-        CommandMeta::new::<NameArgs>(
+        CommandMeta::new::<FileCreateArgs>(
             CommandId::new("file.create"),
             "New File",
             Category::File,
@@ -1390,16 +1406,16 @@ mod tests {
         assert_eq!(meta.title, "New File");
         assert_eq!(meta.category, Category::File);
         assert_eq!(meta.default_binding, Some("Shift+F4"));
-        let name_args_schema =
-            schemars::gen::SchemaGenerator::default().into_root_schema_for::<NameArgs>();
+        let create_args_schema =
+            schemars::gen::SchemaGenerator::default().into_root_schema_for::<FileCreateArgs>();
         assert_eq!(
-            meta.args_schema, name_args_schema,
-            "file.create must require a NameArgs name field"
+            meta.args_schema, create_args_schema,
+            "file.create must use FileCreateArgs schema"
         );
         let rendered = serde_json::to_string(&meta.args_schema).expect("schema serializes");
         assert!(
-            rendered.contains("\"name\""),
-            "file.create's schema must mention its `name` field, got {rendered}"
+            rendered.contains("\"name\"") && rendered.contains("\"open_in_editor\""),
+            "file.create's schema must mention `name` and optional `open_in_editor`, got {rendered}"
         );
     }
 

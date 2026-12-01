@@ -80,6 +80,7 @@ describe("loadToolsSettings", () => {
     expect(loaded).toEqual({
       editor: "nvim",
       editorRules: [],
+      openCreatedFileInEditor: false,
       viewerMode: "hex",
       wrapF3: true,
       wrapQuickView: false,
@@ -317,7 +318,8 @@ describe("viewer wrap settings", () => {
     expect(source).toContain('for="tools-wrap-quick-view"');
     expect(source).toContain('id="tools-wrap-quick-view"');
     expect(source).toContain('data-testid="tools-wrap-quick-view"');
-    expect(source.match(/type="checkbox"/g)).toHaveLength(2);
+    expect(source).toContain('id="tools-open-created-file-in-editor"');
+    expect(source.match(/type="checkbox"/g)).toHaveLength(3);
     expect(source.indexOf('id="tools-wrap-f3"')).toBeLessThan(
       source.indexOf('id="tools-wrap-quick-view"'),
     );

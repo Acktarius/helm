@@ -78,6 +78,7 @@ fn update_settings(record_recent_searches: Option<bool>) -> Command {
         preset: None,
         editor: None,
         editor_rules: None,
+        open_created_file_in_editor: None,
         default_mode: None,
         wrap_f3: None,
         wrap_quick_view: None,

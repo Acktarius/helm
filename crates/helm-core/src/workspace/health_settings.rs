@@ -19,6 +19,7 @@ pub(super) fn merge(settings: &mut Settings, command: Command) -> Result<()> {
         quick_search,
         editor,
         editor_rules,
+        open_created_file_in_editor,
         default_mode,
         wrap_f3,
         wrap_quick_view,
@@ -83,6 +84,9 @@ pub(super) fn merge(settings: &mut Settings, command: Command) -> Result<()> {
     if let Some(rules) = editor_rules {
         settings.tools.editor_rules =
             crate::settings::validate_editor_rules(&rules).map_err(CoreError::from)?;
+    }
+    if let Some(open_created) = open_created_file_in_editor {
+        settings.tools.open_created_file_in_editor = open_created;
     }
     if let Some(default_mode) = default_mode {
         settings.viewer.default_mode =

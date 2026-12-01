@@ -18,7 +18,7 @@ helm-cli keymap list
 | Ctrl+P → Compare Directory Trees | Synchronize Dirs | Recursive comparison, row overrides, and explicit plan preview and approval |
 | F3 | View | Internal viewer |
 | F4 | Edit | External editor |
-| Shift+F4 | New file + edit | **Create empty file only** (no editor) |
+| Shift+F4 | New file + edit | Create empty file with optional **Open in editor** toggle (`tools.open_created_file_in_editor`, off by default) |
 | Ctrl+C / Ctrl+X / Ctrl+V | Copy / Cut / Paste | Desktop file clipboard; text fields keep text shortcuts |
 | Ctrl+F4 | Sort by extension | Sort by the Ext column |
 | F5 | Copy | Confirm Copy with an editable destination, initially the other pane; one item can receive a new name |
@@ -42,10 +42,13 @@ helm-cli keymap list
 | Shift+Up / Down / Home / End / PgUp / PgDn | Range select | Inclusive range from the keyboard anchor, added to existing Insert/Space marks as in TC |
 | Space | Select (+ dir size) | Select (+ async dir size) |
 | Num + / − / \* | Pattern select | Same |
+| Alt+Num + / − | Select / deselect same extension | Same (files only; skips folders and `..`) |
+| Num / | Restore selection | Restore previous selection |
 | Ctrl+A | Select all | Select all |
 | Alt+F7 | Find files | Find files (desktop: while the dialog is open, Alt+F7 hides it and the search keeps running; Alt+F7 again reopens the same search) |
 | Ctrl+M | Multi-rename | Multi-rename |
 | Ctrl+Left / Right | Other panel path | Open cursor dir in other pane |
+| Ctrl+= (`Ctrl+Equal`) | Target = Source | Open active pane's folder in inactive pane (focus stays) |
 | Ctrl+H | (often custom) | Toggle hidden files |
 | Alt+F5 | Pack | Pack to other pane |
 

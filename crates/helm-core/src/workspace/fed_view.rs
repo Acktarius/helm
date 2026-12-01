@@ -349,6 +349,72 @@ impl Workspace {
         });
     }
 
+    /// `select.same_extension` / `select.deselect_same_extension` on a fed
+    /// find-results tab: refuses when cursor is absent or on a directory hit,
+    /// otherwise adds/removes every regular file hit sharing the cursor's
+    /// extension.
+    pub(super) fn mark_fed_same_extension(&mut self, select: bool) -> crate::Result<()> {
+        let tab = self.active_tab().id();
+        let (target_ext, target_is_dir, target_path) = {
+            let view = self
+                .fed_view_of(tab)
+                .ok_or(crate::CoreError::NothingChosen)?;
+            if view.total() == 0 {
+                return Err(crate::CoreError::NothingChosen);
+            }
+            let hit_id = view.state.hit_id(view.cursor());
+            view.session
+                .with_hits(|hits| {
+                    let hit = hits.get(hit_id)?;
+                    let insensitive = self.vfs_provider().case_insensitive_names(&hit.path);
+                    let name = if insensitive {
+                        hit.display_name.to_lowercase()
+                    } else {
+                        hit.display_name.clone()
+                    };
+                    let ext = crate::listing::extension_of(name.as_bytes()).to_vec();
+                    Some((ext, hit.is_dir, hit.path.clone()))
+                })
+                .ok_or(crate::CoreError::NothingChosen)?
+        };
+        if target_is_dir {
+            return Err(helm_vfs::VfsError::IsADirectory {
+                path: target_path.display(),
+            }
+            .into());
+        }
+        let case_insensitive = self.vfs_provider().case_insensitive_names(&target_path);
+        self.update_fed_view(|state, session| {
+            let matching: Vec<usize> = session.with_hits(|hits| {
+                hits.iter()
+                    .enumerate()
+                    .filter(|(_, hit)| {
+                        if hit.is_dir {
+                            return false;
+                        }
+                        let candidate = if case_insensitive {
+                            hit.display_name.to_lowercase()
+                        } else {
+                            hit.display_name.clone()
+                        };
+                        crate::listing::extension_of(candidate.as_bytes()) == target_ext.as_slice()
+                    })
+                    .map(|(id, _)| id)
+                    .collect()
+            });
+            let mut selected = state.selected.clone();
+            for id in matching {
+                if select {
+                    selected.insert(id);
+                } else {
+                    selected.remove(&id);
+                }
+            }
+            state.set_selected(selected);
+        });
+        Ok(())
+    }
+
     /// `select.all` (`true`) / `select.invert` (`false`) on a fed tab.
     pub(super) fn mark_all_fed(&mut self, all: bool) {
         self.update_fed_view(|state, session| {

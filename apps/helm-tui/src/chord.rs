@@ -2,7 +2,7 @@
 //!
 //! Transcription only — resolution lives in core's keymap.
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyEventState, KeyModifiers};
 use helm_core::{Chord, Key, Modifiers};
 
 /// Translate `event` into a core chord, or `None` when it is not actionable.
@@ -20,7 +20,7 @@ pub fn chord_from_key(event: KeyEvent) -> Option<Chord> {
         return None;
     }
 
-    let key = map_key(event.code)?;
+    let key = map_key(event.code, event.state)?;
     let modifiers = map_modifiers(event.modifiers);
 
     if event.modifiers.contains(KeyModifiers::SHIFT) && shift_is_modifier(key) {
@@ -72,10 +72,20 @@ fn shift_is_modifier(key: Key) -> bool {
             | Key::NumAdd
             | Key::NumSub
             | Key::NumMul
+            | Key::NumDiv
     ) || matches!(key, Key::Char(c) if c.is_ascii_uppercase())
 }
 
-fn map_key(code: KeyCode) -> Option<Key> {
+fn map_key(code: KeyCode, state: KeyEventState) -> Option<Key> {
+    if state.contains(KeyEventState::KEYPAD) {
+        match code {
+            KeyCode::Char('+') => return Some(Key::NumAdd),
+            KeyCode::Char('-') => return Some(Key::NumSub),
+            KeyCode::Char('*') => return Some(Key::NumMul),
+            KeyCode::Char('/') => return Some(Key::NumDiv),
+            _ => {}
+        }
+    }
     match code {
         KeyCode::Char(c) => Some(Key::Char(c.to_ascii_uppercase())),
         KeyCode::Enter => Some(Key::Enter),

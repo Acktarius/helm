@@ -12,8 +12,10 @@ import { namePromptTitle } from "./namePrompt";
 
 export interface NamePromptProps {
   commandId: string;
-  onConfirm: (name: string) => void;
+  onConfirm: (name: string, openInEditor?: boolean) => void;
   onCancel: () => void;
+  /** Default state for the `file.create` "Open in editor" toggle. */
+  initialOpenInEditor?: boolean;
   /** Why `name` cannot be confirmed, shown inline; the dialog stays open. */
   validate?: (name: string) => string | null;
   missing?: { plan: MissingFolderPlan; submitted: boolean; result?: MissingFolderCreationResult; error?: string; onOperations?: (job?: number) => void };
@@ -31,6 +33,7 @@ function ParentTarget(props: { target: FavoriteTarget }) {
 
 export function NamePrompt(props: NamePromptProps) {
   const [value, setValue] = createSignal("");
+  const [openInEditor, setOpenInEditor] = createSignal(Boolean(props.initialOpenInEditor));
   const [problem, setProblem] = createSignal<string | null>(null);
   let inputRef: HTMLInputElement | undefined;
   let container: HTMLDivElement | undefined;
@@ -52,6 +55,10 @@ export function NamePrompt(props: NamePromptProps) {
     if (refusal != null) {
       setProblem(refusal);
       inputRef?.focus();
+      return;
+    }
+    if (props.commandId === "file.create") {
+      props.onConfirm(name, openInEditor());
       return;
     }
     props.onConfirm(name);
@@ -86,7 +93,7 @@ export function NamePrompt(props: NamePromptProps) {
       <header class="name-prompt__header">
         <h2 class="name-prompt__title">{props.missing ? "New folder" : namePromptTitle(props.commandId)}</h2>
       </header>
-      <Show when={props.missing} fallback={<label class="name-prompt__field">
+      <Show when={props.missing} fallback={<><label class="name-prompt__field">
         <span class="name-prompt__label">Name</span>
         <input
           ref={inputRef}
@@ -109,7 +116,18 @@ export function NamePrompt(props: NamePromptProps) {
             </span>
           )}
         </Show>
-      </label>}>{missing => <div class="name-prompt__missing">
+      </label>
+      <Show when={props.commandId === "file.create"}>
+        <label class="name-prompt__toggle">
+          <input
+            type="checkbox"
+            data-testid="name-prompt-open-in-editor"
+            checked={openInEditor()}
+            onChange={(e) => setOpenInEditor(e.currentTarget.checked)}
+          />
+          <span>Open in editor</span>
+        </label>
+      </Show></>}>{missing => <div class="name-prompt__missing">
         <p>Full path: <span>{displayPath(missing().plan.resolved.path)}</span></p>
         <p>Existing parent: <Show when={missing().plan.existing_ancestor}>{parent => <ParentTarget target={parent()} />}</Show></p>
         <p>Folders to create, in order:</p><ol><For each={missing().plan.missing}>{segment => <li><Segment segment={segment} /></li>}</For></ol>

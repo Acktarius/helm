@@ -62,8 +62,8 @@ pub use availability::{connection_availability, location_availability};
 pub use clock::{Clock, SystemClock, SystemWallClock, WallClock};
 pub use command::{
     phase2a_commands, CaseArg, Category, CommandId, CommandMeta, ConnectionsConnectArgs,
-    ConnectionsDeleteArgs, ConnectionsSaveArgs, CursorToArgs, FileEditArgs, FindCriteria,
-    FindJumpArgs, FindStartArgs, FindTargetArg, HotlistTargetArgs, JobIdArgs,
+    ConnectionsDeleteArgs, ConnectionsSaveArgs, CursorToArgs, FileCreateArgs, FileEditArgs,
+    FindCriteria, FindJumpArgs, FindStartArgs, FindTargetArg, HotlistTargetArgs, JobIdArgs,
     LocationsBrowseSharesArgs, LocationsConnectArgs, LocationsDisconnectArgs,
     LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs, LocationsOpenSmbAssistArgs,
     MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PaneSide, PatternArgs, Registry,

@@ -1529,16 +1529,22 @@ expression: rendered
     "id": "file.create",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
-      "description": "A single name — the new name for a rename, or the name of a directory to create.\n\nA *name*, deliberately not a path: `Shift+F6` renames in place and `F7` creates a directory beside the cursor, both relative to the tab the command was dispatched against. Accepting a path would let a keystroke write anywhere on the disk.",
+      "description": "Arguments for `file.create` (`Shift+F4`): the basename to create in the active folder plus an optional post-publish external editor launch override.\n\nWhen `open_in_editor` is omitted (`None`), core consults `tools.open_created_file_in_editor` (default `false`); explicit `true` or `false` overrides the setting for that invocation.",
       "properties": {
         "name": {
           "type": "string"
+        },
+        "open_in_editor": {
+          "type": [
+            "boolean",
+            "null"
+          ]
         }
       },
       "required": [
         "name"
       ],
-      "title": "NameArgs",
+      "title": "FileCreateArgs",
       "type": "object"
     },
     "binding_args_schema": null,
@@ -2241,7 +2247,7 @@ expression: rendered
           ]
         }
       },
-      "description": "`file.rename`'s public plain-data argument contract: the new name, plus the optional captured row identity a frontend holds while an inline editor is open.\n\nDeliberately **not** [`NameArgs`], even though the `name` field is identical: `NameArgs` is shared by `file.mkdir` / `file.pack` / `file.create`, and a rename-only edit intent has no business appearing in three other commands' public arg schemas. Same optional-field conventions as [`FileActivateArgs`] — `index` is the position in the rendered view, `generation`/`source_id` are the listing identity that position belongs to, and `pane`/`tab` say which column and tab captured it. `entry_token` is the opaque object token core mints onto the listing row (`Row::entry_token`) and [`Query::RenameTargetValidate`] re-derives for that row, checked under the same lock hold that resolves the row so a slot recycled between the frontend's own revalidation and this dispatch cannot be renamed in the captured object's place.\n\nOmitted identity keeps the historical meaning exactly: rename the entry under the cursor of the active tab. That is what `helm-cli`, the TUI and the Shift+F6 chord send, and it is why this type has to tolerate JSON `null` (see the hand-written `Deserialize` below) rather than inheriting `NameArgs`'s strict derive.",
+      "description": "`file.rename`'s public plain-data argument contract: the new name, plus the optional captured row identity a frontend holds while an inline editor is open.\n\nDeliberately **not** [`NameArgs`], even though the `name` field is identical: `NameArgs` is shared by `file.mkdir` / `file.pack`, and a rename-only edit intent has no business appearing in other commands' public arg schemas. Same optional-field conventions as [`FileActivateArgs`] — `index` is the position in the rendered view, `generation`/`source_id` are the listing identity that position belongs to, and `pane`/`tab` say which column and tab captured it. `entry_token` is the opaque object token core mints onto the listing row (`Row::entry_token`) and [`Query::RenameTargetValidate`] re-derives for that row, checked under the same lock hold that resolves the row so a slot recycled between the frontend's own revalidation and this dispatch cannot be renamed in the captured object's place.\n\nOmitted identity keeps the historical meaning exactly: rename the entry under the cursor of the active tab. That is what `helm-cli`, the TUI and the Shift+F6 chord send, and it is why this type has to tolerate JSON `null` (see the hand-written `Deserialize` below) rather than inheriting `NameArgs`'s strict derive.",
       "properties": {
         "entry_token": {
           "type": [
@@ -12523,6 +12529,19 @@ expression: rendered
     ]
   },
   {
+    "id": "nav.match_other_pane",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "binding_args_schema": null,
+    "bindings": [
+      "Ctrl+Equal"
+    ]
+  },
+  {
     "id": "nav.open_in_other_pane",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
@@ -12943,6 +12962,19 @@ expression: rendered
     "bindings": []
   },
   {
+    "id": "select.deselect_same_extension",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "binding_args_schema": null,
+    "bindings": [
+      "Alt+Num -"
+    ]
+  },
+  {
     "id": "select.invert",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
@@ -13165,7 +13197,22 @@ expression: rendered
       "type": "null"
     },
     "binding_args_schema": null,
-    "bindings": []
+    "bindings": [
+      "Num /"
+    ]
+  },
+  {
+    "id": "select.same_extension",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "binding_args_schema": null,
+    "bindings": [
+      "Alt+Num +"
+    ]
   },
   {
     "id": "select.toggle",

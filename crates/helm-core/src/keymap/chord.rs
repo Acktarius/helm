@@ -89,6 +89,8 @@ pub enum Key {
     NumSub,
     /// Numeric pad `*` (invert selection in the TC default map).
     NumMul,
+    /// Numeric pad `/` (restore previous selection in the TC default map).
+    NumDiv,
 }
 
 /// One key event: modifiers plus a key. The unit [`super::loader`] and
@@ -107,6 +109,9 @@ impl fmt::Display for Key {
             // The sequence separator cannot name a key, so `,` displays
             // under its name and round-trips through `parse_chord_sequence`.
             Key::Char(',') => write!(f, "Comma"),
+            // `=` displays under its named form (`Ctrl+Equal`) so default
+            // bindings and palette labels stay consistent and round-trip.
+            Key::Char('=') => write!(f, "Equal"),
             Key::Char(c) => write!(f, "{c}"),
             Key::Function(n) => write!(f, "F{n}"),
             Key::Tab => write!(f, "Tab"),
@@ -126,6 +131,7 @@ impl fmt::Display for Key {
             Key::NumAdd => write!(f, "Num +"),
             Key::NumSub => write!(f, "Num -"),
             Key::NumMul => write!(f, "Num *"),
+            Key::NumDiv => write!(f, "Num /"),
         }
     }
 }
@@ -189,7 +195,9 @@ fn parse_key(rest: &str) -> Option<Key> {
         "num +" => Key::NumAdd,
         "num -" => Key::NumSub,
         "num *" => Key::NumMul,
+        "num /" => Key::NumDiv,
         "comma" => Key::Char(','),
+        "equal" => Key::Char('='),
         _ => {
             if let Some(n) = parse_function_key(&lower) {
                 Key::Function(n)
@@ -489,6 +497,8 @@ mod tests {
                 Just(Key::NumAdd),
                 Just(Key::NumSub),
                 Just(Key::NumMul),
+                Just(Key::NumDiv),
+                Just(Key::Char('=')),
                 (1u8..=12).prop_map(Key::Function),
                 (b'A'..=b'Z').prop_map(|b| Key::Char(b as char)),
                 (b'0'..=b'9').prop_map(|b| Key::Char(b as char)),

@@ -53,6 +53,7 @@ const CONTRACT_CONTROLS: readonly {
   { id: "keymap.quick_search", section: "keymap", label: "Find filenames by typing" },
   { id: "keymap.commands", section: "keymap", label: "Filter commands" },
   { id: "tools.editor", section: "tools", label: "External editor command" },
+  { id: "tools.open-created-file-in-editor", section: "tools", label: "Open created file in editor" },
   { id: "tools.viewer-mode", section: "tools", label: "Viewer default mode" },
   { id: "tools.wrap-f3", section: "tools", label: "F3 Wrap" },
   { id: "tools.wrap-quick-view", section: "tools", label: "Quick View Wrap" },

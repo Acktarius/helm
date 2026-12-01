@@ -112,14 +112,15 @@ use crate::command::{
     phase2a_commands, ClipboardCaptureArgs, ClipboardOfferLostArgs, CommandId,
     ConnectionsConnectArgs, ConnectionsCreateArgs, ConnectionsDeleteArgs, ConnectionsForgetArgs,
     ConnectionsRenameArgs, ConnectionsSaveArgs, ConnectionsUpdateArgs, CursorToArgs,
-    DeletePermanentArgs, FileActivateArgs, FileEditArgs, FileOpenSystemArgs, FindCloseResultsArgs,
-    FindJumpArgs, FindStartArgs, JobIdArgs, LocationsConnectArgs, LocationsDisconnectArgs,
-    LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs, LocationsOpenSmbAssistArgs,
-    MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs, Registry, RenameArgs,
-    SelectContextPrepareArgs, SelectContextValidateArgs, SelectRangeMoveArgs, SelectRangePageArgs,
-    SelectRangeToArgs, SelectToggleAtArgs, SortArgs, TabActivateArgs, TabCloseArgs, TabLockArgs,
-    TransferArgs, TrashArgs, ViewGotoArgs, ViewGotoLineArgs, ViewModeArg, ViewOpenArgs,
-    ViewSearchArgs, ViewSearchNavigateArgs, ViewSetModeArgs, ViewTarget, ViewTargetArgs,
+    DeletePermanentArgs, FileActivateArgs, FileCreateArgs, FileEditArgs, FileOpenSystemArgs,
+    FindCloseResultsArgs, FindJumpArgs, FindStartArgs, JobIdArgs, LocationsConnectArgs,
+    LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs,
+    LocationsOpenSmbAssistArgs, MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs,
+    Registry, RenameArgs, SelectContextPrepareArgs, SelectContextValidateArgs, SelectRangeMoveArgs,
+    SelectRangePageArgs, SelectRangeToArgs, SelectToggleAtArgs, SortArgs, TabActivateArgs,
+    TabCloseArgs, TabLockArgs, TransferArgs, TrashArgs, ViewGotoArgs, ViewGotoLineArgs,
+    ViewModeArg, ViewOpenArgs, ViewSearchArgs, ViewSearchNavigateArgs, ViewSetModeArgs, ViewTarget,
+    ViewTargetArgs,
 };
 use crate::connections::{ConnectionKind, SavedAuth, SavedConnection};
 use crate::error::{ConfirmationSubject, CoreError, Result, LARGE_TRASH_TARGETS};
@@ -368,16 +369,9 @@ fn attach_file_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
             destination,
         })
     })?;
-    registry.attach_handler::<NameArgs, _>(
+    registry.attach_handler::<FileCreateArgs, _>(
         CommandId::new("file.create"),
-        |ws, args: NameArgs| {
-            let mut path = ws.active_tab_path()?;
-            path.push(VfsName::from(args.name.as_str()));
-            ws.submit_job_with_policy(
-                helm_ops::JobRequest::CreateFile { path },
-                helm_ops::ConflictPolicy::Fail,
-            )
-        },
+        |ws, args: FileCreateArgs| ws.create_file(&args),
     )?;
     registry.attach_handler::<JobIdArgs, _>(
         CommandId::new("queue.resume_recovered"),
@@ -428,6 +422,10 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
         CommandId::new("nav.open_in_other_pane"),
         |ws, args: PaneArgs| ws.open_in_other_pane(args.pane),
     )?;
+    registry
+        .attach_handler::<NoArgs, _>(CommandId::new("nav.match_other_pane"), |ws, NoArgs| {
+            ws.match_other_pane()
+        })?;
     registry.attach_handler::<PatternArgs, _>(
         CommandId::new("nav.quick_filter"),
         |ws, args: PatternArgs| ws.quick_filter(&args.pattern),
@@ -707,6 +705,14 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     registry.attach_handler::<NoArgs, _>(CommandId::new("select.clear"), |ws, NoArgs| {
         ws.clear_selection()
     })?;
+    registry
+        .attach_handler::<NoArgs, _>(CommandId::new("select.same_extension"), |ws, NoArgs| {
+            ws.select_same_extension()
+        })?;
+    registry.attach_handler::<NoArgs, _>(
+        CommandId::new("select.deselect_same_extension"),
+        |ws, NoArgs| ws.deselect_same_extension(),
+    )?;
     registry
         .attach_handler::<NoArgs, _>(CommandId::new("select.restore_previous"), |ws, NoArgs| {
             ws.restore_previous_selection()
@@ -1891,6 +1897,7 @@ impl Workspace {
         preset: Option<String>,
         editor: Option<String>,
         editor_rules: Option<Vec<helm_api::EditorRuleSnapshot>>,
+        open_created_file_in_editor: Option<bool>,
         default_mode: Option<String>,
         wrap_f3: Option<bool>,
         wrap_quick_view: Option<bool>,
@@ -1931,6 +1938,7 @@ impl Workspace {
             preset,
             editor,
             editor_rules,
+            open_created_file_in_editor,
             default_mode,
             wrap_f3,
             wrap_quick_view,
@@ -2025,6 +2033,7 @@ impl Workspace {
         self.update_settings(
             None,
             Some(current.next().as_str().to_owned()),
+            None,
             None,
             None,
             None,

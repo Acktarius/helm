@@ -1037,6 +1037,9 @@ pub enum Command {
         /// `[[tools.editor_rules]]` — ordered per-extension F4 editor overrides.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         editor_rules: Option<Vec<EditorRuleSnapshot>>,
+        /// `[tools] open_created_file_in_editor` — launch external editor after `file.create`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        open_created_file_in_editor: Option<bool>,
         /// `[viewer] default_mode` — `auto | text | hex`. `String`, not
         /// [`ViewerDefaultMode`] — see `preset`'s doc comment.
         #[serde(default)]
@@ -5041,6 +5044,16 @@ pub struct PaneSnapshot {
     pub active_tab: TabId,
 }
 
+/// Non-fatal post-create editor notice surfaced on [`WorkspaceSnapshot`].
+///
+/// Monotonic `seq` lets frontends display each notice once without losing it
+/// across polling queries (ADR-0004).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct EditorNoticeSnapshot {
+    pub seq: u64,
+    pub error: ApiError,
+}
+
 /// The workspace's whole pane/tab structure — answers [`Query::Workspace`].
 ///
 /// Bounded by tab count, never by directory size (ADR-0002): however large
@@ -5056,6 +5069,11 @@ pub struct WorkspaceSnapshot {
     pub quick_view_enabled: bool,
     pub left: PaneSnapshot,
     pub right: PaneSnapshot,
+    /// Most recent non-fatal post-create editor notice (e.g.
+    /// [`ApiErrorKind::EditorPathUnsupported`] when `file.create` with
+    /// `open_in_editor` succeeded on a non-local provider).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editor_notice: Option<EditorNoticeSnapshot>,
 }
 
 /// One registered command's wire-facing summary — answers part of
@@ -6497,6 +6515,10 @@ pub struct ToolsSettingsSnapshot {
     /// Ordered per-extension overrides evaluated before the default `editor`.
     #[serde(default)]
     pub editor_rules: Vec<EditorRuleSnapshot>,
+    /// Launch the resolved F4 external editor automatically after `file.create`
+    /// publishes cleanly (default `false`).
+    #[serde(default)]
+    pub open_created_file_in_editor: bool,
 }
 
 /// Which configuration layer supplied a resolved external editor command.
@@ -8039,6 +8061,7 @@ mod tests {
         let snapshot = WorkspaceSnapshot {
             active_side: PaneSide::Left,
             quick_view_enabled: false,
+            editor_notice: None,
             left: PaneSnapshot {
                 side: PaneSide::Left,
                 tabs: vec![TabSnapshot {
@@ -9040,6 +9063,7 @@ quick_search: None,
             query_result_workspace: QueryResult::Workspace(WorkspaceSnapshot {
                 active_side: PaneSide::Left,
                 quick_view_enabled: false,
+                editor_notice: None,
                 left: PaneSnapshot {
                     side: PaneSide::Left,
                     tabs: vec![TabSnapshot {
@@ -9374,6 +9398,7 @@ quick_search: Default::default(),
                 tools: ToolsSettingsSnapshot {
                     editor: "nvim".into(),
                     editor_rules: Vec::new(),
+                    open_created_file_in_editor: false,
                 },
                 viewer: ViewerSettingsSnapshot {
                     default_mode: ViewerDefaultMode::Hex,
@@ -10250,6 +10275,7 @@ quick_search: None,
                 preset: None,
                 editor: None,
                 editor_rules: None,
+                open_created_file_in_editor: None,
                 default_mode: None,
                 wrap_f3: None,
                 wrap_quick_view: None,
@@ -10285,6 +10311,7 @@ quick_search: None,
             preset: None,
             editor: None,
             editor_rules: None,
+            open_created_file_in_editor: None,
             default_mode: None,
             wrap_f3: None,
             wrap_quick_view: None,
@@ -10367,6 +10394,7 @@ quick_search: None,
             preset: Some("vanilla-tc".into()),
             editor: Some("nvim".into()),
             editor_rules: None,
+            open_created_file_in_editor: None,
             default_mode: Some("hex".into()),
             wrap_f3: None,
             wrap_quick_view: None,
@@ -10524,6 +10552,7 @@ quick_search: None,
             preset: None,
             editor: None,
             editor_rules: None,
+            open_created_file_in_editor: None,
             default_mode: None,
             wrap_f3: None,
             wrap_quick_view: None,
@@ -10615,6 +10644,7 @@ quick_search: None,
             tools: ToolsSettingsSnapshot {
                 editor: String::new(),
                 editor_rules: Vec::new(),
+                open_created_file_in_editor: false,
             },
             viewer: ViewerSettingsSnapshot {
                 default_mode: ViewerDefaultMode::Auto,
@@ -10644,6 +10674,26 @@ quick_search: None,
         );
         let round_tripped: QueryResult = serde_json::from_value(value).expect("deserialize");
         assert_eq!(round_tripped, result);
+    }
+
+    #[test]
+    fn open_created_file_in_editor_is_additive_on_settings_snapshot_and_update() {
+        // Omitted on legacy JSON payloads deserializes as false / None.
+        let legacy_tools: ToolsSettingsSnapshot =
+            serde_json::from_str(r#"{"editor":"vim"}"#).expect("legacy ToolsSettingsSnapshot");
+        assert!(!legacy_tools.open_created_file_in_editor);
+
+        let update_true: Command =
+            serde_json::from_str(r#"{"UpdateSettings":{"open_created_file_in_editor":true}}"#)
+                .expect("UpdateSettings with open_created_file_in_editor");
+        let Command::UpdateSettings {
+            open_created_file_in_editor,
+            ..
+        } = update_true
+        else {
+            unreachable!("just deserialized UpdateSettings");
+        };
+        assert_eq!(open_created_file_in_editor, Some(true));
     }
 
     /// Phase-7 task 1.3: `SettingsSnapshot` mirrors task 1.1's core schema —
@@ -10677,6 +10727,7 @@ quick_search: None,
             tools: ToolsSettingsSnapshot {
                 editor: "nvim".into(),
                 editor_rules: Vec::new(),
+                open_created_file_in_editor: false,
             },
             viewer: ViewerSettingsSnapshot {
                 default_mode: ViewerDefaultMode::Hex,

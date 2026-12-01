@@ -738,6 +738,7 @@ fn handle_command_core(
             preset,
             editor,
             editor_rules,
+            open_created_file_in_editor,
             default_mode,
             wrap_f3,
             wrap_quick_view,
@@ -770,6 +771,7 @@ fn handle_command_core(
                 preset,
                 editor,
                 editor_rules,
+                open_created_file_in_editor,
                 default_mode,
                 wrap_f3,
                 wrap_quick_view,
@@ -1286,7 +1288,9 @@ fn handle_query_core(
             Ok(QueryResult::Workspace(workspace_snapshot(workspace)))
         }
         Query::Jobs => {
-            let engine = engine(workspace.ok_or(CoreError::NoWorkspace)?)?;
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            workspace.reconcile_pending_create_edits();
+            let engine = engine(workspace)?;
             Ok(QueryResult::Jobs(
                 engine.jobs().iter().map(to_api_job_info).collect(),
             ))
@@ -1296,7 +1300,9 @@ fn handle_query_core(
             Ok(QueryResult::Undo(to_api_undo_info(engine.undo_status())))
         }
         Query::Job { job } => {
-            let engine = engine(workspace.ok_or(CoreError::NoWorkspace)?)?;
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            workspace.reconcile_pending_create_edits();
+            let engine = engine(workspace)?;
             // `None` is a successful answer, not an error: the result variant
             // is an `Option` precisely so a frontend polling a job it has just
             // cancelled — or one from a queue a restart did not recover — can
@@ -2195,6 +2201,7 @@ fn to_api_settings_snapshot(settings: &crate::Settings) -> helm_api::SettingsSna
                     editor: rule.editor.clone(),
                 })
                 .collect(),
+            open_created_file_in_editor: settings.tools.open_created_file_in_editor,
         },
         viewer: helm_api::ViewerSettingsSnapshot {
             default_mode: to_api_viewer_default_mode(settings.viewer.default_mode),
@@ -2455,6 +2462,7 @@ fn workspace_snapshot(workspace: &Workspace) -> WorkspaceSnapshot {
         quick_view_enabled: workspace.quick_view_enabled(),
         left: pane_snapshot(workspace, workspace.column(PaneSide::Left), find_total),
         right: pane_snapshot(workspace, workspace.column(PaneSide::Right), find_total),
+        editor_notice: workspace.last_create_editor_notice().cloned(),
     }
 }
 
@@ -7837,6 +7845,7 @@ mod dispatch_tests {
             preset: None,
             editor: None,
             editor_rules: None,
+            open_created_file_in_editor: None,
             default_mode: None,
             wrap_f3: None,
             wrap_quick_view: None,
@@ -7930,6 +7939,7 @@ mod dispatch_tests {
             tools: helm_api::ToolsSettingsSnapshot {
                 editor: editor.to_owned(),
                 editor_rules: Vec::new(),
+                open_created_file_in_editor: false,
             },
             viewer: helm_api::ViewerSettingsSnapshot {
                 default_mode,
@@ -8151,6 +8161,7 @@ mod dispatch_tests {
                 preset: None,
                 editor: None,
                 editor_rules: None,
+                open_created_file_in_editor: None,
                 default_mode: None,
                 wrap_f3: None,
                 wrap_quick_view: None,
@@ -8257,6 +8268,7 @@ mod dispatch_tests {
                 preset: Some("vanilla-tc".into()),
                 editor: Some("nvim".into()),
                 editor_rules: None,
+                open_created_file_in_editor: None,
                 default_mode: Some("hex".into()),
                 wrap_f3: None,
                 wrap_quick_view: None,
@@ -8356,6 +8368,7 @@ mod dispatch_tests {
                 preset: None,
                 editor: None,
                 editor_rules: None,
+                open_created_file_in_editor: None,
                 default_mode: None,
                 wrap_f3: None,
                 wrap_quick_view: Some(true),
@@ -8406,6 +8419,7 @@ mod dispatch_tests {
                 preset: None,
                 editor: None,
                 editor_rules: None,
+                open_created_file_in_editor: None,
                 default_mode: None,
                 wrap_f3: Some(false),
                 wrap_quick_view: Some(false),
@@ -8478,6 +8492,7 @@ mod dispatch_tests {
                 preset: None,
                 editor: None,
                 editor_rules: None,
+                open_created_file_in_editor: None,
                 default_mode: None,
                 wrap_f3: None,
                 wrap_quick_view: None,
@@ -8531,6 +8546,7 @@ mod dispatch_tests {
                 preset: None,
                 editor: None,
                 editor_rules: None,
+                open_created_file_in_editor: None,
                 default_mode: None,
                 wrap_f3: None,
                 wrap_quick_view: None,
@@ -8605,6 +8621,7 @@ mod dispatch_tests {
                 preset: None,
                 editor: Some("nvim".into()),
                 editor_rules: None,
+                open_created_file_in_editor: None,
                 default_mode: None,
                 wrap_f3: None,
                 wrap_quick_view: None,
@@ -8664,6 +8681,7 @@ mod dispatch_tests {
                     preset: Some("emacs".into()),
                     editor: None,
                     editor_rules: None,
+                    open_created_file_in_editor: None,
                     default_mode: None,
                     wrap_f3: None,
                     wrap_quick_view: None,
@@ -8700,6 +8718,7 @@ mod dispatch_tests {
                     preset: None,
                     editor: None,
                     editor_rules: None,
+                    open_created_file_in_editor: None,
                     default_mode: Some("image".into()),
                     wrap_f3: None,
                     wrap_quick_view: None,
@@ -8736,6 +8755,7 @@ mod dispatch_tests {
                     preset: None,
                     editor: None,
                     editor_rules: None,
+                    open_created_file_in_editor: None,
                     default_mode: None,
                     wrap_f3: None,
                     wrap_quick_view: None,
@@ -8772,6 +8792,7 @@ mod dispatch_tests {
                     preset: None,
                     editor: None,
                     editor_rules: None,
+                    open_created_file_in_editor: None,
                     default_mode: None,
                     wrap_f3: None,
                     wrap_quick_view: None,

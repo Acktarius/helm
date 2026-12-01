@@ -24,6 +24,7 @@ import { clampChoiceIndex, segmentedKeyAction, type SettingChoiceController } fr
 import {
   createEditorController,
   createF3WrapController,
+  createOpenCreatedFileInEditorController,
   createQuickViewWrapController,
   createViewerModeController,
   editorStatus,
@@ -68,6 +69,7 @@ export function ToolsSection() {
   const [ruleExtensionsDraft, setRuleExtensionsDraft] = createSignal("");
   const [ruleEditorDraft, setRuleEditorDraft] = createSignal("");
   const [viewerHighlight, setViewerHighlight] = createSignal(0);
+  const [openCreatedFileInEditor, setOpenCreatedFileInEditor] = createSignal(false);
   const [wrapF3, setWrapF3] = createSignal(false);
   const [wrapQuickView, setWrapQuickView] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
@@ -110,6 +112,11 @@ export function ToolsSection() {
     onError: setError,
   });
 
+  const openCreatedInEditor = createOpenCreatedFileInEditorController({
+    onValueChange: setOpenCreatedFileInEditor,
+    onError: setError,
+  });
+
   const viewer = createViewerModeController({
     onHighlightChange: setViewerHighlight,
     onApplied: () => {},
@@ -134,6 +141,7 @@ export function ToolsSection() {
       .then((settings) => {
         editor.initialize(settings.editor);
         setEditorRules(settings.editorRules);
+        openCreatedInEditor.initialize(settings.openCreatedFileInEditor);
         viewer.initialize(settings.viewerMode);
         f3Wrap.initialize(settings.wrapF3);
         quickViewWrap.initialize(settings.wrapQuickView);
@@ -438,6 +446,27 @@ export function ToolsSection() {
             </button>
           </form>
         </details>
+
+        <div class="appearance-choice settings-row">
+          <div class="appearance-choice__copy">
+            <label class="appearance-choice__label" for="tools-open-created-file-in-editor">
+              Open created file in editor
+            </label>
+            <p class="appearance-choice__help" id="tools-open-created-file-in-editor-help">
+              Default for New file (Shift+F4): launch the F4 editor after creating a local file.
+            </p>
+          </div>
+          <input
+            id="tools-open-created-file-in-editor"
+            class="settings-switch"
+            type="checkbox"
+            data-testid="tools-open-created-file-in-editor"
+            data-setting-id="tools.open-created-file-in-editor"
+            aria-describedby="tools-open-created-file-in-editor-help"
+            checked={openCreatedFileInEditor()}
+            onChange={(event) => void openCreatedInEditor.set(event.currentTarget.checked)}
+          />
+        </div>
 
         <hr class="settings-overlay__divider" />
 

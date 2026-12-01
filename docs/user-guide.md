@@ -70,9 +70,10 @@ a shell for an empty shebang, and does not concatenate a command string. Success
 means the OS accepted the handoff, not that a window appeared.
 
 **Ctrl+T** / **Ctrl+W** open and close tabs. **Ctrl+U** swaps panes.
-**Ctrl+Left** / **Ctrl+Right** open the directory under the cursor in the other
-pane. **Alt+F1** / **Alt+F2** open the locations / drive menu for the left /
-right pane. Each tab keeps the sort order you choose as you navigate between
+**Ctrl+=** (`Ctrl+Equal`) opens the active pane's folder in the inactive pane
+without changing focus. **Ctrl+Left** / **Ctrl+Right** open the directory under
+the cursor in the other pane. **Alt+F1** / **Alt+F2** open the locations / drive
+menu for the left / right pane. Each tab keeps the sort order you choose as you navigate between
 folders. **Ctrl+R** refreshes the active pane and keeps its current sort order.
 **Ctrl+D** opens Favorites & folders (Total Commander's directory hotlist).
 Search saved places, recent folders and open
@@ -994,9 +995,12 @@ taller. The same setting is available through
 
 Selection works like Total Commander: **Insert** toggles and advances; **Space**
 toggles (and on a directory, starts a size calculation); **Num+/−/\*** and
-**Ctrl+A** for pattern select / deselect / invert / select all. On desktop,
-**Num+** and **Num−** open a pattern field prefilled with the last pattern (or
-`*.*`); **Up**/**Down** in the field recall this session's recent patterns.
+**Ctrl+A** for pattern select / deselect / invert / select all; **Alt+Num+** /
+**Alt+Num−** to select or deselect all files sharing the cursor's extension
+(`Ext` column rule; directories and `..` are never marked); and **Num/** to
+restore the previous selection. On desktop, **Num+** and **Num−** open a pattern
+field prefilled with the last pattern (or `*.*`); **Up**/**Down** in the field
+recall this session's recent patterns.
 
 | Chord | Action |
 | ----- | ------ |
@@ -1007,7 +1011,7 @@ toggles (and on a directory, starts a size calculation); **Num+/−/\*** and
 | **F7** | New directory |
 | **F8** / **Delete** | Send to OS trash (desktop asks for confirmation by default) |
 | **Shift+Delete** | Permanent delete (desktop asks for confirmation by default) |
-| **Shift+F4** | Create a new empty file (create-only; does not open an editor) |
+| **Shift+F4** | Create a new empty file, with an optional **Open in editor** toggle (default controlled by Settings → Tools → **Open created file in editor**, off by default; launches the F4 editor only after a local file is created) |
 | **F4** | Open in your external editor (Settings → Tools, `VISUAL`, `EDITOR`, then Windows `notepad.exe`, macOS `open -e`, or Linux `xdg-open`) |
 | **Alt+F5** | Pack selection into a zip/tar/tar.gz in the other pane (desktop asks for the archive name and format) |
 | **Ctrl+Z** | Undo the latest safely reversible file job, regardless of pane focus |
@@ -1810,8 +1814,9 @@ helm-cli keymap list --query copy
 Presets include Helm’s default TC-friendly map and a vanilla-TC overlay. Bindings
 are data — rebind anything you need.
 
-Settings → Tools stores **F3 Wrap** and **Quick View Wrap** separately. The
-same values are scriptable as `viewer.wrap_f3` and
+Settings → Tools stores **Open created file in editor** (default for Shift+F4,
+scriptable as `tools.open_created_file_in_editor`), **F3 Wrap**, and **Quick
+View Wrap** separately. The wrap values are scriptable as `viewer.wrap_f3` and
 `viewer.wrap_quick_view` through `helm-cli settings set`.
 
 ## Honest limits (MVP)

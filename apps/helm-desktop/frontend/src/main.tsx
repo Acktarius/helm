@@ -96,6 +96,7 @@ import { recordPattern } from "./overlays/patternPrompt";
 import { TransferRequestDialog } from "./keys/TransferRequestDialog";
 import {
   argumentPromptKind,
+  confirmedFileCreateArgs,
   confirmedNameArgs,
   newFolderPathProblem,
   requiresInlineRename,
@@ -1035,6 +1036,20 @@ function App(props: AppProps) {
   // `file.rename` never lands here — its name comes from the row's inline
   // editor (`paneRenameDraft.ts`), reached through `onNeedsRename` below.
   const [namePromptId, setNamePromptId] = createSignal<string | null>(null);
+  const [createOpenInEditorDefault, setCreateOpenInEditorDefault] = createSignal(false);
+  let lastSeenEditorNoticeSeq = 0;
+  createEffect(() => {
+    const ws = workspace.error == null ? workspace() : undefined;
+    const notice = ws?.editor_notice;
+    if (notice != null && notice.seq > lastSeenEditorNoticeSeq) {
+      lastSeenEditorNoticeSeq = notice.seq;
+      setMessage(
+        notice.error.action
+          ? `${notice.error.reason} ${notice.error.action}`
+          : notice.error.reason,
+      );
+    }
+  });
   /** Prefill for the Pack dialog, captured when it opens. */
   const [packPromptDefaults, setPackPromptDefaults] = createSignal<{ name: string; destination: string | null }>({ name: "archive.zip", destination: null });
   /**
@@ -3291,6 +3306,14 @@ function App(props: AppProps) {
    */
   async function openArgumentPrompt(id: string) {
     if (argumentPromptKind(id) === "pack") setPackPromptDefaults(await packPromptDefaultsNow());
+    if (id === "file.create") {
+      try {
+        const settings = await loadSettingsSnapshot();
+        setCreateOpenInEditorDefault(Boolean(settings.tools.open_created_file_in_editor));
+      } catch {
+        setCreateOpenInEditorDefault(false);
+      }
+    }
     setNamePromptId(id);
   }
 
@@ -3320,11 +3343,13 @@ function App(props: AppProps) {
     };
   }
 
-  async function submitNamedCommand(commandId: string, rawName: string) {
+  async function submitNamedCommand(commandId: string, rawName: string, openInEditor?: boolean) {
     // The dialogs hand over a validated value; only its argument field differs.
     const args = argumentPromptKind(commandId) === "pattern"
       ? (rawName.length > 0 ? { pattern: rawName } : null)
-      : confirmedNameArgs(rawName);
+      : commandId === "file.create"
+        ? confirmedFileCreateArgs(rawName, openInEditor)
+        : confirmedNameArgs(rawName);
     if (args == null) {
       return;
     }
@@ -5012,7 +5037,7 @@ function App(props: AppProps) {
       await clipboard.run("file.clipboard_paste", null, action.destination);
     } else if (action.kind === "name") {
       folderNamePrompt = { id: action.id, token: action.token };
-      setNamePromptId(action.id);
+      await openArgumentPrompt(action.id);
     } else if (action.kind === "properties") {
       await propertiesRouter.routeFolder(action.folder);
     } else {
@@ -5894,9 +5919,10 @@ function App(props: AppProps) {
             fallback={
               <NamePrompt
                 commandId={id()}
+                initialOpenInEditor={id() === "file.create" ? createOpenInEditorDefault() : undefined}
                 validate={id() === "file.mkdir" ? newFolderPathProblem : undefined}
-                onConfirm={(name) => {
-                  void submitNamedCommand(id(), name);
+                onConfirm={(name, openInEditor) => {
+                  void submitNamedCommand(id(), name, openInEditor);
                 }}
                 onCancel={() => {
                   folderNamePrompt = null;

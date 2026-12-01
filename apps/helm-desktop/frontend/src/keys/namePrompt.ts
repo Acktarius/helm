@@ -74,6 +74,21 @@ export function confirmedNameArgs(raw: string): { name: string } | null {
 }
 
 /**
+ * Build `file.create` `Execute` args from a prompted name plus the optional
+ * per-prompt "Open in editor" toggle. Empty / whitespace-only → null.
+ */
+export function confirmedFileCreateArgs(
+  raw: string,
+  openInEditor?: boolean,
+): { name: string; open_in_editor?: boolean } | null {
+  const base = confirmedNameArgs(raw);
+  if (base == null) {
+    return null;
+  }
+  return openInEditor === undefined ? base : { name: base.name, open_in_editor: openInEditor };
+}
+
+/**
  * Why `file.mkdir` would refuse `raw` (UX-12), or `null` when it can create
  * it. Mirrors core's `new_folder_segments` so the New folder dialog can say so
  * inline and stay open instead of closing on a refusal: a folder name or a

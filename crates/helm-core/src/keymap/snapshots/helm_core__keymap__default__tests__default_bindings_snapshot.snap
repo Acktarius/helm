@@ -31,6 +31,7 @@ nav.enter -> Ctrl+PgDn
 nav.history_back -> Alt+Left
 nav.history_forward -> Alt+Right
 nav.history_list -> Alt+Down
+nav.match_other_pane -> Ctrl+Equal
 nav.open_in_other_pane -> Ctrl+Left {"pane":"left"}
 nav.open_in_other_pane -> Ctrl+Right {"pane":"right"}
 nav.parent -> Backspace
@@ -45,6 +46,7 @@ panel.swap -> Ctrl+U
 panel.switch -> Tab
 panel.toggle_hidden -> Ctrl+H
 select.all -> Ctrl+A
+select.deselect_same_extension -> Alt+Num -
 select.invert -> Num *
 select.pattern -> Num +
 select.pattern_deselect -> Num -
@@ -60,6 +62,8 @@ select.range_page_up -> Ctrl+Shift+PgUp {"additive":true}
 select.range_page_up -> Shift+PgUp {"additive":true}
 select.range_up -> Ctrl+Shift+Up {"additive":true}
 select.range_up -> Shift+Up {"additive":true}
+select.restore_previous -> Num /
+select.same_extension -> Alt+Num +
 select.toggle -> Insert
 select.toggle_size -> Space
 shell.open_terminal -> F9

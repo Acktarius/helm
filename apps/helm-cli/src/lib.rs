@@ -1365,6 +1365,9 @@ Stdin grammar:
   exec <command-id>
   exec <command-id> <JSON argument object>
   compare-dirs [JSON argument object]   # mark unique and newer files in both loaded panes
+  match-other-pane                      # open active pane route in inactive pane (Ctrl+Equal)
+  select-same-extension                 # add regular files matching cursor extension (Alt+Num +)
+  deselect-same-extension               # remove regular files matching cursor extension (Alt+Num -)
   exec-nowait <command-id> [<JSON argument object>]
   exec-refused <command-id> [<JSON argument object>]   # must be refused; prints a refused: record and continues
   input-add <JSON HotlistAddArgs>   # entered template text: core canonical target + undefined warnings BEFORE Save
@@ -1631,12 +1634,16 @@ poll query group-status or cancel with folders.cancel using that same intent."
     },
     /// Create one empty file. The parent must already exist.
     ///
-    /// Named `new-file` (not `touch`): this refuses an occupied path under Fail
-    /// rather than updating timestamps or replacing content.
-    #[command(name = "new-file")]
+    /// Named `new-file` (with `create` alias, not `touch`): this refuses an
+    /// occupied path under Fail rather than updating timestamps or replacing
+    /// content.
+    #[command(name = "new-file", visible_alias = "create")]
     NewFile {
         /// File to create (zero bytes). Must not already exist.
         path: PathBuf,
+        /// Launch the resolved F4 external editor after clean local creation.
+        #[arg(long)]
+        open_editor: bool,
         #[command(flatten)]
         queue: QueueArgs,
     },
@@ -2565,8 +2572,12 @@ fn run_main_inner() -> Result<(), CliError> {
             print!("{out}");
             Ok(())
         }
-        Commands::NewFile { path, queue } => {
-            let out = run_new_file_queued(&path, queue.options())?;
+        Commands::NewFile {
+            path,
+            open_editor,
+            queue,
+        } => {
+            let out = run_new_file_queued_with_open_editor(&path, open_editor, queue.options())?;
             print!("{out}");
             Ok(())
         }
@@ -5727,12 +5738,22 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
             }
             Ok(Directive::FlushSession)
         }
-        "exec" | "exec-nowait" | "exec-refused" | "compare-dirs" => {
-            let (id, json_text) = if keyword == "compare-dirs" {
-                ("panel.compare_dirs", rest)
-            } else {
-                let mut it = rest.splitn(2, char::is_whitespace);
-                (it.next().unwrap_or("").trim(), it.next().unwrap_or("").trim())
+        "exec"
+        | "exec-nowait"
+        | "exec-refused"
+        | "compare-dirs"
+        | "match-other-pane"
+        | "select-same-extension"
+        | "deselect-same-extension" => {
+            let (id, json_text) = match keyword {
+                "compare-dirs" => ("panel.compare_dirs", rest),
+                "match-other-pane" => ("nav.match_other_pane", rest),
+                "select-same-extension" => ("select.same_extension", rest),
+                "deselect-same-extension" => ("select.deselect_same_extension", rest),
+                _ => {
+                    let mut it = rest.splitn(2, char::is_whitespace);
+                    (it.next().unwrap_or("").trim(), it.next().unwrap_or("").trim())
+                }
             };
             if id.is_empty() {
                 return Err(CliError::Msg(format!(
@@ -5952,7 +5973,7 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
             }
         }
         other => Err(CliError::Msg(format!(
-            "unknown directive `{other}` (expected `command`, `command-nowait`, `command-refused`, `query-api`, `wait-file-tool`, `exec`, `exec-nowait`, `exec-refused`, `compare-dirs`, `navigate`, `wait`, `flush-session`, or `query`): {line:?}"
+            "unknown directive `{other}` (expected `command`, `command-nowait`, `command-refused`, `query-api`, `wait-file-tool`, `exec`, `exec-nowait`, `exec-refused`, `compare-dirs`, `match-other-pane`, `select-same-extension`, `deselect-same-extension`, `navigate`, `wait`, `flush-session`, or `query`): {line:?}"
         ))),
     }
 }
@@ -8131,6 +8152,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
          ui.fn_bar_hidden={} ui.density={} ui.icon_size={} ui.cursor_style={} \
          ui.selection_style={} ui.selection_opacity={} ui.column_widths={} \
          keymap.preset={} keymap.quick_search={} tools.editor={:?} \
+         tools.open_created_file_in_editor={} \
          viewer.default_mode={} viewer.wrap_f3={} viewer.wrap_quick_view={} \
          viewer.maximized_f3={} \
          panel.show_hidden={} panel.sort_key={} \
@@ -8159,6 +8181,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
             helm_api::QuickSearchMode::Off => "off",
         },
         snapshot.tools.editor,
+        snapshot.tools.open_created_file_in_editor,
         viewer_default_mode_str(snapshot.viewer.default_mode),
         snapshot.viewer.wrap_f3,
         snapshot.viewer.wrap_quick_view,
@@ -8183,7 +8206,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
 const SETTINGS_FIELD_NAMES: &str =
     "ui.theme, ui.first_run_seen, ui.pane_split_percent, ui.fn_bar_hidden, ui.density, \
      ui.icon_size, ui.cursor_style, ui.selection_style, ui.selection_opacity, ui.column_widths, \
-     keymap.preset, keymap.quick_search, tools.editor, tools.editor_rules, viewer.default_mode, viewer.wrap_f3, viewer.wrap_quick_view, \
+     keymap.preset, keymap.quick_search, tools.editor, tools.editor_rules, tools.open_created_file_in_editor, viewer.default_mode, viewer.wrap_f3, viewer.wrap_quick_view, \
      viewer.maximized_f3, \
      panel.show_hidden, panel.sort_key, panel.sort_direction, safety.confirm_permanent_delete, \
      find.record_recent_searches, favorites.record_health, navigation.record_recent_folders, \
@@ -8298,6 +8321,7 @@ fn run_settings_set_with_suggestions(
     let mut quick_search = None;
     let mut editor = None;
     let mut editor_rules = None;
+    let mut open_created_file_in_editor = None;
     let mut default_mode = None;
     let mut wrap_f3 = None;
     let mut wrap_quick_view = None;
@@ -8386,6 +8410,9 @@ fn run_settings_set_with_suggestions(
                 })?;
             editor_rules = Some(parsed);
         }
+        "tools.open_created_file_in_editor" => {
+            open_created_file_in_editor = Some(parse_settings_bool(field, value)?);
+        }
         "viewer.default_mode" => default_mode = Some(value.to_owned()),
         "viewer.wrap_f3" => wrap_f3 = Some(parse_settings_bool(field, value)?),
         "viewer.wrap_quick_view" => wrap_quick_view = Some(parse_settings_bool(field, value)?),
@@ -8463,6 +8490,7 @@ fn run_settings_set_with_suggestions(
             preset,
             editor,
             editor_rules,
+            open_created_file_in_editor,
             default_mode,
             wrap_f3,
             wrap_quick_view,
@@ -11103,6 +11131,116 @@ pub fn run_new_file_queued(path: &Path, queue: QueueOptions<'_>) -> Result<Strin
     Ok(queued_line(id, wait))
 }
 
+/// Create one empty file (`helm-cli new-file` / `helm-cli create`) and, when
+/// `open_editor` is `true`, launch the resolved F4 external editor only after
+/// the create job publishes cleanly via core's `file.create` command.
+pub fn run_new_file_queued_with_open_editor(
+    path: &Path,
+    open_editor: bool,
+    queue: QueueOptions<'_>,
+) -> Result<String, CliError> {
+    if !open_editor {
+        return run_new_file_queued(path, queue);
+    }
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| CliError::Msg(format!("invalid file name in path: {}", path.display())))?
+        .to_owned();
+    let parent_canon = parent
+        .canonicalize()
+        .map_err(|e| CliError::Msg(format!("parent directory `{}`: {e}", parent.display())))?;
+    let (mut ws, ctx) = open_workspace_pair_with_drives(&parent_canon, DriveCache::native(), None)?;
+    let ephemeral_dir;
+    let queue_dir = match queue.location {
+        Some(dir) => dir,
+        None => {
+            ephemeral_dir =
+                tempfile::tempdir().map_err(|e| CliError::Msg(format!("temp queue dir: {e}")))?;
+            ephemeral_dir.path()
+        }
+    };
+    let engine = open_engine(queue_dir, &ws, None)?;
+    ws.attach_engine(Arc::new(engine));
+    wait_workspace_ready(&mut ws, &ctx)?;
+
+    handle_command(
+        &mut ws,
+        &ctx.registry,
+        Command::Execute {
+            id: "file.create".to_owned(),
+            args: serde_json::json!({ "name": name, "open_in_editor": true }),
+            binding_chord: None,
+        },
+    )
+    .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+
+    let job_id = match handle_query(Some(&mut ws), &ctx.registry, &ctx.keymap, Query::Jobs)
+        .map_err(|e| CliError::Msg(describe_api_error(&e)))?
+    {
+        QueryResult::Jobs(jobs) => jobs
+            .last()
+            .map(|j| j.id)
+            .ok_or_else(|| CliError::Msg("file.create queued no job".into()))?,
+        other => unreachable!("Query::Jobs always answers with QueryResult::Jobs, got {other:?}"),
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let final_info = loop {
+        match handle_query(
+            Some(&mut ws),
+            &ctx.registry,
+            &ctx.keymap,
+            Query::Job { job: job_id },
+        )
+        .map_err(|e| CliError::Msg(describe_api_error(&e)))?
+        {
+            QueryResult::Job(Some(info)) if info.state.is_terminal() => break info,
+            QueryResult::Job(None) => {
+                return Err(CliError::Msg(format!("create job {job_id} vanished")));
+            }
+            QueryResult::Job(_) => {
+                if std::time::Instant::now() >= deadline {
+                    return Err(CliError::Msg(
+                        "timed out waiting for file.create job".into(),
+                    ));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            other => unreachable!("Query::Job always answers with QueryResult::Job, got {other:?}"),
+        }
+    };
+    if !final_info.state.is_clean_success() {
+        return Err(CliError::Msg(format!(
+            "file.create job {} failed ({:?})",
+            job_id.get(),
+            final_info.state
+        )));
+    }
+    let snapshot = match handle_query(Some(&mut ws), &ctx.registry, &ctx.keymap, Query::Workspace)
+        .map_err(|e| CliError::Msg(describe_api_error(&e)))?
+    {
+        QueryResult::Workspace(snap) => snap,
+        other => {
+            unreachable!(
+                "Query::Workspace always answers with QueryResult::Workspace, got {other:?}"
+            )
+        }
+    };
+    let mut out = queued_line(job_id, true);
+    if let Some(notice) = snapshot.editor_notice {
+        if notice.error.kind == helm_api::ApiErrorKind::EditorPathUnsupported {
+            out.push_str(&format!("notice: {}\n", describe_api_error(&notice.error)));
+        } else {
+            return Err(CliError::Msg(describe_api_error(&notice.error)));
+        }
+    }
+    Ok(out)
+}
+
 /// Delete one path (`helm-cli delete`), on the queue `queue` names.
 ///
 /// Task 7.3 (os-trash spec, "The CLI can confirm"): this delete is
@@ -11966,8 +12104,13 @@ mod tests {
         ])
         .expect("`new-file PATH --queue DIR --wait` must parse");
         match cli.command {
-            Commands::NewFile { path, queue } => {
+            Commands::NewFile {
+                path,
+                open_editor,
+                queue,
+            } => {
                 assert_eq!(path, PathBuf::from("fresh.txt"));
+                assert!(!open_editor);
                 assert_eq!(queue.queue.as_deref(), Some(Path::new("/tmp/q")));
                 assert!(queue.wait);
                 assert!(
@@ -11981,8 +12124,13 @@ mod tests {
         let bare = Cli::try_parse_from(["helm-cli", "new-file", "fresh.txt"])
             .expect("`new-file PATH` must parse");
         match bare.command {
-            Commands::NewFile { path, queue } => {
+            Commands::NewFile {
+                path,
+                open_editor,
+                queue,
+            } => {
                 assert_eq!(path, PathBuf::from("fresh.txt"));
+                assert!(!open_editor);
                 assert!(queue.queue.is_none());
                 assert!(!queue.wait);
                 assert!(
@@ -12480,6 +12628,7 @@ mod tests {
                 preset: None,
                 editor: None,
                 editor_rules: None,
+                open_created_file_in_editor: None,
                 default_mode: None,
                 wrap_f3: None,
                 wrap_quick_view: None,

@@ -97,6 +97,13 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     keywords: ["vis", "visual", "f4"],
   },
   {
+    id: "tools.open-created-file-in-editor",
+    section: "tools",
+    label: "Open created file in editor",
+    description: "Default for New file (Shift+F4): launch the F4 editor after creating a local file.",
+    keywords: ["shift+f4", "new file", "create", "editor", "f4"],
+  },
+  {
     id: "tools.viewer-mode",
     section: "tools",
     label: "Viewer default mode",

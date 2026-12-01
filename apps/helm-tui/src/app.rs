@@ -609,6 +609,8 @@ pub struct App {
     pane_cursor_names: [Option<PaneCursorName>; 2],
     pub should_quit: bool,
     last_error: Option<String>,
+    name_prompt_open_in_editor: bool,
+    last_editor_notice_seq: u64,
     queue_jobs: Vec<JobInfo>,
     queue_summary: Option<helm_api::QueueSummary>,
     queue_page_offset: u64,
@@ -776,6 +778,8 @@ impl App {
             pane_cursor_names: [None, None],
             should_quit: false,
             last_error: None,
+            name_prompt_open_in_editor: false,
+            last_editor_notice_seq: 0,
             queue_jobs: Vec::new(),
             queue_summary: None,
             queue_page_offset: 0,
@@ -1425,6 +1429,19 @@ impl App {
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or_default()
                 .to_owned();
+            self.name_prompt_open_in_editor = if id == "file.create" {
+                dialog
+                    .args
+                    .get("open_in_editor")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or_else(|| {
+                        self.query_settings()
+                            .map(|settings| settings.tools.open_created_file_in_editor)
+                            .unwrap_or(false)
+                    })
+            } else {
+                false
+            };
             self.name_dialog = Some(dialog);
             self.mode = UiMode::NamePrompt {
                 command_id: id.clone(),
@@ -6125,9 +6142,14 @@ impl App {
         match event.code {
             KeyCode::Esc => {
                 self.name_prompt_input.clear();
+                self.name_prompt_open_in_editor = false;
                 self.name_dialog = None;
                 self.mode = UiMode::Normal;
                 FeedOutcome::NameCancelled
+            }
+            KeyCode::Tab if command_id == "file.create" => {
+                self.name_prompt_open_in_editor = !self.name_prompt_open_in_editor;
+                FeedOutcome::Ignored
             }
             KeyCode::Enter => {
                 let Some(name_args) = confirmed_name_args(&self.name_prompt_input) else {
@@ -6138,6 +6160,9 @@ impl App {
                 };
                 let mut args = dialog.args.clone();
                 args["name"] = name_args["name"].clone();
+                if command_id == "file.create" {
+                    args["open_in_editor"] = serde_json::json!(self.name_prompt_open_in_editor);
+                }
                 let result = self.shell.with_workspace_mut(|ws, reg| {
                     let pane = ws.active_side();
                     let tab = ws.column(pane).active();
@@ -6168,6 +6193,7 @@ impl App {
                 match result {
                     Ok(()) => {
                         self.name_prompt_input.clear();
+                        self.name_prompt_open_in_editor = false;
                         self.name_dialog = None;
                         self.mode = UiMode::Normal;
                         self.record_outcome(FeedOutcome::Executed { id: command_id })
@@ -7558,7 +7584,10 @@ impl App {
         }
 
         let active = match self.workspace_snapshot() {
-            Ok(snapshot) => snapshot.active_side,
+            Ok(snapshot) => {
+                self.observe_editor_notice(snapshot.editor_notice.as_ref());
+                snapshot.active_side
+            }
             Err(err) => {
                 self.last_error = Some(format_api_error(&err));
                 PaneSide::Left
@@ -8003,6 +8032,17 @@ impl App {
                 .into_iter()
                 .map(|line| Line::styled(line, theme.primary))
                 .collect::<Vec<_>>();
+        if command_id == "file.create" {
+            let mark = if self.name_prompt_open_in_editor {
+                "x"
+            } else {
+                " "
+            };
+            lines.push(Line::styled(
+                format!("[{mark}] Open in editor (Tab)"),
+                theme.primary,
+            ));
+        }
         if let Some(error) = &dialog.error {
             lines.extend(
                 presentation::wrap(
@@ -8038,8 +8078,13 @@ impl App {
             Paragraph::new(input).style(theme.warning),
             Rect::new(outer.x, outer.bottom() - 2, width, 1),
         );
+        let footer = if command_id == "file.create" {
+            "Enter Save | Tab Toggle editor | Esc Cancel"
+        } else {
+            "Enter Save | Esc Cancel"
+        };
         frame.render_widget(
-            Paragraph::new("Enter Save | Esc Cancel").style(theme.primary),
+            Paragraph::new(footer).style(theme.primary),
             Rect::new(outer.x, outer.bottom() - 1, width, 1),
         );
     }
@@ -9884,13 +9929,23 @@ impl App {
             )?;
             left.tabs = snapshot.left.tabs;
             right.tabs = snapshot.right.tabs;
-            Ok((left, right, snapshot.active_side))
+            Ok((left, right, snapshot.active_side, snapshot.editor_notice))
         })?;
+        self.observe_editor_notice(rendered.3.as_ref());
         self.pane_cursor_names = [
             cursor_name_from_pane(&rendered.0),
             cursor_name_from_pane(&rendered.1),
         ];
-        Ok(rendered)
+        Ok((rendered.0, rendered.1, rendered.2))
+    }
+
+    fn observe_editor_notice(&mut self, notice: Option<&helm_api::EditorNoticeSnapshot>) {
+        if let Some(notice) = notice {
+            if notice.seq > self.last_editor_notice_seq {
+                self.last_editor_notice_seq = notice.seq;
+                self.last_error = Some(format_actionable_api_error(&notice.error));
+            }
+        }
     }
 
     fn fetch_active_pane(&self, body_height: u16, side: PaneSide) -> Result<PaneRender, ApiError> {
@@ -30917,3 +30972,7 @@ theme = \"dark\"
 #[cfg(test)]
 #[path = "network_route_render_tests.rs"]
 mod network_route_render_tests;
+
+#[cfg(test)]
+#[path = "tc_daily_ergonomics_tests.rs"]
+mod tc_daily_ergonomics_tests;

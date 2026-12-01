@@ -761,6 +761,23 @@ impl Workspace {
         Ok(())
     }
 
+    /// `nav.match_other_pane` (`Ctrl+Equal`): open the active pane's current
+    /// typed route in the inactive pane's active tab without switching pane
+    /// focus. When the active pane is showing a non-directory overlay (such as
+    /// find results), [`Tab::route`] returns the active tab's underlying folder
+    /// route.
+    pub fn match_other_pane(&mut self) -> Result<()> {
+        let route = self.active_tab().route();
+        let is_file = matches!(route, helm_api::PaneRoute::File { .. });
+        let target_side = self.active_side.other();
+        self.navigate_route(target_side, route)?;
+        if is_file {
+            let target_index = self.column(target_side).active_index();
+            self.queue_first_row_landing(target_side, target_index);
+        }
+        Ok(())
+    }
+
     /// `nav.history_back`: navigate the active tab to the previous entry on
     /// its back stack. A no-op if the back stack is empty.
     pub fn history_back(&mut self) -> Result<()> {
@@ -2984,6 +3001,107 @@ mod tests {
             None,
             "clearing the cursor must mark the session dirty, or the saved \
              session keeps naming an entry the pane no longer lists"
+        );
+    }
+
+    #[test]
+    fn match_other_pane_navigates_inactive_pane_without_switching_focus() {
+        let vfs = FakeVfs::builder()
+            .dir("/work/src")
+            .file("/work/src/main.rs", 10)
+            .dir("/tmp")
+            .build();
+        let mut ws = workspace(vfs, "/work/src", "/tmp");
+        assert_eq!(ws.active_side(), PaneSide::Left);
+
+        ws.match_other_pane().expect("nav.match_other_pane");
+        wait_tab_complete(&ws, PaneSide::Right);
+
+        assert_eq!(
+            ws.active_side(),
+            PaneSide::Left,
+            "focus must stay on left pane"
+        );
+        assert_eq!(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("right file")
+                .path(),
+            &vp("/work/src")
+        );
+    }
+
+    #[test]
+    fn match_other_pane_preserves_archive_route_and_find_overlay_underlying_folder() {
+        // Archive route
+        let zip_bytes = fixture_zip_with_member("inside.txt", b"payload");
+        let vfs = FakeVfs::builder()
+            .dir("/data")
+            .file_with_content("/data/backup.zip", zip_bytes)
+            .dir("/other")
+            .build();
+        let mut ws = workspace(vfs, "/data", "/other");
+        cursor_to_row_named(&mut ws, PaneSide::Left, "backup.zip");
+        ws.enter().expect("enter zip in left pane");
+        wait_tab_complete(&ws, PaneSide::Left);
+        assert_eq!(
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("left")
+                .path(),
+            &vp("/data/backup.zip")
+        );
+
+        ws.match_other_pane()
+            .expect("match archive route to right pane");
+        wait_tab_complete(&ws, PaneSide::Right);
+        assert_eq!(ws.active_side(), PaneSide::Left);
+        assert_eq!(
+            ws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("right")
+                .path(),
+            &vp("/data/backup.zip")
+        );
+
+        // Find overlay on active pane: inactive pane receives underlying folder route.
+        let find_vfs = FakeVfs::builder()
+            .dir("/proj/src")
+            .file("/proj/src/lib.rs", 5)
+            .dir("/elsewhere")
+            .build();
+        let mut fws = workspace(find_vfs, "/proj/src", "/elsewhere");
+        let registry = crate::workspace::commands::build_registry().expect("registry");
+        registry
+            .dispatch(
+                &mut fws,
+                "find.start",
+                serde_json::json!({ "name": "*.rs" }),
+            )
+            .expect("start find");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while fws.find_session().is_some_and(|s| !s.is_complete()) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        registry
+            .dispatch(&mut fws, "find.feed_to_listbox", serde_json::Value::Null)
+            .expect("feed find results to active pane");
+        assert!(fws.active_tab_in_find_mode());
+
+        fws.match_other_pane()
+            .expect("match underlying folder from find overlay");
+        wait_tab_complete(&fws, PaneSide::Right);
+        assert_eq!(fws.active_side(), PaneSide::Left);
+        assert_eq!(
+            fws.column(PaneSide::Right)
+                .active()
+                .file()
+                .expect("right")
+                .path(),
+            &vp("/proj/src")
         );
     }
 }

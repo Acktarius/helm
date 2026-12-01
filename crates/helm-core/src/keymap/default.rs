@@ -435,7 +435,8 @@ mod tests {
         );
     }
 
-    /// keymap spec: Shift+F4 stays create-only (no editor launch).
+    /// keymap spec: Shift+F4 binds file.create (optional editor launch is
+    /// controlled by file.create arguments and settings).
     #[test]
     fn shift_f4_resolves_to_file_create() {
         let keymap = default_keymap().expect("load");
@@ -515,5 +516,31 @@ mod tests {
             .collect();
         chords.sort();
         assert_eq!(chords, vec!["Shift+Delete".to_string()]);
+    }
+
+    #[test]
+    fn daily_tc_ergonomics_chords_resolve_to_registered_commands() {
+        let keymap = default_keymap().expect("load");
+        let registry = crate::build_registry().expect("registry");
+        for (chord, expected) in [
+            ("Ctrl+Equal", "nav.match_other_pane"),
+            ("Alt+Num +", "select.same_extension"),
+            ("Alt+Num -", "select.deselect_same_extension"),
+            ("Num /", "select.restore_previous"),
+            ("Shift+F4", "file.create"),
+        ] {
+            assert_eq!(
+                command_id(&resolve_one(&keymap, chord)),
+                expected,
+                "{chord} must resolve to {expected}"
+            );
+            assert!(
+                registry
+                    .enumerate()
+                    .iter()
+                    .any(|m| m.id.as_str() == expected),
+                "{expected} must be registered in the command catalog"
+            );
+        }
     }
 }

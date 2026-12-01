@@ -491,6 +491,9 @@ pub struct ToolsSettings {
     pub editor: String,
     /// Ordered per-extension overrides evaluated before `editor`.
     pub editor_rules: Vec<EditorRule>,
+    /// Launch the resolved F4 external editor automatically after `file.create`
+    /// publishes cleanly; default `false`.
+    pub open_created_file_in_editor: bool,
 }
 
 /// Default file-viewer mode for `[viewer] default_mode`.
@@ -858,6 +861,7 @@ impl SettingsStore {
             tools: RawToolsSettingsOut {
                 editor: &settings.tools.editor,
                 editor_rules: &settings.tools.editor_rules,
+                open_created_file_in_editor: settings.tools.open_created_file_in_editor,
             },
             viewer: RawViewerSettingsOut {
                 default_mode: settings.viewer.default_mode.as_str(),
@@ -1005,6 +1009,8 @@ struct RawToolsSettings {
     editor: Option<String>,
     #[serde(default)]
     editor_rules: Vec<RawEditorRule>,
+    #[serde(default)]
+    open_created_file_in_editor: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -1112,6 +1118,7 @@ struct RawKeymapSettingsOut<'a> {
 #[derive(Debug, Serialize)]
 struct RawToolsSettingsOut<'a> {
     editor: &'a str,
+    open_created_file_in_editor: bool,
     #[serde(skip_serializing_if = "slice_is_empty")]
     editor_rules: &'a [EditorRule],
 }
@@ -1321,6 +1328,7 @@ fn parse_settings_toml(path: &Path, source: &str) -> Result<Settings, SettingsEr
                     })
                     .collect::<Vec<_>>(),
             )?,
+            open_created_file_in_editor: doc.tools.open_created_file_in_editor.unwrap_or(false),
         },
         viewer: ViewerSettings {
             default_mode,
@@ -2059,6 +2067,7 @@ mod tests {
             tools: ToolsSettings {
                 editor: "nvim".to_owned(),
                 editor_rules: Vec::new(),
+                open_created_file_in_editor: false,
             },
             ..Settings::default()
         };
@@ -2584,5 +2593,26 @@ mod tests {
             example_doc, generated_doc,
             "example must list every default field"
         );
+    }
+
+    #[test]
+    fn open_created_file_in_editor_defaults_false_and_persists_across_reload() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = SettingsStore::at(dir.path().join("settings.toml"));
+
+        assert!(!Settings::default().tools.open_created_file_in_editor);
+
+        std::fs::write(store.path(), "version = 1\n[tools]\neditor = \"vim\"\n")
+            .expect("write legacy tools section without open_created_file_in_editor");
+        let loaded_missing = store.load().expect("missing field must default false");
+        assert!(!loaded_missing.tools.open_created_file_in_editor);
+        assert_eq!(loaded_missing.tools.editor, "vim");
+
+        let mut updated = loaded_missing;
+        updated.tools.open_created_file_in_editor = true;
+        store.save(&updated).expect("save updated settings");
+        let reloaded = store.load().expect("reload updated settings");
+        assert!(reloaded.tools.open_created_file_in_editor);
+        assert_eq!(reloaded.tools.editor, "vim");
     }
 }

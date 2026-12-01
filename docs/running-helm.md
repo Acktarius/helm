@@ -13,7 +13,9 @@
 > default, same as `Shift+Delete`); `Shift+Delete` deletes permanently.
 > `F4` opens the external editor (`file.edit`; attached `tools.editor`, `VISUAL`,
 > `EDITOR`, then the supported platform default).
-> `Shift+F4` creates an empty file only (`file.create`; no editor launch).
+> `Shift+F4` creates an empty file (`file.create`) with an optional **Open in editor**
+> toggle (`tools.open_created_file_in_editor`, off by default; launches the F4 editor
+> only after a local file is created).
 > Desktop rows support plain, modifier, and double-click navigation/selection;
 > native tab label activation is separate from close, and the accessible pane
 > splitter resizes within 25–75% and persists its completed value.
@@ -2864,10 +2866,11 @@ Helm. Unsupported targets with no non-empty override retain the typed
 with an action hint to use a local path or copy the file out first;
 directories are refused (`IsADirectory`).
 
-Default keymap: **`F4` → `file.edit`**. **`Shift+F4` stays create-only**
-(`file.create` — empty file, no editor launch). Command id `file.edit` is
-palette-ready; desktop/TUI chrome that forwards F4 remains the same core
-path as `helm-cli`.
+Default keymap: **`F4` → `file.edit`**. **`Shift+F4` (`file.create`)** creates an
+empty file and optionally launches the F4 editor once a local create publishes
+cleanly (`open_in_editor` argument or `tools.open_created_file_in_editor`, default
+`false`). Command id `file.edit` is palette-ready; desktop/TUI chrome that forwards
+F4 remains the same core path as `helm-cli`.
 
 **CLI one-shot** (opens a workspace on the parent, runs `file.edit`; exits
 zero once the editor process is started):
@@ -2877,7 +2880,7 @@ export VISUAL=code        # preferred; else EDITOR
 # or: export EDITOR=nvim
 helm-cli edit /path/to/notes.txt
 helm-cli keymap resolve 'F4'              # → file.edit
-helm-cli keymap resolve 'Shift+F4'        # → file.create (still create-only)
+helm-cli keymap resolve 'Shift+F4'        # → file.create (optional --open-editor)
 ```
 
 This one-shot command has no settings store, so it starts at `VISUAL` rather
@@ -3352,7 +3355,7 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `file.rename` | `Shift+F6`, `F2` (desktop; the terminal variant keeps `F2` for Jobs) | `{"name":"…","index":N?,"generation":N?,"source_id":N?,"pane":…?,"tab":N?,"entry_token":"…"?,"find_capture":…?}`; Directory row identity selects the captured native row under one validation lock. Optional `find_capture` addresses a captured fed Find hit in its own parent even after cursor movement. Omitted identity keeps historical cursor-source/active-tab-destination behavior. Desktop uses inline Directory identity; TUI dialogs supply the displayed source capture. `file.multi_rename.*` keeps its preview dialog |
 | `file.copy_path` | unbound by default; `Ctrl+P` under the `vanilla-tc` preset (see § Keymap customization) | Resolve the cursor entry's path (`Query::CursorPath` reads the same resolution); refuses if nothing is under the cursor. Palette-reachable; rebindable like any other command. Phase 7 — registers the command `ARCHITECTURE.md` §7.2 promises exists, but does not close it: the handler resolves and discards the path, no frontend consumes `Query::CursorPath` to write it anywhere, and no chord is bound by default because binding one would be a keystroke to nothing |
 | `file.mkdir` | `F7` | `{"name":"…"}` — a name or a relative path (`a/b/c` or `a\b\c`) creating every missing folder in one job; absolute, `.`/`..` and empty segments refuse with `InvalidPath` |
-| `file.create` | `Shift+F4` | `{"name":"…"}`; empty file in the active pane (create-only; no editor) |
+| `file.create` | `Shift+F4` | `{"name":"…","open_in_editor":bool?}`; empty file in the active pane, optionally launching the F4 editor after clean local publish (defaults to `tools.open_created_file_in_editor`, `false`) |
 | `file.edit` | `F4` | `{"path":"…"}?`; open a local OS path using attached `tools.editor`, `VISUAL`, `EDITOR`, then Windows `notepad.exe`, macOS `open -e`, or Linux `xdg-open` (cursor file if path omitted); remotes/archives refused |
 | `file.multi_rename.preview` | `Ctrl+M` | `{"search":"…","replace":"…","counter_start":N,"counter_step":N,"counter_width":N,"case":"none\|upper\|lower\|title"}` — live preview on chosen paths; no writes |
 | `file.multi_rename.apply` | — | Same rules as preview; one MultiRename job; may arm the workspace-global undo slot |
@@ -3432,8 +3435,9 @@ take the same chosen paths and have no destination at all. `file.multi_rename.pr
 `file.create` take a `{"name":"…"}` argument and act in the **active** pane: `rename` moves the
 entry under the cursor to that name beside itself, ignoring the selection entirely, and
 `mkdir` / `create` read neither cursor nor selection. So `Shift+F6` renames in place; it does
-not rename into the other pane, which would be a move. `Shift+F4` creates an empty file only —
-it does not launch an editor (`F4` / `file.edit` is the edit path).
+not rename into the other pane, which would be a move. `Shift+F4` creates an empty file and
+optionally launches the F4 editor after a clean local create (controlled by `open_in_editor` or
+`tools.open_created_file_in_editor`, off by default).
 
 `file.rename` additionally accepts the captured row identity that the desktop's **inline editor**
 sends: `index`, `generation` and `source_id` select the captured row rather than the live cursor, and

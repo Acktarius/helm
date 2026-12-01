@@ -2245,6 +2245,30 @@ impl ListingSession {
         (table.matching_view_ids(pattern), epoch)
     }
 
+    /// Resolve every regular file in the active view sharing `cursor`'s
+    /// extension under one table-lock hold, verifying `expected_epoch` so a
+    /// raced `Rescan` cannot alias `cursor` to a newly allocated slot.
+    pub(crate) fn resolve_same_extension_view_ids(
+        &self,
+        cursor: EntryId,
+        expected_epoch: u64,
+        case_insensitive: bool,
+    ) -> (crate::listing::SameExtensionResolution, u64) {
+        self.run_view_resolve_interleave();
+        let table = lock_or_recover(&self.shared.table);
+        let epoch = self.shared.enumeration_epoch.load(Ordering::SeqCst);
+        if epoch != expected_epoch {
+            return (
+                crate::listing::SameExtensionResolution::MissingCursor,
+                epoch,
+            );
+        }
+        (
+            table.same_extension_view_ids(cursor, case_insensitive),
+            epoch,
+        )
+    }
+
     /// The id at `index` in the current active view (`None` when the index is
     /// out of range), **together with the enumeration epoch it belongs to**,
     /// from one acquisition of the table lock — every cursor movement's

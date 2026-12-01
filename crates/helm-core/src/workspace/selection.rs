@@ -781,6 +781,69 @@ impl Workspace {
         Ok(())
     }
 
+    /// `select.same_extension` (`Alt+Num +`): add every regular file in the
+    /// active view sharing the cursor entry's extension to the selection.
+    /// Refuses with a typed error without mutating selection when the cursor is
+    /// `..`, a directory, or absent.
+    pub fn select_same_extension(&mut self) -> Result<()> {
+        self.apply_same_extension(true)
+    }
+
+    /// `select.deselect_same_extension` (`Alt+Num -`): remove every regular
+    /// file in the active view sharing the cursor entry's extension from the
+    /// selection. Refuses with a typed error without mutating selection when
+    /// the cursor is `..`, a directory, or absent.
+    pub fn deselect_same_extension(&mut self) -> Result<()> {
+        self.apply_same_extension(false)
+    }
+
+    fn apply_same_extension(&mut self, select: bool) -> Result<()> {
+        if self.active_tab_in_find_mode() {
+            return self.mark_fed_same_extension(select);
+        }
+        let (cursor, cursor_epoch, path) = {
+            let file = self.active_tab().file()?;
+            if file.on_parent() {
+                return Err(CoreError::NothingChosen);
+            }
+            let (cursor, epoch) = file.cursor_with_epoch();
+            let Some(cursor) = cursor else {
+                return Err(CoreError::NothingChosen);
+            };
+            (cursor, epoch, file.path().clone())
+        };
+        let case_insensitive = self.vfs_provider().case_insensitive_names(&path);
+        let (resolution, epoch) = self
+            .active_tab()
+            .file()?
+            .session()
+            .resolve_same_extension_view_ids(cursor, cursor_epoch, case_insensitive);
+        let ids = match resolution {
+            crate::listing::SameExtensionResolution::MissingCursor => {
+                return Err(CoreError::NothingChosen);
+            }
+            crate::listing::SameExtensionResolution::CursorIsDir(name) => {
+                let mut dir_path = path;
+                dir_path.push(name);
+                return Err(helm_vfs::VfsError::IsADirectory {
+                    path: dir_path.display(),
+                }
+                .into());
+            }
+            crate::listing::SameExtensionResolution::Matched(ids) => ids,
+        };
+        self.clear_keyboard_range_session();
+        let tab = self.active_tab_mut();
+        tab.file_mut()?.adopt_epoch_of(epoch);
+        if select {
+            sel::select(tab.file_mut()?.selection_mut(), ids);
+        } else {
+            sel::deselect(tab.file_mut()?.selection_mut(), ids);
+        }
+        self.mark_session_dirty();
+        Ok(())
+    }
+
     /// `select.invert` (`Num *`): flip every entry in the active view. An
     /// entry hidden by the active filter is neither read nor written, so a
     /// hidden-but-selected entry survives an invert untouched.
@@ -2730,5 +2793,148 @@ mod tests {
             !ws.size_jobs.contains_key(&left_tab_id),
             "a reconciled rescan must cancel (drop) the tab's outstanding size job"
         );
+    }
+
+    #[test]
+    fn same_extension_select_and_deselect_match_ext_column_and_exclude_dirs() {
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .file("/a/a.rs", 10)
+            .file("/a/b.rs", 20)
+            .dir("/a/dir.rs")
+            .file("/a/notes.md", 5)
+            .build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        ws.select_by_pattern("notes.md")
+            .expect("pre-select notes.md");
+
+        cursor_to_name(&mut ws, "a.rs");
+        ws.select_same_extension().expect("select same extension");
+        let selected: Vec<String> = selected_names(&ws).into_iter().collect();
+        assert_eq!(selected, vec!["a.rs", "b.rs", "notes.md"]);
+
+        ws.deselect_same_extension()
+            .expect("deselect same extension");
+        let selected: Vec<String> = selected_names(&ws).into_iter().collect();
+        assert_eq!(selected, vec!["notes.md"]);
+    }
+
+    #[test]
+    fn same_extension_handles_dotfiles_and_extensionless_files() {
+        let vfs = FakeVfs::builder()
+            .dir("/a")
+            .file("/a/.gitignore", 1)
+            .file("/a/Makefile", 2)
+            .file("/a/.config.toml", 3)
+            .file("/a/Cargo.toml", 4)
+            .dir("/a/plain_dir")
+            .build();
+        let mut ws = workspace(vfs, "/a", "/a");
+        ws.toggle_hidden().expect("show dotfiles");
+
+        // Dotfile with no second dot has empty extension -> matches Makefile, not .config.toml or dir.
+        cursor_to_name(&mut ws, ".gitignore");
+        ws.select_same_extension().expect("select extensionless");
+        let selected: Vec<String> = selected_names(&ws).into_iter().collect();
+        assert_eq!(selected, vec![".gitignore", "Makefile"]);
+
+        // Dotfile with second dot has extension "toml" -> matches Cargo.toml.
+        ws.clear_selection().expect("clear");
+        cursor_to_name(&mut ws, ".config.toml");
+        ws.select_same_extension().expect("select toml");
+        let selected: Vec<String> = selected_names(&ws).into_iter().collect();
+        assert_eq!(selected, vec![".config.toml", "Cargo.toml"]);
+    }
+
+    #[test]
+    fn same_extension_respects_provider_case_sensitivity() {
+        struct CaseInsensitiveWrapper(FakeVfs);
+        impl VfsProvider for CaseInsensitiveWrapper {
+            fn kind(&self) -> helm_vfs::ProviderKind {
+                self.0.kind()
+            }
+            fn capabilities(&self) -> Capabilities {
+                self.0.capabilities()
+            }
+            fn case_insensitive_names(&self, _path: &VPath) -> bool {
+                true
+            }
+            fn list(&self, path: &VPath, options: ListOptions) -> helm_vfs::Result<ListingStream> {
+                self.0.list(path, options)
+            }
+            fn metadata(&self, path: &VPath) -> helm_vfs::Result<helm_vfs::Metadata> {
+                self.0.metadata(path)
+            }
+            fn watch(&self, path: &VPath) -> helm_vfs::Result<WatchStream> {
+                self.0.watch(path)
+            }
+        }
+
+        // Case-sensitive FakeVfs: .rs matches only .rs, not .RS.
+        let cs_vfs = FakeVfs::builder()
+            .dir("/a")
+            .file("/a/lower.rs", 1)
+            .file("/a/upper.RS", 2)
+            .build();
+        let mut cs_ws = workspace(cs_vfs, "/a", "/a");
+        cursor_to_name(&mut cs_ws, "lower.rs");
+        cs_ws.select_same_extension().expect("cs select");
+        let selected: Vec<String> = selected_names(&cs_ws).into_iter().collect();
+        assert_eq!(selected, vec!["lower.rs"]);
+
+        // Case-insensitive provider: .rs matches both .rs and .RS.
+        let ci_vfs = CaseInsensitiveWrapper(
+            FakeVfs::builder()
+                .dir("/a")
+                .file("/a/lower.rs", 1)
+                .file("/a/upper.RS", 2)
+                .build(),
+        );
+        let mut table = MountTable::new();
+        table.mount(VPath::from_segments(Vec::new()), Arc::new(ci_vfs));
+        let mut ci_ws = Workspace::new(table, vp("/a"), vp("/a")).expect("ci ws");
+        wait_complete(
+            ci_ws
+                .column(PaneSide::Left)
+                .active()
+                .file()
+                .expect("f")
+                .session(),
+        );
+        cursor_to_name(&mut ci_ws, "lower.rs");
+        ci_ws.select_same_extension().expect("ci select");
+        let selected: Vec<String> = selected_names(&ci_ws).into_iter().collect();
+        assert_eq!(selected, vec!["lower.rs", "upper.RS"]);
+    }
+
+    #[test]
+    fn same_extension_refuses_directory_and_parent_row_without_mutating_selection() {
+        let vfs = FakeVfs::builder()
+            .dir("/work")
+            .dir("/work/sub")
+            .dir("/work/sub/dir.rs")
+            .file("/work/sub/keep.md", 1)
+            .file("/work/sub/a.rs", 2)
+            .build();
+        let mut ws = workspace(vfs, "/work/sub", "/work");
+        ws.select_by_pattern("keep.md").expect("pre-select keep.md");
+
+        // Cursor on directory -> refused, marks untouched.
+        cursor_to_name(&mut ws, "dir.rs");
+        assert!(ws.select_same_extension().is_err());
+        assert!(ws.deselect_same_extension().is_err());
+        let selected: Vec<String> = selected_names(&ws).into_iter().collect();
+        assert_eq!(selected, vec!["keep.md"]);
+
+        // Cursor on `..` -> refused, marks untouched.
+        ws.column_mut(PaneSide::Left)
+            .active_mut()
+            .file_mut()
+            .expect("file")
+            .set_parent_cursor();
+        assert!(ws.select_same_extension().is_err());
+        assert!(ws.deselect_same_extension().is_err());
+        let selected: Vec<String> = selected_names(&ws).into_iter().collect();
+        assert_eq!(selected, vec!["keep.md"]);
     }
 }

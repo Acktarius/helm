@@ -892,6 +892,55 @@ impl ListingTable {
         filter_ids(&self.columns, self.active_view(), &casefolded, is_glob)
     }
 
+    /// Resolve every regular file in the active view sharing `cursor`'s
+    /// extension, using the exact same final-extension rule as the `Ext`
+    /// column (`extension_of`). Never includes directories.
+    pub(crate) fn same_extension_view_ids(
+        &self,
+        cursor: EntryId,
+        case_insensitive: bool,
+    ) -> SameExtensionResolution {
+        let cursor_idx = cursor.index();
+        if !self
+            .columns
+            .occupied
+            .get(cursor_idx)
+            .copied()
+            .unwrap_or(false)
+        {
+            return SameExtensionResolution::MissingCursor;
+        }
+        if self.columns.flags[cursor_idx].is_dir() {
+            return SameExtensionResolution::CursorIsDir(
+                self.columns.raw_names[cursor_idx].clone(),
+            );
+        }
+        let target_name = if case_insensitive {
+            self.columns.casefolded[cursor_idx].as_bytes()
+        } else {
+            self.columns.display_names[cursor_idx].as_bytes()
+        };
+        let target_ext = extension_of(target_name);
+        let mut matched = Vec::new();
+        for &id in self.active_view() {
+            let idx = id.index();
+            if !self.columns.occupied.get(idx).copied().unwrap_or(false)
+                || self.columns.flags[idx].is_dir()
+            {
+                continue;
+            }
+            let candidate_name = if case_insensitive {
+                self.columns.casefolded[idx].as_bytes()
+            } else {
+                self.columns.display_names[idx].as_bytes()
+            };
+            if extension_of(candidate_name) == target_ext {
+                matched.push(id);
+            }
+        }
+        SameExtensionResolution::Matched(matched)
+    }
+
     /// The `newest-file` landing's choice (favorite-places Decision 6): the
     /// non-folder entry in the active view (post sort, filter and hidden
     /// rules) with the greatest mtime, the earlier view row winning ties, and
@@ -2279,11 +2328,26 @@ fn reset_filter_match_calls() {
 /// dot's byte position is ASCII-stable under the simple-lowercase folding
 /// this crate uses, so extracting from the cached casefolded name avoids a
 /// second lowercase pass per comparison).
-fn extension_casefolded(name: &[u8]) -> &[u8] {
+/// Outcome of resolving `select.same_extension` / `select.deselect_same_extension`
+/// against a [`ListingTable`]'s active view under one lock hold.
+pub(crate) enum SameExtensionResolution {
+    MissingCursor,
+    CursorIsDir(VfsName),
+    Matched(Vec<EntryId>),
+}
+
+/// Extract the final extension using the exact `Ext` column rule: substring
+/// after the last `.` not at position 0 (`".gitignore"` and `"Makefile"` yield
+/// `&[]`; `"archive.tar.gz"` yields `b"gz"`).
+pub(crate) fn extension_of(name: &[u8]) -> &[u8] {
     match name.iter().rposition(|&byte| byte == b'.') {
         None | Some(0) => &[],
         Some(idx) => name.get(idx + 1..).unwrap_or(&[]),
     }
+}
+
+fn extension_casefolded(name: &[u8]) -> &[u8] {
+    extension_of(name)
 }
 
 /// Natural, case-insensitive name comparator: `a`/`b` are assumed already

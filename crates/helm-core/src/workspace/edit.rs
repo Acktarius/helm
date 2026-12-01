@@ -48,9 +48,79 @@ impl Workspace {
             Some(p) => p,
             None => self.cursor_path()?,
         };
+        self.launch_editor_for_path(&path, editor_override)
+    }
 
+    /// `file.create`: create an empty file in the active folder under
+    /// `ConflictPolicy::Fail`, optionally launching the external editor once
+    /// the create job publishes cleanly.
+    pub(crate) fn create_file(&mut self, args: &crate::command::FileCreateArgs) -> Result<()> {
+        let mut path = self.active_tab_path()?;
+        path.push(helm_vfs::VfsName::from(args.name.as_str()));
+        let open_in_editor = args
+            .open_in_editor
+            .unwrap_or_else(|| self.open_created_file_in_editor_setting());
+        let job_id = self.submit_job_returning_id(
+            helm_ops::JobRequest::CreateFile { path: path.clone() },
+            helm_ops::ConflictPolicy::Fail,
+        )?;
+        if open_in_editor {
+            const MAX_PENDING_CREATE_EDITS: usize = 16;
+            while self.pending_create_edits.len() >= MAX_PENDING_CREATE_EDITS {
+                self.pending_create_edits.pop_front();
+            }
+            self.pending_create_edits.push_back((job_id, path));
+        }
+        Ok(())
+    }
+
+    /// Most recent non-fatal post-create editor notice (e.g. non-local path).
+    pub fn last_create_editor_notice(&self) -> Option<&helm_api::EditorNoticeSnapshot> {
+        self.last_create_editor_notice.as_ref()
+    }
+
+    /// Poll pending create-and-open jobs and launch the external editor only
+    /// after the create job settles in clean success.
+    pub(crate) fn reconcile_pending_create_edits(&mut self) {
+        if self.pending_create_edits.is_empty() {
+            return;
+        }
+        let Some(engine) = self.engine.clone() else {
+            return;
+        };
+        let pending = std::mem::take(&mut self.pending_create_edits);
+        let mut still_running = std::collections::VecDeque::new();
+        for (job_id, path) in pending {
+            match engine.job(job_id) {
+                Some(summary) if !summary.state.is_terminal() => {
+                    still_running.push_back((job_id, path));
+                }
+                Some(summary) if summary.state.is_clean_success() => {
+                    if let Err(err) = self.launch_editor_for_path(&path, None) {
+                        let seq = self.next_editor_notice_seq;
+                        self.next_editor_notice_seq = self.next_editor_notice_seq.saturating_add(1);
+                        self.last_create_editor_notice = Some(helm_api::EditorNoticeSnapshot {
+                            seq,
+                            error: err.into(),
+                        });
+                    }
+                }
+                // Failed, cancelled, completed with errors, or evicted: never launch.
+                Some(_) | None => {}
+            }
+        }
+        self.pending_create_edits = still_running;
+    }
+
+    fn open_created_file_in_editor_setting(&self) -> bool {
+        self.settings_store()
+            .and_then(|store| store.load().ok())
+            .is_some_and(|settings| settings.tools.open_created_file_in_editor)
+    }
+
+    fn launch_editor_for_path(&self, path: &VPath, editor_override: Option<&str>) -> Result<()> {
         let provider = self.vfs_provider();
-        let meta = provider.metadata(&path)?;
+        let meta = provider.metadata(path)?;
         if matches!(meta.file_type, FileType::Dir) {
             return Err(VfsError::IsADirectory {
                 path: path.display(),
@@ -58,7 +128,7 @@ impl Workspace {
             .into());
         }
 
-        let os_path = match provider.to_os_path(&path) {
+        let os_path = match provider.to_os_path(path) {
             Ok(p) => p,
             Err(VfsError::Unsupported { .. }) => {
                 return Err(CoreError::EditorPathUnsupported {
@@ -497,6 +567,7 @@ mod tests {
             tools: crate::ToolsSettings {
                 editor: "/opt/configured-ed".to_owned(),
                 editor_rules: Vec::new(),
+                open_created_file_in_editor: false,
             },
             ..Default::default()
         };
@@ -848,6 +919,7 @@ mod tests {
             tools: crate::ToolsSettings {
                 editor: "/opt/refused-configured-ed".to_owned(),
                 editor_rules: Vec::new(),
+                open_created_file_in_editor: false,
             },
             ..Default::default()
         };
@@ -983,6 +1055,7 @@ mod tests {
                     extensions: vec!["rs".to_owned(), "toml".to_owned()],
                     editor: "/opt/rust-ed --reuse-window".to_owned(),
                 }],
+                open_created_file_in_editor: false,
             },
             ..Default::default()
         };
@@ -1052,6 +1125,7 @@ mod tests {
             tools: crate::ToolsSettings {
                 editor: "notepad.exe".into(),
                 editor_rules: validated,
+                open_created_file_in_editor: false,
             },
             ..Default::default()
         };
@@ -1074,6 +1148,229 @@ mod tests {
                 editor: "code".into(),
             }])
             .is_err()
+        );
+    }
+
+    fn wait_job_terminal(engine: &helm_ops::Engine, id: helm_api::JobId) -> helm_api::JobState {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(summary) = engine.job(id) {
+                if summary.state.is_terminal() {
+                    return summary.state;
+                }
+            }
+            assert!(Instant::now() < deadline, "job {id:?} never settled");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn file_create_open_in_editor_launches_after_clean_local_publish() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let left_os = dir.path().join("left");
+        let right_os = dir.path().join("right");
+        std::fs::create_dir(&left_os).expect("left");
+        std::fs::create_dir(&right_os).expect("right");
+
+        let provider = Arc::new(LocalProvider::new(dir.path().to_path_buf()));
+        let provider_dyn = Arc::clone(&provider) as Arc<dyn VfsProvider + Send + Sync>;
+        let mut table = MountTable::new();
+        table.mount(VPath::from_segments(Vec::new()), provider_dyn);
+
+        let mut ws = Workspace::new(table, vp("/left"), vp("/right")).expect("workspace");
+        let engine = Arc::new(helm_ops::Engine::new(
+            Arc::new(ws.mounted_provider()),
+            ws.job_event_sink(),
+        ));
+        ws.attach_engine(Arc::clone(&engine));
+
+        let settings_dir = tempfile::tempdir().expect("settings dir");
+        let settings_store = crate::SettingsStore::at(settings_dir.path().join("settings.toml"));
+        let mut settings = crate::Settings {
+            tools: crate::ToolsSettings {
+                editor: "/opt/create-ed".to_owned(),
+                editor_rules: Vec::new(),
+                open_created_file_in_editor: false,
+            },
+            ..Default::default()
+        };
+        settings_store.save(&settings).expect("seed settings");
+        ws.set_settings_store(settings_store.clone());
+
+        let fake = Arc::new(FakeEditor::new());
+        ws.set_editor_launcher(Arc::clone(&fake) as Arc<dyn EditorLauncher>);
+        let registry = build_registry().expect("registry");
+
+        // 1. Default setting false + omitted open_in_editor: creates file, does not launch editor.
+        registry
+            .dispatch(&mut ws, "file.create", json!({ "name": "plain.txt" }))
+            .expect("plain file.create");
+        let plain_job = engine.jobs().last().expect("plain create job").id;
+        assert_eq!(
+            wait_job_terminal(&engine, plain_job),
+            helm_api::JobState::Completed
+        );
+        ws.reconcile_completed_operations();
+        assert!(left_os.join("plain.txt").is_file());
+        assert!(
+            fake.launched().is_empty(),
+            "default false must not launch editor"
+        );
+
+        // 2. Explicit open_in_editor: true overrides default false and launches after publish.
+        registry
+            .dispatch(
+                &mut ws,
+                "file.create",
+                json!({ "name": "draft.txt", "open_in_editor": true }),
+            )
+            .expect("create-and-open file.create");
+        let draft_job = engine.jobs().last().expect("draft create job").id;
+        assert_eq!(
+            wait_job_terminal(&engine, draft_job),
+            helm_api::JobState::Completed
+        );
+        ws.reconcile_completed_operations();
+        let draft_os = provider
+            .to_os_path(&vp("/left/draft.txt"))
+            .expect("local os path");
+        assert!(draft_os.is_file());
+        assert_eq!(
+            fake.launched(),
+            vec![invocation(
+                "/opt/create-ed",
+                vec![draft_os.into_os_string()]
+            )]
+        );
+        assert!(ws.last_create_editor_notice().is_none());
+
+        // 3. Setting true + omitted arg launches; explicit false overrides setting true.
+        settings.tools.open_created_file_in_editor = true;
+        settings_store.save(&settings).expect("enable setting");
+        registry
+            .dispatch(
+                &mut ws,
+                "file.create",
+                json!({ "name": "from_setting.txt" }),
+            )
+            .expect("setting-driven file.create");
+        let setting_job = engine.jobs().last().expect("setting create job").id;
+        assert_eq!(
+            wait_job_terminal(&engine, setting_job),
+            helm_api::JobState::Completed
+        );
+        ws.reconcile_completed_operations();
+        assert_eq!(fake.launched().len(), 2);
+
+        registry
+            .dispatch(
+                &mut ws,
+                "file.create",
+                json!({ "name": "opt_out.txt", "open_in_editor": false }),
+            )
+            .expect("explicit opt-out file.create");
+        let opt_out_job = engine.jobs().last().expect("opt-out create job").id;
+        assert_eq!(
+            wait_job_terminal(&engine, opt_out_job),
+            helm_api::JobState::Completed
+        );
+        ws.reconcile_completed_operations();
+        assert!(left_os.join("opt_out.txt").is_file());
+        assert_eq!(
+            fake.launched().len(),
+            2,
+            "explicit false must suppress launch"
+        );
+    }
+
+    #[test]
+    fn file_create_open_in_editor_does_not_launch_on_existing_file_failure() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let left_os = dir.path().join("left");
+        let right_os = dir.path().join("right");
+        std::fs::create_dir(&left_os).expect("left");
+        std::fs::create_dir(&right_os).expect("right");
+        std::fs::write(left_os.join("existing.txt"), b"keep").expect("seed existing");
+
+        let provider = Arc::new(LocalProvider::new(dir.path().to_path_buf()));
+        let provider_dyn = Arc::clone(&provider) as Arc<dyn VfsProvider + Send + Sync>;
+        let mut table = MountTable::new();
+        table.mount(VPath::from_segments(Vec::new()), provider_dyn);
+
+        let mut ws = Workspace::new(table, vp("/left"), vp("/right")).expect("workspace");
+        let engine = Arc::new(helm_ops::Engine::new(
+            Arc::new(ws.mounted_provider()),
+            ws.job_event_sink(),
+        ));
+        ws.attach_engine(Arc::clone(&engine));
+
+        let fake = Arc::new(FakeEditor::new());
+        ws.set_editor_launcher(Arc::clone(&fake) as Arc<dyn EditorLauncher>);
+        let registry = build_registry().expect("registry");
+
+        registry
+            .dispatch(
+                &mut ws,
+                "file.create",
+                json!({ "name": "existing.txt", "open_in_editor": true }),
+            )
+            .expect("submit existing file create");
+        let job = engine.jobs().last().expect("conflict job").id;
+        let state = wait_job_terminal(&engine, job);
+        assert!(
+            !state.is_clean_success(),
+            "existing file must fail creation, got {state:?}"
+        );
+        ws.reconcile_completed_operations();
+        assert!(
+            fake.launched().is_empty(),
+            "failed create must never launch the editor"
+        );
+        assert!(ws.last_create_editor_notice().is_none());
+    }
+
+    #[test]
+    fn file_create_open_in_editor_non_local_keeps_file_and_surfaces_typed_notice() {
+        let vfs = FakeVfs::builder().dir("/remote").dir("/other").build();
+        let mut ws = workspace(vfs, "/remote", "/other");
+        let engine = Arc::new(helm_ops::Engine::new(
+            Arc::new(ws.mounted_provider()),
+            ws.job_event_sink(),
+        ));
+        ws.attach_engine(Arc::clone(&engine));
+
+        let fake = Arc::new(FakeEditor::new());
+        ws.set_editor_launcher(Arc::clone(&fake) as Arc<dyn EditorLauncher>);
+        let registry = build_registry().expect("registry");
+
+        registry
+            .dispatch(
+                &mut ws,
+                "file.create",
+                json!({ "name": "note.txt", "open_in_editor": true }),
+            )
+            .expect("non-local file.create submission");
+        let job = engine.jobs().last().expect("non-local create job").id;
+        assert_eq!(
+            wait_job_terminal(&engine, job),
+            helm_api::JobState::Completed,
+            "non-local creation itself must succeed"
+        );
+        ws.reconcile_completed_operations();
+        assert!(
+            ws.vfs_provider().metadata(&vp("/remote/note.txt")).is_ok(),
+            "created non-local file must remain published"
+        );
+        assert!(
+            fake.launched().is_empty(),
+            "non-local file must not spawn the editor"
+        );
+        let notice = ws
+            .last_create_editor_notice()
+            .expect("non-local create-and-open must surface a typed editor notice");
+        assert_eq!(
+            notice.error.kind,
+            helm_api::ApiErrorKind::EditorPathUnsupported
         );
     }
 }

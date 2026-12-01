@@ -60,6 +60,7 @@ export const VIEWER_MODE_OPTIONS: readonly SettingChoiceOption<ViewerDefaultMode
 export interface ToolsSettings {
   editor: string;
   editorRules: EditorRuleSnapshot[];
+  openCreatedFileInEditor: boolean;
   viewerMode: ViewerDefaultMode;
   wrapF3: boolean;
   wrapQuickView: boolean;
@@ -70,6 +71,7 @@ export function toolsSettingsFrom(snapshot: SettingsSnapshot): ToolsSettings {
   return {
     editor: snapshot.tools.editor,
     editorRules: snapshot.tools.editor_rules ?? [],
+    openCreatedFileInEditor: snapshot.tools.open_created_file_in_editor ?? false,
     viewerMode: snapshot.viewer.default_mode,
     wrapF3: snapshot.viewer.wrap_f3,
     wrapQuickView: snapshot.viewer.wrap_quick_view,
@@ -158,6 +160,12 @@ export async function writeEditorRules(rules: EditorRuleSnapshot[]): Promise<Edi
   return snapshot.tools.editor_rules ?? [];
 }
 
+/** Persist `tools.open_created_file_in_editor` and answer what the store holds afterwards. */
+export async function writeOpenCreatedFileInEditor(value: boolean): Promise<boolean> {
+  const snapshot = await updateSettings({ open_created_file_in_editor: value });
+  return snapshot.tools.open_created_file_in_editor ?? false;
+}
+
 /** Persist `viewer.default_mode` and answer what the store holds afterwards. */
 export async function writeViewerMode(mode: ViewerDefaultMode): Promise<ViewerDefaultMode> {
   const snapshot = await updateSettings({ default_mode: mode });
@@ -179,6 +187,13 @@ export async function writeQuickViewWrap(value: boolean): Promise<boolean> {
 /** The editor field's controller — `ToolsSection.tsx`'s runtime caller. */
 export function createEditorController(callbacks: SettingTextCallbacks): SettingTextController {
   return new SettingTextController(writeEditor, callbacks);
+}
+
+/** The Open-created-file-in-editor checkbox's shared ordered-write controller. */
+export function createOpenCreatedFileInEditorController(
+  callbacks: SettingToggleCallbacks,
+): SettingToggleController {
+  return new SettingToggleController(writeOpenCreatedFileInEditor, callbacks);
 }
 
 /** The viewer-mode list's controller — `ToolsSection.tsx`'s runtime caller. */
