@@ -28,9 +28,10 @@
       "expect": "1 passed"
     },
     {
-      "name": "desktop-dock-run + desktop-dock-cd: real desktop binary — type a line in the dock, Enter, drawer shows output and the pane refreshes; cd .. moves the pane",
-      "cmd": "cd apps/helm-desktop/frontend && npm run test:e2e -- command-dock.spec.ts",
-      "expect": "passed"
+      "name": "desktop-dock-native: run the Command Dock journey in the selected Windows Helm executable over WebView2 CDP",
+      "cmd": "node apps/helm-desktop/frontend/e2e/command-dock-webview2.mjs",
+      "expect": "Windows WebView2 Command Dock product journey passed",
+      "timeoutMs": 240000
     }
   ]
 }
