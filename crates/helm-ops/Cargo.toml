@@ -15,6 +15,8 @@ helm-vfs = { path = "../helm-vfs" }
 helm-platform = { path = "../helm-platform" }
 serde = { workspace = true }
 serde_json = { workspace = true }
+crc32fast = "1.5"
+sha2 = "0.10"
 
 [dev-dependencies]
 helm-testkit = { path = "../helm-testkit" }

@@ -3784,6 +3784,9 @@ fn to_api_route_summary(route: &helm_ops::RouteSummary) -> ApiRouteSummary {
         helm_ops::RouteSummary::Remove { targets } => ApiRouteSummary::Remove {
             targets: to_api_source_summary(targets),
         },
+        helm_ops::RouteSummary::Modify { targets } => ApiRouteSummary::Modify {
+            targets: to_api_source_summary(targets),
+        },
         helm_ops::RouteSummary::Create { path } => ApiRouteSummary::Create {
             path: VPathRepr::from(path.as_str()),
         },

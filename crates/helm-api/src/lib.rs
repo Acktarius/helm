@@ -6059,6 +6059,8 @@ pub enum RouteSummary {
     },
     /// `Delete`, `Trash`.
     Remove { targets: SourceSummary },
+    /// `ChangeAttributes`.
+    Modify { targets: SourceSummary },
     /// `Mkdir`, `CreateFile`.
     Create { path: VPathRepr },
     /// `Undo`.

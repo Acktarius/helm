@@ -153,7 +153,7 @@ impl Control {
         }
     }
 
-    fn interrupted(&self) -> bool {
+    pub(crate) fn interrupted(&self) -> bool {
         !matches!(self.state(), ControlState::Run)
     }
 }
@@ -164,7 +164,7 @@ impl Control {
 /// small enough that pause and cancel — which take effect at a chunk boundary
 /// — stay imperceptible, and small enough that a copy of a file larger than
 /// memory is still just a loop.
-const CHUNK: usize = 64 * 1024;
+pub(crate) const CHUNK: usize = 64 * 1024;
 
 /// What happened to one item.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -199,9 +199,10 @@ pub enum ItemMutation {
 
 /// Undo-status reasons are shown to the user as-is (UX-03): short, plain,
 /// and free of internal paths and error text.
-const UNPROVEN_RESULT_REASON: &str =
+pub(crate) const UNPROVEN_RESULT_REASON: &str =
     "Undo is unavailable here: this location cannot prove the new item is unchanged";
 const UNKEPT_REPLACEMENT_REASON: &str = "Undo is unavailable: the replaced item could not be kept";
+const ATTRIBUTES_UNDO_UNAVAILABLE_REASON: &str = "Undo is unavailable for attribute changes";
 
 fn created_or_unavailable(
     target: &VPath,
@@ -229,7 +230,7 @@ fn created_directory_facts(target: &VPath, ctx: &ItemContext<'_>) -> Vec<ItemMut
     facts
 }
 
-fn published_mutation(
+pub(crate) fn published_mutation(
     ctx: &ItemContext<'_>,
     target: &VPath,
     overwrite: bool,
@@ -378,7 +379,11 @@ pub enum CopyPathKind {
 
 /// Do one item's work.
 pub fn execute(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
-    match execute_item(item, ctx, false) {
+    flatten_execute(execute_item_with_split_stream(item, ctx, false, &mut None))
+}
+
+fn flatten_execute(outcome: Executed) -> Executed {
+    match outcome {
         Executed::ConflictFailed(error) | Executed::RetryableFailed { error, .. } => {
             Executed::Failed(error)
         }
@@ -391,15 +396,26 @@ pub fn execute(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
 
 /// [`execute`], told whether the item was in flight when its job was
 /// recovered — started, and never recorded finished, before the process died.
-/// Only the engine knows that, from the journal, and only a copy uses it: its
-/// destination may already hold its own publication (see
-/// [`recognise_own_publication`]).
+/// Only the engine knows that, from the journal, and copy, split-part,
+/// split-manifest, and combine items use it: their destination may already
+/// hold their own publication (see [`recognise_own_publication`]).
 pub(crate) fn execute_item(
     item: &PlanItem,
     ctx: &ItemContext<'_>,
     recovered_in_flight: bool,
 ) -> Executed {
-    let outcome = execute_item_inner(item, ctx, recovered_in_flight);
+    execute_item_with_split_stream(item, ctx, recovered_in_flight, &mut None)
+}
+
+/// [`execute_item`], threading an ephemeral worker-local streaming reader for
+/// sequential [`ItemAction::SplitPart`] / [`ItemAction::SplitManifest`] items.
+pub(crate) fn execute_item_with_split_stream(
+    item: &PlanItem,
+    ctx: &ItemContext<'_>,
+    recovered_in_flight: bool,
+    split_stream: &mut Option<crate::split_combine::SplitReadStream>,
+) -> Executed {
+    let outcome = execute_item_inner(item, ctx, recovered_in_flight, split_stream);
     capture_incoming(outcome, item, ctx.provider)
 }
 
@@ -407,6 +423,7 @@ fn execute_item_inner(
     item: &PlanItem,
     ctx: &ItemContext<'_>,
     recovered_in_flight: bool,
+    split_stream: &mut Option<crate::split_combine::SplitReadStream>,
 ) -> Executed {
     if ctx.control.interrupted() {
         return Executed::Interrupted;
@@ -450,6 +467,61 @@ fn execute_item_inner(
         // batch consecutive members targeting the same archive so the dest is
         // published only after every member has been staged in memory.
         ItemAction::PackMember => execute_pack_members(std::slice::from_ref(item), ctx),
+        ItemAction::SetAttributes => execute_set_attributes(item, ctx),
+        ItemAction::SplitPart => {
+            crate::split_combine::execute_split_part(item, ctx, recovered_in_flight, split_stream)
+        }
+        ItemAction::SplitManifest => crate::split_combine::execute_split_manifest(
+            item,
+            ctx,
+            recovered_in_flight,
+            split_stream,
+        ),
+        ItemAction::CombineFiles => {
+            crate::split_combine::execute_combine_files(item, ctx, recovered_in_flight)
+        }
+    }
+}
+
+/// Apply one tri-state attribute patch via [`VfsProvider::set_attributes`].
+fn execute_set_attributes(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
+    let Some(attributes) = item.attributes() else {
+        return Executed::RetryableFailed {
+            error: VfsError::InvalidInput {
+                message: format!(
+                    "attribute change item for {} has no attribute patch",
+                    item.target().display()
+                ),
+            },
+            proof: crate::RetryProof::BeforeMutation,
+        };
+    };
+    match ctx.provider.set_attributes(item.target(), &attributes) {
+        Ok(()) => Executed::Done {
+            bytes: 0,
+            mutations: vec![ItemMutation::Irreversible {
+                reason: ATTRIBUTES_UNDO_UNAVAILABLE_REASON.to_owned(),
+            }],
+        },
+        // Only errors guaranteed to fail before any OS write (capability
+        // validation, input validation, or mount routing) earn BeforeMutation.
+        // Runtime errors like AccessDenied or NotFound can happen mid-patch on
+        // LocalProvider after an earlier field already landed, so they return
+        // Executed::FailedWithMutations with an irreversible undo barrier.
+        Err(
+            err @ (VfsError::Unsupported { .. }
+            | VfsError::InvalidInput { .. }
+            | VfsError::NoMount { .. }),
+        ) => Executed::RetryableFailed {
+            error: err,
+            proof: crate::RetryProof::BeforeMutation,
+        },
+        Err(err) => Executed::FailedWithMutations {
+            error: err,
+            mutations: vec![ItemMutation::Irreversible {
+                reason: ATTRIBUTES_UNDO_UNAVAILABLE_REASON.to_owned(),
+            }],
+        },
     }
 }
 
@@ -856,7 +928,7 @@ fn trash_executed(item: &PlanItem, result: Result<TrashMoveOutcome, TrashError>)
 }
 
 /// What is at `path` right now, looked at again rather than remembered.
-fn occupant(provider: &dyn VfsProvider, path: &VPath) -> Option<Collision> {
+pub(crate) fn occupant(provider: &dyn VfsProvider, path: &VPath) -> Option<Collision> {
     let meta = provider.metadata(path).ok()?;
     Some(Collision {
         existing: meta.file_type,
@@ -906,19 +978,27 @@ fn capture_incoming(
             size: None,
             modified: None,
         }),
-        ItemAction::CreateFile | ItemAction::PackMember => Some(helm_api::CollisionFacts {
+        ItemAction::CreateFile
+        | ItemAction::PackMember
+        | ItemAction::SplitPart
+        | ItemAction::SplitManifest
+        | ItemAction::CombineFiles => Some(helm_api::CollisionFacts {
             kind: Kind::File,
-            size: (item.action() == ItemAction::CreateFile).then_some(0),
+            size: match item.action() {
+                ItemAction::CreateFile => Some(0),
+                ItemAction::SplitPart => Some(item.bytes()),
+                _ => None,
+            },
             modified: None,
         }),
-        ItemAction::Remove | ItemAction::Trash => None,
+        ItemAction::Remove | ItemAction::Trash | ItemAction::SetAttributes => None,
     }
     .map(Box::new);
     outcome
 }
 
 /// How a collision resolves under the job's policy.
-enum Resolution {
+pub(crate) enum Resolution {
     /// Go ahead, replacing whatever is there.
     Proceed,
     /// Leave it alone.
@@ -933,7 +1013,7 @@ enum Resolution {
     Refuse,
 }
 
-fn resolve(
+pub(crate) fn resolve(
     ctx: &ItemContext<'_>,
     target: &VPath,
     found: Collision,
@@ -1475,7 +1555,7 @@ fn publish_copy(
     }
 }
 
-fn failed_publish_with_proof(
+pub(crate) fn failed_publish_with_proof(
     ctx: &ItemContext<'_>,
     target: &VPath,
     stashed: bool,
@@ -1497,7 +1577,7 @@ fn failed_publish_with_proof(
     }
 }
 
-fn restore_after_failed_publish(
+pub(crate) fn restore_after_failed_publish(
     ctx: &ItemContext<'_>,
     target: &VPath,
     stashed: bool,
@@ -1531,7 +1611,7 @@ fn restore_after_failed_publish(
     }
 }
 
-fn rollback_published_overwrite(
+pub(crate) fn rollback_published_overwrite(
     ctx: &ItemContext<'_>,
     target: &VPath,
     stashed: bool,
@@ -1602,7 +1682,10 @@ fn irreversible_failed_publish(target: &VPath, error: VfsError) -> Executed {
     }
 }
 
-fn stash_overwrite_backup(ctx: &ItemContext<'_>, target: &VPath) -> Result<bool, VfsError> {
+pub(crate) fn stash_overwrite_backup(
+    ctx: &ItemContext<'_>,
+    target: &VPath,
+) -> Result<bool, VfsError> {
     let Some(backup) = ctx.overwrite_backup.as_ref() else {
         return Ok(false);
     };
@@ -1622,7 +1705,10 @@ fn stash_overwrite_backup(ctx: &ItemContext<'_>, target: &VPath) -> Result<bool,
     Ok(true)
 }
 
-fn record_backup_published(ctx: &ItemContext<'_>, stashed: bool) -> Result<(), VfsError> {
+pub(crate) fn record_backup_published(
+    ctx: &ItemContext<'_>,
+    stashed: bool,
+) -> Result<(), VfsError> {
     if !stashed {
         return Ok(());
     }
@@ -2007,6 +2093,7 @@ pub fn run_plan(items: &[PlanItem], ctx: &ItemContext<'_>) -> RunReport {
     let mut report = RunReport::default();
     let mut queue: Vec<PlanItem> = items.to_vec();
     let mut index = 0;
+    let mut split_stream = None;
 
     while index < queue.len() {
         // A guarded item is the removal half of a cross-device move. It runs
@@ -2069,7 +2156,12 @@ pub fn run_plan(items: &[PlanItem], ctx: &ItemContext<'_>) -> RunReport {
             }
             continue;
         }
-        match execute(&queue[index], ctx) {
+        match flatten_execute(execute_item_with_split_stream(
+            &queue[index],
+            ctx,
+            false,
+            &mut split_stream,
+        )) {
             Executed::Done { bytes, mutations } => {
                 report.done += 1;
                 report.bytes = report.bytes.saturating_add(bytes);

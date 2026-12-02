@@ -301,6 +301,51 @@ pub fn scan_until(
                 }
             }
         }
+        JobRequest::ChangeAttributes {
+            targets,
+            recursive,
+            attributes,
+        } => {
+            require_sources(targets)?;
+            for target in targets {
+                if stop() {
+                    break;
+                }
+                scan_change_attributes(
+                    provider,
+                    target,
+                    *recursive,
+                    *attributes,
+                    stop,
+                    &mut items,
+                    &mut errors,
+                );
+            }
+        }
+        JobRequest::SplitFile {
+            source,
+            destination_dir,
+            part_size_bytes,
+            manifest,
+        } => {
+            let split_items = scan_split_file(
+                provider,
+                source,
+                destination_dir,
+                *part_size_bytes,
+                *manifest,
+                stop,
+            )?;
+            items.extend(split_items);
+        }
+        JobRequest::CombineFiles {
+            source,
+            destination,
+            verify_manifest,
+        } => {
+            let item = scan_combine_files(provider, source, destination, *verify_manifest)?;
+            items.push(item);
+        }
         JobRequest::Undo { .. } => {
             return Err(OpsError::InvalidRequest {
                 message: "undo jobs may only be created by Engine::submit_undo".to_owned(),
@@ -962,6 +1007,230 @@ fn scan_pack(
             }
         }
     }
+}
+
+/// Plan attribute updates for one target, optionally recursing into real
+/// directories in deterministic pre-order. Symlinks are never descended into.
+fn scan_change_attributes(
+    provider: &dyn VfsProvider,
+    target: &VPath,
+    recursive: bool,
+    attributes: helm_vfs::SetAttributesRequest,
+    stop: &dyn Fn() -> bool,
+    items: &mut Vec<PlanItem>,
+    errors: &mut Vec<ScanError>,
+) {
+    let meta = match provider.metadata(target) {
+        Ok(meta) => meta,
+        Err(error) => {
+            errors.push(ScanError {
+                path: target.clone(),
+                error,
+            });
+            return;
+        }
+    };
+
+    let mut root_item = PlanItem::set_attributes(target.clone(), attributes);
+    if meta.is_dir() {
+        root_item = root_item.as_directory();
+    }
+    items.push(root_item);
+
+    if !recursive || !meta.is_dir() {
+        return;
+    }
+
+    let mut pending = vec![target.clone()];
+    while let Some(dir) = pending.pop() {
+        if stop() {
+            return;
+        }
+        let mut child_dirs = Vec::new();
+        for entry in read_children(provider, &dir, errors) {
+            if stop() {
+                return;
+            }
+            let mut child = dir.clone();
+            child.push(entry.name.clone());
+            // Only descend into real directories; symlinks are never followed.
+            match entry.metadata.file_type {
+                FileType::Dir => {
+                    items.push(PlanItem::set_attributes(child.clone(), attributes).as_directory());
+                    child_dirs.push(child);
+                }
+                FileType::File | FileType::Symlink { .. } => {
+                    items.push(PlanItem::set_attributes(child, attributes));
+                }
+            }
+        }
+        // Push in reverse so LIFO pop visits subdirectories in sorted order.
+        for child_dir in child_dirs.into_iter().rev() {
+            pending.push(child_dir);
+        }
+    }
+}
+
+/// Validate and plan one [`JobRequest::SplitFile`] into per-output
+/// [`ItemAction::SplitPart`] items plus an optional trailing
+/// [`ItemAction::SplitManifest`] item before any output is written.
+fn scan_split_file(
+    provider: &dyn VfsProvider,
+    source: &VPath,
+    destination_dir: &VPath,
+    part_size_bytes: u64,
+    manifest: crate::SplitManifestKind,
+    stop: &dyn Fn() -> bool,
+) -> Result<Vec<PlanItem>> {
+    // Part-size minimum is independent of storage; check it first.
+    if part_size_bytes < crate::MIN_SPLIT_PART_SIZE {
+        return Err(OpsError::InvalidRequest {
+            message: format!(
+                "split part size {part_size_bytes} bytes is below the minimum of {} bytes (64 KiB)",
+                crate::MIN_SPLIT_PART_SIZE
+            ),
+        });
+    }
+    let Some(basename) = source.segments().last().map(VfsName::display) else {
+        return Err(OpsError::InvalidRequest {
+            message: "split source cannot be a provider root".to_owned(),
+        });
+    };
+    let meta = provider
+        .metadata(source)
+        .map_err(|error| OpsError::InvalidRequest {
+            message: format!("split source {}: {error}", source.display()),
+        })?;
+    if !matches!(meta.file_type, FileType::File) {
+        return Err(OpsError::InvalidRequest {
+            message: format!("split source {} is not a regular file", source.display()),
+        });
+    }
+    require_directory(provider, destination_dir)?;
+    let part_count = crate::split_combine::compute_part_count(meta.size, part_size_bytes)?;
+
+    let mut planned = Vec::with_capacity(
+        (part_count as usize)
+            .saturating_add(usize::from(manifest != crate::SplitManifestKind::None)),
+    );
+    for idx in 0..part_count {
+        if stop() {
+            return Ok(planned);
+        }
+        let offset = idx.saturating_mul(part_size_bytes);
+        let length = meta.size.saturating_sub(offset).min(part_size_bytes);
+        let part_path = crate::split_combine::child_named(
+            destination_dir,
+            &crate::split_combine::format_part_name(&basename, idx + 1),
+        );
+        if part_path == *source {
+            return Err(OpsError::InvalidRequest {
+                message: format!(
+                    "split output path {} cannot equal source {}",
+                    part_path.display(),
+                    source.display()
+                ),
+            });
+        }
+        let mut item =
+            PlanItem::split_part(source.clone(), part_path.clone(), offset, length, manifest);
+        if let Some(collision) = look_for_collision(provider, &part_path) {
+            item = item.with_collision(collision);
+        }
+        planned.push(item);
+    }
+
+    if let Some(manifest_name) = crate::split_combine::format_manifest_name(&basename, manifest) {
+        if !stop() {
+            let manifest_path = crate::split_combine::child_named(destination_dir, &manifest_name);
+            if manifest_path == *source {
+                return Err(OpsError::InvalidRequest {
+                    message: format!(
+                        "split manifest path {} cannot equal source {}",
+                        manifest_path.display(),
+                        source.display()
+                    ),
+                });
+            }
+            let source_proof = provider.capture_mutation_proof(source).ok();
+            let mut item = PlanItem::split_manifest(
+                source.clone(),
+                manifest_path.clone(),
+                manifest,
+                basename,
+                meta.size,
+                source_proof,
+            );
+            if let Some(collision) = look_for_collision(provider, &manifest_path) {
+                item = item.with_collision(collision);
+            }
+            planned.push(item);
+        }
+    }
+
+    Ok(planned)
+}
+
+/// Validate and plan one [`JobRequest::CombineFiles`] before any output is written.
+fn scan_combine_files(
+    provider: &dyn VfsProvider,
+    source: &crate::CombineSource,
+    destination: &VPath,
+    verify_manifest: bool,
+) -> Result<PlanItem> {
+    let segments = destination.segments();
+    if segments.is_empty() {
+        return Err(OpsError::InvalidRequest {
+            message: "combine destination cannot be the provider root".to_owned(),
+        });
+    }
+    let parent = VPath::from_segments(segments[..segments.len() - 1].to_vec());
+    require_directory(provider, &parent)?;
+
+    let (parts, total_bytes) = match source {
+        crate::CombineSource::Starter(starter) => {
+            crate::split_combine::discover_starter_parts(provider, starter)?
+        }
+        crate::CombineSource::Parts(explicit) => {
+            if explicit.is_empty() {
+                return Err(OpsError::InvalidRequest {
+                    message: "combine requires at least one part".to_owned(),
+                });
+            }
+            let mut total: u64 = 0;
+            for part in explicit {
+                let meta = provider
+                    .metadata(part)
+                    .map_err(|error| OpsError::InvalidRequest {
+                        message: format!("combine part {}: {error}", part.display()),
+                    })?;
+                if !matches!(meta.file_type, FileType::File) {
+                    return Err(OpsError::InvalidRequest {
+                        message: format!("combine part {} is not a regular file", part.display()),
+                    });
+                }
+                total = total.saturating_add(meta.size);
+            }
+            (explicit.clone(), total)
+        }
+    };
+
+    if let Some(conflict) = crate::split_combine::combine_input_collision(destination, &parts) {
+        return Err(OpsError::InvalidRequest {
+            message: format!(
+                "combine destination {} cannot equal input path {}",
+                destination.display(),
+                conflict.display()
+            ),
+        });
+    }
+
+    let mut item =
+        PlanItem::combine_files(parts, destination.clone(), verify_manifest, total_bytes);
+    if let Some(collision) = look_for_collision(provider, destination) {
+        item = item.with_collision(collision);
+    }
+    Ok(item)
 }
 
 /// Children of `dir`, with per-entry failures recorded rather than raised.

@@ -96,6 +96,31 @@ pub enum JobRequest {
         sources: Vec<VPath>,
         destination: VPath,
     },
+    /// Modify timestamps, Windows attributes, or POSIX permissions on each
+    /// target, optionally walking real directories recursively (never
+    /// following symlinks).
+    ChangeAttributes {
+        targets: Vec<VPath>,
+        recursive: bool,
+        attributes: helm_vfs::SetAttributesRequest,
+    },
+    /// Split one regular file into fixed-size numbered parts (`<name>.001`, …)
+    /// inside `destination_dir`, optionally writing a `.crc` or `.sha256`
+    /// integrity manifest.
+    SplitFile {
+        source: VPath,
+        destination_dir: VPath,
+        part_size_bytes: u64,
+        manifest: crate::SplitManifestKind,
+    },
+    /// Stream ordered split parts into one atomically published `destination`
+    /// file, optionally verifying any companion `.crc` or `.sha256` manifest
+    /// before publishing.
+    CombineFiles {
+        source: crate::CombineSource,
+        destination: VPath,
+        verify_manifest: bool,
+    },
     /// One engine-owned reverse job for a consumed undo receipt.
     ///
     /// Callers create this only through `Engine::submit_undo`; carrying the
@@ -124,6 +149,9 @@ impl JobRequest {
             Self::Mkdir { .. } | Self::MkdirAll { .. } => "mkdir",
             Self::CreateFile { .. } => "create-file",
             Self::Pack { .. } => "pack",
+            Self::ChangeAttributes { .. } => "change-attributes",
+            Self::SplitFile { .. } => "split-file",
+            Self::CombineFiles { .. } => "combine-files",
             Self::Undo { .. } => "undo",
         }
     }
@@ -213,12 +241,30 @@ pub enum ItemAction {
     /// target are encoded together and published once (cancel before publish
     /// leaves the destination untouched).
     PackMember,
+    /// Apply a tri-state [`helm_vfs::SetAttributesRequest`] patch to `target`.
+    SetAttributes,
+    /// Stream one planned byte range (`offset..offset + length`) from `source`
+    /// into a single numbered split part at `target`.
+    SplitPart,
+    /// Publish the companion `.crc` or `.sha256` integrity manifest for a split
+    /// job at `target`.
+    SplitManifest,
+    /// Stream ordered parts into one atomically published destination file.
+    CombineFiles,
 }
 
 impl ItemAction {
     /// Whether this action reads from a source entry.
     pub fn has_source(self) -> bool {
-        matches!(self, Self::CopyFile | Self::MoveEntry | Self::PackMember)
+        matches!(
+            self,
+            Self::CopyFile
+                | Self::MoveEntry
+                | Self::PackMember
+                | Self::SplitPart
+                | Self::SplitManifest
+                | Self::CombineFiles
+        )
     }
 
     /// Whether this action puts a directory at its target.
@@ -255,6 +301,14 @@ pub struct ParkedConflict {
     pub collision: Collision,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ItemPayload {
+    Attributes(helm_vfs::SetAttributesRequest),
+    SplitPart(crate::split_combine::SplitPartPayload),
+    SplitManifest(crate::split_combine::SplitManifestPayload),
+    Combine(crate::split_combine::CombineItemPayload),
+}
+
 /// One unit of work, and the unit at which progress and checkpoints happen.
 ///
 /// Constructed through the associated functions rather than field-by-field, so
@@ -276,6 +330,9 @@ pub struct PlanItem {
     is_dir: bool,
     /// A supplied name must not silently merge into an existing directory.
     named_target: bool,
+    /// Action-specific payload for [`ItemAction::SetAttributes`],
+    /// [`ItemAction::SplitFile`], and [`ItemAction::CombineFiles`].
+    payload: Option<Box<ItemPayload>>,
 }
 
 impl PlanItem {
@@ -290,6 +347,7 @@ impl PlanItem {
             guarded: false,
             is_dir: false,
             named_target: false,
+            payload: None,
         }
     }
 
@@ -304,6 +362,7 @@ impl PlanItem {
             guarded: false,
             is_dir: false,
             named_target: false,
+            payload: None,
         }
     }
 
@@ -318,6 +377,7 @@ impl PlanItem {
             guarded: false,
             is_dir: false,
             named_target: false,
+            payload: None,
         }
     }
 
@@ -339,6 +399,7 @@ impl PlanItem {
             guarded: false,
             is_dir: false,
             named_target: false,
+            payload: None,
         }
     }
 
@@ -353,6 +414,7 @@ impl PlanItem {
             guarded: false,
             is_dir: false,
             named_target: false,
+            payload: None,
         }
     }
 
@@ -374,6 +436,7 @@ impl PlanItem {
             guarded: false,
             is_dir: false,
             named_target: false,
+            payload: None,
         }
     }
 
@@ -389,6 +452,7 @@ impl PlanItem {
             guarded: false,
             is_dir: false,
             named_target: false,
+            payload: None,
         }
     }
 
@@ -403,6 +467,136 @@ impl PlanItem {
             guarded: false,
             is_dir: false,
             named_target: false,
+            payload: None,
+        }
+    }
+
+    /// Apply a tri-state attribute patch to `target`.
+    pub fn set_attributes(target: VPath, attributes: helm_vfs::SetAttributesRequest) -> Self {
+        Self {
+            action: ItemAction::SetAttributes,
+            source: None,
+            target,
+            bytes: 0,
+            collision: None,
+            guarded: false,
+            is_dir: false,
+            named_target: false,
+            payload: Some(Box::new(ItemPayload::Attributes(attributes))),
+        }
+    }
+
+    /// Stream one planned byte range (`offset..offset + length`) from `source`
+    /// into a single split part at `target`.
+    pub fn split_part(
+        source: VPath,
+        target: VPath,
+        offset: u64,
+        length: u64,
+        manifest: crate::SplitManifestKind,
+    ) -> Self {
+        Self {
+            action: ItemAction::SplitPart,
+            source: Some(source),
+            target,
+            bytes: length,
+            collision: None,
+            guarded: false,
+            is_dir: false,
+            named_target: false,
+            payload: Some(Box::new(ItemPayload::SplitPart(
+                crate::split_combine::SplitPartPayload {
+                    offset,
+                    length,
+                    manifest,
+                },
+            ))),
+        }
+    }
+
+    /// Publish the companion `.crc` or `.sha256` manifest for `source` at `target`.
+    pub fn split_manifest(
+        source: VPath,
+        target: VPath,
+        kind: crate::SplitManifestKind,
+        source_name: String,
+        expected_size: u64,
+        source_proof: Option<helm_vfs::MutationProof>,
+    ) -> Self {
+        Self {
+            action: ItemAction::SplitManifest,
+            source: Some(source),
+            target,
+            bytes: 0,
+            collision: None,
+            guarded: false,
+            is_dir: false,
+            named_target: false,
+            payload: Some(Box::new(ItemPayload::SplitManifest(
+                crate::split_combine::SplitManifestPayload {
+                    kind,
+                    source_name,
+                    expected_size,
+                    source_proof,
+                },
+            ))),
+        }
+    }
+
+    /// Combine ordered `parts` (`bytes` total) atomically into `destination`.
+    pub fn combine_files(
+        parts: Vec<VPath>,
+        destination: VPath,
+        verify_manifest: bool,
+        bytes: u64,
+    ) -> Self {
+        let first_source = parts.first().cloned();
+        Self {
+            action: ItemAction::CombineFiles,
+            source: first_source,
+            target: destination,
+            bytes,
+            collision: None,
+            guarded: false,
+            is_dir: false,
+            named_target: false,
+            payload: Some(Box::new(ItemPayload::Combine(
+                crate::split_combine::CombineItemPayload {
+                    parts,
+                    verify_manifest,
+                },
+            ))),
+        }
+    }
+
+    /// Attribute patch carried by [`ItemAction::SetAttributes`], if any.
+    pub fn attributes(&self) -> Option<helm_vfs::SetAttributesRequest> {
+        match self.payload.as_deref() {
+            Some(ItemPayload::Attributes(attrs)) => Some(*attrs),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn split_part_payload(&self) -> Option<crate::split_combine::SplitPartPayload> {
+        match self.payload.as_deref() {
+            Some(ItemPayload::SplitPart(payload)) => Some(*payload),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn split_manifest_payload(
+        &self,
+    ) -> Option<&crate::split_combine::SplitManifestPayload> {
+        match self.payload.as_deref() {
+            Some(ItemPayload::SplitManifest(payload)) => Some(payload),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn combine_payload(&self) -> Option<&crate::split_combine::CombineItemPayload> {
+        match self.payload.as_deref() {
+            Some(ItemPayload::Combine(payload)) => Some(payload),
+            _ => None,
         }
     }
 
@@ -511,7 +705,7 @@ impl PlanItem {
     /// confident `0 B` about a file that has real content.
     pub fn known_bytes(&self) -> WorkTotal {
         match self.action {
-            ItemAction::Trash => WorkTotal::Unknown,
+            ItemAction::Trash | ItemAction::SetAttributes => WorkTotal::Unknown,
             _ => WorkTotal::Known(self.bytes),
         }
     }

@@ -2566,12 +2566,14 @@ dependencies = [
 name = "helm-ops"
 version = "0.1.0"
 dependencies = [
+ "crc32fast",
  "helm-api",
  "helm-platform",
  "helm-testkit",
  "helm-vfs",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.19",
 ]

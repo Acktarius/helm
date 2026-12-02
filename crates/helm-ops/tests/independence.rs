@@ -93,11 +93,13 @@ fn the_engine_depends_on_the_wire_types_and_the_filesystem_trait_and_nothing_els
     assert_eq!(
         deps,
         vec![
+            "crc32fast",
             "helm-api",
             "helm-platform",
             "helm-vfs",
             "serde",
             "serde_json",
+            "sha2",
             "thiserror"
         ],
         "the engine's reach is part of its design: `helm-api` for the opaque \

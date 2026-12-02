@@ -41,6 +41,7 @@ mod native_path;
 mod plan;
 mod reverse;
 mod runner;
+mod split_combine;
 mod undo;
 mod workers;
 
@@ -76,6 +77,7 @@ pub use runner::{
     execute, run_plan, BackupCheckpoint, Control, ControlState, CopyPathKind, Executed,
     ItemContext, ItemMutation, OverwriteBackupContext, RunReport, PROGRESS_STEP,
 };
+pub use split_combine::{CombineSource, SplitManifestKind, MAX_SPLIT_PARTS, MIN_SPLIT_PART_SIZE};
 pub use undo::{
     BackupOwnership, EffectPath, ProviderIdentity, RelocationIdentity, RelocationIdentityError,
     UndoEffect, UndoOrigin, UndoReceipt, UndoUnavailable, MAX_RELOCATION_IDENTITY_BYTES,

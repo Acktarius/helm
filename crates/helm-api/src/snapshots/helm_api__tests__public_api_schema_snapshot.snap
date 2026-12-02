@@ -22635,6 +22635,27 @@ expression: rendered
           "additionalProperties": false
         },
         {
+          "description": "`ChangeAttributes`.",
+          "type": "object",
+          "required": [
+            "Modify"
+          ],
+          "properties": {
+            "Modify": {
+              "type": "object",
+              "required": [
+                "targets"
+              ],
+              "properties": {
+                "targets": {
+                  "$ref": "#/definitions/SourceSummary"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "`Mkdir`, `CreateFile`.",
           "type": "object",
           "required": [

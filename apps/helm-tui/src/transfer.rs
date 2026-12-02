@@ -142,6 +142,11 @@ pub(crate) fn overview(job: &JobInfo, observation: &Observation) -> Vec<String> 
             targets.count,
             crate::presentation::escape(targets.representative.as_str())
         )),
+        RouteSummary::Modify { targets } => lines.push(format!(
+            "Modify: {} ({})",
+            crate::presentation::escape(targets.representative.as_str()),
+            targets.count
+        )),
         RouteSummary::Create { path } => lines.push(format!(
             "Target: {}",
             crate::presentation::escape(path.as_str())

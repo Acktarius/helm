@@ -253,6 +253,9 @@ pub enum UndoOrigin {
     Pack,
     Trash,
     PermanentDelete,
+    ChangeAttributes,
+    SplitFile,
+    CombineFiles,
 }
 
 impl UndoOrigin {
@@ -268,6 +271,9 @@ impl UndoOrigin {
             Self::Pack => "pack",
             Self::Trash => "trash",
             Self::PermanentDelete => "permanent-delete",
+            Self::ChangeAttributes => "change-attributes",
+            Self::SplitFile => "split-file",
+            Self::CombineFiles => "combine-files",
         }
     }
 }

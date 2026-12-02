@@ -49,7 +49,10 @@ use crate::undo::{BackupOwnership, UndoReceipt, UndoUnavailable};
 /// A journal whose version this build does not understand is refused rather
 /// than guessed at: acting on a half-understood record is how a recovery
 /// deletes the wrong file.
-const FORMAT_VERSION: u32 = REVIEWED_FORMAT_VERSION;
+const FORMAT_VERSION: u32 = ATTRIBUTES_SPLIT_FORMAT_VERSION;
+/// Format 9: attribute edits, split, and combine requests and item payloads.
+/// Declared lazily before the first such record.
+const ATTRIBUTES_SPLIT_FORMAT_VERSION: u32 = 9;
 /// Format 8: incomplete sync jobs require fresh approval after restart.
 const REVIEWED_FORMAT_VERSION: u32 = 8;
 /// Format 7: one source parent plus exact native child names.
@@ -257,6 +260,14 @@ enum Record {
         /// panic).
         #[serde(default)]
         is_dir: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        attributes: Option<AttributesRecord>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        split_part: Option<SplitPartRecord>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        split_manifest: Option<SplitManifestRecord>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        combine: Option<CombineItemRecord>,
     },
     /// One versioned inverse item in an engine-created reverse job.
     ReverseItem {
@@ -466,6 +477,75 @@ struct ExpandedItem {
     is_dir: bool,
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+struct AttributesRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mtime: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    atime: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    read_only: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hidden: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    archive: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    posix_mode: Option<u32>,
+}
+
+impl AttributesRecord {
+    fn of(req: helm_vfs::SetAttributesRequest) -> Self {
+        Self {
+            mtime: req.mtime,
+            atime: req.atime,
+            read_only: req.read_only,
+            hidden: req.hidden,
+            archive: req.archive,
+            posix_mode: req.posix_mode,
+        }
+    }
+
+    fn to_request(self) -> helm_vfs::SetAttributesRequest {
+        helm_vfs::SetAttributesRequest {
+            mtime: self.mtime,
+            atime: self.atime,
+            read_only: self.read_only,
+            hidden: self.hidden,
+            archive: self.archive,
+            posix_mode: self.posix_mode,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+struct SplitPartRecord {
+    offset: u64,
+    length: u64,
+    #[serde(default)]
+    manifest: crate::SplitManifestKind,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SplitManifestRecord {
+    kind: crate::SplitManifestKind,
+    source_name: String,
+    expected_size: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_proof: Option<helm_vfs::MutationProof>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CombineItemRecord {
+    parts: Vec<PathRecord>,
+    verify_manifest: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+enum CombineSourceRecord {
+    Starter(PathRecord),
+    Parts(Vec<PathRecord>),
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 enum RequestRecord {
     TransferChildren {
@@ -519,6 +599,22 @@ enum RequestRecord {
     Pack {
         sources: Vec<PathRecord>,
         destination: PathRecord,
+    },
+    ChangeAttributes {
+        targets: Vec<PathRecord>,
+        recursive: bool,
+        attributes: AttributesRecord,
+    },
+    SplitFile {
+        source: PathRecord,
+        destination_dir: PathRecord,
+        part_size_bytes: u64,
+        manifest: crate::SplitManifestKind,
+    },
+    CombineFiles {
+        source: CombineSourceRecord,
+        destination: PathRecord,
+        verify_manifest: bool,
     },
     Undo {
         source_job: u64,
@@ -613,6 +709,40 @@ impl RequestRecord {
                 sources: many(sources),
                 destination: PathRecord::of(destination),
             },
+            JobRequest::ChangeAttributes {
+                targets,
+                recursive,
+                attributes,
+            } => Self::ChangeAttributes {
+                targets: many(targets),
+                recursive: *recursive,
+                attributes: AttributesRecord::of(*attributes),
+            },
+            JobRequest::SplitFile {
+                source,
+                destination_dir,
+                part_size_bytes,
+                manifest,
+            } => Self::SplitFile {
+                source: PathRecord::of(source),
+                destination_dir: PathRecord::of(destination_dir),
+                part_size_bytes: *part_size_bytes,
+                manifest: *manifest,
+            },
+            JobRequest::CombineFiles {
+                source,
+                destination,
+                verify_manifest,
+            } => Self::CombineFiles {
+                source: match source {
+                    crate::CombineSource::Starter(starter) => {
+                        CombineSourceRecord::Starter(PathRecord::of(starter))
+                    }
+                    crate::CombineSource::Parts(parts) => CombineSourceRecord::Parts(many(parts)),
+                },
+                destination: PathRecord::of(destination),
+                verify_manifest: *verify_manifest,
+            },
             JobRequest::Undo { source_job_id } => Self::Undo {
                 source_job: source_job_id.get(),
             },
@@ -688,6 +818,40 @@ impl RequestRecord {
             } => JobRequest::Pack {
                 sources: many(sources),
                 destination: destination.to_vpath(),
+            },
+            Self::ChangeAttributes {
+                targets,
+                recursive,
+                attributes,
+            } => JobRequest::ChangeAttributes {
+                targets: many(targets),
+                recursive: *recursive,
+                attributes: attributes.to_request(),
+            },
+            Self::SplitFile {
+                source,
+                destination_dir,
+                part_size_bytes,
+                manifest,
+            } => JobRequest::SplitFile {
+                source: source.to_vpath(),
+                destination_dir: destination_dir.to_vpath(),
+                part_size_bytes: *part_size_bytes,
+                manifest: *manifest,
+            },
+            Self::CombineFiles {
+                source,
+                destination,
+                verify_manifest,
+            } => JobRequest::CombineFiles {
+                source: match source {
+                    CombineSourceRecord::Starter(starter) => {
+                        crate::CombineSource::Starter(starter.to_vpath())
+                    }
+                    CombineSourceRecord::Parts(parts) => crate::CombineSource::Parts(many(parts)),
+                },
+                destination: destination.to_vpath(),
+                verify_manifest: *verify_manifest,
             },
             Self::Undo { source_job } => JobRequest::Undo {
                 source_job_id: JobId::new(*source_job),
@@ -767,11 +931,35 @@ impl RequestRecord {
                 },
                 targets.len() as u64,
             ),
+            Self::ChangeAttributes {
+                targets,
+                recursive,
+                attributes,
+            } => (
+                Self::ChangeAttributes {
+                    targets: first(targets),
+                    recursive: *recursive,
+                    attributes: *attributes,
+                },
+                targets.len() as u64,
+            ),
             Self::MultiRename { pairs } => (
                 Self::MultiRename {
                     pairs: pairs.iter().take(1).cloned().collect(),
                 },
                 pairs.len() as u64,
+            ),
+            Self::CombineFiles {
+                source: CombineSourceRecord::Parts(parts),
+                destination,
+                verify_manifest,
+            } => (
+                Self::CombineFiles {
+                    source: CombineSourceRecord::Parts(first(parts)),
+                    destination: destination.clone(),
+                    verify_manifest: *verify_manifest,
+                },
+                parts.len() as u64,
             ),
             Self::CopyTo { .. }
             | Self::MoveTo { .. }
@@ -779,6 +967,11 @@ impl RequestRecord {
             | Self::Mkdir { .. }
             | Self::MkdirAll { .. }
             | Self::CreateFile { .. }
+            | Self::SplitFile { .. }
+            | Self::CombineFiles {
+                source: CombineSourceRecord::Starter(_),
+                ..
+            }
             | Self::Undo { .. } => (self.clone(), 1),
         }
     }
@@ -804,7 +997,9 @@ impl RequestRecord {
                 sources,
                 destination,
             } => all(sources) && destination.exact,
-            Self::Delete { targets, .. } | Self::Trash { targets } => all(targets),
+            Self::Delete { targets, .. }
+            | Self::Trash { targets }
+            | Self::ChangeAttributes { targets, .. } => all(targets),
             Self::CopyTo { source, target } | Self::MoveTo { source, target } => {
                 source.exact && target.exact
             }
@@ -812,6 +1007,22 @@ impl RequestRecord {
             Self::MultiRename { pairs } => pairs.iter().all(|(from, to)| from.exact && to.exact),
             Self::Mkdir { path } | Self::MkdirAll { path, .. } | Self::CreateFile { path } => {
                 path.exact
+            }
+            Self::SplitFile {
+                source,
+                destination_dir,
+                ..
+            } => source.exact && destination_dir.exact,
+            Self::CombineFiles {
+                source,
+                destination,
+                ..
+            } => {
+                destination.exact
+                    && match source {
+                        CombineSourceRecord::Starter(starter) => starter.exact,
+                        CombineSourceRecord::Parts(parts) => all(parts),
+                    }
             }
             Self::Undo { .. } => true,
         }
@@ -993,7 +1204,14 @@ impl Journal {
         .map_err(|error| OpsError::Journal {
             message: format!("cannot encode a journal record: {error}"),
         })?;
-        let required_format = if matches!(spec.request, JobRequest::TransferChildren { .. }) {
+        let required_format = if matches!(
+            spec.request,
+            JobRequest::ChangeAttributes { .. }
+                | JobRequest::SplitFile { .. }
+                | JobRequest::CombineFiles { .. }
+        ) {
+            ATTRIBUTES_SPLIT_FORMAT_VERSION
+        } else if matches!(spec.request, JobRequest::TransferChildren { .. }) {
             CHILDREN_FORMAT_VERSION
         } else if spec.error_policy == ErrorPolicy::Ask
             || spec.request.has_exact_target()
@@ -1406,6 +1624,22 @@ impl Journal {
                     bytes: item.bytes(),
                     guarded: item.is_guarded(),
                     is_dir: item.is_directory_step(),
+                    attributes: item.attributes().map(AttributesRecord::of),
+                    split_part: item.split_part_payload().map(|p| SplitPartRecord {
+                        offset: p.offset,
+                        length: p.length,
+                        manifest: p.manifest,
+                    }),
+                    split_manifest: item.split_manifest_payload().map(|p| SplitManifestRecord {
+                        kind: p.kind,
+                        source_name: p.source_name.clone(),
+                        expected_size: p.expected_size,
+                        source_proof: p.source_proof,
+                    }),
+                    combine: item.combine_payload().map(|p| CombineItemRecord {
+                        parts: p.parts.iter().map(PathRecord::of).collect(),
+                        verify_manifest: p.verify_manifest,
+                    }),
                 },
             )
             .map_err(|err| OpsError::Journal {
@@ -1434,7 +1668,16 @@ impl Journal {
     }
 
     fn declare_request(&mut self, request: &JobRequest, error: ErrorPolicy) -> Result<()> {
-        if (error == ErrorPolicy::Ask || request.has_exact_target())
+        if matches!(
+            request,
+            JobRequest::ChangeAttributes { .. }
+                | JobRequest::SplitFile { .. }
+                | JobRequest::CombineFiles { .. }
+        ) && self.format < ATTRIBUTES_SPLIT_FORMAT_VERSION
+        {
+            self.write_record(&Record::Version(ATTRIBUTES_SPLIT_FORMAT_VERSION))?;
+            self.format = ATTRIBUTES_SPLIT_FORMAT_VERSION;
+        } else if (error == ErrorPolicy::Ask || request.has_exact_target())
             && self.format < DECISION_FORMAT_VERSION
         {
             self.write_record(&Record::Version(DECISION_FORMAT_VERSION))?;
@@ -2200,6 +2443,35 @@ fn read_records(path: &Path, limit: Option<u64>) -> Result<ReadRecords> {
                 ),
             });
         }
+        if format_version < ATTRIBUTES_SPLIT_FORMAT_VERSION
+            && matches!(
+                record,
+                Record::Submitted {
+                    request: RequestRecord::ChangeAttributes { .. }
+                        | RequestRecord::SplitFile { .. }
+                        | RequestRecord::CombineFiles { .. },
+                    ..
+                } | Record::Retired {
+                    request: RequestRecord::ChangeAttributes { .. }
+                        | RequestRecord::SplitFile { .. }
+                        | RequestRecord::CombineFiles { .. },
+                    ..
+                } | Record::Item {
+                    action: ItemAction::SetAttributes
+                        | ItemAction::SplitPart
+                        | ItemAction::SplitManifest
+                        | ItemAction::CombineFiles,
+                    ..
+                }
+            )
+        {
+            return Err(OpsError::Journal {
+                message: format!(
+                    "queue journal at {} contains an attributes/split record before format 9 transition",
+                    path.display()
+                ),
+            });
+        }
         if let Record::NamedResolved { version, .. }
         | Record::Parked { version, .. }
         | Record::PendingFailure { version, .. }
@@ -2422,9 +2694,17 @@ fn fold(records: Vec<Record>) -> Recovered {
                 bytes,
                 guarded,
                 is_dir,
+                attributes,
+                split_part,
+                split_manifest,
+                combine,
             } => {
                 if let Some(entry) = jobs.get_mut(&job) {
-                    if !target.exact || source.as_ref().is_some_and(|s| !s.exact) {
+                    let combine_inexact = combine
+                        .as_ref()
+                        .is_some_and(|c| c.parts.iter().any(|p| !p.exact));
+                    if !target.exact || source.as_ref().is_some_and(|s| !s.exact) || combine_inexact
+                    {
                         entry.exact = false;
                     }
                     entry.items.push(rebuild(
@@ -2434,6 +2714,10 @@ fn fold(records: Vec<Record>) -> Recovered {
                         bytes,
                         guarded,
                         is_dir,
+                        attributes,
+                        split_part,
+                        split_manifest.as_ref(),
+                        combine.as_ref(),
                     ));
                 }
             }
@@ -2672,6 +2956,10 @@ fn fold(records: Vec<Record>) -> Recovered {
                                 item.bytes,
                                 item.guarded,
                                 item.is_dir,
+                                None,
+                                None,
+                                None,
+                                None,
                             )
                         })
                         .collect();
@@ -3363,6 +3651,7 @@ fn empty_path() -> helm_vfs::VPath {
     helm_vfs::VPath::from_segments(Vec::new())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn rebuild(
     action: ItemAction,
     source: Option<&PathRecord>,
@@ -3370,6 +3659,10 @@ fn rebuild(
     bytes: u64,
     guarded: bool,
     is_dir: bool,
+    attributes: Option<AttributesRecord>,
+    split_part: Option<SplitPartRecord>,
+    split_manifest: Option<&SplitManifestRecord>,
+    combine: Option<&CombineItemRecord>,
 ) -> PlanItem {
     let target = target.to_vpath();
     let item = match action {
@@ -3407,6 +3700,57 @@ fn rebuild(
             target,
             bytes,
         ),
+        ItemAction::SetAttributes => {
+            let item =
+                PlanItem::set_attributes(target, attributes.unwrap_or_default().to_request());
+            if is_dir {
+                item.as_directory()
+            } else {
+                item
+            }
+        }
+        ItemAction::SplitPart => {
+            let (offset, length, manifest) = match split_part {
+                Some(p) => (p.offset, p.length, p.manifest),
+                None => (0, bytes, crate::SplitManifestKind::None),
+            };
+            PlanItem::split_part(
+                source.map_or_else(empty_path, PathRecord::to_vpath),
+                target,
+                offset,
+                length,
+                manifest,
+            )
+        }
+        ItemAction::SplitManifest => {
+            let (kind, source_name, expected_size, source_proof) = match split_manifest {
+                Some(m) => (
+                    m.kind,
+                    m.source_name.clone(),
+                    m.expected_size,
+                    m.source_proof,
+                ),
+                None => (crate::SplitManifestKind::None, String::new(), 0, None),
+            };
+            PlanItem::split_manifest(
+                source.map_or_else(empty_path, PathRecord::to_vpath),
+                target,
+                kind,
+                source_name,
+                expected_size,
+                source_proof,
+            )
+        }
+        ItemAction::CombineFiles => {
+            let (parts, verify_manifest) = match combine {
+                Some(c) => (
+                    c.parts.iter().map(PathRecord::to_vpath).collect(),
+                    c.verify_manifest,
+                ),
+                None => (Vec::new(), true),
+            };
+            PlanItem::combine_files(parts, target, verify_manifest, bytes)
+        }
     };
     if guarded {
         item.guarded()

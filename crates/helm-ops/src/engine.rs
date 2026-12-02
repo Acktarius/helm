@@ -45,8 +45,9 @@ use helm_api::{
 use crate::job::{JobRequest, JobSpec, PlanItem};
 use crate::journal::{BackupState, ItemOutcome, Journal, RecoveredBackup, RecoveredUndo};
 use crate::runner::{
-    execute_item, execute_pack_members, execute_trash_group, pack_batch_end, BackupCheckpoint,
-    Control, ControlState, Executed, ItemContext, ItemMutation, OverwriteBackupContext,
+    execute_item, execute_item_with_split_stream, execute_pack_members, execute_trash_group,
+    pack_batch_end, BackupCheckpoint, Control, ControlState, Executed, ItemContext, ItemMutation,
+    OverwriteBackupContext,
 };
 use crate::{
     execute_reverse_item_with_trash, plan_reversal, preflight_reverse_plan_with_trash,
@@ -423,6 +424,8 @@ pub enum RouteSummary {
     },
     /// `Delete`, `Trash`. No destination.
     Remove { targets: SourceSummary },
+    /// `ChangeAttributes`. Modifies target metadata in place; no destination.
+    Modify { targets: SourceSummary },
     /// `Mkdir`, `CreateFile`.
     Create { path: String },
     /// `Undo`. Describes the reversal by naming the job it reverses; the
@@ -919,7 +922,11 @@ fn record_may_mutate_target(record: &JobRecord, target: MutationTarget<'_>) -> b
                     && (dir_affects_target(parent, target)
                         || child_segments_affect_target(parent, names, target)))
         }
-        JobRequest::Copy { destination, .. } => dir_affects_target(destination, target),
+        JobRequest::Copy { destination, .. }
+        | JobRequest::SplitFile {
+            destination_dir: destination,
+            ..
+        } => dir_affects_target(destination, target),
         JobRequest::Move {
             sources,
             destination,
@@ -932,6 +939,9 @@ fn record_may_mutate_target(record: &JobRecord, target: MutationTarget<'_>) -> b
         JobRequest::CopyTo { target: dest, .. }
         | JobRequest::Pack {
             destination: dest, ..
+        }
+        | JobRequest::CombineFiles {
+            destination: dest, ..
         } => entry_affects_target(dest, target),
         JobRequest::MoveTo {
             source: from,
@@ -940,7 +950,9 @@ fn record_may_mutate_target(record: &JobRecord, target: MutationTarget<'_>) -> b
         | JobRequest::Rename { from, to } => {
             entry_affects_target(from, target) || entry_affects_target(to, target)
         }
-        JobRequest::Delete { targets, .. } | JobRequest::Trash { targets } => targets
+        JobRequest::Delete { targets, .. }
+        | JobRequest::Trash { targets }
+        | JobRequest::ChangeAttributes { targets, .. } => targets
             .iter()
             .any(|path| entry_affects_target(path, target)),
         JobRequest::MultiRename { pairs } => pairs.iter().any(|(from, to)| {
@@ -1860,6 +1872,30 @@ fn route_summary(request: &JobRequest) -> RouteSummary {
                 destination: target.display(),
             }
         }
+        JobRequest::SplitFile {
+            source,
+            destination_dir,
+            ..
+        } => RouteSummary::Transfer {
+            sources: source_summary(std::slice::from_ref(source)),
+            destination: destination_dir.display(),
+        },
+        JobRequest::CombineFiles {
+            source,
+            destination,
+            ..
+        } => {
+            let sources = match source {
+                crate::CombineSource::Starter(starter) => {
+                    source_summary(std::slice::from_ref(starter))
+                }
+                crate::CombineSource::Parts(parts) => source_summary(parts),
+            };
+            RouteSummary::Transfer {
+                sources,
+                destination: destination.display(),
+            }
+        }
         JobRequest::Rename { from, to } => RouteSummary::Rename {
             from: from.display(),
             to: to.display(),
@@ -1884,6 +1920,9 @@ fn route_summary(request: &JobRequest) -> RouteSummary {
         JobRequest::Trash { targets } => RouteSummary::Remove {
             targets: source_summary(targets),
         },
+        JobRequest::ChangeAttributes { targets, .. } => RouteSummary::Modify {
+            targets: source_summary(targets),
+        },
         JobRequest::Mkdir { path }
         | JobRequest::MkdirAll { path, .. }
         | JobRequest::CreateFile { path } => RouteSummary::Create {
@@ -1902,7 +1941,9 @@ fn with_source_count(mut route: RouteSummary, count: Option<u64>) -> RouteSummar
         match &mut route {
             RouteSummary::Transfer { sources, .. } => sources.count = count,
             RouteSummary::MultiRename { pairs, .. } => pairs.count = count,
-            RouteSummary::Remove { targets } => targets.count = count,
+            RouteSummary::Remove { targets } | RouteSummary::Modify { targets } => {
+                targets.count = count;
+            }
             RouteSummary::Rename { .. }
             | RouteSummary::Create { .. }
             | RouteSummary::Undo { .. } => {}
@@ -1921,7 +1962,9 @@ fn work_unit(request: &JobRequest) -> WorkUnit {
         | JobRequest::Move { .. }
         | JobRequest::CopyTo { .. }
         | JobRequest::MoveTo { .. }
-        | JobRequest::Pack { .. } => WorkUnit::Bytes,
+        | JobRequest::Pack { .. }
+        | JobRequest::SplitFile { .. }
+        | JobRequest::CombineFiles { .. } => WorkUnit::Bytes,
         JobRequest::Delete { .. }
         | JobRequest::Trash { .. }
         | JobRequest::Rename { .. }
@@ -1929,6 +1972,7 @@ fn work_unit(request: &JobRequest) -> WorkUnit {
         | JobRequest::Mkdir { .. }
         | JobRequest::MkdirAll { .. }
         | JobRequest::CreateFile { .. }
+        | JobRequest::ChangeAttributes { .. }
         | JobRequest::Undo { .. } => WorkUnit::Items,
     }
 }
@@ -2533,6 +2577,9 @@ fn undo_origin(request: &crate::JobRequest) -> Option<UndoOrigin> {
         }
         crate::JobRequest::CreateFile { .. } => Some(UndoOrigin::CreateFile),
         crate::JobRequest::Pack { .. } => Some(UndoOrigin::Pack),
+        crate::JobRequest::ChangeAttributes { .. } => Some(UndoOrigin::ChangeAttributes),
+        crate::JobRequest::SplitFile { .. } => Some(UndoOrigin::SplitFile),
+        crate::JobRequest::CombineFiles { .. } => Some(UndoOrigin::CombineFiles),
         crate::JobRequest::Undo { .. } => None,
     }
 }
@@ -4520,7 +4567,10 @@ impl Engine {
                     sources,
                     destination,
                 } => uses(destination) || sources.iter().any(overlaps),
-                JobRequest::Delete { targets, recursive } => targets
+                JobRequest::Delete { targets, recursive }
+                | JobRequest::ChangeAttributes {
+                    targets, recursive, ..
+                } => targets
                     .iter()
                     .any(|path| uses(path) || (*recursive && overlaps(path))),
                 JobRequest::Trash { targets } => targets.iter().any(overlaps),
@@ -4539,6 +4589,22 @@ impl Engine {
                 JobRequest::Mkdir { path }
                 | JobRequest::MkdirAll { path, .. }
                 | JobRequest::CreateFile { path } => uses(path),
+                JobRequest::SplitFile {
+                    source,
+                    destination_dir,
+                    ..
+                } => overlaps(source) || uses(destination_dir),
+                JobRequest::CombineFiles {
+                    source,
+                    destination,
+                    ..
+                } => {
+                    uses(destination)
+                        || match source {
+                            crate::CombineSource::Starter(starter) => overlaps(starter),
+                            crate::CombineSource::Parts(parts) => parts.iter().any(overlaps),
+                        }
+                }
                 JobRequest::Undo { .. } => record.reverse_items.as_ref().is_none_or(|items| {
                     items.iter().any(|item| match item {
                         ReversePlanItem::RemoveCreated { target, .. } => overlaps(target.path()),
@@ -5014,6 +5080,9 @@ fn conflict_availability(
             | ItemAction::CreateDir
             | ItemAction::EnsureDir
             | ItemAction::PackMember
+            | ItemAction::SplitPart
+            | ItemAction::SplitManifest
+            | ItemAction::CombineFiles
     ) {
         return unavailable("this operation has no destination collision answer");
     }
@@ -5129,7 +5198,11 @@ pub(crate) fn retry_available(failure: &PendingFailure, items: &[PlanItem]) -> b
         && items.get(index).is_some_and(|item| {
             let shape = match item.action() {
                 crate::ItemAction::PackMember => end == pack_batch_end(items, index),
-                crate::ItemAction::CopyFile | crate::ItemAction::CreateFile => {
+                crate::ItemAction::CopyFile
+                | crate::ItemAction::CreateFile
+                | crate::ItemAction::SplitPart
+                | crate::ItemAction::SplitManifest
+                | crate::ItemAction::CombineFiles => {
                     end == index + 1 && failure.scan_coverage.is_empty()
                 }
                 crate::ItemAction::MoveEntry => {
@@ -5137,7 +5210,8 @@ pub(crate) fn retry_available(failure: &PendingFailure, items: &[PlanItem]) -> b
                 }
                 crate::ItemAction::CreateDir
                 | crate::ItemAction::EnsureDir
-                | crate::ItemAction::Trash => {
+                | crate::ItemAction::Trash
+                | crate::ItemAction::SetAttributes => {
                     end == index + 1 && failure.retry_proof == RetryProof::BeforeMutation
                 }
                 _ => false,
@@ -5301,6 +5375,7 @@ fn run_job(shared: Arc<Shared>, id: u64) {
     let durable_undo_provider =
         lock(&shared.journal).is_some() && validated_provider_identity(&shared).is_ok();
     let mut workers = crate::workers::JobWorkers::default();
+    let mut split_stream: Option<crate::split_combine::SplitReadStream> = None;
     loop {
         // Drained sibling failures remain parked while the explicitly chosen
         // retry alone runs. They must be answered before normal dispatch.
@@ -5443,7 +5518,15 @@ fn run_job(shared: Arc<Shared>, id: u64) {
                 members,
                 policy,
                 index,
-            }) => serial_step(&shared, id, &members, policy, index, durable_undo_provider),
+            }) => serial_step(
+                &shared,
+                id,
+                &members,
+                policy,
+                index,
+                durable_undo_provider,
+                &mut split_stream,
+            ),
             Some(Step::Batch(batch)) => {
                 batch_step(&mut workers, &shared, id, batch, durable_undo_provider)
             }
@@ -5555,6 +5638,7 @@ fn skip_step(
             ConflictPolicy::Skip,
             start,
             durable_undo_provider,
+            &mut None,
         );
     }
     let indices: Vec<_> = (start..start + count).collect();
@@ -5719,6 +5803,7 @@ fn run_item(
     control: Control,
     durable_undo_provider: bool,
     journal_start: bool,
+    split_stream: Option<&mut Option<crate::split_combine::SplitReadStream>>,
 ) -> Result<(Executed, u64)> {
     let item = &members[0];
     // The ordering the whole recovery story rests on: the tag is durable
@@ -5744,7 +5829,10 @@ fn run_item(
     // scenario). Computed once per item, not per chunk.
     let streams_bytes = matches!(
         item.action(),
-        crate::ItemAction::CopyFile | crate::ItemAction::PackMember
+        crate::ItemAction::CopyFile
+            | crate::ItemAction::PackMember
+            | crate::ItemAction::SplitPart
+            | crate::ItemAction::CombineFiles
     );
     // A pack batch's sink (`helm_vfs::archive::pack`) reports one running
     // total across every member sharing the archive target, not per member —
@@ -5972,6 +6060,8 @@ fn run_item(
         let result = execute_pack_members(members, &ctx);
         set_finalizing(shared, id, false);
         result
+    } else if let Some(split_stream) = split_stream {
+        execute_item_with_split_stream(item, &ctx, recovered_in_flight, split_stream)
     } else {
         execute_item(item, &ctx, recovered_in_flight)
     };
@@ -6698,6 +6788,7 @@ fn serial_step(
     policy: ConflictPolicy,
     cursor: usize,
     durable_undo_provider: bool,
+    split_stream: &mut Option<crate::split_combine::SplitReadStream>,
 ) -> bool {
     let item = &members[0];
     // A guarded item — the removal half of a cross-device move — runs only if
@@ -6749,6 +6840,7 @@ fn serial_step(
             control,
             durable_undo_provider,
             true,
+            Some(split_stream),
         ) {
             Ok(ran) => ran,
             Err(err) => {
@@ -6990,6 +7082,7 @@ fn batch_step(
                     control.clone(),
                     durable_undo_provider,
                     false,
+                    None,
                 ) {
                     Ok(ran) => ran,
                     Err(err) => {

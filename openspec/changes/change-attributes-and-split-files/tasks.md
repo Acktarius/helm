@@ -4,8 +4,8 @@
 
 ## 2. Operation engine (`helm-ops`)
 
-- [ ] 2.1 Implement `JobRequest::ChangeAttributes` (tri-state patch, optional recursion, cancellation, undo barrier) and verify with `FakeVfs` tests in `cargo test -p helm-ops`.
-- [ ] 2.2 Implement `JobRequest::SplitFile` and `JobRequest::CombineFiles` (part-count guard, `.crc`/`.sha256` manifests, streaming atomic publish, undo receipts) and verify round-trip, corrupt-part refusal, and cancellation in `cargo test -p helm-ops`.
+- [x] 2.1 Implement `JobRequest::ChangeAttributes` (tri-state patch, optional recursion, cancellation, undo barrier) and verify with `FakeVfs` tests in `cargo test -p helm-ops`.
+- [x] 2.2 Implement `JobRequest::SplitFile` and `JobRequest::CombineFiles` (part-count guard, `.crc`/`.sha256` manifests, streaming atomic publish, undo receipts) and verify round-trip, corrupt-part refusal, and cancellation in `cargo test -p helm-ops`.
 
 ## 3. Core, API, and CLI
 
