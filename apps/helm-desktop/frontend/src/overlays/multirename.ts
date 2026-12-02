@@ -421,11 +421,17 @@ export function createMultiRenameController(deps: {
     refresh,
     pollMetadata,
     refreshPresets,
-    loadPreset: (name) => {
+    loadPreset: async (name) => {
+      // Re-read the store first: core's preset_load reads it from disk, so
+      // the fields must show those rules, not a list cached earlier.
+      await refreshPresets();
       const preset = state.presets.find((candidate) => candidate.name === name);
-      if (!preset) return Promise.resolve();
+      if (!preset) {
+        state = { ...state, presetError: `Preset ${name} no longer exists` };
+        return;
+      }
       state = { ...state, rules: { ...preset.rules } };
-      return updatePreview({ id: "file.multi_rename.preset_load", args: { name } });
+      await updatePreview({ id: "file.multi_rename.preset_load", args: { name } });
     },
     savePreset: (name) => changePresets("file.multi_rename.preset_save", {
       name, rules: { ...state.rules },

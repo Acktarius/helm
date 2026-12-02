@@ -293,6 +293,55 @@ fn names_file_ignores_a_utf8_bom() {
     assert_eq!(names(files.path()), set(&["one.txt", "two.txt"]));
 }
 
+/// Final-review finding KF2: `[exif.*]` masks start a metadata worker, so the
+/// CLI must preview and wait for it before applying instead of failing with
+/// "metadata pending". A corrupt header expands to empty text.
+#[test]
+fn exif_mask_waits_for_metadata_then_renames() {
+    let files = tempfile::tempdir().expect("source directory");
+    let photo = files.path().join("photo.tif");
+    let broken = files.path().join("broken.tif");
+    let tiff = tiff_header();
+    fs::write(&photo, &tiff).expect("write TIFF fixture");
+    fs::write(&broken, [0xff, 0xd8, 0xff, 0xe1, 0, 40, b'E', b'x']).expect("write corrupt fixture");
+    let output = helm_cli()
+        .args(["multi-rename", "--mask=[exif.ymd]_[N].[E]"])
+        .args([&photo, &broken])
+        .output()
+        .expect("run EXIF rename");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        names(files.path()),
+        set(&["20240615_photo.tif", "_broken.tif"])
+    );
+    assert_eq!(
+        fs::read(files.path().join("20240615_photo.tif")).expect("renamed photo"),
+        tiff
+    );
+}
+
+/// Minimal little-endian TIFF with DateTime 2024:06:15 (same shape as the
+/// core `multi_rename_commands` fixture).
+fn tiff_header() -> Vec<u8> {
+    let date = b"2024:06:15 10:11:12\0";
+    let fields = [(0x132_u16, 2_u16, date.len() as u32, 8_u32 + 2 + 12 + 4)];
+    let mut bytes = b"II*\0\x08\0\0\0".to_vec();
+    bytes.extend((fields.len() as u16).to_le_bytes());
+    for (tag, kind, count, value) in fields {
+        bytes.extend(tag.to_le_bytes());
+        bytes.extend(kind.to_le_bytes());
+        bytes.extend(count.to_le_bytes());
+        bytes.extend(value.to_le_bytes());
+    }
+    bytes.extend(0_u32.to_le_bytes());
+    bytes.extend(date);
+    bytes
+}
+
 /// Workspace exec apply + undo: originals restored with content.
 // Local undo (stash / mutation proofs) needs Linux or Windows NTFS identity; see
 // `LocalProvider::strong_path_geometry`.

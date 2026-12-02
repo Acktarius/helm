@@ -18,7 +18,7 @@
       "writes": "Proposed names, metadata notes and validated MultiRename job",
       "reads": "Selected paths, listing metadata and bounded image headers when requested",
       "uiConsumer": "Multi-rename preview in CLI, desktop and TUI",
-      "evidence": "apps/helm-cli/tests/multi_rename.rs"
+      "evidence": "crates/helm-core/tests/multi_rename_commands.rs (multi_rename_extended_masks_*), apps/helm-cli/tests/multi_rename.rs (exif_mask_waits_for_metadata_then_renames)"
     },
     {
       "capability": "Externally edited names",
@@ -27,7 +27,7 @@
       "writes": "Private editor file, checked preview and one rename job",
       "reads": "Ordered proposed names and edited file contents",
       "uiConsumer": "Desktop Edit Names and Reload, CLI names-file",
-      "evidence": "apps/helm-cli/tests/multi_rename.rs"
+      "evidence": "crates/helm-core/tests/multi_rename_commands.rs (multi_rename_editor_*), apps/helm-tui/src/multi_rename_tui_tests.rs (multi_rename_reloads_corrected_editor_names_before_apply), apps/helm-cli/tests/multi_rename.rs (names_file_* via explicit_names)"
     }
   ]
 }

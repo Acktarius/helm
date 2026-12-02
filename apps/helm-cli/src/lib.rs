@@ -4682,6 +4682,9 @@ pub fn run_multi_rename(
             serde_json::json!({ "explicit_names": ordered })
         }
     };
+    if rules.get("explicit_names").is_none() {
+        wait_for_multi_rename_metadata(&mut ws, &ctx, &rules)?;
+    }
     handle_command(
         &mut ws,
         &ctx.registry,
@@ -4702,6 +4705,56 @@ pub fn run_multi_rename(
         }
     }
     Ok(())
+}
+
+/// Preview `rules` and wait until `[exif.*]` image reads settle, so the
+/// following apply uses the displayed names instead of failing with
+/// `MultiRenameMetadataPending` (design: query the preview until
+/// `metadata_pending` clears, then apply the same rules).
+fn wait_for_multi_rename_metadata(
+    ws: &mut Workspace,
+    ctx: &DispatchContext,
+    rules: &serde_json::Value,
+) -> Result<(), CliError> {
+    // ponytail: fixed bound; image reads are capped at 256 KiB per file.
+    const METADATA_DEADLINE: Duration = Duration::from_secs(60);
+    handle_command(
+        ws,
+        &ctx.registry,
+        Command::Execute {
+            binding_chord: None,
+            id: "file.multi_rename.preview".into(),
+            args: rules.clone(),
+        },
+    )
+    .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+    let deadline = Instant::now() + METADATA_DEADLINE;
+    loop {
+        let pending = match handle_query(
+            Some(&mut *ws),
+            &ctx.registry,
+            &ctx.keymap,
+            Query::MultiRenamePreview,
+        )
+        .map_err(|e| CliError::Msg(describe_api_error(&e)))?
+        {
+            QueryResult::MultiRenamePreview(preview) => preview.metadata_pending,
+            other => {
+                return Err(CliError::Msg(format!(
+                    "expected a MultiRenamePreview answer, got {other:?}"
+                )))
+            }
+        };
+        if !pending {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(CliError::Msg(
+                "multi-rename timed out reading image metadata".into(),
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// The saved presets, through `Query::MultiRenamePresets`.

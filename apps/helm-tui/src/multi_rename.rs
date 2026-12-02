@@ -475,7 +475,14 @@ impl App {
                         serde_json::json!({ "name": preset.name }),
                     ) {
                         Ok(()) => {
-                            screen.set_rules(&preset.rules);
+                            // Core loaded the preset from disk; show those
+                            // rules, not the list captured when F2 opened.
+                            let rules = self
+                                .multi_rename_presets()
+                                .ok()
+                                .and_then(|all| all.into_iter().find(|p| p.name == preset.name))
+                                .map_or(preset.rules, |fresh| fresh.rules);
+                            screen.set_rules(&rules);
                             screen.scroll = 0;
                             screen.message = Some(format!("Loaded preset {}.", preset.name));
                         }
