@@ -94,6 +94,7 @@ import {
   windowFor,
 } from "./window";
 import { formatModified, formatModifiedCompact, formatSize } from "./format";
+import { formatUsageCell, formatUsageFooter } from "./spaceUsage";
 import { resizedWidths, type ResizableColumn } from "./columnWidths";
 import { contentTotal, isParentRow, parentEntryCells, viewLength } from "./parentEntry";
 
@@ -1078,6 +1079,7 @@ export function FilePanel(props: FilePanelProps) {
       summary: coreSelectionSummary(),
     }),
   );
+  const usageFooter = createMemo(() => formatUsageFooter(window_()?.usage));
   const renderedCursorOptionId = () => {
     const cursor = displayedCursorIndex();
     const offset = held()?.offset ?? 0;
@@ -1860,7 +1862,7 @@ export function FilePanel(props: FilePanelProps) {
                       re-created every row (new object identities), and the
                       hover indicator visibly blinked on each cursor move. */}
                   <Index each={positioned()}>
-                    {(entry) => (
+                    {(entry, rowIdx) => (
                       <div
                         class="row"
                         draggable="false"
@@ -2098,7 +2100,40 @@ export function FilePanel(props: FilePanelProps) {
                               : fileNameParts(entry().row).extension}
                         </span>
                         <span class="row__size">
-                          {isParentRow(entry().row) ? parentEntryCells(entry().row).size : formatSize(entry().row)}
+                          <Show
+                            when={!isParentRow(entry().row) && window_()?.usage != null}
+                            fallback={
+                              isParentRow(entry().row)
+                                ? parentEntryCells(entry().row).size
+                                : formatSize(entry().row)
+                            }
+                          >
+                            {(() => {
+                              const cell = () =>
+                                formatUsageCell(entry().row, window_()?.usage?.rows[rowIdx]);
+                              return (
+                                <span
+                                  class="usage-size"
+                                  classList={{ "usage-size--muted": cell().muted }}
+                                >
+                                  <span class="usage-size__label">
+                                    <Show when={cell().spinning}>
+                                      <span class="action-spinner usage-size__spinner" aria-hidden="true" />
+                                    </Show>
+                                    <span>{cell().text}</span>
+                                  </span>
+                                  <Show when={cell().sharePercent != null}>
+                                    <span class="usage-share-track" aria-hidden="true">
+                                      <span
+                                        class="usage-share-fill"
+                                        style={{ width: `${cell().sharePercent}%` }}
+                                      />
+                                    </span>
+                                  </Show>
+                                </span>
+                              );
+                            })()}
+                          </Show>
                         </span>
                         {/* Both date forms; the cell's own width picks one
                             (`.row__modified` container query, UX-23). */}
@@ -2239,6 +2274,13 @@ export function FilePanel(props: FilePanelProps) {
         <span class="panel__footer-summary" data-testid={`pane-${props.side}-summary`}>
           {selectionSummary()}
         </span>
+        <Show when={usageFooter()}>
+          {(summary) => (
+            <span class="panel__usage-footer" data-testid={`pane-${props.side}-usage-footer`}>
+              {summary()}
+            </span>
+          )}
+        </Show>
         <section
           class="panel__capacity"
           data-testid={`pane-${props.side}-capacity`}

@@ -49,8 +49,8 @@
 
 ## 6. Frontends
 
-- [ ] 6.1 Desktop: render Size column states (spinner with bytes so far, `≥` incomplete, `~` approximate, excluded), a share bar on file and folder rows, and the footer "n / m folders · scanned hh:mm". Re-query the window on `SpaceUsageChanged` and forward `Alt+Shift+Enter`. Verify: Vitest tests for each state's formatting and the share bar, the contrast gate, and `vite build`.
-- [ ] 6.2 TUI: the same states in text, a share bar when the Size column is wide enough, the footer, and chord handling. Verify: `cargo test -p helm-tui` render tests for each state at narrow and wide widths.
+- [x] 6.1 Desktop: render Size column states (spinner with bytes so far, `≥` incomplete, `~` approximate, excluded), a share bar on file and folder rows, and the footer "n / m folders · scanned hh:mm". Re-query the window on `SpaceUsageChanged` and forward `Alt+Shift+Enter`. Verify: Vitest tests for each state's formatting and the share bar, the contrast gate, and `vite build`.
+- [x] 6.2 TUI: the same states in text, a share bar when the Size column is wide enough, the footer, and chord handling. Verify: `cargo test -p helm-tui` render tests for each state at narrow and wide widths.
 
 ## 7. Overhead and performance gates
 

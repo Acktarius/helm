@@ -1654,6 +1654,15 @@ body {
   white-space: nowrap;
 }
 
+.panel__usage-footer {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
 .panel__capacity {
   display: flex;
   align-items: center;
@@ -2525,6 +2534,56 @@ img.row__icon {
 
 .row__size {
   text-align: right;
+}
+
+/* Space-usage Size cell: inline spinner + label over a thin proportional share
+   bar. Every row spans the full Size column width so share bars share one
+   uniform scale across rows regardless of label length. No motion is declared
+   on `.row*` or `.usage-*`; the scanning spinner reuses `.action-spinner`. */
+.usage-size {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 2px;
+  width: 100%;
+  min-width: 0;
+  line-height: 1.1;
+}
+
+.usage-size--muted {
+  font-style: italic;
+}
+
+.usage-size__label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.usage-size__spinner {
+  width: 0.72em;
+  height: 0.72em;
+  border-width: 1.5px;
+}
+
+.usage-share-track {
+  display: block;
+  width: 100%;
+  height: 2px;
+  border-radius: var(--radius-sm);
+  background: var(--border-subtle);
+  overflow: hidden;
+}
+
+.usage-share-fill {
+  display: block;
+  height: 100%;
+  background: var(--accent);
 }
 
 .row__extension,
