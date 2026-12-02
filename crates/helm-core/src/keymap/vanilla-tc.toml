@@ -7,7 +7,7 @@
 # sizes a folder).
 #
 #   - Ctrl+F -> connections.connect  (TC: connect to a saved remote)
-#   - Ctrl+P -> file.copy_path       (TC: copy path to command line)
+#   - Ctrl+P -> cmdline.insert_dir       (TC: copy path to command line)
 #   - F2     -> nav.refresh          (TC: re-read the source panel)
 
 [[binding]]
@@ -16,7 +16,7 @@ command = "connections.connect"
 
 [[binding]]
 chord = "Ctrl+P"
-command = "file.copy_path"
+command = "cmdline.insert_dir"
 
 [[binding]]
 chord = "F2"

@@ -453,3 +453,25 @@ command = "file.clipboard_cut"
 [[binding]]
 chord = "Ctrl+V"
 command = "file.clipboard_paste"
+
+# Command Dock
+
+[[binding]]
+chord = "Ctrl+`"
+command = "cmdline.focus"
+
+[[binding]]
+chord = "Ctrl+E"
+command = "cmdline.recall_previous"
+
+[[binding]]
+chord = "Alt+F8"
+command = "cmdline.history_open"
+
+[[binding]]
+chord = "Ctrl+Enter"
+command = "cmdline.insert_name"
+
+[[binding]]
+chord = "Ctrl+Shift+Enter"
+command = "cmdline.insert_path"

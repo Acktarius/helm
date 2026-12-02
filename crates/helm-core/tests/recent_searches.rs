@@ -75,6 +75,7 @@ fn update_settings(record_recent_searches: Option<bool>) -> Command {
         pane_split_percent: None,
         column_widths: None,
         fn_bar_hidden: None,
+        dock: Box::default(),
         preset: None,
         editor: None,
         editor_rules: None,

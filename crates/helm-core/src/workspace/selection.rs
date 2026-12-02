@@ -2003,6 +2003,7 @@ mod tests {
             | TaggedEvent::DiffChanged { .. }
             | TaggedEvent::SyncChanged { .. }
             | TaggedEvent::ProjectPlacesChanged { .. }
+            | TaggedEvent::CmdlineRunUpdated { .. }
             | TaggedEvent::SpaceUsageChanged { .. } => false,
         };
         match poll_for_tagged_event(events, within, POLL_TICK, matches)? {
@@ -2017,6 +2018,7 @@ mod tests {
             | TaggedEvent::DiffChanged { .. }
             | TaggedEvent::SyncChanged { .. }
             | TaggedEvent::ProjectPlacesChanged { .. }
+            | TaggedEvent::CmdlineRunUpdated { .. }
             | TaggedEvent::SpaceUsageChanged { .. } => None,
         }
     }

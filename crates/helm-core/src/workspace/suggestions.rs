@@ -608,6 +608,7 @@ impl Workspace {
             None,
             Some(exclusions.clone()),
             None,
+            Box::default(),
         )?;
         if report.is_some() {
             return Ok(report);

@@ -2,6 +2,11 @@
 source: crates/helm-core/src/keymap/default.rs
 expression: "lines.join(\"\\n\")"
 ---
+cmdline.focus -> Ctrl+`
+cmdline.history_open -> Alt+F8
+cmdline.insert_name -> Ctrl+Enter
+cmdline.insert_path -> Ctrl+Shift+Enter
+cmdline.recall_previous -> Ctrl+E
 cursor.down -> Down
 cursor.first -> Home
 cursor.last -> End

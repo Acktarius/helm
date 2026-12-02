@@ -12,7 +12,7 @@
 //!
 //! `vanilla-tc` restores Helm's two documented Total Commander deviations
 //! (`docs/ARCHITECTURE.md` §7.2): `Ctrl+F` (-> `connections.connect`, TC's
-//! "connect to a remote" meaning) and `Ctrl+P` (-> `file.copy_path`, TC's
+//! "connect to a remote" meaning) and `Ctrl+P` (-> `cmdline.insert_dir`, TC's
 //! "copy path to command line" meaning).
 
 use super::loader::load;
@@ -112,8 +112,7 @@ mod tests {
     }
 
     /// keymap-customization spec, "the vanilla preset restores the deviated
-    /// chords" scenario, Ctrl+P leg (task 4.4: `file.copy_path` is now
-    /// registered, completing the preset). Same discriminating shape as
+    /// chords" scenario, Ctrl+P leg. Same discriminating shape as
     /// the Ctrl+F test above: assert the TC meaning wins AND that Helm's
     /// own documented Ctrl+P meaning — read from the shipped default map,
     /// never hardcoded — no longer wins, so a layering bug that left both
@@ -135,7 +134,7 @@ mod tests {
             "vanilla-tc's Ctrl+P must differ from Helm's own documented Ctrl+P meaning"
         );
         assert_eq!(
-            tc_meaning, "file.copy_path",
+            tc_meaning, "cmdline.insert_dir",
             "vanilla-tc's Ctrl+P must resolve to TC's 'copy path to command line' meaning"
         );
     }

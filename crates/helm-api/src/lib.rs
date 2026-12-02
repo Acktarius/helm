@@ -532,6 +532,8 @@
 //! both ordinary mutation/Undo and the nested connection/listing open outcome.
 
 mod bindings;
+mod cmdline;
+pub use cmdline::*;
 mod suggestions;
 pub use bindings::{
     BindingHostWarning, BindingPreview, BindingPreviewComposition, BindingPreviewHost,
@@ -809,13 +811,33 @@ pub enum Category {
 
 /// Imperative frontend commands (fire-and-forget or await).
 ///
-/// Every variant other than [`Command::Execute`] acts on the workspace's
+/// Unless a variant names its own target, it acts on the workspace's
 /// currently active pane's active tab — the same "current context" a
 /// keybinding acts on. A frontend that wants to act on a specific,
 /// possibly-inactive tab first switches to it (`Execute` with a
 /// tab/pane-switching command id), then dispatches.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum Command {
+    /// Classify and submit the line in the addressed pane's active tab.
+    CmdlineSubmit {
+        pane: PaneSide,
+        line: String,
+        #[serde(default)]
+        confirmed: bool,
+    },
+    /// Pass a shell line to the external terminal from the addressed pane.
+    CmdlineRunInTerminal {
+        pane: PaneSide,
+        line: String,
+        #[serde(default)]
+        confirmed: bool,
+    },
+    /// Request stop. Observe completion through run updates.
+    CmdlineStop { run: CmdlineRunId },
+    /// Remove the exact submitted text from the history store.
+    CmdlineHistoryForget { line: String },
+    /// Clear the command history.
+    CmdlineHistoryClear,
     /// Capture an addressed chosen set and start bounded, on-demand work.
     PrepareFileTool {
         source: FileSource,
@@ -1026,6 +1048,9 @@ pub enum Command {
         /// has no invalid values to refuse.
         #[serde(default)]
         fn_bar_hidden: Option<bool>,
+        /// Command dock options are flat on the wire and share one allocation in Rust.
+        #[serde(flatten)]
+        dock: Box<CmdlineSettingsUpdate>,
         /// `[ui.column_widths]` — the listing's Ext/Size/Modified widths in
         /// CSS pixels, written when the user finishes dragging a column edge.
         /// Each width outside core's bounds earns a typed range refusal
@@ -1512,6 +1537,40 @@ pub struct TransferValidation {
 /// Synchronous-feeling reads with bounded payloads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum Query {
+    /// Read the dock prompt and optionally classify the supplied draft.
+    CmdlineDockState {
+        pane: PaneSide,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        line: Option<String>,
+    },
+    /// Read an insertion quoted for the resolved shell.
+    CmdlineInsertText {
+        pane: PaneSide,
+        source: CmdlineInsertSource,
+    },
+    /// Read the most recent retained runs across both panes.
+    CmdlineRuns,
+    /// Read captured output from an absolute line offset. An evicted offset
+    /// starts at the first retained line. The limit is capped at 1,000.
+    CmdlineOutputWindow {
+        run: CmdlineRunId,
+        offset: u64,
+        limit: u32,
+    },
+    /// Read ranked history with an optional case-insensitive prefix.
+    /// The limit is capped at 500.
+    CmdlineHistory {
+        pane: PaneSide,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prefix: Option<String>,
+        limit: u32,
+    },
+    /// Read up to 20 completion candidates for a UTF-8 byte position in the draft.
+    CmdlineCompletion {
+        pane: PaneSide,
+        line: String,
+        caret: u32,
+    },
     /// Bounded cache-only project observation; requires a live workspace.
     ProjectPlaces {
         pane: PaneSide,
@@ -2305,6 +2364,16 @@ impl Query {
 /// type to serialize.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum QueryResult {
+    /// Answers [`Command::CmdlineSubmit`].
+    CmdlineSubmitted(CmdlineSubmitOutcome),
+    /// Answers [`Command::CmdlineRunInTerminal`].
+    CmdlineTerminal(CmdlineTerminalOutcome),
+    CmdlineDockState(CmdlineDockState),
+    CmdlineInsertText(String),
+    CmdlineRuns(CmdlineRunsSnapshot),
+    CmdlineOutputWindow(CmdlineOutputWindow),
+    CmdlineHistory(CmdlineHistoryWindow),
+    CmdlineCompletion(CmdlineCompletionWindow),
     FavoriteRelocation(Box<HotlistRelocateResult>),
     ProjectPlaces(ProjectPlacesSnapshot),
     GroupOpenStatus(Box<GroupOpenStatus>),
@@ -4801,6 +4870,9 @@ pub enum Event {
     /// progress figure carried only in an event would make the event stream
     /// load-bearing, and ADR-0004 requires that it never is.
     JobUpdated { job: JobId, generation: u64 },
+    /// Run state or output changed. Re-query the run list or output window.
+    /// The generation increases for that run.
+    CmdlineRunUpdated { run: CmdlineRunId, generation: u64 },
     /// The workspace's bounded LAN-discovery snapshot changed.
     ///
     /// Global invalidation: no pane, tab, candidates, errors, credentials,
@@ -6524,6 +6596,9 @@ pub enum ThemeChoice {
 /// The `[ui]` settings section, on the wire — part of [`SettingsSnapshot`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct UiSettingsSnapshot {
+    /// Whether the command dock is shown by default.
+    #[serde(default = "default_command_dock_visibility")]
+    pub command_dock: bool,
     pub theme: ThemeChoice,
     /// Set once the first-run keymap intro has been dismissed.
     pub first_run_seen: bool,
@@ -6573,6 +6648,10 @@ pub struct UiSettingsSnapshot {
     /// (frontend defaults apply). Additive and defaulted like the fields above.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub column_widths: Option<ColumnWidths>,
+}
+
+fn default_command_dock_visibility() -> bool {
+    true
 }
 
 fn default_pane_split_percent() -> u8 {
@@ -6784,6 +6863,9 @@ pub struct EditorRuleSnapshot {
 /// The `[tools]` settings section, on the wire — part of [`SettingsSnapshot`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ToolsSettingsSnapshot {
+    /// Shell program path or name. Absent means automatic resolution.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell: Option<String>,
     /// External editor executable path/name plus optional fixed arguments; empty
     /// means automatic resolution through `VISUAL`, `EDITOR`, then the
     /// supported platform default.
@@ -7077,6 +7159,27 @@ pub struct PresentedHostKey {
 /// every failure into one stringly-typed variant.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 pub enum ApiErrorKind {
+    /// Requires explicit confirmation to run outside Helm Undo.
+    CmdlineConfirmationRequired {
+        pattern: String,
+    },
+    /// The addressed folder has no local path. Use a local Location.
+    CmdlineNoLocalFolder,
+    /// No usable shell resolved. Check [tools] shell or HELM_SHELL.
+    CmdlineShellNotFound,
+    /// A resolved shell could not be started. Check [tools] shell or HELM_SHELL.
+    CmdlineShellStartFailed,
+    /// All five retained runs are still active.
+    CmdlineTooManyRuns,
+    /// The navigation target in the error's target field does not exist.
+    CmdlineNotFound,
+    /// No retained run has this id.
+    CmdlineRunNotFound {
+        run: CmdlineRunId,
+    },
+    CmdlineInsertUnavailable {
+        cause: CmdlineInsertProblem,
+    },
     FavoritesInterchange {
         error: Box<FavoritesInterchangeError>,
     },
@@ -9715,6 +9818,7 @@ quick_search: None,
                 favorites: FavoritesSettingsSnapshot::default(),
                 navigation: NavigationSettingsSnapshot::default(),
                 ui: UiSettingsSnapshot {
+                    command_dock: true,
                     theme: ThemeChoice::NightHelm,
                     first_run_seen: true,
                     pane_split_percent: 25 + 25,
@@ -9731,6 +9835,7 @@ quick_search: Default::default(),
                     preset: KeymapPreset::VanillaTc,
                 },
                 tools: ToolsSettingsSnapshot {
+                    shell: None,
                     editor: "nvim".into(),
                     editor_rules: Vec::new(),
                     open_created_file_in_editor: false,
@@ -10619,6 +10724,7 @@ quick_search: None,
                 pane_split_percent: None,
                 column_widths: None,
                 fn_bar_hidden: None,
+                dock: Box::default(),
                 preset: None,
                 editor: None,
                 editor_rules: None,
@@ -10655,6 +10761,7 @@ quick_search: None,
             pane_split_percent: None,
             column_widths: None,
             fn_bar_hidden: None,
+            dock: Box::default(),
             preset: None,
             editor: None,
             editor_rules: None,
@@ -10738,6 +10845,7 @@ quick_search: None,
             pane_split_percent: None,
             column_widths: None,
             fn_bar_hidden: Some(true),
+            dock: Box::default(),
             preset: Some("vanilla-tc".into()),
             editor: Some("nvim".into()),
             editor_rules: None,
@@ -10896,6 +11004,7 @@ quick_search: None,
             pane_split_percent: Some(i64::from(fixture_percent)),
             column_widths: None,
             fn_bar_hidden: None,
+            dock: Box::default(),
             preset: None,
             editor: None,
             editor_rules: None,
@@ -10934,6 +11043,7 @@ quick_search: None,
         );
 
         let ui = UiSettingsSnapshot {
+            command_dock: true,
             theme: ThemeChoice::System,
             first_run_seen: false,
             pane_split_percent: fixture_percent,
@@ -10973,6 +11083,7 @@ quick_search: None,
             favorites: FavoritesSettingsSnapshot::default(),
             navigation: NavigationSettingsSnapshot::default(),
             ui: UiSettingsSnapshot {
+                command_dock: true,
                 theme: ThemeChoice::NightHelm,
                 first_run_seen: true,
                 pane_split_percent: 25 + 25,
@@ -10989,6 +11100,7 @@ quick_search: None,
                 preset: KeymapPreset::HelmDefault,
             },
             tools: ToolsSettingsSnapshot {
+                shell: None,
                 editor: String::new(),
                 editor_rules: Vec::new(),
                 open_created_file_in_editor: false,
@@ -11056,6 +11168,7 @@ quick_search: None,
             favorites: FavoritesSettingsSnapshot::default(),
             navigation: NavigationSettingsSnapshot::default(),
             ui: UiSettingsSnapshot {
+                command_dock: true,
                 theme: ThemeChoice::Dark,
                 first_run_seen: false,
                 pane_split_percent: 25 + 25,
@@ -11072,6 +11185,7 @@ quick_search: None,
                 preset: KeymapPreset::VanillaTc,
             },
             tools: ToolsSettingsSnapshot {
+                shell: None,
                 editor: "nvim".into(),
                 editor_rules: Vec::new(),
                 open_created_file_in_editor: false,

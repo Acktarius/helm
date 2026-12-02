@@ -20,6 +20,7 @@ pub struct OutputLine {
 pub struct OutputBuffer {
     lines: VecDeque<OutputLine>,
     completed_bytes: usize,
+    first_retained: u64,
     partial: [PartialLine; 2],
     last_stream: usize,
     dropped_earlier: bool,
@@ -53,6 +54,14 @@ impl OutputBuffer {
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    pub(super) fn first_retained(&self) -> u64 {
+        self.first_retained
+    }
+
+    pub(super) fn completed_until(&self) -> u64 {
+        self.first_retained + self.lines.len() as u64
     }
 
     pub fn dropped_earlier(&self) -> bool {
@@ -119,6 +128,7 @@ impl OutputBuffer {
         {
             if let Some(line) = self.lines.pop_front() {
                 self.completed_bytes -= line.text.len();
+                self.first_retained += 1;
             } else {
                 let [older, newer] = self.stream_order();
                 let index = if self.partial[older].has_text() {

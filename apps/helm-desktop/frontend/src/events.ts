@@ -96,10 +96,11 @@ export interface CoreEventHandlers {
   onRecovery?: (generation: number) => void;
   /** Space-usage invalidation; carries only a generation address. */
   onSpaceUsage?: (generation: number) => void;
+  onCmdlineRun?: (run: number, generation: number) => void;
 }
 
 /**
- * Split a core event onto listing, job, or locations paths — never more than one.
+ * Route a core invalidation to its matching handler.
  *
  * `JobUpdated` must not refresh listings solely because a job moved.
  */
@@ -145,6 +146,11 @@ export function routeCoreEvent(event: CoreEvent, handlers: CoreEventHandlers): v
   if ("DiffChanged" in event || "SyncChanged" in event) return;
   if ("SpaceUsageChanged" in event) {
     handlers.onSpaceUsage?.(event.SpaceUsageChanged.generation);
+    return;
+  }
+  if ("CmdlineRunUpdated" in event) {
+    const { run, generation } = event.CmdlineRunUpdated;
+    handlers.onCmdlineRun?.(run, generation);
     return;
   }
   event satisfies never;

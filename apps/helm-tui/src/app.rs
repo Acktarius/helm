@@ -974,6 +974,7 @@ impl App {
                         .as_ref()
                         .is_some_and(|picker| picker.context().source.pane == pane);
                 }
+                ApiEvent::CmdlineRunUpdated { .. } => {}
                 ApiEvent::SpaceUsageChanged { .. } => {
                     // Invalidation only; visible panes re-query their bounded
                     // `ListWindow` on the next draw so Size cells and footers

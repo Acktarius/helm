@@ -92,10 +92,14 @@ setting) because a configurable list invites "remove the annoying one".
 
 **D6 — History store** is a new JSON file `cmdline_history.json` beside
 `settings.toml`. It uses the existing `atomic_file` write and `store_lock`
-patterns (as the suggestions store does), with a schema version field. If two
-Helm instances write it, the last writer wins, and that is documented.
-Malformed → empty plus a typed warning, and the bad file is kept until the next
-successful write.
+patterns (as the suggestions store does), with a schema version field. Each
+writer reads the latest file under the lock before applying its changes.
+Malformed files yield an empty history and a typed warning. A successful record
+can replace the bad file. Storage failures keep bounded records and exit
+updates in memory and give the history query a separate storage warning.
+Reopening history or making another public history change retries those
+updates. Forget and clear apply to the merged history and commit together with
+any pending records. On failure the view stays intact and the caller can retry.
 
 **D7 — Drafts stay in the frontends.** A draft is unsent text with a caret, and
 desktop and TUI edit text differently. Core provides the parts that must agree:

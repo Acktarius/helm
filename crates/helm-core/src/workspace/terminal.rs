@@ -49,7 +49,7 @@ impl Workspace {
     }
 }
 
-fn map_terminal_resolve(err: TerminalError) -> CoreError {
+pub(super) fn map_terminal_resolve(err: TerminalError) -> CoreError {
     match err {
         TerminalError::NotConfigured { hint } => CoreError::TerminalNotConfigured { hint },
         other => CoreError::TerminalLaunch {
@@ -58,7 +58,7 @@ fn map_terminal_resolve(err: TerminalError) -> CoreError {
     }
 }
 
-fn map_terminal_launch(err: TerminalError) -> CoreError {
+pub(super) fn map_terminal_launch(err: TerminalError) -> CoreError {
     CoreError::TerminalLaunch {
         reason: err.to_string(),
     }

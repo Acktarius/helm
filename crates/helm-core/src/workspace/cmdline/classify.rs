@@ -1,4 +1,5 @@
 use std::iter::Peekable;
+use std::ops::Range;
 use std::str::Chars;
 
 use helm_platform::shell::{resolve::CMD_PERCENT_ESCAPE, ShellGrammar};
@@ -71,7 +72,7 @@ pub fn destructive_pattern(line: &str, grammar: ShellGrammar) -> Option<&'static
                 words.clear();
                 redirect_target = false;
             }
-            Token::Invalid => break,
+            Token::Invalid { .. } => break,
         }
     }
     match_command(&words, grammar)
@@ -146,7 +147,7 @@ enum Token {
     Word { text: String, bare: bool },
     Boundary,
     Redirect,
-    Invalid,
+    Invalid { text: String },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -155,16 +156,90 @@ enum Quote {
     Double,
 }
 
-struct Tokens<'a> {
+struct MeasuredChars<'a> {
     chars: Peekable<Chars<'a>>,
+    offset: usize,
+}
+
+impl MeasuredChars<'_> {
+    fn peek(&mut self) -> Option<&char> {
+        self.chars.peek()
+    }
+
+    fn next(&mut self) -> Option<char> {
+        let ch = self.chars.next()?;
+        self.offset += ch.len_utf8();
+        Some(ch)
+    }
+
+    fn next_if(&mut self, predicate: impl FnOnce(&char) -> bool) -> Option<char> {
+        let ch = self.chars.next_if(predicate)?;
+        self.offset += ch.len_utf8();
+        Some(ch)
+    }
+
+    fn next_if_eq(&mut self, expected: &char) -> Option<char> {
+        self.next_if(|next| next == expected)
+    }
+}
+
+/// Locate the draft word at the caret, including a partially typed quote or
+/// escape. The replacement covers that word's suffix to the right as well.
+pub(super) fn completion_word(
+    line: &str,
+    caret: usize,
     grammar: ShellGrammar,
+) -> (Range<usize>, String, bool) {
+    let mut before = Tokens::new(&line[..caret], grammar);
+    let mut argument = false;
+    while let Some(token) = before.next() {
+        match token {
+            Token::Word { text, .. } | Token::Invalid { text } => {
+                if before.chars.offset == caret {
+                    let start = before.start;
+                    return (start..word_end(line, start, grammar), text, argument);
+                }
+                argument = true;
+            }
+            Token::Boundary => argument = false,
+            Token::Redirect => argument = true,
+        }
+    }
+    (
+        caret..word_end(line, caret, grammar),
+        String::new(),
+        argument,
+    )
+}
+
+fn word_end(line: &str, start: usize, grammar: ShellGrammar) -> usize {
+    let mut tokens = Tokens::new(&line[start..], grammar);
+    if matches!(
+        tokens.next(),
+        Some(Token::Word { .. } | Token::Invalid { .. })
+    ) && tokens.start == 0
+    {
+        start + tokens.chars.offset
+    } else {
+        start
+    }
+}
+
+struct Tokens<'a> {
+    chars: MeasuredChars<'a>,
+    grammar: ShellGrammar,
+    start: usize,
 }
 
 impl<'a> Tokens<'a> {
     fn new(line: &'a str, grammar: ShellGrammar) -> Self {
         Self {
-            chars: line.chars().peekable(),
+            chars: MeasuredChars {
+                chars: line.chars().peekable(),
+                offset: 0,
+            },
             grammar,
+            start: 0,
         }
     }
 
@@ -272,13 +347,13 @@ impl<'a> Tokens<'a> {
                 bare = false;
                 started = true;
                 if self.read_quote(quote, &mut text).is_none() {
-                    return Some(Token::Invalid);
+                    return Some(Token::Invalid { text });
                 }
             } else if ch == self.escape() {
                 bare = false;
                 match self.read_escape(&mut text) {
                     Some(contributed) => started |= contributed,
-                    None => return Some(Token::Invalid),
+                    None => return Some(Token::Invalid { text }),
                 }
             } else {
                 started = true;
@@ -309,6 +384,7 @@ impl Iterator for Tokens<'_> {
     fn next(&mut self) -> Option<Token> {
         loop {
             let ch = self.chars.peek().copied()?;
+            self.start = self.chars.offset;
             if self.boundary(ch) {
                 self.chars.next();
                 return Some(Token::Boundary);

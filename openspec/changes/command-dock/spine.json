@@ -4,16 +4,16 @@
   "rows": [
     {
       "capability": "command-dock: captured shell run (classify, local-folder rule, confirm gate, bounded output, stop, refresh on exit)",
-      "library": "crates/helm-core/src/workspace/cmdline*.rs + crates/helm-platform/src/shell.rs (ShellRunner/OsShellRunner)",
+      "library": "crates/helm-core/src/workspace/cmdline/workspace.rs + crates/helm-core/src/workspace/cmdline/output.rs + crates/helm-platform/src/shell.rs",
       "runtimeOwner": "Workspace command dispatch for cmdline.run (desktop gateway, TUI, helm-cli run)",
-      "writes": "CmdlineRuns table (run state + output ring), CmdlineRunUpdated events, ListingInvalidated for the originating tab, files the user's command creates",
+      "writes": "CmdlineRuns table (run state + output ring), CmdlineRunUpdated events, ListingUpdated for the originating tab, files the user's command creates",
       "reads": "active pane tab path via VfsProvider::to_os_path, [tools] shell / HELM_SHELL",
       "uiConsumer": "Desktop dock row + run drawer; TUI dock + output view; helm-cli run stdout/stderr/exit code",
       "evidence": "e2e.json steps cli-run-exit-code, cli-run-creates-file, desktop-dock-run (forge e2e run)"
     },
     {
       "capability": "command-dock: navigate lines (cd / drive) through the VFS",
-      "library": "crates/helm-core/src/workspace/cmdline*.rs (classification) + existing tab navigation",
+      "library": "crates/helm-core/src/workspace/cmdline/classify.rs + crates/helm-core/src/workspace/cmdline/workspace.rs + existing tab navigation",
       "runtimeOwner": "Workspace command dispatch for cmdline.run",
       "writes": "active tab path / tab history of the originating pane",
       "reads": "VFS listing for target existence",
@@ -22,7 +22,7 @@
     },
     {
       "capability": "command-dock: history store + completion",
-      "library": "crates/helm-core/src/workspace/cmdline_history.rs (cmdline_history.json)",
+      "library": "crates/helm-core/src/workspace/cmdline/history.rs + crates/helm-core/src/workspace/cmdline/complete.rs",
       "runtimeOwner": "Workspace submit path records; history/completion queries served to frontends",
       "writes": "cmdline_history.json beside settings.toml",
       "reads": "pane listing window (completion), history file",
@@ -31,7 +31,7 @@
     },
     {
       "capability": "command-dock: destructive confirmation gate",
-      "library": "crates/helm-core/src/workspace/cmdline_classify.rs",
+      "library": "crates/helm-core/src/workspace/cmdline/classify.rs",
       "runtimeOwner": "Workspace submit path before any spawn",
       "writes": "typed confirmation-required refusal (no spawn, no file change)",
       "reads": "submitted line",

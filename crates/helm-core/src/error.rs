@@ -6,6 +6,28 @@ use thiserror::Error;
 /// Errors from helm-core operations (listing engine, …).
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum CoreError {
+    #[error("Confirm {pattern}. This command runs outside Helm Undo.")]
+    CmdlineConfirmation { pattern: &'static str },
+    #[error("The folder {path} has no local shell path")]
+    CmdlineNoLocalFolder { path: String },
+    #[error(transparent)]
+    CmdlineShellNotFound(#[from] helm_platform::shell::ShellNotFound),
+    #[error("Shell could not start or finish: {reason}. Check [tools] shell or HELM_SHELL.")]
+    CmdlineShellFailed { reason: String },
+    #[error("Five commands are already running")]
+    CmdlineTooManyRuns,
+    #[error("Folder not found: {target}")]
+    CmdlineNotFound { target: String },
+    #[error("Command run {} is no longer available", run.get())]
+    CmdlineRunNotFound { run: helm_api::CmdlineRunId },
+    #[error("{reason}")]
+    CmdlineInsert {
+        cause: helm_api::CmdlineInsertProblem,
+        reason: String,
+    },
+    #[error("Could not save command history: {reason}")]
+    CmdlineHistoryIo { reason: String },
+
     /// Safe typed favorites import/export failure from shared dispatch.
     #[error("favorites import/export failed: {error:?}")]
     FavoritesInterchange {
@@ -1927,6 +1949,27 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             None,
             Some("set HELM_TERMINAL to a non-empty program path"),
         ),
+        CoreError::CmdlineConfirmation { pattern } => (
+            Kind::CmdlineConfirmationRequired { pattern: (*pattern).to_owned() },
+            None,
+            Some("confirm this line to run it"),
+        ),
+        CoreError::CmdlineNoLocalFolder { path } => (
+            Kind::CmdlineNoLocalFolder,
+            Some(path.clone()),
+            Some("use a local Location"),
+        ),
+        CoreError::CmdlineShellNotFound(_) => (
+            Kind::CmdlineShellNotFound, None, Some("check [tools] shell or HELM_SHELL"),
+        ),
+        CoreError::CmdlineShellFailed { .. } => (
+            Kind::CmdlineShellStartFailed, None, Some("check [tools] shell or HELM_SHELL"),
+        ),
+        CoreError::CmdlineTooManyRuns => (Kind::CmdlineTooManyRuns, None, Some("stop a run or wait for one to finish")),
+        CoreError::CmdlineNotFound { target } => (Kind::CmdlineNotFound, Some(target.clone()), None),
+        CoreError::CmdlineRunNotFound { run } => (Kind::CmdlineRunNotFound { run: *run }, None, None),
+        CoreError::CmdlineInsert { cause, .. } => (Kind::CmdlineInsertUnavailable { cause: *cause }, None, None),
+        CoreError::CmdlineHistoryIo { .. } => (Kind::SettingsIo, None, None),
         CoreError::TerminalPathUnsupported { path } => (
             Kind::TerminalPathUnsupported,
             Some(path.clone()),

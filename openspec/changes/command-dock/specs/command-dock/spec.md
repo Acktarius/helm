@@ -196,6 +196,18 @@ single entry and clear all entries. Saves SHALL be atomic. A malformed store
 SHALL load as empty with a typed warning and SHALL NOT be overwritten until the
 next successful record.
 
+If history storage fails, core SHALL retain bounded session history and report
+a typed storage warning on the history query. The next history query or history
+write SHALL attempt recovery against the current disk contents. Recovery SHALL
+merge pending records and matching exit updates without repeating a command.
+An unsuccessful forget or clear SHALL return an error and keep the session view
+intact so the action can be retried.
+
+#### Scenario: History storage fails after a shell submission
+- **WHEN** a public shell line runs while the history store is unavailable
+- **THEN** the session history contains the line and its captured exit status, if available, with a storage warning
+- **AND** after storage is restored, reopening history saves the retained changes without running the line again
+
 #### Scenario: Leading space is never stored
 - **WHEN** ` export TOKEN=abc` is run
 - **THEN** the history contains no entry for it

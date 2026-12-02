@@ -1084,6 +1084,7 @@ impl SettingsScreen {
             pane_split_percent: None,
             column_widths: None,
             fn_bar_hidden: None,
+            dock: Box::default(),
             preset: self
                 .edits
                 .preset
