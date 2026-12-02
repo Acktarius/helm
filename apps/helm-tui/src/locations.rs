@@ -218,6 +218,7 @@ mod tests {
             total_bytes: capacity.map(|(total, _)| total),
             available_bytes: capacity.map(|(_, available)| available),
             smb_identity: None,
+            capabilities: None,
         }
     }
 

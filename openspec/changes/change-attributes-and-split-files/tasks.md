@@ -9,8 +9,8 @@
 
 ## 3. Core, API, and CLI
 
-- [ ] 3.1 Register `file.change_attributes`, `file.split`, and `file.combine` in `helm-core`, update `helm-api` and registry snapshots; verify `cargo test -p helm-api` and `cargo test -p helm-core`.
-- [ ] 3.2 Add `helm-cli attributes`, `helm-cli split`, and `helm-cli combine` with headless integration tests in `cargo test -p helm-cli`.
+- [x] 3.1 Register `file.change_attributes`, `file.split`, and `file.combine` in `helm-core`, update `helm-api` and registry snapshots; verify `cargo test -p helm-api` and `cargo test -p helm-core`.
+- [x] 3.2 Add `helm-cli attributes`, `helm-cli split`, and `helm-cli combine` with headless integration tests in `cargo test -p helm-cli`.
 
 ## 4. Desktop, TUI, and docs
 

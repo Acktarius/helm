@@ -13482,6 +13482,7 @@ mod tests {
                     total_bytes: Some(128 * gib),
                     available_bytes: Some(8 * gib),
                     smb_identity: None,
+                    capabilities: None,
                 },
                 helm_api::LocationInfo {
                     id: "fixture".to_string(),
@@ -13492,6 +13493,7 @@ mod tests {
                     total_bytes: Some(256 * gib),
                     available_bytes: Some(12 * gib),
                     smb_identity: None,
+                    capabilities: None,
                 },
             ],
         ));
@@ -13538,6 +13540,7 @@ mod tests {
                 total_bytes: None,
                 available_bytes: None,
                 smb_identity: None,
+                capabilities: None,
             }],
         ));
         app.mode = UiMode::Locations;

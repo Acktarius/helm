@@ -38,6 +38,7 @@ fn location_and_connection_keep_availability_separate_from_action_facts() {
         total_bytes: None,
         available_bytes: None,
         smb_identity: None,
+        capabilities: None,
     };
     let connection = ConnectionInfo {
         id: "c0a1b2c3d4e5f607".into(),

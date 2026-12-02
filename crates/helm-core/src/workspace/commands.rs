@@ -109,17 +109,18 @@
 use helm_vfs::{VPath, VfsError, VfsName};
 
 use crate::command::{
-    phase2a_commands, ClipboardCaptureArgs, ClipboardOfferLostArgs, CommandId,
-    ConnectionsConnectArgs, ConnectionsCreateArgs, ConnectionsDeleteArgs, ConnectionsForgetArgs,
-    ConnectionsRenameArgs, ConnectionsSaveArgs, ConnectionsUpdateArgs, CursorToArgs,
-    DeletePermanentArgs, FileActivateArgs, FileCreateArgs, FileEditArgs, FileOpenSystemArgs,
-    FindCloseResultsArgs, FindJumpArgs, FindStartArgs, JobIdArgs, LocationsConnectArgs,
-    LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs,
-    LocationsOpenSmbAssistArgs, MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs,
-    Registry, RenameArgs, SelectContextPrepareArgs, SelectContextValidateArgs, SelectRangeMoveArgs,
-    SelectRangePageArgs, SelectRangeToArgs, SelectToggleAtArgs, SortArgs, TabActivateArgs,
-    TabCloseArgs, TabLockArgs, TransferArgs, TrashArgs, ViewGotoArgs, ViewGotoLineArgs,
-    ViewModeArg, ViewOpenArgs, ViewSearchArgs, ViewSearchNavigateArgs, ViewSetModeArgs, ViewTarget,
+    phase2a_commands, ChangeAttributesArgs, ClipboardCaptureArgs, ClipboardOfferLostArgs,
+    CombineFilesArgs, CommandId, ConnectionsConnectArgs, ConnectionsCreateArgs,
+    ConnectionsDeleteArgs, ConnectionsForgetArgs, ConnectionsRenameArgs, ConnectionsSaveArgs,
+    ConnectionsUpdateArgs, CursorToArgs, DeletePermanentArgs, FileActivateArgs, FileCreateArgs,
+    FileEditArgs, FileOpenSystemArgs, FindCloseResultsArgs, FindJumpArgs, FindStartArgs, JobIdArgs,
+    LocationsConnectArgs, LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs,
+    LocationsOpenArgs, LocationsOpenSmbAssistArgs, MultiRenameArgs, NameArgs, NoArgs, PageArgs,
+    PaneArgs, PatternArgs, Registry, RenameArgs, SelectContextPrepareArgs,
+    SelectContextValidateArgs, SelectRangeMoveArgs, SelectRangePageArgs, SelectRangeToArgs,
+    SelectToggleAtArgs, SortArgs, SplitFileArgs, SplitManifestKind, TabActivateArgs, TabCloseArgs,
+    TabLockArgs, TransferArgs, TrashArgs, ViewGotoArgs, ViewGotoLineArgs, ViewModeArg,
+    ViewOpenArgs, ViewSearchArgs, ViewSearchNavigateArgs, ViewSetModeArgs, ViewTarget,
     ViewTargetArgs,
 };
 use crate::connections::{ConnectionKind, SavedAuth, SavedConnection};
@@ -196,6 +197,78 @@ fn trash_confirmation(
     } else {
         None
     }
+}
+
+fn parse_command_vpath(cmd_id: &str, raw: &helm_api::VPathRepr) -> Result<VPath> {
+    VPath::parse(raw.as_str()).map_err(|err| CoreError::InvalidArguments {
+        id: cmd_id.into(),
+        message: format!("invalid path `{}`: {err}", raw.as_str()),
+    })
+}
+
+fn current_unix_epoch_secs() -> i64 {
+    match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+        Ok(elapsed) => i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX),
+        Err(err) => {
+            let before = i64::try_from(err.duration().as_secs()).unwrap_or(i64::MAX);
+            before.saturating_neg()
+        }
+    }
+}
+
+/// Parse a canonical 1-based split-part filename (`<stem>.001`..`<stem>.999`,
+/// `<stem>.1000`..) into `(stem, part_index)`.
+fn parse_combine_part(path: &VPath) -> Option<(String, u64)> {
+    let name = path.segments().last()?.display();
+    let dot = name.rfind('.')?;
+    if dot == 0 {
+        return None;
+    }
+    let stem = &name[..dot];
+    let ext = &name[dot + 1..];
+    if ext.len() < 3 || !ext.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let index = ext.parse::<u64>().ok()?;
+    if index == 0 || format!("{index:03}") != ext {
+        return None;
+    }
+    Some((stem.to_owned(), index))
+}
+
+/// Strip a canonical 1-based split-part extension (`.001`..`.999`, `.1000`..)
+/// to derive the recombined filename stem.
+fn derive_combine_stem(path: &VPath) -> Option<String> {
+    parse_combine_part(path).map(|(stem, _)| stem)
+}
+
+/// Reorder multi-selected combine parts by numeric part index when every
+/// selected path is a canonical split part of the same stem in the same
+/// directory, so `.999` always precedes `.1000` instead of inheriting
+/// `chosen_paths`'s lexicographical name order.
+fn order_chosen_combine_parts(chosen: &mut Vec<VPath>) {
+    let mut parsed = Vec::with_capacity(chosen.len());
+    let mut expected_stem: Option<String> = None;
+    let expected_parent = chosen
+        .first()
+        .and_then(|path| path.segments().split_last().map(|(_, parent)| parent));
+    for path in chosen.iter() {
+        let Some((stem, index)) = parse_combine_part(path) else {
+            return;
+        };
+        let parent = path.segments().split_last().map(|(_, parent)| parent);
+        if parent != expected_parent {
+            return;
+        }
+        match &expected_stem {
+            Some(existing) if existing != &stem => return,
+            None => expected_stem = Some(stem),
+            Some(_) => {}
+        }
+        parsed.push((index, path.clone()));
+    }
+    parsed.sort_by_key(|(index, _)| *index);
+    *chosen = parsed.into_iter().map(|(_, path)| path).collect();
 }
 
 /// Attach the file-operation handlers.
@@ -380,6 +453,18 @@ fn attach_file_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
             destination,
         })
     })?;
+    registry.attach_handler::<ChangeAttributesArgs, _>(
+        CommandId::new("file.change_attributes"),
+        |ws, args: ChangeAttributesArgs| ws.change_attributes(&args),
+    )?;
+    registry.attach_handler::<SplitFileArgs, _>(
+        CommandId::new("file.split"),
+        |ws, args: SplitFileArgs| ws.split_file(&args),
+    )?;
+    registry.attach_handler::<CombineFilesArgs, _>(
+        CommandId::new("file.combine"),
+        |ws, args: CombineFilesArgs| ws.combine_files(&args),
+    )?;
     registry.attach_handler::<FileCreateArgs, _>(
         CommandId::new("file.create"),
         |ws, args: FileCreateArgs| ws.create_file(&args),
@@ -1619,6 +1704,225 @@ impl Workspace {
             .file()?
             .path()
             .clone())
+    }
+
+    /// `file.change_attributes` — validate the tri-state attribute patch,
+    /// resolve targets and optional `set_now`/`reference_path` timestamps, and
+    /// submit [`helm_ops::JobRequest::ChangeAttributes`].
+    fn change_attributes(&mut self, args: &ChangeAttributesArgs) -> Result<()> {
+        const CMD_ID: &str = "file.change_attributes";
+        if args.set_now && args.reference_path.is_some() {
+            return Err(CoreError::InvalidArguments {
+                id: CMD_ID.into(),
+                message: "cannot combine `set_now` with `reference_path`".into(),
+            });
+        }
+        if args.set_now && (args.mtime.is_some() || args.atime.is_some()) {
+            return Err(CoreError::InvalidArguments {
+                id: CMD_ID.into(),
+                message: "cannot combine `set_now` with explicit `mtime` or `atime`".into(),
+            });
+        }
+        if args.reference_path.is_some() && (args.mtime.is_some() || args.atime.is_some()) {
+            return Err(CoreError::InvalidArguments {
+                id: CMD_ID.into(),
+                message: "cannot combine `reference_path` with explicit `mtime` or `atime`".into(),
+            });
+        }
+        if let Some(mode) = args.posix_mode {
+            if mode > helm_vfs::SetAttributesRequest::MAX_POSIX_MODE {
+                return Err(CoreError::InvalidArguments {
+                    id: CMD_ID.into(),
+                    message: format!(
+                        "POSIX mode {mode:#o} exceeds maximum allowed {:#o}",
+                        helm_vfs::SetAttributesRequest::MAX_POSIX_MODE
+                    ),
+                });
+            }
+        }
+        let has_any_change = args.set_now
+            || args.reference_path.is_some()
+            || args.mtime.is_some()
+            || args.atime.is_some()
+            || args.read_only.is_some()
+            || args.hidden.is_some()
+            || args.archive.is_some()
+            || args.posix_mode.is_some();
+        if !has_any_change {
+            return Err(CoreError::InvalidArguments {
+                id: CMD_ID.into(),
+                message: "at least one timestamp or attribute change must be specified".into(),
+            });
+        }
+
+        let targets = if !args.targets.is_empty() {
+            args.targets
+                .iter()
+                .map(|raw| parse_command_vpath(CMD_ID, raw))
+                .collect::<Result<Vec<_>>>()?
+        } else {
+            self.chosen_paths()?
+        };
+        if self.active_tab_in_find_mode() {
+            self.ensure_archive_chains_mounted(&targets)?;
+        }
+
+        let (mtime, atime) = if args.set_now {
+            (Some(current_unix_epoch_secs()), None)
+        } else if let Some(ref_raw) = &args.reference_path {
+            let ref_path = parse_command_vpath(CMD_ID, ref_raw)?;
+            let meta = self.vfs_provider().metadata(&ref_path)?;
+            let Some(ref_mtime) = meta.mtime else {
+                return Err(CoreError::InvalidArguments {
+                    id: CMD_ID.into(),
+                    message: format!(
+                        "reference path {} has no modification timestamp",
+                        ref_path.display()
+                    ),
+                });
+            };
+            (Some(ref_mtime), None)
+        } else {
+            (args.mtime, args.atime)
+        };
+
+        let attributes = helm_vfs::SetAttributesRequest {
+            mtime,
+            atime,
+            read_only: args.read_only,
+            hidden: args.hidden,
+            archive: args.archive,
+            posix_mode: args.posix_mode,
+        };
+        self.submit_job(helm_ops::JobRequest::ChangeAttributes {
+            targets,
+            recursive: args.recursive,
+            attributes,
+        })
+    }
+
+    /// `file.split` — resolve a single regular source file and destination
+    /// directory, enforce the 64 KiB part-size floor, and submit
+    /// [`helm_ops::JobRequest::SplitFile`].
+    fn split_file(&mut self, args: &SplitFileArgs) -> Result<()> {
+        const CMD_ID: &str = "file.split";
+        if args.part_size_bytes < helm_ops::MIN_SPLIT_PART_SIZE {
+            return Err(CoreError::InvalidArguments {
+                id: CMD_ID.into(),
+                message: format!(
+                    "part_size_bytes ({}) must be at least {} bytes (64 KiB)",
+                    args.part_size_bytes,
+                    helm_ops::MIN_SPLIT_PART_SIZE
+                ),
+            });
+        }
+        let source = match &args.source {
+            Some(raw) => parse_command_vpath(CMD_ID, raw)?,
+            None => {
+                let chosen = self.chosen_paths()?;
+                let count = chosen.len();
+                let mut iter = chosen.into_iter();
+                let (Some(single), None) = (iter.next(), iter.next()) else {
+                    return Err(CoreError::InvalidArguments {
+                        id: CMD_ID.into(),
+                        message: format!(
+                            "file.split requires exactly one source file (got {count})"
+                        ),
+                    });
+                };
+                if self.active_tab_in_find_mode() {
+                    self.ensure_archive_chains_mounted(std::slice::from_ref(&single))?;
+                }
+                single
+            }
+        };
+        let destination_dir = match &args.destination_dir {
+            Some(raw) => parse_command_vpath(CMD_ID, raw)?,
+            None => self.other_pane_path()?,
+        };
+        let manifest = match args.manifest {
+            SplitManifestKind::None => helm_ops::SplitManifestKind::None,
+            SplitManifestKind::Crc => helm_ops::SplitManifestKind::Crc,
+            SplitManifestKind::Sha256 => helm_ops::SplitManifestKind::Sha256,
+        };
+        self.submit_job(helm_ops::JobRequest::SplitFile {
+            source,
+            destination_dir,
+            part_size_bytes: args.part_size_bytes,
+            manifest,
+        })
+    }
+
+    /// `file.combine` — resolve either a `.001` starter part or an explicit
+    /// ordered part list, derive a destination filename when omitted, and
+    /// submit [`helm_ops::JobRequest::CombineFiles`].
+    fn combine_files(&mut self, args: &CombineFilesArgs) -> Result<()> {
+        const CMD_ID: &str = "file.combine";
+        if args.starter.is_some() && !args.parts.is_empty() {
+            return Err(CoreError::InvalidArguments {
+                id: CMD_ID.into(),
+                message: "specify either `starter` or `parts`, not both".into(),
+            });
+        }
+        let (source, first_part) = if let Some(raw) = &args.starter {
+            let starter = parse_command_vpath(CMD_ID, raw)?;
+            (helm_ops::CombineSource::Starter(starter.clone()), starter)
+        } else if !args.parts.is_empty() {
+            let parts = args
+                .parts
+                .iter()
+                .map(|raw| parse_command_vpath(CMD_ID, raw))
+                .collect::<Result<Vec<_>>>()?;
+            let Some(first) = parts.first().cloned() else {
+                return Err(CoreError::InvalidArguments {
+                    id: CMD_ID.into(),
+                    message: "combine requires at least one part".into(),
+                });
+            };
+            (helm_ops::CombineSource::Parts(parts), first)
+        } else {
+            let chosen = self.chosen_paths()?;
+            if self.active_tab_in_find_mode() {
+                self.ensure_archive_chains_mounted(&chosen)?;
+            }
+            if chosen.len() == 1 {
+                let Some(starter) = chosen.into_iter().next() else {
+                    return Err(CoreError::NothingChosen);
+                };
+                (helm_ops::CombineSource::Starter(starter.clone()), starter)
+            } else {
+                let mut chosen = chosen;
+                order_chosen_combine_parts(&mut chosen);
+                let Some(first) = chosen.first().cloned() else {
+                    return Err(CoreError::NothingChosen);
+                };
+                (helm_ops::CombineSource::Parts(chosen), first)
+            }
+        };
+
+        let destination = match &args.destination {
+            Some(raw) => parse_command_vpath(CMD_ID, raw)?,
+            None => {
+                let stem = derive_combine_stem(&first_part).ok_or_else(|| {
+                    CoreError::InvalidArguments {
+                        id: CMD_ID.into(),
+                        message: format!(
+                            "cannot derive destination filename from {}; specify `destination` explicitly",
+                            first_part.display()
+                        ),
+                    }
+                })?;
+                let mut dest = self.other_pane_path()?;
+                dest.push(VfsName::from(stem.as_str()));
+                dest
+            }
+        };
+
+        self.submit_job(helm_ops::JobRequest::CombineFiles {
+            source,
+            destination,
+            verify_manifest: args.verify_manifest,
+        })
     }
 
     /// Hand a request to the attached queue under [`ConflictPolicy::Ask`].

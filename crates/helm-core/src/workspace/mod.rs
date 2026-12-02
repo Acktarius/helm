@@ -1155,6 +1155,22 @@ impl Workspace {
         self.mounts.as_provider()
     }
 
+    /// Pure in-memory attribute capabilities of the mounted provider serving
+    /// `path`. Never probes disk or network so `Query::Locations` stays
+    /// non-blocking.
+    pub(crate) fn cached_location_capabilities(
+        &self,
+        path: &VPath,
+    ) -> Option<helm_api::LocationCapabilities> {
+        let (provider, _) = self.mounts.resolve(path).ok()?;
+        let caps = provider.capabilities();
+        Some(helm_api::LocationCapabilities {
+            set_mtime: caps.set_mtime,
+            set_windows_attrs: caps.set_windows_attrs,
+            set_posix_mode: caps.set_posix_mode,
+        })
+    }
+
     /// Which side is currently active. Pane-relative commands
     /// (enter/parent/root/refresh/tab.new/tab.close/history/hotlist/quick
     /// filter) act on this side's active tab unless given an explicit pane

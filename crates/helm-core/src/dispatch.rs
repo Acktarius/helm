@@ -1503,6 +1503,21 @@ fn handle_query_core(
             workspace.take_open_completions();
             Ok(QueryResult::Locations(locations_snapshot(workspace)))
         }
+        Query::LocationCapabilities { path } => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            let target = match path {
+                Some(raw) => VPath::parse(raw.as_str())?,
+                None => workspace.active_tab_path()?,
+            };
+            let caps = workspace.vfs_provider().capabilities_at(&target)?;
+            Ok(QueryResult::LocationCapabilities(
+                helm_api::LocationCapabilities {
+                    set_mtime: caps.set_mtime,
+                    set_windows_attrs: caps.set_windows_attrs,
+                    set_posix_mode: caps.set_posix_mode,
+                },
+            ))
+        }
         Query::NetworkShares => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
             // Apply whatever the off-lock browse workers have already
@@ -2601,21 +2616,38 @@ fn locations_snapshot(workspace: &Workspace) -> Vec<LocationInfo> {
     workspace
         .cached_locations_with_access()
         .into_iter()
-        .map(|(loc, cached_access)| LocationInfo {
-            id: loc.id,
-            label: loc.label,
-            kind: to_api_location_kind(loc.kind),
-            availability: crate::location_availability(loc.kind, cached_access),
-            total_bytes: loc.total_bytes,
-            available_bytes: loc.available_bytes,
-            smb_identity: loc.smb_identity.map(|identity| helm_api::SmbIdentity {
-                host: identity.host,
-                share: identity.share,
-            }),
-            root: match VPath::from_os_path(&loc.root) {
-                Ok(vp) => VPathRepr::from(vp.display()),
-                Err(_) => VPathRepr::from(loc.root.to_string_lossy().into_owned()),
-            },
+        .map(|(loc, cached_access)| {
+            let availability = crate::location_availability(loc.kind, cached_access);
+            let root_vpath = VPath::from_os_path(&loc.root)
+                .ok()
+                .or_else(|| VPath::parse(&loc.root.to_string_lossy()).ok());
+            let capabilities = if availability == helm_api::LocationAvailability::Unavailable
+                || (loc.kind == crate::LocationKind::Remote
+                    && availability != helm_api::LocationAvailability::Available)
+            {
+                None
+            } else {
+                root_vpath
+                    .as_ref()
+                    .and_then(|vp| workspace.cached_location_capabilities(vp))
+            };
+            LocationInfo {
+                id: loc.id,
+                label: loc.label,
+                kind: to_api_location_kind(loc.kind),
+                availability,
+                total_bytes: loc.total_bytes,
+                available_bytes: loc.available_bytes,
+                smb_identity: loc.smb_identity.map(|identity| helm_api::SmbIdentity {
+                    host: identity.host,
+                    share: identity.share,
+                }),
+                capabilities,
+                root: match VPath::from_os_path(&loc.root) {
+                    Ok(vp) => VPathRepr::from(vp.display()),
+                    Err(_) => VPathRepr::from(loc.root.to_string_lossy().into_owned()),
+                },
+            }
         })
         .collect()
 }

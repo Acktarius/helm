@@ -47,18 +47,19 @@
 //! inside that popup rather than via its own top-level chord.
 
 use super::args::{
-    ClipboardCaptureArgs, ClipboardOfferLostArgs, ConnectionsConnectArgs, ConnectionsCreateArgs,
-    ConnectionsDeleteArgs, ConnectionsForgetArgs, ConnectionsRenameArgs, ConnectionsSaveArgs,
-    ConnectionsUpdateArgs, CursorToArgs, DeletePermanentArgs, DiscoverySubscriberArgs,
-    FileActivateArgs, FileCreateArgs, FileEditArgs, FileOpenSystemArgs, FindCloseResultsArgs,
-    FindJumpArgs, FindRefineArgs, FindSavedDeleteArgs, FindSavedRenameArgs, FindSavedSaveArgs,
-    FindSetCursorArgs, FindStartArgs, JobIdArgs, LocationsBrowseSharesArgs, LocationsConnectArgs,
-    LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs,
-    LocationsOpenSmbAssistArgs, MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs,
-    RenameArgs, SelectContextPrepareArgs, SelectContextValidateArgs, SelectRangeMoveArgs,
-    SelectRangePageArgs, SelectRangeToArgs, SelectToggleAtArgs, SortArgs, TabActivateArgs,
-    TabCloseArgs, TabLockArgs, TrashArgs, ViewGotoArgs, ViewGotoLineArgs, ViewOpenArgs,
-    ViewSearchArgs, ViewSearchNavigateArgs, ViewSetModeArgs, ViewTargetArgs,
+    ChangeAttributesArgs, ClipboardCaptureArgs, ClipboardOfferLostArgs, CombineFilesArgs,
+    ConnectionsConnectArgs, ConnectionsCreateArgs, ConnectionsDeleteArgs, ConnectionsForgetArgs,
+    ConnectionsRenameArgs, ConnectionsSaveArgs, ConnectionsUpdateArgs, CursorToArgs,
+    DeletePermanentArgs, DiscoverySubscriberArgs, FileActivateArgs, FileCreateArgs, FileEditArgs,
+    FileOpenSystemArgs, FindCloseResultsArgs, FindJumpArgs, FindRefineArgs, FindSavedDeleteArgs,
+    FindSavedRenameArgs, FindSavedSaveArgs, FindSetCursorArgs, FindStartArgs, JobIdArgs,
+    LocationsBrowseSharesArgs, LocationsConnectArgs, LocationsDisconnectArgs,
+    LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs, LocationsOpenSmbAssistArgs,
+    MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs, RenameArgs,
+    SelectContextPrepareArgs, SelectContextValidateArgs, SelectRangeMoveArgs, SelectRangePageArgs,
+    SelectRangeToArgs, SelectToggleAtArgs, SortArgs, SplitFileArgs, TabActivateArgs, TabCloseArgs,
+    TabLockArgs, TrashArgs, ViewGotoArgs, ViewGotoLineArgs, ViewOpenArgs, ViewSearchArgs,
+    ViewSearchNavigateArgs, ViewSetModeArgs, ViewTargetArgs,
 };
 use super::meta::{Category, CommandId, CommandMeta};
 use crate::workspace::{
@@ -673,6 +674,24 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             "Pack to Other Pane",
             Category::File,
             Some("Alt+F5"),
+        ),
+        CommandMeta::new::<ChangeAttributesArgs>(
+            CommandId::new("file.change_attributes"),
+            "Change Attributes",
+            Category::File,
+            None,
+        ),
+        CommandMeta::new::<SplitFileArgs>(
+            CommandId::new("file.split"),
+            "Split File",
+            Category::File,
+            None,
+        ),
+        CommandMeta::new::<CombineFilesArgs>(
+            CommandId::new("file.combine"),
+            "Combine Files",
+            Category::File,
+            None,
         ),
         CommandMeta::new::<FileCreateArgs>(
             CommandId::new("file.create"),
@@ -1359,6 +1378,9 @@ mod tests {
             "file.rename",
             "file.mkdir",
             "file.pack",
+            "file.change_attributes",
+            "file.split",
+            "file.combine",
             "file.create",
             "file.delete_permanent",
             "file.trash",

@@ -1643,6 +1643,18 @@ fn no_file_operation_command_lacks_an_implementation() {
         // shared probe unchanged.
         let outcome = if id == "file.delete_permanent" || id == "file.trash" {
             panel.exec(id, json!({ "confirmed": true }))
+        } else if id == "file.change_attributes" {
+            panel.exec(id, json!({ "mtime": 1_700_000_000 }))
+        } else if id == "file.split" {
+            panel.exec(id, json!({ "part_size_bytes": 65_536 }))
+        } else if id == "file.combine" {
+            panel.exec(
+                id,
+                json!({
+                    "parts": ["/left/alpha.txt", "/left/beta.txt"],
+                    "destination": "/right/combined.txt"
+                }),
+            )
         } else {
             dispatch_with_registered_args(&mut panel, id, &name)
         };

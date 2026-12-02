@@ -84,6 +84,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 mod alias_paths;
+mod attributes_split;
+pub use attributes_split::{
+    run_attributes, run_combine, run_split, AttributesArgs, CliSplitManifestKind, CombineArgs,
+    SplitArgs,
+};
 mod directory_sync;
 #[cfg(feature = "dev-fixtures")]
 mod dynamic_bench;
@@ -1394,6 +1399,7 @@ Stdin grammar:
   query selection-summary <left|right>
   query selection|cursor|path|listing-status <left|right>
   query locations
+  query location-capabilities [VPath]
   query network-shares
   query network-catalogue <saved|nearby> [--filter S] [--offset N] [--len N] [--generation G]
   query discovery-status [--subscriber N]
@@ -1706,6 +1712,13 @@ poll query group-status or cancel with folders.cancel using that same intent."
         #[command(flatten)]
         queue: QueueArgs,
     },
+    /// Batch-modify timestamps, Windows attributes, or POSIX permissions.
+    #[command(visible_alias = "chmod-attr")]
+    Attributes(attributes_split::AttributesArgs),
+    /// Split one regular file into fixed-size numbered parts with optional manifest.
+    Split(attributes_split::SplitArgs),
+    /// Recombine ordered split parts atomically with optional manifest verification.
+    Combine(attributes_split::CombineArgs),
 }
 
 /// `helm-cli queue` subcommands (task 10.5).
@@ -2645,6 +2658,21 @@ fn run_main_inner() -> Result<(), CliError> {
         }
         Commands::Undo { at } => {
             let out = run_undo(&at.queue)?;
+            print!("{out}");
+            Ok(())
+        }
+        Commands::Attributes(args) => {
+            let out = run_attributes(args)?;
+            print!("{out}");
+            Ok(())
+        }
+        Commands::Split(args) => {
+            let out = run_split(args)?;
+            print!("{out}");
+            Ok(())
+        }
+        Commands::Combine(args) => {
+            let out = run_combine(args)?;
             print!("{out}");
             Ok(())
         }
@@ -5189,6 +5217,11 @@ enum Directive {
     /// (ids/labels/kinds/roots/availability/raw capacity). Does **not** go through
     /// `locations.list`'s command handler, which discards the `Vec`.
     QueryLocations,
+    /// `query location-capabilities [path]`: print provider attribute-mutation
+    /// capabilities via [`Query::LocationCapabilities`].
+    QueryLocationCapabilities {
+        path: Option<VPathRepr>,
+    },
     /// `query discovered-locations`: print the latest cached candidates and
     /// typed partial errors via [`Query::DiscoveredLocations`]. This read
     /// never starts another discovery browse.
@@ -5834,6 +5867,22 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                         "recent-searches" => Directive::QueryRecentSearches,
                         _ => unreachable!("matched a no-pane query"),
                     })
+                }
+                "location-capabilities" => {
+                    let arg = it.next().unwrap_or("").trim();
+                    let path = if arg.is_empty() {
+                        None
+                    } else if arg.starts_with('"') {
+                        let parsed: String = serde_json::from_str(arg).map_err(|error| {
+                            CliError::Msg(format!(
+                                "query location-capabilities path must be a JSON string or bare VPath: {error}"
+                            ))
+                        })?;
+                        Some(VPathRepr::from(parsed))
+                    } else {
+                        Some(VPathRepr::from(arg))
+                    };
+                    Ok(Directive::QueryLocationCapabilities { path })
                 }
                 "hotlist" => {
                     let fields = it.next().unwrap_or("").trim();
@@ -7524,6 +7573,21 @@ pub fn run_workspace_with_queue(
             }
             Directive::QueryLocations => {
                 print!("{}", format_locations(&mut ws, &ctx)?);
+            }
+            Directive::QueryLocationCapabilities { path } => {
+                let result = handle_query(
+                    Some(&mut ws),
+                    &ctx.registry,
+                    &ctx.keymap,
+                    Query::LocationCapabilities { path },
+                )
+                .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+                let QueryResult::LocationCapabilities(caps) = result else {
+                    unreachable!(
+                        "Query::LocationCapabilities always answers LocationCapabilities, got {result:?}"
+                    );
+                };
+                print!("{}", json_record("location-capabilities", &caps)?);
             }
             Directive::QueryNetworkShares => {
                 println!(
@@ -10634,6 +10698,91 @@ impl QueueSession {
                 err
             }
         })
+    }
+
+    /// Dispatch `file.change_attributes` through the core command gateway and
+    /// optionally wait for its job to settle.
+    pub(crate) fn submit_change_attributes(
+        &mut self,
+        args: helm_api::ChangeAttributesArgs,
+        wait: bool,
+    ) -> Result<JobId, CliError> {
+        let events = wait.then(|| self.ws.subscribe());
+        let before: std::collections::BTreeSet<u64> = match self.ask(Query::Jobs)? {
+            QueryResult::Jobs(jobs) => jobs.into_iter().map(|job| job.id.get()).collect(),
+            other => {
+                unreachable!("Query::Jobs always answers with QueryResult::Jobs, got {other:?}")
+            }
+        };
+        let encoded = serde_json::to_value(args)
+            .map_err(|err| CliError::Msg(format!("encode ChangeAttributesArgs: {err}")))?;
+        self.send(Command::Execute {
+            binding_chord: None,
+            id: "file.change_attributes".into(),
+            args: encoded,
+        })?;
+        let id = match self.ask(Query::Jobs)? {
+            QueryResult::Jobs(jobs) => jobs
+                .into_iter()
+                .find(|job| job.verb == "change-attributes" && !before.contains(&job.id.get()))
+                .map(|job| job.id)
+                .ok_or_else(|| {
+                    CliError::Msg(
+                        "file.change_attributes succeeded without exposing its job".to_owned(),
+                    )
+                })?,
+            other => {
+                unreachable!("Query::Jobs always answers with QueryResult::Jobs, got {other:?}")
+            }
+        };
+        if let Some(events) = events {
+            self.settle_with_events(id, events, true)?;
+        }
+        Ok(id)
+    }
+
+    /// Submit one `helm_ops::JobRequest` directly onto the workspace's attached
+    /// durable engine with an explicit conflict policy, waiting via the event
+    /// stream when requested.
+    pub(crate) fn submit_ops_request(
+        &mut self,
+        request: helm_ops::JobRequest,
+        conflict: ConflictPolicy,
+        wait: bool,
+    ) -> Result<JobId, CliError> {
+        let events = wait.then(|| self.ws.subscribe());
+        let engine = self
+            .ws
+            .engine()
+            .ok_or_else(|| CliError::Msg("no operation engine attached".to_owned()))?
+            .clone();
+        let spec = helm_ops::JobSpec::new(request, conflict)
+            .with_error_policy(helm_api::ErrorPolicy::Continue);
+        let id = engine
+            .submit(spec)
+            .map_err(|err| CliError::Msg(err.to_string()))?;
+        if let Some(events) = events {
+            self.settle_with_events(id, events, true)?;
+        }
+        Ok(id)
+    }
+
+    /// Format a bounded JSON summary for one submitted or settled job.
+    pub(crate) fn job_summary_json(&mut self, id: JobId) -> Result<String, CliError> {
+        let info = self.job(id)?;
+        let value = serde_json::json!({
+            "job_id": id.get(),
+            "verb": info.verb,
+            "state": info.state,
+            "items_done": info.progress.items_done,
+            "items_total": info.progress.items_total,
+            "bytes_done": info.progress.bytes_done,
+            "skipped": info.skipped,
+            "failure_count": info.failure_count,
+        });
+        let rendered = serde_json::to_string(&value)
+            .map_err(|err| CliError::Msg(format!("encode job summary JSON: {err}")))?;
+        Ok(format!("{rendered}\n"))
     }
 
     /// Every job the queue holds, one [`job_line`] each.

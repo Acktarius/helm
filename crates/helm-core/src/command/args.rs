@@ -62,7 +62,8 @@ pub use helm_api::HotlistGoArgs as HotlistTargetArgs;
 /// second parallel type and a boundary conversion between them.
 pub use helm_api::PaneSide;
 pub use helm_api::{
-    ViewGotoLineArgs, ViewSearchArgs, ViewSearchNavigateArgs, ViewTarget, ViewTargetArgs,
+    ChangeAttributesArgs, CombineFilesArgs, SplitFileArgs, SplitManifestKind, ViewGotoLineArgs,
+    ViewSearchArgs, ViewSearchNavigateArgs, ViewTarget, ViewTargetArgs,
 };
 
 /// A single pane-side argument, shared by `panel.drive_menu` and

@@ -1747,6 +1747,12 @@ pub enum Query {
     /// answers this (and `ListWindow`/`Workspace`/`Hotlist`) with
     /// `ApiErrorKind::NoWorkspace` when dispatched with none.
     Locations,
+    /// Attribute-mutation capabilities for `path` (or the active tab's folder
+    /// when omitted). Answers [`QueryResult::LocationCapabilities`].
+    LocationCapabilities {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<VPathRepr>,
+    },
     /// Cached SMB servers, shares, and explicit browse outcomes.
     NetworkShares,
     /// Finished asynchronous opens (`locations.open_smb_assist`) that have not
@@ -2370,6 +2376,8 @@ pub enum QueryResult {
     FavoritesExported(FavoritesExported),
     /// Answers [`Query::Locations`].
     Locations(Vec<LocationInfo>),
+    /// Answers [`Query::LocationCapabilities`].
+    LocationCapabilities(LocationCapabilities),
     NetworkShares(NetworkShares),
     OpenOutcomes(Vec<OpenAttempt>),
     /// Answers [`Query::DiscoveredLocations`].
@@ -5397,6 +5405,115 @@ pub struct SmbIdentity {
     pub share: String,
 }
 
+/// Provider attribute-mutation capabilities at a location or path.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LocationCapabilities {
+    /// Whether modification and access timestamps (`mtime` / `atime`) can be changed.
+    pub set_mtime: bool,
+    /// Whether Windows file attribute flags (`read_only`, `hidden`, `archive`) can be changed.
+    pub set_windows_attrs: bool,
+    /// Whether POSIX permission and special mode bits (`posix_mode`) can be changed.
+    pub set_posix_mode: bool,
+}
+
+/// Optional integrity manifest written alongside split parts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SplitManifestKind {
+    #[default]
+    None,
+    /// Total Commander-compatible `.crc` file (`filename=`, `size=`, `crc32=`).
+    Crc,
+    /// Standard `.sha256` file (`<64-hex> *<basename>`).
+    Sha256,
+}
+
+/// Arguments for `file.change_attributes`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ChangeAttributesArgs {
+    /// Explicit targets to modify; empty means the active tab's chosen entries.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub targets: Vec<VPathRepr>,
+    /// Recurse into selected real directories (symlinks are never followed).
+    #[serde(default)]
+    pub recursive: bool,
+    /// Modification time in Unix epoch seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mtime: Option<i64>,
+    /// Access time in Unix epoch seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub atime: Option<i64>,
+    /// Set modification time to the current wall-clock time.
+    #[serde(default)]
+    pub set_now: bool,
+    /// Copy modification time from another existing entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_path: Option<VPathRepr>,
+    /// Windows read-only attribute flag.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_only: Option<bool>,
+    /// Windows hidden attribute flag.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<bool>,
+    /// Windows archive attribute flag.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive: Option<bool>,
+    /// POSIX permission and special mode bits (`0o0000..=0o7777`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub posix_mode: Option<u32>,
+}
+
+/// Arguments for `file.split`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SplitFileArgs {
+    /// Explicit regular file to split; omitted means the active tab's single chosen entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<VPathRepr>,
+    /// Target directory for parts and manifest; omitted means the inactive pane's folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination_dir: Option<VPathRepr>,
+    /// Size of each part in bytes (minimum 64 KiB).
+    pub part_size_bytes: u64,
+    /// Optional companion integrity manifest (`none`, `crc`, `sha256`).
+    #[serde(default)]
+    pub manifest: SplitManifestKind,
+}
+
+fn default_verify_manifest() -> bool {
+    true
+}
+
+/// Arguments for `file.combine`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CombineFilesArgs {
+    /// Starter `.001` part path for automatic contiguous part discovery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starter: Option<VPathRepr>,
+    /// Explicit ordered list of part paths to concatenate.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<VPathRepr>,
+    /// Destination file path; omitted derives `<inactive_pane_dir>/<stem>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination: Option<VPathRepr>,
+    /// Verify a companion `.crc` or `.sha256` manifest before publishing (default `true`).
+    #[serde(default = "default_verify_manifest")]
+    pub verify_manifest: bool,
+}
+
+impl Default for CombineFilesArgs {
+    fn default() -> Self {
+        Self {
+            starter: None,
+            parts: Vec::new(),
+            destination: None,
+            verify_manifest: default_verify_manifest(),
+        }
+    }
+}
+
 /// One browsable location root — answers part of [`Query::Locations`].
 ///
 /// Bounded fields only (id, label, kind, root path, cached availability, and
@@ -5418,6 +5535,9 @@ pub struct LocationInfo {
     /// Absent when the OS mount source cannot identify an SMB endpoint.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub smb_identity: Option<SmbIdentity>,
+    /// Provider attribute-mutation capabilities at this location's root, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<LocationCapabilities>,
 }
 
 /// Product-facing action classification for one LAN discovery candidate.
@@ -7359,6 +7479,9 @@ pub struct ApiError {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct PublicApiSurface {
     pub compare_files_args: CompareFilesArgs,
+    pub change_attributes_args: ChangeAttributesArgs,
+    pub split_file_args: SplitFileArgs,
+    pub combine_files_args: CombineFilesArgs,
     pub sync_start_args: SyncStartArgs,
     pub sync_set_action_args: SyncSetActionArgs,
     pub sync_apply_args: SyncApplyArgs,
@@ -7397,6 +7520,7 @@ pub struct PublicApiSurface {
     pub query_result_commands: QueryResult,
     pub query_result_hotlist: QueryResult,
     pub query_result_locations: QueryResult,
+    pub query_result_location_capabilities: QueryResult,
     pub query_result_discovered_locations: QueryResult,
     pub query_result_smb_mount_assistance: QueryResult,
     pub query_result_tab_history: QueryResult,
@@ -8031,6 +8155,11 @@ mod tests {
                 total_bytes: Some(8 * 1024 * 1024),
                 available_bytes: Some(2 * 1024 * 1024),
                 smb_identity: None,
+                capabilities: Some(LocationCapabilities {
+                    set_mtime: true,
+                    set_windows_attrs: false,
+                    set_posix_mode: true,
+                }),
             },
             LocationInfo {
                 id: "loc:/mnt/nas".into(),
@@ -8041,6 +8170,7 @@ mod tests {
                 total_bytes: None,
                 available_bytes: None,
                 smb_identity: None,
+                capabilities: None,
             },
         ];
         let result = QueryResult::Locations(entries.clone());
@@ -8528,6 +8658,30 @@ mod tests {
         };
         let surface = PublicApiSurface {
             compare_files_args: CompareFilesArgs::default(),
+            change_attributes_args: ChangeAttributesArgs {
+                targets: vec![VPathRepr::from("/home/me/projects/readme.md")],
+                recursive: false,
+                mtime: Some(1_700_000_000),
+                atime: None,
+                set_now: false,
+                reference_path: None,
+                read_only: Some(false),
+                hidden: None,
+                archive: Some(true),
+                posix_mode: Some(0o644),
+            },
+            split_file_args: SplitFileArgs {
+                source: Some(VPathRepr::from("/home/me/projects/movie.bin")),
+                destination_dir: Some(VPathRepr::from("/home/me/parts")),
+                part_size_bytes: 102_400,
+                manifest: SplitManifestKind::Sha256,
+            },
+            combine_files_args: CombineFilesArgs {
+                starter: Some(VPathRepr::from("/home/me/parts/movie.bin.001")),
+                parts: Vec::new(),
+                destination: Some(VPathRepr::from("/home/me/rebuilt.bin")),
+                verify_manifest: true,
+            },
             sync_start_args: SyncStartArgs::default(),
             sync_set_action_args: SyncSetActionArgs { relative_path: "a.txt".into(), action: SyncAction::Skip },
             sync_apply_args: SyncApplyArgs { plan_digest: "reviewed".into() },
@@ -9266,7 +9420,19 @@ quick_search: None,
                 total_bytes: Some(8 * 1024 * 1024),
                 available_bytes: Some(2 * 1024 * 1024),
                 smb_identity: None,
+                capabilities: Some(LocationCapabilities {
+                    set_mtime: true,
+                    set_windows_attrs: false,
+                    set_posix_mode: true,
+                }),
             }]),
+            query_result_location_capabilities: QueryResult::LocationCapabilities(
+                LocationCapabilities {
+                    set_mtime: true,
+                    set_windows_attrs: true,
+                    set_posix_mode: false,
+                },
+            ),
             query_result_discovered_locations: QueryResult::DiscoveredLocations(
                 DiscoveredLocations {
                     candidates: vec![DiscoveredLocationCandidate {
