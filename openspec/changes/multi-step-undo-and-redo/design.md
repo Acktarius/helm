@@ -1,6 +1,6 @@
 ## Context
 
-See `proposal.md` — Why and `docs/roadmap.md` R1. ADR-0084 intentionally started with one durable global undo slot to prove the safety model, journal recovery, and Windows NTFS / Linux inode proofs (ADR-0150) before introducing multi-step retention and redo complexity. Note: `conflicts-undo-and-folder-loading` (in-flight) refines concise Windows undo reasons; this change builds on top of that contract without weakening any proof requirement.
+See `proposal.md` — Why and `docs/roadmap.md` R1. ADR-0084 intentionally started with one durable global undo slot to prove the safety model, journal recovery, and Windows NTFS / Linux inode proofs (ADR-0150) before introducing multi-step retention and redo complexity. The [archived conflict and Undo change](../archive/2026-12-02-conflicts-undo-and-folder-loading/proposal.md) established the Windows Undo explanations. Multi-step Undo retains those explanations and their proof requirements.
 
 ## Goals / Non-Goals
 
