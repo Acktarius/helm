@@ -2,7 +2,9 @@
 
 ## Purpose
 TBD - created by archiving change phase-7-iii-deferred-chrome. Update Purpose after archive.
+
 ## Requirements
+
 ### Requirement: Ctrl+M opens the multi-rename dialog with live preview
 Executing `file.multi_rename.preview`'s chord SHALL open a dialog over the current
 selection showing rule inputs (rename mask, search, replace, a Regex toggle, counter
@@ -51,3 +53,9 @@ successful undo the dialog SHALL reflect that the slot is spent.
 - **WHEN** another file job replaces the dialog's apply job in the global slot
 - **THEN** the dialog disables its Undo control and dispatches no command from that control
 
+### Requirement: Desktop multi-rename dialog exposes presets, token hints, and external-editor round-trip
+The desktop Multi-Rename dialog SHALL provide controls to load, save, and delete named presets, insert documented date/slice/parent/EXIF tokens into the mask input, and launch/reload the external-editor bulk-name workflow while displaying live preview validation and collision states.
+
+#### Scenario: Loading a saved preset updates live preview in the dialog
+- **WHEN** a user selects a saved preset in the desktop Multi-Rename dialog
+- **THEN** all rule inputs populate from core and the live preview table updates without writing to disk
