@@ -360,6 +360,15 @@ therefore mechanically enforced rather than aspirational.
 | `Ctrl+Z` | Undo the latest safely reversible file job globally |
 | `Alt+Enter` | Properties |
 | `Ctrl+Left/Right` | Open dir under cursor in other pane |
+| `` Ctrl+` `` | Focus the Command Dock (`cmdline.focus`). The terminal pane also binds `Ctrl+O`. |
+| `Ctrl+E` | Focus the dock and recall the previous command (`cmdline.recall_previous`). |
+| `Ctrl+Enter` / `Ctrl+Shift+Enter` | Insert the cursor name / full local path in the dock (`cmdline.insert_name` / `cmdline.insert_path`). |
+| `Alt+F8` | Open dock command history (`cmdline.history_open`). |
+
+In the desktop dock, `Enter` submits, `Shift+Enter` hands off to the terminal,
+`Tab` completes, and `Esc` dismisses suggestions or output before returning to
+the pane. `Up` / `Down` and `Ctrl+E` / `Ctrl+X` walk dock history. In the desktop
+pane, `Ctrl+X` cuts files. Scoped picker actions keep their own bindings.
 
 ### 7.2 Deliberate deviations from TC
 
@@ -368,7 +377,7 @@ Per P3, deviations only where the TC binding no longer makes sense, each with ra
 | Key | TC meaning | Helm meaning | Rationale |
 |---|---|---|---|
 | `Ctrl+F` | FTP connect | Filter/find in current panel | Three decades of convention now say Ctrl+F = find. FTP-era default serves almost nobody; connections move to the command palette and hotlist. |
-| `Ctrl+P` | Copy path to command line | Command palette | The palette is Helm's discoverability backbone (VS Code convention). "Copy path" stays available as a palette command (`file.copy_path`), rebindable like any other command — it ships with no default chord pending a frontend that actually performs the clipboard write. |
+| `Ctrl+P` | Copy path to command line | Command palette by default | The `vanilla-tc` overlay binds `cmdline.insert_dir` to insert the pane folder in the dock. The desktop palette and context menu also offer clipboard copy (`file.copy_path`). |
 | `Ctrl+Z` | Edit file comment | Global file-operation undo | Helm does not implement TC's `descript.ion` comment editor. The familiar OS undo chord instead invokes `file.undo`, one pane-independent step guarded against active work, changed outputs, collisions, and unsupported recovery. |
 | `F2` | Re-read panel | Rename in place (alias of `Shift+F6`) | Windows Explorer, Directory Opus and Double Commander users reach for `F2` to rename; refresh stays on `Ctrl+R`. The `vanilla-tc` overlay maps `F2` back to `nav.refresh`. |
 | `Ctrl+L` | Calculate occupied space | Edit the path bar inline (`ui.path_edit_open`) | Browser/Explorer convention for typing a path. Folder sizes stay on `Space`, so the TC behavior remains reachable; `vanilla-tc` keeps `Ctrl+L` because Helm has no separate occupied-space command. |
