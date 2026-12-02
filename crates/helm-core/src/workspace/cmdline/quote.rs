@@ -47,10 +47,10 @@ pub fn insert_text(grammar: ShellGrammar, source: InsertSource<'_>) -> Result<St
             return Err(InsertError::ParentRow);
         }
         InsertSource::Path { local_path, .. } | InsertSource::Directory { local_path, .. } => {
-            local_path
-                .ok_or(InsertError::NoLocalPath)?
-                .to_str()
-                .ok_or(InsertError::NonUnicodePath)?
+            let path = local_path.ok_or(InsertError::NoLocalPath)?;
+            #[cfg(windows)]
+            let path = dunce::simplified(path);
+            path.to_str().ok_or(InsertError::NonUnicodePath)?
         }
     };
     quote_literal(grammar, literal)
@@ -120,6 +120,28 @@ mod tests {
 
     use super::*;
     use ShellGrammar::{Cmd, Posix, PowerShell};
+
+    #[cfg(windows)]
+    #[test]
+    fn inserts_ordinary_windows_paths_and_preserves_verbatim_only_names() {
+        for (path, expected) in [
+            (r"\\?\C:\Work Folder", r"'C:\Work Folder'"),
+            (r"\\?\C:\Work Folder\NUL", r"'\\?\C:\Work Folder\NUL'"),
+        ] {
+            for source in [
+                InsertSource::Directory {
+                    cursor_name: None,
+                    local_path: Some(Path::new(path)),
+                },
+                InsertSource::Path {
+                    name: Some("selected"),
+                    local_path: Some(Path::new(path)),
+                },
+            ] {
+                assert_eq!(insert_text(PowerShell, source).as_deref(), Ok(expected));
+            }
+        }
+    }
 
     #[test]
     fn inserts_nonlocal_names_and_refuses_unavailable_paths() {

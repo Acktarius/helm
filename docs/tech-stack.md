@@ -36,6 +36,7 @@
 | OS integration | `helm-platform` | Only crate allowed `#[cfg(target_os)]`; trash/recycle via [`trash`](https://crates.io/crates/trash) crate; LAN discovery stays behind `DiscoveryProbe` / `FakeDiscovery`: DNS-SD via [`mdns-sd`](https://crates.io/crates/mdns-sd) `=0.19.1`, plus bounded WS-Discovery parsed by direct [`quick-xml`](https://crates.io/crates/quick-xml) `0.41` with workspace `rand` request identifiers; no metadata fetch |
 | Frontend API | `helm-api` | Commands, queries, events — no internal crate deps |
 | Test harness | `helm-testkit` | FakeVfs, fixtures (`toml`), fault injection |
+| Windows Command Dock paths | `dunce` 1.0.5 | Converts ordinary drive paths to shell-friendly text when the Windows verbatim prefix can safely be removed. |
 | Property tests | `proptest` | Where present (e.g. core, vfs) |
 | Pattern matching | `regex` 1.13 | Find name patterns (ADR-0073) and opt-in single-line viewer search with compile and line limits (`helm-core`) |
 | Markdown preview | `pulldown-cmark` 0.13 (MIT) | CommonMark event parser with HTML output features disabled. Core keeps typed blocks and applies input, event, and nesting limits. |
