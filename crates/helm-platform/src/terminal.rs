@@ -40,6 +40,26 @@ use std::sync::Mutex;
 
 use thiserror::Error;
 
+use crate::shell::ResolvedShell;
+
+mod command;
+
+/// Shell and line to hand off to an external terminal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalCommand {
+    pub shell: ResolvedShell,
+    pub line: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TerminalLaunchOutcome {
+    /// The terminal started with the command in its launch arguments.
+    CommandPassed,
+    /// The terminal started at the folder, but this launcher could not pass
+    /// the command to it.
+    OpenedWithoutCommand,
+}
+
 /// Failures from resolving or launching an external terminal.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum TerminalError {
@@ -86,6 +106,18 @@ pub trait TerminalLauncher: Send + Sync {
     ///
     /// Typed [`TerminalError`] variants for spawn failure or refusal.
     fn launch(&self, program: &Path, cwd: &Path) -> Result<(), TerminalError>;
+
+    /// Open an interactive terminal in cwd and hand it the submitted command
+    /// when the terminal supports it. Returns as soon as the process starts.
+    fn launch_with_command(
+        &self,
+        program: &Path,
+        cwd: &Path,
+        _command: &TerminalCommand,
+    ) -> Result<TerminalLaunchOutcome, TerminalError> {
+        self.launch(program, cwd)?;
+        Ok(TerminalLaunchOutcome::OpenedWithoutCommand)
+    }
 }
 
 /// Production terminal launcher: detached `std::process::Command` spawn.
@@ -104,17 +136,36 @@ impl OsTerminalLauncher {
 
 impl TerminalLauncher for OsTerminalLauncher {
     fn launch(&self, program: &Path, cwd: &Path) -> Result<(), TerminalError> {
-        // Drop the Child on success — do not wait for terminal exit.
-        Command::new(program)
-            .current_dir(cwd)
-            .spawn()
-            .map(|_| ())
-            .map_err(|err| TerminalError::Spawn {
-                program: program.display().to_string(),
-                cwd: cwd.display().to_string(),
-                reason: err.to_string(),
-            })
+        spawn_terminal(Command::new(program), program, cwd)
     }
+
+    fn launch_with_command(
+        &self,
+        program: &Path,
+        cwd: &Path,
+        command: &TerminalCommand,
+    ) -> Result<TerminalLaunchOutcome, TerminalError> {
+        if let Some(invocation) = command::invocation(program, cwd, command) {
+            spawn_terminal(invocation, program, cwd)?;
+            Ok(TerminalLaunchOutcome::CommandPassed)
+        } else {
+            self.launch(program, cwd)?;
+            Ok(TerminalLaunchOutcome::OpenedWithoutCommand)
+        }
+    }
+}
+
+fn spawn_terminal(mut command: Command, program: &Path, cwd: &Path) -> Result<(), TerminalError> {
+    // Drop the Child on success — do not wait for terminal exit.
+    command
+        .current_dir(cwd)
+        .spawn()
+        .map(|_| ())
+        .map_err(|err| TerminalError::Spawn {
+            program: program.display().to_string(),
+            cwd: cwd.display().to_string(),
+            reason: err.to_string(),
+        })
 }
 
 /// In-memory terminal double for tests: records launch invocations and can
@@ -128,6 +179,7 @@ pub struct FakeTerminal {
 struct FakeTerminalState {
     /// Successful `(program, cwd)` launches, in call order.
     launched: Vec<(PathBuf, PathBuf)>,
+    launched_commands: Vec<(PathBuf, PathBuf, TerminalCommand)>,
     /// Cwd paths that return [`TerminalError::Refused`] without recording.
     refuse: Vec<PathBuf>,
 }
@@ -157,10 +209,22 @@ impl FakeTerminal {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         guard.launched.clone()
     }
-}
 
-impl TerminalLauncher for FakeTerminal {
-    fn launch(&self, program: &Path, cwd: &Path) -> Result<(), TerminalError> {
+    /// Successful command handoffs in call order.
+    pub fn launched_commands(&self) -> Vec<(PathBuf, PathBuf, TerminalCommand)> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .launched_commands
+            .clone()
+    }
+
+    fn record_launch(
+        &self,
+        program: &Path,
+        cwd: &Path,
+        command: Option<&TerminalCommand>,
+    ) -> Result<(), TerminalError> {
         let mut guard = self
             .inner
             .lock()
@@ -176,7 +240,28 @@ impl TerminalLauncher for FakeTerminal {
         guard
             .launched
             .push((program.to_path_buf(), cwd.to_path_buf()));
+        if let Some(command) = command {
+            guard
+                .launched_commands
+                .push((program.into(), cwd.into(), command.clone()));
+        }
         Ok(())
+    }
+}
+
+impl TerminalLauncher for FakeTerminal {
+    fn launch(&self, program: &Path, cwd: &Path) -> Result<(), TerminalError> {
+        self.record_launch(program, cwd, None)
+    }
+
+    fn launch_with_command(
+        &self,
+        program: &Path,
+        cwd: &Path,
+        command: &TerminalCommand,
+    ) -> Result<TerminalLaunchOutcome, TerminalError> {
+        self.record_launch(program, cwd, Some(command))?;
+        Ok(TerminalLaunchOutcome::CommandPassed)
     }
 }
 
@@ -240,6 +325,9 @@ fn resolve_terminal_program_from(
         hint: "set HELM_TERMINAL to a non-empty program path".to_string(),
     })
 }
+
+#[cfg(test)]
+mod command_tests;
 
 #[cfg(test)]
 mod tests {
