@@ -36,6 +36,9 @@ csv-core = "0.1.13"
 hayro = "=0.9.0"
 base64 = "0.22"
 quick-xml = { workspace = true }
+# Parse metadata from a bounded header without decoding pixels.
+kamadak-exif = "=0.6.2"
+tempfile = "3"
 # Task 4.1: the keymap loader parses TOML keymap data
 # (`crates/helm-core/src/keymap/loader.rs`) — same crate already used by
 # `helm-testkit`'s fixture loader.
@@ -46,7 +49,6 @@ helm-core = { path = ".", features = ["test-support"] }
 helm-testkit = { path = "../helm-testkit" }
 proptest = "1.6"
 criterion = "0.5"
-tempfile = "3"
 # Task 4.6: the default-keymap snapshot guard, same pattern as helm-api's
 # public API schema snapshot.
 insta = { workspace = true }

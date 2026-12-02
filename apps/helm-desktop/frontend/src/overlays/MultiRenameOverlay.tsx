@@ -19,13 +19,13 @@ import { dispatch } from "../coreCommandGateway";
 import type { UndoInfo } from "../generated/api";
 import { closeShellDialog } from "./dialog";
 import {
-  applyDisabledReason,
-  canApply,
   canUndo,
   createMultiRenameController,
   insertMaskToken,
+  MULTI_RENAME_EXTRA_TOKENS,
   MULTI_RENAME_MASK_TOKENS,
   multiRenameJobLabel,
+  previewApplyDisabledReason,
   rowStatusClass,
   undoDisabledReason,
   type MultiRenameCase,
@@ -58,9 +58,16 @@ export function MultiRenameOverlay(props: MultiRenameOverlayProps) {
     });
 
   const [tick, setTick] = createSignal(0);
-  const [busy, setBusy] = createSignal(false);
+  const [operations, setOperations] = createSignal(0);
+  const [presetName, setPresetName] = createSignal("");
+  const [selectedPreset, setSelectedPreset] = createSignal("");
+  const [tokenPickerOpen, setTokenPickerOpen] = createSignal(false);
+  const [submitting, setSubmitting] = createSignal(false);
   let dialogRef: HTMLDialogElement | undefined;
   let maskInputRef: HTMLInputElement | undefined;
+  let metadataTimer: ReturnType<typeof setInterval> | undefined;
+  let pollingMetadata = false;
+  let closed = false;
 
   const snap: Accessor<MultiRenameSnapshot> = createMemo(() => {
     tick();
@@ -72,20 +79,35 @@ export function MultiRenameOverlay(props: MultiRenameOverlayProps) {
     if (props.resumeOnMount) {
       void run(() => controller.refresh());
     }
+    void run(() => controller.refreshPresets());
+    metadataTimer = setInterval(async () => {
+      if (pollingMetadata || !controller.snapshot().metadataPending) return;
+      pollingMetadata = true;
+      try {
+        await controller.pollMetadata();
+        setTick((n) => n + 1);
+      } finally {
+        pollingMetadata = false;
+      }
+    }, 100);
     queueMicrotask(() => maskInputRef?.focus());
   });
 
   onCleanup(() => {
+    clearInterval(metadataTimer);
+    closed = true;
     controller.setOpen(false);
   });
 
   async function run(op: () => Promise<void>) {
-    setBusy(true);
+    setOperations((count) => count + 1);
     try {
-      await op();
+      const operation = op();
+      setTick((n) => n + 1);
+      await operation;
     } finally {
       setTick((n) => n + 1);
-      setBusy(false);
+      setOperations((count) => count - 1);
     }
   }
 
@@ -93,11 +115,20 @@ export function MultiRenameOverlay(props: MultiRenameOverlayProps) {
     closeShellDialog(dialogRef);
   }
 
-  function onDialogClose() {
-    props.onClose();
+  async function onDialogClose() {
+    closed = true;
+    clearInterval(metadataTimer);
+    try {
+      await controller.close();
+    } catch (err) {
+      console.error("file.multi_rename.cancel failed", err);
+    } finally {
+      props.onClose();
+    }
   }
 
   function onRuleInput() {
+    setSelectedPreset("");
     void run(() => controller.preview());
   }
 
@@ -118,6 +149,7 @@ export function MultiRenameOverlay(props: MultiRenameOverlayProps) {
     );
     if (input) input.value = next.value;
     setMask(next.value);
+    setTokenPickerOpen(false);
     input?.focus();
     input?.setSelectionRange(next.caret, next.caret);
   }
@@ -160,12 +192,12 @@ export function MultiRenameOverlay(props: MultiRenameOverlayProps) {
   }
 
   async function onApply() {
-    setBusy(true);
+    setSubmitting(true);
     try {
       await controller.apply();
       // Keep polling jobs until apply settles so the footer / strip stay honest.
       const deadline = performance.now() + 60_000;
-      while (performance.now() < deadline) {
+      while (!closed && performance.now() < deadline) {
         await controller.refresh();
         setTick((n) => n + 1);
         if (controller.snapshot().applyJobCompleted) break;
@@ -175,17 +207,17 @@ export function MultiRenameOverlay(props: MultiRenameOverlayProps) {
       console.error("file.multi_rename.apply failed", err);
       setTick((n) => n + 1);
     } finally {
-      setBusy(false);
+      setSubmitting(false);
       setTick((n) => n + 1);
     }
   }
 
   async function onUndo() {
-    setBusy(true);
+    setSubmitting(true);
     try {
       await controller.undo();
       const deadline = performance.now() + 60_000;
-      while (performance.now() < deadline) {
+      while (!closed && performance.now() < deadline) {
         await controller.refresh();
         setTick((n) => n + 1);
         const current = controller.snapshot();
@@ -204,7 +236,7 @@ export function MultiRenameOverlay(props: MultiRenameOverlayProps) {
       console.error("file.undo failed from multi-rename", err);
       setTick((n) => n + 1);
     } finally {
-      setBusy(false);
+      setSubmitting(false);
       setTick((n) => n + 1);
     }
   }
@@ -216,20 +248,24 @@ export function MultiRenameOverlay(props: MultiRenameOverlayProps) {
       requestClose();
       return;
     }
-    if (event.key === "Escape") {
-      return;
+    if (event.key === "Escape" && tokenPickerOpen()) {
+      event.preventDefault();
+      event.stopPropagation();
+      setTokenPickerOpen(false);
+      maskInputRef?.focus();
     }
   }
 
   const rules = () => snap().rules;
-  const applyReason = () => applyDisabledReason(snap().rows);
+  const busy = () => operations() > 0 || submitting();
+  const applyReason = () => previewApplyDisabledReason(snap());
   const undoReason = () =>
     undoDisabledReason(
       controller.undoInfo(),
       snap().applyJobId,
       snap().applyJobCompleted,
     );
-  const applyEnabled = () => canApply(snap().rows) && !busy();
+  const applyEnabled = () => applyReason() === null && !busy();
   const undoEnabled = () =>
     canUndo(
       controller.undoInfo(),
@@ -256,6 +292,60 @@ export function MultiRenameOverlay(props: MultiRenameOverlayProps) {
       </header>
 
       <div class="shell-overlay__body">
+        <div class="multi-rename-actions" role="group" aria-label="Saved presets">
+          <label for="multi-rename-presets">Preset</label>
+          <select
+            id="multi-rename-presets"
+            class="shell-overlay__filter"
+            data-testid="multi-rename-presets"
+            value={selectedPreset()}
+            disabled={busy() || Boolean(snap().presetError && snap().presets.length === 0)}
+            onChange={(e) => {
+              const name = e.currentTarget.value;
+              setSelectedPreset(name);
+              if (!name) return;
+              setPresetName(name);
+              void run(() => controller.loadPreset(name));
+            }}
+          >
+            <option value="">Choose a preset</option>
+            <For each={snap().presets}>
+              {(preset) => <option value={preset.name}>{preset.name}</option>}
+            </For>
+          </select>
+          <button
+            class="shell-overlay__btn"
+            type="button"
+            data-testid="multi-rename-preset-delete"
+            disabled={busy() || !selectedPreset()}
+            onClick={() => void run(async () => {
+              await controller.deletePreset(selectedPreset());
+              if (!controller.snapshot().presetError) {
+                setSelectedPreset("");
+                setPresetName("");
+              }
+            })}
+          >Delete preset</button>
+          <input
+            class="shell-overlay__filter"
+            type="text"
+            aria-label="Preset name"
+            data-testid="multi-rename-preset-name"
+            placeholder="Preset name"
+            value={presetName()}
+            onInput={(e) => setPresetName(e.currentTarget.value)}
+          />
+          <button
+            class="shell-overlay__btn"
+            type="button"
+            data-testid="multi-rename-preset-save"
+            disabled={busy() || !presetName().trim()}
+            onClick={() => void run(() => controller.savePreset(presetName().trim()))}
+          >Save preset</button>
+        </div>
+        <Show when={snap().presetError}>
+          <p class="shell-overlay__error" role="alert">{snap().presetError}</p>
+        </Show>
         <form
           class="multi-rename-form"
           data-testid="multi-rename-form"
@@ -264,6 +354,7 @@ export function MultiRenameOverlay(props: MultiRenameOverlayProps) {
             if (applyEnabled()) void onApply();
           }}
         >
+          <fieldset class="multi-rename-fields" disabled={submitting()}>
           <label class="shell-overlay__hint" for="multi-rename-mask">
             Rename mask
           </label>
@@ -295,9 +386,37 @@ export function MultiRenameOverlay(props: MultiRenameOverlayProps) {
                 </button>
               )}
             </For>
+            <button
+              type="button"
+              class="multi-rename-token"
+              aria-expanded={tokenPickerOpen()}
+              aria-controls="multi-rename-extra-tokens"
+              data-testid="multi-rename-more-tokens"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => setTokenPickerOpen((open) => !open)}
+            >More tokens</button>
             <span class="shell-overlay__hint">
               Empty keeps each name; [C] also works in Replace.
             </span>
+          </div>
+          <div
+            id="multi-rename-extra-tokens"
+            class="multi-rename-tokens"
+            role="group"
+            aria-label="More mask tokens"
+            hidden={!tokenPickerOpen()}
+          >
+            <For each={MULTI_RENAME_EXTRA_TOKENS}>
+              {(entry) => (
+                <button
+                  type="button"
+                  class="multi-rename-token"
+                  data-testid={`multi-rename-token-${entry.token.slice(1, -1)}`}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => insertToken(entry.token)}
+                ><code>{entry.token}</code> {entry.label}</button>
+              )}
+            </For>
           </div>
           <div class="multi-rename-search">
             <label class="shell-overlay__hint" for="multi-rename-search">
@@ -390,7 +509,37 @@ export function MultiRenameOverlay(props: MultiRenameOverlayProps) {
               <option value="title">title</option>
             </select>
           </div>
+          </fieldset>
         </form>
+
+        <div class="multi-rename-actions" role="group" aria-label="Edit proposed names">
+          <button
+            type="button"
+            class="shell-overlay__btn"
+            data-testid="multi-rename-edit-names"
+            disabled={busy() || snap().metadataPending || snap().rows.length === 0 || snap().editorReady}
+            onClick={() => void run(() => controller.editNames())}
+          >Edit names…</button>
+          <Show when={snap().editorReady}>
+            <button
+              type="button"
+              class="shell-overlay__btn"
+              data-testid="multi-rename-reload-names"
+              disabled={busy()}
+              onClick={() => void run(() => controller.reloadNames())}
+            >Reload edited names</button>
+            <button
+              type="button"
+              class="shell-overlay__btn"
+              data-testid="multi-rename-clear-names"
+              disabled={busy()}
+              onClick={() => void run(() => controller.preview())}
+            >Clear edited names</button>
+            <span class="shell-overlay__hint">
+              {snap().explicitNames ? "Showing edited names" : "Save in your editor, then reload here"}
+            </span>
+          </Show>
+        </div>
 
         <Show when={snap().error}>
           <p
@@ -439,6 +588,9 @@ export function MultiRenameOverlay(props: MultiRenameOverlayProps) {
                         data-testid={`multi-rename-status-${index()}`}
                       >
                         {row.status}
+                        <Show when={row.note}>
+                          <span class="multi-rename-row__note">{row.note}</span>
+                        </Show>
                       </td>
                     </tr>
                   )}
@@ -453,7 +605,7 @@ export function MultiRenameOverlay(props: MultiRenameOverlayProps) {
           data-testid="multi-rename-footer"
           role="status"
         >
-          {jobLabel() ??
+          {snap().metadataPending ? "Reading image metadata…" : jobLabel() ??
             (snap().loading
               ? "Updating preview…"
               : `${snap().rows.length} row${snap().rows.length === 1 ? "" : "s"}`)}

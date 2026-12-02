@@ -2058,9 +2058,7 @@ pub enum CaseArg {
 /// (no fixed args) can dispatch preview without a dialog.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct MultiRenameArgs {
-    /// Rename mask building each new name: `[N]` old name without
-    /// extension, `[E]` extension, `[C]` counter, other text literal (for
-    /// example `[N]_[C].[E]`). Empty (the default) keeps the old name.
+    /// Rename mask, for example `[YMD]_[N]_[C].[E]`. Empty keeps the old name.
     #[serde(default)]
     pub mask: String,
     /// Substring (or, with `regex`, regular expression) to find in each
@@ -2086,6 +2084,9 @@ pub struct MultiRenameArgs {
     /// Case transform applied after search/replace + counter.
     #[serde(default)]
     pub case: CaseArg,
+    /// Optional per-row basenames in preview source order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub explicit_names: Option<Vec<String>>,
 }
 
 impl Default for MultiRenameArgs {
@@ -2099,6 +2100,48 @@ impl Default for MultiRenameArgs {
             counter_step: default_counter_step(),
             counter_width: default_counter_width(),
             case: CaseArg::None,
+            explicit_names: None,
+        }
+    }
+}
+
+impl MultiRenameArgs {
+    pub(crate) fn rules(&self) -> crate::MultiRenameRules {
+        crate::MultiRenameRules {
+            mask: self.mask.clone(),
+            search: self.search.clone(),
+            replace: self.replace.clone(),
+            regex: self.regex,
+            counter_start: self.counter_start,
+            counter_step: self.counter_step,
+            counter_width: self.counter_width,
+            case: match self.case {
+                CaseArg::None => helm_api::MultiRenameCase::None,
+                CaseArg::Upper => helm_api::MultiRenameCase::Upper,
+                CaseArg::Lower => helm_api::MultiRenameCase::Lower,
+                CaseArg::Title => helm_api::MultiRenameCase::Title,
+            },
+        }
+    }
+}
+
+impl From<helm_api::MultiRenameRulesSnapshot> for MultiRenameArgs {
+    fn from(rules: helm_api::MultiRenameRulesSnapshot) -> Self {
+        Self {
+            mask: rules.mask,
+            search: rules.search,
+            replace: rules.replace,
+            regex: rules.regex,
+            counter_start: rules.counter_start,
+            counter_step: rules.counter_step,
+            counter_width: rules.counter_width,
+            case: match rules.case {
+                helm_api::MultiRenameCase::None => CaseArg::None,
+                helm_api::MultiRenameCase::Upper => CaseArg::Upper,
+                helm_api::MultiRenameCase::Lower => CaseArg::Lower,
+                helm_api::MultiRenameCase::Title => CaseArg::Title,
+            },
+            explicit_names: None,
         }
     }
 }
@@ -2137,11 +2180,16 @@ impl<'de> Deserialize<'de> for MultiRenameArgs {
             counter_width: usize,
             #[serde(default)]
             case: CaseArg,
+            #[serde(default)]
+            explicit_names: Option<Vec<String>>,
         }
         let raw = Option::<Raw>::deserialize(deserializer)?;
         // Refuse an uncompilable pattern at the argument check, so the
         // caller learns why instead of seeing every row marked invalid.
-        if let Some(r) = raw.as_ref().filter(|r| r.regex && !r.search.is_empty()) {
+        if let Some(r) = raw
+            .as_ref()
+            .filter(|r| r.explicit_names.is_none() && r.regex && !r.search.is_empty())
+        {
             regex::Regex::new(&r.search).map_err(|err| {
                 serde::de::Error::custom(format!("search is not a valid regular expression: {err}"))
             })?;
@@ -2157,6 +2205,7 @@ impl<'de> Deserialize<'de> for MultiRenameArgs {
                 counter_step: r.counter_step,
                 counter_width: r.counter_width,
                 case: r.case,
+                explicit_names: r.explicit_names,
             },
         })
     }

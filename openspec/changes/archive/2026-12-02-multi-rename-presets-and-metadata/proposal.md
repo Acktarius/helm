@@ -29,3 +29,7 @@ None.
 - `crates/helm-api`: additive `MultiRenamePreset`, `Query::MultiRenamePresets`, override list args, snapshots.
 - `apps/helm-cli`, `apps/helm-desktop`, `apps/helm-tui`: CLI `--preset` and `multi-rename presets` subcommands, Desktop/TUI preset bar, token hints, and Edit Names flow.
 - Docs: update `docs/user-guide.md`, `docs/tc-migration.md`, and `docs/roadmap.md` (R5).
+
+## Decision record
+
+This change is recorded as ADR-0159 (docs/adr/0159-multi-rename-reads-image-metadata-lazily-from-a-bounded-header.md).

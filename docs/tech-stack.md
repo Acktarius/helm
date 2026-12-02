@@ -41,6 +41,7 @@
 | Markdown preview | `pulldown-cmark` 0.13 (MIT) | CommonMark event parser with HTML output features disabled. Core keeps typed blocks and applies input, event, and nesting limits. |
 | Delimited table preview | `csv-core` 0.1.13 (MIT option) | Incremental CSV parser with caller-owned buffers and configurable delimiter. Its sole parser dependency, `memchr`, is already in the workspace. |
 | PDF page preview | `hayro` 0.9.0 (MIT or Apache-2.0) | Isolated CPU rendering with embedded fonts and CMaps, hard process memory caps, and bounded PNG output. See [ADR-0152](adr/0152-isolate-bounded-pdf-page-rendering.md). |
+| Rename image metadata | [`kamadak-exif` 0.6.2 (BSD-2-Clause)](https://docs.rs/crate/kamadak-exif/0.6.2) | Reads EXIF without decoding images. Core supplies a VFS header prefix of at most 256 KiB when the rename mask requests image fields. |
 | Content digests | `blake3` 1.8 | Fixed-size local VFS mutation proofs, collision-safe private undo-backup names, favorites-import source/connection snapshot digests and exact favorite target guards |
 | Split/combine manifest checksums | `crc32fast` 1.5 + `sha2` 0.10 (direct deps on `helm-ops`, already in `Cargo.lock`) | Pure-Rust streaming CRC-32 (TC-compatible `.crc`) and SHA-256 (`.sha256`) manifests for `file.split` and `file.combine`; no new third-party crates added to the lockfile |
 | Favorite state event nonces | Workspace `rand` 0.10 `SysRng` | Fallible secure OS entropy; recording drops an update on entropy failure |

@@ -6,28 +6,18 @@
 import type {
   Command,
   JobInfo,
+  MultiRenamePreset,
   MultiRenamePreviewResult,
   MultiRenamePreviewRow,
   MultiRenamePreviewStatus,
+  MultiRenameRulesSnapshot,
   Query,
   QueryResult,
   UndoInfo,
 } from "../generated/api";
 
-export type MultiRenameCase = "none" | "upper" | "lower" | "title";
-
-export interface MultiRenameRulesState {
-  /** Rename mask (`[N]` name, `[E]` extension, `[C]` counter); empty keeps the name. */
-  mask: string;
-  search: string;
-  replace: string;
-  /** Search is a regular expression; Replace may use `$1`. */
-  regex: boolean;
-  counter_start: number;
-  counter_step: number;
-  counter_width: number;
-  case: MultiRenameCase;
-}
+export type MultiRenameCase = MultiRenameRulesSnapshot["case"];
+export type MultiRenameRulesState = MultiRenameRulesSnapshot;
 
 export interface MultiRenameSnapshot {
   rules: MultiRenameRulesState;
@@ -37,6 +27,12 @@ export interface MultiRenameSnapshot {
   jobs: JobInfo[];
   loading: boolean;
   error: string | null;
+  presets: MultiRenamePreset[];
+  presetError: string | null;
+  metadataPending: boolean;
+  editorReady: boolean;
+  editorImportFailed: boolean;
+  explicitNames: string[] | null;
   open: boolean;
 }
 
@@ -51,6 +47,14 @@ export interface MultiRenameController {
   preview: () => Promise<void>;
   /** Re-query MultiRenamePreview (+ Jobs) without re-dispatching preview. */
   refresh: () => Promise<void>;
+  pollMetadata: () => Promise<void>;
+  refreshPresets: () => Promise<void>;
+  loadPreset: (name: string) => Promise<void>;
+  savePreset: (name: string) => Promise<void>;
+  deletePreset: (name: string) => Promise<void>;
+  editNames: () => Promise<void>;
+  reloadNames: () => Promise<void>;
+  close: () => Promise<void>;
   apply: () => Promise<void>;
   undo: () => Promise<void>;
   /** Current workspace-global undo status from the shared queue store. */
@@ -80,6 +84,28 @@ export const MULTI_RENAME_MASK_TOKENS = [
   { token: "[C]", label: "Counter" },
 ] as const;
 
+export const MULTI_RENAME_EXTRA_TOKENS = [
+  { token: "[P]", label: "Parent folder" },
+  { token: "[N1-5]", label: "First five name characters" },
+  { token: "[N3-]", label: "Name from character three" },
+  { token: "[N-4]", label: "Last four name characters" },
+  { token: "[E1-2]", label: "First two extension characters" },
+  { token: "[P1-5]", label: "First five parent characters" },
+  { token: "[YMD]", label: "Modified date (YYYYMMDD)" },
+  { token: "[hms]", label: "Modified time (HHMMSS)" },
+  { token: "[Y]", label: "Modified year" },
+  { token: "[M]", label: "Modified month" },
+  { token: "[D]", label: "Modified day" },
+  { token: "[h]", label: "Modified hour" },
+  { token: "[m]", label: "Modified minute" },
+  { token: "[s]", label: "Modified second" },
+  { token: "[exif.date]", label: "Image date (YYYY-MM-DD)" },
+  { token: "[exif.ymd]", label: "Image date (YYYYMMDD)" },
+  { token: "[exif.width]", label: "Image width" },
+  { token: "[exif.height]", label: "Image height" },
+  { token: "[exif.camera]", label: "Camera model" },
+] as const;
+
 /**
  * Insert `token` into `value` over the selection `[start, end)` (the caret
  * when equal); answers the new value and the caret after the token.
@@ -97,10 +123,7 @@ export function insertMaskToken(
 
 /** True when Apply is a courtesy-allowed action (core still enforces). */
 export function canApply(rows: readonly MultiRenamePreviewRow[]): boolean {
-  if (rows.length === 0) return false;
-  return !rows.some(
-    (r) => r.status === "collision" || r.status === "invalid",
-  );
+  return applyDisabledReason(rows) === null;
 }
 
 /** Honest disabled copy for Apply; null when enabled. */
@@ -116,7 +139,15 @@ export function applyDisabledReason(
   if (rows.some((r) => r.status === "invalid")) {
     return "Apply unavailable — preview has invalid destinations";
   }
+  if (!rows.some((row) => row.status === "ok")) return "No names would change";
   return null;
+}
+
+export function previewApplyDisabledReason(state: MultiRenameSnapshot): string | null {
+  if (state.loading) return "Updating preview…";
+  if (state.metadataPending) return "Waiting for image metadata…";
+  if (state.editorImportFailed) return "Reload corrected names or clear edited names";
+  return applyDisabledReason(state.rows);
 }
 
 export function canUndo(
@@ -183,19 +214,6 @@ export function multiRenameJobLabel(jobs: readonly JobInfo[]): string | null {
   return `multi-rename · ${mine.state}${progress}`;
 }
 
-function rulesArgs(rules: MultiRenameRulesState): Record<string, unknown> {
-  return {
-    mask: rules.mask,
-    search: rules.search,
-    replace: rules.replace,
-    regex: rules.regex,
-    counter_start: rules.counter_start,
-    counter_step: rules.counter_step,
-    counter_width: rules.counter_width,
-    case: rules.case,
-  };
-}
-
 function emptySnapshot(
   rules: MultiRenameRulesState = defaultMultiRenameRules(),
 ): MultiRenameSnapshot {
@@ -207,6 +225,12 @@ function emptySnapshot(
     jobs: [],
     loading: false,
     error: null,
+    presets: [],
+    presetError: null,
+    metadataPending: false,
+    editorReady: false,
+    editorImportFailed: false,
+    explicitNames: null,
     open: false,
   };
 }
@@ -216,21 +240,23 @@ function errorMessage(err: unknown): string {
   return String(err);
 }
 
-function applyPreviewResult(
-  preview: MultiRenamePreviewResult,
-  rules: MultiRenameRulesState,
-  open: boolean,
-  jobs: JobInfo[],
-): MultiRenameSnapshot {
+function previewFields(preview: MultiRenamePreviewResult, current: MultiRenamePreviewRow[]) {
   return {
-    rules: { ...rules },
-    rows: [...preview.rows],
+    rows: preview.rows.map((row, index) => {
+      const previous = current[index];
+      return previous?.source === row.source
+        && previous.destination === row.destination
+        && previous.status === row.status
+        && previous.note === row.note
+        ? previous
+        : row;
+    }),
     applyJobId: preview.apply_job_id ?? null,
     applyJobCompleted: preview.apply_job_completed,
-    jobs: [...jobs],
-    loading: false,
-    error: null,
-    open,
+    metadataPending: preview.metadata_pending ?? false,
+    editorReady: preview.editor_ready ?? false,
+    editorImportFailed: preview.editor_import_failed ?? false,
+    explicitNames: preview.explicit_names ?? null,
   };
 }
 
@@ -244,96 +270,123 @@ export function createMultiRenameController(deps: {
   refreshUndo: () => Promise<UndoInfo>;
 }): MultiRenameController {
   let state = emptySnapshot();
-  let fetchGeneration = 0;
+  let generation = 0;
+  let pending = Promise.resolve();
 
-  async function fetchPreview(opts: { loading: boolean }): Promise<void> {
-    const gen = ++fetchGeneration;
-    if (opts.loading) {
-      state = { ...state, loading: true, error: null };
+  // Keep the command and its observation together. A delayed response must
+  // never install rows for an earlier draft or overtake a later core command.
+  function serialize(operation: () => Promise<void>): Promise<void> {
+    const result = pending.then(operation);
+    pending = result.catch(() => undefined);
+    return result;
+  }
+
+  async function fetchPreview(version: number): Promise<void> {
+    const result = await deps.query("MultiRenamePreview");
+    if (version !== generation) return;
+    if (!("MultiRenamePreview" in result)) {
+      throw new Error("Could not read the multi-rename preview");
     }
-    try {
-      const result = await deps.query("MultiRenamePreview");
-      if (gen !== fetchGeneration) return;
-      if (!("MultiRenamePreview" in result)) {
-        throw new Error(
-          `expected a MultiRenamePreview result, got ${Object.keys(result)[0]}`,
-        );
+    state = { ...state, ...previewFields(result.MultiRenamePreview, state.rows) };
+  }
+
+  function execute(id: string, args?: Record<string, unknown>) {
+    return deps.dispatch({ Execute: args === undefined ? { id } : { id, args } });
+  }
+
+  function updatePreview(
+    command?: { id: string; args?: Record<string, unknown> },
+    retainOnFailure = false,
+  ): Promise<void> {
+    const version = ++generation;
+    state = { ...state, open: true, loading: true, error: null };
+    return serialize(async () => {
+      if (version !== generation) return;
+      try {
+        if (command) await execute(command.id, command.args);
+        if (version === generation) await fetchPreview(version);
+      } catch (err) {
+        if (version !== generation) return;
+        if (retainOnFailure) {
+          await fetchPreview(version).catch(() => undefined);
+          if (version !== generation) return;
+        }
+        state = {
+          ...state,
+          ...(retainOnFailure ? {} : {
+            rows: [], metadataPending: false, editorReady: false, explicitNames: null,
+          }),
+          editorImportFailed: state.editorImportFailed ||
+            command?.id === "file.multi_rename.edit_names_import",
+          error: errorMessage(err),
+        };
+        if (command?.id === "file.multi_rename.apply" || command?.id === "file.undo") throw err;
+      } finally {
+        if (version === generation) state = { ...state, loading: false };
       }
-      state = applyPreviewResult(
-        result.MultiRenamePreview,
-        state.rules,
-        state.open,
-        state.jobs,
-      );
+    });
+  }
+
+  async function pollMetadata(): Promise<void> {
+    const version = generation;
+    if (!state.open || state.loading || !state.metadataPending) return;
+    try {
+      await fetchPreview(version);
     } catch (err) {
-      if (gen !== fetchGeneration) return;
-      state = {
-        ...emptySnapshot(state.rules),
-        open: state.open,
-        jobs: state.jobs,
-        loading: false,
-        error: errorMessage(err),
-      };
+      if (version === generation) {
+        state = { ...state, rows: [], metadataPending: false, error: errorMessage(err) };
+      }
     }
   }
 
   async function refreshJobs(): Promise<void> {
+    const version = generation;
     try {
       const result = await deps.query("Jobs");
       if (!("Jobs" in result)) {
         throw new Error(`expected a Jobs result, got ${Object.keys(result)[0]}`);
       }
-      state = { ...state, jobs: [...result.Jobs] };
+      if (version === generation) state = { ...state, jobs: [...result.Jobs] };
     } catch (err) {
-      state = { ...state, error: errorMessage(err) };
+      if (version === generation) state = { ...state, error: errorMessage(err) };
     }
   }
 
-  async function preview(): Promise<void> {
-    state = { ...state, open: true, loading: true, error: null };
-    const gen = ++fetchGeneration;
+  async function refreshPresets(): Promise<void> {
     try {
-      await deps.dispatch({
-        Execute: {
-          id: "file.multi_rename.preview",
-          args: rulesArgs(state.rules),
-        },
-      });
+      const result = await deps.query("MultiRenamePresets");
+      if (!("MultiRenamePresets" in result)) throw new Error("Could not read saved presets");
+      state = { ...state, presets: result.MultiRenamePresets.presets, presetError: null };
     } catch (err) {
-      // Core refuses rules it cannot preview (an invalid regex): say why
-      // inline and drop the stale rows so Apply cannot run on old rules.
-      if (gen !== fetchGeneration) return;
-      state = {
-        ...emptySnapshot(state.rules),
-        open: state.open,
-        jobs: state.jobs,
-        error: errorMessage(err),
-      };
-      return;
+      state = { ...state, presetError: errorMessage(err) };
     }
-    await fetchPreview({ loading: false });
+  }
+
+  function changePresets(id: string, args: Record<string, unknown>): Promise<void> {
+    return serialize(async () => {
+      try {
+        await execute(id, args);
+        await refreshPresets();
+      } catch (err) {
+        state = { ...state, presetError: errorMessage(err) };
+      }
+    });
+  }
+
+  function preview(): Promise<void> {
+    return updatePreview({ id: "file.multi_rename.preview", args: { ...state.rules } });
   }
 
   async function refresh(): Promise<void> {
-    state = { ...state, open: true, loading: true, error: null };
-    await fetchPreview({ loading: false });
+    await updatePreview();
     await Promise.all([refreshJobs(), deps.refreshUndo()]);
   }
 
   async function apply(): Promise<void> {
-    if (!canApply(state.rows)) {
-      throw new Error(
-        applyDisabledReason(state.rows) ?? "Apply unavailable",
-      );
-    }
-    state = { ...state, loading: true, error: null };
-    await deps.dispatch({
-      Execute: {
-        id: "file.multi_rename.apply",
-        args: rulesArgs(state.rules),
-      },
-    });
-    await fetchPreview({ loading: false });
+    const reason = previewApplyDisabledReason(state);
+    if (reason) throw new Error(reason);
+    const args = { ...state.rules, ...(state.explicitNames && { explicit_names: state.explicitNames }) };
+    await updatePreview({ id: "file.multi_rename.apply", args }, true);
     await Promise.all([refreshJobs(), deps.refreshUndo()]);
   }
 
@@ -345,14 +398,7 @@ export function createMultiRenameController(deps: {
           "Undo unavailable",
       );
     }
-    state = { ...state, loading: true, error: null };
-    // No `args` key: the command takes NoArgs (a unit struct), and serde
-    // refuses `{}` ("invalid type: map, expected unit struct NoArgs") — with
-    // args present the Undo button dispatched an error on every click.
-    await deps.dispatch({
-      Execute: { id: "file.undo" },
-    });
-    await fetchPreview({ loading: false });
+    await updatePreview({ id: "file.undo" }, true);
     await Promise.all([refreshJobs(), deps.refreshUndo()]);
   }
 
@@ -364,13 +410,40 @@ export function createMultiRenameController(deps: {
       jobs: [...state.jobs],
     }),
     setRules: (partial) => {
-      state = { ...state, rules: { ...state.rules, ...partial } };
+      generation++;
+      state = { ...state, rules: { ...state.rules, ...partial }, loading: true };
     },
     setOpen: (open) => {
+      if (!open) generation++;
       state = { ...state, open };
     },
     preview,
     refresh,
+    pollMetadata,
+    refreshPresets,
+    loadPreset: async (name) => {
+      // Re-read the store first: core's preset_load reads it from disk, so
+      // the fields must show those rules, not a list cached earlier.
+      await refreshPresets();
+      const preset = state.presets.find((candidate) => candidate.name === name);
+      if (!preset) {
+        state = { ...state, presetError: `Preset ${name} no longer exists` };
+        return;
+      }
+      state = { ...state, rules: { ...preset.rules } };
+      await updatePreview({ id: "file.multi_rename.preset_load", args: { name } });
+    },
+    savePreset: (name) => changePresets("file.multi_rename.preset_save", {
+      name, rules: { ...state.rules },
+    }),
+    deletePreset: (name) => changePresets("file.multi_rename.preset_delete", { name }),
+    editNames: () => updatePreview({ id: "file.multi_rename.edit_names_begin" }, true),
+    reloadNames: () => updatePreview({ id: "file.multi_rename.edit_names_import" }, true),
+    close: () => {
+      generation++;
+      state = { ...state, open: false };
+      return serialize(async () => { await execute("file.multi_rename.cancel"); });
+    },
     apply,
     undo,
     undoInfo: deps.undo,

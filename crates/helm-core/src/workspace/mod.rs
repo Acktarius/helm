@@ -605,8 +605,7 @@ pub struct Workspace {
     /// via [`Self::set_system_properties`]. Core only ever asks it whether the
     /// route is reachable — the handoff itself is the shell's, off this lock.
     system_properties: Arc<dyn helm_platform::file_properties::SystemProperties>,
-    /// Last multi-rename preview rows (`file.multi_rename.preview` / apply).
-    multi_rename_preview: Option<Vec<crate::PreviewRow>>,
+    multi_rename: multi_rename::MultiRenameState,
     /// Last apply job, used only to compare preview ownership with global undo.
     last_multi_rename_apply_job: Option<helm_api::JobId>,
     /// Accepted operations whose marks are still waiting on a terminal
@@ -984,7 +983,7 @@ impl Workspace {
             executable_launcher: activate::default_executable_launcher(),
             pending_executable_launch: None,
             system_properties: file_properties::default_system_properties(),
-            multi_rename_preview: None,
+            multi_rename: Default::default(),
             last_multi_rename_apply_job: None,
             operation_captures: Vec::new(),
             watchless_rescan_cursor: 0,

@@ -65,6 +65,7 @@ expression: rendered
     "query_result_location_capabilities",
     "query_result_locations",
     "query_result_missing_folder_creation",
+    "query_result_multi_rename_presets",
     "query_result_multi_rename_preview",
     "query_result_pair_open",
     "query_result_pane_chrome",
@@ -286,6 +287,9 @@ expression: rendered
       "$ref": "#/definitions/QueryResult"
     },
     "query_result_missing_folder_creation": {
+      "$ref": "#/definitions/QueryResult"
+    },
+    "query_result_multi_rename_presets": {
       "$ref": "#/definitions/QueryResult"
     },
     "query_result_multi_rename_preview": {
@@ -2048,6 +2052,62 @@ expression: rendered
           "type": "string",
           "enum": [
             "MultiRenameCollision"
+          ]
+        },
+        {
+          "description": "The named preset file or the rules being saved are invalid.",
+          "type": "string",
+          "enum": [
+            "MultiRenamePresetInvalid"
+          ]
+        },
+        {
+          "description": "A named preset does not exist in the store.",
+          "type": "string",
+          "enum": [
+            "MultiRenamePresetMissing"
+          ]
+        },
+        {
+          "description": "The preset store could not be read, locked or saved.",
+          "type": "string",
+          "enum": [
+            "MultiRenamePresetIo"
+          ]
+        },
+        {
+          "description": "Exporting, importing or using the editor's list is unavailable.",
+          "type": "string",
+          "enum": [
+            "MultiRenameEditUnavailable"
+          ]
+        },
+        {
+          "description": "The editor's names file could not be read or written.",
+          "type": "string",
+          "enum": [
+            "MultiRenameEditIo"
+          ]
+        },
+        {
+          "description": "The list has a different number of rows than the selected sources.",
+          "type": "string",
+          "enum": [
+            "MultiRenameNameCountMismatch"
+          ]
+        },
+        {
+          "description": "The preview is still reading image headers.",
+          "type": "string",
+          "enum": [
+            "MultiRenameMetadataPending"
+          ]
+        },
+        {
+          "description": "The preview's image reader could not be started.",
+          "type": "string",
+          "enum": [
+            "MultiRenameMetadataIo"
           ]
         },
         {
@@ -16689,6 +16749,48 @@ expression: rendered
         }
       }
     },
+    "MultiRenameCase": {
+      "description": "Case transform applied after the mask, search and replacement.",
+      "type": "string",
+      "enum": [
+        "none",
+        "upper",
+        "lower",
+        "title"
+      ]
+    },
+    "MultiRenamePreset": {
+      "description": "A named rule set. Also the argument for `file.multi_rename.preset_save`.",
+      "type": "object",
+      "required": [
+        "name",
+        "rules"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "rules": {
+          "$ref": "#/definitions/MultiRenameRulesSnapshot"
+        }
+      },
+      "additionalProperties": false
+    },
+    "MultiRenamePresetSnapshot": {
+      "description": "Wire answer for [`Query::MultiRenamePresets`].",
+      "type": "object",
+      "required": [
+        "presets"
+      ],
+      "properties": {
+        "presets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/MultiRenamePreset"
+          }
+        }
+      }
+    },
     "MultiRenamePreviewResult": {
       "description": "Wire answer for [`Query::MultiRenamePreview`].\n\nRows mirror core's last preview (source / destination / status). The apply id lets a dialog compare its operation with the workspace-global undo owner.",
       "type": "object",
@@ -16710,6 +16812,31 @@ expression: rendered
           ],
           "format": "uint64",
           "minimum": 0.0
+        },
+        "editor_import_failed": {
+          "description": "A failed reload preserved the preview and blocked Apply.",
+          "default": false,
+          "type": "boolean"
+        },
+        "editor_ready": {
+          "description": "True while the editor's names file is available to reload.",
+          "default": false,
+          "type": "boolean"
+        },
+        "explicit_names": {
+          "description": "Explicit basenames in the preview's source order, when in use.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "metadata_pending": {
+          "description": "True while the rows are still receiving image metadata. Apply waits.",
+          "default": false,
+          "type": "boolean"
         },
         "rows": {
           "description": "Last preview rows; empty when no preview has been computed yet.",
@@ -16736,6 +16863,13 @@ expression: rendered
         "destination": {
           "type": "string"
         },
+        "note": {
+          "description": "Informational detail for an unavailable image field.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "source": {
           "type": "string"
         },
@@ -16753,6 +16887,53 @@ expression: rendered
         "collision",
         "invalid"
       ]
+    },
+    "MultiRenameRulesSnapshot": {
+      "description": "Rules persisted by a named multi-rename preset.",
+      "type": "object",
+      "required": [
+        "case",
+        "counter_start",
+        "counter_step",
+        "counter_width",
+        "mask",
+        "regex",
+        "replace",
+        "search"
+      ],
+      "properties": {
+        "case": {
+          "$ref": "#/definitions/MultiRenameCase"
+        },
+        "counter_start": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "counter_step": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "counter_width": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "mask": {
+          "type": "string"
+        },
+        "regex": {
+          "type": "boolean"
+        },
+        "replace": {
+          "type": "string"
+        },
+        "search": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
     },
     "NamedConflictResolution": {
       "description": "Resolve one parked collision with a caller-supplied destination name.\n\nKept separate from [`ConflictDecision`] and [`ConflictPolicy`] so a supplied name cannot apply to the rest of a job or become a submit-time policy. The existing [`Command::ResolveConflict`] contract remains unchanged. Carried by [`Command::ResolveConflictNamed`].\n\nA supplied name cannot carry apply-to-all:\n\n```compile_fail use helm_api::{JobId, NamedConflictResolution}; let resolution = NamedConflictResolution { job: JobId::new(7), name: \"report-v2.docx\".to_owned(), expected_generation: None, apply_to_all: true, }; ```\n\nUnlike an ordinary conflict decision, it has no policy conversion:\n\n```compile_fail use helm_api::{JobId, NamedConflictResolution}; let resolution = NamedConflictResolution { job: JobId::new(7), name: \"report-v2.docx\".to_owned(), expected_generation: None, }; let policy = resolution.as_policy(); ```\n\nNor can it be converted into a submit-time policy through `Into`:\n\n```compile_fail use helm_api::{ConflictPolicy, JobId, NamedConflictResolution}; let resolution = NamedConflictResolution { job: JobId::new(7), name: \"report-v2.docx\".to_owned(), expected_generation: None, }; let policy: ConflictPolicy = resolution.into(); ```",
@@ -20195,6 +20376,13 @@ expression: rendered
           ]
         },
         {
+          "description": "Named rename presets from the workspace's configuration directory.",
+          "type": "string",
+          "enum": [
+            "MultiRenamePresets"
+          ]
+        },
+        {
           "description": "Saved remote connections plus shared location identity, availability, connected, and credential-presence facts — see [`ConnectionInfo`]. Non-secret fields only; passwords and keychain secrets MUST NOT appear in the payload.\n\nNo store (or an empty store) answers with an empty list — absence is data, not an error. Requires a live workspace ([`ApiErrorKind::NoWorkspace`] otherwise).",
           "type": "string",
           "enum": [
@@ -21690,6 +21878,19 @@ expression: rendered
           "properties": {
             "MultiRenamePreview": {
               "$ref": "#/definitions/MultiRenamePreviewResult"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answers [`Query::MultiRenamePresets`].",
+          "type": "object",
+          "required": [
+            "MultiRenamePresets"
+          ],
+          "properties": {
+            "MultiRenamePresets": {
+              "$ref": "#/definitions/MultiRenamePresetSnapshot"
             }
           },
           "additionalProperties": false

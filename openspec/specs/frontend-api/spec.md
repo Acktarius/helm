@@ -1568,3 +1568,10 @@ The frontend API SHALL expose `Event::SpaceUsageChanged { generation }` when the
 #### Scenario: API snapshot covers attributes and split/combine commands
 - **WHEN** `helm-api` schema snapshot tests run
 - **THEN** the additive command and capability shapes match the committed snapshot
+
+### Requirement: API exposes multi-rename presets and external-editor override commands
+`helm-api` SHALL expose `Query::MultiRenamePresets`, `MultiRenamePresetSnapshot`, preset save/load/delete commands, `file.multi_rename.edit_names_begin` / `edit_names_import`, and optional `explicit_names` override support on preview/apply, guarded by the API schema snapshot.
+
+#### Scenario: API snapshot reflects multi-rename presets and override fields
+- **WHEN** `helm-api` schema snapshot tests run
+- **THEN** the additive multi-rename preset and override shapes match the committed snapshot

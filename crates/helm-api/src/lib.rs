@@ -2089,6 +2089,8 @@ pub enum Query {
     /// data, not an error. Requires a live workspace
     /// ([`ApiErrorKind::NoWorkspace`] otherwise).
     MultiRenamePreview,
+    /// Named rename presets from the workspace's configuration directory.
+    MultiRenamePresets,
     /// Saved remote connections plus shared location identity, availability,
     /// connected, and credential-presence facts — see [`ConnectionInfo`]. Non-secret fields only;
     /// passwords and keychain secrets MUST NOT appear in the payload.
@@ -2480,6 +2482,8 @@ pub enum QueryResult {
     RecentSearch(RecentSearchDraft),
     /// Answers [`Query::MultiRenamePreview`] — preview rows plus undo flags.
     MultiRenamePreview(MultiRenamePreviewResult),
+    /// Answers [`Query::MultiRenamePresets`].
+    MultiRenamePresets(MultiRenamePresetSnapshot),
     /// Answers [`Query::Connections`] — saved connections with status flags.
     Connections(Vec<ConnectionInfo>),
     /// Answers [`Query::ConnectionRecord`] — `None` when no record carries the
@@ -3269,6 +3273,60 @@ pub struct RecoveryStopResult {
     pub affected_tabs: AffectedTabWindow,
 }
 
+/// Rules persisted by a named multi-rename preset.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MultiRenameRulesSnapshot {
+    pub mask: String,
+    pub search: String,
+    pub replace: String,
+    pub regex: bool,
+    pub counter_start: u64,
+    pub counter_step: u64,
+    pub counter_width: usize,
+    pub case: MultiRenameCase,
+}
+
+impl Default for MultiRenameRulesSnapshot {
+    fn default() -> Self {
+        Self {
+            mask: String::new(),
+            search: String::new(),
+            replace: String::new(),
+            regex: false,
+            counter_start: 1,
+            counter_step: 1,
+            counter_width: 1,
+            case: MultiRenameCase::None,
+        }
+    }
+}
+
+/// Case transform applied after the mask, search and replacement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum MultiRenameCase {
+    #[default]
+    None,
+    Upper,
+    Lower,
+    Title,
+}
+
+/// A named rule set. Also the argument for `file.multi_rename.preset_save`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MultiRenamePreset {
+    pub name: String,
+    pub rules: MultiRenameRulesSnapshot,
+}
+
+/// Wire answer for [`Query::MultiRenamePresets`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MultiRenamePresetSnapshot {
+    pub presets: Vec<MultiRenamePreset>,
+}
+
 /// Wire answer for [`Query::MultiRenamePreview`].
 ///
 /// Rows mirror core's last preview (source / destination / status). The apply
@@ -3285,6 +3343,18 @@ pub struct MultiRenamePreviewResult {
     pub undo_slot_armed: bool,
     /// True when `apply_job_id` reached `Completed`.
     pub apply_job_completed: bool,
+    /// True while the rows are still receiving image metadata. Apply waits.
+    #[serde(default)]
+    pub metadata_pending: bool,
+    /// True while the editor's names file is available to reload.
+    #[serde(default)]
+    pub editor_ready: bool,
+    /// A failed reload preserved the preview and blocked Apply.
+    #[serde(default)]
+    pub editor_import_failed: bool,
+    /// Explicit basenames in the preview's source order, when in use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub explicit_names: Option<Vec<String>>,
 }
 
 /// One multi-rename preview row on the wire.
@@ -3293,6 +3363,9 @@ pub struct MultiRenamePreviewRow {
     pub source: String,
     pub destination: String,
     pub status: MultiRenamePreviewStatus,
+    /// Informational detail for an unavailable image field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// Per-row preview status on the wire (kebab-case).
@@ -7417,6 +7490,22 @@ pub enum ApiErrorKind {
     ExecutableLaunch,
     /// `file.multi_rename.apply` refused because preview had Collision/Invalid.
     MultiRenameCollision,
+    /// The named preset file or the rules being saved are invalid.
+    MultiRenamePresetInvalid,
+    /// A named preset does not exist in the store.
+    MultiRenamePresetMissing,
+    /// The preset store could not be read, locked or saved.
+    MultiRenamePresetIo,
+    /// Exporting, importing or using the editor's list is unavailable.
+    MultiRenameEditUnavailable,
+    /// The editor's names file could not be read or written.
+    MultiRenameEditIo,
+    /// The list has a different number of rows than the selected sources.
+    MultiRenameNameCountMismatch,
+    /// The preview is still reading image headers.
+    MultiRenameMetadataPending,
+    /// The preview's image reader could not be started.
+    MultiRenameMetadataIo,
     /// `file.multi_rename.undo` with no armed undo slot (or empty slot).
     MultiRenameNoUndo,
     /// `file.multi_rename.undo` while the apply job has not completed cleanly.
@@ -7641,6 +7730,7 @@ pub struct PublicApiSurface {
     pub query_result_recent_searches: QueryResult,
     pub query_result_recent_search: QueryResult,
     pub query_result_multi_rename_preview: QueryResult,
+    pub query_result_multi_rename_presets: QueryResult,
     pub query_result_connections: QueryResult,
     pub query_result_connection_record: QueryResult,
     pub query_result_connection_attempts: QueryResult,
@@ -10012,10 +10102,26 @@ quick_search: None,
                         source: "readme.md".into(),
                         destination: "readme.bak".into(),
                         status: MultiRenamePreviewStatus::Ok,
+                        note: None,
                     }],
                     apply_job_id: Some(JobId::new(41)),
                     undo_slot_armed: false,
                     apply_job_completed: false,
+                    metadata_pending: false,
+                    editor_ready: false,
+                    editor_import_failed: false,
+                    explicit_names: None,
+                },
+            ),
+            query_result_multi_rename_presets: QueryResult::MultiRenamePresets(
+                MultiRenamePresetSnapshot {
+                    presets: vec![MultiRenamePreset {
+                        name: "Numbered photos".into(),
+                        rules: MultiRenameRulesSnapshot {
+                            mask: "[YMD]_[N]_[C].[E]".into(),
+                            ..MultiRenameRulesSnapshot::default()
+                        },
+                    }],
                 },
             ),
             query_result_rename_target: QueryResult::RenameTarget(RenameTargetIdentity {

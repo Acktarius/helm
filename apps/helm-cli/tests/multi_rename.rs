@@ -158,6 +158,190 @@ fn multi_rename_cli_refuses_an_invalid_regex() {
     assert_eq!(names(dir.path()), set(&["alpha.txt"]));
 }
 
+#[test]
+fn preset_round_trip() {
+    let profile = tempfile::tempdir().expect("settings directory");
+    let files = tempfile::tempdir().expect("files directory");
+    let settings = profile.path().join("settings.toml");
+    let cli = || {
+        let mut command = helm_cli();
+        command.args(["multi-rename", "--store"]).arg(&settings);
+        command
+    };
+    let run_preset = |args: &[&str]| {
+        let output = cli()
+            .arg("presets")
+            .args(args)
+            .output()
+            .expect("run preset command");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).expect("preset output")
+    };
+
+    run_preset(&[
+        "save",
+        "short-numbered",
+        "--mask=[N1-2]_[C].[E]",
+        "--counter-start=3",
+        "--counter-width=2",
+    ]);
+    assert!(run_preset(&["list"]).contains("short-numbered"));
+    assert!(run_preset(&["load", "short-numbered"]).contains("[N1-2]_[C].[E]"));
+
+    let alpha = files.path().join("alpha.txt");
+    let beta = files.path().join("beta.log");
+    fs::write(&alpha, b"alpha\x00body").expect("write alpha");
+    fs::write(&beta, b"beta\xffbody").expect("write beta");
+    let output = cli()
+        .args(["--preset", "short-numbered"])
+        .args([&alpha, &beta])
+        .output()
+        .expect("run preset on a new selection");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(names(files.path()), set(&["al_03.txt", "be_04.log"]));
+    assert_eq!(
+        fs::read(files.path().join("al_03.txt")).expect("renamed alpha"),
+        b"alpha\x00body"
+    );
+    assert_eq!(
+        fs::read(files.path().join("be_04.log")).expect("renamed beta"),
+        b"beta\xffbody"
+    );
+    run_preset(&["delete", "short-numbered"]);
+    assert!(!run_preset(&["list"]).contains("short-numbered"));
+}
+
+#[test]
+fn names_file_round_trip() {
+    let files = tempfile::tempdir().expect("source directory");
+    let edits = tempfile::tempdir().expect("names file directory");
+    let names_file = edits.path().join("names.txt");
+    let alpha = files.path().join("alpha.txt");
+    let beta = files.path().join("beta.txt");
+    fs::write(&alpha, b"alpha\x00body").expect("write alpha");
+    fs::write(&beta, b"beta\xffbody").expect("write beta");
+
+    let run = || {
+        helm_cli()
+            .args(["multi-rename", "--names-file"])
+            .arg(&names_file)
+            .args([&beta, &alpha])
+            .output()
+            .expect("run names file rename")
+    };
+    for rejected in [b"too-short\n".as_slice(), b"same.txt\r\nsame.txt\r\n"] {
+        fs::write(&names_file, rejected).expect("write invalid names");
+        let output = run();
+        assert!(!output.status.success(), "invalid names were accepted");
+        assert_eq!(names(files.path()), set(&["alpha.txt", "beta.txt"]));
+        assert_eq!(fs::read(&alpha).expect("original alpha"), b"alpha\x00body");
+        assert_eq!(fs::read(&beta).expect("original beta"), b"beta\xffbody");
+    }
+
+    fs::write(&names_file, "Béta edited.txt\r\nAlpha edited.txt\r\n").expect("write UTF-8 names");
+    let output = run();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        names(files.path()),
+        set(&["Alpha edited.txt", "Béta edited.txt"])
+    );
+    assert_eq!(
+        fs::read(files.path().join("Alpha edited.txt")).expect("renamed alpha"),
+        b"alpha\x00body"
+    );
+    assert_eq!(
+        fs::read(files.path().join("Béta edited.txt")).expect("renamed beta"),
+        b"beta\xffbody"
+    );
+}
+
+/// Review finding KF1: a names file saved by PowerShell 5.1 (`Out-File
+/// -Encoding utf8`) starts with a BOM, which must not reach the first name.
+#[test]
+fn names_file_ignores_a_utf8_bom() {
+    let files = tempfile::tempdir().expect("source directory");
+    let edits = tempfile::tempdir().expect("names file directory");
+    let names_file = edits.path().join("names.txt");
+    let alpha = files.path().join("alpha.txt");
+    let beta = files.path().join("beta.txt");
+    fs::write(&alpha, b"alpha").expect("write alpha");
+    fs::write(&beta, b"beta").expect("write beta");
+    fs::write(&names_file, "\u{feff}one.txt\r\ntwo.txt\r\n").expect("write BOM names");
+    let output = helm_cli()
+        .args(["multi-rename", "--names-file"])
+        .arg(&names_file)
+        .args([&alpha, &beta])
+        .output()
+        .expect("run names file rename");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(names(files.path()), set(&["one.txt", "two.txt"]));
+}
+
+/// Final-review finding KF2: `[exif.*]` masks start a metadata worker, so the
+/// CLI must preview and wait for it before applying instead of failing with
+/// "metadata pending". A corrupt header expands to empty text.
+#[test]
+fn exif_mask_waits_for_metadata_then_renames() {
+    let files = tempfile::tempdir().expect("source directory");
+    let photo = files.path().join("photo.tif");
+    let broken = files.path().join("broken.tif");
+    let tiff = tiff_header();
+    fs::write(&photo, &tiff).expect("write TIFF fixture");
+    fs::write(&broken, [0xff, 0xd8, 0xff, 0xe1, 0, 40, b'E', b'x']).expect("write corrupt fixture");
+    let output = helm_cli()
+        .args(["multi-rename", "--mask=[exif.ymd]_[N].[E]"])
+        .args([&photo, &broken])
+        .output()
+        .expect("run EXIF rename");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        names(files.path()),
+        set(&["20240615_photo.tif", "_broken.tif"])
+    );
+    assert_eq!(
+        fs::read(files.path().join("20240615_photo.tif")).expect("renamed photo"),
+        tiff
+    );
+}
+
+/// Minimal little-endian TIFF with DateTime 2024:06:15 (same shape as the
+/// core `multi_rename_commands` fixture).
+fn tiff_header() -> Vec<u8> {
+    let date = b"2024:06:15 10:11:12\0";
+    let fields = [(0x132_u16, 2_u16, date.len() as u32, 8_u32 + 2 + 12 + 4)];
+    let mut bytes = b"II*\0\x08\0\0\0".to_vec();
+    bytes.extend((fields.len() as u16).to_le_bytes());
+    for (tag, kind, count, value) in fields {
+        bytes.extend(tag.to_le_bytes());
+        bytes.extend(kind.to_le_bytes());
+        bytes.extend(count.to_le_bytes());
+        bytes.extend(value.to_le_bytes());
+    }
+    bytes.extend(0_u32.to_le_bytes());
+    bytes.extend(date);
+    bytes
+}
+
 /// Workspace exec apply + undo: originals restored with content.
 // Local undo (stash / mutation proofs) needs Linux or Windows NTFS identity; see
 // `LocalProvider::strong_path_geometry`.

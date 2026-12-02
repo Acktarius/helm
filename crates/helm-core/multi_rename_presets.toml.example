@@ -1,0 +1,17 @@
+# Copy beside settings.toml as multi_rename_presets.toml.
+# Preset names are unique and case sensitive.
+version = 1
+
+[[presets]]
+name = "Photo dates"
+
+[presets.rules]
+mask = "[YMD]_[N]_[C].[E]"
+search = ""
+replace = ""
+regex = false
+# Counter start and step above the signed TOML range are quoted decimal strings.
+counter_start = 1
+counter_step = 1
+counter_width = 3
+case = "none" # none, upper, lower, or title

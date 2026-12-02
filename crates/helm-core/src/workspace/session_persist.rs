@@ -461,7 +461,7 @@ impl Workspace {
             executable_launcher: super::activate::default_executable_launcher(),
             pending_executable_launch: None,
             system_properties: super::file_properties::default_system_properties(),
-            multi_rename_preview: None,
+            multi_rename: Default::default(),
             last_multi_rename_apply_job: None,
             operation_captures: Vec::new(),
             watchless_rescan_cursor: 0,

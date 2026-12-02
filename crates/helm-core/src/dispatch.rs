@@ -1806,8 +1806,15 @@ fn handle_query_core(
         }
         Query::MultiRenamePreview => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            workspace.poll_multi_rename();
             Ok(QueryResult::MultiRenamePreview(
                 multi_rename_preview_result(workspace),
+            ))
+        }
+        Query::MultiRenamePresets => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            Ok(QueryResult::MultiRenamePresets(
+                workspace.multi_rename_presets()?,
             ))
         }
         Query::Connections => {
@@ -2153,6 +2160,7 @@ fn multi_rename_preview_result(workspace: &Workspace) -> helm_api::MultiRenamePr
             source: row.source.clone(),
             destination: row.destination.clone(),
             status: to_api_multi_rename_preview_status(row.status),
+            note: row.note.clone(),
         })
         .collect();
     let (apply_job_id, undo_slot_armed, apply_job_completed) =
@@ -2162,6 +2170,10 @@ fn multi_rename_preview_result(workspace: &Workspace) -> helm_api::MultiRenamePr
         apply_job_id,
         undo_slot_armed,
         apply_job_completed,
+        metadata_pending: workspace.multi_rename_metadata_pending(),
+        editor_ready: workspace.multi_rename_editor_ready(),
+        editor_import_failed: workspace.multi_rename_editor_import_failed(),
+        explicit_names: workspace.multi_rename_explicit_names(),
     }
 }
 

@@ -47,7 +47,7 @@ helm-cli keymap list
 | Num / | Restore selection | Restore previous selection |
 | Ctrl+A | Select all | Select all |
 | Alt+F7 | Find files | Find files (desktop: while the dialog is open, Alt+F7 hides it and the search keeps running; Alt+F7 again reopens the same search) |
-| Ctrl+M | Multi-rename | Multi-rename |
+| Ctrl+M | Multi-rename | Desktop and terminal Multi-rename with presets, mask tokens, and Edit names in the F4 editor |
 | Ctrl+Left / Right | Other panel path | Open cursor dir in other pane |
 | Ctrl+= (`Ctrl+Equal`) | Target = Source | Open active pane's folder in inactive pane (focus stays) |
 | Ctrl+H | (often custom) | Toggle hidden files |
@@ -57,6 +57,14 @@ helm-cli keymap list
 | Ctrl+P → Combine Files (`file.combine`) | Files → Combine Files | Desktop & TUI dialog and `helm-cli combine`: `.001` auto-discovery or selected parts, atomic publish, and default `.crc` / `.sha256` manifest verification |
 
 The `..` row behaves as in Total Commander: Enter on it goes up, and the cursor lands on `..` when you enter a folder.
+
+Helm's **Ctrl+M** uses `[N]`, `[E]`, and `[C]` for name, extension, and
+counter. Saved presets store the whole rule set, including search, counter,
+and case. Helm stores them in `multi_rename_presets.toml` beside
+`settings.toml`. **Edit names…** opens the preview in your F4 editor. Save
+with the same number and order of lines, then reload the list to check it
+before applying. The terminal opens presets with **F2** and uses **F4** to
+edit names and **F5** to reload. [All rename tokens and CLI examples](user-guide.md#renaming-one-item-and-renaming-many)
 
 ## Favorites as Copy/Move destinations
 

@@ -58,6 +58,7 @@ mod transfer_request;
 #[path = "transfer_request_tests.rs"]
 mod transfer_request_tests;
 use attributes_split::{ChangeAttributesDialog, CombineFilesDialog, SplitFileDialog};
+use multi_rename::MultiRenameScreen;
 use transfer_request::{TransferDialog, TransferWorker};
 #[cfg(test)]
 #[path = "favorite_destination_tests.rs"]
@@ -119,6 +120,11 @@ use quick_menu::QuickMenu;
 #[cfg(test)]
 #[path = "help_screen_tests.rs"]
 mod help_screen_tests;
+#[path = "multi_rename.rs"]
+mod multi_rename;
+#[cfg(test)]
+#[path = "multi_rename_tui_tests.rs"]
+mod multi_rename_tui_tests;
 #[path = "network_routes.rs"]
 mod network_routes;
 #[cfg(test)]
@@ -553,6 +559,7 @@ pub struct App {
     name_dialog: Option<NameDialog>,
     transfer_dialog: Option<TransferDialog>,
     change_attributes_dialog: Option<ChangeAttributesDialog>,
+    multi_rename: Option<MultiRenameScreen>,
     split_file_dialog: Option<SplitFileDialog>,
     combine_files_dialog: Option<CombineFilesDialog>,
     transfer_worker: Option<TransferWorker>,
@@ -742,6 +749,7 @@ impl App {
             name_dialog: None,
             transfer_dialog: None,
             change_attributes_dialog: None,
+            multi_rename: None,
             split_file_dialog: None,
             combine_files_dialog: None,
             transfer_worker: None,
@@ -1219,6 +1227,7 @@ impl App {
             | UiMode::ChangeAttributes
             | UiMode::SplitFile
             | UiMode::CombineFiles
+            | UiMode::MultiRename
             | UiMode::NamePrompt { .. }
             | UiMode::Conflict { .. }
             | UiMode::ConfirmDelete { .. }
@@ -1297,6 +1306,7 @@ impl App {
                 "file.change_attributes" => return self.open_change_attributes_dialog(),
                 "file.split" => return self.open_split_file_dialog(),
                 "file.combine" => return self.open_combine_files_dialog(),
+                "file.multi_rename.preview" => return self.open_multi_rename_screen(),
                 _ => {}
             }
         }
@@ -3159,6 +3169,9 @@ impl App {
         if matches!(self.mode, UiMode::CombineFiles) {
             return self.handle_combine_files_key(event);
         }
+        if matches!(self.mode, UiMode::MultiRename) {
+            return self.handle_multi_rename_key(event);
+        }
 
         if self.viewer_input.is_some() {
             return self.handle_viewer_input_key(event);
@@ -3303,6 +3316,7 @@ impl App {
             UiMode::ChangeAttributes => return self.handle_change_attributes_key(event),
             UiMode::SplitFile => return self.handle_split_file_key(event),
             UiMode::CombineFiles => return self.handle_combine_files_key(event),
+            UiMode::MultiRename => return self.handle_multi_rename_key(event),
             UiMode::NamePrompt { .. } => return self.handle_name_prompt_key(event),
             UiMode::Conflict { .. } => return self.handle_conflict_key(event),
             UiMode::ConfirmDelete { .. } => return self.handle_confirm_delete_key(event),
@@ -7584,6 +7598,10 @@ impl App {
             }
             return;
         }
+        if matches!(self.mode, UiMode::MultiRename) {
+            self.draw_multi_rename(frame, area, &theme);
+            return;
+        }
         if matches!(self.mode, UiMode::Help) {
             if let Some(screen) = &self.help {
                 draw_help(frame, area, &theme, screen);
@@ -11238,6 +11256,7 @@ impl App {
                 "Combine files | Enter Combine | Esc Cancel".into(),
                 theme.muted,
             ),
+            UiMode::MultiRename => ("Multi-rename | F9 Apply | Esc Cancel".into(), theme.muted),
             UiMode::NamePrompt { .. } => ("Name dialog | Up/Down inspect".into(), theme.muted),
             UiMode::Conflict { job } => {
                 (format!("Conflict #{} | Esc Keep", job.get()), theme.warning)

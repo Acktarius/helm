@@ -841,6 +841,78 @@ impl CliFindCriteria {
     }
 }
 
+/// Rename rule flags shared by `multi-rename` and `multi-rename presets save`.
+#[derive(Debug, Clone, Args)]
+pub struct CliRenameRules {
+    /// Rename mask: `[N]` name without extension, `[E]` extension,
+    /// `[C]` counter, other text literal (e.g. `[N]_[C].[E]`). Empty
+    /// keeps the old name.
+    #[arg(long, default_value = "")]
+    mask: String,
+    /// Substring to find in each masked name (a regular expression
+    /// with `--regex`).
+    #[arg(long, default_value = "")]
+    search: String,
+    /// Replacement template; may contain `[C]` for the counter, and
+    /// `$1` / `${name}` capture references with `--regex`.
+    #[arg(long, default_value = "")]
+    replace: String,
+    /// Treat `--search` as a regular expression.
+    #[arg(long)]
+    regex: bool,
+    /// Counter start value.
+    #[arg(long, default_value_t = 1)]
+    counter_start: u64,
+    /// Counter step per selected row.
+    #[arg(long, default_value_t = 1)]
+    counter_step: u64,
+    /// Zero-pad width for `[C]`.
+    #[arg(long, default_value_t = 1)]
+    counter_width: usize,
+    /// Case transform after search/replace + counter.
+    #[arg(long, value_enum, default_value_t = CliCaseTransform::None)]
+    case: CliCaseTransform,
+}
+
+impl CliRenameRules {
+    fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "mask": self.mask,
+            "search": self.search,
+            "replace": self.replace,
+            "regex": self.regex,
+            "counter_start": self.counter_start,
+            "counter_step": self.counter_step,
+            "counter_width": self.counter_width,
+            "case": self.case.as_wire(),
+        })
+    }
+}
+
+/// `helm-cli multi-rename presets …`: the named rule sets next to settings.
+#[derive(Debug, Subcommand)]
+pub enum MultiRenamePresetsCommand {
+    /// Create a preset or replace the rules saved under its name.
+    Save {
+        /// Preset name (plain text, no surrounding whitespace).
+        name: String,
+        #[command(flatten)]
+        rules: CliRenameRules,
+    },
+    /// Print the saved preset names, one per line.
+    List,
+    /// Print a preset's rules as JSON.
+    Load {
+        /// Preset name.
+        name: String,
+    },
+    /// Delete a preset.
+    Delete {
+        /// Preset name.
+        name: String,
+    },
+}
+
 impl CliCaseTransform {
     fn as_wire(self) -> &'static str {
         match self {
@@ -1274,39 +1346,35 @@ pub enum Commands {
     /// named files, submits one MultiRename job, and waits for clean
     /// completion. Paths must share a parent. Prints each destination
     /// basename on success.
-    #[command(name = "multi-rename")]
+    #[command(name = "multi-rename", subcommand_precedence_over_arg = true)]
     MultiRename {
         /// Paths to rename (one or more; must share a parent directory).
-        #[arg(required = true, num_args = 1.., value_name = "PATH")]
+        /// Required unless a `presets` subcommand is given.
+        #[arg(num_args = 1.., value_name = "PATH")]
         paths: Vec<PathBuf>,
-        /// Rename mask: `[N]` name without extension, `[E]` extension,
-        /// `[C]` counter, other text literal (e.g. `[N]_[C].[E]`). Empty
-        /// keeps the old name.
-        #[arg(long, default_value = "")]
-        mask: String,
-        /// Substring to find in each masked name (a regular expression
-        /// with `--regex`).
-        #[arg(long, default_value = "")]
-        search: String,
-        /// Replacement template; may contain `[C]` for the counter, and
-        /// `$1` / `${name}` capture references with `--regex`.
-        #[arg(long, default_value = "")]
-        replace: String,
-        /// Treat `--search` as a regular expression.
+        #[command(flatten)]
+        rules: CliRenameRules,
+        /// Settings TOML path (defaults to `data_dir()/settings.toml`); the
+        /// named presets live in the file beside it.
         #[arg(long)]
-        regex: bool,
-        /// Counter start value.
-        #[arg(long, default_value_t = 1)]
-        counter_start: u64,
-        /// Counter step per selected row.
-        #[arg(long, default_value_t = 1)]
-        counter_step: u64,
-        /// Zero-pad width for `[C]`.
-        #[arg(long, default_value_t = 1)]
-        counter_width: usize,
-        /// Case transform after search/replace + counter.
-        #[arg(long, value_enum, default_value_t = CliCaseTransform::None)]
-        case: CliCaseTransform,
+        store: Option<PathBuf>,
+        /// Apply the named saved preset's rules instead of the rule flags.
+        #[arg(
+            long,
+            conflicts_with_all = ["names_file", "mask", "search", "replace", "regex",
+                "counter_start", "counter_step", "counter_width", "case"]
+        )]
+        preset: Option<String>,
+        /// UTF-8 file with one new name per line; line N renames the Nth PATH
+        /// as given on the command line. Replaces the rule flags.
+        #[arg(
+            long,
+            conflicts_with_all = ["mask", "search", "replace", "regex",
+                "counter_start", "counter_step", "counter_width", "case"]
+        )]
+        names_file: Option<PathBuf>,
+        #[command(subcommand)]
+        presets: Option<MultiRenamePresetsCommand>,
     },
     /// Watch a real local directory, printing each `ListingUpdated`
     /// (`generation`/`total`) event on its own line as it arrives.
@@ -2292,27 +2360,19 @@ fn run_main_inner() -> Result<(), CliError> {
         Commands::Terminal { path } => run_terminal(&path),
         Commands::MultiRename {
             paths,
-            mask,
-            search,
-            replace,
-            regex,
-            counter_start,
-            counter_step,
-            counter_width,
-            case,
-        } => run_multi_rename(
-            &paths,
-            serde_json::json!({
-                "mask": mask,
-                "search": search,
-                "replace": replace,
-                "regex": regex,
-                "counter_start": counter_start,
-                "counter_step": counter_step,
-                "counter_width": counter_width,
-                "case": case.as_wire(),
-            }),
-        ),
+            rules,
+            store,
+            preset,
+            names_file,
+            presets,
+        } => match presets {
+            Some(command) => run_multi_rename_presets(command, store),
+            None => run_multi_rename(
+                &paths,
+                MultiRenameSource::from_flags(rules.to_json(), preset, names_file.as_deref())?,
+                store,
+            ),
+        },
         Commands::Watch { path, take } => run_watch_local(&path, take),
         Commands::Bench {
             small_files: true,
@@ -3925,7 +3985,16 @@ fn restore_previous_available(
 /// one-shot `ls`/`sort`/`filter` entry point needs before it can print a
 /// deterministic window.
 fn open_workspace_at(os_path: &Path) -> Result<(Workspace, DispatchContext, TabId), CliError> {
-    let (mut ws, ctx) = open_workspace_pair(os_path)?;
+    open_workspace_at_with_settings(os_path, None)
+}
+
+/// [`open_workspace_at`] with a settings store attached (and so the preset
+/// store beside it).
+fn open_workspace_at_with_settings(
+    os_path: &Path,
+    settings: Option<&helm_core::SettingsStore>,
+) -> Result<(Workspace, DispatchContext, TabId), CliError> {
+    let (mut ws, ctx) = open_workspace_pair_with_drives(os_path, DriveCache::native(), settings)?;
     wait_workspace_ready(&mut ws, &ctx)?;
     let tab_id = active_tab_id(&mut ws, &ctx, PaneSide::Left)?;
     Ok((ws, ctx, tab_id))
@@ -4460,22 +4529,62 @@ pub fn run_terminal(path: &Path) -> Result<(), CliError> {
     Ok(())
 }
 
-/// Apply multi-rename rules to `paths` via `file.multi_rename.apply`.
+/// Where `multi-rename` takes its new names from.
+#[derive(Debug, Clone)]
+pub enum MultiRenameSource {
+    /// The `MultiRenameArgs` JSON object (mask, search, replace, regex,
+    /// counter, case).
+    Rules(serde_json::Value),
+    /// A saved preset's rules, loaded from the preset store.
+    Preset(String),
+    /// One new name per line, paired with the command-line paths by position.
+    Names(Vec<String>),
+}
+
+impl MultiRenameSource {
+    fn from_flags(
+        rules: serde_json::Value,
+        preset: Option<String>,
+        names_file: Option<&Path>,
+    ) -> Result<Self, CliError> {
+        if let Some(name) = preset {
+            return Ok(Self::Preset(name));
+        }
+        let Some(file) = names_file else {
+            return Ok(Self::Rules(rules));
+        };
+        let text = std::fs::read_to_string(file)
+            .map_err(|e| CliError::Path(format!("{}: {e}", file.display())))?;
+        // `lines` accepts both LF and CRLF endings; a BOM (PowerShell 5.1
+        // `Out-File -Encoding utf8`) is not part of the first name.
+        let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+        Ok(Self::Names(text.lines().map(str::to_owned).collect()))
+    }
+}
+
+/// Apply multi-rename to `paths` via `file.multi_rename.apply`.
 ///
 /// All paths must exist and share one parent directory. Opens a workspace
 /// rooted there, selects each basename, submits one MultiRename job through
 /// the same command stack as the keymap, waits for clean completion, and
 /// prints each destination basename. Exits non-zero on collision / job
-/// failure.
-///
-/// `rules` is the `MultiRenameArgs` JSON object (mask, search, replace,
-/// regex, counter, case) sent as the command's arguments.
-pub fn run_multi_rename(paths: &[PathBuf], rules: serde_json::Value) -> Result<(), CliError> {
+/// failure. `store` is the settings TOML whose sibling preset file
+/// `MultiRenameSource::Preset` reads (default: the user's settings path).
+pub fn run_multi_rename(
+    paths: &[PathBuf],
+    source: MultiRenameSource,
+    store: Option<PathBuf>,
+) -> Result<(), CliError> {
     if paths.is_empty() {
         return Err(CliError::Msg(
             "multi-rename requires at least one path".into(),
         ));
     }
+    let settings = if store.is_some() || matches!(source, MultiRenameSource::Preset(_)) {
+        Some(settings_store_from_flag(store)?)
+    } else {
+        None
+    };
 
     let mut basenames: Vec<String> = Vec::with_capacity(paths.len());
     let mut parent: Option<PathBuf> = None;
@@ -4511,7 +4620,7 @@ pub fn run_multi_rename(paths: &[PathBuf], rules: serde_json::Value) -> Result<(
     // Bound before the workspace so the journal directory outlives the
     // engine attached to it (same drop order as [`run_workspace`]).
     let queue_dir = ephemeral_queue_dir()?;
-    let (mut ws, ctx, _tab_id) = open_workspace_at(&parent)?;
+    let (mut ws, ctx, _tab_id) = open_workspace_at_with_settings(&parent, settings.as_ref())?;
     let engine = open_engine(queue_dir.path(), &ws, None)?;
     ws.attach_engine(Arc::new(engine));
 
@@ -4546,6 +4655,36 @@ pub fn run_multi_rename(paths: &[PathBuf], rules: serde_json::Value) -> Result<(
         .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
     }
 
+    let rules = match source {
+        MultiRenameSource::Rules(rules) => rules,
+        MultiRenameSource::Preset(name) => {
+            let preset = multi_rename_presets(&mut ws, &ctx)?
+                .into_iter()
+                .find(|preset| preset.name == name)
+                .ok_or_else(|| CliError::Msg(format!("no multi-rename preset named `{name}`")))?;
+            serde_json::to_value(&preset.rules).map_err(|e| CliError::Msg(e.to_string()))?
+        }
+        MultiRenameSource::Names(names) => {
+            if names.len() != paths.len() {
+                return Err(CliError::Msg(format!(
+                    "names file has {} lines for {} paths",
+                    names.len(),
+                    paths.len()
+                )));
+            }
+            // The workspace previews a selection sorted by basename, so the
+            // explicit names follow that order, not the command line's.
+            let mut paired: Vec<_> = basenames.iter().zip(names).collect();
+            paired.sort_by(|(a, _), (b, _)| {
+                std::ffi::OsStr::new(a.as_str()).cmp(std::ffi::OsStr::new(b.as_str()))
+            });
+            let ordered: Vec<String> = paired.into_iter().map(|(_, name)| name).collect();
+            serde_json::json!({ "explicit_names": ordered })
+        }
+    };
+    if rules.get("explicit_names").is_none() {
+        wait_for_multi_rename_metadata(&mut ws, &ctx, &rules)?;
+    }
     handle_command(
         &mut ws,
         &ctx.registry,
@@ -4563,6 +4702,128 @@ pub fn run_multi_rename(paths: &[PathBuf], rules: serde_json::Value) -> Result<(
     if let Some(rows) = ws.multi_rename_preview() {
         for row in rows {
             println!("{}", row.destination);
+        }
+    }
+    Ok(())
+}
+
+/// Preview `rules` and wait until `[exif.*]` image reads settle, so the
+/// following apply uses the displayed names instead of failing with
+/// `MultiRenameMetadataPending` (design: query the preview until
+/// `metadata_pending` clears, then apply the same rules).
+fn wait_for_multi_rename_metadata(
+    ws: &mut Workspace,
+    ctx: &DispatchContext,
+    rules: &serde_json::Value,
+) -> Result<(), CliError> {
+    // ponytail: fixed bound; image reads are capped at 256 KiB per file.
+    const METADATA_DEADLINE: Duration = Duration::from_secs(60);
+    handle_command(
+        ws,
+        &ctx.registry,
+        Command::Execute {
+            binding_chord: None,
+            id: "file.multi_rename.preview".into(),
+            args: rules.clone(),
+        },
+    )
+    .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+    let deadline = Instant::now() + METADATA_DEADLINE;
+    loop {
+        let pending = match handle_query(
+            Some(&mut *ws),
+            &ctx.registry,
+            &ctx.keymap,
+            Query::MultiRenamePreview,
+        )
+        .map_err(|e| CliError::Msg(describe_api_error(&e)))?
+        {
+            QueryResult::MultiRenamePreview(preview) => preview.metadata_pending,
+            other => {
+                return Err(CliError::Msg(format!(
+                    "expected a MultiRenamePreview answer, got {other:?}"
+                )))
+            }
+        };
+        if !pending {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(CliError::Msg(
+                "multi-rename timed out reading image metadata".into(),
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// The saved presets, through `Query::MultiRenamePresets`.
+fn multi_rename_presets(
+    ws: &mut Workspace,
+    ctx: &DispatchContext,
+) -> Result<Vec<helm_api::MultiRenamePreset>, CliError> {
+    match handle_query(
+        Some(ws),
+        &ctx.registry,
+        &ctx.keymap,
+        Query::MultiRenamePresets,
+    )
+    .map_err(|e| CliError::Msg(describe_api_error(&e)))?
+    {
+        QueryResult::MultiRenamePresets(snapshot) => Ok(snapshot.presets),
+        other => unreachable!(
+            "Query::MultiRenamePresets always answers with QueryResult::MultiRenamePresets, \
+             got {other:?}"
+        ),
+    }
+}
+
+/// `helm-cli multi-rename presets …` against the preset file beside `store`.
+fn run_multi_rename_presets(
+    command: MultiRenamePresetsCommand,
+    store: Option<PathBuf>,
+) -> Result<(), CliError> {
+    let settings = settings_store_from_flag(store)?;
+    let cwd = std::env::current_dir().map_err(|e| CliError::Path(format!("current dir: {e}")))?;
+    let (mut ws, ctx, _tab_id) = open_workspace_at_with_settings(&cwd, Some(&settings))?;
+    let mut dispatch = |id: &str, args: serde_json::Value| {
+        handle_command(
+            &mut ws,
+            &ctx.registry,
+            Command::Execute {
+                binding_chord: None,
+                id: id.into(),
+                args,
+            },
+        )
+        .map_err(|e| CliError::Msg(describe_api_error(&e)))
+    };
+    match command {
+        MultiRenamePresetsCommand::Save { name, rules } => {
+            dispatch(
+                "file.multi_rename.preset_save",
+                serde_json::json!({ "name": name, "rules": rules.to_json() }),
+            )?;
+        }
+        MultiRenamePresetsCommand::Delete { name } => {
+            dispatch(
+                "file.multi_rename.preset_delete",
+                serde_json::json!({ "name": name }),
+            )?;
+        }
+        MultiRenamePresetsCommand::List => {
+            for preset in multi_rename_presets(&mut ws, &ctx)? {
+                println!("{}", preset.name);
+            }
+        }
+        MultiRenamePresetsCommand::Load { name } => {
+            let preset = multi_rename_presets(&mut ws, &ctx)?
+                .into_iter()
+                .find(|preset| preset.name == name)
+                .ok_or_else(|| CliError::Msg(format!("no multi-rename preset named `{name}`")))?;
+            let json = serde_json::to_string_pretty(&preset.rules)
+                .map_err(|e| CliError::Msg(e.to_string()))?;
+            println!("{json}");
         }
     }
     Ok(())
