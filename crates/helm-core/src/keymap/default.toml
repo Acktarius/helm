@@ -310,6 +310,10 @@ chord = "Space"
 command = "select.toggle_size"
 
 [[binding]]
+chord = "Alt+Shift+Enter"
+command = "select.calculate_all_dir_sizes"
+
+[[binding]]
 chord = "Num +"
 command = "select.pattern"
 

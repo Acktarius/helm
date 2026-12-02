@@ -221,7 +221,13 @@ impl Workspace {
             .filter(|pending| pending.tab == tab)
             .map(|pending| (pending.epoch, &pending.entries));
         let found = self.find_tab(tab).ok_or(CoreError::UnknownTab(tab.get()))?;
-        let (window, _ids) = found.file()?.query_window_with_ids(offset, len, pending);
+        let (mut window, _ids) = found.file()?.query_window_with_ids(offset, len, pending);
+        if self.usage.is_some() {
+            let folder = found.file()?.path().clone();
+            if let Some(usage) = self.usage_window_for(&folder, &window.rows) {
+                window.usage = Some(Box::new(usage));
+            }
+        }
         Ok(window)
     }
 

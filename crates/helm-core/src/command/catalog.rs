@@ -497,6 +497,20 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Category::Selection,
             Some("Space"),
         ),
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("select.calculate_all_dir_sizes"),
+            "Calculate All Directory Sizes",
+            Category::Selection,
+            Some("Alt+Shift+Enter"),
+        ),
+        // Palette/CLI-only command to stop any active space-usage scan and
+        // forget its retained results (no default chord).
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("select.clear_dir_sizes"),
+            "Clear Directory Sizes",
+            Category::Selection,
+            None,
+        ),
         CommandMeta::new::<PatternArgs>(
             CommandId::new("select.pattern"),
             "Select by Pattern",

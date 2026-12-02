@@ -195,6 +195,7 @@ does not add a separate native copy/view capability.
 | `helm-cli commands list [--query <q>] [--terminal] [--settings-store PATH] [--keymap-store PATH] [--hotlist-store PATH]` | Same live listing and optional source paths as `keymap list`; omitted paths retain platform defaults |
 | `helm-cli bench [--check]` | Run the performance budget suite |
 | `helm-cli bench --newest-file [--entries N] [--iterations N]` | Measure the favorite-places `newest-file` landing pass (min / median / p95) against its 30 ms target; a measurement, not a gate, and not part of `--check` |
+| `helm-cli bench --space-usage` | Measure retained space-usage scan time and peak directory records on a wide (10 000 subfolders) and a deep (80-level branch) local temp tree, verifying totals and the 1 000 000-record cap; measurement only, not part of `--check` |
 
 Windowing options on `ls`/`sort`/`filter`: `--offset` (default `0`) and `--len` (default `50`).
 These commands never print the parent entry, and their offsets count content.
@@ -889,7 +890,8 @@ For Open With, read the bounded installed application choices, then submit `comm
 | `exec-refused <command-id> [<json>]` | Run a command the script expects core to refuse: prints `refused: {"id":…,"error":…}` (the error names the typed kind) and continues, so a later query can prove the refusal changed nothing; an accepted command fails the script |
 | `navigate <JSON-encoded VPathRepr string>` | Dispatch typed `Command::Navigate`; pass a parsed breadcrumb `target` back with JSON string encoding |
 | `wait` | Wait for all open-tab listings to complete |
-| `query window <pane>` | Print legacy `name\tsize` rows plus one `window: <json>` summary with exact `total`, `offset`, `row_count`, and `complete` fields from the same fresh result. On a directory with a parent, the first line is the parent entry `..\t0\tparent` (third field `parent`). `total` counts content only; `row_count` counts the printed rows including that line. Window indices (`cursor.to`, `select.toggle_at`, …) are view indices where 0 is the parent entry |
+| `wait-usage` | Wait for the active space-usage scan (if any) to settle |
+| `query window <pane>` | Print legacy `name\tsize` rows plus one `window: <json>` summary with exact `total`, `offset`, `row_count`, and `complete` fields from the same fresh result (and an optional `usage` object when a space-usage scan covers the folder). On a directory with a parent, the first line is the parent entry `..\t0\tparent` (third field `parent`). `total` counts content only; `row_count` counts the printed rows including that line. Window indices (`cursor.to`, `select.toggle_at`, …) are view indices where 0 is the parent entry |
 | `query pane-chrome <left|right>` | Print one `pane-chrome: <json>` object with side/path/provider/sort/filter, typed breadcrumbs and `saved_folder` (saved, unavailable or null; no rows or total) |
 | `query favorites-quick-menu <left|right>` | Capture the named pane/tab once and print its bounded cached `folder-quick-menu: <json>` without changing the active pane |
 | `query project-places <left\|right>` | Read the named pane's cached project status, root, file, revision, entries and bounded diagnostics; performs no discovery or storage reads |

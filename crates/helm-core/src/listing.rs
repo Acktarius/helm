@@ -271,6 +271,59 @@ struct Columns {
     occupied: Vec<bool>,
 }
 
+/// Optional insert-time lookup for already-known recursive directory totals
+/// (e.g. a retained workspace space-usage scan). Consulted only for directory
+/// entries, and only when installed (`Some`).
+pub(crate) type KnownDirSizeLookup = std::sync::Arc<dyn Fn(&VfsName) -> Option<u64> + Send + Sync>;
+
+#[derive(Clone, Default)]
+struct KnownDirSizeSlot(Option<KnownDirSizeLookup>);
+
+impl std::fmt::Debug for KnownDirSizeSlot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            Some(_) => f.write_str("Some(<KnownDirSizeLookup>)"),
+            None => f.write_str("None"),
+        }
+    }
+}
+
+impl PartialEq for KnownDirSizeSlot {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for KnownDirSizeSlot {}
+
+#[cfg(test)]
+#[derive(Debug, Clone, Default)]
+struct LookupCounter(usize);
+
+#[cfg(test)]
+impl PartialEq for LookupCounter {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+#[cfg(test)]
+impl Eq for LookupCounter {}
+
+#[cfg(test)]
+#[derive(Debug, Clone, Default)]
+struct RebuildCounter(usize);
+
+#[cfg(test)]
+impl PartialEq for RebuildCounter {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+#[cfg(test)]
+impl Eq for RebuildCounter {}
+
 /// In-memory listing table: columnar storage keyed by stable [`EntryId`]s,
 /// plus one maintained view, ordered by the active [`SortKey`]/
 /// [`SortDirection`], for windowed reads.
@@ -335,6 +388,11 @@ pub struct ListingTable {
     /// stamps restart, which is exactly why every such caller also compares
     /// the session's enumeration epoch first.
     next_stamp: u64,
+    known_dir_size: KnownDirSizeSlot,
+    #[cfg(test)]
+    known_dir_size_lookups: LookupCounter,
+    #[cfg(test)]
+    rebuild_count: RebuildCounter,
 }
 
 /// F77 diagnosis (group 1): [`ListingTable::diag_sizes`]'s return value —
@@ -377,7 +435,28 @@ impl ListingTable {
             filtered: None,
             show_hidden: false,
             next_stamp: 0,
+            known_dir_size: KnownDirSizeSlot(None),
+            #[cfg(test)]
+            known_dir_size_lookups: LookupCounter(0),
+            #[cfg(test)]
+            rebuild_count: RebuildCounter(0),
         }
+    }
+
+    /// Install or clear the insert-time directory size lookup.
+    pub(crate) fn set_known_dir_size(&mut self, lookup: Option<KnownDirSizeLookup>) {
+        self.known_dir_size = KnownDirSizeSlot(lookup);
+    }
+
+    /// Clone the currently installed insert-time directory size lookup, if any.
+    #[cfg(test)]
+    pub(crate) fn known_dir_size(&self) -> Option<KnownDirSizeLookup> {
+        self.known_dir_size.0.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn known_dir_size_lookup_count(&self) -> usize {
+        self.known_dir_size_lookups.0
     }
 
     /// Build a table from already-ordered rows (tests / property strategies).
@@ -411,8 +490,17 @@ impl ListingTable {
     /// each entry's flags, even though `Row`/`from_rows` can't express them
     /// yet — 5.1 threads that through the public API.
     pub fn enumerate(provider: &dyn VfsProvider, path: &VPath) -> Result<Self> {
+        Self::enumerate_with_known_dir_size(provider, path, None)
+    }
+
+    pub(crate) fn enumerate_with_known_dir_size(
+        provider: &dyn VfsProvider,
+        path: &VPath,
+        known_dir_size: Option<KnownDirSizeLookup>,
+    ) -> Result<Self> {
         let stream = provider.list(path, ListOptions::default())?;
         let mut table = Self::empty();
+        table.set_known_dir_size(known_dir_size);
         for entry in stream {
             let entry = entry.map_err(CoreError::from)?;
             table.push_entry(entry);
@@ -760,6 +848,7 @@ impl ListingTable {
             let result = WindowResult {
                 selection_context: None,
                 quick_search: None,
+                usage: None,
                 initial_read_count: None,
                 source_id: 0,
                 rows: Vec::new(),
@@ -791,6 +880,7 @@ impl ListingTable {
         let result = WindowResult {
             selection_context: None,
             quick_search: None,
+            usage: None,
             initial_read_count: None,
             source_id: 0,
             rows,
@@ -1262,7 +1352,28 @@ impl ListingTable {
         for entry in fresh {
             match existing.remove(&entry.name) {
                 Some(id) if self.same_object(id, &entry.metadata) => {
-                    self.refresh_slot(id, &entry.metadata)
+                    let is_dir = entry.metadata.is_dir();
+                    let name = entry.name;
+                    self.refresh_slot(id, &entry.metadata);
+                    if is_dir {
+                        if let Some(lookup) = self.known_dir_size.0.as_ref() {
+                            #[cfg(test)]
+                            {
+                                self.known_dir_size_lookups.0 += 1;
+                            }
+                            let (next_size, next_cached) = match lookup(&name) {
+                                Some(known) => (known, true),
+                                None => (entry.metadata.size, false),
+                            };
+                            let i = id.index();
+                            if let Some(v) = self.columns.sizes.get_mut(i) {
+                                *v = next_size;
+                            }
+                            if let Some(v) = self.columns.size_cached.get_mut(i) {
+                                *v = next_cached;
+                            }
+                        }
+                    }
                 }
                 Some(id) => {
                     self.push_entry(entry);
@@ -1391,6 +1502,105 @@ impl ListingTable {
         true
     }
 
+    /// Overwrite the `size` column and mark `size_cached = true` for every
+    /// occupied directory whose raw name appears in `updates`, rebuilding the
+    /// view at most once at the end. Unknown names and non-directories are
+    /// skipped. Returns how many entries were updated.
+    pub(crate) fn set_sizes_by_name(&mut self, updates: &[(VfsName, u64)]) -> usize {
+        if updates.is_empty() {
+            return 0;
+        }
+        let mut applied = 0usize;
+        if let [(target_name, target_size)] = updates {
+            if let Some(idx) = self
+                .columns
+                .raw_names
+                .iter()
+                .zip(&self.columns.occupied)
+                .enumerate()
+                .position(|(i, (name, occupied))| {
+                    *occupied
+                        && self.columns.flags.get(i).is_some_and(|f| f.is_dir())
+                        && name == target_name
+                })
+            {
+                if let Some(slot) = self.columns.sizes.get_mut(idx) {
+                    *slot = *target_size;
+                    if let Some(cached) = self.columns.size_cached.get_mut(idx) {
+                        *cached = true;
+                    }
+                    applied = 1;
+                }
+            }
+        } else {
+            let mut dir_indices: HashMap<VfsName, usize> = HashMap::new();
+            for (i, (name, occupied)) in self
+                .columns
+                .raw_names
+                .iter()
+                .zip(&self.columns.occupied)
+                .enumerate()
+            {
+                if *occupied && self.columns.flags.get(i).is_some_and(|f| f.is_dir()) {
+                    dir_indices.insert(name.clone(), i);
+                }
+            }
+            for (name, size) in updates {
+                if let Some(&idx) = dir_indices.get(name) {
+                    if let Some(slot) = self.columns.sizes.get_mut(idx) {
+                        *slot = *size;
+                        if let Some(cached) = self.columns.size_cached.get_mut(idx) {
+                            *cached = true;
+                        }
+                        applied += 1;
+                    }
+                }
+            }
+        }
+        if applied > 0 {
+            self.rebuild_view();
+        }
+        applied
+    }
+
+    /// Clear `size_cached` for occupied directories whose raw names appear in
+    /// `names`, rebuilding the view at most once. Used when a space-usage
+    /// watch hook marks a branch stale (or an in-place rescan is cancelled) so
+    /// open parent listings stop reporting `dir_size_computed = true`.
+    pub(crate) fn clear_dir_sizes_by_name(&mut self, names: &[VfsName]) -> usize {
+        if names.is_empty() {
+            return 0;
+        }
+        let mut cleared = 0usize;
+        for (i, (raw, occupied)) in self
+            .columns
+            .raw_names
+            .iter()
+            .zip(&self.columns.occupied)
+            .enumerate()
+        {
+            if *occupied
+                && self.columns.flags.get(i).is_some_and(|f| f.is_dir())
+                && self.columns.size_cached.get(i) == Some(&true)
+                && names.iter().any(|target| target == raw)
+            {
+                if let Some(cached) = self.columns.size_cached.get_mut(i) {
+                    *cached = false;
+                }
+                cleared += 1;
+            }
+        }
+        if cleared > 0 {
+            self.rebuild_view();
+        }
+        cleared
+    }
+
+    #[cfg(test)]
+    pub(crate) fn rebuild_count(&self) -> usize {
+        self.rebuild_count.0
+    }
+
     /// Build the wire [`Row`] for `id` from its live [`RowRef`] — the point
     /// where the columnar table's real `is_symlink`/`is_hidden` flags (stored
     /// since Task 4.1) finally cross into the public API shape (Task 5.1).
@@ -1431,7 +1641,22 @@ impl ListingTable {
         let casefolded = display.to_lowercase();
         let flags = EntryFlags::from(&metadata);
         let key = NameKey::new(flags.is_dir(), &casefolded);
-        let size = metadata.size;
+        let (size, size_cached) = if flags.is_dir() {
+            if let Some(lookup) = self.known_dir_size.0.as_ref() {
+                #[cfg(test)]
+                {
+                    self.known_dir_size_lookups.0 += 1;
+                }
+                match lookup(&name) {
+                    Some(known) => (known, true),
+                    None => (metadata.size, false),
+                }
+            } else {
+                (metadata.size, false)
+            }
+        } else {
+            (metadata.size, true)
+        };
         let mtime = metadata.mtime;
 
         // One stamp per insert, for both the recycled and the fresh branch —
@@ -1441,7 +1666,17 @@ impl ListingTable {
 
         let idx = if let Some(slot) = self.free_list.pop() {
             let i = slot as usize;
-            self.overwrite_slot(i, name, display, casefolded, key, size, mtime, flags);
+            self.overwrite_slot(
+                i,
+                name,
+                display,
+                casefolded,
+                key,
+                size,
+                size_cached,
+                mtime,
+                flags,
+            );
             if let Some(v) = self.columns.stamps.get_mut(i) {
                 *v = stamp;
             }
@@ -1455,7 +1690,7 @@ impl ListingTable {
             self.columns.casefolded.push(casefolded);
             self.columns.keys.push(key);
             self.columns.sizes.push(size);
-            self.columns.size_cached.push(!flags.is_dir());
+            self.columns.size_cached.push(size_cached);
             self.columns.mtimes.push(mtime);
             self.columns.flags.push(flags);
             self.columns.stamps.push(stamp);
@@ -1478,6 +1713,7 @@ impl ListingTable {
         casefolded: String,
         key: NameKey,
         size: u64,
+        size_cached: bool,
         mtime: Option<i64>,
         flags: EntryFlags,
     ) {
@@ -1497,7 +1733,7 @@ impl ListingTable {
             *v = size;
         }
         if let Some(v) = self.columns.size_cached.get_mut(i) {
-            *v = !flags.is_dir();
+            *v = size_cached;
         }
         if let Some(v) = self.columns.mtimes.get_mut(i) {
             *v = mtime;
@@ -1619,6 +1855,10 @@ impl ListingTable {
     /// keys' primary comparison — those read a contiguous
     /// `Vec<u64>`/`Vec<Option<i64>>`, not a scattered `String`.
     fn rebuild_view(&mut self) {
+        #[cfg(test)]
+        {
+            self.rebuild_count.0 += 1;
+        }
         let (key, direction) = self.sort;
         let show_hidden = self.show_hidden;
         let columns = &self.columns;
@@ -2045,7 +2285,10 @@ fn key_order(
         other => return other,
     }
     let primary = match key {
-        SortKey::Name => key_name_cmp(columns, (a_key, a), (b_key, b)),
+        SortKey::Name => match direction {
+            SortDirection::Asc => key_name_cmp(columns, (a_key, a), (b_key, b)),
+            SortDirection::Desc => key_name_cmp(columns, (a_key, a), (b_key, b)).reverse(),
+        },
         // `Ext` reads the columns, not the cached key: since Task 7.5 the
         // key holds the ENCODED name (see [`encode_natural_key`]), and an
         // extension cannot be read back out of it — digit runs are
@@ -2053,13 +2296,15 @@ fn key_order(
         // the name. Sorting by `Ext` is not a §3 budget line, and its ties
         // (every entry sharing one extension, the common case) still break
         // through the fast cached-key name comparison below.
-        SortKey::Ext => ext_cmp(columns, a, b),
-        SortKey::Size => size_cmp(columns, a, b),
-        SortKey::Mtime => mtime_cmp(columns, a, b),
-    };
-    let primary = match direction {
-        SortDirection::Asc => primary,
-        SortDirection::Desc => primary.reverse(),
+        SortKey::Ext => match direction {
+            SortDirection::Asc => ext_cmp(columns, a, b),
+            SortDirection::Desc => ext_cmp(columns, a, b).reverse(),
+        },
+        SortKey::Size => size_cmp(columns, direction, a, b),
+        SortKey::Mtime => match direction {
+            SortDirection::Asc => mtime_cmp(columns, a, b),
+            SortDirection::Desc => mtime_cmp(columns, a, b).reverse(),
+        },
     };
     if key == SortKey::Name || primary != Ordering::Equal {
         return primary;
@@ -2503,10 +2748,30 @@ fn ext_cmp(columns: &Columns, a: EntryId, b: EntryId) -> Ordering {
         .cmp(extension_casefolded(casefolded_name(columns, b).as_bytes()))
 }
 
-fn size_cmp(columns: &Columns, a: EntryId, b: EntryId) -> Ordering {
-    let a_size = columns.sizes.get(a.index()).copied().unwrap_or(0);
-    let b_size = columns.sizes.get(b.index()).copied().unwrap_or(0);
-    a_size.cmp(&b_size)
+/// `Size` primary comparator under `direction`: entries with a known size
+/// (`size_cached == true`, which is always true for files and true for
+/// directories with a computed recursive total) sort by `size` under
+/// `direction`; directories without a computed total always sort after
+/// computed ones in both directions and compare `Equal` among themselves so
+/// `key_order` breaks ties by natural name ascending without consulting raw
+/// provider sizes.
+fn size_cmp(columns: &Columns, direction: SortDirection, a: EntryId, b: EntryId) -> Ordering {
+    let a_known = columns.size_cached.get(a.index()).copied().unwrap_or(false);
+    let b_known = columns.size_cached.get(b.index()).copied().unwrap_or(false);
+    match (a_known, b_known) {
+        (true, false) => Ordering::Less,
+        (false, true) => Ordering::Greater,
+        (false, false) => Ordering::Equal,
+        (true, true) => {
+            let a_size = columns.sizes.get(a.index()).copied().unwrap_or(0);
+            let b_size = columns.sizes.get(b.index()).copied().unwrap_or(0);
+            let ord = a_size.cmp(&b_size);
+            match direction {
+                SortDirection::Asc => ord,
+                SortDirection::Desc => ord.reverse(),
+            }
+        }
+    }
 }
 
 /// `Mtime` primary comparator under `Asc` semantics: `None` sorts after all
@@ -2619,14 +2884,19 @@ mod tests {
             _ => {}
         }
         let primary = match key {
-            SortKey::Name => name_cmp(columns, a, b),
-            SortKey::Ext => ext_cmp(columns, a, b),
-            SortKey::Size => size_cmp(columns, a, b),
-            SortKey::Mtime => mtime_cmp(columns, a, b),
-        };
-        let primary = match direction {
-            SortDirection::Asc => primary,
-            SortDirection::Desc => primary.reverse(),
+            SortKey::Name => match direction {
+                SortDirection::Asc => name_cmp(columns, a, b),
+                SortDirection::Desc => name_cmp(columns, a, b).reverse(),
+            },
+            SortKey::Ext => match direction {
+                SortDirection::Asc => ext_cmp(columns, a, b),
+                SortDirection::Desc => ext_cmp(columns, a, b).reverse(),
+            },
+            SortKey::Size => size_cmp(columns, direction, a, b),
+            SortKey::Mtime => match direction {
+                SortDirection::Asc => mtime_cmp(columns, a, b),
+                SortDirection::Desc => mtime_cmp(columns, a, b).reverse(),
+            },
         };
         if key == SortKey::Name || primary != Ordering::Equal {
             return primary;
@@ -2839,6 +3109,50 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["bbb", "aaa"],
             "bbb must now sort first under size-desc after its size grew past aaa's"
+        );
+    }
+
+    /// Task 1.1 (space-usage / listing-engine): under `SortKey::Size`,
+    /// directories with a computed total sort by that total, while directories
+    /// without one always sort after them in both directions, ordered among
+    /// themselves by natural name ascending without regard to raw size.
+    #[test]
+    fn size_sort_places_uncomputed_directories_after_computed_in_both_directions() {
+        let mut table = ListingTable::from_rows(Vec::new());
+        let dir_a = table.insert(dir_entry("a", 0, true, false));
+        let _dir_b = table.insert(dir_entry("b", 4096, true, false));
+        let dir_c = table.insert(dir_entry("c", 0, true, false));
+        let _dir_d = table.insert(dir_entry("d", 999_999, true, false));
+        let _file_small = table.insert(dir_entry("small.bin", 100, false, false));
+        let _file_big = table.insert(dir_entry("big.bin", 10_000, false, false));
+
+        assert!(table.set_size(dir_a, 5 * 1024 * 1024));
+        assert!(table.set_size(dir_c, 1024));
+
+        table.set_sort(SortKey::Size, SortDirection::Desc);
+        let desc_names: Vec<String> = table
+            .query_window(0, 10)
+            .rows
+            .into_iter()
+            .map(|r| r.name)
+            .collect();
+        assert_eq!(
+            desc_names,
+            vec!["a", "c", "b", "d", "big.bin", "small.bin"],
+            "size-desc: computed dirs desc, then uncomputed dirs by name asc, then files desc"
+        );
+
+        table.set_sort(SortKey::Size, SortDirection::Asc);
+        let asc_names: Vec<String> = table
+            .query_window(0, 10)
+            .rows
+            .into_iter()
+            .map(|r| r.name)
+            .collect();
+        assert_eq!(
+            asc_names,
+            vec!["c", "a", "b", "d", "small.bin", "big.bin"],
+            "size-asc: computed dirs asc, then uncomputed dirs by name asc, then files asc"
         );
     }
 

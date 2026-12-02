@@ -331,22 +331,28 @@ impl Workspace {
         self.project_places.request(side, folder, kind, locations);
     }
 
-    fn arm_project_watches(&self) {
-        let hook = self.project_places.watch_hook();
+    pub(super) fn arm_project_watches(&self) {
+        self.arm_folder_watches_with_usage(self.usage_watch_hook());
+    }
+
+    pub(super) fn arm_folder_watches_with_usage(&self, usage_hook: Option<UsageWatchHook>) {
+        let project_hook = self.project_places.watch_hook();
         for side in [PaneSide::Left, PaneSide::Right] {
             for tab in self.column(side).tabs() {
                 let Ok(file) = tab.file() else {
                     continue;
                 };
                 // A drive mount watches the provider-relative path. Project
-                // cache keys keep the logical path, including the drive segment.
+                // cache keys and space-usage trees keep logical paths,
+                // including any drive segment.
                 let logical = file.path().clone();
                 let relative = file.session().path().clone();
-                let hook = Arc::clone(&hook);
-                file.session()
-                    .on_project_places_watch(Arc::new(move |event| {
-                        hook(&rejoin_watch_path(&logical, &relative, event));
-                    }));
+                file.session().on_watch_batch(compose_folder_watch_observer(
+                    logical,
+                    relative,
+                    Arc::clone(&project_hook),
+                    usage_hook.clone(),
+                ));
             }
         }
     }
@@ -959,6 +965,39 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Optional space-usage hook composed onto open folder watch observers.
+/// Receives the tab's logical folder path and the batch of watch events whose
+/// paths have been rejoined into logical workspace paths.
+pub(super) type UsageWatchHook = Arc<dyn Fn(&VPath, &[helm_vfs::WatchEvent]) + Send + Sync>;
+
+fn compose_folder_watch_observer(
+    logical: VPath,
+    relative: VPath,
+    project_hook: ProjectWatchHook,
+    usage_hook: Option<UsageWatchHook>,
+) -> crate::session::WatchBatchObserver {
+    Arc::new(move |events: &[helm_vfs::WatchEvent]| {
+        for event in events {
+            if let Some(name) = event.path.segments().last() {
+                let display = name.display();
+                if display == ".helm" || display == "places.toml" {
+                    project_hook(&rejoin_watch_path(&logical, &relative, &event.path));
+                }
+            }
+        }
+        if let Some(usage_hook) = usage_hook.as_ref() {
+            let rejoined: Vec<helm_vfs::WatchEvent> = events
+                .iter()
+                .map(|event| helm_vfs::WatchEvent {
+                    path: rejoin_watch_path(&logical, &relative, &event.path),
+                    kind: event.kind,
+                })
+                .collect();
+            usage_hook(&logical, &rejoined);
+        }
+    })
+}
+
 impl Pane {
     fn pending(generation: u64) -> Self {
         Self {
@@ -972,5 +1011,77 @@ impl Pane {
             file: None,
             view: view(ProjectPlacesStatus::Pending, 0, None, None, Vec::new()),
         }
+    }
+}
+
+#[cfg(test)]
+mod watch_observer_tests {
+    use super::*;
+    use helm_vfs::{WatchEvent, WatchEventKind};
+
+    #[test]
+    fn composed_observer_filters_project_places_and_forwards_all_to_usage_with_logical_paths() {
+        let logical = VPath::parse("/C:/work/proj").expect("logical");
+        let relative = VPath::parse("/work/proj").expect("relative");
+        let project_seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        type UsageWatchBatchLog = Vec<(String, Vec<(String, WatchEventKind)>)>;
+        let usage_seen: Arc<Mutex<UsageWatchBatchLog>> = Arc::new(Mutex::new(Vec::new()));
+
+        let p_clone = Arc::clone(&project_seen);
+        let project_hook: ProjectWatchHook = Arc::new(move |path| {
+            lock(&p_clone).push(path.to_string());
+        });
+        let u_clone = Arc::clone(&usage_seen);
+        let usage_hook: UsageWatchHook = Arc::new(move |folder, events| {
+            lock(&u_clone).push((
+                folder.to_string(),
+                events
+                    .iter()
+                    .map(|e| (e.path.to_string(), e.kind))
+                    .collect(),
+            ));
+        });
+
+        let observer =
+            compose_folder_watch_observer(logical, relative, project_hook, Some(usage_hook));
+        observer(&[
+            WatchEvent {
+                path: VPath::parse("/work/proj/notes.txt").expect("path"),
+                kind: WatchEventKind::Created,
+            },
+            WatchEvent {
+                path: VPath::parse("/work/proj/.helm").expect("path"),
+                kind: WatchEventKind::Modified,
+            },
+            WatchEvent {
+                path: VPath::parse("/work/proj/places.toml").expect("path"),
+                kind: WatchEventKind::Deleted,
+            },
+        ]);
+
+        assert_eq!(
+            *lock(&project_seen),
+            vec![
+                "/C:/work/proj/.helm".to_owned(),
+                "/C:/work/proj/places.toml".to_owned(),
+            ]
+        );
+        assert_eq!(
+            *lock(&usage_seen),
+            vec![(
+                "/C:/work/proj".to_owned(),
+                vec![
+                    (
+                        "/C:/work/proj/notes.txt".to_owned(),
+                        WatchEventKind::Created
+                    ),
+                    ("/C:/work/proj/.helm".to_owned(), WatchEventKind::Modified),
+                    (
+                        "/C:/work/proj/places.toml".to_owned(),
+                        WatchEventKind::Deleted
+                    ),
+                ],
+            )]
+        );
     }
 }

@@ -93,6 +93,7 @@ mod hotlist;
 mod project_places;
 #[cfg(feature = "dev-fixtures")]
 mod small_file_bench;
+mod space_usage_bench;
 mod suggestions;
 pub use suggestions::SuggestionsAction;
 #[cfg(test)]
@@ -1345,6 +1346,10 @@ pub enum Commands {
         /// Measure durable native copies of 5KB files, verifying every output.
         #[arg(long, group = "bench_measurement")]
         small_files: bool,
+        /// Measure space-usage scan time and peak retained records on a wide
+        /// (10 000 subfolders) and a deep (1 deep branch) local tree.
+        #[arg(long, conflicts_with = "check", group = "bench_measurement")]
+        space_usage: bool,
         /// Existing parent for an owned temporary small-file fixture.
         #[arg(long, requires = "small_files")]
         small_files_root: Option<PathBuf>,
@@ -2335,6 +2340,9 @@ fn run_main_inner() -> Result<(), CliError> {
                 ))
             }
         }
+        Commands::Bench {
+            space_usage: true, ..
+        } => space_usage_bench::run(),
         Commands::Bench {
             newest_file: true,
             entries,
@@ -5026,6 +5034,11 @@ pub fn run_watch_local(os_path: &Path, take: Option<u64>) -> Result<(), CliError
             Some(Event::SyncChanged { session }) => {
                 println!("SyncChanged session={session}");
             }
+            Some(Event::SpaceUsageChanged { generation }) => {
+                println!("SpaceUsageChanged generation={generation}");
+                io::stdout().flush()?;
+                printed += 1;
+            }
             Some(Event::DiffChanged { session }) => {
                 println!("DiffChanged session={session}");
                 io::stdout().flush()?;
@@ -5064,6 +5077,8 @@ enum Directive {
     WaitFileTool {
         request_id: u64,
     },
+    /// `wait-usage`: block until the active space-usage scan settles.
+    WaitUsage,
     /// `command <JSON Command>`: submit a typed API command and settle jobs.
     Command {
         command: Command,
@@ -5733,6 +5748,14 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
             .map(|args| Directive::EnteredFavorite { edit: keyword == "input-edit", args })
             .map_err(|error| CliError::Msg(format!("{keyword} requires typed JSON fields: {error}"))),
         "wait-file-tool" => rest.parse().map(|request_id| Directive::WaitFileTool { request_id }).map_err(|_| CliError::Msg("wait-file-tool requires a numeric request id".into())),
+        "wait-usage" => {
+            if !rest.is_empty() {
+                return Err(CliError::Msg(format!(
+                    "`wait-usage` takes no arguments (got `{rest}`)"
+                )));
+            }
+            Ok(Directive::WaitUsage)
+        }
         "command" | "command-nowait" => serde_json::from_str(rest)
             .map(|command| Directive::Command { command, settle: keyword == "command" })
             .map_err(|error| CliError::Msg(format!("invalid JSON Command: {error}"))),
@@ -5985,7 +6008,7 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
             }
         }
         other => Err(CliError::Msg(format!(
-            "unknown directive `{other}` (expected `command`, `command-nowait`, `command-refused`, `query-api`, `wait-file-tool`, `exec`, `exec-nowait`, `exec-refused`, `compare-dirs`, `match-other-pane`, `select-same-extension`, `deselect-same-extension`, `navigate`, `wait`, `flush-session`, or `query`): {line:?}"
+            "unknown directive `{other}` (expected `command`, `command-nowait`, `command-refused`, `query-api`, `wait-file-tool`, `wait-usage`, `exec`, `exec-nowait`, `exec-refused`, `compare-dirs`, `match-other-pane`, `select-same-extension`, `deselect-same-extension`, `navigate`, `wait`, `flush-session`, or `query`): {line:?}"
         ))),
     }
 }
@@ -7374,6 +7397,13 @@ pub fn run_workspace_with_queue(
                     .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
                 wait_workspace_ready(&mut ws, &ctx)?;
             }
+            Directive::WaitUsage => {
+                if !ws.wait_usage_settled(SESSION_COMPLETE_TIMEOUT) {
+                    return Err(CliError::Msg(
+                        "timed out waiting for space-usage scan to settle".into(),
+                    ));
+                }
+            }
             Directive::Wait => {
                 groups.wait(&mut ws)?;
                 wait_workspace_ready(&mut ws, &ctx)?;
@@ -7408,18 +7438,19 @@ pub fn run_workspace_with_queue(
             Directive::QueryWindow { pane } => {
                 let window = window_for_pane(&mut ws, &ctx, pane)?;
                 print!("{}", format_window_with_sizes(&window));
-                print!(
-                    "{}",
-                    json_record(
-                        "window",
-                        &serde_json::json!({
-                            "total": window.total,
-                            "offset": 0,
-                            "row_count": window.rows.len(),
-                            "complete": window.complete,
-                        }),
-                    )?
-                );
+                let mut meta = serde_json::json!({
+                    "total": window.total,
+                    "offset": 0,
+                    "row_count": window.rows.len(),
+                    "complete": window.complete,
+                });
+                if let Some(usage) = &window.usage {
+                    meta["usage"] = serde_json::to_value(usage).map_err(|error| {
+                        CliError::Msg(format!("encode space usage window: {error}"))
+                    })?;
+                }
+                print!("{}", json_record("window", &meta)?);
+                io::stdout().flush()?;
             }
             Directive::QueryPaneChrome { pane } => {
                 print!("{}", format_pane_chrome(&mut ws, &ctx, pane)?);
@@ -14924,6 +14955,7 @@ mod tests {
             WindowResult {
                 selection_context: None,
                 quick_search: None,
+                usage: None,
                 initial_read_count: None,
                 source_id: 0,
                 rows: Vec::new(),
@@ -15005,6 +15037,7 @@ mod tests {
         let window = WindowResult {
             quick_search: None,
             selection_context: None,
+            usage: None,
             initial_read_count: None,
             source_id: 0,
             rows: vec![
@@ -15084,5 +15117,25 @@ mod tests {
         );
         assert!(waiting.contains("waiting_stage=Waiting"));
         assert!(waiting.contains("waiting_next_retry_ms=250"));
+    }
+
+    /// Task 7.2 (`space-usage`): the space-usage bench scenario runs both a
+    /// wide tree and a deep single branch on real local temp storage, verifies
+    /// exact totals, and enforces the retained record limit.
+    #[test]
+    fn space_usage_bench_reports_wide_and_deep_trees_within_record_limit() {
+        let report = crate::space_usage_bench::measure_with_sizes(12, 10)
+            .expect("space-usage bench succeeds");
+        assert_eq!(report.wide.dir_count, 12);
+        assert_eq!(report.wide.peak_records, 13);
+        assert!(report.wide.peak_records <= report.wide.record_limit);
+        assert_eq!(report.wide.total_bytes, 12 * 64);
+        assert!(report.wide.detail_retained);
+
+        assert_eq!(report.deep.depth, 10);
+        assert_eq!(report.deep.peak_records, 11);
+        assert!(report.deep.peak_records <= report.deep.record_limit);
+        assert_eq!(report.deep.total_bytes, 10 * 64);
+        assert!(report.deep.detail_retained);
     }
 }

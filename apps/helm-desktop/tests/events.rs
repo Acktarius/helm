@@ -150,7 +150,8 @@ fn opening_a_workspace_produces_listing_events() {
             }
             Event::ProjectPlacesChanged { .. }
             | Event::DiffChanged { .. }
-            | Event::SyncChanged { .. } => {}
+            | Event::SyncChanged { .. }
+            | Event::SpaceUsageChanged { .. } => {}
         }
     }
 }
@@ -181,7 +182,8 @@ fn a_directory_change_produces_an_event_for_that_tab() {
             | Event::RecoveryChanged { .. }
             | Event::ProjectPlacesChanged { .. }
             | Event::DiffChanged { .. }
-            | Event::SyncChanged { .. } => false,
+            | Event::SyncChanged { .. }
+            | Event::SpaceUsageChanged { .. } => false,
         })
     });
 
@@ -195,7 +197,8 @@ fn a_directory_change_produces_an_event_for_that_tab() {
             | Event::RecoveryChanged { .. }
             | Event::ProjectPlacesChanged { .. }
             | Event::DiffChanged { .. }
-            | Event::SyncChanged { .. } => false,
+            | Event::SyncChanged { .. }
+            | Event::SpaceUsageChanged { .. } => false,
         }),
         "a change under the watched directory must invalidate that tab; saw {events:?}"
     );

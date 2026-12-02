@@ -104,24 +104,31 @@ pub(crate) struct Columns {
     pub name: usize,
     pub extended: bool,
     pub size: bool,
+    pub size_width: usize,
+    pub usage_bar: bool,
 }
 
 impl Columns {
-    pub fn new(cells: u16) -> Self {
+    pub fn for_usage(cells: u16, usage_active: bool) -> Self {
         let extended = cells >= 56;
         let size = cells >= 40;
+        let usage_bar = usage_active && cells >= 72;
+        let size_width = if usage_bar { 20 } else { 9 };
+        let extra_size = size_width - 9;
         Self {
             name: usize::from(cells).saturating_sub(
                 3 + if extended {
-                    29
+                    29 + extra_size
                 } else if size {
-                    10
+                    10 + extra_size
                 } else {
                     0
                 },
             ),
             extended,
             size,
+            size_width,
+            usage_bar,
         }
     }
 
@@ -131,7 +138,7 @@ impl Columns {
             text.push_str(&format!(" {}", padded("Ext", 7, false)));
         }
         if self.size {
-            text.push_str(&format!(" {}", padded("Size", 9, true)));
+            text.push_str(&format!(" {}", padded("Size", self.size_width, true)));
         }
         if self.extended {
             text.push_str(" Modified  ");

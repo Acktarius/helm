@@ -684,6 +684,10 @@ pub enum CoreError {
         /// Display form of the refused VPath.
         path: String,
     },
+    /// `select.calculate_all_dir_sizes` targeted a non-local provider,
+    /// find-results overlay, or unavailable/non-file route.
+    #[error("space usage is available on local disks only")]
+    SpaceUsageUnsupported,
     /// The platform system-open process could not be started (spawn/refuse/
     /// unsupported platform).
     #[error("cannot open with the system viewer: {reason}")]
@@ -1937,6 +1941,11 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Kind::SystemOpenPathUnsupported,
             Some(path.clone()),
             Some("use a local path, or copy the file out first"),
+        ),
+        CoreError::SpaceUsageUnsupported => (
+            Kind::SpaceUsageUnsupported,
+            None,
+            Some("switch to a local folder to calculate space usage"),
         ),
         CoreError::SystemOpenLaunch { reason } => (
             Kind::SystemOpenLaunch,

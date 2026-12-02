@@ -132,6 +132,43 @@ Evidence and reproducible drivers: [phase 3 report](reports/ux-audit-2026-11-18-
 Unit regressions count plan writes, staging fences, worker identities and exact
 recovered work; they do not compare elapsed time.
 
+## Space usage
+
+Run `helm-cli bench --space-usage` in a release build to measure the retained
+folder space-usage scan (`select.calculate_all_dir_sizes`, `WORKERS = 2`,
+`ListOptions { max_workers: Some(0) }`) on two fresh local temporary trees:
+
+- **Wide tree:** 10 000 direct subfolders, each containing one 64-byte file
+  (10 001 directory records total).
+- **Deep tree:** one single nested branch 80 levels deep (`d/d/…`, kept inside
+  Windows' 260-character legacy `MAX_PATH` on typical temp directories), with
+  one 64-byte file at each level (81 directory records total).
+
+The scenario asserts exact rolled-up totals, `UsageRunState::Finished`, and
+that peak retained directory records stay within `MAX_DIR_RECORDS` (1 000 000).
+Like `--newest-file`, it is a measurement rather than a `--check` wall-clock
+gate.
+
+Measured on 2026-12-02 (Windows NTFS development VM, release build, `WORKERS = 2`):
+
+| Scenario | Scan time | Peak retained records | Total bytes | Detail retained |
+| --- | --- | --- | --- | --- |
+| Wide (10 000 subfolders) | **1 884.030 ms** | 10 001 / 1 000 000 | 640 000 | `true` |
+| Deep (80 levels) | **26.617 ms** | 81 / 1 000 000 | 5 120 | `true` |
+
+`WORKERS = 2` scans 10 000 subfolders in under 2 s (~5 300 folders/s on
+virtualized NTFS) without starving interactive pane listings, so the worker
+count stays at 2.
+
+Post-change `HELM_BENCH_MULTIPLIER=3 helm-cli bench --check` on the same VM
+compared against the pre-change baseline (`openspec/changes/space-usage/bench-baseline.txt`):
+
+| Metric (100 000 entries, release, ×3 VM multiplier) | Pre-change baseline | Post-change | Gate |
+| --- | --- | --- | --- |
+| `enumerate` | 316.062 ms | **261.770 ms** | 450.000 ms (OK) |
+| `re-sort` | 9.715 ms | **6.909 ms** | 150.000 ms (OK) |
+| `filter-keystroke` | 9.478 ms | **7.490 ms** | 90.000 ms (OK) |
+
 ## Methodology
 
 Read this before adding a number to the table above.

@@ -41,3 +41,7 @@ Users want to see what eats the most space in the folder they are in (the WinDir
 - `openspec/changes/tc-daily-ergonomics`: the all-directory sizing parts are removed and point here.
 - Docs: `docs/user-guide.md`, `docs/tc-migration.md`, and an ADR for the retained scan and its seams.
 - No new dependencies.
+
+## Decision record
+
+- [ADR-0156: Retained workspace space-usage scan behind an optional core handle](../../../docs/adr/0156-retained-space-usage-scan.md)

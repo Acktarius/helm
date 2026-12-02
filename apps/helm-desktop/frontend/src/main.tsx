@@ -67,7 +67,13 @@ import {
   type ContextMenuAutorunObservation,
 } from "./context-menu/contextMenuAutorun";
 import { autorunRequested, enableInstrumentationForAutorun, runAcceptance } from "./acceptance";
-import { onJobUpdated, onListingInvalidated, onLocationsChanged, onRecoveryChanged } from "./events";
+import {
+  onJobUpdated,
+  onListingInvalidated,
+  onLocationsChanged,
+  onRecoveryChanged,
+  onSpaceUsageChanged,
+} from "./events";
 import { createJobRefreshCoalescer } from "./queue/refreshCoalescer";
 import {
   eventCount,
@@ -5652,6 +5658,26 @@ function App(props: AppProps) {
     onCleanup(() => {
       disposedRecoveryListener = true;
       unlistenRecovery?.();
+    });
+
+    // SpaceUsageChanged carries only a generation address; re-query both
+    // visible tabs so active Size cells, share bars, and footers refresh.
+    let disposedSpaceUsageListener = false;
+    let unlistenSpaceUsage: (() => void) | undefined;
+    void onSpaceUsageChanged(() => {
+      recordEvent();
+      const ws = workspace();
+      if (ws) {
+        setStale(ws.left.active_tab, (n) => n + 1);
+        setStale(ws.right.active_tab, (n) => n + 1);
+      }
+    }).then((unlisten) => {
+      if (disposedSpaceUsageListener) unlisten();
+      else unlistenSpaceUsage = unlisten;
+    });
+    onCleanup(() => {
+      disposedSpaceUsageListener = true;
+      unlistenSpaceUsage?.();
     });
 
     // Initial reads: tabs restored Unavailable at startup are already facts

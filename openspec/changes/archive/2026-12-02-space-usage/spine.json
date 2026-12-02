@@ -1,0 +1,51 @@
+{
+  "change": "space-usage",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "space-usage scan, retained tree, drill-down, rescan, staleness, and clear",
+      "library": "crates/helm-core/src/usage/",
+      "runtimeOwner": "Workspace select.calculate_all_dir_sizes / select.clear_dir_sizes dispatch, watch observer, and helm-cli workspace",
+      "writes": "Workspace retained UsageScan tree, batched listing directory sizes, and Event::SpaceUsageChanged notifications",
+      "reads": "LocalProvider non-nested directory listings, open folder watch batches, and Workspace::query_list_window",
+      "uiConsumer": "apps/helm-cli workspace, apps/helm-desktop panel Size column + footer, apps/helm-tui panel Size column + footer",
+      "evidence": "cargo test -p helm-cli --test space_usage --jobs 2 -- --test-threads=2"
+    },
+    {
+      "capability": "listing-engine size sort placement of uncomputed directories",
+      "library": "crates/helm-core/src/listing.rs::size_cmp",
+      "runtimeOwner": "ListingTable sort/view rebuild invoked from Workspace list queries and sort commands",
+      "writes": "ordered ListingTable view indices placing uncomputed directories after computed ones in both directions",
+      "reads": "ListingTable entry sizes and size_cached flags",
+      "uiConsumer": "All frontends rendering size-sorted WindowResult rows",
+      "evidence": "cargo test -p helm-core --lib --jobs 2 size_cmp -- --test-threads=2"
+    },
+    {
+      "capability": "selection-model batched directory size apply and retained-scan insert refill",
+      "library": "crates/helm-core/src/session.rs::DirectorySizeHandle::apply_many and ListingSession known_dir_size",
+      "runtimeOwner": "UsageScan flusher and ListingSession enumeration / Rescan / watch insert paths",
+      "writes": "ListingTable directory row size and dir_size_computed flag in one lock/rebuild or at insert time",
+      "reads": "retained UsageScan done fresh directory totals",
+      "uiConsumer": "WindowResult Row.size, Row.dir_size_computed, and SelectionContext known-byte totals",
+      "evidence": "cargo test -p helm-core --lib --jobs 2 usage -- --test-threads=2"
+    },
+    {
+      "capability": "frontend-api additive WindowResult.usage decoration and SpaceUsageChanged invalidation",
+      "library": "crates/helm-api/src/lib.rs and crates/helm-core/src/workspace/listing.rs",
+      "runtimeOwner": "Workspace::query_list_window and EventBus global_sender",
+      "writes": "WindowResult.usage (UsageWindow / UsageEntry) and Event::SpaceUsageChanged { generation }",
+      "reads": "Workspace retained UsageScan and Tab view rows",
+      "uiConsumer": "apps/helm-cli workspace query window, apps/helm-desktop frontend, apps/helm-tui",
+      "evidence": "cargo test -p helm-api --jobs 2 -- --test-threads=2"
+    },
+    {
+      "capability": "keymap Alt+Shift+Enter binding and palette-only clear command",
+      "library": "crates/helm-core/src/keymap/default.toml and crates/helm-core/src/command.rs",
+      "runtimeOwner": "Default keymap resolver, command registry, and desktop/TUI chord forwarding",
+      "writes": "Default keybinding Alt+Shift+Enter -> select.calculate_all_dir_sizes and registry entries for both commands",
+      "reads": "default.toml, vanilla-tc.toml, terminal bindings, and CommandCatalog",
+      "uiConsumer": "Desktop keyboard handler, TUI input handler, Command Palette, and helm-cli",
+      "evidence": "cargo test -p helm-core --lib --jobs 2 keymap -- --test-threads=2"
+    }
+  ]
+}

@@ -435,6 +435,48 @@ mod tests {
         );
     }
 
+    /// keymap spec (space-usage): Alt+Shift+Enter resolves to
+    /// select.calculate_all_dir_sizes across default, vanilla-tc, and terminal
+    /// keymaps, while select.clear_dir_sizes ships without a default chord and
+    /// stays in the command registry.
+    #[test]
+    fn alt_shift_enter_resolves_to_calculate_all_dir_sizes_and_clear_is_unbound() {
+        let default = default_keymap().expect("default keymap");
+        assert_eq!(
+            command_id(&resolve_one(&default, "Alt+Shift+Enter")),
+            "select.calculate_all_dir_sizes",
+            "Alt+Shift+Enter must bind select.calculate_all_dir_sizes"
+        );
+
+        let vanilla_overlay = crate::keymap::presets::vanilla_tc_keymap().expect("vanilla-tc");
+        let vanilla = Keymap::layered(&default, &vanilla_overlay);
+        assert_eq!(
+            command_id(&resolve_one(&vanilla, "Alt+Shift+Enter")),
+            "select.calculate_all_dir_sizes",
+            "vanilla-tc must not conflict with Alt+Shift+Enter"
+        );
+
+        let terminal = crate::default_keymap_with_terminal().expect("terminal keymap");
+        assert_eq!(
+            command_id(&resolve_one(&terminal, "Alt+Shift+Enter")),
+            "select.calculate_all_dir_sizes",
+            "terminal variant must not conflict with Alt+Shift+Enter"
+        );
+
+        assert!(
+            !default
+                .bindings()
+                .any(|(_, b)| b.command.as_str() == "select.clear_dir_sizes"),
+            "select.clear_dir_sizes must ship without a default chord"
+        );
+        assert!(
+            crate::phase2a_commands()
+                .iter()
+                .any(|m| m.id.as_str() == "select.clear_dir_sizes"),
+            "select.clear_dir_sizes must remain listed in the command registry"
+        );
+    }
+
     /// keymap spec: Shift+F4 binds file.create (optional editor launch is
     /// controlled by file.create arguments and settings).
     #[test]

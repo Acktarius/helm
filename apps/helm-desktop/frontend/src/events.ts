@@ -82,12 +82,20 @@ export function affectedRecoveryGeneration(event: CoreEvent): number | null {
   return null;
 }
 
+/** The space-usage scan generation, or `null` for other events. */
+export function affectedSpaceUsageGeneration(event: CoreEvent): number | null {
+  if ("SpaceUsageChanged" in event) return event.SpaceUsageChanged.generation;
+  return null;
+}
+
 export interface CoreEventHandlers {
   onListing: (tab: number) => void;
   onJob: (job: number) => void;
   onLocations: (generation: number) => void;
   /** Recovery invalidation; optional until a shell surface consumes it. */
   onRecovery?: (generation: number) => void;
+  /** Space-usage invalidation; carries only a generation address. */
+  onSpaceUsage?: (generation: number) => void;
 }
 
 /**
@@ -135,6 +143,10 @@ export function routeCoreEvent(event: CoreEvent, handlers: CoreEventHandlers): v
     return;
   }
   if ("DiffChanged" in event || "SyncChanged" in event) return;
+  if ("SpaceUsageChanged" in event) {
+    handlers.onSpaceUsage?.(event.SpaceUsageChanged.generation);
+    return;
+  }
   event satisfies never;
 }
 
@@ -194,6 +206,20 @@ export async function onRecoveryChanged(
 ): Promise<UnlistenFn> {
   return listen<CoreEvent>(CHANNEL, (message) => {
     const generation = affectedRecoveryGeneration(message.payload);
+    if (generation !== null) onInvalidated(generation);
+  });
+}
+
+/**
+ * Call `onInvalidated` with the generation address of every space-usage change.
+ * Visible panes re-query their bounded `ListWindow`; a missed event only costs
+ * latency.
+ */
+export async function onSpaceUsageChanged(
+  onInvalidated: (generation: number) => void,
+): Promise<UnlistenFn> {
+  return listen<CoreEvent>(CHANNEL, (message) => {
+    const generation = affectedSpaceUsageGeneration(message.payload);
     if (generation !== null) onInvalidated(generation);
   });
 }
