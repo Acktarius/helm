@@ -409,6 +409,23 @@ try {
   await expect(rightRows).toBeFocused();
   await record("The same dock shortcut and Escape returned focus to the right file list when that pane opened the dock.");
 
+  phase = "insert and recall immediately after switching panes";
+  await leftFile("beta.txt").click();
+  await page.keyboard.press("Control+Enter");
+  await expect(input).toBeFocused();
+  await expect(input).toHaveValue(psQuote("beta.txt"));
+  await input.fill("");
+  await page.keyboard.press("Escape");
+  await expect(leftRows).toBeFocused();
+  await rightFile("alpha.txt").click();
+  await page.keyboard.press("Alt+F8");
+  await expect(history).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(history).toBeHidden();
+  await page.keyboard.press("Escape");
+  await expect(rightRows).toBeFocused();
+  await record("Insert Name and History both followed an immediate pane switch.");
+
   phase = "announce a command that fails without printing";
   await focusDock();
   await send("exit 3");

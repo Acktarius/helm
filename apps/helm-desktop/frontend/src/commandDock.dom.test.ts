@@ -6,9 +6,15 @@ import { CommandDock } from "./CommandDock";
 import { CoreError } from "./coreError";
 import { createCommandDock, type DockScope } from "./commandDockState";
 import { createCommandDockRuns } from "./commandDockRuns";
+import { ChordResolver } from "./keys/resolver";
 import { filenameSearchInput } from "./keys/quickSearchInput";
 import { routeFilenameSearch } from "./keys/filenameSearchRoute";
 import type { CmdlineHistoryWindow, CmdlineRunSummary, Command, Query, QueryResult } from "./generated/api";
+
+const chordQuery = vi.hoisted(() => vi.fn());
+const chordExecute = vi.hoisted(() => vi.fn());
+vi.mock("./api", () => ({ query: chordQuery }));
+vi.mock("./coreCommandGateway", () => ({ execute: chordExecute }));
 
 const left: DockScope = { pane: "left", tab: 1, folder: "/S/tmp" };
 const right: DockScope = { pane: "right", tab: 2, folder: "/C/Users" };
@@ -395,4 +401,61 @@ it("drops a pending dock focus when DOM focus leaves the clicked list", () => {
   if (current(right)) ui.dock.handleEntry("cmdline.focus");
 
   expect(document.activeElement).toBe(toolbar);
+});
+
+it.each([
+  { id: "cmdline.history_open", key: "F8", modifiers: { altKey: true } },
+  { id: "cmdline.recall_previous", key: "ArrowUp", modifiers: { ctrlKey: true } },
+  { id: "cmdline.insert_name", key: "Enter", modifiers: { ctrlKey: true }, inserted: "clicked.txt" },
+  { id: "cmdline.insert_path", key: "F9", modifiers: { altKey: true }, inserted: "/C/Users/clicked.txt" },
+])("5.1 pointer chord $id waits through the clicked row landing", async ({ id, key, modifiers, inserted }) => {
+  const ui = mount();
+  ui.pane.focus();
+  const current = ui.dock.entryGuard();
+  const click = deferred<boolean>();
+  let rightCursor = "previous.txt";
+  chordQuery.mockReset().mockResolvedValue({ ChordResolution: { Command: { id } } });
+  chordExecute.mockReset().mockImplementation(async () => inserted === undefined ? null : {
+    CmdlineInsertText: inserted.replace("clicked.txt", rightCursor),
+  });
+
+  const delivered = new ChordResolver().feed(new KeyboardEvent("keydown", { key, ...modifiers }),
+    async () => await click.promise && current(right)).then(outcome => {
+      if (outcome.kind === "executed" && current(right)) ui.dock.handleEntry(outcome.id, outcome.dockInsert);
+    });
+
+  await settle();
+  const callsBeforeSwitch = chordExecute.mock.calls.length;
+  ui.setScope(right);
+  await settle();
+  const callsBeforeCursor = chordExecute.mock.calls.length;
+  rightCursor = "clicked.txt";
+  click.resolve(true);
+  await delivered;
+  await settle();
+
+  expect([callsBeforeSwitch, callsBeforeCursor]).toEqual([0, 0]);
+  expect(chordExecute).toHaveBeenCalledTimes(1);
+  expect(document.activeElement).toBe(ui.input());
+  if (id === "cmdline.history_open") expect(ui.host.querySelector('[aria-label="Command history"]')).not.toBeNull();
+  if (id === "cmdline.recall_previous") expect(ui.input().value).toBe("cargo test");
+  if (inserted !== undefined) expect(ui.input().value).toBe(inserted);
+});
+
+it.each(["failed click", "another folder", "focus moved"])("5.1 pointer chord skips core execution after %s", async reason => {
+  const ui = mount();
+  ui.pane.focus();
+  const current = ui.dock.entryGuard();
+  const click = deferred<boolean>();
+  chordQuery.mockReset().mockResolvedValue({ ChordResolution: { Command: { id: "cmdline.insert_name" } } });
+  chordExecute.mockReset().mockResolvedValue({ CmdlineInsertText: "wrong.txt" });
+  const result = new ChordResolver().feed(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true }),
+    async () => await click.promise && current(right));
+  await settle();
+
+  ui.setScope(reason === "another folder" ? { ...right, folder: "/other" } : right);
+  if (reason === "focus moved") ui.pane.blur();
+  click.resolve(reason !== "failed click");
+  expect(await result).toEqual({ kind: "ignored" });
+  expect(chordExecute).not.toHaveBeenCalled();
 });
