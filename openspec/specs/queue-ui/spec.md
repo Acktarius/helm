@@ -385,3 +385,12 @@ Desktop shell activation of global Undo SHALL consult core status for every conf
 #### Scenario: Windows trash has an honest recovery path
 - **WHEN** the last action was native Windows trash without an exact restore receipt and the user activates Undo
 - **THEN** the disabled control explains recovery through the Recycle Bin and no reverse job is submitted
+
+### Requirement: Windows paths use conventional display names
+
+Desktop labels and embedded issue messages SHALL display extended drive and UNC paths using ordinary Windows spelling. The operation SHALL retain its original path identity.
+
+#### Scenario: Inspect a Windows operation issue
+
+- **WHEN** the issue contains an extended drive or UNC path
+- **THEN** the user reads a drive-letter path or a double-backslash server and share path

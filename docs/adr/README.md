@@ -163,3 +163,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0157 | Capability-gated attribute mutation and atomic streaming split/combine | Accepted | 2026-12-02 |
 | [0158](0158-match-pane-chrome-to-the-listing-source.md) | Match pane chrome to the listing source before publishing | Accepted | 2026-12-02 |
 | [0159](0159-multi-rename-reads-image-metadata-lazily-from-a-bounded-header.md) | Multi-rename reads image metadata lazily from a bounded header | Accepted | 2026-12-02 |
+| [0160](0160-let-windows-request-consent-for-recycling.md) | Let Windows request consent for recycling | Accepted | 2026-12-02 |

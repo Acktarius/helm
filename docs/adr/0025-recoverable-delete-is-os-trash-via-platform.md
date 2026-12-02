@@ -1,6 +1,6 @@
 # 0025. Recoverable delete is OS trash via platform; never VFS delete
 
-- **Status**: Accepted — **partially superseded by ADR-0029** for `to_os_path` Unsupported only
+- **Status**: Accepted — **partially superseded by ADR-0029** for `to_os_path` Unsupported and [ADR-0160](0160-let-windows-request-consent-for-recycling.md) for Windows recycling and refusal guidance
 - **Date**: 2026-07-31
 - **Area**: helm-platform / helm-ops / commands
 - **Related**: openspec/changes/archive/2026-07-31-phase-3c-os-trash/, ADR-0020, ADR-0021, ADR-0029, openspec/specs/os-trash/spec.md, openspec/specs/operation-engine/spec.md

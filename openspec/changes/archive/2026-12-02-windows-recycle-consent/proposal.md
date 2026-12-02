@@ -9,3 +9,7 @@ Let Windows ask for consent during recycling. Record the outcome of each selecte
 ## Impact
 
 Affects the Windows trash backend used by desktop, TUI and CLI, the operation failure message, and path formatting in the desktop, terminal and CLI error displays.
+
+## Decision record
+
+[ADR-0160](../../../../docs/adr/0160-let-windows-request-consent-for-recycling.md) records the Windows recycle and consent policy.
