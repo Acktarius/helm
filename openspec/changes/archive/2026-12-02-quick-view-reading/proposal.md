@@ -9,3 +9,7 @@ Improve Markdown and table readability, combine document controls, and let deskt
 ## Impact
 
 Desktop presentation, shared F3 document navigation, and the user guide.
+
+## Decision record
+
+No ADR — non-architectural change
