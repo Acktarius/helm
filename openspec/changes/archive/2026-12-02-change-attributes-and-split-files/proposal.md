@@ -32,3 +32,7 @@ Total Commander's Files menu provides two long-standing system-administration ut
 - `crates/helm-core` & `crates/helm-api`: `file.change_attributes`, `file.split`, `file.combine`, registry & API snapshots.
 - `apps/helm-cli`, `apps/helm-desktop`, `apps/helm-tui`: CLI commands and Change Attributes / Split / Combine dialogs.
 - Docs: update `docs/user-guide.md` and `docs/tc-migration.md`.
+
+## Decision record
+
+This change is recorded as ADR-0156 (docs/adr/0156-capability-gated-attribute-mutation-and-atomic-split-combine.md).

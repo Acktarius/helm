@@ -477,3 +477,10 @@ An explicit rename SHALL retain its pre-mutation object identity and a successfu
 #### Scenario: Failed create does not launch the editor
 - **WHEN** `file.create` runs with `open_in_editor = true` against an already existing filename
 - **THEN** the create job fails with a conflict error and the platform editor port is not invoked
+
+### Requirement: ChangeAttributes, SplitFile, and CombineFiles are first-class engine jobs
+The operation engine SHALL execute `JobRequest::ChangeAttributes`, `JobRequest::SplitFile`, and `JobRequest::CombineFiles` with standard lifecycle, progress, pause/resume/cancel, and `ConflictPolicy` semantics. `ChangeAttributes` SHALL record a concise unavailable-undo barrier upon completion; `SplitFile` and `CombineFiles` SHALL produce undo receipts for newly created outputs on providers with strong undo proofs.
+
+#### Scenario: SplitFile completion is undoable on a proof-capable local provider
+- **WHEN** `SplitFile` creates three part files on a local NTFS/Linux directory and `file.undo` runs
+- **THEN** the created part files are removed while the original source file remains untouched
