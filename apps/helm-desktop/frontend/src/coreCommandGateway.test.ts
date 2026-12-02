@@ -577,3 +577,16 @@ it("refuses to apply the same digest after another scan replaces its session", a
   await gateway.applyReviewedSync(session, digest);
   expect(sent.at(-1)).toEqual({ Execute: { id: "sync.apply", args: { plan_digest: digest } } });
 });
+it("validates the confirmed dock folder after earlier queued changes", async () => {
+  const core = new RedirectingWorkspace();
+  const gateway = new CoreCommandGateway(core.send, async request => {
+    expect(request).toBe("Workspace");
+    return { Workspace: core.workspace() };
+  });
+  const scope = { pane: "left" as const, tab: 12, folder: "/left/current/child" };
+  const submit = { CmdlineSubmit: { pane: scope.pane, line: "rm -rf build", confirmed: true } };
+  const navigation = gateway.execute("nav.parent");
+  await expect(gateway.dispatchDock(scope, submit, () => true)).rejects.toThrow("The active folder changed");
+  await navigation;
+  expect(core.trace).toEqual(["nav.parent:null"]);
+});

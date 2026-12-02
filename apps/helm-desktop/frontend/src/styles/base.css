@@ -51,6 +51,10 @@ body {
   height: 100%;
 }
 
+.app:has(> .command-dock) {
+  grid-template-rows: auto 1fr auto auto auto auto;
+}
+
 /* ---- the two panes ---- */
 
 .panes {

@@ -1,0 +1,188 @@
+.command-dock {
+  position: relative;
+  min-width: 0;
+  color: var(--text-primary);
+  background: var(--surface-chrome);
+  font-size: var(--text-chrome);
+}
+
+.command-dock__row {
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  height: 30px;
+  min-width: 0;
+  gap: var(--space-2);
+  padding-inline: var(--space-3);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.command-dock__prompt {
+  display: flex;
+  min-width: 0;
+  max-width: 24%;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  white-space: nowrap;
+}
+
+.command-dock__prompt > :first-child,
+.command-dock__prompt > :last-child,
+.command-dock__running,
+.command-dock__run-header strong,
+.command-dock__run-folder,
+.command-dock__choices code {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.command-dock__prompt > :last-child { flex-shrink: 0; max-width: 55%; }
+.command-dock__prompt > :last-child:empty { display: none; }
+
+.command-dock__row input,
+.command-dock select {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-base);
+  color: var(--text-primary);
+  font: inherit;
+}
+
+.command-dock__row input {
+  flex: 1 1 12rem;
+  min-width: 5rem;
+  height: 25px;
+  box-sizing: border-box;
+  padding-inline: var(--space-2);
+  font-family: var(--font-mono);
+}
+
+.command-dock button {
+  min-height: 24px;
+  padding: 0 var(--space-2);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.command-dock button:hover,
+.command-dock button[aria-expanded="true"],
+.command-dock .command-dock__candidate--active {
+  background: var(--surface-hover);
+}
+
+.command-dock :is(button, input, select, [tabindex]):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.command-dock button:disabled,
+.command-dock button[aria-disabled="true"] {
+  color: var(--text-secondary);
+  cursor: default;
+}
+
+.command-dock__mode {
+  flex: 0 0 auto;
+  max-width: 13rem;
+  overflow: hidden;
+  padding: 1px var(--space-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-raised);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.command-dock__mode:empty { display: none; }
+.command-dock__running { max-width: 20%; font-family: var(--font-mono); }
+.command-dock__elapsed { flex: 0 0 auto; font-variant-numeric: tabular-nums; }
+
+.command-dock__float {
+  position: absolute;
+  z-index: 20;
+  inset-inline: var(--space-3);
+  bottom: calc(100% + var(--space-1));
+  display: grid;
+  gap: var(--space-1);
+  pointer-events: none;
+}
+
+.command-dock__overlay,
+.command-dock__notice {
+  width: min(100%, 48rem);
+  box-sizing: border-box;
+  margin-inline-start: auto;
+  padding: var(--space-2);
+  border-radius: var(--radius-md);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-dialog);
+  pointer-events: auto;
+}
+
+.command-dock__overlay {
+  max-height: min(45vh, 23rem);
+  overflow: auto;
+}
+
+.command-dock__notice {
+  overflow-wrap: anywhere;
+  color: var(--danger);
+}
+
+.command-dock__overlay p { margin: var(--space-1) var(--space-2); }
+.command-dock__warning, .command-dock__lines [data-stream="stderr"] { color: var(--danger); }
+
+.command-dock__choices {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.command-dock__choices li,
+.command-dock__choices button,
+.command-dock__run-header,
+.command-dock__actions {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: var(--space-2);
+}
+
+.command-dock__choices button:first-child { flex: 1; text-align: left; min-height: 28px; }
+.command-dock__choices span { flex: none; color: var(--text-secondary); font-size: var(--text-xs); }
+.command-dock__choices code,
+.command-dock__run-header strong { flex: 1; font-family: var(--font-mono); }
+.command-dock__run-folder { color: var(--text-secondary); margin-bottom: var(--space-2); }
+.command-dock__drawer select { max-width: 75%; }
+
+.command-dock__lines {
+  max-height: min(24vh, 14rem);
+  min-height: 2rem;
+  overflow: auto;
+  padding: var(--space-2);
+  margin-block: var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunken);
+  font-family: var(--font-mono);
+  line-height: 1.4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.command-dock__actions { justify-content: flex-end; }
+
+.command-dock__sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}

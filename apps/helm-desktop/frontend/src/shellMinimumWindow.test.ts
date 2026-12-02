@@ -72,7 +72,10 @@ describe("the desktop window cannot be resized below what the shell can render",
     // with the activity term fixed but path strip, column header and status
     // bar still carrying the mock's values. A window that only fits chrome is
     // not a file manager, so the floor also has to buy some rows.
-    const CHROME_PX = 230;
+    const DOCK_PX = 30;
+    const dockCss = readFileSync(new URL("./styles/commandDock.css", import.meta.url), "utf8");
+    expect(dockCss.match(/\.command-dock__row\s*\{[^}]*?\bheight:\s*(\d+)px/)?.[1]).toBe(String(DOCK_PX));
+    const CHROME_PX = 230 + DOCK_PX;
     const ROW_PX = 27; // --row-height at the default density
     const USABLE_ROWS = 8;
     expect(mainWindow!.minHeight as number).toBeGreaterThanOrEqual(CHROME_PX + ROW_PX * USABLE_ROWS);

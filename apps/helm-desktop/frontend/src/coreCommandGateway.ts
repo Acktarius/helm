@@ -2,6 +2,7 @@ import type { Command, FileDestination, FolderOpenContext, HotlistGoArgs, PaneSi
 import { sendCoreCommand } from "./coreCommandBridge";
 import { trackStarting } from "./queue/starting";
 import { query as queryCore } from "./api";
+import { dockScope, sameDockScope, type DockScope } from "./commandDockScope";
 import { TransferRequests, type TransferQuery } from "./transferRequest";
 
 export type CommandSender = (command: Command) => Promise<QueryResult | null>;
@@ -78,6 +79,18 @@ export class CoreCommandGateway {
       return this.send(command);
     }
     return this.#enqueue((raw) => raw(command));
+  }
+
+  /** Validate a dock intent in the same queue turn as its mutation. */
+  dispatchDock(scope: DockScope, command: Command, current: () => boolean): Promise<QueryResult | null> {
+    return this.#enqueue(async raw => {
+      if (!current()) return null;
+      const snapshot = await this.read("Workspace");
+      if (!("Workspace" in snapshot) || !sameDockScope(scope, dockScope(snapshot.Workspace))) {
+        throw new Error("The active folder changed. Review the command and try again.");
+      }
+      return current() ? raw(command) : null;
+    });
   }
 
   /** Keep a favorite replacement's new binding and old reset in one queue turn. */

@@ -49,6 +49,12 @@ export function onComparisonChanged(
   });
 }
 
+export function onCmdlineRunUpdated(callback: (run: number, generation: number) => void): Promise<UnlistenFn> {
+  return listen<CoreEvent>(CHANNEL, ({ payload }) => {
+    if ("CmdlineRunUpdated" in payload) callback(payload.CmdlineRunUpdated.run, payload.CmdlineRunUpdated.generation);
+  });
+}
+
 export function affectedTab(event: CoreEvent): number | null {
   if ("ListingUpdated" in event) return event.ListingUpdated.tab;
   if ("ListingInvalidated" in event) return event.ListingInvalidated.tab;

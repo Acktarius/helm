@@ -296,6 +296,12 @@ import { QueueConflictCard } from "./queue/QueueConflictCard";
 import { conflictQuestionOpen } from "./queue/conflict";
 import { suppressUnavailableUndo } from "./queue/activityRow";
 import { JobPanel } from "./queue/JobPanel";
+import { CommandDock, isCommandDockChord } from "./CommandDock";
+import { createCommandDock, errorText, isDockEntry } from "./commandDockState";
+import { createCommandDockRuns } from "./commandDockRuns";
+import { dockScope } from "./commandDockScope";
+import { onCmdlineRunUpdated } from "./events";
+import "./styles/commandDock.css";
 import { ActivityRow } from "./queue/ActivityRow.tsx";
 import { TransferDetails } from "./queue/TransferDetails.tsx";
 import { createQueueStore } from "./queue/store";
@@ -858,6 +864,7 @@ interface AppProps {
   initialPaneSplitPercent: number;
   /** Whether that snapshot says the function-key bar starts hidden. */
   initialFnBarHidden: boolean;
+  initialCommandDock: boolean;
   /** Listing column widths from that snapshot; `null` keeps the stylesheet defaults (UX-23). */
   initialColumnWidths: ColumnWidths | null;
 }
@@ -904,6 +911,7 @@ function App(props: AppProps) {
   // when the Settings toggle writes it; its buttons are a projection of the
   // command registry, loaded once and refreshed after in-app keymap editing.
   const [fnBarHidden, setFnBarHidden] = createSignal(props.initialFnBarHidden);
+  const [dockEnabled, setDockEnabled] = createSignal(props.initialCommandDock);
   const [fnBarCommands, { refetch: refetchCommands }] = createResource(() =>
     loadPaletteCommands(""),
   );
@@ -915,9 +923,12 @@ function App(props: AppProps) {
   // this captured scope first, so a moved pane refuses instead of creating
   // somewhere else. Null for prompts opened any other way.
   let folderNamePrompt: { id: string; token: number } | null = null;
-  const refreshFnBarHidden = async () => {
+  const refreshShellSettings = async () => {
     try {
-      setFnBarHidden(fnBarHiddenFromSettings(await loadSettingsSnapshot()));
+      const settings = await loadSettingsSnapshot();
+      setFnBarHidden(fnBarHiddenFromSettings(settings));
+      setDockEnabled(settings.ui.command_dock ?? true);
+      dock.refreshState(value => value + 1);
     } catch {
       // A settings read failure leaves the last-known visibility in place —
       // the statusbar config-diagnostics line already reports the store fault.
@@ -1124,6 +1135,42 @@ function App(props: AppProps) {
   // exclusive with each other and with the name prompt / intro for chord
   // feeding (`shouldSuppressChords`).
   const [paletteOpen, setPaletteOpen] = createSignal(false);
+  const [paletteQuery, setPaletteQuery] = createSignal("");
+  const dock = createCommandDock({
+    scope: () => {
+      const current = workspace.error == null ? workspace() : undefined;
+      return current ? dockScope(current) : undefined;
+    },
+    visible: dockEnabled, query, dispatch,
+    dispatchInScope: (scope, command, current) => coreCommands.dispatchDock(scope, command, current),
+    openPalette: text => {
+      setPaletteQuery(text);
+      setPaletteOpen(true);
+    },
+    focusPane: () => focusPaneRows(resolveActiveSide()),
+    refreshWorkspace: () => void refetch(),
+    onRunStarted: () => void dockRuns.refresh(),
+  });
+  const dockRuns = createCommandDockRuns({
+    query, dispatch, scope: dock.scope, visible: dock.visible,
+    onError: dock.setMessage,
+    openTerminal: scope => coreCommands.dispatchDock(scope,
+      { Execute: { id: "shell.open_terminal" } }, () => dock.scope() === scope),
+  });
+  onMount(() => {
+    const listener = onCmdlineRunUpdated(dockRuns.onRunUpdated);
+    void listener.then(() => dockRuns.refresh()).catch(error => dock.setMessage(errorText(error)));
+    onCleanup(() => { void listener.then(unlisten => unlisten()).catch(() => undefined); });
+  });
+
+  async function activateDockEntry(id: string) {
+    const current = dock.entryGuard();
+    try {
+      const result = await execute(id);
+      if (!current() || shouldSuppressChords(overlayChordState())) return;
+      dock.handleEntry(id, result && "CmdlineInsertText" in result ? result.CmdlineInsertText : undefined);
+    } catch (error) { setMessage(errorText(error)); }
+  }
   const [helpOpen, setHelpOpen] = createSignal(false);
   const [hotlistOpen, setHotlistOpen] = createSignal(false);
   const [hotlistCapture, setHotlistCapture] = createSignal<Promise<FolderOpenContext>>();
@@ -4488,7 +4535,7 @@ function App(props: AppProps) {
 
   function openShellOverlayFor(id: string, pane?: ExecutedPane, pickerArgs?: HotlistGoArgs, comparisonArgs?: Record<string, unknown>) {
     routeExecutedShellOverlay(id, (target) => {
-      if (target === "palette") setPaletteOpen(true);
+      if (target === "palette") { setPaletteQuery(""); setPaletteOpen(true); }
       else if (target === "history") setHistoryOpen(true);
       else if (target === "favorites-quick-menu") openFavoritesQuickMenu(undefined, "first", pane);
       else if (target === "hotlist") {
@@ -4656,7 +4703,7 @@ function App(props: AppProps) {
       setSettingsOpen(false);
       setSettingsEntrySection(undefined);
       setKeymapTargetCommandId(null);
-      void refreshFnBarHidden();
+      void refreshShellSettings();
     },
     restoreOrigin: () => {
       setHelpHandoffOpen(false);
@@ -4845,6 +4892,7 @@ function App(props: AppProps) {
 
   async function activateShellCommand(id: string) {
     setMessage(null);
+    if (isDockEntry(id)) { await activateDockEntry(id); return; }
     if (await captureShellAction()(id)) return;
     await activateAtResolvedPane(id);
   }
@@ -5397,6 +5445,7 @@ function App(props: AppProps) {
     // to core and answered "this action requires a file route" (NW3). A key
     // pressed on a button or field keeps its own meaning.
     const keyTarget = event.target;
+    const dockEntryCurrent = dock.entryGuard();
     if (
       activeCatalogueRouteKind() != null &&
       !shouldSuppressChords(overlayChordState()) &&
@@ -5424,15 +5473,20 @@ function App(props: AppProps) {
       overlays: overlayChordState,
       activeTab: activeTabId,
       gate: confirmDeleteGate,
-      feed: (keyEvent) => routeFilenameSearch(candidate, searchTarget, {
-        feed: () => resolver.feed(keyEvent),
-        executed: pane => ({ kind: "executed", id: "cursor.quick_search", pane }),
-        current: () => list === document.activeElement && list?.dataset.sourceId === String(searchTarget?.source_id) && list?.dataset.tab === String(searchTarget?.tab) && !shouldSuppressChords(overlayChordState()),
-        execute: args => execute("cursor.quick_search", args),
-      }),
+      feed: (keyEvent) => {
+        if (document.activeElement?.id === "command-dock-input" && keyEvent.target !== document.activeElement) {
+          return Promise.resolve({ kind: "ignored" });
+        }
+        return routeFilenameSearch(candidate, searchTarget, {
+          feed: () => resolver.feed(keyEvent),
+          executed: pane => ({ kind: "executed", id: "cursor.quick_search", pane }),
+          current: () => list === document.activeElement && list?.dataset.sourceId === String(searchTarget?.source_id) && list?.dataset.tab === String(searchTarget?.tab) && !shouldSuppressChords(overlayChordState()),
+          execute: args => execute("cursor.quick_search", args),
+        });
+      },
       confirmationReason: () => resolver.lastConfirmationReason,
       allowEditableTarget: (keyEvent) =>
-        quickViewEnabled() && isQuickViewEditableShortcut(keyEvent),
+        quickViewEnabled() && isQuickViewEditableShortcut(keyEvent) || isCommandDockChord(keyEvent),
       routeLocalShortcut: (keyEvent) =>
         quickViewEnabled() &&
         quickViewController != null &&
@@ -5440,7 +5494,12 @@ function App(props: AppProps) {
       isQuickViewPreviewFocused: (keyEvent) => isQuickViewPreviewFocusTarget(keyEvent.target),
       restoreQuickViewFocus: () => focusPaneRows(resolveActiveSide()),
       setPending,
-      onExecuted: (id, pane, _rows, folderOpen, comparisonArgs) => {
+      onExecuted: (id, pane, _rows, folderOpen, comparisonArgs, dockInsert) => {
+        if (isDockEntry(id)) {
+          if (dockEntryCurrent() &&
+              !shouldSuppressChords(overlayChordState())) dock.handleEntry(id, dockInsert);
+          return;
+        }
         if (!folderOpen) { handleExecutedCommand(id, pane, { comparisonArgs }); return; }
         setFavoriteChordFailure(undefined);
         handleExecutedCommand(id, pane, { refresh: false });
@@ -6159,6 +6218,7 @@ function App(props: AppProps) {
       </Show>
       <Show when={paletteOpen()}>
         <PaletteOverlay
+          initialQuery={paletteQuery()}
           onConfirm={(id) => {
             setPaletteOpen(false);
             void activateShellCommand(id);
@@ -6297,7 +6357,7 @@ function App(props: AppProps) {
             setSettingsEntrySection(undefined);
             setKeymapTargetCommandId(null);
             // The General section may have toggled fn_bar_hidden — reflect it live.
-            void refreshFnBarHidden();
+            void refreshShellSettings();
             void loadAndApplyTheme();
             // Done ends a contextual visit: the workspace, not Help, is what
             // the user asked to get back to.
@@ -6525,6 +6585,7 @@ function App(props: AppProps) {
           void queue.openDetails(jobId);
         }}
       />
+      <CommandDock dock={dock} runs={dockRuns} openHistory={() => void activateDockEntry("cmdline.history_open")} />
       {/* UX-20: the status line is part of the activity area, not a band of
           its own. It sits directly under the activity row and collapses
           entirely while it has nothing to say (`.statusbar` in base.css), so
@@ -6729,6 +6790,7 @@ void Promise.all([loadAndApplyTheme(), enableInstrumentationForAutorun()]).then(
           initialShowIntro={settings != null && shouldShowIntro(settings)}
           initialPaneSplitPercent={paneSplitFromSettings(settings)}
           initialFnBarHidden={fnBarHiddenFromSettings(settings)}
+          initialCommandDock={settings?.ui.command_dock ?? true}
           initialColumnWidths={columnWidthsFromSettings(settings)}
         />
       </ErrorBoundary>

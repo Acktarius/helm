@@ -89,7 +89,7 @@ interface HeldResolution {
 export type FeedOutcome =
   | { kind: "ignored" }
   | { kind: "pending"; sequence: readonly string[] }
-  | { kind: "executed"; id: string; pane?: ExecutedPane; rows?: number; folderOpen?: FolderOpenResult; comparisonArgs?: Record<string, unknown> }
+  | { kind: "executed"; id: string; pane?: ExecutedPane; rows?: number; folderOpen?: FolderOpenResult; comparisonArgs?: Record<string, unknown>; dockInsert?: string }
   /** mkdir / create — collect a name in the UI dialog before Execute. */
   | { kind: "needsName"; id: string }
   /**
@@ -567,6 +567,7 @@ export class ChordResolver {
         ...(pane === undefined ? {} : { pane }),
         ...(rows === undefined ? {} : { rows }),
         ...(folderOpen ? { folderOpen } : {}),
+        ...(response && "CmdlineInsertText" in response ? { dockInsert: response.CmdlineInsertText } : {}),
         ...((id === "compare.files" || id === "sync.start") && isRecord(args) ? { comparisonArgs: args } : {}),
       };
     } catch (err) {

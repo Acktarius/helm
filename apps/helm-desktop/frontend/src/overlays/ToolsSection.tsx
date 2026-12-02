@@ -20,7 +20,7 @@ import type {
   EditorValidationSnapshot,
   ViewerDefaultMode,
 } from "../generated/api";
-import { clampChoiceIndex, segmentedKeyAction, type SettingChoiceController } from "./setting-controls";
+import { clampChoiceIndex, segmentedKeyAction, SettingTextController, updateSettings, type SettingChoiceController } from "./setting-controls";
 import {
   createEditorController,
   createF3WrapController,
@@ -74,6 +74,12 @@ export function ToolsSection() {
   const [wrapQuickView, setWrapQuickView] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [loaded, setLoaded] = createSignal(false);
+  const [shellDraft, setShellDraft] = createSignal("");
+  const [shellStored, setShellStored] = createSignal("");
+  const shell = new SettingTextController(
+    async value => (await updateSettings({ shell: value.trim() })).tools.shell ?? "",
+    { onDraftChange: setShellDraft, onStoredChange: setShellStored, onError: setError },
+  );
 
   let validationTimer: ReturnType<typeof setTimeout> | null = null;
   let validationRequestId = 0;
@@ -140,6 +146,7 @@ export function ToolsSection() {
     loadToolsSettings()
       .then((settings) => {
         editor.initialize(settings.editor);
+        shell.initialize(settings.shell);
         setEditorRules(settings.editorRules);
         openCreatedInEditor.initialize(settings.openCreatedFileInEditor);
         viewer.initialize(settings.viewerMode);
@@ -226,7 +233,7 @@ export function ToolsSection() {
   return (
     <>
       <h3 class="settings-overlay__panel-title">Tools</h3>
-      <p class="settings-overlay__panel-copy">How Helm opens files for editing and viewing.</p>
+      <p class="settings-overlay__panel-copy">Configure the shell, external editor and built-in viewer.</p>
       <Show when={loaded()} fallback={<p class="shell-overlay__loading">Loading…</p>}>
         <div class="appearance-group__head">
           <p class="appearance-group__label">Editor (F4)</p>
@@ -470,6 +477,22 @@ export function ToolsSection() {
 
         <hr class="settings-overlay__divider" />
 
+        <div class="appearance-group__head">
+          <p class="appearance-group__label">Command dock</p>
+        </div>
+        <form onSubmit={event => { event.preventDefault(); void shell.submit(); }}>
+          <label class="appearance-choice__label" for="tools-shell">Shell</label>
+          <p class="appearance-choice__help" id="tools-shell-help">Leave empty to use HELM_SHELL or the platform default.</p>
+          <div class="settings-editor__field">
+            <input id="tools-shell" class="shell-overlay__filter" type="text" autocomplete="off" spellcheck={false}
+              data-testid="tools-shell" aria-describedby="tools-shell-help" placeholder="Automatic"
+              value={shellDraft()} onInput={event => shell.setDraft(event.currentTarget.value)} />
+            <button type="submit" class="shell-overlay__action" data-testid="tools-shell-save"
+              disabled={shellDraft() === shellStored()}>Save shell</button>
+          </div>
+        </form>
+
+        <hr class="settings-overlay__divider" />
         <div class="appearance-group__head">
           <p class="appearance-group__label">Viewer</p>
         </div>

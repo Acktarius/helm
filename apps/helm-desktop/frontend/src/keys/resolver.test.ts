@@ -1388,3 +1388,13 @@ it("opens comparison with binding options but refuses a direct sync approval cho
   expect(await resolver.feed(press("a", { altKey: true }))).toMatchObject({ kind: "failed" });
   expect(executeMock).toHaveBeenCalledTimes(1);
 });
+it("keeps core-quoted command dock inserts in the resolved shortcut receipt", async () => {
+  const resolver = new ChordResolver();
+  const inserted = "'O''Brien notes.txt'";
+  resolves({ Command: { id: "cmdline.insert_name", args: {} } });
+  executeMock.mockResolvedValueOnce({ CmdlineInsertText: inserted });
+  expect(await resolver.feed(press("Enter", { ctrlKey: true }))).toEqual({
+    kind: "executed", id: "cmdline.insert_name", dockInsert: inserted,
+  });
+  expect(executeMock).toHaveBeenCalledWith("cmdline.insert_name", {}, "Ctrl+Enter");
+});

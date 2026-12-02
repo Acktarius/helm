@@ -85,7 +85,7 @@ export interface KeyboardRouteDeps {
   /** Return DOM focus to the active pane rows — the focused preview's Esc/Tab exit. */
   restoreQuickViewFocus?: () => void;
   setPending: (sequence: readonly string[]) => void;
-  onExecuted: (id: string, pane?: ExecutedPane, rows?: number, folderOpen?: FolderOpenResult, comparisonArgs?: Record<string, unknown>) => void;
+  onExecuted: (id: string, pane?: ExecutedPane, rows?: number, folderOpen?: FolderOpenResult, comparisonArgs?: Record<string, unknown>, dockInsert?: string) => void;
   onNeedsName: (id: string) => void;
   /** `file.rename` — open the row's inline editor (captured identity). */
   onNeedsRename: (id: string) => void;
@@ -247,6 +247,7 @@ async function feedAndAct(
       deps.gate.noteExecution();
       if (outcome.folderOpen) deps.onExecuted(outcome.id, outcome.pane, outcome.rows, outcome.folderOpen);
       else if (outcome.comparisonArgs) deps.onExecuted(outcome.id, outcome.pane, outcome.rows, undefined, outcome.comparisonArgs);
+      else if (outcome.dockInsert !== undefined) deps.onExecuted(outcome.id, outcome.pane, outcome.rows, undefined, undefined, outcome.dockInsert);
       else deps.onExecuted(outcome.id, outcome.pane, outcome.rows);
       break;
     case "needsRelocation":

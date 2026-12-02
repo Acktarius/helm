@@ -79,6 +79,7 @@ describe("loadToolsSettings", () => {
     expect(queryMock).toHaveBeenCalledWith("Settings");
     expect(loaded).toEqual({
       editor: "nvim",
+      shell: "",
       editorRules: [],
       openCreatedFileInEditor: false,
       viewerMode: "hex",
