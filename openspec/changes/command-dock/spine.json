@@ -9,7 +9,7 @@
       "writes": "CmdlineRuns table (run state + output ring), CmdlineRunUpdated events, ListingUpdated for the originating tab, files the user's command creates",
       "reads": "active pane tab path via VfsProvider::to_os_path, [tools] shell / HELM_SHELL",
       "uiConsumer": "Desktop dock row + run drawer; TUI dock + output view; helm-cli run stdout/stderr/exit code",
-      "evidence": "e2e.json steps cli-run-exit-code, cli-run-creates-file, desktop-dock-run (forge e2e run)"
+      "evidence": "e2e.json steps cli-run-exit-code, cli-run-creates-file, desktop-dock-native (forge e2e run)"
     },
     {
       "capability": "command-dock: navigate lines (cd / drive) through the VFS",
@@ -18,7 +18,7 @@
       "writes": "active tab path / tab history of the originating pane",
       "reads": "VFS listing for target existence",
       "uiConsumer": "Desktop/TUI pane path + dock prompt; helm-cli run prints new path",
-      "evidence": "e2e.json steps cli-run-cd, desktop-dock-cd (forge e2e run)"
+      "evidence": "e2e.json steps cli-run-cd, desktop-dock-native (forge e2e run)"
     },
     {
       "capability": "command-dock: history store + completion",
@@ -27,7 +27,7 @@
       "writes": "cmdline_history.json beside settings.toml",
       "reads": "pane listing window (completion), history file",
       "uiConsumer": "Desktop history popover + Tab completion; TUI history walk",
-      "evidence": "e2e.json step cli-history-recorded (helm-cli run twice, then a history query via workspace session)"
+      "evidence": "e2e.json step cli-history-recorded (two public runs and one private run, then a folder-ranked workspace query)"
     },
     {
       "capability": "command-dock: destructive confirmation gate",

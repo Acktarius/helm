@@ -10,7 +10,7 @@ no exit status, and the history ignores which folder a command ran in. The
 
 ## What Changes
 
-- New **Command Dock**: one slim row above the activity row and the F-key bar
+- New **Command Dock**: one slim row between the activity row and the F-key bar
   (desktop) or above the footer (TUI). It shows the active pane's folder as the
   prompt and keeps an unfinished line per tab.
 - **Enter** runs the line through the resolved shell in the active pane's
