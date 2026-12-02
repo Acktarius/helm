@@ -42,6 +42,10 @@ pub enum UiMode {
         draft: String,
         committed: String,
     },
+    /// One-line shell draft editor for the addressed file tab.
+    CommandDock,
+    /// Full-screen window into one captured shell run.
+    CommandOutput,
     /// Full-screen bounded job queue, opened by resolved `queue.panel_open`.
     Jobs {
         selected: Option<JobId>,

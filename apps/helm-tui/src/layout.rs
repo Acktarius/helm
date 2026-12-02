@@ -30,6 +30,7 @@ pub(crate) struct ShellLayout {
     pub content: ShellContent,
     pub quick_filter: Rect,
     pub progress: Rect,
+    pub dock: Rect,
     pub status: Rect,
 }
 
@@ -221,17 +222,29 @@ pub(crate) fn calculate_activity_layout(
     surface: ShellSurface,
     activity_rows: u16,
 ) -> ShellLayout {
+    calculate_dock_layout(area, surface, activity_rows, false)
+}
+
+pub(crate) fn calculate_dock_layout(
+    area: Rect,
+    surface: ShellSurface,
+    activity_rows: u16,
+    show_dock: bool,
+) -> ShellLayout {
     let activity_rows = activity_rows.clamp(1, 2);
-    let shell_rows = match surface {
-        ShellSurface::Browse(_) => activity_rows + 1,
-        ShellSurface::Jobs => activity_rows + 2,
-    };
+    let dock_rows = u16::from(show_dock);
+    let shell_rows = dock_rows
+        + match surface {
+            ShellSurface::Browse(_) => activity_rows + 1,
+            ShellSurface::Jobs => activity_rows + 2,
+        };
     let content_height = area.height.saturating_sub(shell_rows);
     if area.width < USEFUL_PANE_MIN_WIDTH || area.height < 6 {
         return ShellLayout {
             content: ShellContent::Minimum { area },
             quick_filter: Rect::default(),
             progress: Rect::default(),
+            dock: Rect::default(),
             status: Rect::default(),
         };
     }
@@ -241,10 +254,11 @@ pub(crate) fn calculate_activity_layout(
         area.x,
         content_area.bottom(),
         area.width,
-        shell_rows - activity_rows - 1,
+        shell_rows - dock_rows - activity_rows - 1,
     );
     let progress = Rect::new(area.x, quick_filter.bottom(), area.width, activity_rows);
-    let status = Rect::new(area.x, progress.bottom(), area.width, 1);
+    let dock = Rect::new(area.x, progress.bottom(), area.width, dock_rows);
+    let status = Rect::new(area.x, dock.bottom(), area.width, 1);
     let content = match surface {
         ShellSurface::Jobs => ShellContent::Jobs { area: content_area },
         ShellSurface::Browse(active) if area.width < DUAL_PANE_MIN_WIDTH => ShellContent::Single {
@@ -269,6 +283,7 @@ pub(crate) fn calculate_activity_layout(
         content,
         quick_filter,
         progress,
+        dock,
         status,
     }
 }

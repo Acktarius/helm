@@ -29,7 +29,7 @@
 
 ## 6. TUI
 
-- [ ] 6.1 Add the TUI dock row above the footer (prompt, per-tab draft, chip, Ctrl+O focus, Enter submit with two-step confirm, Esc keeping the draft), a bounded full-screen output view that re-queries on run events, and suspend-and-restore for interactive runs. Verify with `cargo test -p helm-tui` unit tests and a real-binary PTY test: Ctrl+O, typing a line that prints `hello`, Enter, then asserting the output view and that Esc restores the pane.
+- [x] 6.1 Add the TUI dock row above the footer (prompt, per-tab draft, chip, Ctrl+O focus, Enter submit with two-step confirm, Esc keeping the draft), a bounded full-screen output view that re-queries on run events, and suspend-and-restore for interactive runs. Verify with `cargo test -p helm-tui` unit tests and a real-binary PTY test: Ctrl+O, typing a line that prints `hello`, Enter, then asserting the output view and that Esc restores the pane.
 
 ## 7. Docs and product loop
 

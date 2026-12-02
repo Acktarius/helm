@@ -6,6 +6,12 @@ mod filename_search;
 #[path = "comparison.rs"]
 mod comparison;
 
+#[path = "command_dock.rs"]
+mod command_dock;
+#[cfg(test)]
+#[path = "command_dock_tests.rs"]
+mod command_dock_tests;
+
 use helm_api::{
     ApiError, ChordResolution, Command, ConflictDecision, EnumerationPhase, Event as ApiEvent,
     FileOutcomeWindow, JobErrorWindow, JobId, JobInfo, JobState, Observation, PaneSide, Query,
@@ -30,9 +36,9 @@ use crate::favorites::{
 };
 use crate::find_controls::{CriteriaField, FindControls, FindPage, PreviewRequest};
 use crate::layout::{
-    calculate_activity_layout, calculate_layout, calculate_pane_layout, calculate_search_layout,
-    calculate_viewer_activity_layout, calculate_viewer_layout, job_detail_areas, ShellContent,
-    ShellLayout, ShellSurface, ViewerContent, ViewerSurface,
+    calculate_activity_layout, calculate_dock_layout, calculate_layout, calculate_pane_layout,
+    calculate_search_layout, calculate_viewer_activity_layout, calculate_viewer_layout,
+    job_detail_areas, ShellContent, ShellLayout, ShellSurface, ViewerContent, ViewerSurface,
 };
 use crate::locations::LocationPickerState;
 use crate::places;
@@ -547,6 +553,8 @@ pub struct App {
     dynamic_chords: Vec<String>,
     shell: ShellState,
     mode: UiMode,
+    command_dock: command_dock::CommandDock,
+    dock_visible: std::cell::Cell<bool>,
     comparison: Option<comparison::Comparison>,
     pending_chords: Vec<String>,
     name_prompt_input: String,
@@ -736,6 +744,8 @@ impl App {
             dynamic_chords: Vec::new(),
             shell,
             mode: UiMode::default(),
+            command_dock: command_dock::CommandDock::default(),
+            dock_visible: std::cell::Cell::new(true),
             comparison: None,
             pending_chords: Vec::new(),
             name_prompt_input: String::new(),
@@ -919,6 +929,7 @@ impl App {
         let mut attempt_notice_changed = false;
         let mut project_changed = false;
         let mut comparison_changed = false;
+        let mut dock_changed = false;
         for event in events {
             match event {
                 ApiEvent::JobUpdated { job, generation } => {
@@ -974,7 +985,9 @@ impl App {
                         .as_ref()
                         .is_some_and(|picker| picker.context().source.pane == pane);
                 }
-                ApiEvent::CmdlineRunUpdated { .. } => {}
+                ApiEvent::CmdlineRunUpdated { run, generation } => {
+                    dock_changed |= self.dock_output_event(run, generation);
+                }
                 ApiEvent::SpaceUsageChanged { .. } => {
                     // Invalidation only; visible panes re-query their bounded
                     // `ListWindow` on the next draw so Size cells and footers
@@ -982,6 +995,9 @@ impl App {
                     saw_listing = true;
                 }
             }
+        }
+        if dock_changed {
+            self.refresh_dock_output();
         }
         if comparison_changed {
             self.refresh_comparison();
@@ -1007,7 +1023,8 @@ impl App {
                 || search_changed
                 || attempt_notice_changed
                 || project_changed
-                || comparison_changed;
+                || comparison_changed
+                || dock_changed;
         }
         if !self.queue_surface_visible() {
             self.prune_job_caches();
@@ -1224,6 +1241,8 @@ impl App {
             | UiMode::Conflict { .. }
             | UiMode::ConfirmDelete { .. }
             | UiMode::QuickFilter { .. }
+            | UiMode::CommandDock
+            | UiMode::CommandOutput
             | UiMode::Jobs { .. }
             | UiMode::Search
             | UiMode::Comparison
@@ -1294,6 +1313,9 @@ impl App {
         }
         let empty_args = args.is_null() || args.as_object().is_some_and(serde_json::Map::is_empty);
         if empty_args {
+            if let Some(outcome) = self.dock_command(&id) {
+                return outcome;
+            }
             match id.as_str() {
                 "file.change_attributes" => return self.open_change_attributes_dialog(),
                 "file.split" => return self.open_split_file_dialog(),
@@ -3141,8 +3163,11 @@ impl App {
     pub fn handle_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
         use crossterm::event::{KeyCode, KeyModifiers};
 
-        if self.mode == UiMode::Comparison {
-            return self.handle_comparison_key(event);
+        match self.mode {
+            UiMode::CommandDock => return self.handle_dock_key(event),
+            UiMode::CommandOutput => return self.handle_dock_output_key(event),
+            UiMode::Comparison => return self.handle_comparison_key(event),
+            _ => {}
         }
         self.poll_transfer();
         if self.relocation.is_some() {
@@ -3311,7 +3336,9 @@ impl App {
             UiMode::Jobs { .. } => unreachable!("jobs returned above"),
             UiMode::Viewer => return FeedOutcome::Ignored,
             UiMode::ViewerGoto => return FeedOutcome::Ignored,
-            UiMode::Search | UiMode::Comparison => return FeedOutcome::Ignored,
+            UiMode::Search | UiMode::Comparison | UiMode::CommandDock | UiMode::CommandOutput => {
+                return FeedOutcome::Ignored;
+            }
             UiMode::Palette => return FeedOutcome::Ignored,
             UiMode::Connections => return FeedOutcome::Ignored,
             UiMode::Locations => return FeedOutcome::Ignored,
@@ -4145,7 +4172,11 @@ impl App {
             if let Some(palette) = self.palette.as_mut() {
                 palette.apply_error(message.clone());
             }
-            self.mode = UiMode::Palette;
+            if self.mode != UiMode::CommandDock {
+                self.mode = UiMode::Palette;
+            } else {
+                self.palette = None;
+            }
         }
         outcome
     }
@@ -7494,6 +7525,11 @@ impl App {
         };
         frame.render_widget(Block::default().style(theme.surface), area);
 
+        if self.mode == UiMode::CommandOutput {
+            self.draw_dock_output(frame, area, &theme);
+            return;
+        }
+
         if matches!(self.mode, UiMode::Conflict { .. }) {
             if area.width >= 24 && area.height >= 20 {
                 let queue = self.activity_bands(1).remove(0);
@@ -7629,26 +7665,36 @@ impl App {
             return;
         }
 
-        let active = match self.workspace_snapshot() {
+        let (active, tab) = match self.workspace_snapshot() {
             Ok(snapshot) => {
                 self.observe_editor_notice(snapshot.editor_notice.as_ref());
-                snapshot.active_side
+                let side = snapshot.active_side;
+                (side, Some(pane_snapshot(&snapshot, side).active_tab))
             }
             Err(err) => {
                 self.last_error = Some(format_api_error(&err));
-                PaneSide::Left
+                (PaneSide::Left, None)
             }
         };
-        if self.quick_view.is_some() {
-            self.draw_quick_view_shell(frame, area, active, &theme, settings_error.as_deref());
+        let show_dock = self.dock_visible.get() || self.mode == UiMode::CommandDock;
+        if self.quick_view.is_some() && (area.height >= 7 || self.mode != UiMode::CommandDock) {
+            self.draw_quick_view_shell(
+                frame,
+                area,
+                active,
+                &theme,
+                settings_error.as_deref(),
+                tab.filter(|_| show_dock && area.height >= 7),
+            );
             self.draw_name_dialog(frame, area, &theme);
             self.draw_safety_dialog(frame, area, &theme);
             return;
         }
-        let layout = calculate_activity_layout(
+        let layout = calculate_dock_layout(
             area,
             ShellSurface::Browse(active),
             activity_rows(self.queue_summary.as_ref(), area.height),
+            show_dock,
         );
 
         if let ShellContent::Minimum { area } = layout.content {
@@ -7743,6 +7789,9 @@ impl App {
             );
         }
         self.draw_activity(frame, layout.progress, &theme);
+        if let Some(tab) = tab.filter(|_| show_dock) {
+            self.draw_command_dock(frame, layout.dock, &theme, active, tab);
+        }
         self.draw_status(frame, layout.status, &theme, settings_error.as_deref());
 
         self.left_scroll.total = left.view_len();
@@ -9740,12 +9789,21 @@ impl App {
         active: PaneSide,
         theme: &TuiTheme,
         settings_error: Option<&str>,
+        dock: Option<helm_api::TabId>,
     ) {
-        let layout = calculate_viewer_activity_layout(
+        let area = Rect::new(
+            area.x,
+            area.y,
+            area.width,
+            area.height - u16::from(dock.is_some()),
+        );
+        let mut layout = calculate_viewer_activity_layout(
             area,
             ViewerSurface::Quick { active },
             activity_rows(self.queue_summary.as_ref(), area.height),
         );
+        let dock_area = layout.status;
+        layout.status.y += u16::from(dock.is_some());
         let Some(view_area) = layout.view_area() else {
             self.draw_minimum_size(frame, area, theme);
             return;
@@ -9820,6 +9878,13 @@ impl App {
                 Paragraph::new(notice).style(theme.warning),
                 layout.quick_filter,
             );
+        }
+        if let Some(tab) = dock {
+            self.draw_command_dock(frame, dock_area, theme, active, tab);
+            if self.mode == UiMode::CommandDock {
+                frame.render_widget(Clear, layout.status);
+                self.draw_status(frame, layout.status, theme, settings_error);
+            }
         }
     }
 
@@ -11289,6 +11354,8 @@ impl App {
                 .as_ref()
                 .map(|error| (format!("Search: {error}"), theme.failure))
                 .unwrap_or_else(|| ("Search".to_string(), theme.muted)),
+            UiMode::CommandDock => self.dock_footer(theme),
+            UiMode::CommandOutput => (String::new(), theme.muted),
             UiMode::Palette => ("Commands".to_string(), theme.muted),
             UiMode::Comparison => ("Comparison".into(), theme.muted),
             UiMode::Connections => ("Connections".to_string(), theme.muted),
@@ -11320,6 +11387,7 @@ impl App {
         };
         let mut text = String::new();
         for (id, label) in [
+            ("cmdline.focus", "Command Dock"),
             ("ui.pane_details_open", "Details"),
             ("panel.switch", "Switch"),
             ("view.open", "View"),
@@ -11332,10 +11400,21 @@ impl App {
             ("ui.quick_filter_open", "Filter"),
             ("palette.open", "Commands"),
         ] {
-            let Some(binding) = commands
-                .iter()
-                .find(|command| command.id == id)
-                .and_then(|command| command.bindings.first())
+            let Some(binding) =
+                commands
+                    .iter()
+                    .find(|command| command.id == id)
+                    .and_then(|command| {
+                        let bindings = &command.bindings;
+                        if id == "cmdline.focus" {
+                            bindings
+                                .iter()
+                                .find(|binding| binding.as_str() == "Ctrl+O")
+                                .or_else(|| bindings.first())
+                        } else {
+                            bindings.first()
+                        }
+                    })
             else {
                 continue;
             };
@@ -11446,6 +11525,7 @@ impl App {
                 self.mode,
                 UiMode::Normal
                     | UiMode::QuickFilter { .. }
+                    | UiMode::CommandDock
                     | UiMode::TransferRequest
                     | UiMode::ChangeAttributes
                     | UiMode::SplitFile
@@ -11995,6 +12075,7 @@ impl App {
             match handle_query(Some(ws), reg, km, Query::Settings)? {
                 QueryResult::Settings(settings) => {
                     self.filename_search_mode.set(settings.keymap.quick_search);
+                    self.dock_visible.set(settings.ui.command_dock);
                     Ok(settings.ui.theme)
                 }
                 other => Err(api_internal(format!("expected Settings, got {other:?}"))),

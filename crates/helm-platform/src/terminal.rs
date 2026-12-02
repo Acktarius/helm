@@ -42,7 +42,10 @@ use thiserror::Error;
 
 use crate::shell::ResolvedShell;
 
+mod attached;
 mod command;
+
+pub use attached::run_attached;
 
 /// Shell and line to hand off to an external terminal.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,8 +110,9 @@ pub trait TerminalLauncher: Send + Sync {
     /// Typed [`TerminalError`] variants for spawn failure or refusal.
     fn launch(&self, program: &Path, cwd: &Path) -> Result<(), TerminalError>;
 
-    /// Open an interactive terminal in cwd and hand it the submitted command
-    /// when the terminal supports it. Returns as soon as the process starts.
+    /// Hand off a line interactively in cwd. External launchers return when
+    /// the terminal starts. An attached launcher waits until it can return
+    /// the current terminal to its caller.
     fn launch_with_command(
         &self,
         program: &Path,
