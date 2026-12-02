@@ -6,8 +6,7 @@ export interface DockScope {
   folder: string;
 }
 
-export function dockScope(workspace: WorkspaceSnapshot): DockScope | undefined {
-  const pane = workspace.active_side;
+export function dockScope(workspace: WorkspaceSnapshot, pane = workspace.active_side): DockScope | undefined {
   const column = workspace[pane];
   const tab = column.tabs.find(tab => tab.tab === column.active_tab);
   if (tab?.path == null) return;

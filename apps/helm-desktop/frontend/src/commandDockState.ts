@@ -324,7 +324,9 @@ export function createCommandDock(deps: DockDependencies) {
       const active = document.activeElement;
       const start = input?.selectionStart;
       const end = input?.selectionEnd;
-      return () => !disposed && scope() === target && editEpoch === epoch && focusEpoch === focused && document.activeElement === active &&
+      return (expected?: DockScope) => !disposed &&
+        (expected ? sameDockScope(scope(), expected) : scope() === target) &&
+        editEpoch === epoch && focusEpoch === focused && document.activeElement === active &&
         (active !== input || (input?.selectionStart === start && input?.selectionEnd === end));
     },
     popover, dismissed, history, historyBusy, openHistory, chooseHistory, walkHistory, forget,

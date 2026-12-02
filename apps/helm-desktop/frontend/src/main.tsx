@@ -299,7 +299,7 @@ import { JobPanel } from "./queue/JobPanel";
 import { CommandDock, isCommandDockChord } from "./CommandDock";
 import { createCommandDock, errorText, isDockEntry } from "./commandDockState";
 import { createCommandDockRuns } from "./commandDockRuns";
-import { dockScope } from "./commandDockScope";
+import { dockScope, type DockScope } from "./commandDockScope";
 import { onCmdlineRunUpdated } from "./events";
 import "./styles/commandDock.css";
 import { ActivityRow } from "./queue/ActivityRow.tsx";
@@ -5007,6 +5007,26 @@ function App(props: AppProps) {
     }
   }
 
+  let pointerPaneActivation: { scope: DockScope; ready: Promise<boolean> } | undefined;
+
+  function refreshPointerPane(side: PaneSide, id: string, dispatched: Promise<QueryResult | null>) {
+    const snapshot = workspace.error == null ? workspace() : undefined;
+    const target = snapshot ? dockScope(snapshot, side) : undefined;
+    const switched = dispatched.then(() => {
+      handleExecutedCommand(id, undefined, { refresh: false });
+      return refetch();
+    });
+    if (target) {
+      // The scroller receives pointer focus before core reports the active side.
+      const activation = { scope: target, ready: switched.then(() => true, () => false) };
+      pointerPaneActivation = activation;
+      void activation.ready.then(() => {
+        if (pointerPaneActivation === activation) pointerPaneActivation = undefined;
+      });
+    }
+    return switched;
+  }
+
   /**
    * Execute the pure pointer plan in order. An inactive-pane switch must land
    * in the Workspace snapshot before the index command's light refresh, or
@@ -5030,13 +5050,11 @@ function App(props: AppProps) {
     });
     try {
       for (const step of plan) {
-        await execute(step.id, step.args);
+        const dispatched = execute(step.id, step.args);
         if (step.refresh === "workspace") {
-          // Preserve the other shared shell effects, but own this refetch so
-          // it can be awaited before the active-pane index command runs.
-          handleExecutedCommand(step.id, undefined, { refresh: false });
-          await refetch();
+          await refreshPointerPane(side, step.id, dispatched);
         } else {
+          await dispatched;
           handleExecutedCommand(step.id);
         }
       }
@@ -5058,11 +5076,11 @@ function App(props: AppProps) {
     });
     try {
       for (const step of plan) {
-        await execute(step.id, step.args);
+        const dispatched = execute(step.id, step.args);
         if (step.refresh === "workspace") {
-          handleExecutedCommand(step.id, undefined, { refresh: false });
-          await refetch();
+          await refreshPointerPane(side, step.id, dispatched);
         } else {
+          await dispatched;
           handleExecutedCommand(step.id);
         }
       }
@@ -5084,11 +5102,11 @@ function App(props: AppProps) {
     const plan = pointerBackgroundPlan({ activePane: resolveActiveSide(), targetPane: side });
     try {
       for (const step of plan) {
-        await execute(step.id, step.args);
+        const dispatched = execute(step.id, step.args);
         if (step.refresh === "workspace") {
-          handleExecutedCommand(step.id, undefined, { refresh: false });
-          await refetch();
+          await refreshPointerPane(side, step.id, dispatched);
         } else {
+          await dispatched;
           handleExecutedCommand(step.id);
         }
       }
@@ -5455,7 +5473,10 @@ function App(props: AppProps) {
       event.preventDefault();
       return;
     }
-    const list =event.target instanceof HTMLElement && event.target.matches(".panel__scroller[data-source-id]") ? event.target : null;
+    const list = event.target instanceof HTMLElement && event.target.matches(".panel__scroller[data-source-id]") ? event.target : null;
+    const activation = pointerPaneActivation;
+    const clickedPane = activation && list?.dataset.pane === activation.scope.pane &&
+      list.dataset.tab === String(activation.scope.tab) ? activation : undefined;
     const candidate = list ? filenameSearchInput(event, filenameSearchMode(), list.dataset.searchActive === "true") : null;
     const searchTarget = list && candidate ? { pane: list.dataset.pane as PaneSide, tab: Number(list.dataset.tab), source_id: Number(list.dataset.sourceId) } : null;
     if (candidate) event.preventDefault();
@@ -5478,7 +5499,12 @@ function App(props: AppProps) {
           return Promise.resolve({ kind: "ignored" });
         }
         return routeFilenameSearch(candidate, searchTarget, {
-          feed: () => resolver.feed(keyEvent),
+          feed: async () => {
+            const outcome = await resolver.feed(keyEvent);
+            if (outcome.kind === "executed" && outcome.id === "cmdline.focus" &&
+                clickedPane && !await clickedPane.ready) return { kind: "ignored" };
+            return outcome;
+          },
           executed: pane => ({ kind: "executed", id: "cursor.quick_search", pane }),
           current: () => list === document.activeElement && list?.dataset.sourceId === String(searchTarget?.source_id) && list?.dataset.tab === String(searchTarget?.tab) && !shouldSuppressChords(overlayChordState()),
           execute: args => execute("cursor.quick_search", args),
@@ -5496,7 +5522,7 @@ function App(props: AppProps) {
       setPending,
       onExecuted: (id, pane, _rows, folderOpen, comparisonArgs, dockInsert) => {
         if (isDockEntry(id)) {
-          if (dockEntryCurrent() &&
+          if (dockEntryCurrent(id === "cmdline.focus" ? clickedPane?.scope : undefined) &&
               !shouldSuppressChords(overlayChordState())) dock.handleEntry(id, dockInsert);
           return;
         }

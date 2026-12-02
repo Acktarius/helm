@@ -370,3 +370,29 @@ it("5.3 reveals the hidden dock on command until focus returns to the pane", asy
   t.dock.handleEntry("cmdline.focus");
   expect(t.input().value).toBe("git log --one");
 });
+
+it("focuses the dock when a shortcut's clicked pane becomes active before core replies", async () => {
+  const ui = mount();
+  ui.pane.focus();
+  // Pointer focus moves immediately. The workspace still reports the old side
+  // until the panel.switch response and workspace query have landed.
+  const current = ui.dock.entryGuard();
+  ui.setScope(right);
+  if (current(right)) ui.dock.handleEntry("cmdline.focus");
+
+  expect(document.activeElement).toBe(ui.input());
+  expect(ui.dock.scope()).toEqual(right);
+});
+
+it("drops a pending dock focus when DOM focus leaves the clicked list", () => {
+  const ui = mount();
+  const toolbar = document.createElement("button");
+  document.body.append(toolbar);
+  ui.pane.focus();
+  const current = ui.dock.entryGuard();
+  toolbar.focus();
+  ui.setScope(right);
+  if (current(right)) ui.dock.handleEntry("cmdline.focus");
+
+  expect(document.activeElement).toBe(toolbar);
+});
