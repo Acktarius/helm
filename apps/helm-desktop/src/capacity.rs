@@ -41,6 +41,16 @@ pub async fn hydrate_pane_capacity(state: State<'_, ShellState>) -> Result<(), S
     hydrate_cache(&state).await
 }
 
+/// Refresh cached free/total bytes for local volumes only without touching
+/// network mounts. Returns `true` when at least one volume changed.
+#[tauri::command]
+pub async fn refresh_pane_capacity(state: State<'_, ShellState>) -> Result<bool, String> {
+    let drives = state.drive_cache();
+    tauri::async_runtime::spawn_blocking(move || drives.refresh_local_capacity())
+        .await
+        .map_err(|err| format!("pane capacity refresh worker failed: {err}"))
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::{mpsc, Arc, Condvar, Mutex};
@@ -256,5 +266,63 @@ mod tests {
             error.contains("pane capacity hydration worker failed"),
             "frontend error must explain which worker failed, got {error:?}"
         );
+    }
+
+    #[test]
+    fn refresh_pane_capacity_reports_local_changes() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        struct DynamicLocalProbe {
+            root: std::path::PathBuf,
+            available: Arc<AtomicU64>,
+        }
+
+        impl DriveProbe for DynamicLocalProbe {
+            fn probe(&self) -> DriveSnapshot {
+                DriveSnapshot {
+                    entries: vec![DriveEntry {
+                        root: self.root.clone(),
+                        label: "dynamic fixture".to_owned(),
+                        kind: VolumeKind::System,
+                        media: helm_platform::drives::MediaKind::Fixed,
+                        access: DriveAccess::Reachable,
+                        total_bytes: Some(10_000),
+                        available_bytes: Some(self.available.load(Ordering::SeqCst)),
+                        smb_identity: None,
+                    }],
+                    errors: Vec::new(),
+                }
+            }
+
+            fn probe_local_capacity(&self, root: &std::path::Path) -> Option<(u64, u64)> {
+                (root == self.root).then(|| (10_000, self.available.load(Ordering::SeqCst)))
+            }
+        }
+
+        let root = tempfile::tempdir().expect("workspace fixture");
+        let stores = tempfile::tempdir().expect("store fixture");
+        let canonical = std::fs::canonicalize(root.path()).expect("canonical fixture root");
+        let available = Arc::new(AtomicU64::new(6_000));
+        let cache = DriveCache::new(Box::new(DynamicLocalProbe {
+            root: canonical,
+            available: Arc::clone(&available),
+        }));
+        let app = app_with_cache(root.path(), stores.path(), cache.clone());
+
+        tauri::async_runtime::block_on(super::hydrate_pane_capacity(app.state())).expect("hydrate");
+        assert!(
+            !tauri::async_runtime::block_on(super::refresh_pane_capacity(app.state()))
+                .expect("refresh unchanged"),
+            "unchanged bytes should report false"
+        );
+
+        available.store(4_500, Ordering::SeqCst);
+        assert!(
+            tauri::async_runtime::block_on(super::refresh_pane_capacity(app.state()))
+                .expect("refresh changed"),
+            "changed bytes should report true"
+        );
+        let snap = cache.read_cached().expect("cached");
+        assert_eq!(snap.entries[0].available_bytes, Some(4_500));
     }
 }

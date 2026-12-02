@@ -104,8 +104,11 @@ describe("FilePanel capacity production wiring", () => {
     expect(main).not.toContain('await query("Locations")');
     expect(main).not.toContain("warmLocationsForPaneCapacity");
     expect(api).toContain('invoke<void>("hydrate_pane_capacity")');
+    expect(api).toContain('invoke<boolean>("refresh_pane_capacity")');
     expect(api).not.toContain('invoke<void>("run_query", { query: "Locations" })');
-    expect(main).toContain('import { hydratePaneCapacity, query, queueStatus, CoreError } from "./api";');
+    expect(main).toContain(
+      'import { hydratePaneCapacity, query, queueStatus, refreshPaneCapacity, CoreError } from "./api";',
+    );
     expect(main.match(/hydrate: hydratePaneCapacity/g) ?? []).toHaveLength(1);
     expect(mount).toBeGreaterThan(-1);
     expect(hydration).toBeGreaterThan(mount);

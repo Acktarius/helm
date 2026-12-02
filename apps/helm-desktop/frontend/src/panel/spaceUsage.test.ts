@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { Row, UsageEntry, UsageWindow } from "../generated/api";
 import { affectedJob, affectedTab, routeCoreEvent } from "../events";
 import { chordFromEvent } from "../keys/chord";
-import { formatUsageCell, formatUsageFooter } from "./spaceUsage";
+import { formatUsageCell, formatUsageFooter, formatUsageFooterView } from "./spaceUsage";
 
 function makeRow(partial: Partial<Row> = {}): Row {
   return {
@@ -29,7 +29,9 @@ describe("spaceUsage formatting", () => {
       expectedText: string;
       expectedSpinning: boolean;
       expectedMuted: boolean;
+      expectedTone: "done" | "scanning" | "attention" | "muted";
       expectedShare: number | null;
+      expectedApproxBar: boolean;
     }> = [
       {
         name: "queued directory",
@@ -38,7 +40,9 @@ describe("spaceUsage formatting", () => {
         expectedText: "queued",
         expectedSpinning: false,
         expectedMuted: true,
+        expectedTone: "muted",
         expectedShare: null,
+        expectedApproxBar: false,
       },
       {
         name: "scanning directory with bytes so far",
@@ -47,7 +51,9 @@ describe("spaceUsage formatting", () => {
         expectedText: "2.0 KB",
         expectedSpinning: true,
         expectedMuted: false,
+        expectedTone: "scanning",
         expectedShare: null,
+        expectedApproxBar: false,
       },
       {
         name: "done directory with share bar",
@@ -56,16 +62,31 @@ describe("spaceUsage formatting", () => {
         expectedText: "5.0 KB",
         expectedSpinning: false,
         expectedMuted: false,
+        expectedTone: "done",
         expectedShare: 42,
+        expectedApproxBar: false,
       },
       {
-        name: "incomplete directory with lower-bound prefix",
+        name: "empty done directory uses muted tone",
+        row: makeRow({ name: "empty", is_dir: true, size: 0, dir_size_computed: true }),
+        entry: { state: "done", bytes: 0, share_bps: 0, approximate: false },
+        expectedText: "0 B",
+        expectedSpinning: false,
+        expectedMuted: false,
+        expectedTone: "muted",
+        expectedShare: 0,
+        expectedApproxBar: false,
+      },
+      {
+        name: "incomplete directory with lower-bound prefix and approximate share bar",
         row: makeRow({ name: "d", is_dir: true }),
-        entry: { state: "incomplete", bytes: 640 * 1024 * 1024, share_bps: null, approximate: false },
+        entry: { state: "incomplete", bytes: 640 * 1024 * 1024, share_bps: 3500, approximate: true },
         expectedText: "≥ 640 MB",
         expectedSpinning: false,
-        expectedMuted: true,
-        expectedShare: null,
+        expectedMuted: false,
+        expectedTone: "attention",
+        expectedShare: 35,
+        expectedApproxBar: true,
       },
       {
         name: "excluded symlink or other volume",
@@ -74,7 +95,9 @@ describe("spaceUsage formatting", () => {
         expectedText: "excluded",
         expectedSpinning: false,
         expectedMuted: true,
+        expectedTone: "muted",
         expectedShare: null,
+        expectedApproxBar: false,
       },
       {
         name: "stale directory with approximate prefix and share",
@@ -83,16 +106,20 @@ describe("spaceUsage formatting", () => {
         expectedText: "~4.0 MB",
         expectedSpinning: false,
         expectedMuted: false,
+        expectedTone: "attention",
         expectedShare: 25,
+        expectedApproxBar: true,
       },
       {
-        name: "regular file inside a stale folder gets approximate share bar",
+        name: "done row inside stale/incomplete folder keeps exact size with approximate bar",
         row: makeRow({ name: "big.iso", is_dir: false, size: 1024 * 1024 }),
         entry: { state: "done", bytes: 1024 * 1024, share_bps: 4000, approximate: true },
-        expectedText: "~1.0 MB",
+        expectedText: "1.0 MB",
         expectedSpinning: false,
         expectedMuted: false,
+        expectedTone: "done",
         expectedShare: 40,
+        expectedApproxBar: true,
       },
     ];
 
@@ -101,7 +128,9 @@ describe("spaceUsage formatting", () => {
       expect(cell.text, tc.name).toBe(tc.expectedText);
       expect(cell.spinning, tc.name).toBe(tc.expectedSpinning);
       expect(cell.muted, tc.name).toBe(tc.expectedMuted);
+      expect(cell.tone, tc.name).toBe(tc.expectedTone);
       expect(cell.sharePercent, tc.name).toBe(tc.expectedShare);
+      expect(cell.approximateBar, tc.name).toBe(tc.expectedApproxBar);
     }
   });
 
@@ -116,8 +145,9 @@ describe("spaceUsage formatting", () => {
     expect(file.sharePercent).toBeNull();
   });
 
-  it("formats the footer as 'n / m folders · scanned hh:mm' and handles running/unretained states", () => {
+  it("formats the footer with live bytes, volume-root estimate, and settled states", () => {
     const finishedAt = new Date(2026, 5, 1, 14, 2, 0).getTime();
+    const GIB = 1024 ** 3;
     const base: UsageWindow = {
       scan: "finished",
       finished_at: finishedAt,
@@ -127,15 +157,61 @@ describe("spaceUsage formatting", () => {
       subfolders_total: 38,
       rows: [],
     };
-    expect(formatUsageFooter(base)).toBe("12 / 38 folders · scanned 14:02");
-    expect(formatUsageFooter({ ...base, scan: "running", finished_at: null })).toBe(
-      "12 / 38 folders · scanning",
+    expect(formatUsageFooter(base)).toBe("12 / 38 folders · 1000 B · scanned 14:02");
+    expect(
+      formatUsageFooter({
+        ...base,
+        folder: { state: "incomplete", bytes: 284 * GIB, share_bps: 10000, approximate: true },
+      }),
+    ).toBe("12 / 38 folders · ≥ 284 GB · scanned 14:02");
+
+    const runningSubfolder = formatUsageFooterView({
+      ...base,
+      scan: "running",
+      finished_at: null,
+      folder: { state: "scanning", bytes: 4 * GIB, share_bps: null, approximate: false },
+    });
+    expect(runningSubfolder).toEqual({
+      text: "12 / 38 folders · 4.0 GB · scanning",
+      running: true,
+      progressRatio: 12 / 38,
+      approximateProgress: false,
+    });
+
+    const runningRoot = formatUsageFooterView(
+      {
+        ...base,
+        scan: "running",
+        finished_at: null,
+        folder: { state: "scanning", bytes: 112 * GIB, share_bps: null, approximate: false },
+      },
+      { isVolumeRoot: true, volumeUsedBytes: 305 * GIB },
     );
+    expect(runningRoot).toEqual({
+      text: "12 / 38 folders · 112 GB / ~305 GB (~37%)",
+      running: true,
+      progressRatio: 112 / 305,
+      approximateProgress: true,
+    });
+
+    // Running volume-root estimate clamps at 99% (never claims 100% while still running).
+    const clampedRoot = formatUsageFooterView(
+      {
+        ...base,
+        scan: "running",
+        finished_at: null,
+        folder: { state: "scanning", bytes: 400 * GIB, share_bps: null, approximate: false },
+      },
+      { isVolumeRoot: true, volumeUsedBytes: 305 * GIB },
+    );
+    expect(clampedRoot?.text).toBe("12 / 38 folders · 400 GB / ~305 GB (~99%)");
+    expect(clampedRoot?.progressRatio).toBe(0.99);
+
     expect(formatUsageFooter({ ...base, scan: "cancelled", finished_at: null })).toBe(
-      "12 / 38 folders · cancelled",
+      "12 / 38 folders · ≥ 1000 B · cancelled",
     );
     expect(formatUsageFooter({ ...base, detail_retained: false })).toBe(
-      "12 / 38 folders · scanned 14:02 · detail not retained",
+      "12 / 38 folders · 1000 B · scanned 14:02 · detail not retained",
     );
     expect(formatUsageFooter(null)).toBeNull();
   });

@@ -592,9 +592,12 @@ impl UsageScan {
         let dir_id = tree.resolve_path(logical_folder)?;
         let folder_rec = *tree.record(dir_id)?;
         let detail_retained = folder_rec.detail_retained();
-        let folder_approximate = folder_rec.state == UsageState::Stale;
-        let folder_denominator = (matches!(folder_rec.state, UsageState::Done | UsageState::Stale)
-            && folder_rec.total_bytes > 0)
+        let folder_approximate =
+            matches!(folder_rec.state, UsageState::Stale | UsageState::Incomplete);
+        let folder_denominator = (matches!(
+            folder_rec.state,
+            UsageState::Done | UsageState::Stale | UsageState::Incomplete
+        ) && folder_rec.total_bytes > 0)
             .then_some(folder_rec.total_bytes);
 
         let folder = helm_api::UsageEntry {
@@ -625,16 +628,22 @@ impl UsageScan {
                     let name = VfsName::from(row.name.as_str());
                     if let Some(child_id) = tree.find_child(dir_id, &name) {
                         if let Some(child_rec) = tree.record(child_id) {
-                            let row_stale = child_rec.state == UsageState::Stale;
+                            let row_approx = matches!(
+                                child_rec.state,
+                                UsageState::Stale | UsageState::Incomplete
+                            );
                             let share_bps = folder_denominator.and_then(|denom| {
-                                matches!(child_rec.state, UsageState::Done | UsageState::Stale)
-                                    .then(|| compute_share_bps(child_rec.total_bytes, denom))
+                                matches!(
+                                    child_rec.state,
+                                    UsageState::Done | UsageState::Stale | UsageState::Incomplete
+                                )
+                                .then(|| compute_share_bps(child_rec.total_bytes, denom))
                             });
                             return Some(helm_api::UsageEntry {
                                 state: to_api_usage_state(child_rec.state),
                                 bytes: child_rec.total_bytes,
                                 share_bps,
-                                approximate: folder_approximate || row_stale,
+                                approximate: folder_approximate || row_approx,
                             });
                         }
                     }

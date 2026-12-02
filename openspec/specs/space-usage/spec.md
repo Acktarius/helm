@@ -97,7 +97,7 @@ When a directory's total becomes `done`, Helm SHALL write that exact total into 
 - **THEN** its row reports `dir_size_computed = false`, and the selection summary counts its size as unknown
 
 ### Requirement: Rows report their share of the folder total
-For a folder covered by a scan, every row except the parent entry SHALL report its share of the folder's total in basis points (0–10 000). This covers files and directories alike. The folder total SHALL include every entry, including hidden entries and entries the active filter hides. A share SHALL be absent when the folder total is not yet known, is `incomplete`, or is zero. When the folder total or a row's total is `stale`, the share SHALL be reported and flagged as approximate.
+For a folder covered by a scan, every row except the parent entry SHALL report its share of the folder's total in basis points (0–10 000). This covers files and directories alike. The folder total SHALL include every entry, including hidden entries and entries the active filter hides. A share SHALL be absent while the folder total is still being scanned or is zero. When the folder total or a row's total is `stale` or `incomplete` (with counted bytes greater than zero), the share SHALL be reported against the counted total and flagged as approximate.
 
 #### Scenario: A large file stands out among folders
 - **WHEN** a scanned folder totals 100 GiB and holds a 40 GiB file next to several small subfolders
@@ -107,9 +107,13 @@ For a folder covered by a scan, every row except the parent entry SHALL report i
 - **WHEN** a quick filter hides a 10 GiB subfolder of a scanned 20 GiB folder
 - **THEN** each visible row's share is computed against 20 GiB
 
-#### Scenario: No share without a reliable total
-- **WHEN** the folder's total is still being scanned, or is `incomplete`
+#### Scenario: No share while scanning
+- **WHEN** the folder's total is still being scanned, or is zero
 - **THEN** no row of that folder reports a share
+
+#### Scenario: Incomplete folder reports approximate shares
+- **WHEN** a folder finishes `incomplete` with counted bytes greater than zero
+- **THEN** finished, stale, and incomplete rows report shares against the counted total with `approximate = true`, while incomplete directory rows keep `dir_size_computed = false`
 
 ### Requirement: Drilling down reuses the retained scan
 Entering a folder inside the retained tree SHALL show the scan state of that folder's subfolders on the first window after enumeration, mid-scan included. This MUST NOT start a second walk of any subtree the scan has already covered or is covering. Returning to a parent folder SHALL show its totals again in the same way.

@@ -1,0 +1,129 @@
+/**
+ * Pure model and viewport clamping for the toolbar Tools popover.
+ *
+ * Groups space-usage actions and dual-pane compare/batch tools under one
+ * toolbar dropdown so more tools can be added over time without crowding the
+ * single-row toolbar. Titles and shortcut hints come from the live command
+ * registry; absent commands are omitted.
+ */
+import type { CommandInfo } from "../generated/api";
+import type { PhosphorIconName } from "../icons/phosphor";
+import {
+  SETTINGS_POPOVER_GAP_PX,
+  SETTINGS_POPOVER_INSET_PX,
+  type Rect,
+  type SettingsPopoverBounds,
+  type ViewportSize,
+} from "./settingsMenuGeometry";
+
+export const TOOLS_POPOVER_WIDTH_PX = 320;
+
+export const TOOLBAR_TOOLS_TEST_ID = "toolbar-tools-menu";
+export const TOOLBAR_TOOLS_POPOVER_TEST_ID = "toolbar-tools-popover";
+
+export const TOOLBAR_TOOLS_ACTION_IDS = [
+  "select.calculate_all_dir_sizes",
+  "select.clear_dir_sizes",
+  "panel.compare_dirs",
+  "compare.files",
+  "sync.start",
+  "file.multi_rename.preview",
+] as const;
+
+export type ToolbarToolsActionId = (typeof TOOLBAR_TOOLS_ACTION_IDS)[number];
+
+interface ToolSpec {
+  id: ToolbarToolsActionId;
+  icon: PhosphorIconName;
+}
+
+const TOOL_GROUPS: ReadonlyArray<{ heading: string; items: readonly ToolSpec[] }> = [
+  {
+    heading: "Space usage",
+    items: [
+      { id: "select.calculate_all_dir_sizes", icon: "squaresFour" },
+      { id: "select.clear_dir_sizes", icon: "close" },
+    ],
+  },
+  {
+    heading: "Compare & batch",
+    items: [
+      { id: "panel.compare_dirs", icon: "columns" },
+      { id: "compare.files", icon: "file" },
+      { id: "sync.start", icon: "dirOpen" },
+      { id: "file.multi_rename.preview", icon: "wrench" },
+    ],
+  },
+];
+
+export interface ToolbarToolsAction {
+  id: ToolbarToolsActionId;
+  title: string;
+  binding: string | null;
+  icon: PhosphorIconName;
+}
+
+export interface ToolbarToolsGroup {
+  heading: string;
+  actions: ToolbarToolsAction[];
+}
+
+export function toolbarToolsItemTestId(id: string): string {
+  return `${TOOLBAR_TOOLS_TEST_ID}-${id.replace(/[._]/g, "-")}`;
+}
+
+/**
+ * Project the grouped Tools roster onto the live command registry.
+ * Absent or untitled commands are omitted; empty groups are dropped.
+ */
+export function toolbarToolsGroups(commands: readonly CommandInfo[]): ToolbarToolsGroup[] {
+  const byId = new Map(commands.map((command) => [command.id, command]));
+  const groups: ToolbarToolsGroup[] = [];
+  for (const group of TOOL_GROUPS) {
+    const actions: ToolbarToolsAction[] = [];
+    for (const spec of group.items) {
+      const command = byId.get(spec.id);
+      const title = command?.title?.trim() ?? "";
+      if (!command || title.length === 0) continue;
+      actions.push({
+        id: spec.id,
+        title,
+        binding: command.bindings[0] ?? null,
+        icon: spec.icon,
+      });
+    }
+    if (actions.length > 0) {
+      groups.push({ heading: group.heading, actions });
+    }
+  }
+  return groups;
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(Math.max(value, min), Math.max(min, max));
+}
+
+/**
+ * Left-aligned clamping for the Tools popover (aligned with the Tools trigger's
+ * left edge and clamped inside the viewport with the shared inset/gap).
+ */
+export function clampToolsPopoverBounds({
+  trigger,
+  viewport,
+  preferredWidth = TOOLS_POPOVER_WIDTH_PX,
+  inset = SETTINGS_POPOVER_INSET_PX,
+  gap = SETTINGS_POPOVER_GAP_PX,
+}: {
+  trigger: Rect;
+  viewport: ViewportSize;
+  preferredWidth?: number;
+  inset?: number;
+  gap?: number;
+}): SettingsPopoverBounds {
+  const availableWidth = Math.max(0, viewport.width - inset * 2);
+  const width = Math.min(preferredWidth, availableWidth);
+  const left = clamp(trigger.left, inset, viewport.width - inset - width);
+  const top = clamp(trigger.bottom + gap, inset, viewport.height - inset);
+  const maxHeight = Math.max(0, viewport.height - inset - top);
+  return { left, top, width, maxHeight };
+}

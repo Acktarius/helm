@@ -7,11 +7,31 @@
 import type { Row, UsageEntry, UsageWindow } from "../generated/api";
 import { formatBytes, formatSize } from "./format";
 
+export type UsageCellTone = "done" | "scanning" | "attention" | "muted";
+
 export interface UsageCellView {
   text: string;
   spinning: boolean;
   muted: boolean;
+  tone: UsageCellTone;
   sharePercent: number | null;
+  approximateBar: boolean;
+}
+
+export interface UsageFooterOptions {
+  /** Volume used bytes from `PaneChrome.capacity`, when known. */
+  volumeUsedBytes?: number | null;
+  /** True when the pane is positioned at a partition/volume root. */
+  isVolumeRoot?: boolean;
+}
+
+export interface UsageFooterView {
+  text: string;
+  running: boolean;
+  /** 0..1 determinate progress fill while scanning; null once settled. */
+  progressRatio: number | null;
+  /** True when progress is byte-weighted against the volume's used space. */
+  approximateProgress: boolean;
 }
 
 function sharePercentOf(shareBps: number | null | undefined): number | null {
@@ -34,7 +54,9 @@ export function formatUsageCell(
       text: formatSize(row),
       spinning: false,
       muted: false,
+      tone: "muted",
       sharePercent: null,
+      approximateBar: false,
     };
   }
 
@@ -45,78 +67,142 @@ export function formatUsageCell(
         text: "queued",
         spinning: false,
         muted: true,
+        tone: "muted",
         sharePercent: null,
+        approximateBar: false,
       };
     case "scanning":
       return {
         text: formatBytes(entry.bytes),
         spinning: true,
         muted: false,
+        tone: "scanning",
         sharePercent: null,
+        approximateBar: false,
       };
     case "incomplete":
       return {
         text: `≥ ${formatBytes(entry.bytes)}`,
         spinning: false,
-        muted: true,
-        sharePercent: null,
+        muted: false,
+        tone: "attention",
+        sharePercent,
+        approximateBar: sharePercent != null,
       };
     case "excluded":
       return {
         text: "excluded",
         spinning: false,
         muted: true,
+        tone: "muted",
         sharePercent: null,
+        approximateBar: false,
       };
     case "stale":
       return {
         text: `~${formatBytes(entry.bytes)}`,
         spinning: false,
         muted: false,
+        tone: "attention",
         sharePercent,
+        approximateBar: sharePercent != null,
       };
     case "done":
       return {
-        text: entry.approximate ? `~${formatBytes(entry.bytes)}` : formatBytes(entry.bytes),
+        text: formatBytes(entry.bytes),
         spinning: false,
         muted: false,
+        tone: entry.bytes > 0 ? "done" : "muted",
         sharePercent,
+        approximateBar: sharePercent != null && Boolean(entry.approximate),
       };
   }
 }
 
 /**
- * Format the pane footer's space-usage summary:
- * `"n / m folders · scanned hh:mm"` (or `"scanning"` while running), with an
- * explicit notice when the 1M-record cap omitted subfolder detail.
+ * Format the pane footer's space-usage summary and optional running progress bar:
+ * - While running at a volume root with known used bytes:
+ *   `"n / m folders · X GB / ~Y GB (~Z%)"` with byte-weighted progress clamped ≤ 99%.
+ * - While running in a subfolder (or without volume capacity):
+ *   `"n / m folders · X GB · scanning"` with subfolder-ratio progress.
+ * - Finished / cancelled: includes folder total bytes when > 0 plus status
+ *   (`scanned hh:mm` or `cancelled`) and `"detail not retained"` when capped.
  */
-export function formatUsageFooter(
+export function formatUsageFooterView(
   usage: UsageWindow | null | undefined,
-): string | null {
+  options?: UsageFooterOptions,
+): UsageFooterView | null {
   if (usage == null) return null;
 
   const progress = `${usage.subfolders_done} / ${usage.subfolders_total} folders`;
-  let status: string;
+  const parts: string[] = [progress];
+  let running = false;
+  let progressRatio: number | null = null;
+  let approximateProgress = false;
+
   if (usage.scan === "running") {
-    status = "scanning";
-  } else if (usage.scan === "cancelled") {
-    status = "cancelled";
-  } else if (usage.finished_at != null) {
-    const date = new Date(usage.finished_at);
-    if (Number.isNaN(date.getTime())) {
-      status = "scanned";
+    running = true;
+    const volumeUsed = options?.volumeUsedBytes;
+    if (options?.isVolumeRoot && volumeUsed != null && volumeUsed > 0) {
+      const ratio = Math.min(0.99, Math.max(0, usage.folder.bytes / volumeUsed));
+      const pct = Math.min(99, Math.round(ratio * 100));
+      parts.push(`${formatBytes(usage.folder.bytes)} / ~${formatBytes(volumeUsed)} (~${pct}%)`);
+      progressRatio = ratio;
+      approximateProgress = true;
     } else {
-      const hh = String(date.getHours()).padStart(2, "0");
-      const mm = String(date.getMinutes()).padStart(2, "0");
-      status = `scanned ${hh}:${mm}`;
+      if (usage.folder.bytes > 0) {
+        parts.push(formatBytes(usage.folder.bytes));
+      }
+      parts.push("scanning");
+      progressRatio =
+        usage.subfolders_total > 0
+          ? Math.min(0.99, Math.max(0, usage.subfolders_done / usage.subfolders_total))
+          : null;
     }
+  } else if (usage.scan === "cancelled") {
+    if (usage.folder.bytes > 0) {
+      parts.push(`≥ ${formatBytes(usage.folder.bytes)}`);
+    }
+    parts.push("cancelled");
   } else {
-    status = "scanned";
+    if (usage.folder.bytes > 0) {
+      const prefix =
+        usage.folder.state === "incomplete"
+          ? "≥ "
+          : usage.folder.state === "stale"
+            ? "~"
+            : "";
+      parts.push(`${prefix}${formatBytes(usage.folder.bytes)}`);
+    }
+    if (usage.finished_at != null) {
+      const date = new Date(usage.finished_at);
+      if (Number.isNaN(date.getTime())) {
+        parts.push("scanned");
+      } else {
+        const hh = String(date.getHours()).padStart(2, "0");
+        const mm = String(date.getMinutes()).padStart(2, "0");
+        parts.push(`scanned ${hh}:${mm}`);
+      }
+    } else {
+      parts.push("scanned");
+    }
   }
 
-  const parts = [progress, status];
   if (!usage.detail_retained) {
     parts.push("detail not retained");
   }
-  return parts.join(" · ");
+  return {
+    text: parts.join(" · "),
+    running,
+    progressRatio,
+    approximateProgress,
+  };
+}
+
+/** Convenience wrapper returning only the formatted footer text. */
+export function formatUsageFooter(
+  usage: UsageWindow | null | undefined,
+  options?: UsageFooterOptions,
+): string | null {
+  return formatUsageFooterView(usage, options)?.text ?? null;
 }

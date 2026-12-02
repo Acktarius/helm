@@ -31,7 +31,7 @@ import { render } from "solid-js/web";
 import { createStore } from "solid-js/store";
 import { createEffect, createResource, createSignal, ErrorBoundary, For, Match, onCleanup, onMount, Show, Switch } from "solid-js";
 
-import { hydratePaneCapacity, query, queueStatus, CoreError } from "./api";
+import { hydratePaneCapacity, query, queueStatus, refreshPaneCapacity, CoreError } from "./api";
 import { coreCommands, dispatch, execute } from "./coreCommandGateway";
 import { PHOSPHOR_VIEWBOX, phosphorPaths } from "./icons/phosphor";
 import { ContextMenu } from "./context-menu/ContextMenu";
@@ -148,6 +148,7 @@ import {
 import { Toolbar } from "./toolbar/Toolbar";
 import { createActivateAtResolvedPane } from "./toolbar/toolbarPaneDispatch";
 import { toolbarMenuItems } from "./toolbar/toolbarMenu";
+import { toolbarToolsGroups } from "./toolbar/toolsMenu";
 import {
   loadConfigDiagnostics,
   statusbarConfigProblems,
@@ -1226,6 +1227,21 @@ function App(props: AppProps) {
   const [locationsListenerReady, setLocationsListenerReady] = createSignal(false);
   const [paneCapacityPending, setPaneCapacityPending] = createSignal(true);
   const [paneCapacityRevision, setPaneCapacityRevision] = createSignal(0);
+  let capacityRefreshInFlight = false;
+  const refreshLocalPaneCapacity = () => {
+    if (paneCapacityPending() || capacityRefreshInFlight) return;
+    capacityRefreshInFlight = true;
+    void refreshPaneCapacity()
+      .then((changed) => {
+        if (changed) {
+          setPaneCapacityRevision((revision) => revision + 1);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        capacityRefreshInFlight = false;
+      });
+  };
   /**
    * workspace-network-recovery (tasks 5.1/5.2): the shared recovery snapshot
    * and the startup restore report. `Event::RecoveryChanged` carries only a
@@ -1580,7 +1596,12 @@ function App(props: AppProps) {
     onDeleted: (id) => handleExecutedCommand(id),
   });
   const queue = createQueueStore({
-    query, dispatch, onTerminalJob: () => refreshReconciledPanes(),
+    query,
+    dispatch,
+    onTerminalJob: () => {
+      refreshReconciledPanes();
+      refreshLocalPaneCapacity();
+    },
   });
   // Featured jobs are the ones the band already fetches `TransferDetail` for.
   const incomingFor = (folder: string) =>
@@ -4762,6 +4783,9 @@ function App(props: AppProps) {
     if (id === "ui.theme_cycle") {
       void loadAndApplyTheme();
     }
+    if (id === "nav.refresh" || id === "file.delete" || id === "file.trash") {
+      refreshLocalPaneCapacity();
+    }
     // Remaining commands re-target the preview while enabled (cursor /
     // selection / path) — toggle handled above. The controller debounces.
     if (quickViewEnabled()) {
@@ -5532,6 +5556,18 @@ function App(props: AppProps) {
       reportFailure: (error) => console.error("could not hydrate pane capacity", error),
     });
 
+    const onWindowFocusCapacity = () => refreshLocalPaneCapacity();
+    window.addEventListener("focus", onWindowFocusCapacity);
+    const capacityPollId = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        refreshLocalPaneCapacity();
+      }
+    }, 5_000);
+    onCleanup(() => {
+      window.removeEventListener("focus", onWindowFocusCapacity);
+      window.clearInterval(capacityPollId);
+    });
+
     void queueStatus()
       .then((status) => {
         setQueueError(status.queueError);
@@ -5817,6 +5853,7 @@ function App(props: AppProps) {
       <Toolbar
         commands={fnBarCommands() ?? []}
         menuItems={toolbarMenuItems(fnBarCommands() ?? [])}
+        toolsItems={toolbarToolsGroups(fnBarCommands() ?? [])}
         onActivate={(id) => void activateShellCommand(id)}
         onOpenAppearance={() => {
           setSettingsEntrySection("appearance");

@@ -19,6 +19,7 @@ import type { CommandInfo } from "../generated/api";
 import { pickerBindings } from "../overlays/pickerHint";
 import { PHOSPHOR_VIEWBOX, phosphorPaths, type PhosphorIconName } from "../icons/phosphor";
 import { SettingsPopover } from "./SettingsPopover";
+import { ToolsPopover } from "./ToolsPopover";
 import { clampSettingsPopoverBounds, type SettingsPopoverBounds } from "./settingsMenuGeometry";
 import {
   SettingsMenuThemeController,
@@ -28,6 +29,12 @@ import {
   TOOLBAR_MENU_TEST_ID,
   type ToolbarMenuAction,
 } from "./toolbarMenu";
+import {
+  clampToolsPopoverBounds,
+  TOOLBAR_TOOLS_TEST_ID,
+  toolbarToolsGroups,
+  type ToolbarToolsGroup,
+} from "./toolsMenu";
 
 /**
  * Test hook for the Find files control — the replacement handle for the
@@ -52,6 +59,8 @@ export interface ToolbarProps {
   commands: readonly CommandInfo[];
   /** Ordered Settings/Help actions, already projected from the live registry. */
   menuItems: readonly ToolbarMenuAction[];
+  /** Grouped Tools actions, already projected from the live registry (falls back to `commands`). */
+  toolsItems?: readonly ToolbarToolsGroup[];
   /** Dispatch a command id through the shell's one gateway + routing. */
   onActivate: (id: string) => void;
   /** Open Settings directly in Appearance through the shared overlay route. */
@@ -165,10 +174,20 @@ function initialPopoverBounds(): SettingsPopoverBounds {
   });
 }
 
+function initialToolsBounds(): SettingsPopoverBounds {
+  return clampToolsPopoverBounds({
+    trigger: { left: 0, top: 0, right: 0, bottom: 0 },
+    viewport: { width: 1280, height: 800 },
+  });
+}
+
 export function Toolbar(props: ToolbarProps) {
   const [menuOpen, setMenuOpen] = createSignal(false);
+  const [toolsOpen, setToolsOpen] = createSignal(false);
   const [themeSnap, setThemeSnap] = createSignal(emptyThemeSnapshot());
   const [bounds, setBounds] = createSignal(initialPopoverBounds());
+  const [toolsBounds, setToolsBounds] = createSignal(initialToolsBounds());
+  const resolvedToolsItems = () => props.toolsItems ?? toolbarToolsGroups(props.commands);
   const keyCapFor = (id: string) => {
     const command = props.commands.find(c => c.id === id);
     return (id === "hotlist.go" ? pickerBindings(command)[0] : command?.bindings[0]) ?? "";
@@ -177,6 +196,9 @@ export function Toolbar(props: ToolbarProps) {
   let menuRef: HTMLDivElement | undefined;
   let triggerRef: HTMLButtonElement | undefined;
   let popoverEl: HTMLDivElement | undefined;
+  let toolsMenuRef: HTMLDivElement | undefined;
+  let toolsTriggerRef: HTMLButtonElement | undefined;
+  let toolsPopoverEl: HTMLDivElement | undefined;
 
   const themeController = new SettingsMenuThemeController({
     onChange: setThemeSnap,
@@ -215,7 +237,7 @@ export function Toolbar(props: ToolbarProps) {
     if (!menuOpen()) return;
     setMenuOpen(false);
     themeController.close();
-    props.onMenuOpenChange?.(false);
+    props.onMenuOpenChange?.(toolsOpen());
     // Drop the document listener here too, not only in `toggleMenu`. Escape
     // and choosing an item both close through this function, and without this
     // line the capture-phase handler outlived every one of them — harmless at
@@ -256,8 +278,69 @@ export function Toolbar(props: ToolbarProps) {
     closeMenu(false);
   }
 
+  function updateToolsBounds() {
+    const rect = toolsTriggerRef?.getBoundingClientRect();
+    setToolsBounds(
+      clampToolsPopoverBounds({
+        trigger: {
+          left: rect?.left ?? 0,
+          top: rect?.top ?? 0,
+          right: rect?.right ?? 0,
+          bottom: rect?.bottom ?? 0,
+        },
+        viewport: { width: window.innerWidth, height: window.innerHeight },
+      }),
+    );
+  }
+
+  function focusFirstToolsControl() {
+    const first = toolsPopoverEl?.querySelector<HTMLElement>("button");
+    first?.focus();
+  }
+
+  function closeToolsMenu(restoreFocus: boolean) {
+    if (!toolsOpen()) return;
+    setToolsOpen(false);
+    props.onMenuOpenChange?.(menuOpen());
+    document.removeEventListener("pointerdown", onToolsDocumentPointerDown, true);
+    window.removeEventListener("resize", updateToolsBounds);
+    if (restoreFocus) toolsTriggerRef?.focus();
+  }
+
+  function onToolsDocumentPointerDown(event: MouseEvent) {
+    const target = event.target;
+    if (target instanceof Node && toolsMenuRef?.contains(target)) return;
+    closeToolsMenu(false);
+  }
+
+  function openToolsMenu() {
+    if (toolsOpen()) return;
+    closeMenu(false);
+    updateToolsBounds();
+    setToolsOpen(true);
+    props.onMenuOpenChange?.(true);
+    document.addEventListener("pointerdown", onToolsDocumentPointerDown, true);
+    window.addEventListener("resize", updateToolsBounds);
+    queueMicrotask(focusFirstToolsControl);
+  }
+
+  function toggleToolsMenu() {
+    if (toolsOpen()) {
+      closeToolsMenu(false);
+      return;
+    }
+    openToolsMenu();
+  }
+
+  function onToolsMenuFocusOut(event: FocusEvent) {
+    const next = event.relatedTarget;
+    if (next instanceof Node && toolsMenuRef?.contains(next)) return;
+    closeToolsMenu(false);
+  }
+
   function openMenu() {
     if (menuOpen()) return;
+    closeToolsMenu(false);
     updateBounds();
     setMenuOpen(true);
     props.onMenuOpenChange?.(true);
@@ -269,13 +352,17 @@ export function Toolbar(props: ToolbarProps) {
 
   createEffect(() => {
     if (menuOpen()) updateBounds();
+    if (toolsOpen()) updateToolsBounds();
   });
 
   onCleanup(() => document.removeEventListener("pointerdown", onDocumentPointerDown, true));
+  onCleanup(() => document.removeEventListener("pointerdown", onToolsDocumentPointerDown, true));
   onCleanup(() => window.removeEventListener("resize", updateBounds));
+  onCleanup(() => window.removeEventListener("resize", updateToolsBounds));
 
   function activate(id: string) {
     closeMenu(true);
+    closeToolsMenu(true);
     props.onActivate(id);
   }
 
@@ -294,6 +381,9 @@ export function Toolbar(props: ToolbarProps) {
         if (event.key === "Escape" && menuOpen()) {
           event.stopPropagation();
           closeMenu(true);
+        } else if (event.key === "Escape" && toolsOpen()) {
+          event.stopPropagation();
+          closeToolsMenu(true);
         }
       }}
     >
@@ -363,6 +453,40 @@ export function Toolbar(props: ToolbarProps) {
         testId={TOOLBAR_FIND_TEST_ID}
         onClick={() => activate(props.findCommandId)}
       />
+      <div class="toolbar__menu" ref={toolsMenuRef} onFocusOut={onToolsMenuFocusOut}>
+        <button
+          type="button"
+          class="toolbar__group-button"
+          data-testid={TOOLBAR_TOOLS_TEST_ID}
+          aria-haspopup="dialog"
+          aria-expanded={toolsOpen()}
+          aria-controls="toolbar-tools-popover"
+          aria-label="Tools"
+          title="Tools"
+          ref={toolsTriggerRef}
+          onClick={() => toggleToolsMenu()}
+          onKeyDown={(event) => {
+            if (event.key === "ArrowDown" && !toolsOpen()) {
+              event.preventDefault();
+              openToolsMenu();
+            }
+          }}
+        >
+          <Glyph name="wrench" />
+          <span class="toolbar__label">Tools</span>
+          <Glyph name="caretDown" class="toolbar__caret" />
+        </button>
+        <Show when={toolsOpen()}>
+          <ToolsPopover
+            groups={resolvedToolsItems()}
+            bounds={toolsBounds()}
+            onActivate={activate}
+            popoverRef={(el) => {
+              toolsPopoverEl = el;
+            }}
+          />
+        </Show>
+      </div>
 
       <span class="toolbar__spacer" aria-hidden="true" />
 

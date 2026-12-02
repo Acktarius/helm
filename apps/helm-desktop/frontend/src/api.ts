@@ -42,6 +42,14 @@ export async function hydratePaneCapacity(): Promise<void> {
 }
 
 /**
+ * Refresh cached capacity for already-known local volumes only (never probes
+ * network mounts). Resolves `true` when at least one volume's byte counts changed.
+ */
+export async function refreshPaneCapacity(): Promise<boolean> {
+  return invoke<boolean>("refresh_pane_capacity");
+}
+
+/**
  * Shell config-load diagnostics — not a helm-api query either.
  *
  * The reason (if any) each shell-owned store failed to

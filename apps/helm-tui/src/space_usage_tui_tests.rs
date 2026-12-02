@@ -91,8 +91,8 @@ fn tui_usage_states_and_share_bars_render_at_narrow_and_wide_widths() {
             Some(UsageEntry {
                 state: UsageState::Incomplete,
                 bytes: 671_088_640, // 640 MiB
-                share_bps: None,
-                approximate: false,
+                share_bps: Some(700),
+                approximate: true,
             }),
             Some(UsageEntry {
                 state: UsageState::Stale,
@@ -195,8 +195,8 @@ fn tui_usage_states_and_share_bars_render_at_narrow_and_wide_widths() {
         wide[6]
     );
     assert!(
-        !wide[3].contains('%'),
-        "incomplete row must not render share bar: {}",
+        wide[3].contains("≥640M") && wide[3].contains("7%"),
+        "incomplete row with approximate share renders share bar: {}",
         wide[3]
     );
     assert!(
@@ -213,11 +213,11 @@ fn tui_usage_states_and_share_bars_render_at_narrow_and_wide_widths() {
     // Explicit timezone offsets verify positive (CEST +02:00) and negative (EST -05:00) shifts.
     assert_eq!(
         format_usage_footer_with_offset(&usage, |_| 7_200),
-        "12 / 38 folders · scanned 16:02"
+        "12 / 38 folders · 9.3G · scanned 16:02"
     );
     assert_eq!(
         format_usage_footer_with_offset(&usage, |_| -18_000),
-        "12 / 38 folders · scanned 09:02"
+        "12 / 38 folders · 9.3G · scanned 09:02"
     );
     // Crossing midnight backward wraps via Euclidean remainder (01:30 UTC - 05:00 = 20:30).
     let early_utc = UsageWindow {
@@ -226,7 +226,7 @@ fn tui_usage_states_and_share_bars_render_at_narrow_and_wide_widths() {
     };
     assert_eq!(
         format_usage_footer_with_offset(&early_utc, |_| -18_000),
-        "12 / 38 folders · scanned 20:30"
+        "12 / 38 folders · 9.3G · scanned 20:30"
     );
 
     let footer = pane_footer(&pane, 100);

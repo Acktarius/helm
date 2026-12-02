@@ -94,7 +94,7 @@ import {
   windowFor,
 } from "./window";
 import { formatModified, formatModifiedCompact, formatSize } from "./format";
-import { formatUsageCell, formatUsageFooter } from "./spaceUsage";
+import { formatUsageCell, formatUsageFooterView } from "./spaceUsage";
 import { resizedWidths, type ResizableColumn } from "./columnWidths";
 import { contentTotal, isParentRow, parentEntryCells, viewLength } from "./parentEntry";
 
@@ -1079,7 +1079,6 @@ export function FilePanel(props: FilePanelProps) {
       summary: coreSelectionSummary(),
     }),
   );
-  const usageFooter = createMemo(() => formatUsageFooter(window_()?.usage));
   const renderedCursorOptionId = () => {
     const cursor = displayedCursorIndex();
     const offset = held()?.offset ?? 0;
@@ -1222,6 +1221,12 @@ export function FilePanel(props: FilePanelProps) {
   const paneLabel = () => `${props.side === "left" ? "Left" : "Right"} pane`;
   const capacityPending = () => props.capacityPending || capacityRevision() !== settledCapacityRevision();
   const capacity = () => paneCapacityPresentation(chrome()?.capacity, capacityPending());
+  const usageFooter = createMemo(() =>
+    formatUsageFooterView(window_()?.usage, {
+      volumeUsedBytes: capacity().usedBytes,
+      isVolumeRoot: (chrome()?.breadcrumbs.length ?? 0) <= 1,
+    }),
+  );
   // Compared by what the buttons show, not by identity: bounded window
   // publishes repeat the same sort on every scroll step, and rebuilding the
   // header each time clamped the listing's scrollTop (`sameSortHeaders`).
@@ -2113,8 +2118,8 @@ export function FilePanel(props: FilePanelProps) {
                                 formatUsageCell(entry().row, window_()?.usage?.rows[rowIdx]);
                               return (
                                 <span
-                                  class="usage-size"
-                                  classList={{ "usage-size--muted": cell().muted }}
+                                  class={`usage-size usage-size--${cell().tone}`}
+                                  classList={{ "usage-size--italic": cell().muted }}
                                 >
                                   <span class="usage-size__label">
                                     <Show when={cell().spinning}>
@@ -2126,6 +2131,7 @@ export function FilePanel(props: FilePanelProps) {
                                     <span class="usage-share-track" aria-hidden="true">
                                       <span
                                         class="usage-share-fill"
+                                        classList={{ "usage-share-fill--approx": cell().approximateBar }}
                                         style={{ width: `${cell().sharePercent}%` }}
                                       />
                                     </span>
@@ -2276,8 +2282,20 @@ export function FilePanel(props: FilePanelProps) {
         </span>
         <Show when={usageFooter()}>
           {(summary) => (
-            <span class="panel__usage-footer" data-testid={`pane-${props.side}-usage-footer`}>
-              {summary()}
+            <span
+              class="panel__usage-footer"
+              classList={{ "panel__usage-footer--running": summary().running }}
+              data-testid={`pane-${props.side}-usage-footer`}
+            >
+              <Show when={summary().progressRatio != null}>
+                <span class="panel__usage-track" aria-hidden="true">
+                  <span
+                    class="panel__usage-fill"
+                    style={{ width: `${Math.round(summary().progressRatio! * 100)}%` }}
+                  />
+                </span>
+              </Show>
+              <span class="panel__usage-text">{summary().text}</span>
             </span>
           )}
         </Show>
@@ -2285,6 +2303,7 @@ export function FilePanel(props: FilePanelProps) {
           class="panel__capacity"
           data-testid={`pane-${props.side}-capacity`}
           data-capacity-state={capacity().state}
+          data-capacity-level={capacity().level}
           data-total-bytes={capacity().totalBytes ?? undefined}
           data-available-bytes={capacity().availableBytes ?? undefined}
         >

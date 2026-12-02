@@ -1289,7 +1289,8 @@ mod tests_3_3 {
         assert_eq!(s_entry.share_bps, Some(4_000));
         assert!(s_entry.approximate);
 
-        // Incomplete folder (unreadable subtree) -> no shares on any row.
+        // Incomplete folder (unreadable subtree) -> approximate shares against counted bytes,
+        // while keeping `dir_size_computed == false` on incomplete directories.
         let vfs_inc = Arc::new(
             FakeVfs::builder()
                 .dir("/inc")
@@ -1314,11 +1315,26 @@ mod tests_3_3 {
         let inc_win = ws_inc.query_list_window(inc_tab, 0, 20).expect("inc win");
         let inc_usage = inc_win.usage.as_ref().expect("inc usage");
         assert_eq!(inc_usage.folder.state, UsageState::Incomplete);
-        assert!(inc_usage
+        assert!(inc_usage.folder.approximate);
+        assert_eq!(inc_usage.folder.share_bps, Some(10_000));
+        let vis_idx = inc_win
             .rows
             .iter()
-            .flatten()
-            .all(|entry| entry.share_bps.is_none()));
+            .position(|r| r.name == "visible.bin")
+            .unwrap();
+        let vis_entry = inc_usage.rows[vis_idx].unwrap();
+        assert_eq!(vis_entry.share_bps, Some(10_000));
+        assert!(vis_entry.approximate);
+        let sec_idx = inc_win
+            .rows
+            .iter()
+            .position(|r| r.name == "secret")
+            .unwrap();
+        assert!(!inc_win.rows[sec_idx].dir_size_computed);
+        let sec_entry = inc_usage.rows[sec_idx].unwrap();
+        assert_eq!(sec_entry.state, UsageState::Incomplete);
+        assert_eq!(sec_entry.share_bps, Some(0));
+        assert!(sec_entry.approximate);
 
         // Unretained detail: subfolder rows carry None and detail_retained is false.
         let vfs_cap = Arc::new(

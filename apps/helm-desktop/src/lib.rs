@@ -250,6 +250,7 @@ pub fn run(root: Option<PathBuf>) -> Result<(), ShellError> {
             bridge::queue_status,
             bridge::config_diagnostics,
             capacity::hydrate_pane_capacity,
+            capacity::refresh_pane_capacity,
             acceptance::autorun_requested,
             acceptance::begin_acceptance_scroll,
             acceptance::report_acceptance,

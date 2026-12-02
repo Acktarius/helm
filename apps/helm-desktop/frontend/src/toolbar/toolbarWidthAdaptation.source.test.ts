@@ -217,6 +217,7 @@ const LABEL_ADVANCE_PX: Record<string, number> = {
   Favorites: 73.74,
   "Quick view": 87.17,
   "Find files": 71.73,
+  Tools: 42.13,
   Settings: 65.63,
 };
 
@@ -386,8 +387,8 @@ describe("the toolbar yields width before it clips", () => {
     expect(chevrons).toBeGreaterThan(1);
     expect(occurrencesInFile('class="toolbar__caret"') + occurrencesInFile('class="toolbar__favorites-caret"')).toBe(chevrons);
     expect(hides(caretStage!.rules, ".toolbar__favorites-caret")).toBe(false);
-    expect(minimumContentWidthPx({ labels: false, caret: false })).toBeLessThanOrEqual(287);
-    expect(caretStage!.maxWidthPx).toBe(384);
+    expect(minimumContentWidthPx({ labels: false, caret: false })).toBeLessThanOrEqual(321);
+    expect(caretStage!.maxWidthPx).toBe(432);
   });
 
   it("preserves the single Favorites button's rest width with two independently padded halves", () => {
@@ -486,8 +487,8 @@ describe("hiding the words costs nothing to assistive tech", () => {
   );
 
   it("finds every labelled toolbar button", () => {
-    // One `<GroupButton>` template plus the Settings trigger.
-    expect(labelledButtons.length).toBe(4);
+    // One `<GroupButton>` template, Favorites split halves, Tools trigger, and Settings trigger.
+    expect(labelledButtons.length).toBe(5);
   });
 
   it("names each labelled button independently of the word it draws", () => {

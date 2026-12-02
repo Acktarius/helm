@@ -1045,7 +1045,7 @@ body {
   }
 }
 
-@media (max-width: 24rem) {
+@media (max-width: 27rem) {
   .toolbar__caret {
     display: none;
   }
@@ -1655,12 +1655,39 @@ body {
 }
 
 .panel__usage-footer {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.panel__usage-footer--running {
+  color: var(--text-primary);
+}
+
+.panel__usage-text {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--text-secondary);
-  font-variant-numeric: tabular-nums;
+}
+
+.panel__usage-track {
+  flex: 0 0 3.5rem;
+  width: 3.5rem;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--action-track);
+}
+
+.panel__usage-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
 }
 
 .panel__capacity {
@@ -1696,6 +1723,23 @@ body {
   background: var(--action);
   transition: none;
   animation: none;
+}
+
+.panel__capacity[data-capacity-level="low"] .panel__capacity-fill {
+  background: var(--attention);
+}
+
+.panel__capacity[data-capacity-level="low"] .panel__capacity-free {
+  color: var(--attention);
+}
+
+.panel__capacity[data-capacity-level="critical"] .panel__capacity-fill {
+  background: var(--danger);
+}
+
+.panel__capacity[data-capacity-level="critical"] .panel__capacity-free {
+  color: var(--danger);
+  font-weight: 600;
 }
 
 .panel__capacity-copy,
@@ -2551,7 +2595,23 @@ img.row__icon {
   line-height: 1.1;
 }
 
+.usage-size--done {
+  color: var(--text-primary);
+}
+
+.usage-size--scanning {
+  color: var(--text-primary);
+}
+
+.usage-size--attention {
+  color: var(--attention);
+}
+
 .usage-size--muted {
+  color: var(--text-secondary);
+}
+
+.usage-size--italic {
   font-style: italic;
 }
 
@@ -2569,21 +2629,36 @@ img.row__icon {
   width: 0.72em;
   height: 0.72em;
   border-width: 1.5px;
+  color: var(--accent);
 }
 
 .usage-share-track {
   display: block;
   width: 100%;
-  height: 2px;
-  border-radius: var(--radius-sm);
-  background: var(--border-subtle);
+  height: 3.5px;
+  border-radius: 999px;
+  background: var(--action-track);
   overflow: hidden;
 }
 
 .usage-share-fill {
   display: block;
   height: 100%;
-  background: var(--accent);
+  border-radius: inherit;
+  background: var(--action);
+}
+
+.usage-share-fill--approx {
+  background: var(--attention);
+}
+
+.row--selected .usage-size,
+.row--selected .usage-size__spinner {
+  color: inherit;
+}
+
+.row--selected .usage-share-fill {
+  background: currentColor;
 }
 
 .row__extension,

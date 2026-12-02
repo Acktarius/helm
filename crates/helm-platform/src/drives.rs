@@ -177,6 +177,15 @@ pub struct DriveSnapshot {
 pub trait DriveProbe: Send + Sync {
     /// Query the OS once for the current drive/mount set.
     fn probe(&self) -> DriveSnapshot;
+
+    /// Query `(total_bytes, available_bytes)` for one already-enumerated local
+    /// volume root, without re-enumerating mounts or touching network shares.
+    ///
+    /// Returns `None` when capacity cannot be queried, leaving cached bytes
+    /// untouched.
+    fn probe_local_capacity(&self, _root: &Path) -> Option<(u64, u64)> {
+        None
+    }
 }
 
 /// Caches a [`DriveProbe`]'s enumeration, probing at most once until an
@@ -278,6 +287,46 @@ impl DriveCache {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         *cached = Some(snapshot.clone());
         snapshot
+    }
+
+    /// Refresh `(total_bytes, available_bytes)` for already-cached non-network
+    /// volumes without re-enumerating mounts or probing network shares.
+    ///
+    /// Returns `true` when at least one volume's byte counts changed, and
+    /// `false` when the cache is cold or nothing changed.
+    pub fn refresh_local_capacity(&self) -> bool {
+        let _probe_guard = self
+            .inner
+            .probe_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(mut snapshot) = self.read_cached() else {
+            return false;
+        };
+        let mut changed = false;
+        for entry in &mut snapshot.entries {
+            if entry.kind == VolumeKind::Network {
+                continue;
+            }
+            if let Some((total, available)) = self.inner.probe.probe_local_capacity(&entry.root) {
+                let next_total = Some(total);
+                let next_available = Some(available);
+                if entry.total_bytes != next_total || entry.available_bytes != next_available {
+                    entry.total_bytes = next_total;
+                    entry.available_bytes = next_available;
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            let mut cached = self
+                .inner
+                .cached
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *cached = Some(snapshot);
+        }
+        changed
     }
 }
 
@@ -934,6 +983,10 @@ impl DriveProbe for UnixDriveProbe {
             probe_unix_root_only()
         }
     }
+
+    fn probe_local_capacity(&self, root: &Path) -> Option<(u64, u64)> {
+        unix_capacity(root).ok()
+    }
 }
 
 /// Raw outputs from `GetDiskFreeSpaceExW`, kept separate so their mapping is
@@ -1298,6 +1351,10 @@ impl DriveProbe for WindowsDriveProbe {
             push_inspection_with_capacity(&mut snapshot, inspection, windows_capacity);
         }
         snapshot
+    }
+
+    fn probe_local_capacity(&self, root: &Path) -> Option<(u64, u64)> {
+        windows_capacity(root).ok()
     }
 }
 
@@ -2611,6 +2668,96 @@ mod smb_identity_regressions {
         assert_eq!(
             identity,
             &SmbIdentity::new("nas.local", "Team Files").expect("fixture identity")
+        );
+    }
+
+    #[test]
+    fn refresh_local_capacity_updates_local_volumes_and_skips_network_shares() {
+        struct LocalOnlyProbe {
+            available: std::sync::atomic::AtomicU64,
+            probed_roots: Mutex<Vec<PathBuf>>,
+        }
+
+        impl DriveProbe for LocalOnlyProbe {
+            fn probe(&self) -> DriveSnapshot {
+                DriveSnapshot {
+                    entries: vec![
+                        DriveEntry {
+                            root: PathBuf::from("C:\\"),
+                            label: "C:".to_owned(),
+                            kind: VolumeKind::System,
+                            media: MediaKind::Fixed,
+                            access: DriveAccess::Reachable,
+                            total_bytes: Some(100_000),
+                            available_bytes: Some(50_000),
+                            smb_identity: None,
+                        },
+                        DriveEntry {
+                            root: PathBuf::from("Z:\\"),
+                            label: "Z:".to_owned(),
+                            kind: VolumeKind::Network,
+                            media: MediaKind::Unknown,
+                            access: DriveAccess::Reachable,
+                            total_bytes: Some(200_000),
+                            available_bytes: Some(100_000),
+                            smb_identity: None,
+                        },
+                    ],
+                    errors: Vec::new(),
+                }
+            }
+
+            fn probe_local_capacity(&self, root: &Path) -> Option<(u64, u64)> {
+                self.probed_roots
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .push(root.to_path_buf());
+                Some((
+                    100_000,
+                    self.available.load(std::sync::atomic::Ordering::SeqCst),
+                ))
+            }
+        }
+
+        let probe = Arc::new(LocalOnlyProbe {
+            available: std::sync::atomic::AtomicU64::new(50_000),
+            probed_roots: Mutex::new(Vec::new()),
+        });
+        struct ArcProbe(Arc<LocalOnlyProbe>);
+        impl DriveProbe for ArcProbe {
+            fn probe(&self) -> DriveSnapshot {
+                self.0.probe()
+            }
+            fn probe_local_capacity(&self, root: &Path) -> Option<(u64, u64)> {
+                self.0.probe_local_capacity(root)
+            }
+        }
+
+        let cache = DriveCache::new(Box::new(ArcProbe(Arc::clone(&probe))));
+        assert!(
+            !cache.refresh_local_capacity(),
+            "cold cache must not run a full probe"
+        );
+        let _ = cache.read();
+
+        // Same bytes -> returns false.
+        assert!(!cache.refresh_local_capacity());
+        // Bytes drop -> returns true and updates only the local volume.
+        probe
+            .available
+            .store(42_000, std::sync::atomic::Ordering::SeqCst);
+        assert!(cache.refresh_local_capacity());
+        let snap = cache.read_cached().expect("cached snapshot");
+        assert_eq!(snap.entries[0].available_bytes, Some(42_000));
+        assert_eq!(snap.entries[1].available_bytes, Some(100_000));
+        let roots = probe
+            .probed_roots
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        assert!(
+            roots.iter().all(|r| r == Path::new("C:\\")),
+            "network share must never be probed by refresh_local_capacity: {roots:?}"
         );
     }
 }

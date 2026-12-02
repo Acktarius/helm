@@ -1,0 +1,71 @@
+import { describe, expect, it } from "vitest";
+
+import type { CommandInfo } from "../generated/api";
+import {
+  clampToolsPopoverBounds,
+  toolbarToolsGroups,
+  toolbarToolsItemTestId,
+  TOOLS_POPOVER_WIDTH_PX,
+} from "./toolsMenu";
+
+function cmd(id: string, title: string, bindings: string[] = []): CommandInfo {
+  return { id, title, category: "Selection", bindings, args_schema: {} };
+}
+
+describe("toolbarToolsGroups", () => {
+  it("projects space-usage and compare/batch commands from the live registry", () => {
+    const groups = toolbarToolsGroups([
+      cmd("select.calculate_all_dir_sizes", "Calculate All Directory Sizes", ["Alt+Shift+Enter"]),
+      cmd("select.clear_dir_sizes", "Clear Directory Sizes", []),
+      cmd("panel.compare_dirs", "Compare Directories", ["Shift+F2"]),
+      cmd("compare.files", "Compare Files by Content", []),
+      cmd("sync.start", "Compare Directory Trees", []),
+      cmd("file.multi_rename.preview", "Multi-Rename Preview", ["Ctrl+M"]),
+    ]);
+
+    expect(groups.map((g) => g.heading)).toEqual(["Space usage", "Compare & batch"]);
+    expect(groups[0]?.actions.map((a) => [a.id, a.title, a.binding])).toEqual([
+      ["select.calculate_all_dir_sizes", "Calculate All Directory Sizes", "Alt+Shift+Enter"],
+      ["select.clear_dir_sizes", "Clear Directory Sizes", null],
+    ]);
+    expect(groups[1]?.actions.map((a) => [a.id, a.binding])).toEqual([
+      ["panel.compare_dirs", "Shift+F2"],
+      ["compare.files", null],
+      ["sync.start", null],
+      ["file.multi_rename.preview", "Ctrl+M"],
+    ]);
+    expect(toolbarToolsItemTestId("select.calculate_all_dir_sizes")).toBe(
+      "toolbar-tools-menu-select-calculate-all-dir-sizes",
+    );
+  });
+
+  it("omits missing or untitled commands and drops empty groups", () => {
+    const groups = toolbarToolsGroups([
+      cmd("select.calculate_all_dir_sizes", "Calculate All Directory Sizes", ["Alt+Shift+Enter"]),
+      cmd("select.clear_dir_sizes", "   ", []),
+    ]);
+    expect(groups).toHaveLength(1);
+    expect(groups[0]?.heading).toBe("Space usage");
+    expect(groups[0]?.actions.map((a) => a.id)).toEqual(["select.calculate_all_dir_sizes"]);
+  });
+
+  it("clamps the left-aligned Tools popover inside the viewport", () => {
+    const wide = clampToolsPopoverBounds({
+      trigger: { left: 320, top: 4, right: 400, bottom: 32 },
+      viewport: { width: 1280, height: 800 },
+    });
+    expect(wide).toEqual({
+      left: 320,
+      top: 36,
+      width: TOOLS_POPOVER_WIDTH_PX,
+      maxHeight: 800 - 12 - 36,
+    });
+
+    const narrow = clampToolsPopoverBounds({
+      trigger: { left: 260, top: 4, right: 300, bottom: 32 },
+      viewport: { width: 340, height: 480 },
+    });
+    expect(narrow.left).toBe(12);
+    expect(narrow.width).toBe(316);
+  });
+});

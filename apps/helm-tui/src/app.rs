@@ -12769,9 +12769,20 @@ fn pane_footer(pane: &PaneRender, cells: usize) -> String {
         (text, included, tracked_included)
     };
     if let Some(usage) = pane.window.as_ref().and_then(|w| w.usage.as_deref()) {
+        let volume_used_bytes = pane.chrome.as_ref().and_then(|chrome| {
+            (chrome.breadcrumbs.len() <= 1)
+                .then(|| {
+                    chrome
+                        .capacity
+                        .as_ref()
+                        .map(|c| c.total_bytes.saturating_sub(c.available_bytes))
+                })
+                .flatten()
+                .filter(|&used| used > 0)
+        });
         let usage_idx = parts.len();
         let mut full_parts = parts.clone();
-        full_parts.push(format_usage_footer(usage));
+        full_parts.push(format_usage_footer_with_volume(usage, volume_used_bytes));
         full_parts.extend(tail.iter().cloned());
         let (full_text, full_count, full_has_usage) = join_fitting(&full_parts, Some(usage_idx));
 
@@ -13032,17 +13043,25 @@ fn format_row_with_usage(
         ));
     }
     if columns.size {
-        let size_text = if usage_active {
-            format_usage_size(row, usage_entry, columns.usage_bar)
+        let (size_text, size_style) = if usage_active {
+            let style = if row.selected {
+                theme.selection
+            } else {
+                usage_size_style(usage_entry, theme)
+            };
+            (
+                format_usage_size(row, usage_entry, columns.usage_bar),
+                style,
+            )
         } else {
-            format_size(row)
+            (format_size(row), metadata_style)
         };
         spans.push(Span::styled(
             format!(
                 " {}",
                 presentation::padded(&size_text, columns.size_width, true)
             ),
-            metadata_style,
+            size_style,
         ));
     }
     if columns.extended {
@@ -13114,6 +13133,20 @@ fn format_bytes_compact(bytes: u64) -> String {
     }
 }
 
+fn usage_size_style(entry: Option<&helm_api::UsageEntry>, theme: &TuiTheme) -> Style {
+    match entry {
+        Some(e) => match e.state {
+            helm_api::UsageState::Done if e.bytes > 0 => theme.primary,
+            helm_api::UsageState::Scanning => theme.active_border,
+            helm_api::UsageState::Incomplete | helm_api::UsageState::Stale => theme.warning,
+            helm_api::UsageState::Done
+            | helm_api::UsageState::Queued
+            | helm_api::UsageState::Excluded => theme.muted,
+        },
+        None => theme.muted,
+    }
+}
+
 fn format_usage_size(row: &Row, entry: Option<&helm_api::UsageEntry>, show_bar: bool) -> String {
     let Some(entry) = entry else {
         return format_size(row);
@@ -13124,18 +13157,14 @@ fn format_usage_size(row: &Row, entry: Option<&helm_api::UsageEntry>, show_bar: 
         helm_api::UsageState::Incomplete => format!("≥{}", format_bytes_compact(entry.bytes)),
         helm_api::UsageState::Excluded => "excluded".to_string(),
         helm_api::UsageState::Stale => format!("~{}", format_bytes_compact(entry.bytes)),
-        helm_api::UsageState::Done => {
-            if entry.approximate {
-                format!("~{}", format_bytes_compact(entry.bytes))
-            } else {
-                format_bytes_compact(entry.bytes)
-            }
-        }
+        helm_api::UsageState::Done => format_bytes_compact(entry.bytes),
     };
     if show_bar
         && matches!(
             entry.state,
-            helm_api::UsageState::Done | helm_api::UsageState::Stale
+            helm_api::UsageState::Done
+                | helm_api::UsageState::Stale
+                | helm_api::UsageState::Incomplete
         )
     {
         if let Some(bps) = entry.share_bps {
@@ -13159,30 +13188,81 @@ fn format_usage_time(unix_ms: i64, utc_offset_secs: i32) -> String {
     format!("{hh:02}:{mm:02}")
 }
 
-fn format_usage_footer_with_offset(
+fn format_usage_footer_with_offset_and_volume(
     usage: &helm_api::UsageWindow,
+    volume_used_bytes: Option<u64>,
     utc_offset_secs: impl FnOnce(i64) -> i32,
 ) -> String {
     let progress = format!(
         "{} / {} folders",
         usage.subfolders_done, usage.subfolders_total
     );
-    let status = match usage.scan {
-        helm_api::UsageRunState::Running => "scanning".to_string(),
-        helm_api::UsageRunState::Cancelled => "cancelled".to_string(),
-        helm_api::UsageRunState::Finished => match usage.finished_at {
-            Some(ms) => format!(
-                "scanned {}",
-                format_usage_time(ms, utc_offset_secs(ms.div_euclid(1_000)))
-            ),
-            None => "scanned".to_string(),
-        },
-    };
-    if usage.detail_retained {
-        format!("{progress} · {status}")
-    } else {
-        format!("{progress} · {status} · detail not retained")
+    let mut parts = vec![progress];
+    match usage.scan {
+        helm_api::UsageRunState::Running => {
+            if let Some(used) = volume_used_bytes.filter(|&u| u > 0) {
+                let pct = ((u128::from(usage.folder.bytes) * 100) / u128::from(used)).min(99);
+                parts.push(format!(
+                    "{} / ~{} (~{pct}%)",
+                    format_bytes_compact(usage.folder.bytes),
+                    format_bytes_compact(used)
+                ));
+            } else {
+                if usage.folder.bytes > 0 {
+                    parts.push(format_bytes_compact(usage.folder.bytes));
+                }
+                parts.push("scanning".to_string());
+            }
+        }
+        helm_api::UsageRunState::Cancelled => {
+            if usage.folder.bytes > 0 {
+                parts.push(format!("≥{}", format_bytes_compact(usage.folder.bytes)));
+            }
+            parts.push("cancelled".to_string());
+        }
+        helm_api::UsageRunState::Finished => {
+            if usage.folder.bytes > 0 {
+                let prefix = match usage.folder.state {
+                    helm_api::UsageState::Incomplete => "≥",
+                    helm_api::UsageState::Stale => "~",
+                    _ => "",
+                };
+                parts.push(format!(
+                    "{prefix}{}",
+                    format_bytes_compact(usage.folder.bytes)
+                ));
+            }
+            let status = match usage.finished_at {
+                Some(ms) => format!(
+                    "scanned {}",
+                    format_usage_time(ms, utc_offset_secs(ms.div_euclid(1_000)))
+                ),
+                None => "scanned".to_string(),
+            };
+            parts.push(status);
+        }
     }
+    if !usage.detail_retained {
+        parts.push("detail not retained".to_string());
+    }
+    parts.join(" · ")
+}
+
+#[cfg(test)]
+fn format_usage_footer_with_offset(
+    usage: &helm_api::UsageWindow,
+    utc_offset_secs: impl FnOnce(i64) -> i32,
+) -> String {
+    format_usage_footer_with_offset_and_volume(usage, None, utc_offset_secs)
+}
+
+fn format_usage_footer_with_volume(
+    usage: &helm_api::UsageWindow,
+    volume_used_bytes: Option<u64>,
+) -> String {
+    format_usage_footer_with_offset_and_volume(usage, volume_used_bytes, |unix_secs| {
+        helm_platform::local_time::local_utc_offset_seconds(unix_secs).unwrap_or(0)
+    })
 }
 
 fn format_usage_footer_compact_with_offset(
@@ -13205,10 +13285,9 @@ fn format_usage_footer_compact_with_offset(
     }
 }
 
+#[cfg(test)]
 fn format_usage_footer(usage: &helm_api::UsageWindow) -> String {
-    format_usage_footer_with_offset(usage, |unix_secs| {
-        helm_platform::local_time::local_utc_offset_seconds(unix_secs).unwrap_or(0)
-    })
+    format_usage_footer_with_volume(usage, None)
 }
 
 fn format_usage_footer_compact(usage: &helm_api::UsageWindow) -> String {
