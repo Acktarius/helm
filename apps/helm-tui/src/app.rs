@@ -959,6 +959,9 @@ impl App {
                         .as_ref()
                         .is_some_and(|picker| picker.context().source.pane == pane);
                 }
+                ApiEvent::SpaceUsageChanged { .. } => {
+                    // Window refresh on SpaceUsageChanged is wired in task 6.2.
+                }
             }
         }
         if comparison_changed {
@@ -13200,6 +13203,7 @@ mod tests {
                             window: Some(WindowResult {
                                 selection_context: None,
                                 quick_search: None,
+                                usage: None,
                                 initial_read_count: None,
                                 source_id: 0,
                                 rows: rows.clone(),
@@ -20855,6 +20859,7 @@ theme = \"dark\"
                 window: Some(WindowResult {
                     selection_context: None,
                     quick_search: None,
+                    usage: None,
                     initial_read_count: None,
                     source_id: 0,
                     total: rows.len() as u64,
@@ -21552,6 +21557,7 @@ theme = \"dark\"
             window: Some(WindowResult {
                 selection_context: None,
                 quick_search: None,
+                usage: None,
                 initial_read_count: None,
                 source_id: 0,
                 rows: Vec::new(),
@@ -27543,6 +27549,7 @@ theme = \"dark\"
         let window = WindowResult {
             selection_context: None,
             quick_search: None,
+            usage: None,
             initial_read_count: None,
             source_id: 0,
             rows,
@@ -27584,6 +27591,7 @@ theme = \"dark\"
         let window = WindowResult {
             selection_context: None,
             quick_search: None,
+            usage: None,
             initial_read_count: None,
             source_id: 0,
             rows: Vec::new(),

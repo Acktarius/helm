@@ -1104,6 +1104,7 @@ impl ListingSession {
         clock: Arc<dyn Clock>,
         policy: ListingDeadlinePolicy,
         previous: &Self,
+        known_dir_size: Option<crate::listing::KnownDirSizeLookup>,
     ) -> Result<Self> {
         // A remounted path must not inherit another provider's rows.
         let same_provider = previous.path == path
@@ -1132,9 +1133,13 @@ impl ListingSession {
             table
         });
         let shared = new_shared_with_cache(cache);
-        if !shared.cached_refresh {
-            let (key, direction) = previous.sort();
-            lock_or_recover(&shared.table).set_sort(key, direction);
+        {
+            let mut table = lock_or_recover(&shared.table);
+            if !shared.cached_refresh {
+                let (key, direction) = previous.sort();
+                table.set_sort(key, direction);
+            }
+            table.set_known_dir_size(known_dir_size);
         }
         Self::open_with_watch_shared(provider, path, clock, policy, shared)
     }
@@ -1261,7 +1266,6 @@ impl ListingSession {
     }
 
     /// Install or clear the insert-time directory size lookup on this listing.
-    #[allow(dead_code)] // Wired from Workspace when space-usage scan starts/clears (task 3.2).
     pub(crate) fn set_known_dir_size(&self, lookup: Option<crate::listing::KnownDirSizeLookup>) {
         lock_or_recover(&self.shared.table).set_known_dir_size(lookup);
     }
@@ -7800,6 +7804,7 @@ mod cached_refresh_tests {
             Arc::new(SystemClock),
             ListingDeadlinePolicy::default(),
             &previous,
+            None,
         )
         .expect("refresh");
         assert!(

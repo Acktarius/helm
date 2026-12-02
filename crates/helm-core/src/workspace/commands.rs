@@ -700,6 +700,14 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     registry.attach_handler::<NoArgs, _>(CommandId::new("select.toggle_size"), |ws, NoArgs| {
         ws.toggle_selection_and_size()
     })?;
+    registry.attach_handler::<NoArgs, _>(
+        CommandId::new("select.calculate_all_dir_sizes"),
+        |ws, NoArgs| ws.calculate_all_dir_sizes(),
+    )?;
+    registry
+        .attach_handler::<NoArgs, _>(CommandId::new("select.clear_dir_sizes"), |ws, NoArgs| {
+            ws.clear_dir_sizes()
+        })?;
     registry.attach_handler::<PatternArgs, _>(
         CommandId::new("select.pattern"),
         |ws, args: PatternArgs| ws.select_by_pattern(&args.pattern),

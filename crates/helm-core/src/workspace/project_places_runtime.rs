@@ -331,8 +331,8 @@ impl Workspace {
         self.project_places.request(side, folder, kind, locations);
     }
 
-    fn arm_project_watches(&self) {
-        self.arm_folder_watches_with_usage(None);
+    pub(super) fn arm_project_watches(&self) {
+        self.arm_folder_watches_with_usage(self.usage_watch_hook());
     }
 
     pub(super) fn arm_folder_watches_with_usage(&self, usage_hook: Option<UsageWatchHook>) {

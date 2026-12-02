@@ -848,6 +848,7 @@ impl ListingTable {
             let result = WindowResult {
                 selection_context: None,
                 quick_search: None,
+                usage: None,
                 initial_read_count: None,
                 source_id: 0,
                 rows: Vec::new(),
@@ -879,6 +880,7 @@ impl ListingTable {
         let result = WindowResult {
             selection_context: None,
             quick_search: None,
+            usage: None,
             initial_read_count: None,
             source_id: 0,
             rows,

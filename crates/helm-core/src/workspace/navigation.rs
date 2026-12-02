@@ -360,12 +360,14 @@ impl Workspace {
         } else {
             None
         };
+        let known_dir_size = self.known_dir_size_for(&target);
         let new_session = super::open_session_with_refresh_cache(
             &self.mounts,
             &target,
             &self.clock,
             &locations,
             previous,
+            known_dir_size,
         )?;
         // Apply configured panel defaults as for a new tab. On refresh, the
         // session already carries the active sort.
@@ -413,6 +415,10 @@ impl Workspace {
             // UX-31: a locked tab keeps its folder; the destination opens in
             // a new tab beside it, already at the target.
             let id = self.next_tab_id();
+            if self.usage.is_some() {
+                new_session.set_known_dir_size(self.known_dir_size_for(&target));
+                self.register_tab_usage(id, &target, &new_session);
+            }
             self.bus.spawn_pump(side, id, new_session.events());
             let has_parent = parent_target_of(&self.mounts, &target).is_some();
             let mut tab = Tab::new(id, target, new_session);
@@ -427,6 +433,11 @@ impl Workspace {
         }
         let tab_id = tab.id();
         self.before_favorite_health_route_change(tab_id);
+        self.unregister_tab_usage(tab_id);
+        if self.usage.is_some() {
+            new_session.set_known_dir_size(self.known_dir_size_for(&target));
+            self.register_tab_usage(tab_id, &target, &new_session);
+        }
 
         self.bus.spawn_pump(side, tab_id, new_session.events());
         // `tab_id` was already validated above, and nothing between then and
@@ -470,6 +481,8 @@ impl Workspace {
             let history = matches!(mode, HistoryMode::Back | HistoryMode::Forward);
             let origin = self.consume_visit_origin(history);
             self.note_folder_navigation_with_origin(side, index, origin);
+        } else if self.usage.is_some() {
+            self.arm_project_watches();
         }
         Ok(())
     }
@@ -556,6 +569,7 @@ impl Workspace {
                     (None, Vec::new())
                 };
                 self.before_favorite_health_route_change(id);
+                self.unregister_tab_usage(id);
                 let tab =
                     self.column_mut(side)
                         .tab_mut(index)
@@ -590,6 +604,7 @@ impl Workspace {
                     },
                 )?;
                 self.before_favorite_health_route_change(id);
+                self.unregister_tab_usage(id);
                 let tab =
                     self.column_mut(side)
                         .tab_mut(index)

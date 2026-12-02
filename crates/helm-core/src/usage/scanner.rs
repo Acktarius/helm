@@ -9,11 +9,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use helm_vfs::{FileType, ListOptions, TargetKind, VPath, VfsName, VfsProvider, WatchEvent};
 
-use crate::clock::{Clock, SystemClock};
+use crate::clock::Clock;
+#[cfg(test)]
+use crate::clock::SystemClock;
 use crate::session::DirectorySizeHandle;
-use crate::usage::tree::{
-    CompletedDir, DirId, DirRecord, UsageRunState, UsageState, UsageTree, MAX_DIR_RECORDS, ROOT_DIR,
-};
+use crate::usage::tree::{CompletedDir, DirId, UsageRunState, UsageState, UsageTree, ROOT_DIR};
+#[cfg(test)]
+use crate::usage::tree::{DirRecord, MAX_DIR_RECORDS};
 use crate::workspace::TaggedEvent;
 
 /// Fixed concurrency bound for background space-usage scans (`design.md` §3).
@@ -118,6 +120,7 @@ impl CoalescedFlusher {
         lock(&self.inner).dirty = true;
     }
 
+    #[cfg(test)]
     pub(crate) fn apply_size_updates_now(&self, updates: HashMap<VPath, Vec<(VfsName, u64)>>) {
         if updates.is_empty() {
             return;
@@ -166,6 +169,7 @@ impl CoalescedFlusher {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn apply_clear_many(&self, clears: HashMap<VPath, Vec<VfsName>>) {
         if clears.is_empty() {
             return;
@@ -356,6 +360,7 @@ struct RunStatus {
 }
 
 /// Snapshot of one directory record in the retained tree.
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct DirSnapshot {
     pub(crate) state: UsageState,
@@ -365,6 +370,7 @@ pub(crate) struct DirSnapshot {
     pub(crate) subfolders_total: u32,
 }
 
+#[cfg(test)]
 impl From<&DirRecord> for DirSnapshot {
     fn from(rec: &DirRecord) -> Self {
         Self {
@@ -399,6 +405,7 @@ impl UsageScan {
     /// Start a new background space-usage scan rooted at `root_logical`
     /// (backed by `provider` at `root_provider`). Returns immediately without
     /// waiting on any provider I/O.
+    #[cfg(test)]
     pub(crate) fn start(
         provider: Arc<dyn VfsProvider + Send + Sync>,
         root_logical: VPath,
@@ -483,6 +490,187 @@ impl UsageScan {
         self.flusher.unregister_listing(logical_folder, token);
     }
 
+    /// True if `logical_path` equals or lies beneath this scan's logical root.
+    pub(crate) fn covers_logical(&self, logical_path: &VPath) -> bool {
+        logical_path
+            .segments()
+            .starts_with(self.root_logical.segments())
+    }
+
+    /// Look up a fresh `Done` total for direct child `child_name` of
+    /// `logical_folder`. Returns `None` for any non-`Done` state (`Queued`,
+    /// `Scanning`, `Incomplete`, `Stale`, `Excluded`), unretained folders, or
+    /// uncovered paths — so `dir_size_computed` is never set from a partial or
+    /// stale figure.
+    pub(crate) fn known_done_child_size(
+        &self,
+        logical_folder: &VPath,
+        child_name: &VfsName,
+    ) -> Option<u64> {
+        if !self.covers_logical(logical_folder) {
+            return None;
+        }
+        let tree = lock(&self.tree);
+        let dir_id = tree.resolve_path(logical_folder)?;
+        let parent_rec = tree.record(dir_id)?;
+        if !parent_rec.detail_retained() {
+            return None;
+        }
+        let child_id = tree.find_child(dir_id, child_name)?;
+        let child_rec = tree.record(child_id)?;
+        (child_rec.state == UsageState::Done).then_some(child_rec.total_bytes)
+    }
+
+    /// Atomically cancel the scan, drop buffered completions, clear
+    /// `dir_size_computed` on every registered open listing, unregister all
+    /// listings, and emit the final `SpaceUsageChanged` invalidation under one
+    /// `apply_guard` hold — leaving zero window for a worker to re-apply a
+    /// `Done` total onto a cleared listing.
+    pub(crate) fn cancel_and_clear_all_listings(&self) {
+        self.cancel.store(true, Ordering::SeqCst);
+        {
+            let mut q = lock(&self.queue);
+            q.stack.clear();
+        }
+        {
+            let apply_guard = self.flusher.lock_apply();
+            let folders: Vec<VPath> = lock(&self.flusher.open_listings).keys().cloned().collect();
+            let mut clears: HashMap<VPath, Vec<VfsName>> = HashMap::new();
+            {
+                let mut tree = lock(&self.tree);
+                for folder in folders {
+                    if let Some(dir_id) = tree.resolve_path(&folder) {
+                        let names = tree.child_names_of(dir_id);
+                        if !names.is_empty() {
+                            clears.entry(folder).or_default().extend(names);
+                        }
+                    }
+                }
+                let invalidated = tree.cancel_unfinished();
+                for (parent_id, name) in invalidated {
+                    if let Some(parent_path) = tree.path_of(parent_id) {
+                        clears.entry(parent_path).or_default().push(name);
+                    }
+                }
+            }
+            {
+                let mut status = lock(&self.run_status);
+                if status.state == UsageRunState::Running {
+                    status.state = UsageRunState::Cancelled;
+                    status.finished_at = Some(now_unix_ms());
+                }
+            }
+            // Drop every buffered completion before clearing open listings so
+            // nothing queued before `cancel` can be flushed.
+            lock(&self.flusher.inner).pending_sizes.clear();
+            if !clears.is_empty() {
+                self.flusher.apply_clear_many_locked(&apply_guard, clears);
+            }
+            // Unregister every open listing while still holding `apply_guard`.
+            lock(&self.flusher.open_listings).clear();
+            // Emit final `SpaceUsageChanged` invalidation (both `pending_sizes`
+            // and `open_listings` are empty, so no rows can be written).
+            self.flusher.maybe_flush_locked(&apply_guard, true);
+        }
+        self.queue_cv.notify_all();
+        self.settled_cv.notify_all();
+    }
+
+    /// Build the additive [`helm_api::UsageWindow`] decoration for a window of
+    /// `logical_folder`. Returns `None` if `logical_folder` is outside this
+    /// scan or has no retained record in the tree.
+    pub(crate) fn build_usage_window(
+        &self,
+        logical_folder: &VPath,
+        rows: &[helm_api::Row],
+    ) -> Option<helm_api::UsageWindow> {
+        if !self.covers_logical(logical_folder) {
+            return None;
+        }
+        let status = *lock(&self.run_status);
+        let tree = lock(&self.tree);
+        let dir_id = tree.resolve_path(logical_folder)?;
+        let folder_rec = *tree.record(dir_id)?;
+        let detail_retained = folder_rec.detail_retained();
+        let folder_approximate = folder_rec.state == UsageState::Stale;
+        let folder_denominator = (matches!(folder_rec.state, UsageState::Done | UsageState::Stale)
+            && folder_rec.total_bytes > 0)
+            .then_some(folder_rec.total_bytes);
+
+        let folder = helm_api::UsageEntry {
+            state: to_api_usage_state(folder_rec.state),
+            bytes: folder_rec.total_bytes,
+            share_bps: folder_denominator.map(|_| 10_000),
+            approximate: folder_approximate,
+        };
+
+        let row_entries: Vec<Option<helm_api::UsageEntry>> = rows
+            .iter()
+            .map(|row| {
+                if row.is_parent {
+                    return None;
+                }
+                if row.is_symlink {
+                    return Some(helm_api::UsageEntry {
+                        state: helm_api::UsageState::Excluded,
+                        bytes: 0,
+                        share_bps: None,
+                        approximate: false,
+                    });
+                }
+                if row.is_dir {
+                    if !detail_retained {
+                        return None;
+                    }
+                    let name = VfsName::from(row.name.as_str());
+                    if let Some(child_id) = tree.find_child(dir_id, &name) {
+                        if let Some(child_rec) = tree.record(child_id) {
+                            let row_stale = child_rec.state == UsageState::Stale;
+                            let share_bps = folder_denominator.and_then(|denom| {
+                                matches!(child_rec.state, UsageState::Done | UsageState::Stale)
+                                    .then(|| compute_share_bps(child_rec.total_bytes, denom))
+                            });
+                            return Some(helm_api::UsageEntry {
+                                state: to_api_usage_state(child_rec.state),
+                                bytes: child_rec.total_bytes,
+                                share_bps,
+                                approximate: folder_approximate || row_stale,
+                            });
+                        }
+                    }
+                    let state =
+                        if matches!(folder_rec.state, UsageState::Queued | UsageState::Scanning) {
+                            helm_api::UsageState::Queued
+                        } else {
+                            helm_api::UsageState::Stale
+                        };
+                    return Some(helm_api::UsageEntry {
+                        state,
+                        bytes: 0,
+                        share_bps: None,
+                        approximate: state == helm_api::UsageState::Stale,
+                    });
+                }
+                Some(helm_api::UsageEntry {
+                    state: helm_api::UsageState::Done,
+                    bytes: row.size,
+                    share_bps: folder_denominator.map(|denom| compute_share_bps(row.size, denom)),
+                    approximate: folder_approximate,
+                })
+            })
+            .collect();
+
+        Some(helm_api::UsageWindow {
+            scan: to_api_run_state(status.state),
+            finished_at: status.finished_at,
+            detail_retained,
+            folder,
+            subfolders_done: folder_rec.subfolders_done,
+            subfolders_total: folder_rec.subfolders_total,
+            rows: row_entries,
+        })
+    }
+
     /// Map a logical path inside `self.root_logical` to the provider's path.
     pub(crate) fn provider_path_for(&self, logical_path: &VPath) -> Option<VPath> {
         let root_segs = self.root_logical.segments();
@@ -513,7 +701,15 @@ impl UsageScan {
         };
         let (target_id, new_gen) = {
             let apply_guard = self.flusher.lock_apply();
-            let (target_id, new_gen, clear_on_start) = {
+            // Collect registered folders at or beneath `logical_subtree` before
+            // mutating `tree` (strict DAG: drop `open_listings` before locking
+            // `tree`).
+            let subtree_open_folders: Vec<VPath> = lock(&self.flusher.open_listings)
+                .keys()
+                .filter(|folder| folder.segments().starts_with(logical_subtree.segments()))
+                .cloned()
+                .collect();
+            let (target_id, new_gen, clears) = {
                 let mut tree = lock(&self.tree);
                 if is_idle {
                     tree.compact_deleted();
@@ -528,22 +724,34 @@ impl UsageScan {
                 {
                     return false;
                 }
-                let clear_on_start = tree.record(target_id).and_then(|rec| {
+                let mut clears: HashMap<VPath, Vec<VfsName>> = HashMap::new();
+                if let Some((parent_path, target_name)) = tree.record(target_id).and_then(|rec| {
                     if rec.parent == u32::MAX {
                         None
                     } else {
                         Some((tree.path_of(rec.parent)?, tree.name_of(target_id)?))
                     }
-                });
+                }) {
+                    clears.entry(parent_path).or_default().push(target_name);
+                }
+                // Clear `dir_size_computed` for direct children shown in the
+                // rescanned folder itself and in any open descendant listing
+                // before `begin_subtree_rescan` tombstones the old child records.
+                for open_folder in subtree_open_folders {
+                    if let Some(open_id) = tree.resolve_path(&open_folder) {
+                        let names = tree.child_names_of(open_id);
+                        if !names.is_empty() {
+                            clears.entry(open_folder).or_default().extend(names);
+                        }
+                    }
+                }
                 let Some(new_gen) = tree.begin_subtree_rescan(target_id) else {
                     return false;
                 };
                 self.cancel.store(false, Ordering::SeqCst);
-                (target_id, new_gen, clear_on_start)
+                (target_id, new_gen, clears)
             };
-            if let Some((parent_path, target_name)) = clear_on_start {
-                let mut clears: HashMap<VPath, Vec<VfsName>> = HashMap::new();
-                clears.insert(parent_path, vec![target_name]);
+            if !clears.is_empty() {
                 self.flusher.apply_clear_many_locked(&apply_guard, clears);
             }
             (target_id, new_gen)
@@ -662,11 +870,13 @@ impl UsageScan {
     }
 
     /// Current overall scan run state.
+    #[cfg(test)]
     pub(crate) fn run_state(&self) -> UsageRunState {
         lock(&self.run_status).state
     }
 
     /// Snapshot of a retained directory by logical path, if covered and retained.
+    #[cfg(test)]
     pub(crate) fn snapshot_dir(&self, logical_path: &VPath) -> Option<DirSnapshot> {
         let tree = lock(&self.tree);
         let id = tree.resolve_path(logical_path)?;
@@ -999,6 +1209,33 @@ impl UsageScan {
         }
         self.queue_cv.notify_all();
     }
+}
+
+fn to_api_usage_state(state: UsageState) -> helm_api::UsageState {
+    match state {
+        UsageState::Queued => helm_api::UsageState::Queued,
+        UsageState::Scanning => helm_api::UsageState::Scanning,
+        UsageState::Done => helm_api::UsageState::Done,
+        UsageState::Incomplete => helm_api::UsageState::Incomplete,
+        UsageState::Excluded => helm_api::UsageState::Excluded,
+        UsageState::Stale => helm_api::UsageState::Stale,
+    }
+}
+
+fn to_api_run_state(state: UsageRunState) -> helm_api::UsageRunState {
+    match state {
+        UsageRunState::Running => helm_api::UsageRunState::Running,
+        UsageRunState::Finished => helm_api::UsageRunState::Finished,
+        UsageRunState::Cancelled => helm_api::UsageRunState::Cancelled,
+    }
+}
+
+fn compute_share_bps(bytes: u64, folder_total: u64) -> u16 {
+    if folder_total == 0 {
+        return 0;
+    }
+    let bps = (u128::from(bytes) * 10_000u128) / u128::from(folder_total);
+    u16::try_from(bps.min(10_000)).unwrap_or(10_000)
 }
 
 fn now_unix_ms() -> i64 {

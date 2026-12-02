@@ -5026,6 +5026,11 @@ pub fn run_watch_local(os_path: &Path, take: Option<u64>) -> Result<(), CliError
             Some(Event::SyncChanged { session }) => {
                 println!("SyncChanged session={session}");
             }
+            Some(Event::SpaceUsageChanged { generation }) => {
+                println!("SpaceUsageChanged generation={generation}");
+                io::stdout().flush()?;
+                printed += 1;
+            }
             Some(Event::DiffChanged { session }) => {
                 println!("DiffChanged session={session}");
                 io::stdout().flush()?;
@@ -14924,6 +14929,7 @@ mod tests {
             WindowResult {
                 selection_context: None,
                 quick_search: None,
+                usage: None,
                 initial_read_count: None,
                 source_id: 0,
                 rows: Vec::new(),
@@ -15005,6 +15011,7 @@ mod tests {
         let window = WindowResult {
             quick_search: None,
             selection_context: None,
+            usage: None,
             initial_read_count: None,
             source_id: 0,
             rows: vec![

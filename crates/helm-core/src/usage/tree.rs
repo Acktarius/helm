@@ -128,13 +128,11 @@ pub(crate) struct BeginDirOutcome {
     /// still be walked and accounted into the owning retained directory.
     pub(crate) unretained_children: Vec<VfsName>,
     /// Fresh `Done` completions ready to apply to open listings.
-    #[allow(dead_code)] // Consumed by coalesced flusher in task 2.3.
     pub(crate) completed_for_listings: Vec<CompletedDir>,
 }
 
 /// A directory that just reached fresh [`UsageState::Done`], ready for batched
 /// `DirectorySizeHandle::apply_many` on its parent's open listing(s).
-#[allow(dead_code)] // Consumed by coalesced flusher in task 2.3.
 #[derive(Debug, Clone)]
 pub(crate) struct CompletedDir {
     pub(crate) parent: DirId,
@@ -211,6 +209,28 @@ impl UsageTree {
 
     pub(crate) fn record(&self, id: DirId) -> Option<&DirRecord> {
         self.dirs.get(id as usize)
+    }
+
+    /// Return all non-deleted direct child names of `parent` (used to clear
+    /// `dir_size_computed` on open listings when a scan is cleared/replaced).
+    pub(crate) fn child_names_of(&self, parent: DirId) -> Vec<VfsName> {
+        let Some(rec) = self.record(parent) else {
+            return Vec::new();
+        };
+        let start = rec.children_start as usize;
+        let end = start.saturating_add(rec.children_len as usize);
+        let mut out = Vec::new();
+        for child_id in start..end {
+            let Some(child) = self.dirs.get(child_id) else {
+                break;
+            };
+            if !child.is_deleted() {
+                if let Some(name) = self.name_of(child_id as DirId) {
+                    out.push(name);
+                }
+            }
+        }
+        out
     }
 
     #[allow(dead_code)] // Used by UsageScan in task 3.3.
@@ -730,6 +750,7 @@ impl UsageTree {
 
     /// Compact tombstoned records (when idle) and begin a subtree rescan for
     /// `logical_subtree`. Returns the (possibly remapped) `(target_id, new_gen)`.
+    #[cfg(test)]
     pub(crate) fn begin_subtree_rescan_compacted(
         &mut self,
         logical_subtree: &VPath,

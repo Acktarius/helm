@@ -27,20 +27,20 @@
 
 ## 3. Workspace wiring and commands
 
-- [ ] 3.1 Register `select.calculate_all_dir_sizes` and the palette-only `select.clear_dir_sizes` in the command catalog and dispatch. Implement start, rescan-inside-tree, replace-outside-tree and clear. Refuse non-local providers, find results and unavailable tabs with a typed error. Verify:
+- [x] 3.1 Register `select.calculate_all_dir_sizes` and the palette-only `select.clear_dir_sizes` in the command catalog and dispatch. Implement start, rescan-inside-tree, replace-outside-tree and clear. Refuse non-local providers, find results and unavailable tabs with a typed error. Verify:
   - workspace tests for each path;
   - a test that selection, cursor and sort are unchanged after a full scan;
   - a test that the command returns while the provider blocks.
-- [ ] 3.2 Install the `known_dir_size` lookup and register open listings, both at `navigate_tab` and for already open tabs when a scan starts; unregister on navigation away. Verify:
+- [x] 3.2 Install the `known_dir_size` lookup and register open listings, both at `navigate_tab` and for already open tabs when a scan starts; unregister on navigation away. Verify:
   - after a scan completes, navigating into `/r/a` and back issues no provider `list` for anything under `/r/a`, beyond the pane's own listings (counted);
   - navigating away does not cancel the scan.
-- [ ] 3.3 Build the `UsageWindow` decoration in `Workspace::query_list_window`: aligned rows, shares in basis points against the folder total (hidden and filtered entries included), absent shares for unknown, `incomplete` or zero totals, `approximate` when stale, none for find results. Verify:
+- [x] 3.3 Build the `UsageWindow` decoration in `Workspace::query_list_window`: aligned rows, shares in basis points against the folder total (hidden and filtered entries included), absent shares for unknown, `incomplete` or zero totals, `approximate` when stale, none for find results. Verify:
   - unit tests for alignment, the share of a 40 GiB file in a 100 GiB folder (4 000 bps), the filtered-denominator case and the no-share cases;
   - a test that an idle workspace makes zero usage lookups across navigation, watch batches and window queries.
 
 ## 4. API and keymap
 
-- [ ] 4.1 Add the `UsageWindow`, `UsageEntry`, `UsageState` and `UsageRunState` types, `WindowResult.usage` (serde default, skipped when `None`) and `Event::SpaceUsageChanged`. Verify: `cargo test -p helm-api` with the schema snapshot deliberately updated, plus a serde round trip in which an older payload without `usage` still deserialises.
+- [x] 4.1 Add the `UsageWindow`, `UsageEntry`, `UsageState` and `UsageRunState` types, `WindowResult.usage` (serde default, skipped when `None`) and `Event::SpaceUsageChanged`. Verify: `cargo test -p helm-api` with the schema snapshot deliberately updated, plus a serde round trip in which an older payload without `usage` still deserialises.
 - [ ] 4.2 Bind `Alt+Shift+Enter` to `select.calculate_all_dir_sizes` in `default.toml`, check `vanilla-tc.toml` and the terminal variant for conflicts, and update the default-bindings and registry snapshots. Verify: `cargo test -p helm-core keymap` and the `command` tests.
 
 ## 5. Headless product loop (P2)

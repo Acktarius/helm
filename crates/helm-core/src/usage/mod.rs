@@ -6,6 +6,9 @@
 pub(crate) mod scanner;
 pub(crate) mod tree;
 
+pub(crate) use scanner::UsageScan;
+pub(crate) use tree::MAX_DIR_RECORDS;
+
 #[cfg(test)]
 mod rescan_tests {
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

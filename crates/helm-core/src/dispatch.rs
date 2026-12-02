@@ -3973,8 +3973,9 @@ pub fn to_api_event(tagged: TaggedEvent) -> Option<Event> {
             pane,
             revision: revision.to_string(),
         }),
-        // Mapped to `helm_api::Event::SpaceUsageChanged` in task 4.1.
-        TaggedEvent::SpaceUsageChanged { .. } => None,
+        TaggedEvent::SpaceUsageChanged { generation } => {
+            Some(Event::SpaceUsageChanged { generation })
+        }
     }
 }
 
