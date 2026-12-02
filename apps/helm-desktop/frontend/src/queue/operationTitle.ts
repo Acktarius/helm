@@ -44,6 +44,9 @@ const PROSE_VERBS: Record<string, string> = {
   "create-file": "Creating file",
   "multi-rename": "Renaming",
   trash: "Moving to Trash",
+  "change-attributes": "Changing attributes",
+  "split-file": "Splitting",
+  "combine-files": "Combining",
 };
 
 function proseVerb(verb: string): string {
@@ -70,6 +73,10 @@ export function operationTitle(job: JobInfo, observation: Observation | undefine
   if ("Create" in route) return `${verb} ${basename(route.Create.path)}`;
   if ("MultiRename" in route) {
     const count = route.MultiRename.pairs.count;
+    return `${verb} ${count} ${count === 1 ? "item" : "items"}`;
+  }
+  if ("Modify" in route) {
+    const count = route.Modify.targets.count;
     return `${verb} ${count} ${count === 1 ? "item" : "items"}`;
   }
   return verb;

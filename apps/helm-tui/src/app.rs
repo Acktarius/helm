@@ -41,6 +41,11 @@ use crate::places;
 #[path = "favorites_interchange_tests.rs"]
 mod favorites_interchange_tests;
 
+#[path = "attributes_split.rs"]
+mod attributes_split;
+#[cfg(test)]
+#[path = "attributes_split_tests.rs"]
+mod attributes_split_tests;
 #[cfg(test)]
 #[path = "parked_work_tests.rs"]
 mod parked_work_tests;
@@ -52,6 +57,7 @@ mod transfer_request;
 #[cfg(test)]
 #[path = "transfer_request_tests.rs"]
 mod transfer_request_tests;
+use attributes_split::{ChangeAttributesDialog, CombineFilesDialog, SplitFileDialog};
 use transfer_request::{TransferDialog, TransferWorker};
 #[cfg(test)]
 #[path = "favorite_destination_tests.rs"]
@@ -543,6 +549,9 @@ pub struct App {
     name_prompt_input: String,
     name_dialog: Option<NameDialog>,
     transfer_dialog: Option<TransferDialog>,
+    change_attributes_dialog: Option<ChangeAttributesDialog>,
+    split_file_dialog: Option<SplitFileDialog>,
+    combine_files_dialog: Option<CombineFilesDialog>,
     transfer_worker: Option<TransferWorker>,
     transfer_pick: Option<transfer_request::TransferPick>,
     favorite_transfer_pick: Option<transfer_request::FavoriteTransferPick>,
@@ -729,6 +738,9 @@ impl App {
             name_prompt_input: String::new(),
             name_dialog: None,
             transfer_dialog: None,
+            change_attributes_dialog: None,
+            split_file_dialog: None,
+            combine_files_dialog: None,
             transfer_worker: None,
             transfer_pick: None,
             favorite_transfer_pick: None,
@@ -1195,6 +1207,9 @@ impl App {
                 };
             }
             UiMode::TransferRequest
+            | UiMode::ChangeAttributes
+            | UiMode::SplitFile
+            | UiMode::CombineFiles
             | UiMode::NamePrompt { .. }
             | UiMode::Conflict { .. }
             | UiMode::ConfirmDelete { .. }
@@ -1266,6 +1281,15 @@ impl App {
             } else {
                 helm_api::TransferOperation::Move
             });
+        }
+        let empty_args = args.is_null() || args.as_object().is_some_and(serde_json::Map::is_empty);
+        if empty_args {
+            match id.as_str() {
+                "file.change_attributes" => return self.open_change_attributes_dialog(),
+                "file.split" => return self.open_split_file_dialog(),
+                "file.combine" => return self.open_combine_files_dialog(),
+                _ => {}
+            }
         }
         if id == "ui.pane_details_open" {
             return match self
@@ -3117,6 +3141,15 @@ impl App {
         if matches!(self.mode, UiMode::TransferRequest) {
             return self.handle_transfer_key(event);
         }
+        if matches!(self.mode, UiMode::ChangeAttributes) {
+            return self.handle_change_attributes_key(event);
+        }
+        if matches!(self.mode, UiMode::SplitFile) {
+            return self.handle_split_file_key(event);
+        }
+        if matches!(self.mode, UiMode::CombineFiles) {
+            return self.handle_combine_files_key(event);
+        }
 
         if self.viewer_input.is_some() {
             return self.handle_viewer_input_key(event);
@@ -3258,6 +3291,9 @@ impl App {
 
         match &self.mode {
             UiMode::TransferRequest => return self.handle_transfer_key(event),
+            UiMode::ChangeAttributes => return self.handle_change_attributes_key(event),
+            UiMode::SplitFile => return self.handle_split_file_key(event),
+            UiMode::CombineFiles => return self.handle_combine_files_key(event),
             UiMode::NamePrompt { .. } => return self.handle_name_prompt_key(event),
             UiMode::Conflict { .. } => return self.handle_conflict_key(event),
             UiMode::ConfirmDelete { .. } => return self.handle_confirm_delete_key(event),
@@ -7986,6 +8022,7 @@ impl App {
 
     fn draw_name_dialog(&mut self, frame: &mut Frame, area: Rect, theme: &TuiTheme) {
         self.draw_transfer_dialog(frame, area, theme);
+        self.draw_attributes_split_dialog(frame, area, theme);
         if self.draw_dynamic_missing(frame, area, theme) {
             return;
         }
@@ -11178,6 +11215,15 @@ impl App {
             UiMode::TransferRequest => {
                 ("Transfer | Enter Confirm | Esc Cancel".into(), theme.muted)
             }
+            UiMode::ChangeAttributes => (
+                "Change attributes | Enter Apply | Esc Cancel".into(),
+                theme.muted,
+            ),
+            UiMode::SplitFile => ("Split file | Enter Split | Esc Cancel".into(), theme.muted),
+            UiMode::CombineFiles => (
+                "Combine files | Enter Combine | Esc Cancel".into(),
+                theme.muted,
+            ),
             UiMode::NamePrompt { .. } => ("Name dialog | Up/Down inspect".into(), theme.muted),
             UiMode::Conflict { job } => {
                 (format!("Conflict #{} | Esc Keep", job.get()), theme.warning)
@@ -11386,6 +11432,9 @@ impl App {
                 UiMode::Normal
                     | UiMode::QuickFilter { .. }
                     | UiMode::TransferRequest
+                    | UiMode::ChangeAttributes
+                    | UiMode::SplitFile
+                    | UiMode::CombineFiles
                     | UiMode::NamePrompt { .. }
                     | UiMode::ConfirmDelete { .. }
                     | UiMode::Conflict { .. }

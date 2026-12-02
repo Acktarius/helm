@@ -16,6 +16,7 @@ export function routeDestination(observation: Observation | undefined): string {
   if ("MultiRename" in route) return displayPath(route.MultiRename.representative_to);
   if ("Create" in route) return displayPath(route.Create.path);
   if ("Remove" in route) return displayPath(route.Remove.targets.representative);
+  if ("Modify" in route) return displayPath(route.Modify.targets.representative);
   return "—";
 }
 

@@ -14,6 +14,6 @@
 
 ## 4. Desktop, TUI, and docs
 
-- [ ] 4.1 Regenerate desktop API types and build Change Attributes, Split File, and Combine Files dialogs in `apps/helm-desktop`; verify Vitest tests, contrast gate, and `vite build`.
-- [ ] 4.2 Add TUI Change Attributes and Split/Combine dialogs; verify `cargo test -p helm-tui`.
-- [ ] 4.3 Update `docs/user-guide.md` and `docs/tc-migration.md`; verify workspace clippy, `cargo fmt --check`, and non-soak workspace tests pass.
+- [x] 4.1 Regenerate desktop API types and build Change Attributes, Split File, and Combine Files dialogs in `apps/helm-desktop`; verify Vitest tests, contrast gate, and `vite build`.
+- [x] 4.2 Add TUI Change Attributes and Split/Combine dialogs; verify `cargo test -p helm-tui`.
+- [x] 4.3 Update `docs/user-guide.md` and `docs/tc-migration.md`; verify workspace clippy, `cargo fmt --check`, and non-soak workspace tests pass.

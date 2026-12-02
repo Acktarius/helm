@@ -10,6 +10,12 @@ pub enum UiMode {
     Normal,
     /// Captured hypothetical copy/move, before any job exists.
     TransferRequest,
+    /// Capability-aware attributes editor (`file.change_attributes`).
+    ChangeAttributes,
+    /// Split File dialog (`file.split`).
+    SplitFile,
+    /// Combine Files dialog (`file.combine`).
+    CombineFiles,
     /// Bounded name dialog; App retains the captured args, target and local error.
     NamePrompt { command_id: String },
     /// Inspect a captured parked conflict; App retains facts and local state.

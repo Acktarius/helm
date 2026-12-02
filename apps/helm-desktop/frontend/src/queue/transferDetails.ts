@@ -88,6 +88,9 @@ function routeLegs(route: RouteSummary | undefined): { from?: RouteLeg; to?: Rou
   if ("Remove" in route) {
     return { from: { path: route.Remove.targets.representative } };
   }
+  if ("Modify" in route) {
+    return { from: { path: route.Modify.targets.representative } };
+  }
   if ("Create" in route) {
     return { to: { path: route.Create.path } };
   }

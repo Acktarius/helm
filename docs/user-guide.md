@@ -1304,6 +1304,35 @@ Pause, resume, recovered resume, cancel, conflict decisions, recovery, and
 global Undo keep their existing meaning. Navigating to another folder does not
 change an already-accepted copy’s source or destination.
 
+### Change attributes
+
+Open **Change Attributes** from **Commands** (`Ctrl+P` → `file.change_attributes`) on desktop or in `helm-tui`, or run `helm-cli attributes` (alias `chmod-attr`).
+
+- **Tri-state patch semantics.** Every field starts **Unchanged** and is omitted from the request unless you explicitly set or clear it. Only the fields you modify are applied; untouched timestamps, flags, and permissions stay as they are.
+- **Timestamps.** In the desktop and TUI dialogs, choose **Set to current time** (`set_now`), enter explicit **mtime** and/or **atime** values (UTC ISO-8601 such as `2026-01-15T12:30:00`, `2026-01-15T12:30:00Z`, `2026-01-15T14:30:00+02:00`, or Unix epoch seconds), or copy the modification time from another entry (`reference_path`). In `helm-cli attributes`, pass `--mtime <epoch|now>`, `--atime <epoch|now>`, or `--reference <path>`.
+- **Recursive traversal.** Enabling **Recurse into subdirectories** traverses selected real directories while never following symbolic links.
+- **Provider capabilities.** Both desktop and TUI query `Query::LocationCapabilities` for the active location and disable unsupported controls with an explanation instead of silently ignoring them:
+  - Local Windows supports timestamps (`set_mtime`) and Windows file attributes (`read_only`, `hidden`, `archive`).
+  - Local POSIX supports timestamps (`set_mtime`) and octal POSIX mode bits (`0000`–`7777`).
+  - SFTP supports `mtime` and POSIX mode bits (no Windows attributes).
+  - Read-only archives and other providers without attribute mutation report all capabilities as unsupported and refuse with `Unsupported`.
+- **Undo barrier.** Changing attributes is not automatically reversible by `Ctrl+Z`, and submitting an attribute-change job acts as an undo barrier so a prior file job's undo slot cannot replay across mutated metadata.
+
+### Split file
+
+Open **Split File** from **Commands** (`Ctrl+P` → `file.split`) on desktop or in `helm-tui`, or run `helm-cli split`.
+
+- **Numbered parts and bounds.** Helm splits a single regular file into contiguous fixed-size parts named `<name>.001`, `<name>.002`, …, `<name>.999`, `<name>.1000`, … in the chosen destination directory (defaulting to the inactive pane). The minimum part size is **64 KiB** (65,536 bytes), and Helm enforces a **10,000-part** safety cap before writing.
+- **Integrity manifests.** Optionally write a companion **`.crc`** manifest (`filename=`, `size=`, `crc32=`, compatible with Total Commander) or **`.sha256`** manifest (`<64-hex> *<basename>`), or choose **None**.
+- **Conflicts and undo.** Existing part or manifest files follow the queue's conflict policy instead of silently clobbering data. Undoing a completed split (`Ctrl+Z`) removes the created part files (and companion manifest) when safe while preserving the original source file untouched.
+
+### Combine files
+
+Open **Combine Files** from **Commands** (`Ctrl+P` → `file.combine`) on desktop or in `helm-tui`, or run `helm-cli combine`.
+
+- **Auto-discovery or explicit list.** Focus a `.001` starter part to auto-discover contiguous parts (`.001`, `.002`, …, `.999`, `.1000`, …) in numeric order, or select multiple parts / pass explicit part paths. Leaving the destination blank lets core derive `<other_pane>/<derived_stem>` from the starter or selected parts.
+- **Atomic publish, manifest verification, and undo.** Helm streams parts into a staged temporary file and verifies any companion `.crc` or `.sha256` manifest **by default** before atomically publishing the final file. Pass `--no-verify` in `helm-cli` (or uncheck **Verify companion .crc / .sha256 manifest** in the dialog) to opt out. If verification fails or a part is corrupted, the job fails before publishing and leaves any existing destination file untouched. Undoing a completed combine (`Ctrl+Z`) removes the published destination file (or restores the kept backup if an overwrite occurred) when the provider can prove the inverse is safe.
+
 ### Global undo
 
 **Ctrl+Z** and the counter-clockwise arrow at the right edge of the desktop's
@@ -1320,7 +1349,7 @@ slot, and submitting its reverse job spends it. Undo waits while any file job is
 and runs its reversal as an ordinary queue job with progress and errors.
 
 Helm can undo successful **copy, move, rename, multi-rename, create-empty-file,
-make-directory (`mkdir`), and pack** effects when the provider can prove the inverse is
+make-directory (`mkdir`), pack, split, and combine** effects when the provider can prove the inverse is
 safe. Trash is undoable only when the OS/backend returns an exact restorable
 receipt. An overwrite can restore the exact previous entry from Helm's private
 journal-owned backup.

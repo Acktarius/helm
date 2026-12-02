@@ -90,6 +90,10 @@ import { routeFilenameSearch } from "./keys/filenameSearchRoute";
 import { previewSelectionCommand } from "./panel/selectionPreview";
 import { NamePrompt } from "./keys/NamePromptDialog";
 import { PackPrompt } from "./keys/PackPromptDialog";
+import { ChangeAttributesDialog } from "./keys/ChangeAttributesDialog";
+import { SplitFileDialog } from "./keys/SplitFileDialog";
+import { CombineFilesDialog } from "./keys/CombineFilesDialog";
+import { defaultCombineDestination } from "./keys/attributesSplitDialogs";
 import { PatternPrompt } from "./overlays/PatternPromptDialog";
 import { defaultPackName } from "./keys/packPrompt";
 import { recordPattern } from "./overlays/patternPrompt";
@@ -361,6 +365,7 @@ import {
 import type {
   CatalogueMount,
   ConnectionInfo,
+  LocationCapabilities,
   PaneSnapshot,
   PaneSide,
   ProviderRecoveryRef,
@@ -1052,6 +1057,21 @@ function App(props: AppProps) {
   });
   /** Prefill for the Pack dialog, captured when it opens. */
   const [packPromptDefaults, setPackPromptDefaults] = createSignal<{ name: string; destination: string | null }>({ name: "archive.zip", destination: null });
+  const [attributesPromptDefaults, setAttributesPromptDefaults] = createSignal<{
+    targetSummary: string;
+    capabilities: LocationCapabilities;
+  }>({
+    targetSummary: "Current selection",
+    capabilities: { set_mtime: false, set_windows_attrs: false, set_posix_mode: false },
+  });
+  const [splitPromptDefaults, setSplitPromptDefaults] = createSignal<{
+    sourceName: string;
+    destinationDir: string | null;
+  }>({ sourceName: "Current file", destinationDir: null });
+  const [combinePromptDefaults, setCombinePromptDefaults] = createSignal<{
+    inputSummary: string;
+    destination: string;
+  }>({ inputSummary: "Selected parts", destination: "" });
   /**
    * The workspace's ONE inline rename draft. Held here, not in a row: rows are
    * keyed positionally by `<Index>`, so a draft that lived on one would move to
@@ -3305,7 +3325,15 @@ function App(props: AppProps) {
    * folder — where core's `file.pack` writes the archive.
    */
   async function openArgumentPrompt(id: string) {
-    if (argumentPromptKind(id) === "pack") setPackPromptDefaults(await packPromptDefaultsNow());
+    const kind = argumentPromptKind(id);
+    if (kind === "pack") setPackPromptDefaults(await packPromptDefaultsNow());
+    if (kind === "attributes") {
+      const defaults = await attributesPromptDefaultsNow();
+      if (defaults == null) return;
+      setAttributesPromptDefaults(defaults);
+    }
+    if (kind === "split") setSplitPromptDefaults(await splitPromptDefaultsNow());
+    if (kind === "combine") setCombinePromptDefaults(await combinePromptDefaultsNow());
     if (id === "file.create") {
       try {
         const settings = await loadSettingsSnapshot();
@@ -3315,6 +3343,78 @@ function App(props: AppProps) {
       }
     }
     setNamePromptId(id);
+  }
+
+  function activeOtherPaneFolder(): string | null {
+    const side = resolveActiveSide();
+    const ws = workspace.error == null ? workspace() : undefined;
+    const other = side === "left" ? ws?.right : ws?.left;
+    return other?.tabs.find((candidate) => candidate.tab === other.active_tab)?.path ?? null;
+  }
+
+  function activeCursorName(): string | null {
+    const side = resolveActiveSide();
+    const tab = activeTabId();
+    const cursor = cursorRenameTarget();
+    return cursor != null && cursor.pane === side && cursor.tab === tab ? cursor.name : null;
+  }
+
+  async function activeSelectionCount(): Promise<number> {
+    const tab = activeTabId();
+    if (tab == null) return 0;
+    try {
+      const result = await query({ SelectionSummary: { tab } });
+      if ("SelectionSummary" in result) return result.SelectionSummary.selected_count;
+    } catch {
+      // Unreadable selection count falls back to focused row summary.
+    }
+    return 0;
+  }
+
+  async function attributesPromptDefaultsNow(): Promise<{
+    targetSummary: string;
+    capabilities: LocationCapabilities;
+  } | null> {
+    const selectedCount = await activeSelectionCount();
+    const cursorName = activeCursorName();
+    const targetSummary = selectedCount > 0
+      ? `${selectedCount} selected ${selectedCount === 1 ? "item" : "items"}`
+      : cursorName ?? "Current selection";
+    try {
+      const result = await query({ LocationCapabilities: {} });
+      if (!("LocationCapabilities" in result)) {
+        setMessage("Unable to read location attribute capabilities.");
+        return null;
+      }
+      return { targetSummary, capabilities: result.LocationCapabilities };
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : String(err));
+      return null;
+    }
+  }
+
+  async function splitPromptDefaultsNow(): Promise<{ sourceName: string; destinationDir: string | null }> {
+    const selectedCount = await activeSelectionCount();
+    const cursorName = activeCursorName();
+    const sourceName = selectedCount > 0
+      ? `${selectedCount} selected ${selectedCount === 1 ? "file" : "files"}`
+      : cursorName ?? "Current file";
+    return {
+      sourceName,
+      destinationDir: activeOtherPaneFolder(),
+    };
+  }
+
+  async function combinePromptDefaultsNow(): Promise<{ inputSummary: string; destination: string }> {
+    const selectedCount = await activeSelectionCount();
+    const cursorName = activeCursorName();
+    const inputSummary = selectedCount > 0
+      ? `${selectedCount} selected ${selectedCount === 1 ? "part" : "parts"}`
+      : cursorName ?? "Selected parts";
+    return {
+      inputSummary,
+      destination: defaultCombineDestination(activeOtherPaneFolder(), cursorName, selectedCount),
+    };
   }
 
   async function packPromptDefaultsNow(): Promise<{ name: string; destination: string | null }> {
@@ -3363,6 +3463,17 @@ function App(props: AppProps) {
     }
     try {
       await execute(commandId, args);
+      handleExecutedCommand(commandId);
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function submitStructuredCommand(commandId: string, args: object) {
+    setNamePromptId(null);
+    folderNamePrompt = null;
+    try {
+      await execute(commandId, args as Record<string, unknown>);
       handleExecutedCommand(commandId);
     } catch (err) {
       setMessage(err instanceof Error ? err.message : String(err));
@@ -5943,6 +6054,30 @@ function App(props: AppProps) {
               <PatternPrompt
                 commandId={id()}
                 onConfirm={(pattern) => void submitNamedCommand(id(), pattern)}
+                onCancel={() => setNamePromptId(null)}
+              />
+            </Match>
+            <Match when={argumentPromptKind(id()) === "attributes"}>
+              <ChangeAttributesDialog
+                targetSummary={attributesPromptDefaults().targetSummary}
+                capabilities={attributesPromptDefaults().capabilities}
+                onConfirm={(args) => void submitStructuredCommand(id(), args)}
+                onCancel={() => setNamePromptId(null)}
+              />
+            </Match>
+            <Match when={argumentPromptKind(id()) === "split"}>
+              <SplitFileDialog
+                sourceName={splitPromptDefaults().sourceName}
+                initialDestinationDir={splitPromptDefaults().destinationDir}
+                onConfirm={(args) => void submitStructuredCommand(id(), args)}
+                onCancel={() => setNamePromptId(null)}
+              />
+            </Match>
+            <Match when={argumentPromptKind(id()) === "combine"}>
+              <CombineFilesDialog
+                inputSummary={combinePromptDefaults().inputSummary}
+                initialDestination={combinePromptDefaults().destination}
+                onConfirm={(args) => void submitStructuredCommand(id(), args)}
                 onCancel={() => setNamePromptId(null)}
               />
             </Match>

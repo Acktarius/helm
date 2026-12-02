@@ -51,6 +51,9 @@ helm-cli keymap list
 | Ctrl+= (`Ctrl+Equal`) | Target = Source | Open active pane's folder in inactive pane (focus stays) |
 | Ctrl+H | (often custom) | Toggle hidden files |
 | Alt+F5 | Pack | Pack to other pane |
+| Ctrl+P → Change Attributes (`file.change_attributes`) | Files → Change Attributes | Capability-aware desktop & TUI dialog (tri-state Windows flags, POSIX octal mode, timestamps / `--reference`, recursive) and `helm-cli attributes` (alias `chmod-attr`) |
+| Ctrl+P → Split File (`file.split`) | Files → Split File | Desktop & TUI dialog and `helm-cli split`: `<name>.001`.. parts (≥ 64 KiB, ≤ 10,000 parts) with optional TC-compatible `.crc` or `.sha256` manifest |
+| Ctrl+P → Combine Files (`file.combine`) | Files → Combine Files | Desktop & TUI dialog and `helm-cli combine`: `.001` auto-discovery or selected parts, atomic publish, and default `.crc` / `.sha256` manifest verification |
 
 The `..` row behaves as in Total Commander: Enter on it goes up, and the cursor lands on `..` when you enter a folder.
 
