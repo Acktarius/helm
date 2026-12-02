@@ -131,6 +131,9 @@ mod picker_binding_runtime_tests;
 #[path = "settings_screen_tests.rs"]
 mod settings_screen_tests;
 #[cfg(test)]
+#[path = "space_usage_tui_tests.rs"]
+mod space_usage_tui_tests;
+#[cfg(test)]
 #[path = "visual_8_4.rs"]
 mod visual_8_4;
 use crate::help::{draw_help, picker_scoped_rows, HelpAction, HelpScreen};
@@ -970,6 +973,12 @@ impl App {
                         .favorites
                         .as_ref()
                         .is_some_and(|picker| picker.context().source.pane == pane);
+                }
+                ApiEvent::SpaceUsageChanged { .. } => {
+                    // Invalidation only; visible panes re-query their bounded
+                    // `ListWindow` on the next draw so Size cells and footers
+                    // reflect the latest scan state.
+                    saw_listing = true;
                 }
             }
         }
@@ -10297,9 +10306,14 @@ impl App {
                 layout.path,
             );
         }
+        let usage_active = pane
+            .window
+            .as_ref()
+            .is_some_and(|window| window.usage.is_some());
         if layout.columns.height > 0 {
             frame.render_widget(
-                Paragraph::new(Columns::new(area.width).header()).style(theme.muted),
+                Paragraph::new(Columns::for_usage(area.width, usage_active).header())
+                    .style(theme.muted),
                 layout.columns,
             );
         }
@@ -12720,10 +12734,11 @@ fn pane_footer(pane: &PaneRender, cells: usize) -> String {
         }
     }
     parts.push(format!("{} items", pane.total()));
+    let mut tail = Vec::new();
     if let Some(filter) = pane.filter.as_deref() {
-        parts.push(format!("Filter: {}", presentation::escape(filter)));
+        tail.push(format!("Filter: {}", presentation::escape(filter)));
     }
-    parts.push(
+    tail.push(
         pane.chrome
             .as_ref()
             .and_then(|chrome| chrome.capacity.as_ref())
@@ -12732,19 +12747,50 @@ fn pane_footer(pane: &PaneRender, cells: usize) -> String {
                 |capacity| format!("Free {}", format_bytes(capacity.available_bytes)),
             ),
     );
-    let mut text = String::new();
-    for part in parts {
-        let next = if text.is_empty() {
-            part
-        } else {
-            format!("{text} | {part}")
-        };
-        if presentation::width(&next) > cells {
-            break;
+    let join_fitting = |segments: &[String], tracked_idx: Option<usize>| -> (String, usize, bool) {
+        let mut text = String::new();
+        let mut included = 0usize;
+        let mut tracked_included = false;
+        for (idx, part) in segments.iter().enumerate() {
+            let next = if text.is_empty() {
+                part.clone()
+            } else {
+                format!("{text} | {part}")
+            };
+            if presentation::width(&next) > cells {
+                continue;
+            }
+            text = next;
+            included += 1;
+            if tracked_idx == Some(idx) {
+                tracked_included = true;
+            }
         }
-        text = next;
+        (text, included, tracked_included)
+    };
+    if let Some(usage) = pane.window.as_ref().and_then(|w| w.usage.as_deref()) {
+        let usage_idx = parts.len();
+        let mut full_parts = parts.clone();
+        full_parts.push(format_usage_footer(usage));
+        full_parts.extend(tail.iter().cloned());
+        let (full_text, full_count, full_has_usage) = join_fitting(&full_parts, Some(usage_idx));
+
+        let mut compact_parts = parts;
+        compact_parts.push(format_usage_footer_compact(usage));
+        compact_parts.extend(tail);
+        let (compact_text, compact_count, compact_has_usage) =
+            join_fitting(&compact_parts, Some(usage_idx));
+
+        if full_has_usage && full_count >= compact_count {
+            return full_text;
+        }
+        if compact_has_usage {
+            return compact_text;
+        }
+        return full_text;
     }
-    text
+    parts.extend(tail);
+    join_fitting(&parts, None).0
 }
 
 #[cfg(test)]
@@ -12809,18 +12855,26 @@ fn pane_rows_at_width(pane: &PaneRender, theme: &TuiTheme, width: u16) -> Vec<Li
     let skipped = pane.scroll_top.saturating_sub(pane.request.offset);
     let skip = usize::try_from(skipped).unwrap_or(usize::MAX);
     let cursor = window.cursor_index;
+    let usage = window.usage.as_deref();
+    let usage_active = usage.is_some();
     let mut items = window
         .rows
         .iter()
+        .enumerate()
         .skip(skip)
         .enumerate()
-        .map(|(i, row)| {
+        .map(|(i, (row_idx, row))| {
             let index = pane
                 .scroll_top
                 .saturating_add(u64::try_from(i).unwrap_or(0));
             let is_cursor = cursor == Some(index);
-            let item = ListItem::new(format_row_at_width(
+            let usage_entry = usage
+                .and_then(|u| u.rows.get(row_idx))
+                .and_then(|entry| entry.as_ref());
+            let item = ListItem::new(format_row_with_usage(
                 row,
+                usage_entry,
+                usage_active,
                 is_cursor,
                 pane.active,
                 theme,
@@ -12874,8 +12928,21 @@ fn format_row(row: &Row, is_cursor: bool, active: bool, theme: &TuiTheme) -> Lin
     format_row_at_width(row, is_cursor, active, theme, 80)
 }
 
+#[cfg(test)]
 fn format_row_at_width(
     row: &Row,
+    is_cursor: bool,
+    active: bool,
+    theme: &TuiTheme,
+    width: u16,
+) -> Line<'static> {
+    format_row_with_usage(row, None, false, is_cursor, active, theme, width)
+}
+
+fn format_row_with_usage(
+    row: &Row,
+    usage_entry: Option<&helm_api::UsageEntry>,
+    usage_active: bool,
     is_cursor: bool,
     active: bool,
     theme: &TuiTheme,
@@ -12901,7 +12968,7 @@ fn format_row_at_width(
     );
     let cut = Span::styled(if row.pending_cut { "~" } else { " " }, theme.warning);
     let name_style = row_style(row, theme);
-    let columns = Columns::new(width);
+    let columns = Columns::for_usage(width, usage_active);
     if row.is_parent {
         // The parent entry is navigation, identified by the wire flag: an
         // up-arrow and `..`, no mark, and empty Ext/Size/Modified cells.
@@ -12921,7 +12988,10 @@ fn format_row_at_width(
             )));
         }
         if columns.size {
-            spans.push(Span::raw(format!(" {}", presentation::padded("", 9, true))));
+            spans.push(Span::raw(format!(
+                " {}",
+                presentation::padded("", columns.size_width, true)
+            )));
         }
         return Line::from(spans);
     }
@@ -12962,8 +13032,16 @@ fn format_row_at_width(
         ));
     }
     if columns.size {
+        let size_text = if usage_active {
+            format_usage_size(row, usage_entry, columns.usage_bar)
+        } else {
+            format_size(row)
+        };
         spans.push(Span::styled(
-            format!(" {}", presentation::padded(&format_size(row), 9, true)),
+            format!(
+                " {}",
+                presentation::padded(&size_text, columns.size_width, true)
+            ),
             metadata_style,
         ));
     }
@@ -13016,6 +13094,127 @@ fn format_size(row: &Row) -> String {
         return "<DIR>".to_string();
     }
     format_bytes(row.size)
+}
+
+fn format_bytes_compact(bytes: u64) -> String {
+    if bytes < 1024 {
+        return format!("{bytes}B");
+    }
+    let units = ["K", "M", "G", "T"];
+    let mut value = bytes as f64 / 1024.0;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < units.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if value < 10.0 {
+        format!("{value:.1}{}", units[unit])
+    } else {
+        format!("{}{}", value.round() as u64, units[unit])
+    }
+}
+
+fn format_usage_size(row: &Row, entry: Option<&helm_api::UsageEntry>, show_bar: bool) -> String {
+    let Some(entry) = entry else {
+        return format_size(row);
+    };
+    let base = match entry.state {
+        helm_api::UsageState::Queued => "queued".to_string(),
+        helm_api::UsageState::Scanning => format!("…{}", format_bytes_compact(entry.bytes)),
+        helm_api::UsageState::Incomplete => format!("≥{}", format_bytes_compact(entry.bytes)),
+        helm_api::UsageState::Excluded => "excluded".to_string(),
+        helm_api::UsageState::Stale => format!("~{}", format_bytes_compact(entry.bytes)),
+        helm_api::UsageState::Done => {
+            if entry.approximate {
+                format!("~{}", format_bytes_compact(entry.bytes))
+            } else {
+                format_bytes_compact(entry.bytes)
+            }
+        }
+    };
+    if show_bar
+        && matches!(
+            entry.state,
+            helm_api::UsageState::Done | helm_api::UsageState::Stale
+        )
+    {
+        if let Some(bps) = entry.share_bps {
+            let clamped = bps.min(10_000);
+            let pct = ((clamped + 50) / 100).min(100);
+            let filled = usize::from(((clamped + 1_000) / 2_000).min(5));
+            let bar = format!("{}{}", "█".repeat(filled), "░".repeat(5 - filled));
+            return format!("{base} {bar} {pct:>3}%");
+        }
+    }
+    base
+}
+
+fn format_usage_time(unix_ms: i64, utc_offset_secs: i32) -> String {
+    let unix_secs = unix_ms.div_euclid(1_000);
+    let local_secs = unix_secs
+        .saturating_add(i64::from(utc_offset_secs))
+        .rem_euclid(86_400);
+    let hh = local_secs / 3_600;
+    let mm = (local_secs % 3_600) / 60;
+    format!("{hh:02}:{mm:02}")
+}
+
+fn format_usage_footer_with_offset(
+    usage: &helm_api::UsageWindow,
+    utc_offset_secs: impl FnOnce(i64) -> i32,
+) -> String {
+    let progress = format!(
+        "{} / {} folders",
+        usage.subfolders_done, usage.subfolders_total
+    );
+    let status = match usage.scan {
+        helm_api::UsageRunState::Running => "scanning".to_string(),
+        helm_api::UsageRunState::Cancelled => "cancelled".to_string(),
+        helm_api::UsageRunState::Finished => match usage.finished_at {
+            Some(ms) => format!(
+                "scanned {}",
+                format_usage_time(ms, utc_offset_secs(ms.div_euclid(1_000)))
+            ),
+            None => "scanned".to_string(),
+        },
+    };
+    if usage.detail_retained {
+        format!("{progress} · {status}")
+    } else {
+        format!("{progress} · {status} · detail not retained")
+    }
+}
+
+fn format_usage_footer_compact_with_offset(
+    usage: &helm_api::UsageWindow,
+    utc_offset_secs: impl FnOnce(i64) -> i32,
+) -> String {
+    let progress = format!("{}/{}", usage.subfolders_done, usage.subfolders_total);
+    let status = match usage.scan {
+        helm_api::UsageRunState::Running => "scan".to_string(),
+        helm_api::UsageRunState::Cancelled => "cancel".to_string(),
+        helm_api::UsageRunState::Finished => match usage.finished_at {
+            Some(ms) => format_usage_time(ms, utc_offset_secs(ms.div_euclid(1_000))),
+            None => "done".to_string(),
+        },
+    };
+    if usage.detail_retained {
+        format!("{progress} · {status}")
+    } else {
+        format!("{progress} · {status} !")
+    }
+}
+
+fn format_usage_footer(usage: &helm_api::UsageWindow) -> String {
+    format_usage_footer_with_offset(usage, |unix_secs| {
+        helm_platform::local_time::local_utc_offset_seconds(unix_secs).unwrap_or(0)
+    })
+}
+
+fn format_usage_footer_compact(usage: &helm_api::UsageWindow) -> String {
+    format_usage_footer_compact_with_offset(usage, |unix_secs| {
+        helm_platform::local_time::local_utc_offset_seconds(unix_secs).unwrap_or(0)
+    })
 }
 
 fn format_bytes(bytes: u64) -> String {
@@ -13249,6 +13448,7 @@ mod tests {
                             window: Some(WindowResult {
                                 selection_context: None,
                                 quick_search: None,
+                                usage: None,
                                 initial_read_count: None,
                                 source_id: 0,
                                 rows: rows.clone(),
@@ -20907,6 +21107,7 @@ theme = \"dark\"
                 window: Some(WindowResult {
                     selection_context: None,
                     quick_search: None,
+                    usage: None,
                     initial_read_count: None,
                     source_id: 0,
                     total: rows.len() as u64,
@@ -21604,6 +21805,7 @@ theme = \"dark\"
             window: Some(WindowResult {
                 selection_context: None,
                 quick_search: None,
+                usage: None,
                 initial_read_count: None,
                 source_id: 0,
                 rows: Vec::new(),
@@ -27595,6 +27797,7 @@ theme = \"dark\"
         let window = WindowResult {
             selection_context: None,
             quick_search: None,
+            usage: None,
             initial_read_count: None,
             source_id: 0,
             rows,
@@ -27636,6 +27839,7 @@ theme = \"dark\"
         let window = WindowResult {
             selection_context: None,
             quick_search: None,
+            usage: None,
             initial_read_count: None,
             source_id: 0,
             rows: Vec::new(),

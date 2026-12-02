@@ -1,4 +1,4 @@
-# 0156. Capability-gated attribute mutation and atomic streaming split/combine
+# 0157. Capability-gated attribute mutation and atomic streaming split/combine
 
 - **Status**: Accepted
 - **Date**: 2026-12-02

@@ -159,4 +159,5 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0153 | Directory synchronization requires a reviewed execution plan | Accepted | 2026-11-30 |
 | 0154 | Shift+F4 optionally launches the external editor after clean local create | Accepted | 2026-12-01 |
 | 0155 | Ephemeral archive inspection in Find with on-demand mount | Accepted | 2026-12-01 |
-| 0156 | Capability-gated attribute mutation and atomic streaming split/combine | Accepted | 2026-12-02 |
+| 0156 | Retained workspace space-usage scan behind an optional core handle | Accepted | 2026-12-02 |
+| 0157 | Capability-gated attribute mutation and atomic streaming split/combine | Accepted | 2026-12-02 |

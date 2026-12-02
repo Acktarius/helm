@@ -6,7 +6,7 @@ use crate::error::Result;
 
 use super::history::HistoryMode;
 use super::tab::{Tab, TabId};
-use super::{open_session, Workspace};
+use super::Workspace;
 
 /// How many closed tabs `tab.reopen_closed` remembers (UX-31).
 pub(crate) const MAX_CLOSED_TABS: usize = 10;
@@ -151,7 +151,15 @@ impl Workspace {
         }
         let path = self.column(side).active().file()?.path().clone();
         let locations = self.cached_drive_locations();
-        let session = open_session(&self.mounts, &path, &self.clock, &locations)?;
+        let known_dir_size = self.known_dir_size_for(&path);
+        let session = super::open_session_with_refresh_cache(
+            &self.mounts,
+            &path,
+            &self.clock,
+            &locations,
+            None,
+            known_dir_size,
+        )?;
         // workspace-session spec, Task 5.4 (show_hidden) + Task 6.3 (sort
         // key/direction): a tab being CREATED (this is `tab.new`'s entry
         // point) adopts the configured `[panel]` defaults — unlike a tab
@@ -178,6 +186,9 @@ impl Workspace {
             super::apply_configured_panel_defaults(&session, settings);
         }
         let id = self.alloc_tab_id();
+        if self.usage.is_some() {
+            self.register_tab_usage(id, &path, &session);
+        }
         self.bus.spawn_pump(side, id, session.events());
         let has_parent = super::navigation::parent_target_of(&self.mounts, &path).is_some();
         let mut tab = Tab::new(id, path, session);
@@ -249,6 +260,7 @@ impl Workspace {
     /// reconciliation and is dropped there — which is a report a caller can
     /// see, rather than a silent disappearance.
     fn forget_tab_state(&mut self, id: super::TabId) {
+        self.unregister_tab_usage(id);
         self.previous_selections.remove(&id);
         self.pending_cursor_continuity.remove(&id);
         self.last_reconciliations.remove(&id);

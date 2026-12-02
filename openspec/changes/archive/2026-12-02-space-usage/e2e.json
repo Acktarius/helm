@@ -1,0 +1,12 @@
+{
+  "change": "space-usage",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "CLI workspace space-usage product loop (scan, wait, drill-down, rescan, clear)",
+      "cmd": "cargo test -p helm-cli --test space_usage --jobs 2 -- --test-threads=2",
+      "expect": "space_usage_cli_drill_down_rescan_and_clear \\.\\.\\. ok",
+      "timeoutMs": 240000
+    }
+  ]
+}

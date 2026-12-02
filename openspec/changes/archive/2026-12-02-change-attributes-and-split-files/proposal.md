@@ -35,4 +35,4 @@ Total Commander's Files menu provides two long-standing system-administration ut
 
 ## Decision record
 
-This change is recorded as ADR-0156 (docs/adr/0156-capability-gated-attribute-mutation-and-atomic-split-combine.md).
+This change is recorded as ADR-0157 (docs/adr/0157-capability-gated-attribute-mutation-and-atomic-split-combine.md).

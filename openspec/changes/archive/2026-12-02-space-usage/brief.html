@@ -1,0 +1,120 @@
+<!-- forge-brief-specs-hash:81b62b568d101ca2 -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Operator Brief — Space Usage</title>
+  <style>
+    :root { color-scheme: light; }
+    body {
+      max-width: 48rem;
+      margin: 2rem auto;
+      padding: 0 1.25rem 3rem;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      line-height: 1.55;
+      color: #1f2328;
+      background: #ffffff;
+    }
+    h1 { font-size: 1.7rem; margin-bottom: 0.25rem; }
+    h2 { font-size: 1.15rem; margin-top: 1.75rem; border-bottom: 1px solid #d0d7de; padding-bottom: 0.25rem; }
+    .meta { color: #57606a; font-size: 0.9rem; margin-bottom: 1.5rem; }
+    ul { padding-left: 1.25rem; }
+    li { margin: 0.35rem 0; }
+    kbd {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.85em;
+      padding: 0.1rem 0.35rem;
+      border: 1px solid #d0d7de;
+      border-radius: 4px;
+      background: #f6f8fa;
+    }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.9em;
+      background: #f6f8fa;
+      padding: 0.1rem 0.3rem;
+      border-radius: 3px;
+    }
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  <script>mermaid.initialize({ startOnLoad: true });</script>
+</head>
+<body>
+  <h1>Space Usage</h1>
+  <p class="meta">OpenSpec change: <code>space-usage</code></p>
+
+  <h2>TL;DR</h2>
+  <p>
+    Pressing <kbd>Alt+Shift+Enter</kbd> scans every subfolder of the active local folder in the
+    background, shows live progress and each row's share of the folder total directly inside the
+    normal file panel, and remembers the results as you drill down across both panes. When unused,
+    Helm allocates no scan state and pays zero overhead.
+  </p>
+
+  <h2>What you'll get</h2>
+  <ul>
+    <li><strong>Instant background scan:</strong> <kbd>Alt+Shift+Enter</kbd> starts a recursive scan of the active local folder without blocking navigation, selection, or window queries, and without changing selection, cursor, or sort order.</li>
+    <li><strong>Live progress and row shares:</strong> Every subfolder row shows whether it is queued, scanning (with growing bytes found so far), done, incomplete, excluded, or stale; every file and folder row shows its share of the folder total when reliable, plus a footer summary of completed subfolders and scan finish time.</li>
+    <li><strong>Remembered drill-down across both panes:</strong> Entering a scanned subfolder or navigating back shows child totals immediately with no second walk. Re-running <kbd>Alt+Shift+Enter</kbd> inside the scanned tree rescans only that subtree and propagates the byte delta to ancestors; running it outside replaces the scan.</li>
+    <li><strong>Honest freshness and safe limits:</strong> Open-folder watchers subtract deleted scanned subfolders cleanly and mark changed branches stale without mistaking Windows scan echoes for edits. Symlinks, junctions, and other volumes are excluded, unreadable subtrees mark ancestors incomplete, and retained directory records are capped to bound memory.</li>
+    <li><strong>Fixed size sort:</strong> Sorting by size puts directories without a computed total after directories with one in both ascending and descending directions.</li>
+    <li><strong>Clear command and headless parity:</strong> A palette-only clear command stops any running scan and drops all retained usage state; every behavior is drivable through <code>helm-cli workspace</code> and rendered in Desktop and TUI.</li>
+  </ul>
+
+  <h2>How it works</h2>
+  <p>
+    The workspace holds a single optional in-memory scan containing a compact arena-backed tree of
+    directory records (no per-file records). Two background worker threads walk a shared LIFO stack
+    using non-nested local directory listings, rolling totals up on completion and flushing batched
+    size updates plus coalesced invalidation events at most four times per second (and immediately on
+    completion). Four small seams connect the pane listing to the scan: direction-aware size sort,
+    batched size application, insert-time known-size refill, and a composed pre-patch watch observer.
+    When no scan is active, every seam exits immediately on a single empty check.
+  </p>
+  <pre class="mermaid">
+flowchart LR
+  Cmd["Alt+Shift+Enter"] --> Scan["Workspace UsageScan (2 workers)"]
+  Scan -->|batched totals| Listing["Open ListingTables"]
+  Scan -->|coalesced event| Bus["SpaceUsageChanged"]
+  Watch["Open-folder watch batch"] -->|pre-patch hook| Scan
+  Bus --> Query["query_list_window + UsageWindow"]
+  Query --> UI["Desktop / TUI / helm-cli"]
+  </pre>
+
+  <h2>What changes for you</h2>
+  <ul>
+    <li>New default shortcut: <kbd>Alt+Shift+Enter</kbd> calculates all subfolder sizes in the active local folder.</li>
+    <li>New palette-only command: Clear directory sizes stops an in-progress scan and removes all retained space-usage decorations.</li>
+    <li>Desktop and TUI Size columns show live scan states, share bars, and a folder progress footer while a scan covers the active folder.</li>
+    <li>Sorting by size now places uncomputed directories after computed ones in both directions.</li>
+  </ul>
+
+  <h2>Risks and open questions</h2>
+  <ul>
+    <li>Watchers are non-recursive and cover open tabs only, so changes in unopened subdirectories are best effort until you rescan.</li>
+    <li>Unix filesystems without birth time do not expose device IDs through current metadata, so child directories on those mounts are safely treated as excluded until device identity is exposed independently.</li>
+    <li>Two workers may leave throughput on the table for very wide or deep trees; worker count will only change if benchmark evidence justifies it.</li>
+  </ul>
+
+  <h2>Out of scope</h2>
+  <ul>
+    <li>Remote providers (SFTP, SMB), archives, and find-results tabs (refused with a clear local-disk-only error).</li>
+    <li>Allocated size on disk, compression accounting, or hardlink deduplication.</li>
+    <li>Treemaps, sunbursts, mixed file-and-folder largest-first sort modes, or persistence across restarts.</li>
+    <li>Feeding single-folder <kbd>Space</kbd> walks into or out of the retained workspace scan.</li>
+  </ul>
+
+  <h2>Work overview</h2>
+  <ul>
+    <li><strong>Baseline</strong> (1 task) — record unmodified listing benchmark baseline.</li>
+    <li><strong>Pane seams</strong> (4 tasks) — size-sort fix, batched apply, insert-time known-size lookup, and watch observer composition.</li>
+    <li><strong>Usage core</strong> (5 tasks) — retained directory tree, two-worker scanner, coalesced flusher, subtree rescan, and watch staleness hook.</li>
+    <li><strong>Workspace wiring and commands</strong> (3 tasks) — command registration/dispatch, navigation/open-tab hooks, and window decoration builder.</li>
+    <li><strong>API and keymap</strong> (2 tasks) — additive API types/events/snapshots and default keymap bindings.</li>
+    <li><strong>Headless CLI product loop</strong> (1 task) — CLI workspace support and real-disk integration test.</li>
+    <li><strong>Frontends</strong> (2 tasks) — Desktop and TUI size column states, share bars, footer, event refresh, and chord forwarding.</li>
+    <li><strong>Overhead and performance gates</strong> (2 tasks) — benchmark comparison against baseline plus wide/deep scan benchmark.</li>
+    <li><strong>Docs, ADR, and final verification</strong> (3 tasks; 1 already done) — user/migration docs, final workspace verification, and archive/ADR follow-up.</li>
+  </ul>
+</body>
+</html>

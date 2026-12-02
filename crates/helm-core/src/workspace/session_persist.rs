@@ -405,6 +405,10 @@ impl Workspace {
             engine: None,
             next_tab_id,
             size_jobs: std::collections::HashMap::new(),
+            usage: None,
+            usage_listings: std::collections::HashMap::new(),
+            #[cfg(test)]
+            usage_lookup_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             clock,
             project_places,
             drives,
@@ -942,6 +946,7 @@ impl Workspace {
 
 impl Drop for Workspace {
     fn drop(&mut self) {
+        self.cancel_usage_on_drop();
         self.abandon_bounded_operations();
         self.stop_continuous_discovery();
         // Suggestions are soft data. A failed final write must not panic

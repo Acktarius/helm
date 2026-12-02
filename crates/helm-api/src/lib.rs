@@ -507,9 +507,21 @@
 //! # Computed directory size (additive v2)
 //!
 //! [`Row::dir_size_computed`] marks a directory row whose `size` is a
-//! recursive total computed by `select.toggle_size` (ADR-0149). It defaults
-//! to `false`, so a row from an older core reads as "directory size
-//! unknown" — the same thing a frontend showed before the flag existed.
+//! recursive total computed by `select.toggle_size` or a `done` total of a
+//! retained space-usage scan (ADR-0149). It defaults to `false`, so a row from
+//! an older core reads as "directory size unknown" — the same thing a frontend
+//! showed before the flag existed.
+//!
+//! # Space usage (additive v2)
+//!
+//! [`WindowResult::usage`] (`Option<UsageWindow>`, defaulted and skipped when
+//! `None`), [`UsageWindow`], [`UsageEntry`], [`UsageState`], [`UsageRunState`],
+//! [`Event::SpaceUsageChanged`], and [`ApiErrorKind::SpaceUsageUnsupported`]
+//! extend API v2 / crate 0.2.0 additively. Older payloads without `usage`
+//! deserialize with `usage: None`, and when no scan covers a folder `usage` is
+//! omitted from the wire. [`Event::SpaceUsageChanged`] is global and
+//! invalidation-only (monotonic `generation` only, no paths or progress); a
+//! missed event is recovered by re-querying [`Query::ListWindow`].
 
 //! Recorded favorite health, current-target identity status and typed relocation
 //! lookup/confirmation extend API v2 / crate 0.2.0 additively. Old rows omit the
@@ -4821,6 +4833,13 @@ pub enum Event {
     DiffChanged { session: u64 },
     /// Re-query the directory scan for progress and results.
     SyncChanged { session: u64 },
+    /// The workspace's retained space-usage scan changed state (progress,
+    /// completion, staleness, cancellation, or clear).
+    ///
+    /// Global and invalidation-only: carries only a monotonic generation and
+    /// no paths, sizes, or progress figures. Consumers recover by re-querying
+    /// the visible [`Query::ListWindow`] windows (ADR-0004).
+    SpaceUsageChanged { generation: u64 },
 }
 
 /// One row in a directory listing window.
@@ -4945,6 +4964,74 @@ pub enum EnumerationPhase {
     Cancelled,
 }
 
+/// Overall run state of a workspace's retained space-usage scan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UsageRunState {
+    /// Background workers are still scanning or rescanning.
+    Running,
+    /// Walk finished without cancellation.
+    Finished,
+    /// Scan was cancelled before finishing every branch.
+    Cancelled,
+}
+
+/// Space-usage state of one directory or row inside a covered folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UsageState {
+    /// Queued for walking; not started yet.
+    Queued,
+    /// Currently walking; `bytes` reports the non-decreasing total found so far.
+    Scanning,
+    /// Complete; `bytes` reports the exact recursive total.
+    Done,
+    /// Finished with at least one unreadable subtree or cancelled mid-walk;
+    /// `bytes` is a lower bound.
+    Incomplete,
+    /// Symlink, junction, or other volume; not walked.
+    Excluded,
+    /// Changed since it was scanned; `bytes` is the last known figure.
+    Stale,
+}
+
+/// Space-usage figures for one folder or listing row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct UsageEntry {
+    pub state: UsageState,
+    pub bytes: u64,
+    /// Share of the enclosing folder's total in basis points (`0..=10_000`),
+    /// absent when the folder total is unknown, incomplete, or zero, or when
+    /// this row's own bytes are not comparable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share_bps: Option<u16>,
+    /// True when the folder total or this row's total is `stale`.
+    #[serde(default)]
+    pub approximate: bool,
+}
+
+/// Optional space-usage decoration attached to [`WindowResult`] whenever the
+/// workspace's retained scan covers the tab's folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct UsageWindow {
+    pub scan: UsageRunState,
+    /// Unix epoch milliseconds when the scan finished or was cancelled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<i64>,
+    /// False when the tree hit its directory-record cap before retaining this
+    /// folder's direct subfolders; subfolder entries in `rows` are then `None`.
+    pub detail_retained: bool,
+    /// The displayed folder's own total and state.
+    pub folder: UsageEntry,
+    /// Direct subfolders that have finished scanning.
+    pub subfolders_done: u32,
+    /// Total direct subfolders discovered in this folder.
+    pub subfolders_total: u32,
+    /// Aligned 1-to-1 with [`WindowResult::rows`]; `None` for the pinned `".."`
+    /// parent row and for unretained subfolder rows.
+    pub rows: Vec<Option<UsageEntry>>,
+}
+
 /// Bounded listing window returned for [`Query::ListWindow`].
 ///
 /// `rows.len()` MUST NOT exceed the requested `len` (enforced by core).
@@ -4956,6 +5043,10 @@ pub struct WindowResult {
     /// Bounded filename-search feedback; does not filter this listing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quick_search: Option<QuickSearchStatus>,
+    /// Space-usage decoration when a retained workspace scan covers this
+    /// folder. Absent when no scan covers the folder or on find results.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<Box<UsageWindow>>,
     /// Identity of the listing or find session, unique within this core process.
     /// Pair with generation when acting on rendered rows. Zero means a legacy
     /// or bare-table window and cannot authorize a file export.
@@ -7315,6 +7406,9 @@ pub enum ApiErrorKind {
     TerminalLaunch,
     /// `file.open_system` targeted a path without a local OS mapping.
     SystemOpenPathUnsupported,
+    /// `select.calculate_all_dir_sizes` targeted a non-local provider,
+    /// find-results overlay, or unavailable/non-file route.
+    SpaceUsageUnsupported,
     /// The platform system-open process could not be started.
     SystemOpenLaunch,
     /// `file.activate` classified a path as an unsupported runnable form.
@@ -7746,6 +7840,7 @@ mod tests {
         let result = WindowResult {
             selection_context: None,
             quick_search: None,
+            usage: None,
             initial_read_count: None,
             source_id: 0,
             rows: vec![Row {
@@ -7790,6 +7885,7 @@ mod tests {
         let result = WindowResult {
             selection_context: None,
             quick_search: None,
+            usage: None,
             initial_read_count: None,
             source_id: 0,
             rows: Vec::new(),
@@ -7817,6 +7913,7 @@ mod tests {
             let result = WindowResult {
                 selection_context: None,
                 quick_search: None,
+                usage: None,
                 initial_read_count: None,
                 source_id: 0,
                 rows: Vec::new(),
@@ -7847,6 +7944,7 @@ mod tests {
         let slow = WindowResult {
             selection_context: None,
             quick_search: None,
+            usage: None,
             initial_read_count: None,
             source_id: 0,
             rows: Vec::new(),
@@ -7868,6 +7966,7 @@ mod tests {
         let failed = WindowResult {
             selection_context: None,
             quick_search: None,
+            usage: None,
             initial_read_count: None,
             source_id: 0,
             rows: Vec::new(),
@@ -9263,6 +9362,7 @@ mod tests {
             query_result_window: QueryResult::Window(WindowResult {
 selection_context: None,
 quick_search: None,
+                usage: None,
                 initial_read_count: None,
                 source_id: 0,
                 rows: vec![Row {
@@ -9743,6 +9843,7 @@ quick_search: Default::default(),
                 window: WindowResult {
 selection_context: None,
 quick_search: None,
+                    usage: None,
                     initial_read_count: None,
                     source_id: 0,
                     rows: vec![Row {
@@ -10084,6 +10185,7 @@ quick_search: None,
             window_result: WindowResult {
 selection_context: None,
 quick_search: None,
+                usage: None,
                 initial_read_count: None,
                 source_id: 0,
                 rows: Vec::new(),
@@ -11171,6 +11273,7 @@ quick_search: None,
         let stalled = WindowResult {
             selection_context: None,
             quick_search: None,
+            usage: None,
             initial_read_count: None,
             source_id: 0,
             rows: vec![],
@@ -11194,6 +11297,7 @@ quick_search: None,
         let cancelled = WindowResult {
             selection_context: None,
             quick_search: None,
+            usage: None,
             initial_read_count: None,
             source_id: 0,
             rows: vec![],
@@ -11322,5 +11426,102 @@ quick_search: None,
         let round_tripped: ConnectionInfo =
             serde_json::from_value(encoded).expect("SMB ConnectionInfo deserializes");
         assert_eq!(round_tripped, info);
+    }
+
+    #[test]
+    fn space_usage_window_and_event_round_trip_and_legacy_window_without_usage_deserializes() {
+        let usage = UsageWindow {
+            scan: UsageRunState::Finished,
+            finished_at: Some(1_700_000_000_000),
+            detail_retained: true,
+            folder: UsageEntry {
+                state: UsageState::Done,
+                bytes: 100_000,
+                share_bps: Some(10_000),
+                approximate: false,
+            },
+            subfolders_done: 2,
+            subfolders_total: 2,
+            rows: vec![
+                None,
+                Some(UsageEntry {
+                    state: UsageState::Done,
+                    bytes: 40_000,
+                    share_bps: Some(4_000),
+                    approximate: false,
+                }),
+                Some(UsageEntry {
+                    state: UsageState::Stale,
+                    bytes: 60_000,
+                    share_bps: Some(6_000),
+                    approximate: true,
+                }),
+            ],
+        };
+        let window = WindowResult {
+            selection_context: None,
+            quick_search: None,
+            usage: Some(Box::new(usage)),
+            initial_read_count: None,
+            source_id: 1,
+            rows: vec![],
+            total: 2,
+            generation: 4,
+            cursor_index: None,
+            complete: true,
+            enumeration_phase: EnumerationPhase::Complete,
+            has_parent_entry: true,
+            listing_error: None,
+        };
+        let encoded = serde_json::to_value(&window).expect("serialize WindowResult with usage");
+        assert_eq!(encoded.pointer("/usage/scan"), Some(&json!("finished")));
+        assert_eq!(encoded.pointer("/usage/folder/state"), Some(&json!("done")));
+        assert_eq!(
+            encoded.pointer("/usage/rows/1/share_bps"),
+            Some(&json!(4000))
+        );
+        assert_eq!(
+            encoded.pointer("/usage/rows/2/state"),
+            Some(&json!("stale"))
+        );
+        let decoded: WindowResult = serde_json::from_value(encoded).expect("deserialize");
+        assert_eq!(decoded, window);
+
+        // `usage: None` must be omitted on the wire.
+        let mut without_usage = window.clone();
+        without_usage.usage = None;
+        let encoded_none = serde_json::to_value(&without_usage).expect("serialize without usage");
+        assert!(
+            encoded_none.get("usage").is_none(),
+            "usage: None must be skipped when serializing"
+        );
+
+        // Legacy payload without `usage` must deserialize cleanly with `usage: None`.
+        let legacy: WindowResult = serde_json::from_value(json!({
+            "rows": [],
+            "total": 0,
+            "generation": 1,
+            "cursor_index": null,
+            "complete": true,
+            "enumeration_phase": "Complete",
+            "listing_error": null
+        }))
+        .expect("legacy WindowResult without usage must deserialize");
+        assert!(legacy.usage.is_none());
+
+        // Event::SpaceUsageChanged is invalidation-only.
+        let event = Event::SpaceUsageChanged { generation: 7 };
+        let event_json = serde_json::to_value(&event).expect("serialize event");
+        assert_eq!(
+            event_json,
+            json!({ "SpaceUsageChanged": { "generation": 7 } })
+        );
+        let event_back: Event = serde_json::from_value(event_json).expect("deserialize event");
+        assert_eq!(event_back, event);
+
+        // Typed refusal kind exists and round-trips.
+        let kind_json = serde_json::to_value(ApiErrorKind::SpaceUsageUnsupported).expect("kind");
+        let kind_back: ApiErrorKind = serde_json::from_value(kind_json).expect("kind back");
+        assert_eq!(kind_back, ApiErrorKind::SpaceUsageUnsupported);
     }
 }

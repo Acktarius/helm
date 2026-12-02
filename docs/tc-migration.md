@@ -41,6 +41,7 @@ helm-cli keymap list
 | Insert | Select + advance | Select + advance |
 | Shift+Up / Down / Home / End / PgUp / PgDn | Range select | Inclusive range from the keyboard anchor, added to existing Insert/Space marks as in TC |
 | Space | Select (+ dir size) | Select (+ async dir size) |
+| Alt+Shift+Enter | Count space occupied by all subdirectories | Scan folder space usage recursively (`select.calculate_all_dir_sizes`): retained for instant drill-down, share bars, and in-place subtree rescan; clear via Commands (`select.clear_dir_sizes`) |
 | Num + / − / \* | Pattern select | Same |
 | Alt+Num + / − | Select / deselect same extension | Same (files only; skips folders and `..`) |
 | Num / | Restore selection | Restore previous selection |

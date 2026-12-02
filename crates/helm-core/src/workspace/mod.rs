@@ -133,6 +133,7 @@ mod saved_searches;
 mod selection;
 mod selection_summary;
 mod session_persist;
+mod space_usage;
 mod suggestions;
 mod tab;
 mod terminal;
@@ -246,7 +247,7 @@ fn open_session(
     clock: &Arc<dyn Clock>,
     locations: &[Location],
 ) -> Result<ListingSession> {
-    open_session_with_refresh_cache(mounts, path, clock, locations, None)
+    open_session_with_refresh_cache(mounts, path, clock, locations, None, None)
 }
 
 fn open_session_with_refresh_cache(
@@ -255,6 +256,7 @@ fn open_session_with_refresh_cache(
     clock: &Arc<dyn Clock>,
     locations: &[Location],
     previous: Option<&ListingSession>,
+    known_dir_size: Option<crate::listing::KnownDirSizeLookup>,
 ) -> Result<ListingSession> {
     let (provider, relative) = mounts.resolve(path)?;
     let class = crate::listing_deadline::classify_listing_budget(provider.kind(), path, locations);
@@ -274,6 +276,15 @@ fn open_session_with_refresh_cache(
             Arc::clone(clock),
             policy,
             previous,
+            known_dir_size,
+        )
+    } else if known_dir_size.is_some() {
+        ListingSession::open_with_watch_deadlines_and_known_dir_size(
+            provider,
+            relative,
+            Arc::clone(clock),
+            policy,
+            known_dir_size,
         )
     } else {
         open_resolved_session(provider, relative, clock, policy)
@@ -424,6 +435,15 @@ pub struct Workspace {
     /// reconciled `Rescan`, dropping the handle and cancelling its jobs —
     /// see [`selection::SizeJobHandle`]'s doc comment.
     size_jobs: HashMap<TabId, selection::SizeJobHandle>,
+    /// Retained workspace-wide space-usage scan (`select.calculate_all_dir_sizes`).
+    /// `None` until the user starts a scan and after `select.clear_dir_sizes`;
+    /// every seam short-circuits on `None` so idle workspaces pay zero cost.
+    usage: Option<Arc<crate::usage::UsageScan>>,
+    /// Open tab listing registrations held by the active [`Self::usage`] scan.
+    /// Empty (zero heap allocation) while idle.
+    usage_listings: HashMap<TabId, (VPath, u64)>,
+    #[cfg(test)]
+    usage_lookup_count: Arc<std::sync::atomic::AtomicUsize>,
     /// Source of `now()` for every session this workspace opens
     /// ([`open_session`]) — [`SystemClock`] by default ([`Self::new`]);
     /// [`Self::new_with_clock`] lets a caller (tests wanting deterministic
@@ -908,6 +928,10 @@ impl Workspace {
             engine: None,
             next_tab_id,
             size_jobs: HashMap::new(),
+            usage: None,
+            usage_listings: HashMap::new(),
+            #[cfg(test)]
+            usage_lookup_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             clock,
             project_places,
             drives,

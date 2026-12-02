@@ -2016,6 +2016,13 @@ expression: rendered
           ]
         },
         {
+          "description": "`select.calculate_all_dir_sizes` targeted a non-local provider, find-results overlay, or unavailable/non-file route.",
+          "type": "string",
+          "enum": [
+            "SpaceUsageUnsupported"
+          ]
+        },
+        {
           "description": "The platform system-open process could not be started.",
           "type": "string",
           "enum": [
@@ -7440,6 +7447,29 @@ expression: rendered
               ],
               "properties": {
                 "session": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "The workspace's retained space-usage scan changed state (progress, completion, staleness, cancellation, or clear).\n\nGlobal and invalidation-only: carries only a monotonic generation and no paths, sizes, or progress figures. Consumers recover by re-querying the visible [`Query::ListWindow`] windows (ADR-0004).",
+          "type": "object",
+          "required": [
+            "SpaceUsageChanged"
+          ],
+          "properties": {
+            "SpaceUsageChanged": {
+              "type": "object",
+              "required": [
+                "generation"
+              ],
+              "properties": {
+                "generation": {
                   "type": "integer",
                   "format": "uint64",
                   "minimum": 0.0
@@ -25040,6 +25070,174 @@ expression: rendered
         "virtual"
       ]
     },
+    "UsageEntry": {
+      "description": "Space-usage figures for one folder or listing row.",
+      "type": "object",
+      "required": [
+        "bytes",
+        "state"
+      ],
+      "properties": {
+        "approximate": {
+          "description": "True when the folder total or this row's total is `stale`.",
+          "default": false,
+          "type": "boolean"
+        },
+        "bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "share_bps": {
+          "description": "Share of the enclosing folder's total in basis points (`0..=10_000`), absent when the folder total is unknown, incomplete, or zero, or when this row's own bytes are not comparable.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "minimum": 0.0
+        },
+        "state": {
+          "$ref": "#/definitions/UsageState"
+        }
+      }
+    },
+    "UsageRunState": {
+      "description": "Overall run state of a workspace's retained space-usage scan.",
+      "oneOf": [
+        {
+          "description": "Background workers are still scanning or rescanning.",
+          "type": "string",
+          "enum": [
+            "running"
+          ]
+        },
+        {
+          "description": "Walk finished without cancellation.",
+          "type": "string",
+          "enum": [
+            "finished"
+          ]
+        },
+        {
+          "description": "Scan was cancelled before finishing every branch.",
+          "type": "string",
+          "enum": [
+            "cancelled"
+          ]
+        }
+      ]
+    },
+    "UsageState": {
+      "description": "Space-usage state of one directory or row inside a covered folder.",
+      "oneOf": [
+        {
+          "description": "Queued for walking; not started yet.",
+          "type": "string",
+          "enum": [
+            "queued"
+          ]
+        },
+        {
+          "description": "Currently walking; `bytes` reports the non-decreasing total found so far.",
+          "type": "string",
+          "enum": [
+            "scanning"
+          ]
+        },
+        {
+          "description": "Complete; `bytes` reports the exact recursive total.",
+          "type": "string",
+          "enum": [
+            "done"
+          ]
+        },
+        {
+          "description": "Finished with at least one unreadable subtree or cancelled mid-walk; `bytes` is a lower bound.",
+          "type": "string",
+          "enum": [
+            "incomplete"
+          ]
+        },
+        {
+          "description": "Symlink, junction, or other volume; not walked.",
+          "type": "string",
+          "enum": [
+            "excluded"
+          ]
+        },
+        {
+          "description": "Changed since it was scanned; `bytes` is the last known figure.",
+          "type": "string",
+          "enum": [
+            "stale"
+          ]
+        }
+      ]
+    },
+    "UsageWindow": {
+      "description": "Optional space-usage decoration attached to [`WindowResult`] whenever the workspace's retained scan covers the tab's folder.",
+      "type": "object",
+      "required": [
+        "detail_retained",
+        "folder",
+        "rows",
+        "scan",
+        "subfolders_done",
+        "subfolders_total"
+      ],
+      "properties": {
+        "detail_retained": {
+          "description": "False when the tree hit its directory-record cap before retaining this folder's direct subfolders; subfolder entries in `rows` are then `None`.",
+          "type": "boolean"
+        },
+        "finished_at": {
+          "description": "Unix epoch milliseconds when the scan finished or was cancelled.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "folder": {
+          "description": "The displayed folder's own total and state.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/UsageEntry"
+            }
+          ]
+        },
+        "rows": {
+          "description": "Aligned 1-to-1 with [`WindowResult::rows`]; `None` for the pinned `\"..\"` parent row and for unretained subfolder rows.",
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/UsageEntry"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "scan": {
+          "$ref": "#/definitions/UsageRunState"
+        },
+        "subfolders_done": {
+          "description": "Direct subfolders that have finished scanning.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "subfolders_total": {
+          "description": "Total direct subfolders discovered in this folder.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        }
+      }
+    },
     "ViewGotoLineArgs": {
       "description": "Arguments for `view.goto_line`; `line` is one-based.",
       "type": "object",
@@ -25911,6 +26109,17 @@ expression: rendered
           "type": "integer",
           "format": "uint64",
           "minimum": 0.0
+        },
+        "usage": {
+          "description": "Space-usage decoration when a retained workspace scan covers this folder. Absent when no scan covers the folder or on find results.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UsageWindow"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       }
     },
