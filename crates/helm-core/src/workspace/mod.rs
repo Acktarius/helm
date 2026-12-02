@@ -140,6 +140,7 @@ mod terminal;
 mod transfer;
 mod view;
 
+pub mod cmdline;
 pub mod commands;
 
 pub use activate::{merge_pending_executable_launch, PendingExecutableLaunch};

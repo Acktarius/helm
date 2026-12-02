@@ -100,6 +100,17 @@ pub enum ShellInvocation {
     },
 }
 
+// Cmd expands percent variables inside quotes. The single expansion of this
+// shell-local variable inserts a literal percent into the command.
+pub const CMD_PERCENT_ESCAPE: &str = "%HELM_CMDLINE_PERCENT%";
+
+#[cfg(windows)]
+pub(crate) fn set_cmd_literal_env(command: &mut Command, line: &str) {
+    if line.contains(CMD_PERCENT_ESCAPE) {
+        command.env(CMD_PERCENT_ESCAPE.trim_matches('%'), "%");
+    }
+}
+
 // A cmd process launched without a visible console keeps emitting its initial
 // OEM encoding after chcp. Start the user shell after switching the code page.
 // The bootstrap expands these variables after parsing its own operators and
@@ -133,6 +144,7 @@ impl ShellInvocation {
                 #[cfg(windows)]
                 {
                     use std::os::windows::process::CommandExt;
+                    set_cmd_literal_env(command, &line);
                     let program = command.get_program().to_os_string();
                     command
                         .raw_arg(arguments)

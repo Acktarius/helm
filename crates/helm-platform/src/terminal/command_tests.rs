@@ -92,6 +92,36 @@ fn windows_terminal_preserves_powershell_text_and_requests_no_exit() {
 
 #[cfg(windows)]
 #[test]
+fn direct_cmd_handoff_preserves_inserted_directory_ending_in_backslash() {
+    use std::io::Write;
+    use std::os::windows::process::CommandExt;
+    use std::process::Stdio;
+    use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+
+    let root = tempfile::tempdir().unwrap();
+    let target = root.path().join("a b");
+    std::fs::create_dir(&target).unwrap();
+    std::fs::write(target.join("dock.marker"), []).unwrap();
+    // quote_literal places the trailing backslash outside the quoted argument.
+    let submitted = request("cmd.exe", ShellGrammar::Cmd, r#"cd /d "a b"\"#);
+    let mut command = command::invocation(Path::new("cmd.exe"), root.path(), &submitted).unwrap();
+    let mut child = command
+        .creation_flags(CREATE_NO_WINDOW)
+        .current_dir(root.path())
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"@if exist dock.marker (exit /b 0) else (exit /b 4)\r\n")
+        .unwrap();
+    assert!(child.wait().unwrap().success());
+}
+
+#[cfg(windows)]
+#[test]
 fn windows_terminal_cmd_uses_keep_open_and_escapes_only_terminal_delimiters() {
     let cwd = Path::new(r"C:\pane");
     let submitted = request("cmd.exe", ShellGrammar::Cmd, r#"echo "a;b ^! %CD%""#);

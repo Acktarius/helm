@@ -8,6 +8,7 @@ use super::TerminalCommand;
 
 #[cfg(windows)]
 pub(super) fn invocation(program: &Path, cwd: &Path, request: &TerminalCommand) -> Option<Command> {
+    use crate::shell::resolve::set_cmd_literal_env;
     use base64::{engine::general_purpose::STANDARD, Engine as _};
     use std::os::windows::process::CommandExt;
     use windows_sys::Win32::System::Threading::CREATE_NEW_CONSOLE;
@@ -34,6 +35,7 @@ pub(super) fn invocation(program: &Path, cwd: &Path, request: &TerminalCommand) 
                     .arg(STANDARD.encode(bytes));
             }
             ShellGrammar::Cmd => {
+                set_cmd_literal_env(&mut command, &request.line);
                 // WT wraps arguments containing spaces in double quotes.
                 // The leading space ensures that it always wraps the line,
                 // and /S removes just those outer quotes.
@@ -49,6 +51,7 @@ pub(super) fn invocation(program: &Path, cwd: &Path, request: &TerminalCommand) 
         command.creation_flags(CREATE_NEW_CONSOLE);
         match shell.grammar {
             ShellGrammar::Cmd => {
+                set_cmd_literal_env(&mut command, &request.line);
                 command.raw_arg(format!("/D /V:OFF /S /K \"{}\"", request.line));
             }
             ShellGrammar::PowerShell => {
