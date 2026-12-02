@@ -93,6 +93,7 @@ mod hotlist;
 mod project_places;
 #[cfg(feature = "dev-fixtures")]
 mod small_file_bench;
+mod space_usage_bench;
 mod suggestions;
 pub use suggestions::SuggestionsAction;
 #[cfg(test)]
@@ -1345,6 +1346,10 @@ pub enum Commands {
         /// Measure durable native copies of 5KB files, verifying every output.
         #[arg(long, group = "bench_measurement")]
         small_files: bool,
+        /// Measure space-usage scan time and peak retained records on a wide
+        /// (10 000 subfolders) and a deep (1 deep branch) local tree.
+        #[arg(long, conflicts_with = "check", group = "bench_measurement")]
+        space_usage: bool,
         /// Existing parent for an owned temporary small-file fixture.
         #[arg(long, requires = "small_files")]
         small_files_root: Option<PathBuf>,
@@ -2335,6 +2340,9 @@ fn run_main_inner() -> Result<(), CliError> {
                 ))
             }
         }
+        Commands::Bench {
+            space_usage: true, ..
+        } => space_usage_bench::run(),
         Commands::Bench {
             newest_file: true,
             entries,
@@ -15109,5 +15117,25 @@ mod tests {
         );
         assert!(waiting.contains("waiting_stage=Waiting"));
         assert!(waiting.contains("waiting_next_retry_ms=250"));
+    }
+
+    /// Task 7.2 (`space-usage`): the space-usage bench scenario runs both a
+    /// wide tree and a deep single branch on real local temp storage, verifies
+    /// exact totals, and enforces the retained record limit.
+    #[test]
+    fn space_usage_bench_reports_wide_and_deep_trees_within_record_limit() {
+        let report = crate::space_usage_bench::measure_with_sizes(12, 10)
+            .expect("space-usage bench succeeds");
+        assert_eq!(report.wide.dir_count, 12);
+        assert_eq!(report.wide.peak_records, 13);
+        assert!(report.wide.peak_records <= report.wide.record_limit);
+        assert_eq!(report.wide.total_bytes, 12 * 64);
+        assert!(report.wide.detail_retained);
+
+        assert_eq!(report.deep.depth, 10);
+        assert_eq!(report.deep.peak_records, 11);
+        assert!(report.deep.peak_records <= report.deep.record_limit);
+        assert_eq!(report.deep.total_bytes, 10 * 64);
+        assert!(report.deep.detail_retained);
     }
 }

@@ -883,6 +883,11 @@ impl UsageScan {
         tree.record(id).map(DirSnapshot::from)
     }
 
+    /// Current number of retained directory records in the usage tree.
+    pub(crate) fn record_count(&self) -> usize {
+        lock(&self.tree).record_count()
+    }
+
     /// Block until all worker threads for the current run have exited, or
     /// `timeout` elapses. Returns `true` if settled.
     pub(crate) fn wait_until_settled(&self, timeout: Duration) -> bool {

@@ -54,8 +54,8 @@
 
 ## 7. Overhead and performance gates
 
-- [ ] 7.1 Re-run `helm-cli bench --check` and compare with `bench-baseline.txt`. Verify: no listing, sort, filter or watch bench regresses beyond its gate.
-- [ ] 7.2 Add a `helm-cli bench` scenario for a wide (10 000 subfolders) and a deep (1 deep branch) local tree that reports scan time and peak retained records. Record the results in `docs/benchmarks.md`. Verify: the scenario runs, and the record limit holds. Only change `WORKERS` if the numbers justify it.
+- [x] 7.1 Re-run `helm-cli bench --check` and compare with `bench-baseline.txt`. Verify: no listing, sort, filter or watch bench regresses beyond its gate.
+- [x] 7.2 Add a `helm-cli bench` scenario for a wide (10 000 subfolders) and a deep (1 deep branch) local tree that reports scan time and peak retained records. Record the results in `docs/benchmarks.md`. Verify: the scenario runs, and the record limit holds. Only change `WORKERS` if the numbers justify it.
 
 ## 8. Docs, ADR and the `tc-daily-ergonomics` handoff
 

@@ -145,6 +145,14 @@ impl Workspace {
         self.usage.is_some()
     }
 
+    /// Current retained directory record count and configured record limit for
+    /// the active space-usage scan, or `None` when idle.
+    pub fn usage_record_stats(&self) -> Option<(usize, usize)> {
+        self.usage
+            .as_ref()
+            .map(|scan| (scan.record_count(), crate::usage::MAX_DIR_RECORDS))
+    }
+
     /// Block until the active space-usage scan finishes (or `timeout` elapses).
     /// Returns `true` immediately when no scan is active.
     pub fn wait_usage_settled(&self, timeout: Duration) -> bool {
