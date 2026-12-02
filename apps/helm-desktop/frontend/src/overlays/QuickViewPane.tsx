@@ -94,11 +94,21 @@ export function QuickView(props: QuickViewProps) {
   }, { defer: true }));
   // Restore heals lazily (review F2): a restored session is enabled before
   // its listing lands, so the first attach finds no armed preview. While
-  // the surface reports missing, retry on a slow tick — core's QuickView
-  // query re-arms the session the moment the pending cursor rebind can
-  // land, and the retry stops the instant content (or an error) arrives.
+  // missing with no folder summary yet, retry on a slow tick. Once a folder
+  // summary has landed and is settled (`complete`/`truncated`/`failed`), stop
+  // polling altogether; while `counting`, refresh the folder summary quietly
+  // in place so the card updates without flickering into "Loading…".
   createEffect(() => {
     if (!snap().missing) return;
+    const folder = snap().folder;
+    if (folder != null) {
+      if (folder.state !== "counting") return;
+      const timer = setInterval(() => {
+        void controller.refreshFolderSummary();
+      }, 300);
+      onCleanup(() => clearInterval(timer));
+      return;
+    }
     const timer = setTimeout(() => controller.attachDebounced(), 600);
     onCleanup(() => clearTimeout(timer));
   });

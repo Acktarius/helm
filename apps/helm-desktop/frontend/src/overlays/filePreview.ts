@@ -176,6 +176,8 @@ export interface FilePreviewController {
   navigatePdf: (args: ViewPdfPageArgs) => Promise<unknown>;
   /** Debounced attach — cursor-follow bursts collapse to one reload. */
   attachDebounced: () => void;
+  /** Quietly refresh a counting quick-view folder summary in place without flipping loading/missing. */
+  refreshFolderSummary: () => Promise<void>;
   /** The scroller moved / resized: fetch the window it needs, coalesced. */
   ensureWindow: (viewport: Viewport) => void;
   openSearch: () => void | Promise<void>;
@@ -251,6 +253,21 @@ export function activatePreviewSearch(
     (snapshot.search.criteria.regex ?? false) === snapshot.regex;
   if (!landedCriteria) return controller.startSearch();
   return direction === "previous" ? controller.previousMatch() : controller.nextMatch();
+}
+
+function sameFolderSummary(
+  a: QuickViewFolderSummary | null,
+  b: QuickViewFolderSummary | null,
+): boolean {
+  if (a === b) return true;
+  if (a == null || b == null) return false;
+  return (
+    a.path === b.path &&
+    a.files === b.files &&
+    a.folders === b.folders &&
+    a.total_bytes === b.total_bytes &&
+    a.state === b.state
+  );
 }
 
 function emptySnapshot(wrap: boolean): FilePreviewSnapshot {
@@ -513,6 +530,7 @@ export function createFilePreviewController(deps: {
   // pump start and a stale window repaint over a newer one).
   let chain: Promise<void> = Promise.resolve();
   let fetchActive = false;
+  let folderRefreshActive = false;
   let queuedViewport: Viewport | null = null;
   // The exact request that last errored. Retrying it automatically is the
   // re-review blocker: an error commit notifies listeners synchronously, the
@@ -560,6 +578,26 @@ export function createFilePreviewController(deps: {
       return "QuickViewFolder" in result ? result.QuickViewFolder : null;
     } catch {
       return null;
+    }
+  }
+
+  /**
+   * Quietly poll `QuickViewFolder` while a folder summary is still `counting`,
+   * updating counts in place without flipping `loading` or `missing` so the
+   * card never flickers or unmounts.
+   */
+  async function refreshFolderSummary(): Promise<void> {
+    if (folderRefreshActive || fetchActive) return;
+    if (!state.missing || state.folder == null) return;
+    const gen = generation;
+    folderRefreshActive = true;
+    try {
+      const folder = await folderSummary();
+      if (gen !== generation || !state.missing) return;
+      if (sameFolderSummary(state.folder, folder)) return;
+      commit({ ...state, folder });
+    } finally {
+      folderRefreshActive = false;
     }
   }
 
@@ -880,6 +918,7 @@ export function createFilePreviewController(deps: {
     requestMode,
     navigatePdf: (args) => executeOrThrow("view.pdf_page", { ...args, target }),
     attachDebounced,
+    refreshFolderSummary,
     ensureWindow,
     openSearch: () => openTextBar("search"),
     openGoto: () => openTextBar("goto"),

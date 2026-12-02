@@ -364,7 +364,7 @@ export function FilePreview(props: FilePreviewProps) {
         </p>
       </Show>
 
-      <Show when={snap().missing && !snap().error ? snap().folder : null}>
+      <Show when={!snap().error ? snap().folder : null}>
         {(folder) => (
           <div class="file-preview__card" data-testid={`${props.testIdPrefix}-folder-summary`}>
             <p class="file-preview__card-kind">Folder</p>
@@ -384,7 +384,7 @@ export function FilePreview(props: FilePreviewProps) {
         )}
       </Show>
 
-      <Show when={snap().loading && snap().held == null && !snap().error && !snap().missing}>
+      <Show when={snap().loading && snap().held == null && snap().folder == null && !snap().error && !snap().missing}>
         <p class="file-preview__hint" role="status">
           Loading…
         </p>
