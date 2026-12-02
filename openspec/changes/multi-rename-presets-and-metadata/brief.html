@@ -1,0 +1,11 @@
+<!-- forge-brief-specs-hash:ee16925290a3bcbf -->
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Reusable batch renames</title>
+<style>body{max-width:45rem;margin:3rem auto;padding:0 1rem;font:17px/1.55 system-ui;color:#172734}h2{font-size:1.2rem}</style>
+<main><h1>Reusable batch renames</h1>
+<p>Save a naming rule once and reuse it on another selection. For a one-off batch, edit the proposed filenames in your usual editor and review the result before applying it.</p>
+<h2>What you’ll get</h2><ul><li>Named presets that remember masks, replacements, counters and case.</li><li>Masks that can use part of a name, its parent folder, its modification time or photo metadata.</li><li>A preview that checks edited names for conflicts before submitting a single rename job.</li></ul>
+<h2>How it works</h2><p>Select files, choose a preset or enter a mask, then inspect the proposed names. If you edit them externally, reload the list into the same preview. Apply uses the existing batch rename and Undo rules.</p>
+<h2>What changes for you</h2><p>The desktop dialog gains preset controls, a token picker and an editor round trip. Terminal users can select presets and use the new tokens. Scripts can supply a preset or a names file through the CLI.</p>
+<h2>Risks and boundaries</h2><p>Photo headers can be missing or damaged. Helm will limit how much it reads and flag unavailable values in the preview. Keep one name per original file in the editor. Image tag editing, embedded scripts and importing Total Commander configuration are outside this change.</p>
+<h2>Work overview</h2><p>Four tasks cover storage, mask evaluation, editing and the shared API. Four more wire them into the CLI, desktop and terminal interfaces, update the guides and verify the full workflow.</p></main></html>

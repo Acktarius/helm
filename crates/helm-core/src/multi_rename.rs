@@ -12,45 +12,14 @@ use std::collections::{HashMap, HashSet};
 
 use regex::Regex;
 
-/// Case transform applied after search/replace and `[C]` expansion.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum CaseTransform {
-    #[default]
-    None,
-    Upper,
-    Lower,
-    Title,
-}
+mod image;
+mod mask;
 
-/// Rules driving one multi-rename preview pass.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MultiRenameRules {
-    /// Rename mask, e.g. `[N]_[C].[E]`. Empty keeps the old name.
-    pub mask: String,
-    pub search: String,
-    pub replace: String,
-    /// `search` is a regular expression and `replace` may use `$1` / `${name}`.
-    pub regex: bool,
-    pub counter_start: u64,
-    pub counter_step: u64,
-    pub counter_width: usize,
-    pub case: CaseTransform,
-}
-
-impl Default for MultiRenameRules {
-    fn default() -> Self {
-        Self {
-            mask: String::new(),
-            search: String::new(),
-            replace: String::new(),
-            regex: false,
-            counter_start: 1,
-            counter_step: 1,
-            counter_width: 1,
-            case: CaseTransform::None,
-        }
-    }
-}
+pub use helm_api::{
+    MultiRenameCase as CaseTransform, MultiRenameRulesSnapshot as MultiRenameRules,
+};
+pub(crate) use image::ImageMetadata;
+pub(crate) use mask::Modified;
 
 /// Per-row preview status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,6 +36,8 @@ pub struct PreviewRow {
     pub source: String,
     pub destination: String,
     pub status: PreviewStatus,
+    /// Information about missing image fields. It does not block Apply.
+    pub note: Option<String>,
 }
 
 /// Compute a multi-rename preview for `sources` in selection order.
@@ -94,29 +65,37 @@ pub fn preview_in_folders(
     existing: &[&[&str]],
     rules: &MultiRenameRules,
 ) -> Vec<PreviewRow> {
-    // An uncompilable pattern renames nothing: every row is Invalid.
-    // `MultiRenameArgs` refuses such a pattern before it gets here.
-    let Ok(search) = Search::compile(rules) else {
+    let Ok(program) = RenameProgram::compile(rules) else {
         return sources
             .iter()
             .map(|source| PreviewRow {
                 source: (*source).to_owned(),
                 destination: (*source).to_owned(),
                 status: PreviewStatus::Invalid,
+                note: None,
             })
             .collect();
     };
-    let destinations: Vec<String> = sources
+    let drafts = sources
         .iter()
         .enumerate()
-        .map(|(i, src)| transform(src, rules, &search, i as u64))
-        .collect();
+        .map(|(index, source)| program.draft(source, "", None, None, index))
+        .collect::<Vec<_>>();
+    validate_destinations(sources, folders, existing, &drafts)
+}
+
+pub(crate) fn validate_destinations(
+    sources: &[&str],
+    folders: &[usize],
+    existing: &[&[&str]],
+    drafts: &[DraftName],
+) -> Vec<PreviewRow> {
     let folder_of = |i: usize| folders.get(i).copied().unwrap_or(0);
 
     let mut dest_counts: HashMap<(usize, &str), usize> = HashMap::new();
-    for (i, dest) in destinations.iter().enumerate() {
+    for (i, draft) in drafts.iter().enumerate() {
         *dest_counts
-            .entry((folder_of(i), dest.as_str()))
+            .entry((folder_of(i), draft.destination.as_str()))
             .or_insert(0) += 1;
     }
 
@@ -134,14 +113,16 @@ pub fn preview_in_folders(
 
     sources
         .iter()
-        .zip(destinations.iter())
+        .zip(drafts)
         .enumerate()
-        .map(|(i, (source, destination))| {
+        .map(|(i, (source, draft))| {
+            let destination = &draft.destination;
             let status = row_status(source, (folder_of(i), destination), &dest_counts, &blocking);
             PreviewRow {
                 source: (*source).to_owned(),
                 destination: destination.clone(),
                 status,
+                note: draft.note.clone(),
             }
         })
         .collect()
@@ -166,25 +147,65 @@ impl Search {
     }
 }
 
-fn transform(source: &str, rules: &MultiRenameRules, search: &Search, index: u64) -> String {
-    let value = rules
-        .counter_start
-        .saturating_add(rules.counter_step.saturating_mul(index));
-    let token = format!("{value:0width$}", width = rules.counter_width);
-    let masked = if rules.mask.is_empty() {
-        source.to_owned()
-    } else {
-        expand_mask(&rules.mask, source, &token)
-    };
-    let after_sr = match search {
-        Search::None => masked,
-        Search::Literal => replace_all_literal(&masked, &rules.search, &rules.replace),
-        Search::Regex(regex) => regex
-            .replace_all(&masked, rules.replace.as_str())
-            .into_owned(),
-    };
-    let expanded = after_sr.replace("[C]", &token);
-    apply_case(&expanded, rules.case)
+pub(crate) struct DraftName {
+    pub(crate) destination: String,
+    pub(crate) note: Option<String>,
+}
+
+pub(crate) struct RenameProgram {
+    mask: mask::Mask,
+    search: Search,
+    rules: MultiRenameRules,
+}
+
+impl RenameProgram {
+    pub(crate) fn compile(rules: &MultiRenameRules) -> Result<Self, String> {
+        if rules.counter_width > 4096 {
+            return Err("counter width exceeds 4096 characters".to_owned());
+        }
+        Ok(Self {
+            mask: mask::Mask::compile(&rules.mask)?,
+            search: Search::compile(rules)
+                .map_err(|error| format!("search is not a valid regular expression: {error}"))?,
+            rules: rules.clone(),
+        })
+    }
+
+    pub(crate) fn uses_image(&self) -> bool {
+        self.mask.uses_image
+    }
+
+    pub(crate) fn uses_modified(&self) -> bool {
+        self.mask.uses_modified
+    }
+
+    pub(crate) fn draft(
+        &self,
+        source: &str,
+        parent: &str,
+        modified: Option<Modified>,
+        image: Option<&ImageMetadata>,
+        index: usize,
+    ) -> DraftName {
+        let rules = &self.rules;
+        let value = rules
+            .counter_start
+            .saturating_add(rules.counter_step.saturating_mul(index as u64));
+        let counter = format!("{value:0width$}", width = rules.counter_width);
+        let (masked, missing) = self.mask.expand(source, parent, &counter, modified, image);
+        let after_search = match &self.search {
+            Search::None => masked,
+            Search::Literal => replace_all_literal(&masked, &rules.search, &rules.replace),
+            Search::Regex(regex) => regex
+                .replace_all(&masked, rules.replace.as_str())
+                .into_owned(),
+        };
+        let expanded = after_search.replace("[C]", &counter);
+        DraftName {
+            destination: apply_case(&expanded, rules.case),
+            note: missing.then(|| "Some requested image metadata is unavailable".to_owned()),
+        }
+    }
 }
 
 /// Split `name` into (name without extension, extension without the dot).
@@ -194,40 +215,6 @@ fn split_extension(name: &str) -> (&str, &str) {
         Some(dot) if dot > 0 => (&name[..dot], &name[dot + 1..]),
         _ => (name, ""),
     }
-}
-
-/// Expand `[N]`, `[E]` and `[C]` in `mask`; any other text is literal. An
-/// empty `[E]` also drops the `.` right before it, so `[N].[E]` keeps a name
-/// without an extension instead of adding a trailing dot.
-fn expand_mask(mask: &str, source: &str, counter: &str) -> String {
-    let (stem, extension) = split_extension(source);
-    let mut out = String::new();
-    let mut rest = mask;
-    while !rest.is_empty() {
-        if let Some(tail) = rest.strip_prefix("[N]") {
-            out.push_str(stem);
-            rest = tail;
-        } else if let Some(tail) = rest.strip_prefix("[E]") {
-            if extension.is_empty() {
-                if out.ends_with('.') {
-                    out.pop();
-                }
-            } else {
-                out.push_str(extension);
-            }
-            rest = tail;
-        } else if let Some(tail) = rest.strip_prefix("[C]") {
-            out.push_str(counter);
-            rest = tail;
-        } else {
-            let mut chars = rest.chars();
-            if let Some(c) = chars.next() {
-                out.push(c);
-            }
-            rest = chars.as_str();
-        }
-    }
-    out
 }
 
 fn replace_all_literal(haystack: &str, search: &str, replace: &str) -> String {
@@ -269,7 +256,7 @@ fn row_status(
     dest_counts: &HashMap<(usize, &str), usize>,
     blocking: &HashSet<(usize, &str)>,
 ) -> PreviewStatus {
-    if destination.is_empty() {
+    if !valid_rename_basename(destination) {
         return PreviewStatus::Invalid;
     }
     let dup = dest_counts
@@ -285,6 +272,11 @@ fn row_status(
     } else {
         PreviewStatus::Ok
     }
+}
+
+/// One basename, shared with the single-file rename command.
+pub(crate) fn valid_rename_basename(name: &str) -> bool {
+    !name.trim().is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', '\0'])
 }
 
 #[cfg(test)]

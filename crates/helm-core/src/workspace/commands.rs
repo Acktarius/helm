@@ -484,6 +484,33 @@ fn attach_file_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
         CommandId::new("file.multi_rename.apply"),
         |ws, args: MultiRenameArgs| ws.apply_multi_rename(&args),
     )?;
+    registry.attach_handler::<helm_api::MultiRenamePreset, _>(
+        CommandId::new("file.multi_rename.preset_save"),
+        |ws, preset| ws.save_multi_rename_preset(preset),
+    )?;
+    registry.attach_handler::<NameArgs, _>(
+        CommandId::new("file.multi_rename.preset_load"),
+        |ws, args| ws.load_multi_rename_preset(&args.name),
+    )?;
+    registry.attach_handler::<NameArgs, _>(
+        CommandId::new("file.multi_rename.preset_delete"),
+        |ws, args| ws.delete_multi_rename_preset(&args.name),
+    )?;
+    registry.attach_handler::<NoArgs, _>(
+        CommandId::new("file.multi_rename.edit_names_begin"),
+        |ws, NoArgs| ws.begin_edit_multi_rename_names(),
+    )?;
+    registry.attach_handler::<NoArgs, _>(
+        CommandId::new("file.multi_rename.edit_names_import"),
+        |ws, NoArgs| ws.import_edited_multi_rename_names(),
+    )?;
+    registry.attach_handler::<NoArgs, _>(
+        CommandId::new("file.multi_rename.cancel"),
+        |ws, NoArgs| {
+            ws.cancel_multi_rename();
+            Ok(())
+        },
+    )?;
     registry
         .attach_handler::<NoArgs, _>(CommandId::new("file.undo"), |ws, NoArgs| ws.submit_undo())?;
     registry
@@ -1430,14 +1457,7 @@ fn view_mode_from_arg(mode: ViewModeArg) -> ViewerMode {
 /// intentionally-padded filename. The asymmetry is the point, not an
 /// oversight, so it is pinned by a test rather than "fixed".
 fn validate_rename_basename(name: &str) -> Result<VfsName> {
-    let invalid = name.is_empty()
-        || name.trim().is_empty()
-        || name == "."
-        || name == ".."
-        || name.contains('/')
-        || name.contains('\\')
-        || name.contains('\0');
-    if invalid {
+    if !crate::multi_rename::valid_rename_basename(name) {
         return Err(CoreError::InvalidName {
             name: name.to_owned(),
         });

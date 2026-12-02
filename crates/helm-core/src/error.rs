@@ -712,6 +712,22 @@ pub enum CoreError {
     /// `file.multi_rename.apply` refused: preview contains Collision or Invalid.
     #[error("multi-rename apply refused: preview has collision or invalid rows")]
     MultiRenameCollision,
+    #[error("invalid multi-rename presets at {path}: {reason}")]
+    MultiRenamePresetInvalid { path: String, reason: String },
+    #[error("no multi-rename preset is named {0:?}")]
+    MultiRenamePresetMissing(String),
+    #[error("cannot access multi-rename presets at {path}: {reason}")]
+    MultiRenamePresetIo { path: String, reason: String },
+    #[error("{0}")]
+    MultiRenameEditUnavailable(&'static str),
+    #[error("cannot access the multi-rename names file: {0}")]
+    MultiRenameEditIo(String),
+    #[error("expected {expected} edited names, found {actual}")]
+    MultiRenameNameCountMismatch { expected: usize, actual: usize },
+    #[error("the multi-rename preview is still reading image metadata")]
+    MultiRenameMetadataPending,
+    #[error("cannot start the multi-rename image metadata reader: {0}")]
+    MultiRenameMetadataIo(String),
     /// `file.multi_rename.undo` with no armed undo slot.
     #[error("no multi-rename undo is available")]
     MultiRenameNoUndo,
@@ -1967,6 +1983,38 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             None,
             Some("fix colliding or invalid destination names and retry"),
         ),
+        CoreError::MultiRenamePresetInvalid { path, .. } => (
+            Kind::MultiRenamePresetInvalid,
+            Some(path.clone()),
+            Some("correct the preset rules or fix the preset file"),
+        ),
+        CoreError::MultiRenamePresetMissing(name) => (
+            Kind::MultiRenamePresetMissing,
+            Some(name.clone()),
+            Some("choose an existing preset"),
+        ),
+        CoreError::MultiRenamePresetIo { path, .. } => (
+            Kind::MultiRenamePresetIo,
+            Some(path.clone()),
+            Some("check the preset file or try again"),
+        ),
+        CoreError::MultiRenameEditUnavailable(_) => (Kind::MultiRenameEditUnavailable, None, None),
+        CoreError::MultiRenameEditIo(_) => (
+            Kind::MultiRenameEditIo,
+            None,
+            Some("save the names in the editor and try reloading"),
+        ),
+        CoreError::MultiRenameNameCountMismatch { .. } => (
+            Kind::MultiRenameNameCountMismatch,
+            None,
+            Some("use one line per source in preview order"),
+        ),
+        CoreError::MultiRenameMetadataPending => (
+            Kind::MultiRenameMetadataPending,
+            None,
+            Some("wait for the preview to finish"),
+        ),
+        CoreError::MultiRenameMetadataIo(_) => (Kind::MultiRenameMetadataIo, None, None),
         CoreError::MultiRenameNoUndo => (
             Kind::MultiRenameNoUndo,
             None,

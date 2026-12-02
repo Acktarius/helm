@@ -30,3 +30,10 @@ See `proposal.md` — Why and `docs/roadmap.md` R5. `multi-rename` already execu
 
 - [Malformed JPEG/TIFF/HEIF EXIF headers in untrusted images] → Parse strictly with bounded reads (≤ 256 KiB header prefix), no `unwrap`/`panic!`, and fuzz/unit test truncated/corrupt headers so bad files simply yield empty EXIF fields and a warning badge.
 - [User selects 20,000 photos and types `[exif.date]`] → Run EXIF extraction on a cancellable background worker that updates preview rows incrementally (re-running collision checks on completion) and keeps typing responsive.
+
+## Core interfaces
+
+- `Query::MultiRenamePresets` returns the preset name and complete rules for each saved entry. `preset_save` takes `{name, rules}` and replaces any entry with the same case-sensitive name. `preset_load` and `preset_delete` take `{name}`. Loading runs a preview for the current selection. The TOML file sits beside `settings.toml`.
+- `file.multi_rename.preview` and `file.multi_rename.apply` accept optional `explicit_names` in the preview's source order. The preview query reports `metadata_pending`, `editor_ready`, `editor_import_failed`, optional `explicit_names`, and an optional informational note per row.
+- With image tokens, query the preview until `metadata_pending` clears, then apply the same rules. One worker per workspace reads up to 256 KiB from each regular file. A newer preview or `file.multi_rename.cancel` discards obsolete results. `[exif.date]` expands to `YYYY-MM-DD` and `[exif.ymd]` expands to `YYYYMMDD`.
+- `edit_names_begin` and `edit_names_import` take no arguments. The first opens a private UTF-8 names file in the F4 editor. A reload reapplies those names to the captured sources without changing the saved rules. The names file is removed after applying, restarting the preview, or canceling.

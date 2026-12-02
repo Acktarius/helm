@@ -1,0 +1,16 @@
+{
+  "change": "multi-rename-presets-and-metadata",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "Run the new CLI against isolated real files; save and reuse a preset after restart",
+      "cmd": "cargo test -p helm-cli --jobs 2 --test multi_rename preset_round_trip -- --test-threads=2",
+      "expect": "1 passed"
+    },
+    {
+      "name": "Import edited names through the CLI; assert the renamed files, their contents and refusal on invalid input",
+      "cmd": "cargo test -p helm-cli --jobs 2 --test multi_rename names_file_round_trip -- --test-threads=2",
+      "expect": "1 passed"
+    }
+  ]
+}

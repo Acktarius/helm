@@ -82,6 +82,10 @@ impl FindTime {
             zone: Arc::new(OsLocalZone),
         }
     }
+
+    pub(super) fn zone(&self) -> &dyn ZoneRules {
+        self.zone.as_ref()
+    }
 }
 
 impl Workspace {

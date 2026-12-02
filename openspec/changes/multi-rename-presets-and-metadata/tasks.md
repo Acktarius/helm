@@ -1,9 +1,9 @@
 ## 1. Presets store and token engine (`helm-core`)
 
-- [ ] 1.1 Implement versioned `multi_rename_presets.toml` store (`save`, `load`, `delete`, list) in `helm-core` with atomic writes and schema validation; verify `cargo test -p helm-core multi_rename`.
-- [ ] 1.2 Extend `MultiRenameRules` tokenizer/evaluator with `[N1-5]`/`[N-4]` Unicode slices, `[P]` parent name, `[Y]`/`[M]`/`[D]`/`[h]`/`[m]`/`[s]`/`[YMD]`/`[hms]` timestamps, and bounded lazy EXIF header extraction (justifying any new crate against `docs/tech-stack.md`); verify unit tests cover work-counting (zero VFS reads without `[exif.*]`), UTF-8 slicing, and corrupt EXIF fixtures.
-- [ ] 1.3 Implement `file.multi_rename.edit_names_begin` and `file.multi_rename.edit_names_import` using private temp files and the injectable `FakeEditor` port, enforcing line-count, legality, and collision validation; verify `cargo test -p helm-core`.
-- [ ] 1.4 Update `helm-api`, command registry, and snapshots; verify `cargo test -p helm-api`.
+- [x] 1.1 Implement versioned `multi_rename_presets.toml` store (`save`, `load`, `delete`, list) in `helm-core` with atomic writes and schema validation; verify `cargo test -p helm-core multi_rename`.
+- [x] 1.2 Extend `MultiRenameRules` tokenizer/evaluator with `[N1-5]`/`[N-4]` Unicode slices, `[P]` parent name, `[Y]`/`[M]`/`[D]`/`[h]`/`[m]`/`[s]`/`[YMD]`/`[hms]` timestamps, and bounded lazy EXIF header extraction (justifying any new crate against `docs/tech-stack.md`); verify unit tests cover work-counting (zero VFS reads without `[exif.*]`), UTF-8 slicing, and corrupt EXIF fixtures.
+- [x] 1.3 Implement `file.multi_rename.edit_names_begin` and `file.multi_rename.edit_names_import` using private temp files and the injectable `FakeEditor` port, enforcing line-count, legality, and collision validation; verify `cargo test -p helm-core`.
+- [x] 1.4 Update `helm-api`, command registry, and snapshots; verify `cargo test -p helm-api`.
 
 ## 2. CLI, Desktop, TUI, and docs
 

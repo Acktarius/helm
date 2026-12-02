@@ -34,6 +34,7 @@ mod listing_deadline;
 mod local_calendar;
 mod locations;
 mod multi_rename;
+mod multi_rename_presets;
 mod name_filter;
 pub mod project_discovery;
 pub mod project_places;
@@ -145,6 +146,7 @@ pub use locations::{
 pub use multi_rename::{
     preview as multi_rename_preview, CaseTransform, MultiRenameRules, PreviewRow, PreviewStatus,
 };
+pub use multi_rename_presets::MultiRenamePresetStore;
 pub use provider_identity::{provider_identity, ProviderIdentity};
 pub use saved_search_store::{
     default_path as saved_searches_default_path, SavedSearch, SavedSearchError, SavedSearchStore,

@@ -138,6 +138,14 @@ impl Workspace {
             Err(err) => return Err(err.into()),
         };
 
+        self.launch_editor_for_os_path(&os_path, editor_override)
+    }
+
+    pub(super) fn launch_editor_for_os_path(
+        &self,
+        os_path: &std::path::Path,
+        editor_override: Option<&str>,
+    ) -> Result<()> {
         // Read from the workspace's ATTACHED store — never a global default
         // path (a corrupt/unreadable file soft-fails to "no configured
         // value", the same `.ok()` discipline `new_tab`'s `[panel]` read
@@ -172,7 +180,7 @@ impl Workspace {
             }
         };
         self.editor_launcher
-            .launch(&editor, &os_path)
+            .launch(&editor, os_path)
             .map_err(map_editor_launch)
     }
 }

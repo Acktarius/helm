@@ -1,0 +1,33 @@
+{
+  "change": "multi-rename-presets-and-metadata",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "Named presets",
+      "library": "helm-core preset store",
+      "runtimeOwner": "file.multi_rename.preset_save, preset_load, preset_delete and Query::MultiRenamePresets",
+      "writes": "Versioned multi_rename_presets.toml, selected rules and preview",
+      "reads": "Saved rules and active selection",
+      "uiConsumer": "CLI presets commands and preset controls in desktop and TUI",
+      "evidence": "apps/helm-cli/tests/multi_rename.rs"
+    },
+    {
+      "capability": "Metadata and slices",
+      "library": "helm-core multi_rename and workspace preview",
+      "runtimeOwner": "file.multi_rename.preview and file.multi_rename.apply",
+      "writes": "Proposed names, metadata notes and validated MultiRename job",
+      "reads": "Selected paths, listing metadata and bounded image headers when requested",
+      "uiConsumer": "Multi-rename preview in CLI, desktop and TUI",
+      "evidence": "apps/helm-cli/tests/multi_rename.rs"
+    },
+    {
+      "capability": "Externally edited names",
+      "library": "helm-core workspace multi_rename",
+      "runtimeOwner": "file.multi_rename.edit_names_begin, edit_names_import and apply",
+      "writes": "Private editor file, checked preview and one rename job",
+      "reads": "Ordered proposed names and edited file contents",
+      "uiConsumer": "Desktop Edit Names and Reload, CLI names-file",
+      "evidence": "apps/helm-cli/tests/multi_rename.rs"
+    }
+  ]
+}

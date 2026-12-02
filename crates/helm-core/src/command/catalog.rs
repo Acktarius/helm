@@ -785,6 +785,42 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Category::File,
             None,
         ),
+        CommandMeta::new::<helm_api::MultiRenamePreset>(
+            CommandId::new("file.multi_rename.preset_save"),
+            "Save Multi-Rename Preset",
+            Category::File,
+            None,
+        ),
+        CommandMeta::new::<NameArgs>(
+            CommandId::new("file.multi_rename.preset_load"),
+            "Load Multi-Rename Preset",
+            Category::File,
+            None,
+        ),
+        CommandMeta::new::<NameArgs>(
+            CommandId::new("file.multi_rename.preset_delete"),
+            "Delete Multi-Rename Preset",
+            Category::File,
+            None,
+        ),
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("file.multi_rename.edit_names_begin"),
+            "Edit Multi-Rename Names",
+            Category::File,
+            None,
+        ),
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("file.multi_rename.edit_names_import"),
+            "Reload Multi-Rename Names",
+            Category::File,
+            None,
+        ),
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("file.multi_rename.cancel"),
+            "Cancel Multi-Rename Preview",
+            Category::File,
+            None,
+        ),
         CommandMeta::new::<NoArgs>(
             CommandId::new("file.multi_rename.undo"),
             "Multi-Rename Undo",

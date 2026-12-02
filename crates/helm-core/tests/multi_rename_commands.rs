@@ -18,11 +18,432 @@ use helm_core::{
     Registry, Resolution, Workspace,
 };
 use helm_testkit::{FakeVfs, FaultRule, OpKind};
-use helm_vfs::{ListOptions, MountTable, VPath, VfsProvider};
+use helm_vfs::{ListOptions, MountTable, SetAttributesRequest, VPath, VfsProvider, WriteOptions};
 use serde_json::{json, Value};
 
 const LEFT: &str = "/left";
 const RIGHT: &str = "/right";
+
+#[test]
+fn multi_rename_presets_round_trip_and_refuse_to_replace_malformed_data() {
+    let mut panel = Panel::open();
+    let config = tempfile::tempdir().expect("private config");
+    panel.ws.set_settings_store(helm_core::SettingsStore::at(
+        config.path().join("settings.toml"),
+    ));
+    let path = config.path().join("multi_rename_presets.toml");
+    let rules = json!({
+        "mask": "[N]_[C].[E]", "search": "(alpha|beta)", "replace": "$1-x",
+        "regex": true, "counter_start": 3, "counter_step": 2, "counter_width": 2,
+        "case": "upper"
+    });
+    let name = "saved photo rules";
+    let request = json!({"name": name, "rules": rules});
+    panel
+        .exec("file.multi_rename.preset_save", request.clone())
+        .expect("save");
+    let bytes = std::fs::read_to_string(&path).expect("stored TOML");
+    assert!(bytes.contains("version = 1"));
+    let query: Query = serde_json::from_value(json!("MultiRenamePresets")).expect("preset query");
+    assert_eq!(
+        serde_json::to_value(panel.ask(query.clone())).unwrap()["MultiRenamePresets"]["presets"],
+        json!([request.clone()])
+    );
+    panel.focus(PaneSide::Left, "alpha.txt");
+    panel
+        .exec("file.multi_rename.preset_load", json!({"name": name}))
+        .expect("load");
+    assert_eq!(
+        panel.ws.multi_rename_preview().unwrap()[0].destination,
+        "ALPHA-X_03.TXT"
+    );
+    panel
+        .exec("file.multi_rename.preset_delete", json!({"name": name}))
+        .expect("delete");
+    assert_eq!(
+        serde_json::to_value(panel.ask(query.clone())).unwrap()["MultiRenamePresets"]["presets"],
+        json!([])
+    );
+
+    for malformed in [
+        "version = 20\npresets = []",
+        "version = 1\n[[presets]]\nname = 'bad'",
+    ] {
+        std::fs::write(&path, malformed).expect("seed invalid document");
+        let error = panel
+            .exec("file.multi_rename.preset_save", request.clone())
+            .unwrap_err();
+        assert_eq!(
+            serde_json::to_value(error.kind).unwrap(),
+            "MultiRenamePresetInvalid"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), malformed);
+    }
+}
+
+#[test]
+fn multi_rename_extended_masks_read_headers_only_for_supported_exif_tokens() {
+    let mut panel = Panel::open();
+    panel.focus(PaneSide::Left, "alpha.txt");
+    let reads_before = panel.vfs.call_count(OpKind::Read);
+    panel
+        .exec(
+            "file.multi_rename.preview",
+            json!({"mask": "[P]_[N-2]_[E1-2]_[draft]_[exif.future]"}),
+        )
+        .expect("plain preview");
+    assert_eq!(
+        panel.ws.multi_rename_preview().unwrap()[0].destination,
+        "left_ha_tx_[draft]_[exif.future]"
+    );
+    assert_eq!(panel.vfs.call_count(OpKind::Read), reads_before);
+    let path = vp("/left/alpha.txt");
+    replace_file(
+        &panel.vfs,
+        &path,
+        &[0xff, 0xd8, 0xff, 0xe1, 0, 40, b'E', b'x'],
+    );
+    panel
+        .exec(
+            "file.multi_rename.preview",
+            json!({"mask": "[exif.ymd]_[N].[E]"}),
+        )
+        .expect("metadata preview");
+    until("missing metadata to settle", || {
+        let preview = serde_json::to_value(panel.ask(Query::MultiRenamePreview)).unwrap();
+        preview["MultiRenamePreview"]["metadata_pending"] == false
+    });
+    let preview = serde_json::to_value(panel.ask(Query::MultiRenamePreview)).unwrap();
+    let row = &preview["MultiRenamePreview"]["rows"][0];
+    assert_eq!(row["destination"], "_alpha.txt");
+    assert!(row["note"].as_str().is_some_and(|note| !note.is_empty()));
+    assert_eq!(panel.vfs.call_count(OpKind::Read), reads_before + 1);
+    replace_file(&panel.vfs, &path, &tiff_header());
+    panel
+        .exec(
+            "file.multi_rename.preview",
+            json!({
+                "mask": "[exif.date]_[exif.ymd]_[exif.width]x[exif.height]_[exif.camera].[E]"
+            }),
+        )
+        .expect("EXIF preview");
+    until("complete metadata to settle", || {
+        let preview = serde_json::to_value(panel.ask(Query::MultiRenamePreview)).unwrap();
+        preview["MultiRenamePreview"]["metadata_pending"] == false
+    });
+    let row = &panel.ws.multi_rename_preview().unwrap()[0];
+    assert_eq!(row.destination, "2024-06-15_20240615_1200x800_Camera A.txt");
+    assert_eq!(panel.vfs.call_count(OpKind::Read), reads_before + 2);
+}
+
+fn replace_file(vfs: &FakeVfs, path: &VPath, contents: &[u8]) {
+    let mut write = vfs
+        .write(path, WriteOptions::default())
+        .expect("open fixture");
+    write.write_all(contents).expect("write fixture");
+    write.finish().expect("commit fixture");
+}
+
+fn tiff_header() -> Vec<u8> {
+    let date = b"2024:06:15 10:11:12\0";
+    let camera = b"Camera A\0";
+    let table_end = 8 + 2 + 4 * 12 + 4;
+    let fields = [
+        (0x100_u16, 4_u16, 1_u32, 1200_u32),
+        (0x101, 4, 1, 800),
+        (0x110, 2, camera.len() as u32, table_end),
+        (0x132, 2, date.len() as u32, table_end + camera.len() as u32),
+    ];
+    let mut bytes = b"II*\0\x08\0\0\0".to_vec();
+    bytes.extend((fields.len() as u16).to_le_bytes());
+    for (tag, kind, count, value) in fields {
+        bytes.extend(tag.to_le_bytes());
+        bytes.extend(kind.to_le_bytes());
+        bytes.extend(count.to_le_bytes());
+        bytes.extend(value.to_le_bytes());
+    }
+    bytes.extend(0_u32.to_le_bytes());
+    bytes.extend(camera);
+    bytes.extend(date);
+    bytes
+}
+
+#[test]
+fn multi_rename_extended_masks_use_mtime_and_slice_unicode_scalars() {
+    struct Utc;
+    impl helm_core::ZoneRules for Utc {
+        fn id(&self) -> Option<String> {
+            Some("UTC".to_owned())
+        }
+
+        fn utc_offset_seconds(&self, _utc: i64) -> Option<i32> {
+            Some(0)
+        }
+    }
+
+    let mut panel = Panel::open();
+    panel
+        .ws
+        .set_find_time(Arc::new(helm_core::SystemWallClock), Arc::new(Utc));
+    panel.focus(PaneSide::Left, "alpha.txt");
+    let original = vp("/left/alpha.txt");
+    let mtime = 1_784_019_903;
+    panel
+        .vfs
+        .set_attributes(
+            &original,
+            &SetAttributesRequest {
+                mtime: Some(mtime),
+                ..SetAttributesRequest::default()
+            },
+        )
+        .expect("fixture modification time");
+    assert_eq!(panel.vfs.metadata(&original).unwrap().mtime, Some(mtime));
+    let metadata_calls = panel.vfs.call_count(OpKind::Metadata);
+    panel
+        .exec(
+            "file.multi_rename.preview",
+            json!({
+                "mask": "[YMD]_[hms]_[Y]_[M]_[D]_[h]_[m]_[s]_[P2-]_[N3-].[E]"
+            }),
+        )
+        .expect("timestamp preview");
+    let destination = &panel.ws.multi_rename_preview().unwrap()[0].destination;
+    let fields = destination.split('_').collect::<Vec<_>>();
+    // The fixture uses 2026-07-14 09:05:03 UTC, independent of the host zone.
+    assert_eq!(&fields[0..2], ["20260714", "090503"]);
+    assert_eq!(fields[0], fields[2..5].concat());
+    assert_eq!(fields[1], fields[5..8].concat());
+    assert_eq!(&fields[8..], ["eft", "pha.txt"]);
+    assert_eq!(panel.vfs.call_count(OpKind::Metadata), metadata_calls);
+
+    let unicode = helm_core::multi_rename_preview(
+        &["é🌿界.foo"],
+        None,
+        &helm_core::MultiRenameRules {
+            mask: "[N1-2]_[N-2]_[N3-].[E-2]".to_owned(),
+            ..helm_core::MultiRenameRules::default()
+        },
+    );
+    assert_eq!(unicode[0].destination, "é🌿_🌿界_界.oo");
+    let invalid = panel
+        .exec("file.multi_rename.preview", json!({"mask": "[N5-2]"}))
+        .unwrap_err();
+    assert_eq!(invalid.kind, ApiErrorKind::InvalidArguments);
+}
+
+#[test]
+fn multi_rename_extended_masks_publish_rows_then_cancel_obsolete_headers() {
+    let mut panel = Panel::open();
+    panel.select("*.txt");
+    replace_file(&panel.vfs, &vp("/left/alpha.txt"), &tiff_header());
+    let (rule, gate) = FaultRule::hang(OpKind::Read);
+    panel.vfs.schedule(rule.on_path(&vp("/left/beta.txt")));
+    let args = json!({"mask": "[exif.ymd]_[N].[E]"});
+    panel
+        .exec("file.multi_rename.preview", args.clone())
+        .expect("preview starts");
+    assert!(
+        gate.wait_until_entered(Duration::from_secs(5)),
+        "second header read"
+    );
+    let partial = serde_json::to_value(panel.ask(Query::MultiRenamePreview)).unwrap();
+    let refusal = panel.exec("file.multi_rename.apply", args);
+    let newer = panel.exec("file.multi_rename.preview", json!({"mask": "new_[N].[E]"}));
+    gate.release();
+    assert_eq!(partial["MultiRenamePreview"]["metadata_pending"], true);
+    assert_eq!(
+        partial["MultiRenamePreview"]["rows"][0]["destination"],
+        "20240615_alpha.txt"
+    );
+    assert_eq!(
+        serde_json::to_value(refusal.unwrap_err().kind).unwrap(),
+        "MultiRenameMetadataPending"
+    );
+    assert!(panel.jobs().is_empty());
+    newer.expect("new plain preview");
+    let completed = serde_json::to_value(panel.ask(Query::MultiRenamePreview)).unwrap();
+    assert_eq!(completed["MultiRenamePreview"]["metadata_pending"], false);
+    assert_eq!(
+        completed["MultiRenamePreview"]["rows"][1]["destination"],
+        "new_beta.txt"
+    );
+}
+
+#[test]
+fn multi_rename_editor_keeps_order_and_preserves_preview_after_wrong_line_count() {
+    let mut panel = Panel::open();
+    let config = tempfile::tempdir().expect("private config");
+    let store = helm_core::SettingsStore::at(config.path().join("settings.toml"));
+    let mut settings = store.load().expect("default settings");
+    settings.tools.editor = "test-editor --test-flag".to_owned();
+    store.save(&settings).expect("editor settings");
+    panel.ws.set_settings_store(store);
+    let editor = Arc::new(helm_platform::editor::FakeEditor::new());
+    panel.ws.set_editor_launcher(editor.clone());
+    panel.select("*.txt");
+    panel
+        .exec("file.multi_rename.preview", Value::Null)
+        .expect("preview");
+    panel
+        .exec("file.multi_rename.edit_names_begin", Value::Null)
+        .expect("export");
+    let invocations = editor.launched();
+    let invocation = &invocations[0];
+    assert_eq!(invocation.program, std::path::Path::new("test-editor"));
+    let file = std::path::PathBuf::from(invocation.args.last().expect("editor filename"));
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        "alpha.txt\nbeta.txt\n"
+    );
+    std::fs::write(&file, "first.txt\n").expect("short list");
+    let error = panel
+        .exec("file.multi_rename.edit_names_import", Value::Null)
+        .unwrap_err();
+    assert_eq!(
+        serde_json::to_value(error.kind).unwrap(),
+        "MultiRenameNameCountMismatch"
+    );
+    assert_eq!(
+        panel.ws.multi_rename_preview().unwrap()[0].destination,
+        "alpha.txt"
+    );
+    assert!(panel.exec("file.multi_rename.apply", Value::Null).is_err());
+    assert!(panel.jobs().is_empty());
+
+    std::fs::write(&file, "same.txt\r\nsame.txt\r\n").expect("collision");
+    panel
+        .exec("file.multi_rename.edit_names_import", Value::Null)
+        .expect("import collision");
+    assert_eq!(
+        panel.ws.multi_rename_preview().unwrap()[0].status,
+        PreviewStatus::Collision
+    );
+    assert!(panel.exec("file.multi_rename.apply", Value::Null).is_err());
+    assert!(panel.jobs().is_empty());
+
+    std::fs::write(&file, "../escape.txt\n\n").expect("invalid names");
+    panel
+        .exec("file.multi_rename.edit_names_import", Value::Null)
+        .expect("import for validation");
+    assert!(panel
+        .ws
+        .multi_rename_preview()
+        .unwrap()
+        .iter()
+        .all(|row| row.status == PreviewStatus::Invalid));
+    assert!(panel.exec("file.multi_rename.apply", Value::Null).is_err());
+    assert!(panel.jobs().is_empty());
+
+    std::fs::write(&file, "first.txt\r\nsecond.txt\r\n").expect("fixed names");
+    panel
+        .exec("file.multi_rename.edit_names_import", Value::Null)
+        .expect("import");
+    assert!(panel
+        .ws
+        .multi_rename_preview()
+        .unwrap()
+        .iter()
+        .all(|row| row.status == PreviewStatus::Ok));
+    panel
+        .exec("file.multi_rename.apply", Value::Null)
+        .expect("apply overrides");
+    panel.one_completed_job("multi-rename");
+    assert_eq!(
+        names(&panel.vfs, LEFT),
+        set(&["first.txt", "second.txt", "gamma.log"])
+    );
+    until("multi-rename undo receipt is ready", || {
+        panel.undo_state() == UndoState::Ready
+    });
+    panel
+        .exec("file.multi_rename.undo", Value::Null)
+        .expect("undo");
+    panel.settle();
+    assert_eq!(
+        names(&panel.vfs, LEFT),
+        set(&["alpha.txt", "beta.txt", "gamma.log"])
+    );
+}
+
+#[test]
+fn multi_rename_editor_explicit_names_follow_the_captured_order() {
+    let mut panel = Panel::open();
+    panel.select("*.txt");
+    let args = json!({"mask": "discard_[N]", "explicit_names": ["two.txt", "one.txt"]});
+    panel
+        .exec("file.multi_rename.preview", args.clone())
+        .expect("preview override");
+    let preview = panel.ws.multi_rename_preview().unwrap();
+    assert_eq!(
+        (&preview[0].source[..], &preview[0].destination[..]),
+        ("alpha.txt", "two.txt")
+    );
+    assert_eq!(
+        (&preview[1].source[..], &preview[1].destination[..]),
+        ("beta.txt", "one.txt")
+    );
+    panel
+        .exec("file.multi_rename.apply", args)
+        .expect("apply overrides");
+    panel.one_completed_job("multi-rename");
+    assert_eq!(
+        panel
+            .vfs
+            .read(&vp("/left/two.txt"))
+            .unwrap()
+            .read_to_end()
+            .unwrap(),
+        b"alpha"
+    );
+    assert_eq!(
+        panel
+            .vfs
+            .read(&vp("/left/one.txt"))
+            .unwrap()
+            .read_to_end()
+            .unwrap(),
+        b"beta"
+    );
+}
+
+#[test]
+fn multi_rename_editor_refuses_to_retarget_an_export_after_the_selection_changes() {
+    let mut panel = Panel::open();
+    let editor = Arc::new(helm_platform::editor::FakeEditor::new());
+    panel.ws.set_editor_launcher(editor.clone());
+    panel.focus(PaneSide::Left, "alpha.txt");
+    panel
+        .exec("file.multi_rename.preview", Value::Null)
+        .expect("preview");
+    panel
+        .exec("file.multi_rename.edit_names_begin", Value::Null)
+        .expect("export");
+    let invocation = &editor.launched()[0];
+    let file = std::path::PathBuf::from(invocation.args.last().expect("names file"));
+    std::fs::write(&file, "first.txt\n").expect("edit");
+
+    panel.focus(PaneSide::Left, "beta.txt");
+    assert!(panel
+        .exec("file.multi_rename.edit_names_import", Value::Null)
+        .is_err());
+    assert!(panel
+        .exec("file.multi_rename.apply", json!({"mask": "new_[N].[E]"}))
+        .is_err());
+    assert_eq!(
+        panel.ws.multi_rename_preview().unwrap()[0].source,
+        "alpha.txt"
+    );
+    assert!(panel.jobs().is_empty());
+
+    panel
+        .exec("file.multi_rename.cancel", Value::Null)
+        .expect("cancel");
+    assert!(
+        !file.exists(),
+        "cancellation removes the temporary names file"
+    );
+}
 
 fn vp(path: &str) -> VPath {
     VPath::parse(path).expect("valid test path")
