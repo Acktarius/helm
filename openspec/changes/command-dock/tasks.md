@@ -19,7 +19,7 @@
 
 ## 4. CLI proof
 
-- [ ] 4.1 Add `helm-cli run [--path DIR] [--yes] [--terminal] -- <line>`. It streams captured stdout/stderr to the matching streams, exits with the run's exit code, prints the pane path for navigate lines, prints typed refusals and exits non-zero, and `helm-cli settings` round-trips `tools.shell`. Verify with `cargo test -p helm-cli` integration tests: exit code 4 propagation, refusal of `rm -rf build` without `--yes` with the folder intact, `cd sub` printing the new path, and a non-local refusal through a FakeVfs-backed workspace.
+- [x] 4.1 Add `helm-cli run [--path DIR] [--yes] [--terminal] -- <line>`. It streams captured stdout/stderr to the matching streams, exits with the run's exit code, prints the pane path for navigate lines, prints typed refusals and exits non-zero, and `helm-cli settings` round-trips `tools.shell`. Verify with `cargo test -p helm-cli` integration tests: exit code 4 propagation, refusal of `rm -rf build` without `--yes` with the folder intact, `cd sub` printing the new path, and a non-local refusal through a FakeVfs-backed workspace.
 
 ## 5. Desktop
 

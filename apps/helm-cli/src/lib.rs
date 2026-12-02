@@ -89,6 +89,7 @@ pub use attributes_split::{
     run_attributes, run_combine, run_split, AttributesArgs, CliSplitManifestKind, CombineArgs,
     SplitArgs,
 };
+mod cmdline;
 mod directory_sync;
 #[cfg(feature = "dev-fixtures")]
 mod dynamic_bench;
@@ -1075,6 +1076,21 @@ pub enum Commands {
     Undo {
         #[command(flatten)]
         at: QueueLocation,
+    },
+    /// Run one shell line or navigate the headless pane.
+    Run {
+        /// Starting folder (defaults to the current directory).
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+        /// Confirm a destructive shell line.
+        #[arg(long)]
+        yes: bool,
+        /// Open the line in the external terminal.
+        #[arg(long)]
+        terminal: bool,
+        /// Pass the entire line as one argument after --.
+        #[arg(last = true, value_name = "LINE")]
+        line: String,
     },
     /// List a bounded window of directory rows via the real core stack.
     Ls {
@@ -2151,8 +2167,8 @@ pub enum ConnectionsAction {
 /// CLI runs on one worker thread with this much stack on every platform.
 const DISPATCH_STACK_BYTES: usize = 8 * 1024 * 1024;
 
-/// Run the CLI with process args; write listing rows to stdout.
-pub fn run_main() -> Result<(), CliError> {
+/// Run the CLI with process args and return the process exit code.
+pub fn run_main() -> Result<i32, CliError> {
     let worker = std::thread::Builder::new()
         .name("helm-cli".to_owned())
         .stack_size(DISPATCH_STACK_BYTES)
@@ -2165,10 +2181,16 @@ pub fn run_main() -> Result<(), CliError> {
 }
 
 #[inline(never)]
-fn run_main_inner() -> Result<(), CliError> {
+fn run_main_inner() -> Result<i32, CliError> {
     let mut cli = hotlist::parse_cli()?;
     alias_paths::resolve_content_paths(&mut cli.command)?;
     match cli.command {
+        Commands::Run {
+            path,
+            yes,
+            terminal,
+            line,
+        } => return cmdline::run(&path, yes, terminal, line),
         Commands::Hotlist { action } => hotlist::run(action),
         Commands::Suggestions { action } => suggestions::run(action),
         Commands::ProjectPlaces { action } => project_places::run(action),
@@ -2686,6 +2708,7 @@ fn run_main_inner() -> Result<(), CliError> {
             Ok(())
         }
     }
+    .map(|()| 0)
 }
 
 // ------------------------------------------------------- the write side ---

@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -14,8 +14,8 @@ use helm_api::{
     MAX_CMDLINE_RUNS,
 };
 use helm_platform::shell::{
-    self, OsShellRunner, OutputStream, ResolvedShell, RunEvent, RunExit, RunHandle, RunStop,
-    ShellGrammar, ShellRunner,
+    self, OsShellRunner, OutputChunk, OutputStream, ResolvedShell, RunEvent, RunExit, RunHandle,
+    RunStop, ShellGrammar, ShellRunner,
 };
 use helm_platform::terminal::{TerminalCommand, TerminalLaunchOutcome};
 use helm_vfs::{FileType, TargetKind, VPath, VfsError, VfsName};
@@ -147,13 +147,39 @@ impl Workspace {
         line: String,
         confirmed: bool,
     ) -> Result<CmdlineSubmitOutcome> {
+        self.submit_cmdline_inner(pane, line, confirmed, None)
+    }
+
+    /// Submit through the dock and subscribe to the shell's original output bytes.
+    ///
+    /// The bounded stream applies backpressure to this run's pump. Consume it
+    /// until it closes, then read the final run state. The dock's display
+    /// window remains bounded independently.
+    pub fn submit_cmdline_with_output(
+        &mut self,
+        pane: PaneSide,
+        line: String,
+        confirmed: bool,
+    ) -> Result<(CmdlineSubmitOutcome, Receiver<OutputChunk>)> {
+        let (sender, receiver) = mpsc::sync_channel(MAX_BATCH);
+        let outcome = self.submit_cmdline_inner(pane, line, confirmed, Some(sender))?;
+        Ok((outcome, receiver))
+    }
+
+    fn submit_cmdline_inner(
+        &mut self,
+        pane: PaneSide,
+        line: String,
+        confirmed: bool,
+        output: Option<SyncSender<OutputChunk>>,
+    ) -> Result<CmdlineSubmitOutcome> {
         match classify::classify(&line, self.cmdline.grammar()) {
             LineKind::Empty => Ok(CmdlineSubmitOutcome::Empty),
             LineKind::Palette(query) => Ok(CmdlineSubmitOutcome::PaletteHandoff {
                 query: query.to_owned(),
             }),
             LineKind::Navigate(target) => self.navigate_cmdline(pane, target),
-            LineKind::Shell => self.start_cmdline(pane, line, confirmed),
+            LineKind::Shell => self.start_cmdline(pane, line, confirmed, output),
         }
     }
 
@@ -285,6 +311,7 @@ impl Workspace {
         pane: PaneSide,
         line: String,
         confirmed: bool,
+        output: Option<SyncSender<OutputChunk>>,
     ) -> Result<CmdlineSubmitOutcome> {
         let tab = self.column(pane).active();
         let file = tab.file()?;
@@ -328,6 +355,7 @@ impl Workspace {
             sender: sender.clone(),
             clock: self.clock.clone(),
             history: self.cmdline.history.clone(),
+            output,
         };
         let runner = self.cmdline.runner.clone();
         if let Err(error) = thread::Builder::new()
@@ -580,6 +608,7 @@ struct Pump {
     sender: Sender<TaggedEvent>,
     clock: Arc<dyn Clock>,
     history: Arc<History>,
+    output: Option<SyncSender<OutputChunk>>,
 }
 
 impl Pump {
@@ -636,6 +665,7 @@ impl Pump {
         let mut dirty = false;
         let mut runner_error = None;
         let mut chunks = Vec::with_capacity(MAX_BATCH);
+        let mut output = self.output.as_ref();
         loop {
             let mut event = handle.recv_timeout(UPDATE_INTERVAL);
             let finished = loop {
@@ -671,6 +701,16 @@ impl Pump {
             let Some(run) = self.run.upgrade() else {
                 return CmdlineRunState::Stopped;
             };
+            // Forward bytes before updating the display buffer. A slow reader
+            // can hold up the pump, so send outside the run-state lock.
+            if let Some(sender) = output {
+                for chunk in &chunks {
+                    if sender.send(chunk.clone()).is_err() {
+                        output = None;
+                        break;
+                    }
+                }
+            }
             let mut data = run.data();
             dirty |= !chunks.is_empty();
             for chunk in chunks.drain(..) {

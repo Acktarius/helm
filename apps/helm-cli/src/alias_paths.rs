@@ -103,6 +103,7 @@ pub(super) fn resolve_content_paths(command: &mut Commands) -> Result<(), CliErr
     );
     match command {
         Commands::Ls { path, .. }
+        | Commands::Run { path, .. }
         | Commands::Sort { path, .. }
         | Commands::Filter { path, .. }
         | Commands::Watch { path, .. }
