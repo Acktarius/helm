@@ -1024,8 +1024,8 @@ mod watch_observer_tests {
         let logical = VPath::parse("/C:/work/proj").expect("logical");
         let relative = VPath::parse("/work/proj").expect("relative");
         let project_seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-        let usage_seen: Arc<Mutex<Vec<(String, Vec<(String, WatchEventKind)>)>>> =
-            Arc::new(Mutex::new(Vec::new()));
+        type UsageWatchBatchLog = Vec<(String, Vec<(String, WatchEventKind)>)>;
+        let usage_seen: Arc<Mutex<UsageWatchBatchLog>> = Arc::new(Mutex::new(Vec::new()));
 
         let p_clone = Arc::clone(&project_seen);
         let project_hook: ProjectWatchHook = Arc::new(move |path| {

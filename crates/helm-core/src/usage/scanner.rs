@@ -1635,7 +1635,7 @@ mod tests {
         assert!(scan.wait_until_settled(Duration::from_secs(5)));
         let peak = provider.peak.load(Ordering::SeqCst);
         assert!(
-            peak <= WORKERS && peak >= 1,
+            (1..=WORKERS).contains(&peak),
             "peak concurrent list calls {peak} must be within 1..={WORKERS}"
         );
         assert_eq!(scan.snapshot_dir(&vp("/r")).expect("root").total_bytes, 400);
