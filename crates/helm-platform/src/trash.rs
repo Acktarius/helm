@@ -8,7 +8,7 @@
 //!
 //! | Type | Role |
 //! | ---- | ---- |
-//! | [`OsTrash`] | Production — Linux freedesktop Trash, Windows Recycle Bin, macOS Trash via the [`trash`](https://docs.rs/trash) crate |
+//! | [`OsTrash`] | Production — Linux freedesktop Trash, Windows Recycle Bin, macOS Trash (Linux and macOS via the [`trash`](https://docs.rs/trash) crate) |
 //! | [`FakeTrash`] | Tests — removes the path, records moves, can refuse / restore; no real recycle bin |
 //!
 //! Inject either behind `dyn Trash` (or a generic bound). Prefer
@@ -30,6 +30,10 @@
 //!
 //! No Helm environment variables configure trash. `OsTrash` delegates to the
 //! OS / `trash` crate; `FakeTrash` is entirely in-process.
+
+#[cfg(windows)]
+#[path = "trash/windows.rs"]
+mod windows_recycle;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -512,7 +516,7 @@ pub trait Trash: Send + Sync {
 }
 
 /// Production trash backend for the desktop OSes Helm ships (Linux freedesktop
-/// Trash, Windows Recycle Bin, macOS Trash) via the `trash` crate.
+/// Trash, Windows Recycle Bin, macOS Trash).
 ///
 /// Unsupported targets and OS-reported inability to trash fail closed as
 /// [`TrashError::Unsupported`] / [`TrashError::Refused`] / [`TrashError::Io`]
@@ -542,10 +546,13 @@ impl Trash for OsTrash {
         }
         #[cfg(windows)]
         {
-            trash::delete(path)
-                .map_err(|err| map_trash_crate_error(path, err))
-                .map(|()| TrashMoveOutcome::MovedWithoutReceipt {
-                    reason: WINDOWS_TRASH_UNDO_UNAVAILABLE.to_string(),
+            windows_recycle::recycle(&[path.to_owned()])
+                .pop()
+                .unwrap_or_else(|| {
+                    Err(TrashError::Io {
+                        path: path.display().to_string(),
+                        reason: "Windows returned no recycle outcome".into(),
+                    })
                 })
         }
         #[cfg(target_os = "macos")]
@@ -573,7 +580,7 @@ impl Trash for OsTrash {
         }
         #[cfg(windows)]
         {
-            windows_trash_many(self, paths)
+            windows_recycle::recycle(paths)
         }
         #[cfg(not(any(target_os = "linux", windows)))]
         {
@@ -664,51 +671,6 @@ fn bounded_unavailable_reason(mut reason: String) -> String {
         reason.pop();
     }
     reason
-}
-
-/// One shell operation for the whole group: a per-path `trash::delete` pays
-/// the shell's fixed cost every time, which dominated large trash jobs. When
-/// the group fails as a whole, whatever is still in place is retried one by
-/// one so each path gets its own typed outcome — a path present before the
-/// group and gone after it was moved. A path already absent before never
-/// joins the group, so its absence afterwards is not mistaken for a move; it
-/// takes the single-path call and its typed error.
-#[cfg(windows)]
-fn windows_trash_many(
-    port: &OsTrash,
-    paths: &[PathBuf],
-) -> Vec<Result<TrashMoveOutcome, TrashError>> {
-    let moved = || {
-        Ok(TrashMoveOutcome::MovedWithoutReceipt {
-            reason: WINDOWS_TRASH_UNDO_UNAVAILABLE.to_string(),
-        })
-    };
-    let present: Vec<bool> = paths
-        .iter()
-        .map(|path| fs::symlink_metadata(path).is_ok())
-        .collect();
-    let group: Vec<&PathBuf> = paths
-        .iter()
-        .zip(&present)
-        .filter_map(|(path, &here)| here.then_some(path))
-        .collect();
-    let group_moved = !group.is_empty() && trash::delete_all(&group).is_ok();
-    paths
-        .iter()
-        .zip(present)
-        .map(|(path, was_here)| {
-            if !was_here {
-                return port.move_to_trash(path);
-            }
-            if group_moved {
-                return moved();
-            }
-            match fs::symlink_metadata(path) {
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => moved(),
-                _ => port.move_to_trash(path),
-            }
-        })
-        .collect()
 }
 
 /// Trash `paths` with ONE inventory of the trash before and ONE after the
@@ -1261,7 +1223,7 @@ fn map_native_restore_error(path: &Path, err: trash::Error) -> TrashRestoreError
 }
 
 /// Map `trash` crate errors into Helm's fail-closed [`TrashError`] variants.
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn map_trash_crate_error(path: &Path, err: trash::Error) -> TrashError {
     let path_display = path.display().to_string();
     match err {
@@ -2411,6 +2373,15 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn missing_verbatim_trash_target_reports_a_normal_drive_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().canonicalize().unwrap().join("missing.zip");
+        let err = OsTrash.move_to_trash(&missing).unwrap_err();
+        assert!(!err.to_string().contains(r"\\?\"), "{err}");
+    }
+
     /// Missing path must yield a typed error (not success, not panic). The
     /// non-existent path stays non-existent — fail closed without fabricating
     /// a delete.
@@ -2837,7 +2808,11 @@ mod tests {
     #[test]
     fn windows_os_trash_success_never_returns_a_receipt() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("windows-non-restorable.txt");
+        let path = dir
+            .path()
+            .canonicalize()
+            .unwrap()
+            .join("windows-non-restorable.txt");
         fs::write(&path, b"manual recovery fixture").expect("write fixture");
 
         let outcome = OsTrash::new()

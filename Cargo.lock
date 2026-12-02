@@ -2584,6 +2584,7 @@ name = "helm-platform"
 version = "0.1.0"
 dependencies = [
  "clipboard-win",
+ "dunce",
  "gio",
  "glib",
  "keyring",

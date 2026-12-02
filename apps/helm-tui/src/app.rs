@@ -13,6 +13,7 @@ use helm_api::{
     WorkspaceSnapshot,
 };
 use helm_core::{handle_command, handle_query, Chord};
+use helm_platform::native_names::display_path_text;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -10973,7 +10974,7 @@ impl App {
                                     .map_or("Unavailable", |p| p.as_str())
                             ),
                             presentation::escape(failure.target.as_str()),
-                            presentation::escape(&failure.reason)
+                            presentation::escape(&display_path_text(&failure.reason))
                         ));
                         if let Some(helm_api::ParkedDecisions::Failure(choices)) =
                             &observed.decisions
@@ -11141,8 +11142,8 @@ impl App {
                 .map(|error| {
                     Line::from(presentation::escape(&format!(
                         "{}: {}",
-                        error.path.as_str(),
-                        error.reason
+                        display_path_text(error.path.as_str()),
+                        display_path_text(&error.reason)
                     )))
                 })
                 .collect()
@@ -12301,7 +12302,7 @@ fn query_list_window(
 }
 
 fn format_api_error(err: &ApiError) -> String {
-    err.reason.clone()
+    display_path_text(&err.reason).into_owned()
 }
 
 pub(crate) fn alias_observation_text(

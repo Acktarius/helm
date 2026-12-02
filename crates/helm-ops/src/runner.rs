@@ -920,9 +920,12 @@ fn trash_executed(item: &PlanItem, result: Result<TrashMoveOutcome, TrashError>)
             mutations: vec![ItemMutation::Irreversible { reason }],
         },
         Err(err) => Executed::Failed(VfsError::Other {
-            message: format!(
-                "{err}; use Shift+Delete for permanent delete if trash is unavailable"
-            ),
+            message: match err {
+                TrashError::Unsupported { .. } => {
+                    format!("{err}; use Shift+Delete for permanent delete if trash is unavailable")
+                }
+                _ => err.to_string(),
+            },
         }),
     }
 }

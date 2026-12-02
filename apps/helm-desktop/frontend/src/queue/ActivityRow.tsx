@@ -51,6 +51,7 @@
  * comment). Where that ordering does not make a row's own job the first
  * queued one, the row falls back to plain "Queued", per OPERATIONS.md.
  */
+import { displayPathText } from "../nativePath";
 import { Index, Show, createEffect, on } from "solid-js";
 
 import type { JobInfo, Observation, QueueSummary, UndoInfo } from "../generated/api";
@@ -574,7 +575,7 @@ function SingleRow(props: {
             </Show>
           </div>
           <Show when={pending()?.error}>
-            {(error) => <div class="activity-row__error">{error()}</div>}
+            {(error) => <div class="activity-row__error">{displayPathText(error())}</div>}
           </Show>
         </div>
       )}
@@ -646,7 +647,7 @@ function CompactRow(props: {
             onOpenDetails={props.onOpenDetails}
           />
           <Show when={pending()?.error}>
-            {(error) => <span class="activity-row__error">{error()}</span>}
+            {(error) => <span class="activity-row__error">{displayPathText(error())}</span>}
           </Show>
         </div>
       )}

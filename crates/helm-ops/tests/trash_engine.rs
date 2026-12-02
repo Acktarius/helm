@@ -197,6 +197,12 @@ fn refused_trash_target_via_engine_records_failure_without_delete() {
         "item/job must record failure, failure_count={}",
         summary.failure_count
     );
+    let failures = engine.failures(id, 0, 1).expect("item failure");
+    let reason = failures.failures[0].error.to_string();
+    assert!(
+        reason.contains("refused") && !reason.contains("Shift+Delete"),
+        "{reason}"
+    );
     assert!(
         keep_os.exists(),
         "refused trash must leave the original path alone"

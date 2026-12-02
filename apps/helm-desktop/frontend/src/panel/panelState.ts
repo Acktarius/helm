@@ -16,6 +16,7 @@
  * the failure; the file-panel spec calls this out by name ("failure stays
  * loud").
  */
+import { displayPathText } from "../nativePath";
 import type { WindowResult } from "../generated/api";
 
 export type PanelState =
@@ -33,13 +34,13 @@ export function panelState(
   window: WindowResult | null | undefined,
 ): PanelState {
   if (failure != null) {
-    return { kind: "failed", message: failure };
+    return { kind: "failed", message: displayPathText(failure) };
   }
   if (window == null) {
     return { kind: "loading" };
   }
   if (window.listing_error != null) {
-    return { kind: "failed", message: window.listing_error.reason };
+    return { kind: "failed", message: displayPathText(window.listing_error.reason) };
   }
   if (window.enumeration_phase === "Failed") {
     return { kind: "failed", message: "Unable to read this folder." };

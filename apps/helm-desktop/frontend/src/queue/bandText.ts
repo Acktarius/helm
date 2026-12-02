@@ -13,6 +13,7 @@
  * job to obtain it (`store.ts`'s `transferDetail` is a per-job, bounded
  * fetch, called only for the at-most-two jobs a band mode names).
  */
+import { displayPathText } from "../nativePath";
 import type { JobInfo, Observation, ProviderRecoveryRef, QueueStateCounts } from "../generated/api";
 import type { PhosphorIconName } from "../icons/phosphor";
 import { formatBytes } from "../panel/format";
@@ -110,7 +111,7 @@ export function waitingCopy(ref: ProviderRecoveryRef): WaitingCopy {
 
 /** "notes.txt already exists" — OPERATIONS.md's Awaiting decision example. */
 export function conflictReason(job: JobInfo): string | undefined {
-  if (job.parked_failure) return job.parked_failure.reason;
+  if (job.parked_failure) return displayPathText(job.parked_failure.reason);
   const target = job.parked_on?.target;
   return target ? `${basename(target)} already exists` : undefined;
 }

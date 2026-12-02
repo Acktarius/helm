@@ -382,7 +382,7 @@ function ActiveRow(props: {
             )}
           </Show>
           <Show when={pending()?.error}>
-            {(error) => <div class="job-panel__error">{error()}</div>}
+            {(error) => <div class="job-panel__error">{displayPathText(error())}</div>}
           </Show>
         </li>
       )}

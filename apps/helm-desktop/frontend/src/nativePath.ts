@@ -21,6 +21,14 @@ export function pathHost(): PathHost {
 const DRIVE = /^\/([A-Z])(?=\/|$)/;
 const REMOTE_SMB = /^\/remote\/smb\/([^/]+)\/([^/]+)(\/.*)?$/;
 
+// Drive and UNC paths have ordinary display spellings. Other namespaces
+// (for example Volume{GUID}) need their prefix to remain meaningful.
+function displayWindowsPrefixes(text: string): string {
+  return text
+    .replace(/\\\\\?\\UNC\\/gi, "\\\\")
+    .replace(/\\\\\?\\(?=[a-z]:\\)/gi, "");
+}
+
 /**
  * `/C/Users/me` → `C:\Users\me` and `/remote/smb/host/share/dir` →
  * `\\host\share\dir` on Windows; anything else unchanged. A trailing separator
@@ -35,7 +43,7 @@ export function displayPath(path: string, host: PathHost = pathHost()): string {
     return `\\\\${smb[1]}\\${smb[2]}${rest}`;
   }
   const drive = DRIVE.exec(path);
-  if (drive == null) return path;
+  if (drive == null) return displayWindowsPrefixes(path);
   const rest = path.slice(2).replace(/\/+/g, "/").replace(/\//g, "\\");
   return `${drive[1]}:${rest === "" ? "\\" : rest}`;
 }
@@ -70,7 +78,7 @@ export function logicalPath(text: string, host: PathHost = pathHost()): string {
  */
 export function displayPathText(text: string, host: PathHost = pathHost()): string {
   if (host !== "windows") return text;
-  return text.replace(
+  return displayWindowsPrefixes(text).replace(
     /(^|[\s`'"([{=,;])(\/[A-Z](?:\/(?:(?!\s\/[A-Z](?:\/|$))[^`"<>|*?:\n])*)?)(?=$|[^\w/])/g,
     (_match, lead: string, body: string) => {
       const trailing = /[\s.,;]+$/.exec(body)?.[0] ?? "";

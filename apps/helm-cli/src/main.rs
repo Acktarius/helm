@@ -5,7 +5,10 @@ fn main() {
         std::process::exit(code);
     }
     if let Err(err) = helm_cli::run_main() {
-        eprintln!("{err}");
+        eprintln!(
+            "{}",
+            helm_platform::native_names::display_path_text(&err.to_string())
+        );
         std::process::exit(err.exit_code());
     }
 }

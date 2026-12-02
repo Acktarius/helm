@@ -1,4 +1,4 @@
-import { displayPath } from "./nativePath";
+import { displayPath, displayPathText } from "./nativePath";
 import { createReconciledPaneRefresh, observeClipboardOwnership } from "./clipboard/ownership";
 import { ClipboardController, isClipboardCommand } from "./clipboard/controller";
 import { clipboardNative } from "./clipboard/native";
@@ -6593,7 +6593,7 @@ function App(props: AppProps) {
               silently-armed keymap looks like a frozen window. */}
           <span class="statusbar__pending">{pending().join(", ")}, …</span>
         </Show>
-        <Show when={message()}>{(text) => <span class="statusbar__error">{text()}</span>}</Show>
+        <Show when={message()}>{(text) => <span class="statusbar__error">{displayPathText(text())}</span>}</Show>
         <PlaceFeedback onUndone={() => void Promise.resolve(refetch()).then(() => focusPaneRows(resolveActiveSide()))} />
         <FavoriteChordFeedback failure={favoriteChordFailure()} progress={favoriteChordProgress()}
           onRegistryChange={() => void refetchCommands()} onRepaired={id => {

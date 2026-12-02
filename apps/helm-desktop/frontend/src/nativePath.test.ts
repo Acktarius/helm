@@ -48,3 +48,14 @@ describe("native path presentation (UX-21)", () => {
     expect(displayPathText("access denied: /C/x", "posix")).toBe("access denied: /C/x");
   });
 });
+
+it("shows ordinary drive and UNC paths in labels and embedded Windows errors", () => {
+  const local = win("||?|C:|two files|x.zip");
+  const share = win("||?|UNC|server|share|y.zip");
+  expect(displayPath(local, "windows")).toBe(win("C:|two files|x.zip"));
+  expect(displayPath(share, "windows")).toBe(win("||server|share|y.zip"));
+  expect(displayPathText(`From \`${local}\` to \`${share}\``, "windows"))
+    .toBe(win("From `C:|two files|x.zip` to `||server|share|y.zip`"));
+  expect(displayPath(local, "posix")).toBe(local);
+  expect(displayPath(win("||?|Volume{123}|x"), "windows")).toBe(win("||?|Volume{123}|x"));
+});

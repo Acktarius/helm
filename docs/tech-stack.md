@@ -33,7 +33,7 @@
 | Favorites XML import | `quick-xml` 0.41 | Shared workspace pin for core's bounded Double Commander parser and platform WS-Discovery; no DTD/external entity resolution |
 | VFS | `helm-vfs` | `VfsProvider` trait + providers |
 | Operations | `helm-ops` | Queue, progress, conflicts |
-| OS integration | `helm-platform` | Only crate allowed `#[cfg(target_os)]`; trash/recycle via [`trash`](https://crates.io/crates/trash) crate; LAN discovery stays behind `DiscoveryProbe` / `FakeDiscovery`: DNS-SD via [`mdns-sd`](https://crates.io/crates/mdns-sd) `=0.19.1`, plus bounded WS-Discovery parsed by direct [`quick-xml`](https://crates.io/crates/quick-xml) `0.41` with workspace `rand` request identifiers; no metadata fetch |
+| OS integration | `helm-platform` | Only crate allowed `#[cfg(target_os)]`; Windows Recycle Bin via the shell, Linux and macOS trash via [`trash`](https://crates.io/crates/trash) crate; LAN discovery stays behind `DiscoveryProbe` / `FakeDiscovery`: DNS-SD via [`mdns-sd`](https://crates.io/crates/mdns-sd) `=0.19.1`, plus bounded WS-Discovery parsed by direct [`quick-xml`](https://crates.io/crates/quick-xml) `0.41` with workspace `rand` request identifiers; no metadata fetch |
 | Frontend API | `helm-api` | Commands, queries, events — no internal crate deps |
 | Test harness | `helm-testkit` | FakeVfs, fixtures (`toml`), fault injection |
 | Property tests | `proptest` | Where present (e.g. core, vfs) |
@@ -48,7 +48,7 @@
 | FS watching (planned) | `notify` | Debounced per-pane subscriptions |
 | Archives | `zip`, `tar`/`flate2`, `sevenz-rust` `0.6.1`, `unrar` `0.5.8` (optional) | Behind VFS. Pack create supports `.zip` / `.tar` / `.tar.gz` / `.tgz` only (not 7z/rar). `unrar` is a **default-off** `helm-vfs` feature (`unrar = ["dep:unrar", "dep:tempfile"]`) — R5 license isolation; enable with `cargo build -p helm-vfs --features unrar` (or `helm-cli`/`helm-core` `unrar` feature). Without it, `.rar` is not enterable. |
 | Remote | `russh` / `russh-sftp` | VFS providers |
-| OS trash | `trash` crate (via `helm-platform`) | Linux freedesktop / Windows Recycle / macOS Trash |
+| OS trash | Windows shell IFileOperation, trash crate on Linux and macOS | Windows can request consent for a protected item. The dunce crate checks which extended drive paths have an equivalent DOS spelling for the shell. |
 | Unix filesystem capacity | `libc` 0.2 (via `helm-platform`) | Native `statvfs`; total and caller-available bytes are cached with drive enumeration |
 | Environment name identity | `helm-platform::environment::names_equal` | Windows ordinal case-insensitive comparison through [`CompareStringOrdinal`](https://learn.microsoft.com/en-us/windows/win32/api/stringapiset/nf-stringapiset-comparestringordinal) (`Win32_Globalization` feature on the existing `windows` 0.61 crate); exact comparison on POSIX. Shared by input warnings and injected lookups, and exposed for resolution snapshots; no new crate. |
 | Windows local Undo identity | `helm-platform::fs_no_follow::node_info`, `helm-platform::namespace_lock` | ADR-0150: volume serial + file ID, attributes and NTFS times from one attribute-only handle (`GetFileInformationByHandleEx`), and a `Local\` named mutex for the cross-process mutation lock (`Win32_System_Threading` feature on the existing `windows` 0.61 crate); no new crate. |

@@ -1,6 +1,31 @@
 //! Lossless durable name encoding. Display strings never become operation paths.
 use std::ffi::{OsStr, OsString};
 
+/// Format a native path or a diagnostic containing paths for the current host.
+pub fn display_path_text(text: &str) -> std::borrow::Cow<'_, str> {
+    const PREFIX: &str = r"\\?\";
+    if !cfg!(windows) || !text.contains(PREFIX) {
+        return text.into();
+    }
+    let mut parts = text.split(PREFIX);
+    let mut shown = String::from(parts.next().unwrap_or_default());
+    for tail in parts {
+        if tail
+            .get(..4)
+            .is_some_and(|s| s.eq_ignore_ascii_case(r"UNC\"))
+        {
+            shown.push_str(r"\\");
+            shown.push_str(&tail[4..]);
+        } else {
+            if !matches!(tail.as_bytes(), [drive, b':', b'\\', ..] if drive.is_ascii_alphabetic()) {
+                shown.push_str(PREFIX);
+            }
+            shown.push_str(tail);
+        }
+    }
+    shown.into()
+}
+
 /// Encode a non-UTF-8 component in the current platform's stable representation.
 pub fn encode(name: &OsStr) -> (&'static str, String) {
     #[cfg(unix)]
@@ -62,6 +87,15 @@ fn unhex(value: &str) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn embedded_drive_and_unc_names_have_normal_display_spellings() {
+        assert_eq!(
+            display_path_text(r"move '\\?\c:\a b' to \\?\unc\host\share or \\?\Volume{id}"),
+            r"move 'c:\a b' to \\host\share or \\?\Volume{id}"
+        );
+    }
 
     #[test]
     fn native_name_round_trip_preserves_invalid_unicode() {
