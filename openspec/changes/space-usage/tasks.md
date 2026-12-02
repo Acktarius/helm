@@ -60,5 +60,5 @@
 ## 8. Docs, ADR and the `tc-daily-ergonomics` handoff
 
 - [x] 8.1 Remove the `select.calculate_all_dir_sizes` requirement, the `Alt+Shift+Enter` binding and the related tasks and risks from `openspec/changes/tc-daily-ergonomics`, with a pointer to `space-usage`. Done during planning. Verify: `openspec validate tc-daily-ergonomics --strict` and `openspec validate space-usage --strict` both pass.
-- [ ] 8.2 Update `docs/user-guide.md` (space usage: how to start, read, drill down, rescan and clear, and its limits) and `docs/tc-migration.md` (`Alt+Shift+Enter`). Verify: the docs build or link check used by `user-docs` passes.
+- [x] 8.2 Update `docs/user-guide.md` (space usage: how to start, read, drill down, rescan and clear, and its limits) and `docs/tc-migration.md` (`Alt+Shift+Enter`). Verify: the docs build or link check used by `user-docs` passes.
 - [ ] 8.3 Final verification: `cargo fmt --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test --workspace --exclude helm-cli`; `cargo test -p helm-cli --lib`; `cargo test -p helm-cli --test space_usage --test dir_size`. Run all of them with `--jobs 2` and `--test-threads=2`. Verify: everything is green; record e2e as `helm-cli` product loop (5.1) with the desktop Playwright suite marked `notApplicable` unless a panel test is added.

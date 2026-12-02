@@ -6008,7 +6008,7 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
             }
         }
         other => Err(CliError::Msg(format!(
-            "unknown directive `{other}` (expected `command`, `command-nowait`, `command-refused`, `query-api`, `wait-file-tool`, `exec`, `exec-nowait`, `exec-refused`, `compare-dirs`, `match-other-pane`, `select-same-extension`, `deselect-same-extension`, `navigate`, `wait`, `flush-session`, or `query`): {line:?}"
+            "unknown directive `{other}` (expected `command`, `command-nowait`, `command-refused`, `query-api`, `wait-file-tool`, `wait-usage`, `exec`, `exec-nowait`, `exec-refused`, `compare-dirs`, `match-other-pane`, `select-same-extension`, `deselect-same-extension`, `navigate`, `wait`, `flush-session`, or `query`): {line:?}"
         ))),
     }
 }
