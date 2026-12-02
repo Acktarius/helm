@@ -335,6 +335,15 @@ it("5.2 shows the failing run, bounded output and actions, re-querying only on f
   expect(t.openTerminal).toHaveBeenCalledWith(left);
 });
 
+it("5.2 opens the exit badge for a silent failure", async () => {
+  const t = mount();
+  await t.runs.refresh();
+  await t.showRun({ kind: "running" }, 1);
+  await t.showRun({ kind: "exited", code: 1 }, 2, 0);
+  expect(t.host.querySelector("#command-dock-drawer")?.textContent).toContain("Exit 1");
+  expect(t.host.textContent).not.toContain("Done in");
+});
+
 it("5.2 lets Stop address a live run and keeps silent success compact", async () => {
   vi.useFakeTimers();
   const t = mount();

@@ -106,9 +106,9 @@ export function createCommandDockRuns(deps: RunDependencies) {
             successTimer = setTimeout(() => setSuccess(undefined), 3500);
           }
           if (run.state.kind === "failed_to_start") deps.onError(new CoreError(run.state.error).message);
-          if (run.state.kind === "exited" && run.output_lines > 0) {
+          if (run.state.kind === "exited") {
             if (run.state.code !== 0) failedRun ??= run.run;
-            else successfulOutput ??= run.run;
+            else if (run.output_lines > 0) successfulOutput ??= run.run;
           }
         }
         if (failedRun !== undefined) setSelected(failedRun);
