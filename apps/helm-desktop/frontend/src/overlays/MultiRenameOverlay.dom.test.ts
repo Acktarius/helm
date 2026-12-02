@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createComponent } from "solid-js";
 import { render } from "solid-js/web";
 
-import type { Command, QueryResult } from "../generated/api";
+import type { Command, MultiRenamePreset, Query, QueryResult } from "../generated/api";
 
 vi.mock("../api", () => ({ query: vi.fn() }));
 vi.mock("../coreCommandGateway", () => ({ dispatch: vi.fn() }));
@@ -22,11 +22,19 @@ async function settle() {
   for (let count = 0; count < 20; count++) await Promise.resolve();
 }
 
-async function mount() {
+function executed(commands: Command[], id: string) {
+  for (const command of commands) {
+    if (typeof command === "object" && "Execute" in command && command.Execute.id === id) {
+      return command.Execute;
+    }
+  }
+}
+
+async function mount(answer?: (query: Query, commands: Command[]) => QueryResult | undefined) {
   const commands: Command[] = [];
   const controller = createMultiRenameController({
     query: async (q): Promise<QueryResult> =>
-      q === "Jobs"
+      answer?.(q, commands) ?? (q === "Jobs"
         ? { Jobs: [] }
         : {
             MultiRenamePreview: {
@@ -39,7 +47,7 @@ async function mount() {
               undo_slot_armed: false,
               apply_job_completed: false,
             },
-          },
+          }),
     dispatch: async (c) => {
       commands.push(c);
       return null;
@@ -96,4 +104,98 @@ it("UX-11 the Regex toggle sends regex search", async () => {
   await settle();
   const last = commands.at(-1) as { Execute: { args: Record<string, unknown> } };
   expect(last.Execute.args.regex).toBe(true);
+});
+
+it("loads saved rules and inserts a metadata token at the caret", async () => {
+  const savedRules = {
+    mask: "[P]_[N].[E]", search: "draft", replace: "final", regex: true,
+    counter_start: 4, counter_step: 2, counter_width: 3, case: "lower",
+  } as const;
+  const { host, commands } = await mount((q) => q === "MultiRenamePresets"
+    ? { MultiRenamePresets: { presets: [{ name: "photos", rules: savedRules }] } }
+    : undefined);
+  const select = host.querySelector<HTMLSelectElement>('[data-testid="multi-rename-presets"]');
+  expect(select?.options[1]?.text).toBe("photos");
+  select!.value = "photos";
+  select!.dispatchEvent(new Event("change", { bubbles: true }));
+  await settle();
+  expect(commands).toContainEqual({ Execute: {
+    id: "file.multi_rename.preset_load", args: { name: "photos" },
+  } });
+
+  const mask = host.querySelector<HTMLInputElement>('[data-testid="multi-rename-mask"]')!;
+  expect(mask.value).toBe(savedRules.mask);
+  expect(host.querySelector<HTMLInputElement>('[data-testid="multi-rename-regex"]')?.checked).toBe(true);
+  mask.setSelectionRange(3, 3);
+  host.querySelector<HTMLButtonElement>('[data-testid="multi-rename-more-tokens"]')!.click();
+  host.querySelector<HTMLButtonElement>('[data-testid="multi-rename-token-YMD"]')!.click();
+  await settle();
+  expect(mask.value).toBe("[P][YMD]_[N].[E]");
+  expect(mask.selectionStart).toBe(8);
+});
+
+it("blocks Apply while metadata or a failed editor import needs attention", async () => {
+  const response = {
+    rows: [{ source: "photo.jpg", destination: "trip.jpg", status: "ok" as const,
+      note: "No image metadata is available" }],
+    apply_job_id: null, undo_slot_armed: false, apply_job_completed: false,
+    metadata_pending: true, editor_ready: false, editor_import_failed: false,
+    explicit_names: null as string[] | null,
+  };
+  const { host, commands } = await mount((q, seen) => {
+    if (q !== "MultiRenamePreview") return undefined;
+    if (executed(seen, "file.multi_rename.edit_names_begin")) {
+      response.editor_ready = true;
+    }
+    if (executed(seen, "file.multi_rename.edit_names_import")) {
+      response.editor_import_failed = true;
+    }
+    return { MultiRenamePreview: { ...response } };
+  });
+  const apply = host.querySelector<HTMLButtonElement>('[data-testid="multi-rename-apply"]')!;
+  expect(apply.disabled).toBe(true);
+  response.metadata_pending = false;
+  await vi.waitFor(() => expect(apply.disabled).toBe(false));
+  expect(host.textContent).toContain("No image metadata is available");
+  host.querySelector<HTMLButtonElement>('[data-testid="multi-rename-edit-names"]')!.click();
+  await settle();
+  host.querySelector<HTMLButtonElement>('[data-testid="multi-rename-reload-names"]')!.click();
+  await settle();
+  expect(commands).toContainEqual({ Execute: { id: "file.multi_rename.edit_names_import" } });
+  expect(apply.disabled).toBe(true);
+});
+
+it("saves current rules under the typed name and removes a selected preset", async () => {
+  const { host, commands } = await mount((q, seen) => {
+    if (q !== "MultiRenamePresets") return undefined;
+    const saved = executed(seen, "file.multi_rename.preset_save");
+    const deleted = executed(seen, "file.multi_rename.preset_delete");
+    const args = saved?.args as unknown as MultiRenamePreset | undefined;
+    return { MultiRenamePresets: { presets: args && !deleted ? [args] : [] } };
+  });
+  const mask = host.querySelector<HTMLInputElement>('[data-testid="multi-rename-mask"]')!;
+  mask.value = "[N]_[C].[E]";
+  mask.dispatchEvent(new Event("input", { bubbles: true }));
+  await settle();
+  const name = host.querySelector<HTMLInputElement>('[data-testid="multi-rename-preset-name"]')!;
+  name.value = "numbered";
+  name.dispatchEvent(new Event("input", { bubbles: true }));
+  host.querySelector<HTMLButtonElement>('[data-testid="multi-rename-preset-save"]')!.click();
+  await settle();
+  expect(commands).toContainEqual({ Execute: {
+    id: "file.multi_rename.preset_save",
+    args: { name: "numbered", rules: { mask: "[N]_[C].[E]", search: "", replace: "",
+      regex: false, counter_start: 1, counter_step: 1, counter_width: 1, case: "none" } },
+  } });
+  const presets = host.querySelector<HTMLSelectElement>('[data-testid="multi-rename-presets"]')!;
+  expect(presets.options[1]?.text).toBe("numbered");
+  presets.value = "numbered";
+  presets.dispatchEvent(new Event("change", { bubbles: true }));
+  await settle();
+  host.querySelector<HTMLButtonElement>('[data-testid="multi-rename-preset-delete"]')!.click();
+  await settle();
+  expect(commands).toContainEqual({ Execute: {
+    id: "file.multi_rename.preset_delete", args: { name: "numbered" },
+  } });
+  expect(presets.options).toHaveLength(1);
 });

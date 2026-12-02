@@ -458,6 +458,8 @@ impl Workspace {
                 "the edited names file is too large",
             ));
         }
+        // Windows editors may save UTF-8 with a BOM; it is not part of a name.
+        let names = names.strip_prefix('\u{feff}').unwrap_or(&names);
         let lines = names.lines().collect::<Vec<_>>();
         check_name_count(preview.paths.len(), lines.len())?;
         let drafts = lines

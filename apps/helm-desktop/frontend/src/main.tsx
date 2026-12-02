@@ -1433,8 +1433,7 @@ function App(props: AppProps) {
   const [findOpen, setFindOpen] = createSignal(false);
   const findController = createWorkspaceFindController();
   // Ctrl+M multi-rename dialog (phase-7-iii). Opened after
-  // `file.multi_rename.preview` executes; Close dismisses without a domain
-  // cancel (preview is read-only until Apply).
+  // `file.multi_rename.preview` executes; Close releases preview and editor state.
   const [multiRenameOpen, setMultiRenameOpen] = createSignal(false);
   // Connection manager (phase-7-iii). Palette-opened via connections.manager_open;
   // no default chord (V2 D12).

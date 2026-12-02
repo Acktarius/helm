@@ -9448,11 +9448,27 @@ img.row__icon {
    Status colouring uses existing role tokens only (ADR-0049). Layout reuses
    `.shell-overlay__row`; these modifiers only tint by preview status. */
 
-.multi-rename-form {
+.multi-rename-fields {
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
-  margin-bottom: var(--space-3);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.multi-rename-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-block: var(--space-2);
+}
+
+.multi-rename-actions .shell-overlay__filter {
+  flex: 1 1 10rem;
+  min-width: 0;
 }
 
 .multi-rename-counters {
@@ -9472,6 +9488,10 @@ img.row__icon {
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1);
+}
+
+.multi-rename-tokens[hidden] {
+  display: none;
 }
 
 .multi-rename-token {
@@ -9553,6 +9573,12 @@ img.row__icon {
 
 .multi-rename-row__status {
   color: var(--text-secondary);
+}
+
+.multi-rename-row__note {
+  display: block;
+  color: var(--text-secondary);
+  white-space: normal;
 }
 
 .multi-rename-row__arrow {

@@ -366,6 +366,42 @@ fn multi_rename_editor_keeps_order_and_preserves_preview_after_wrong_line_count(
     );
 }
 
+/// Review finding KF1: editors on Windows may save UTF-8 with a BOM; it must
+/// not become an invisible prefix of the first proposed name.
+#[test]
+fn multi_rename_editor_import_ignores_a_utf8_bom() {
+    let mut panel = Panel::open();
+    let config = tempfile::tempdir().expect("private config");
+    let store = helm_core::SettingsStore::at(config.path().join("settings.toml"));
+    let mut settings = store.load().expect("default settings");
+    settings.tools.editor = "test-editor".to_owned();
+    store.save(&settings).expect("editor settings");
+    panel.ws.set_settings_store(store);
+    let editor = Arc::new(helm_platform::editor::FakeEditor::new());
+    panel.ws.set_editor_launcher(editor.clone());
+    panel.select("*.txt");
+    panel
+        .exec("file.multi_rename.preview", Value::Null)
+        .expect("preview");
+    panel
+        .exec("file.multi_rename.edit_names_begin", Value::Null)
+        .expect("export");
+    let file = std::path::PathBuf::from(
+        editor.launched()[0]
+            .args
+            .last()
+            .expect("editor filename")
+            .clone(),
+    );
+    std::fs::write(&file, "\u{feff}first.txt\r\nsecond.txt\r\n").expect("BOM names");
+    panel
+        .exec("file.multi_rename.edit_names_import", Value::Null)
+        .expect("import");
+    let rows = panel.ws.multi_rename_preview().unwrap();
+    assert_eq!(rows[0].destination, "first.txt");
+    assert_eq!(rows[1].destination, "second.txt");
+}
+
 #[test]
 fn multi_rename_editor_explicit_names_follow_the_captured_order() {
     let mut panel = Panel::open();

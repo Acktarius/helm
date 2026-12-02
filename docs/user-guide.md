@@ -1646,19 +1646,49 @@ resizing it, and it works the same in either pane.
   one draft exists at a time; starting another rename asks you to resolve the
   parked one first.
 
-**Ctrl+M** is the **batch** path and stays a preview dialog: it applies a
-rename mask, search/replace, counter and case rules to the whole selection (or
-the cursor entry) and shows every resulting name in an *Old name / New name /
-Status* table before anything is applied. The **rename mask** builds each new
-name: `[N]` is the old name without its extension, `[E]` the extension, `[C]`
-the counter (Start / Step / Width), and other text stays as typed — so
-`[N]_[C].[E]` turns `photo.jpg` into `photo_1.jpg`. Click a token pill to
-insert it at the cursor; an empty mask keeps each name. **Search / Replace**
-then runs on the result; tick **Regex** to search with a regular expression
-and use `$1` in Replace. `[C]` works in Replace too. From the CLI:
-`helm-cli multi-rename --mask '[N]_[C].[E]' [--regex --search … --replace …] PATH…`. Marks
-never turn a single rename into a batch — Shift+F6 always edits exactly one
-item.
+**Ctrl+M** opens a batch preview for the marked files, or for the file under
+the cursor if nothing is marked. Check **Old name**, **New name**, and
+**Status** before applying. Helm submits the changes as one job, which can be
+undone with **Ctrl+Z** after it completes.
+
+- Use `[N]` for the name without its extension, `[E]` for the extension, and
+  `[C]` for the counter. An empty mask keeps each original name before Search
+  and Replace run. **Regex** enables patterns and capture references such as
+  `$1` in Replace. `[C]` works in Replace too.
+- `[P]` inserts the immediate parent folder name. Slice a name, extension, or
+  parent by character, starting at 1. `[N1-5]` takes the first five characters,
+  `[N3-]` starts at the third, and `[N-4]` takes the last four.
+- `[YMD]` and `[hms]` insert the local modified date and time in compact form.
+  `[Y]`, `[M]`, `[D]`, `[h]`, `[m]`, and `[s]` insert individual parts.
+  `[exif.date]`, `[exif.ymd]`, `[exif.width]`, `[exif.height]`, and
+  `[exif.camera]` read image fields only when the mask uses them. Missing image
+  data expands to empty text and appears as a note on that preview row.
+
+On desktop, **More tokens** adds a token at the mask caret. Use **Preset**
+to load saved rules, or enter a name and click **Save preset**. Saving to an
+existing name replaces its rules. To delete one, select it (this loads its
+rules) and click **Delete preset**. In the terminal, open it with **Ctrl+M**
+or, where the terminal sends Ctrl+M as Enter, through the command palette
+(**Ctrl+P** in the default keymap). Use **F2** for presets (**Del** deletes
+the highlighted one), **F3** to save, **F7** for tokens, **Tab** to move
+between fields, and **F9** to apply.
+
+**Edit names…** (terminal **F4**) opens the proposed names in your F4 editor,
+one UTF-8 basename per line. Keep each line in its original position, save the
+file, then choose **Reload edited names** (terminal **F5**). To return to the
+mask, use **Clear edited names** (terminal **F6**). Apply waits for image
+metadata and requires a complete list of valid, non-colliding names.
+
+From the CLI, use a mask, a saved preset, or a file containing one UTF-8
+basename per path argument. Keep the line order the same as the path order.
+The `presets list`, `presets load NAME`, and `presets delete NAME` commands
+manage the same preset store as the interactive tools.
+
+```text
+helm-cli multi-rename presets save numbered --mask '[N]_[C].[E]'
+helm-cli multi-rename --preset numbered photo.jpg picture.jpg
+helm-cli multi-rename --names-file names.txt photo.jpg picture.jpg
+```
 
 ## Connections and network locations
 

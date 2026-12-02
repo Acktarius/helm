@@ -7,7 +7,7 @@
 
 ## 2. CLI, Desktop, TUI, and docs
 
-- [ ] 2.1 Add `helm-cli multi-rename presets` and `--preset` / `--names-file` options with end-to-end integration tests in `cargo test -p helm-cli`.
-- [ ] 2.2 Regenerate desktop API types and add preset controls, token picker, and Edit Names workflow to the desktop Multi-Rename dialog; verify Vitest tests, contrast gate, and `vite build`.
-- [ ] 2.3 Add preset selection and token support to the TUI Multi-Rename screen; verify `cargo test -p helm-tui`.
-- [ ] 2.4 Update `docs/user-guide.md`, `docs/tc-migration.md`, and `docs/roadmap.md` (R5); verify workspace clippy, `cargo fmt --check`, and non-soak workspace tests pass.
+- [x] 2.1 Add `helm-cli multi-rename presets` and `--preset` / `--names-file` options with end-to-end integration tests in `cargo test -p helm-cli`.
+- [x] 2.2 Regenerate desktop API types and add preset controls, token picker, and Edit Names workflow to the desktop Multi-Rename dialog; verify Vitest tests, contrast gate, and `vite build`.
+- [x] 2.3 Add preset selection and token support to the TUI Multi-Rename screen; verify `cargo test -p helm-tui`.
+- [x] 2.4 Update `docs/user-guide.md`, `docs/tc-migration.md`, and `docs/roadmap.md` (R5); verify workspace clippy, `cargo fmt --check`, and non-soak workspace tests pass.

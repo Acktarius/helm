@@ -16,6 +16,8 @@ pub enum UiMode {
     SplitFile,
     /// Combine Files dialog (`file.combine`).
     CombineFiles,
+    /// Multi-Rename screen (`file.multi_rename.preview`).
+    MultiRename,
     /// Bounded name dialog; App retains the captured args, target and local error.
     NamePrompt { command_id: String },
     /// Inspect a captured parked conflict; App retains facts and local state.
