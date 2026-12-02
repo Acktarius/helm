@@ -41,11 +41,11 @@
 ## 4. API and keymap
 
 - [x] 4.1 Add the `UsageWindow`, `UsageEntry`, `UsageState` and `UsageRunState` types, `WindowResult.usage` (serde default, skipped when `None`) and `Event::SpaceUsageChanged`. Verify: `cargo test -p helm-api` with the schema snapshot deliberately updated, plus a serde round trip in which an older payload without `usage` still deserialises.
-- [ ] 4.2 Bind `Alt+Shift+Enter` to `select.calculate_all_dir_sizes` in `default.toml`, check `vanilla-tc.toml` and the terminal variant for conflicts, and update the default-bindings and registry snapshots. Verify: `cargo test -p helm-core keymap` and the `command` tests.
+- [x] 4.2 Bind `Alt+Shift+Enter` to `select.calculate_all_dir_sizes` in `default.toml`, check `vanilla-tc.toml` and the terminal variant for conflicts, and update the default-bindings and registry snapshots. Verify: `cargo test -p helm-core keymap` and the `command` tests.
 
 ## 5. Headless product loop (P2)
 
-- [ ] 5.1 Make the scan reachable through `helm-cli workspace`: `exec select.calculate_all_dir_sizes`, a wait for the scan to finish, and `query window` printing `usage`. Add `apps/helm-cli/tests/space_usage.rs`, which uses a real temporary-directory tree to start a scan, wait, enter a subfolder, query, go back and clear. It asserts totals derived from the fixture file lengths, the 1-of-N progress counts, and that the decoration is absent after clearing. Verify: `cargo test -p helm-cli --test space_usage`.
+- [x] 5.1 Make the scan reachable through `helm-cli workspace`: `exec select.calculate_all_dir_sizes`, a wait for the scan to finish, and `query window` printing `usage`. Add `apps/helm-cli/tests/space_usage.rs`, which uses a real temporary-directory tree to start a scan, wait, enter a subfolder, query, go back and clear. It asserts totals derived from the fixture file lengths, the 1-of-N progress counts, and that the decoration is absent after clearing. Verify: `cargo test -p helm-cli --test space_usage`.
 
 ## 6. Frontends
 

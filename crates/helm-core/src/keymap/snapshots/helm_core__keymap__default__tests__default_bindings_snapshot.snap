@@ -46,6 +46,7 @@ panel.swap -> Ctrl+U
 panel.switch -> Tab
 panel.toggle_hidden -> Ctrl+H
 select.all -> Ctrl+A
+select.calculate_all_dir_sizes -> Alt+Shift+Enter
 select.deselect_same_extension -> Alt+Num -
 select.invert -> Num *
 select.pattern -> Num +

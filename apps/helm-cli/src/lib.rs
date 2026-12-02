@@ -5069,6 +5069,8 @@ enum Directive {
     WaitFileTool {
         request_id: u64,
     },
+    /// `wait-usage`: block until the active space-usage scan settles.
+    WaitUsage,
     /// `command <JSON Command>`: submit a typed API command and settle jobs.
     Command {
         command: Command,
@@ -5738,6 +5740,14 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
             .map(|args| Directive::EnteredFavorite { edit: keyword == "input-edit", args })
             .map_err(|error| CliError::Msg(format!("{keyword} requires typed JSON fields: {error}"))),
         "wait-file-tool" => rest.parse().map(|request_id| Directive::WaitFileTool { request_id }).map_err(|_| CliError::Msg("wait-file-tool requires a numeric request id".into())),
+        "wait-usage" => {
+            if !rest.is_empty() {
+                return Err(CliError::Msg(format!(
+                    "`wait-usage` takes no arguments (got `{rest}`)"
+                )));
+            }
+            Ok(Directive::WaitUsage)
+        }
         "command" | "command-nowait" => serde_json::from_str(rest)
             .map(|command| Directive::Command { command, settle: keyword == "command" })
             .map_err(|error| CliError::Msg(format!("invalid JSON Command: {error}"))),
@@ -7379,6 +7389,13 @@ pub fn run_workspace_with_queue(
                     .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
                 wait_workspace_ready(&mut ws, &ctx)?;
             }
+            Directive::WaitUsage => {
+                if !ws.wait_usage_settled(SESSION_COMPLETE_TIMEOUT) {
+                    return Err(CliError::Msg(
+                        "timed out waiting for space-usage scan to settle".into(),
+                    ));
+                }
+            }
             Directive::Wait => {
                 groups.wait(&mut ws)?;
                 wait_workspace_ready(&mut ws, &ctx)?;
@@ -7413,18 +7430,19 @@ pub fn run_workspace_with_queue(
             Directive::QueryWindow { pane } => {
                 let window = window_for_pane(&mut ws, &ctx, pane)?;
                 print!("{}", format_window_with_sizes(&window));
-                print!(
-                    "{}",
-                    json_record(
-                        "window",
-                        &serde_json::json!({
-                            "total": window.total,
-                            "offset": 0,
-                            "row_count": window.rows.len(),
-                            "complete": window.complete,
-                        }),
-                    )?
-                );
+                let mut meta = serde_json::json!({
+                    "total": window.total,
+                    "offset": 0,
+                    "row_count": window.rows.len(),
+                    "complete": window.complete,
+                });
+                if let Some(usage) = &window.usage {
+                    meta["usage"] = serde_json::to_value(usage).map_err(|error| {
+                        CliError::Msg(format!("encode space usage window: {error}"))
+                    })?;
+                }
+                print!("{}", json_record("window", &meta)?);
+                io::stdout().flush()?;
             }
             Directive::QueryPaneChrome { pane } => {
                 print!("{}", format_pane_chrome(&mut ws, &ctx, pane)?);
