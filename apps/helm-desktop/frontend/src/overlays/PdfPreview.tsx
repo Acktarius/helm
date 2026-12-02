@@ -2,6 +2,8 @@ import { batch, createEffect, createMemo, createSignal, For, onCleanup, onMount,
 import type { PdfPageSnapshot } from "../generated/api";
 import type { FilePreviewController } from "./filePreview";
 
+import { ReaderNavigation, StepButton } from "./ReaderNavigation";
+
 const PAGE_WIDTH = 960;
 const POLL_DELAY = 80;
 
@@ -23,6 +25,7 @@ export function PdfPreview(props: {
   controller: FilePreviewController;
   prefix: string;
   focusable?: boolean;
+  navigationSlot?: HTMLElement;
   fallback: (message: string | null) => void;
 }) {
   let scroller!: HTMLDivElement;
@@ -33,6 +36,7 @@ export function PdfPreview(props: {
   let disposed = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
+  const [draft, setDraft] = createSignal<string | null>(null);
   const [active, setActive] = createSignal(1);
   const [count, setCount] = createSignal(0);
   const [height, setHeight] = createSignal(1);
@@ -146,22 +150,30 @@ export function PdfPreview(props: {
 
   return <>
     <Show when={count() > 0}>
-      <div class="file-preview__toolbar" role="group" aria-label="PDF page navigation">
-        <button type="button" class="file-preview__button" disabled={active() <= 1}
-          onClick={() => jump(active() - 1)}>Previous page</button>
-        <span aria-live="polite">Page {active()} of {count()}</span>
-        <button type="button" class="file-preview__button" disabled={active() >= count()}
-          onClick={() => jump(active() + 1)}>Next page</button>
+      <ReaderNavigation slot={props.navigationSlot} label="PDF page navigation">
+        <StepButton label="Previous page" previous disabled={active() <= 1} action={() => jump(active() - 1)} />
         <form onSubmit={(event) => {
           event.preventDefault();
           const input = event.currentTarget.elements.namedItem("number") as HTMLInputElement;
           jump(input.valueAsNumber);
+          scroller.focus();
         }}>
-          <label> Page <input name="number" type="number" min="1" max={count()} step="1" required
-            class="file-preview__input file-preview__input--line" /></label>
-          <button type="submit" class="file-preview__button">Go</button>
+          <input name="number" aria-label="Page" title="Go to page (Enter)" type="number" min="1"
+            max={count()} required value={draft() ?? active()}
+            onFocus={(event) => { setDraft(event.currentTarget.value); event.currentTarget.select(); }}
+            onInput={(event) => setDraft(event.currentTarget.value)}
+            onBlur={() => setDraft(null)}
+            onKeyDown={(event) => {
+              if (event.key !== "Escape") return;
+              event.preventDefault();
+              event.stopPropagation();
+              scroller.focus();
+            }} />
+          <span aria-hidden="true"> / {count()}</span>
         </form>
-      </div>
+        <span class="reader-sr" aria-live="polite">Page {active()} of {count()}</span>
+        <StepButton label="Next page" disabled={active() >= count()} action={() => jump(active() + 1)} />
+      </ReaderNavigation>
     </Show>
     <div ref={scroller} class="file-preview__scroller file-preview__rich file-preview__pdf"
       data-testid={`${props.prefix}-scroller`} data-preview-body tabindex={props.focusable ? 0 : undefined}

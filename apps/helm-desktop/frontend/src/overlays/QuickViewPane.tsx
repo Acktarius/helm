@@ -1,15 +1,10 @@
-/**
- * Ctrl+Q quick-view — inactive-pane content (NOT a dialog), rendered
- * through the shared FilePreview surface (first-class-file-preview).
- *
- * Workspace chords stay live: this surface never registers suppress and
- * never joins the tab order — the mouse wheel scrolls it natively because
- * wheel events target the hovered element, while the keyboard keeps
- * driving the active pane. Cursor-follow reloads arrive as `revision`
- * bumps and collapse through the controller's trailing debounce, so a
- * held-arrow burst produces one clean reload per pause and a stale file's
- * window can never paint over a newer target (generation guard).
- */
+/** Ctrl+Q follows the active pane. Expanded reading keeps the same mounted
+ * preview and uses the dialog top layer to make the covered panes inert. */
+import { Glyph } from "./Glyph";
+import { claimsBrowserAccelerator } from "../keys/keyboardRoute";
+import { isMaximizeShortcut } from "./viewerChrome";
+import { formatBytes } from "../panel/format";
+import { richKind } from "./richPreview";
 import { displayPath } from "../nativePath";
 import { createEffect, createSignal, on, onCleanup, onMount, Show } from "solid-js";
 
@@ -20,7 +15,26 @@ import {
   createFilePreviewController,
   type FilePreviewController,
 } from "./filePreview";
-import { isQuickViewPreviewFocusTarget } from "./quickview";
+import { isQuickViewPreviewFocusTarget, isQuickViewSizeShortcut } from "./quickview";
+
+/** Find the visible paragraph or table row before a change in reading width. */
+function readingAnchor(scroller: HTMLElement | null) {
+  if (!scroller?.scrollTop) return;
+  const blocks = scroller.querySelector("article, .reader-table tbody")?.children;
+  if (!blocks?.length) return;
+  const top = scroller.getBoundingClientRect().top;
+  let first = 0;
+  let end = blocks.length;
+  while (first < end) {
+    const mid = Math.floor((first + end) / 2);
+    if (blocks[mid]!.getBoundingClientRect().bottom <= top) first = mid + 1;
+    else end = mid;
+  }
+  const block = blocks[first];
+  if (!block) return;
+  const rect = block.getBoundingClientRect();
+  return { block, fraction: (top - rect.top) / Math.max(1, rect.height) };
+}
 
 export interface QuickViewProps {
   /** Injected controller (tests). When omitted, builds a quick-view one. */
@@ -63,7 +77,73 @@ export function QuickView(props: QuickViewProps) {
   // on the root covers the scroller and any control that steals focus back
   // (search/goto inputs and buttons already focus themselves natively).
   const [focused, setFocused] = createSignal(false);
-  let rootRef: HTMLDivElement | undefined;
+  let rootRef!: HTMLDivElement;
+  let hostRef!: HTMLDivElement;
+  let dialogRef!: HTMLDialogElement;
+  const [expanded, setExpanded] = createSignal(false);
+  const path = () => displayPath(snap().path ?? snap().folder?.path ?? "");
+  const meta = () => {
+    const state = snap();
+    const kind = richKind(state.path, state.documentKind);
+    if (state.modeExplicit || (!kind && !state.documentKind)) return previewMetaLabel(state);
+    const type = kind === "markdown" ? "Markdown" : state.path?.split(".").pop()?.toUpperCase();
+    return [type, state.fileSize == null ? null : formatBytes(state.fileSize)].filter(Boolean).join(" · ");
+  };
+  function focusReader() {
+    (rootRef.querySelector<HTMLElement>("[data-preview-body]") ??
+      rootRef.querySelector<HTMLElement>("[data-testid=quick-view-expand]"))?.focus({ preventScroll: true });
+  }
+  function toggleExpanded() {
+    // Moving a live node between parents resets its scroll offset in WebView2.
+    // Restore it before the PDF ResizeObserver scales it to the new page height.
+    const scroller = rootRef.querySelector<HTMLElement>("[data-preview-body]");
+    const top = scroller?.scrollTop ?? 0;
+    const left = scroller?.scrollLeft ?? 0;
+    const anchor = readingAnchor(scroller);
+    if (expanded()) {
+      dialogRef.close();
+      hostRef.append(rootRef);
+      setExpanded(false);
+      props.onBarClosed?.();
+    } else {
+      dialogRef.append(rootRef);
+      dialogRef.showModal();
+      setExpanded(true);
+      focusReader();
+    }
+    if (scroller && anchor) {
+      const rect = anchor.block.getBoundingClientRect();
+      scroller.scrollTo(left, scroller.scrollTop + rect.top - scroller.getBoundingClientRect().top +
+        rect.height * anchor.fraction);
+    } else {
+      scroller?.scrollTo(left, top);
+    }
+  }
+  function readerKey(event: KeyboardEvent) {
+    if ((isMaximizeShortcut(event) && !event.shiftKey) || isQuickViewSizeShortcut(event) ||
+        (expanded() && event.key === "Escape")) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) toggleExpanded();
+      return;
+    }
+    if (!expanded()) return;
+    if (event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey && event.key.toLowerCase() === "q") {
+      toggleExpanded();
+      return; // Let the normal Ctrl+Q command close Quick View.
+    }
+    // The covered file panes must never receive file-operation chords.
+    event.stopPropagation();
+    if (claimsBrowserAccelerator(event)) event.preventDefault();
+    if (event.ctrlKey && !event.altKey && !event.metaKey) {
+      const key = event.key.toLowerCase();
+      if (key === "g" || key === "f" && event.shiftKey) {
+        event.preventDefault();
+        if (key === "g") void controller.openGoto();
+        else void controller.openSearch();
+      }
+    }
+  }
 
   /** Click anywhere in the pane focuses the preview scroller — unless the
    *  click already natively focused something inside (a search/goto
@@ -114,35 +194,42 @@ export function QuickView(props: QuickViewProps) {
   });
 
   return (
-    <div
-      class="quick-view"
-      classList={{ "quick-view--focused": focused() }}
-      data-testid="quick-view"
-      aria-label="Quick view"
-      ref={rootRef}
-      onClick={focusPreviewOnClick}
-      onFocusIn={(event) => setFocused(isQuickViewPreviewFocusTarget(event.target))}
-      onFocusOut={(event) =>
-        setFocused(isQuickViewPreviewFocusTarget(event.relatedTarget))
-      }
-    >
-      <header class="quick-view__header">
-        <p class="quick-view__meta" data-testid="quick-view-meta">
-          <span data-testid="quick-view-path">{displayPath(snap().path ?? snap().folder?.path ?? "—")}</span>
-          <Show when={previewMetaLabel(snap()) !== ""}>
-            {" · "}
-            <span data-testid="quick-view-stats">{previewMetaLabel(snap())}</span>
-          </Show>
-        </p>
-      </header>
-      <div class="quick-view__body">
-        <FilePreview
-          controller={controller}
-          testIdPrefix="quick-view"
-          focusable
-          richEnabled
-          onBarClosed={props.onBarClosed}
-        />
+    <div class="quick-view-host" ref={hostRef}>
+      <dialog ref={dialogRef} class="quick-view-window" aria-label="Expanded Quick View"
+        onCancel={(event) => { event.preventDefault(); toggleExpanded(); }} />
+      <div role="region" onKeyDown={readerKey} class="quick-view"
+        classList={{ "quick-view--focused": focused() }}
+        data-testid="quick-view"
+        aria-label="Quick view"
+        ref={rootRef}
+        onClick={focusPreviewOnClick}
+        onFocusIn={(event) => setFocused(isQuickViewPreviewFocusTarget(event.target))}
+        onFocusOut={(event) =>
+          setFocused(isQuickViewPreviewFocusTarget(event.relatedTarget))
+        }
+      >
+        <header class="quick-view__header">
+          <p class="quick-view__meta" data-testid="quick-view-meta">
+            <span data-testid="quick-view-path" title={path()}>{path().split(/[\\/]/).at(-1) || path() || "—"}</span>
+            <Show when={meta()}>{(label) => <span data-testid="quick-view-stats">{label()}</span>}</Show>
+          </p>
+        </header>
+        <div class="quick-view__body">
+          <FilePreview
+            controller={controller}
+            testIdPrefix="quick-view"
+            focusable
+            richEnabled
+            onBarClosed={() => expanded() ? focusReader() : props.onBarClosed?.()}
+            sizeControl={<button type="button" class="viewer-overlay__icon-btn"
+              data-testid="quick-view-expand" aria-pressed={expanded()}
+              aria-label={expanded() ? "Restore split view" : "Expand Quick View"}
+              title={expanded() ? "Restore split view (Esc)" : "Expand Quick View (Ctrl+Shift+Q)"}
+              aria-keyshortcuts="Control+Shift+Q Alt+Enter" onClick={(event) => { event.stopPropagation(); toggleExpanded(); }}>
+              <Glyph name={expanded() ? "cornersIn" : "cornersOut"} class="reader-glyph" />
+            </button>}
+          />
+        </div>
       </div>
     </div>
   );

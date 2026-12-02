@@ -2,8 +2,9 @@ import { createEffect, createSignal, For, onCleanup, Show, type JSX } from "soli
 import { Dynamic } from "solid-js/web";
 import type { MarkdownNode, TableWindow } from "../generated/api";
 import type { FilePreviewController } from "./filePreview";
+import { ReaderNavigation, StepButton } from "./ReaderNavigation";
 import { PdfPreview } from "./PdfPreview";
-import { readRichTable, TABLE_COLUMNS, type RichKind } from "./richPreview";
+import { readRichTable, TABLE_COLUMNS, TABLE_ROWS, type RichKind } from "./richPreview";
 
 function Markdown({ node }: { node: MarkdownNode }): JSX.Element {
   const children = () => <For each={node.children ?? []}>{(child) => <Markdown node={child} />}</For>;
@@ -15,7 +16,10 @@ function Markdown({ node }: { node: MarkdownNode }): JSX.Element {
       ? <ul>{children()}</ul>
       : <ol start={node.start}>{children()}</ol>;
     case "list-item": return <li>{children()}</li>;
-    case "code-block": return <pre><code>{children()}</code></pre>;
+    case "code-block": return <figure class="reader-code">
+      <Show when={node.language}>{(language) => <figcaption>{language()}</figcaption>}</Show>
+      <pre><code>{children()}</code></pre>
+    </figure>;
     case "table": {
       const [head, ...rows] = node.children ?? [];
       const header = head?.kind === "table-head";
@@ -53,13 +57,14 @@ interface RichPreviewProps {
   controller: FilePreviewController;
   prefix: string;
   focusable?: boolean;
+  navigationSlot?: HTMLElement;
   fallback: (message: string | null) => void;
 }
 
 export function RichPreview(props: RichPreviewProps) {
   if (props.kind === "pdf") {
     return <Show when={props.path} keyed>{(_path) => <PdfPreview controller={props.controller}
-      prefix={props.prefix} focusable={props.focusable} fallback={props.fallback} />}</Show>;
+      prefix={props.prefix} navigationSlot={props.navigationSlot} focusable={props.focusable} fallback={props.fallback} />}</Show>;
   }
   return <TextDocumentPreview {...props} />;
 }
@@ -113,20 +118,25 @@ function TextDocumentPreview(props: RichPreviewProps) {
 
   return <>
     <Show when={props.kind === "table" && rows()}>
-      {(table) => <div class="file-preview__toolbar" role="group" aria-label="Table navigation">
-        <button type="button" class="file-preview__button" disabled={pending() || table().row_offset === 0}
-          onClick={() => setTablePosition({ row: Math.max(0, table().row_offset - 64), col: table().column_offset })}>Previous rows</button>
-        <button type="button" class="file-preview__button" disabled={pending() || table().exhausted}
-          onClick={() => setTablePosition({ row: table().row_offset + table().rows.length, col: table().column_offset })}>Next rows</button>
-        <button type="button" class="file-preview__button" disabled={pending() || table().column_offset === 0}
-          onClick={() => setTablePosition({ row: table().row_offset, col: Math.max(0, table().column_offset - TABLE_COLUMNS) })}>Previous columns</button>
-        <button type="button" class="file-preview__button" disabled={pending() || table().column_offset + TABLE_COLUMNS >= table().total_columns}
-          onClick={() => setTablePosition({ row: table().row_offset, col: table().column_offset + TABLE_COLUMNS })}>Next columns</button>
-        <form onSubmit={goToRow}>
-          <label> Row <input name="number" type="number" min="1" step="1" required class="file-preview__input file-preview__input--line" /></label>
-          <button type="submit" class="file-preview__button">Go</button>
-        </form>
-      </div>}
+      {(table) => <ReaderNavigation label="Table navigation" slot={props.navigationSlot}>
+        <div class="reader-navigation__axis">
+          <StepButton label="Previous rows" previous disabled={pending() || table().row_offset === 0}
+            action={() => setTablePosition({ row: Math.max(0, table().row_offset - TABLE_ROWS), col: table().column_offset })} />
+          <form onSubmit={goToRow}><label>Row <input aria-label="Row" title="Go to row (Enter)" name="number"
+            type="number" min="1" step="1" required value={table().row_offset + 1}
+            onFocus={(event) => event.currentTarget.select()}
+            onBlur={(event) => { event.currentTarget.value = String(table().row_offset + 1); }} /></label></form>
+          <StepButton label="Next rows" disabled={pending() || table().exhausted}
+            action={() => setTablePosition({ row: table().row_offset + table().rows.length, col: table().column_offset })} />
+        </div>
+        <div class="reader-navigation__axis">
+          <StepButton label="Previous columns" previous disabled={pending() || table().column_offset === 0}
+            action={() => setTablePosition({ row: table().row_offset, col: Math.max(0, table().column_offset - TABLE_COLUMNS) })} />
+          <span>Cols {table().column_offset + 1}–{Math.min(table().column_offset + TABLE_COLUMNS, table().total_columns)}</span>
+          <StepButton label="Next columns" disabled={pending() || table().column_offset + TABLE_COLUMNS >= table().total_columns}
+            action={() => setTablePosition({ row: table().row_offset, col: table().column_offset + TABLE_COLUMNS })} />
+        </div>
+      </ReaderNavigation>}
     </Show>
     <div class="file-preview__scroller file-preview__rich" data-testid={`${props.prefix}-scroller`}
       data-preview-body tabindex={props.focusable ? 0 : undefined} aria-busy={pending()}>
@@ -136,9 +146,18 @@ function TextDocumentPreview(props: RichPreviewProps) {
       </Show>
       <Show when={rows()?.rows.length === 0}><p>No rows in this window.</p></Show>
       <Show when={rows()}>
-        {(table) => <table data-testid={`${props.prefix}-table`}>
-          <Show when={table().header}>{(header) => <thead><tr><For each={header()}>{(cell) => <th>{cell}</th>}</For></tr></thead>}</Show>
-          <tbody><For each={table().rows}>{(row) => <tr><For each={row}>{(cell) => <td>{cell}</td>}</For></tr>}</For></tbody>
+        {(table) => <table class="reader-table" data-testid={`${props.prefix}-table`}>
+          <thead><tr>
+            <th class="reader-table__index" scope="col" aria-label="Row number">#</th>
+            <For each={table().header ?? Array.from(
+              { length: Math.min(TABLE_COLUMNS, Math.max(0, table().total_columns - table().column_offset)) },
+              (_, i) => `Column ${table().column_offset + i + 1}`,
+            )}>{(cell) => <th scope="col">{cell}</th>}</For>
+          </tr></thead>
+          <tbody><For each={table().rows}>{(row, index) => <tr>
+            <th class="reader-table__index" scope="row">{table().row_offset + index() + 1}</th>
+            <For each={row}>{(cell) => <td classList={{ "reader-table__number": /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(cell) }}>{cell}</td>}</For>
+          </tr>}</For></tbody>
         </table>}
       </Show>
     </div>

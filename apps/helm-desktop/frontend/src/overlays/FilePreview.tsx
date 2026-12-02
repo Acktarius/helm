@@ -12,7 +12,7 @@
  * but grow naturally, so deep-scroll geometry is approximate. Whole-file
  * scrollbar precision belongs to the default unwrapped mode.
  */
-import { createEffect, createSignal, For, Index, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createSignal, For, Index, onCleanup, onMount, Show, type JSX } from "solid-js";
 
 import type { QuickViewFolderSummary, ViewImageInfo } from "../generated/api";
 import { RichPreview } from "./DocumentPreview";
@@ -35,6 +35,7 @@ export interface FilePreviewProps {
   /** Modal surface joins the tab order (keyboard scrolling); pane does not. */
   focusable?: boolean;
   richEnabled?: boolean;
+  sizeControl?: JSX.Element;
   /** Called after the inline bar closes so its owner can restore surface focus. */
   onBarClosed?: () => void;
 }
@@ -102,6 +103,7 @@ export function FilePreview(props: FilePreviewProps) {
   const [tick, setTick] = createSignal(0);
   const [gotoError, setGotoError] = createSignal<string | null>(null);
   const [richFallback, setRichFallback] = createSignal<string | null>(null);
+  let navigationSlot: HTMLDivElement | undefined;
   let scroller: HTMLDivElement | undefined;
   let searchInput: HTMLInputElement | undefined;
   let gotoInput: HTMLInputElement | undefined;
@@ -135,7 +137,7 @@ export function FilePreview(props: FilePreviewProps) {
   });
 
   function previewModeKey(event: KeyboardEvent) {
-    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || !richDocument()) return;
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || (!richDocument() && props.controller.source !== "quick-view")) return;
     if (!(event.target instanceof HTMLElement) || !event.target.hasAttribute("data-preview-body")) return;
     const modes = { a: "auto", h: "hex", t: "text" } as const;
     if (!(event.key === "a" || event.key === "h" || event.key === "t")) return;
@@ -220,11 +222,23 @@ export function FilePreview(props: FilePreviewProps) {
 
   return (
     <div class="file-preview" onKeyDown={previewModeKey} data-testid={`${props.testIdPrefix}-preview`}>
-      <Show when={richDocument() && props.controller.source === "quick-view" && !snap().loading}>
-        <div class="file-preview__toolbar" role="group" aria-label="Quick view mode">
-          <button type="button" class="file-preview__button" onClick={() => void props.controller.requestMode("auto")}>Preview</button>
-          <button type="button" class="file-preview__button" onClick={() => void props.controller.requestMode("text")}>Text</button>
-          <button type="button" class="file-preview__button" onClick={() => void props.controller.requestMode("hex")}>Hex</button>
+      <Show when={props.controller.source === "quick-view"}>
+        <div class="reader-toolbar">
+          <Show when={snap().path && !snap().missing}>
+            <div class="viewer-overlay__segmented" role="group" aria-label="Quick view mode">
+              <For each={["auto", "text", "hex"] as const}>{(mode) => {
+                const selected = () => snap().modeExplicit ? snap().mode === mode : mode === "auto";
+                const label = { auto: "Preview", text: "Text", hex: "Hex" }[mode];
+                return <button type="button" class="viewer-overlay__segment"
+                  classList={{ "viewer-overlay__segment--active": selected() }}
+                  aria-pressed={selected()} disabled={snap().loading}
+                  title={label + " (" + mode[0]!.toUpperCase() + ")"}
+                  onClick={() => void props.controller.requestMode(mode)}>{label}</button>;
+              }}</For>
+            </div>
+          </Show>
+          <div class="reader-toolbar__navigation" ref={navigationSlot} />
+          {props.sizeControl}
         </div>
       </Show>
       <Show when={snap().barMode === "search"}>
@@ -434,7 +448,7 @@ export function FilePreview(props: FilePreviewProps) {
 
       <Show when={rich()} keyed>
         {(kind) => <RichPreview kind={kind} path={snap().path} controller={props.controller} prefix={props.testIdPrefix}
-          focusable={props.focusable} fallback={setRichFallback} />}
+          navigationSlot={navigationSlot} focusable={props.focusable} fallback={setRichFallback} />}
       </Show>
       <Show when={richFallback()}>{(message) => <p class="file-preview__status" role="status">{message()}</p>}</Show>
       <Show when={documentCard()}>

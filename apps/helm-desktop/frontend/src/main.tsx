@@ -5366,7 +5366,7 @@ function App(props: AppProps) {
     settingsOpen: settingsOpen(),
     settingsMenuOpen: settingsMenuOpen(),
     helpHandoffActive: helpHandoffOpen(),
-    viewerOpen: viewerOpen(),
+    viewerOpen: viewerOpen() || (quickViewEnabled() && document.querySelector(".quick-view-window[open]") != null),
     comparisonOpen: comparisonOpen() != null,
     findOpen: findOpen(),
     multiRenameOpen: multiRenameOpen(),
@@ -5432,10 +5432,9 @@ function App(props: AppProps) {
       confirmationReason: () => resolver.lastConfirmationReason,
       allowEditableTarget: (keyEvent) =>
         quickViewEnabled() && isQuickViewEditableShortcut(keyEvent),
-      routeLocalShortcut: (keyEvent) =>
-        quickViewEnabled() &&
-        quickViewController != null &&
-        routeQuickViewLocalShortcut(keyEvent, () => quickViewController?.openGoto()),
+      routeLocalShortcut: (keyEvent) => quickViewEnabled() && quickViewController != null &&
+        routeQuickViewLocalShortcut(keyEvent, () => quickViewController?.openGoto(), () =>
+          document.querySelector<HTMLButtonElement>('[data-testid="quick-view-expand"]')?.click()),
       isQuickViewPreviewFocused: (keyEvent) => isQuickViewPreviewFocusTarget(keyEvent.target),
       restoreQuickViewFocus: () => focusPaneRows(resolveActiveSide()),
       setPending,

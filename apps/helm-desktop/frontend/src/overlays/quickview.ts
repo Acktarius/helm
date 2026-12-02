@@ -72,6 +72,13 @@ export function isQuickViewPreviewFocusTarget(target: unknown): boolean {
   return element.closest('[data-testid="quick-view-scroller"]') !== null;
 }
 
+export function isQuickViewSizeShortcut(event: {
+  key: string; ctrlKey?: boolean; shiftKey?: boolean; altKey?: boolean; metaKey?: boolean;
+}): boolean {
+  return !!event.ctrlKey && !!event.shiftKey && !event.altKey && !event.metaKey &&
+    event.key.toLowerCase() === "q";
+}
+
 /** Ctrl+G is quick-view-local; search chords must still resolve through core. */
 export function routeQuickViewLocalShortcut(
   event: {
@@ -83,7 +90,13 @@ export function routeQuickViewLocalShortcut(
     preventDefault: () => void;
   },
   openGoto: () => void,
+  toggleSize?: () => void,
 ): boolean {
+  if (toggleSize && isQuickViewSizeShortcut(event)) {
+    event.preventDefault();
+    toggleSize();
+    return true;
+  }
   if (
     event.ctrlKey &&
     !event.shiftKey &&

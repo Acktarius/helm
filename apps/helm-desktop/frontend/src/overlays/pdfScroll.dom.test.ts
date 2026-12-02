@@ -84,7 +84,7 @@ it("keeps a failed page in its slot and lets the reader continue to the next pag
   }), host);
   try {
     await vi.waitFor(() => expect(failedReads).toHaveBeenCalledOnce());
-    const next = Array.from(host.querySelectorAll("button")).find((b) => b.textContent === "Next page")!;
+    const next = Array.from(host.querySelectorAll("button")).find((b) => b.getAttribute("aria-label") === "Next page")!;
     next.click();
     expect(host.textContent).toContain("Page 2 of 3");
     expect(fallback).not.toHaveBeenCalled();

@@ -1,0 +1,18 @@
+{
+  "platform": "Windows WebView2",
+  "nativeFixture": "apps/helm-desktop/frontend/e2e/viewer-rich-webview2.mjs",
+  "outcome": "Passed",
+  "verified": [
+    "F3 and Quick View render Markdown, delimited tables and PDF pages.",
+    "Enter jumps to a PDF page or table row. Column navigation and bounded PDF scrolling work.",
+    "Expanding and restoring preserve the visible Markdown section, table row and PDF page. File-list focus returns after restore.",
+    "Preview, Text, Hex and expand controls are available across file formats."
+  ],
+  "formatChecks": "Inspected native previews for both Markdown suffixes, CSV, TSV, PDF, all 21 source highlighting suffixes, all 10 document-card suffixes, PNG, GIF, JPEG and WebP, plain text and extensionless binary.",
+  "captures": [
+    "markdown.png",
+    "csv.png",
+    "csv-daylight.png"
+  ],
+  "headless": "Desktop presentation uses the existing core and CLI contracts."
+}

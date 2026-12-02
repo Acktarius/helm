@@ -42,7 +42,8 @@ function scrollingPdf(pageCount, pageBoxes = []) {
 await writeFile(join(root, "rich.md"),
   "# Rendered fixture\n\n**NEEDLE 42**\n\nNEEDLE 81\n\n"
   + "<script>alert(1)</script>\n\n"
-  + "![Image alt text](https://preview.invalid/image.png)\n");
+  + "![Image alt text](https://preview.invalid/image.png)\n"
+  + Array.from({ length: 40 }, (_, i) => `\n## Section ${i + 1}\n\n${"Reading text. ".repeat(20)}\n`).join(""));
 const header = Array.from({ length: 12 }, (_, i) => `Field${i + 1}`).join(",");
 const record = ["row", ...Array.from({ length: 11 }, (_, i) => `cell${i + 2}-1234567890`)];
 await writeFile(join(root, "rich.csv"), `${header}\n${(record.join(",") + "\n").repeat(19999)}final,${record.slice(1).join(",")}\n`);
@@ -54,6 +55,12 @@ await writeFile(join(root, "scroll.pdf"), scrollingPdf(9));
 // The narrow second page falls below one output pixel at the renderer's width cap.
 await writeFile(join(root, "partial.pdf"), scrollingPdf(3, ["120 100", "4800 1", "120 100"]));
 await writeFile(join(root, "retarget.txt"), "New quick view target\n");
+await writeFile(join(root, "aliases.MARKDOWN"), "# Markdown alias\n");
+await writeFile(join(root, "aliases.TSV"), "Field\tAmount\nFirst\t123\nSecond\t456\n");
+await writeFile(join(root, "sample.json"), '{"count": 42}');
+await writeFile(join(root, "book.epub"), Buffer.from([0x50, 0x4b, 0, 0]));
+await writeFile(join(root, "binary"), Buffer.from([0, 1, 2, 255]));
+await writeFile(join(root, "image.gif"), Buffer.from("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==", "base64"));
 const listener = createServer();
 await new Promise((done, reject) => listener.once("error", reject).listen(0, "127.0.0.1", done));
 const { port } = listener.address();
@@ -105,7 +112,9 @@ try {
   const blue = [0, 0, 255, 255];
   async function expectPdfPage(prefix, number, total) {
     const area = pdfArea(prefix);
-    await expect(area.getByText(`Page ${number} of ${total}`, { exact: true })).toBeVisible();
+    const navigation = area.getByRole("group", { name: "PDF page navigation" });
+    await expect(navigation.getByRole("spinbutton", { name: "Page" })).toHaveValue(String(number));
+    await expect(navigation).toContainText(`/ ${total}`);
     await expect(pdfCanvas(prefix, number)).toBeInViewport();
     await expect.poll(() => center(prefix, number)).toEqual(number % 2 === 1 ? red : blue);
     const nearby = number === 1 || number === total ? 2 : 3;
@@ -124,7 +133,7 @@ try {
     await page.mouse.wheel(0, -height * 4);
     await expectPdfPage(prefix, 2, 9);
     await nav.getByRole("spinbutton", { name: "Page" }).fill("9");
-    await nav.getByRole("button", { name: "Go" }).click();
+    await nav.getByRole("spinbutton", { name: "Page" }).press("Enter");
     await expectPdfPage(prefix, 9, 9);
     await nav.getByRole("button", { name: "Previous page" }).click();
     await expectPdfPage(prefix, 8, 9);
@@ -159,7 +168,8 @@ try {
   await open("rich.csv");
   await expect(page.getByTestId("viewer-table").getByText("Field1", { exact: true })).toBeVisible();
   await page.locator('[aria-label="Table navigation"] input').fill("20000");
-  await page.locator('[aria-label="Table navigation"]').getByRole("button", { name: "Go" }).click();
+  await page.getByRole("spinbutton", { name: "Row" }).press("Enter");
+  await expect(page.getByTestId("viewer-table").getByRole("rowheader", { name: "20000", exact: true })).toBeVisible();
   await expect(page.getByTestId("viewer-table").getByText("final", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Next columns" }).click();
   await expect(page.getByTestId("viewer-table").getByText("Field9", { exact: true })).toBeVisible();
@@ -204,17 +214,67 @@ try {
   await select("rich.md");
   await page.keyboard.press("Control+q");
   await expect(page.getByTestId("quick-view-markdown").getByText("Rendered fixture")).toBeVisible();
+  const heading = page.getByTestId("quick-view-markdown").getByRole("heading", { name: "Section 18", exact: true });
+  await heading.evaluate(el => el.scrollIntoView({ block: "start" }));
+  const relativeTop = () => heading.evaluate(el =>
+    el.getBoundingClientRect().top - el.closest("[data-preview-body]").getBoundingClientRect().top);
+  const originalTop = await relativeTop();
+  await page.getByTestId("quick-view-expand").click();
+  await expect.poll(async () => Math.abs(await relativeTop() - originalTop)).toBeLessThan(3);
+  await page.keyboard.press("Escape");
+  await expect.poll(async () => Math.abs(await relativeTop() - originalTop)).toBeLessThan(3);
+  await select("rich.csv");
+  const table = page.getByTestId("quick-view-table");
+  await expect(table.getByRole("columnheader", { name: "Field1", exact: true })).toBeVisible();
+  await table.getByRole("rowheader", { name: "35", exact: true }).evaluate(el => el.scrollIntoView({ block: "center" }));
+  await page.getByTestId("quick-view-expand").click();
+  await expect(table.getByRole("rowheader", { name: "35", exact: true })).toBeInViewport();
+  await page.keyboard.press("Escape");
+  await expect(table.getByRole("rowheader", { name: "35", exact: true })).toBeInViewport();
+  await select("rich.md");
+  await expect(page.getByTestId("quick-view-markdown")).toBeVisible();
   await page.getByRole("group", { name: "Quick view mode" }).getByRole("button", { name: "Text" }).click();
   await expect(page.getByTestId("quick-view-scroller")).toContainText("# Rendered fixture");
   await page.keyboard.press("Control+Shift+f");
   await expect(page.getByTestId("quick-view-search-regex")).toBeVisible();
   await select("scroll.pdf");
   await exercisePdfScroll("quick-view");
+  const quick = page.getByTestId("quick-view");
+  const expandedReader = page.getByRole("dialog", { name: "Expanded Quick View" });
+  const body = page.getByTestId("quick-view-scroller");
+  const sameBody = await body.elementHandle();
+  await page.getByTestId("quick-view-expand").click();
+  await expect(expandedReader).toBeVisible();
+  expect(await expandedReader.evaluate(el => el.matches(":modal") && el.clientWidth >= innerWidth - 2)).toBe(true);
+  await expectPdfPage("quick-view", 8, 9);
+  await body.press("F8");
+  await body.press("Escape");
+  await expect(expandedReader).toBeHidden();
+  await expect(page.getByTestId("pane-left-rows")).toBeFocused();
+  expect(await body.evaluate((el, original) => el === original, sameBody)).toBe(true);
+  await expectPdfPage("quick-view", 8, 9);
+  await page.keyboard.press("Control+Shift+q");
+  await expect(expandedReader).toBeVisible();
+  await page.getByTestId("quick-view-expand").click();
+  await expect(expandedReader).toBeHidden();
+  await expect(page.getByTestId("pane-left-rows")).toBeFocused();
   await select("rich.pdf");
   await expectPdfPage("quick-view", 1, 2);
   await select("retarget.txt");
   await expect(page.getByTestId("quick-view-scroller")).toContainText("New quick view target");
   await expect(page.getByTestId("quick-view").locator("canvas")).toHaveCount(0);
+  await quick.getByRole("button", { name: "Close search" }).click();
+  for (const [file, bodyId] of [
+    ["aliases.MARKDOWN", "quick-view-markdown"], ["aliases.TSV", "quick-view-table"],
+    ["sample.json", "quick-view-line-0"], ["book.epub", "quick-view-document-card"],
+    ["binary", "quick-view-hex-0"], ["image.gif", "quick-view-image"],
+  ]) {
+    await select(file);
+    await expect(page.getByTestId("quick-view-path")).toHaveText(file);
+    await expect(page.getByTestId(bodyId)).toBeVisible();
+    await expect(quick.getByRole("button", { name: "Preview", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByTestId("quick-view-expand")).toBeVisible();
+  }
   expect(network.some((url) => url.startsWith("https://preview.invalid"))).toBe(false);
   console.log("Windows WebView2 viewer product checks passed");
 } finally {

@@ -1601,12 +1601,26 @@ to cancel active comparison work.
   **Shift+Enter** move through matches. Invalid or oversized patterns are
   reported before the search starts. **Ctrl+G** jumps to a one-based line.
 - **Ctrl+Q** opens Quick View in the inactive pane and follows the cursor.
-  It has the same desktop previews and **Text** and **Hex** controls.
+  **Ctrl+Shift+Q** or the expand icon fills the Helm window with the current
+  preview. **Alt+Enter** also toggles its size while the preview has focus.
+  **Esc** returns to the split with the same file and mode. An active search
+  field takes the first Esc. To jump in a PDF or table, edit **Page** or **Row**
+  and press **Enter**.
   With the preview body focused, press **T** for Text, **H** for Hex, or
   **A** to return to the preview. **Ctrl+Shift+F** opens its search and
   **Ctrl+G** jumps to a line. **Ctrl+F** still focuses the active pane filter.
   Moving the cursor preserves the search draft and cancels the previous
   file's search and PDF preview.
+
+  | Desktop Preview | Files |
+  | --- | --- |
+  | Formatted document | Markdown (`.md`, `.markdown`) and PDF (`.pdf`) |
+  | Table | `.csv` and `.tsv`, with row and column navigation |
+  | Image or image metadata | PNG, JPEG, GIF and WebP, detected from the file contents |
+  | Document information | `.doc`, `.docx`, `.xls`, `.xlsx`, `.ppt`, `.pptx`, `.odt`, `.ods`, `.odp` and `.epub` |
+  | Text with syntax highlighting | Rust, Python, JavaScript, TypeScript, JSON, TOML, C/C++ (`.c`, `.h`, `.cpp`, `.hpp`), Go, Java, Ruby, shell (`.sh`), YAML (`.yaml`, `.yml`), HTML (`.htm`, `.html`), CSS, XML, SQL and Markdown source |
+  | Other files and extensionless files | Automatically detected text or hex |
+
 - The terminal viewer also renders Markdown and shows a window of CSV or TSV
   cells. In F3, use **Up** and **Down** or **Page Up** and **Page Down** to
   move through the document. In a table, **Left** and **Right** move between

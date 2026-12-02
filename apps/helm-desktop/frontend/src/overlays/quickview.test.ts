@@ -61,6 +61,14 @@ describe("viewer_search_shortcuts", () => {
     expect(opened).toEqual(["goto"]);
   });
 
+  it("claims Ctrl+Shift+Q for the mounted reader", () => {
+    const chord = event("Q", { ctrlKey: true, shiftKey: true });
+    let expanded = false;
+    expect(routeQuickViewLocalShortcut(chord.value, () => {}, () => { expanded = true; })).toBe(true);
+    expect(expanded).toBe(true);
+    expect(chord.prevented()).toBe(1);
+  });
+
   it("allows only Quick View's search input to hand Ctrl+G to the local route", () => {
     const target = (testId: string) => ({
       getAttribute: (name: string) => (name === "data-testid" ? testId : null),
@@ -115,7 +123,7 @@ describe("viewer_search_shortcuts", () => {
 
   it("offers quick-view Ctrl+G through the guarded global keyboard route", () => {
     expect(compact(mainSource)).toContain(
-      "routeLocalShortcut:(keyEvent)=>quickViewEnabled()&&quickViewController!=null&&routeQuickViewLocalShortcut(keyEvent,()=>quickViewController?.openGoto())",
+      "routeLocalShortcut:(keyEvent)=>quickViewEnabled()&&quickViewController!=null&&routeQuickViewLocalShortcut(keyEvent,()=>quickViewController?.openGoto(),",
     );
     expect(compact(mainSource)).not.toContain(
       "asyncfunctiononKeyDown(event:KeyboardEvent){if(quickViewEnabled()",
@@ -132,9 +140,7 @@ describe("quick-view shell guarantees (source pins)", () => {
   const pane = paneSource;
   const main = mainSource;
 
-  it("is inactive-pane content, never a modal: no dialog, no chord suppression", () => {
-    expect(pane).not.toContain("<dialog");
-    expect(pane).not.toContain("showModal");
+  it("keeps split Quick View outside the shell's modal suppression set", () => {
     // No suppression wiring — prose may mention the word; imports may not.
     expect(pane).not.toContain('from "./suppress"');
     expect(pane).not.toContain("shouldSuppressChords");
