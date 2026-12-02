@@ -131,13 +131,15 @@ pub(crate) struct BeginDirOutcome {
     pub(crate) completed_for_listings: Vec<CompletedDir>,
 }
 
-/// A directory that just reached fresh [`UsageState::Done`], ready for batched
-/// `DirectorySizeHandle::apply_many` on its parent's open listing(s).
+/// A directory that reached a finished or approximate total (`Done`, `Stale`,
+/// or `Incomplete`), ready for batched `DirectorySizeHandle::apply_many_with_precision`
+/// on its parent's open listing(s). `exact == true` only for fresh `Done`.
 #[derive(Debug, Clone)]
 pub(crate) struct CompletedDir {
     pub(crate) parent: DirId,
     pub(crate) name: VfsName,
     pub(crate) bytes: u64,
+    pub(crate) exact: bool,
 }
 
 /// Effects of applying a folder-watch batch to [`UsageTree`].
@@ -525,9 +527,13 @@ impl UsageTree {
         Some(path)
     }
 
-    /// Return `(name, total_bytes)` for every direct non-deleted child of `id`
-    /// currently in fresh [`UsageState::Done`].
-    pub(crate) fn done_children_of(&self, id: DirId) -> Vec<(VfsName, u64)> {
+    /// Return `(name, total_bytes, precision)` for every direct non-deleted child
+    /// of `id` that has a finished or approximate total (`Done` -> `Exact`;
+    /// `Stale` or `Incomplete` -> `Approximate`).
+    pub(crate) fn sized_children_of(
+        &self,
+        id: DirId,
+    ) -> Vec<(VfsName, u64, crate::listing::DirSizePrecision)> {
         let Some(rec) = self.record(id) else {
             return Vec::new();
         };
@@ -541,10 +547,22 @@ impl UsageTree {
         };
         let mut out = Vec::new();
         for child in slice {
-            if !child.is_deleted() && child.state == UsageState::Done {
-                let bytes = self.raw_name_bytes(child);
-                out.push((decode_name(child.is_wide_name(), bytes), child.total_bytes));
+            if child.is_deleted() {
+                continue;
             }
+            let precision = match child.state {
+                UsageState::Done => crate::listing::DirSizePrecision::Exact,
+                UsageState::Stale | UsageState::Incomplete => {
+                    crate::listing::DirSizePrecision::Approximate
+                }
+                UsageState::Queued | UsageState::Scanning | UsageState::Excluded => continue,
+            };
+            let bytes = self.raw_name_bytes(child);
+            out.push((
+                decode_name(child.is_wide_name(), bytes),
+                child.total_bytes,
+                precision,
+            ));
         }
         out
     }
@@ -762,35 +780,58 @@ impl UsageTree {
     }
 
     /// Mark `start` and every ancestor up to `ROOT_DIR` as [`UsageState::Stale`]
-    /// at `self.current_generation`. Returns `(parent_id, child_name)` pairs for
-    /// every marked non-root node so open parent listings can clear
-    /// `dir_size_computed`.
-    pub(crate) fn mark_stale_branch(&mut self, start: DirId) -> Vec<(DirId, VfsName)> {
+    /// at `self.current_generation`.
+    ///
+    /// Returns `(demoted_totals, cleared_computed)`:
+    /// - Nodes that already carried a scanned total (`Done`, `Stale`, `Incomplete`)
+    ///   are returned in `demoted_totals` with `exact: false`, so open parent
+    ///   listings flip `dir_size_computed` to `false` while keeping their
+    ///   approximate byte count for `SortKey::Size`.
+    /// - Nodes without a scanned total (`Queued`, `Scanning`, `Excluded`) are
+    ///   returned in `cleared_computed`.
+    pub(crate) fn mark_stale_branch(
+        &mut self,
+        start: DirId,
+    ) -> (Vec<CompletedDir>, Vec<(DirId, VfsName)>) {
         let gen = self.current_generation;
+        let mut demoted = Vec::new();
         let mut invalidated = Vec::new();
         let mut cur = start;
         loop {
-            let parent = {
+            let (parent, old_state, total_bytes) = {
                 let Some(rec) = self.dirs.get_mut(cur as usize) else {
                     break;
                 };
                 if rec.is_deleted() {
                     break;
                 }
+                let old_state = rec.state;
                 rec.stale_at_gen = rec.stale_at_gen.max(gen);
                 rec.state = UsageState::Stale;
-                rec.parent
+                (rec.parent, old_state, rec.total_bytes)
             };
             if parent != NO_PARENT {
                 if let Some(name) = self.name_of(cur) {
-                    invalidated.push((parent, name));
+                    if matches!(
+                        old_state,
+                        UsageState::Done | UsageState::Stale | UsageState::Incomplete
+                    ) {
+                        demoted.push(CompletedDir {
+                            parent,
+                            name,
+                            bytes: total_bytes,
+                            exact: false,
+                        });
+                    } else {
+                        invalidated.push((parent, name));
+                    }
                 }
                 cur = parent;
             } else {
                 break;
             }
         }
-        invalidated
+        (demoted, invalidated)
     }
 
     /// Resolve `path` to its retained [`DirId`], or if `path` lies inside an
@@ -841,7 +882,9 @@ impl UsageTree {
                 .iter()
                 .any(|e| !(e.kind == WatchEventKind::Modified && e.path == *folder));
             if any_non_echo {
-                mutation.cleared_computed = self.mark_stale_branch(dir_id);
+                let (demoted, cleared) = self.mark_stale_branch(dir_id);
+                mutation.updated_totals = demoted;
+                mutation.cleared_computed = cleared;
                 mutation.changed = true;
             }
             return mutation;
@@ -916,21 +959,32 @@ impl UsageTree {
                                 };
                                 anc_slot.total_bytes =
                                     anc_slot.total_bytes.saturating_sub(child_rec.total_bytes);
-                                let done_bytes = (anc_slot.state == UsageState::Done
-                                    && anc_slot.stale_at_gen == 0)
-                                    .then_some(anc_slot.total_bytes);
+                                let updated = match anc_slot.state {
+                                    UsageState::Done if anc_slot.stale_at_gen == 0 => {
+                                        Some((anc_slot.total_bytes, true))
+                                    }
+                                    UsageState::Done
+                                    | UsageState::Stale
+                                    | UsageState::Incomplete => Some((anc_slot.total_bytes, false)),
+                                    UsageState::Queued
+                                    | UsageState::Scanning
+                                    | UsageState::Excluded => None,
+                                };
                                 (
                                     anc_slot.parent,
-                                    done_bytes,
+                                    updated,
                                     self.active_rescans.contains_key(&anc),
                                 )
                             };
-                            if let (Some(bytes), true) = (updated_done, next_parent != NO_PARENT) {
+                            if let (Some((bytes, exact)), true) =
+                                (updated_done, next_parent != NO_PARENT)
+                            {
                                 if let Some(anc_name) = self.name_of(anc) {
                                     mutation.updated_totals.push(CompletedDir {
                                         parent: next_parent,
                                         name: anc_name,
                                         bytes,
+                                        exact,
                                     });
                                 }
                             }
@@ -969,8 +1023,9 @@ impl UsageTree {
         }
 
         if mark_stale {
-            mutation.cleared_computed = self.mark_stale_branch(dir_id);
-            mutation.updated_totals.clear();
+            let (demoted, cleared) = self.mark_stale_branch(dir_id);
+            mutation.cleared_computed = cleared;
+            mutation.updated_totals = demoted;
             mutation.changed = true;
         }
         mutation
@@ -1128,12 +1183,17 @@ impl UsageTree {
                 }
             }
 
-            if final_state == UsageState::Done && rec.parent != NO_PARENT {
+            if matches!(
+                final_state,
+                UsageState::Done | UsageState::Stale | UsageState::Incomplete
+            ) && rec.parent != NO_PARENT
+            {
                 if let Some(name) = self.name_of(cur) {
                     completed.push(CompletedDir {
                         parent: rec.parent,
                         name,
                         bytes: rec.total_bytes,
+                        exact: final_state == UsageState::Done,
                     });
                 }
             }
@@ -1148,7 +1208,7 @@ impl UsageTree {
                     let mut anc = rec.parent;
                     while anc != NO_PARENT {
                         let stop_here = self.active_rescans.contains_key(&anc);
-                        let (parent_of_anc, done_bytes) = {
+                        let (parent_of_anc, updated_anc) = {
                             let Some(anc_rec) = self.dirs.get_mut(anc as usize) else {
                                 break;
                             };
@@ -1167,19 +1227,28 @@ impl UsageTree {
                                     anc_rec.state = UsageState::Incomplete;
                                 }
                             }
-                            let done_bytes = (anc_rec.state == UsageState::Done
-                                && anc_rec.stale_at_gen == 0)
-                                .then_some(anc_rec.total_bytes);
-                            (anc_rec.parent, done_bytes)
+                            let updated = match anc_rec.state {
+                                UsageState::Done if anc_rec.stale_at_gen == 0 => {
+                                    Some((anc_rec.total_bytes, true))
+                                }
+                                UsageState::Done | UsageState::Stale | UsageState::Incomplete => {
+                                    Some((anc_rec.total_bytes, false))
+                                }
+                                UsageState::Queued
+                                | UsageState::Scanning
+                                | UsageState::Excluded => None,
+                            };
+                            (anc_rec.parent, updated)
                         };
-                        if let (Some(updated_bytes), true) =
-                            (done_bytes, parent_of_anc != NO_PARENT)
+                        if let (Some((updated_bytes, exact)), true) =
+                            (updated_anc, parent_of_anc != NO_PARENT)
                         {
                             if let Some(anc_name) = self.name_of(anc) {
                                 completed.push(CompletedDir {
                                     parent: parent_of_anc,
                                     name: anc_name,
                                     bytes: updated_bytes,
+                                    exact,
                                 });
                             }
                         }

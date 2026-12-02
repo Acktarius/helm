@@ -12,6 +12,7 @@ use helm_vfs::{FileType, ListOptions, TargetKind, VPath, VfsName, VfsProvider, W
 use crate::clock::Clock;
 #[cfg(test)]
 use crate::clock::SystemClock;
+use crate::listing::DirSizePrecision;
 use crate::session::DirectorySizeHandle;
 use crate::usage::tree::{CompletedDir, DirId, UsageRunState, UsageState, UsageTree, ROOT_DIR};
 #[cfg(test)]
@@ -28,9 +29,11 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+type SizedDirUpdate = (VfsName, u64, DirSizePrecision);
+
 #[derive(Debug)]
 struct FlusherInner {
-    pending_sizes: HashMap<VPath, Vec<(VfsName, u64)>>,
+    pending_sizes: HashMap<VPath, Vec<SizedDirUpdate>>,
     dirty: bool,
     last_flush: Instant,
 }
@@ -106,13 +109,24 @@ impl CoalescedFlusher {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn record_completion(&self, parent_folder: VPath, name: VfsName, bytes: u64) {
+        self.record_completion_with_precision(parent_folder, name, bytes, DirSizePrecision::Exact);
+    }
+
+    pub(crate) fn record_completion_with_precision(
+        &self,
+        parent_folder: VPath,
+        name: VfsName,
+        bytes: u64,
+        precision: DirSizePrecision,
+    ) {
         let mut inner = lock(&self.inner);
         inner
             .pending_sizes
             .entry(parent_folder)
             .or_default()
-            .push((name, bytes));
+            .push((name, bytes, precision));
         inner.dirty = true;
     }
 
@@ -125,14 +139,26 @@ impl CoalescedFlusher {
         if updates.is_empty() {
             return;
         }
+        let typed = updates
+            .into_iter()
+            .map(|(folder, batch)| {
+                (
+                    folder,
+                    batch
+                        .into_iter()
+                        .map(|(n, b)| (n, b, DirSizePrecision::Exact))
+                        .collect(),
+                )
+            })
+            .collect();
         let guard = self.lock_apply();
-        self.apply_size_updates_now_locked(&guard, updates);
+        self.apply_size_updates_now_locked(&guard, typed);
     }
 
     pub(crate) fn apply_size_updates_now_locked(
         &self,
         _guard: &std::sync::MutexGuard<'_, ()>,
-        updates: HashMap<VPath, Vec<(VfsName, u64)>>,
+        updates: HashMap<VPath, Vec<SizedDirUpdate>>,
     ) {
         if updates.is_empty() {
             return;
@@ -143,14 +169,14 @@ impl CoalescedFlusher {
             let mut inner = lock(&self.inner);
             for (folder, batch) in &updates {
                 if let Some(pending) = inner.pending_sizes.get_mut(folder) {
-                    pending.retain(|(name, _)| !batch.iter().any(|(u, _)| u == name));
+                    pending.retain(|(name, _, _)| !batch.iter().any(|(u, _, _)| u == name));
                     if pending.is_empty() {
                         inner.pending_sizes.remove(folder);
                     }
                 }
             }
         }
-        type FolderSizeBatch = (Vec<DirectorySizeHandle>, Vec<(VfsName, u64)>);
+        type FolderSizeBatch = (Vec<DirectorySizeHandle>, Vec<SizedDirUpdate>);
         let handles_by_folder: Vec<FolderSizeBatch> = {
             let open = lock(&self.open_listings);
             updates
@@ -164,7 +190,7 @@ impl CoalescedFlusher {
         };
         for (handles, batch) in handles_by_folder {
             for handle in handles {
-                handle.apply_many(&batch);
+                handle.apply_many_with_precision(&batch);
             }
         }
     }
@@ -193,7 +219,7 @@ impl CoalescedFlusher {
             let mut inner = lock(&self.inner);
             for (folder, names) in &clears {
                 if let Some(pending) = inner.pending_sizes.get_mut(folder) {
-                    pending.retain(|(name, _)| !names.iter().any(|c| c == name));
+                    pending.retain(|(name, _, _)| !names.iter().any(|c| c == name));
                     if pending.is_empty() {
                         inner.pending_sizes.remove(folder);
                     }
@@ -254,7 +280,7 @@ impl CoalescedFlusher {
         }
 
         if !drained.is_empty() {
-            type FolderSizeBatch = (Vec<DirectorySizeHandle>, Vec<(VfsName, u64)>);
+            type FolderSizeBatch = (Vec<DirectorySizeHandle>, Vec<SizedDirUpdate>);
             let handles_by_folder: Vec<FolderSizeBatch> = {
                 let open = lock(&self.open_listings);
                 drained
@@ -268,7 +294,7 @@ impl CoalescedFlusher {
             };
             for (handles, updates) in handles_by_folder {
                 for handle in handles {
-                    handle.apply_many(&updates);
+                    handle.apply_many_with_precision(&updates);
                 }
             }
         }
@@ -473,14 +499,14 @@ impl UsageScan {
             .flusher
             .register_listing(logical_folder.clone(), handle.clone());
         let _apply_guard = self.flusher.lock_apply();
-        let already_done = {
+        let already_sized = {
             let tree = lock(&self.tree);
             tree.resolve_path(&logical_folder)
-                .map(|id| tree.done_children_of(id))
+                .map(|id| tree.sized_children_of(id))
                 .unwrap_or_default()
         };
-        if !already_done.is_empty() {
-            handle.apply_many(&already_done);
+        if !already_sized.is_empty() {
+            handle.apply_many_with_precision(&already_sized);
         }
         token
     }
@@ -497,16 +523,17 @@ impl UsageScan {
             .starts_with(self.root_logical.segments())
     }
 
-    /// Look up a fresh `Done` total for direct child `child_name` of
-    /// `logical_folder`. Returns `None` for any non-`Done` state (`Queued`,
-    /// `Scanning`, `Incomplete`, `Stale`, `Excluded`), unretained folders, or
-    /// uncovered paths — so `dir_size_computed` is never set from a partial or
-    /// stale figure.
-    pub(crate) fn known_done_child_size(
+    /// Look up a retained total for direct child `child_name` of
+    /// `logical_folder`:
+    /// - `Done` -> `Some((bytes, Exact))` (`dir_size_computed = true`, sortable)
+    /// - `Stale` or `Incomplete` -> `Some((bytes, Approximate))`
+    ///   (`dir_size_computed = false`, sortable by scanned/counted bytes)
+    /// - `Queued`, `Scanning`, `Excluded`, unretained, or uncovered -> `None`.
+    pub(crate) fn known_child_size(
         &self,
         logical_folder: &VPath,
         child_name: &VfsName,
-    ) -> Option<u64> {
+    ) -> Option<(u64, DirSizePrecision)> {
         if !self.covers_logical(logical_folder) {
             return None;
         }
@@ -518,7 +545,13 @@ impl UsageScan {
         }
         let child_id = tree.find_child(dir_id, child_name)?;
         let child_rec = tree.record(child_id)?;
-        (child_rec.state == UsageState::Done).then_some(child_rec.total_bytes)
+        match child_rec.state {
+            UsageState::Done => Some((child_rec.total_bytes, DirSizePrecision::Exact)),
+            UsageState::Stale | UsageState::Incomplete => {
+                Some((child_rec.total_bytes, DirSizePrecision::Approximate))
+            }
+            UsageState::Queued | UsageState::Scanning | UsageState::Excluded => None,
+        }
     }
 
     /// Atomically cancel the scan, drop buffered completions, clear
@@ -795,13 +828,18 @@ impl UsageScan {
                 if !mutation.changed {
                     return;
                 }
-                let mut updates: HashMap<VPath, Vec<(VfsName, u64)>> = HashMap::new();
+                let mut updates: HashMap<VPath, Vec<SizedDirUpdate>> = HashMap::new();
                 for item in mutation.updated_totals {
                     if let Some(parent_path) = tree.path_of(item.parent) {
+                        let precision = if item.exact {
+                            DirSizePrecision::Exact
+                        } else {
+                            DirSizePrecision::Approximate
+                        };
                         updates
                             .entry(parent_path)
                             .or_default()
-                            .push((item.name, item.bytes));
+                            .push((item.name, item.bytes, precision));
                     }
                 }
                 let mut clears: HashMap<VPath, Vec<VfsName>> = HashMap::new();
@@ -1005,8 +1043,17 @@ impl UsageScan {
         } else {
             for item in completed {
                 if let Some(parent_path) = tree.path_of(item.parent) {
-                    self.flusher
-                        .record_completion(parent_path, item.name, item.bytes);
+                    let precision = if item.exact {
+                        DirSizePrecision::Exact
+                    } else {
+                        DirSizePrecision::Approximate
+                    };
+                    self.flusher.record_completion_with_precision(
+                        parent_path,
+                        item.name,
+                        item.bytes,
+                        precision,
+                    );
                 }
             }
         }

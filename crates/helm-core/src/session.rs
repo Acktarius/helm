@@ -552,6 +552,27 @@ impl DirectorySizeHandle {
         }
     }
 
+    /// Apply a batch of `(directory_name, bytes, precision)` updates under one
+    /// table lock. `Exact` sets `dir_size_computed = true`; `Approximate` keeps
+    /// `dir_size_computed = false` while still ranking the folder by `bytes` in
+    /// `SortKey::Size`.
+    pub(crate) fn apply_many_with_precision(
+        &self,
+        updates: &[(VfsName, u64, crate::listing::DirSizePrecision)],
+    ) {
+        if updates.is_empty() {
+            return;
+        }
+        let mut table = lock_or_recover(&self.shared.table);
+        if self.shared.enumeration_epoch.load(Ordering::SeqCst) != self.epoch {
+            return;
+        }
+        let applied = table.set_sizes_by_name_with_precision(updates);
+        if applied > 0 {
+            self.shared.bump_and_emit_locked(&table);
+        }
+    }
+
     /// Clear `dir_size_computed` for the named directories under one table lock
     /// (epoch-guarded like [`Self::apply_many`]).
     pub(crate) fn clear_many(&self, names: &[VfsName]) {
@@ -5933,8 +5954,11 @@ mod tests {
                 let s = name.display();
                 seen_clone.lock().expect("seen lock").push(s.clone());
                 match s.as_str() {
-                    "sub_a" => Some(size_clone.load(Ordering::SeqCst)),
-                    "sub_c" => Some(12_345),
+                    "sub_a" => Some((
+                        size_clone.load(Ordering::SeqCst),
+                        crate::listing::DirSizePrecision::Exact,
+                    )),
+                    "sub_c" => Some((12_345, crate::listing::DirSizePrecision::Exact)),
                     _ => None,
                 }
             });
@@ -6048,8 +6072,10 @@ mod tests {
             let (provider, script) = two_phase(initial, current, &path);
             let clock = LocalTestClock::new();
 
-            let lookup: crate::listing::KnownDirSizeLookup =
-                Arc::new(|name: &VfsName| (name.display() == "sub_a").then_some(55_555));
+            let lookup: crate::listing::KnownDirSizeLookup = Arc::new(|name: &VfsName| {
+                (name.display() == "sub_a")
+                    .then_some((55_555, crate::listing::DirSizePrecision::Exact))
+            });
             let session = ListingSession::open_with_watch_deadlines_and_known_dir_size(
                 provider,
                 path.clone(),
@@ -6147,7 +6173,7 @@ mod tests {
             let stale_for_lookup = Arc::clone(&stale);
             let lookup: crate::listing::KnownDirSizeLookup = Arc::new(move |name: &VfsName| {
                 if name.display() == "sub_a" && !stale_for_lookup.load(Ordering::SeqCst) {
-                    Some(77_777)
+                    Some((77_777, crate::listing::DirSizePrecision::Exact))
                 } else {
                     None
                 }
@@ -6252,7 +6278,7 @@ mod tests {
                     if stale_for_lookup.load(Ordering::SeqCst) {
                         None
                     } else {
-                        Some(12_345)
+                        Some((12_345, crate::listing::DirSizePrecision::Exact))
                     }
                 } else {
                     None

@@ -214,7 +214,7 @@ impl Workspace {
         Some(Arc::new(move |name: &VfsName| {
             #[cfg(test)]
             counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            scan.known_done_child_size(&folder, name)
+            scan.known_child_size(&folder, name)
         }))
     }
 
@@ -1450,6 +1450,143 @@ mod tests_3_3 {
                 .known_dir_size_lookup_count(),
             0,
             "idle listing session must perform zero known_dir_size lookups"
+        );
+    }
+
+    /// Regression: `Stale` and `Incomplete` directories (e.g. an active user
+    /// profile folder after a background write, or `Program Files` with an
+    /// access-denied subfolder) must still sort by their scanned/counted bytes
+    /// under `SortKey::Size` Desc and Asc — never pinned to the bottom — while
+    /// keeping `dir_size_computed == false`.
+    #[test]
+    fn size_sort_ranks_stale_and_incomplete_directories_by_their_totals() {
+        // 1. Stale directory (Users/Irena ~138 GB after watch event) ranks first in Size Desc.
+        let vfs = Arc::new(
+            FakeVfs::builder()
+                .dir("/users")
+                .dir("/users/ignacy")
+                .file("/users/ignacy/a.bin", 2_700)
+                .dir("/users/Public")
+                .file("/users/Public/b.bin", 6_300_000)
+                .dir("/users/Irena")
+                .file("/users/Irena/c.bin", 138_000_000)
+                .build()
+                .with_kind(ProviderKind::Local),
+        );
+        let watch_tx = vfs.watch_script(&vp("/users/Irena"));
+        let mut mounts = MountTable::new();
+        mounts.mount(VPath::root(), Arc::clone(&vfs) as _);
+        let mut ws = Workspace::new(mounts, vp("/users"), vp("/users/Irena")).expect("ws");
+        wait_listing_complete(&mut ws, PaneSide::Left);
+        wait_listing_complete(&mut ws, PaneSide::Right);
+
+        ws.calculate_all_dir_sizes().expect("scan");
+        assert!(ws.wait_usage_settled(Duration::from_secs(5)));
+
+        // Emit a file modification inside /users/Irena -> marks Irena Stale.
+        watch_tx.emit(WatchEvent {
+            path: vp("/users/Irena/c.bin"),
+            kind: WatchEventKind::Modified,
+        });
+        let left_tab = ws.column(PaneSide::Left).active().id();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let w = ws.query_list_window(left_tab, 0, 20).expect("win");
+            let irena_stale = w.usage.as_ref().is_some_and(|u| {
+                w.rows
+                    .iter()
+                    .position(|r| r.name == "Irena")
+                    .and_then(|idx| u.rows.get(idx).and_then(|e| *e))
+                    .is_some_and(|e| e.state == UsageState::Stale)
+            });
+            if irena_stale || std::time::Instant::now() >= deadline {
+                assert!(irena_stale, "Irena must become Stale after watch event");
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        ws.set_sort(
+            crate::listing::SortKey::Size,
+            crate::listing::SortDirection::Desc,
+        )
+        .expect("sort desc");
+        let desc = ws.query_list_window(left_tab, 0, 20).expect("desc");
+        let desc_dirs: Vec<&str> = desc
+            .rows
+            .iter()
+            .filter(|r| !r.is_parent)
+            .map(|r| r.name.as_str())
+            .collect();
+        assert_eq!(desc_dirs, vec!["Irena", "Public", "ignacy"]);
+        let irena_row = desc.rows.iter().find(|r| r.name == "Irena").unwrap();
+        assert!(
+            !irena_row.dir_size_computed,
+            "stale folder must keep dir_size_computed == false"
+        );
+
+        ws.set_sort(
+            crate::listing::SortKey::Size,
+            crate::listing::SortDirection::Asc,
+        )
+        .expect("sort asc");
+        let asc = ws.query_list_window(left_tab, 0, 20).expect("asc");
+        let asc_dirs: Vec<&str> = asc
+            .rows
+            .iter()
+            .filter(|r| !r.is_parent)
+            .map(|r| r.name.as_str())
+            .collect();
+        assert_eq!(asc_dirs, vec!["ignacy", "Public", "Irena"]);
+
+        // 2. Incomplete directory (Program Files >= 46 GB) ranks above smaller Done dir in Size Desc.
+        let vfs_inc = Arc::new(
+            FakeVfs::builder()
+                .dir("/c")
+                .dir("/c/Program Files")
+                .file("/c/Program Files/app.bin", 46_000)
+                .dir("/c/Program Files/WindowsApps")
+                .dir("/c/Program Files (x86)")
+                .file("/c/Program Files (x86)/old.bin", 30_000)
+                .build()
+                .with_kind(ProviderKind::Local),
+        );
+        vfs_inc.schedule(
+            FaultRule::from(Fault::Error(helm_vfs::VfsError::AccessDenied {
+                path: "/c/Program Files/WindowsApps".into(),
+            }))
+            .on_path(&vp("/c/Program Files/WindowsApps")),
+        );
+        let mut mounts_inc = MountTable::new();
+        mounts_inc.mount(VPath::root(), vfs_inc);
+        let mut ws_inc = Workspace::new(mounts_inc, vp("/c"), vp("/c")).expect("ws inc");
+        wait_listing_complete(&mut ws_inc, PaneSide::Left);
+        ws_inc.calculate_all_dir_sizes().expect("scan inc");
+        assert!(ws_inc.wait_usage_settled(Duration::from_secs(5)));
+
+        ws_inc
+            .set_sort(
+                crate::listing::SortKey::Size,
+                crate::listing::SortDirection::Desc,
+            )
+            .expect("sort inc desc");
+        let inc_tab = ws_inc.column(PaneSide::Left).active().id();
+        let inc_desc = ws_inc.query_list_window(inc_tab, 0, 20).expect("inc desc");
+        let inc_dirs: Vec<&str> = inc_desc
+            .rows
+            .iter()
+            .filter(|r| !r.is_parent)
+            .map(|r| r.name.as_str())
+            .collect();
+        assert_eq!(inc_dirs, vec!["Program Files", "Program Files (x86)"]);
+        let pf_row = inc_desc
+            .rows
+            .iter()
+            .find(|r| r.name == "Program Files")
+            .unwrap();
+        assert!(
+            !pf_row.dir_size_computed,
+            "incomplete folder must keep dir_size_computed == false"
         );
     }
 }

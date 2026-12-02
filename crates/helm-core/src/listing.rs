@@ -225,6 +225,37 @@ struct FilterState {
     is_glob: bool,
 }
 
+/// Precision of a recursive directory total stored in [`ListingTable`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum DirSizePrecision {
+    /// Exact recursive total (`UsageState::Done` or `select.toggle_size`):
+    /// ranks in `SortKey::Size` and sets `Row::dir_size_computed = true`.
+    Exact,
+    /// Approximate or lower-bound recursive total (`UsageState::Stale` or
+    /// `UsageState::Incomplete`): ranks in `SortKey::Size` while keeping
+    /// `Row::dir_size_computed = false` so selection summaries never count it
+    /// as exact known bytes.
+    Approximate,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum SizeState {
+    Unknown = 0,
+    Approximate = 1,
+    Exact = 2,
+}
+
+impl From<DirSizePrecision> for SizeState {
+    fn from(precision: DirSizePrecision) -> Self {
+        match precision {
+            DirSizePrecision::Exact => Self::Exact,
+            DirSizePrecision::Approximate => Self::Approximate,
+        }
+    }
+}
+
 /// Struct-of-arrays column storage, indexed by [`EntryId`].
 ///
 /// # Invariants
@@ -258,10 +289,10 @@ struct Columns {
     /// the common case, in one contiguous 28-byte record (Task 7.4).
     keys: Vec<NameKey>,
     sizes: Vec<u64>,
-    /// Whether `sizes[i]` is a known total. Files are known from enumeration;
-    /// directories stay false until `set_size` records a cached recursive
-    /// total, so an uncomputed directory is not treated as zero bytes.
-    size_cached: Vec<bool>,
+    /// Precision of `sizes[i]`. Files are `Exact` from enumeration; directories
+    /// stay `Unknown` until a recursive total lands (`Exact` for `Done` or
+    /// `select.toggle_size`, `Approximate` for `Stale` or `Incomplete`).
+    size_state: Vec<SizeState>,
     mtimes: Vec<Option<i64>>,
     flags: Vec<EntryFlags>,
     /// Per-slot insert stamp — see [`ListingTable::next_stamp`].
@@ -274,7 +305,8 @@ struct Columns {
 /// Optional insert-time lookup for already-known recursive directory totals
 /// (e.g. a retained workspace space-usage scan). Consulted only for directory
 /// entries, and only when installed (`Some`).
-pub(crate) type KnownDirSizeLookup = std::sync::Arc<dyn Fn(&VfsName) -> Option<u64> + Send + Sync>;
+pub(crate) type KnownDirSizeLookup =
+    std::sync::Arc<dyn Fn(&VfsName) -> Option<(u64, DirSizePrecision)> + Send + Sync>;
 
 #[derive(Clone, Default)]
 struct KnownDirSizeSlot(Option<KnownDirSizeLookup>);
@@ -773,7 +805,7 @@ impl ListingTable {
         Some(RowRef {
             name: self.columns.display_names.get(idx)?.as_str(),
             size: *self.columns.sizes.get(idx)?,
-            size_cached: *self.columns.size_cached.get(idx)?,
+            size_cached: *self.columns.size_state.get(idx)? == SizeState::Exact,
             mtime: *self.columns.mtimes.get(idx)?,
             flags: *self.columns.flags.get(idx)?,
         })
@@ -1361,16 +1393,16 @@ impl ListingTable {
                             {
                                 self.known_dir_size_lookups.0 += 1;
                             }
-                            let (next_size, next_cached) = match lookup(&name) {
-                                Some(known) => (known, true),
-                                None => (entry.metadata.size, false),
+                            let (next_size, next_state) = match lookup(&name) {
+                                Some((known, precision)) => (known, SizeState::from(precision)),
+                                None => (entry.metadata.size, SizeState::Unknown),
                             };
                             let i = id.index();
                             if let Some(v) = self.columns.sizes.get_mut(i) {
                                 *v = next_size;
                             }
-                            if let Some(v) = self.columns.size_cached.get_mut(i) {
-                                *v = next_cached;
+                            if let Some(v) = self.columns.size_state.get_mut(i) {
+                                *v = next_state;
                             }
                         }
                     }
@@ -1409,7 +1441,11 @@ impl ListingTable {
         let flags = EntryFlags::from(&entry.metadata);
         flags.is_dir()
             && self.columns.flags.get(idx) == Some(&flags)
-            && self.columns.size_cached.get(idx) == Some(&true)
+            && self
+                .columns
+                .size_state
+                .get(idx)
+                .is_some_and(|&state| state != SizeState::Unknown)
             && self.columns.mtimes.get(idx) == Some(&entry.metadata.mtime)
             && self.same_object(EntryId(idx as u32), &entry.metadata)
     }
@@ -1495,23 +1531,40 @@ impl ListingTable {
             return false;
         };
         *slot = size;
-        if let Some(cached) = self.columns.size_cached.get_mut(idx) {
-            *cached = true;
+        if let Some(state) = self.columns.size_state.get_mut(idx) {
+            *state = SizeState::Exact;
         }
         self.rebuild_view();
         true
     }
 
-    /// Overwrite the `size` column and mark `size_cached = true` for every
+    /// Overwrite the `size` column and mark `size_state = Exact` for every
     /// occupied directory whose raw name appears in `updates`, rebuilding the
-    /// view at most once at the end. Unknown names and non-directories are
-    /// skipped. Returns how many entries were updated.
+    /// view at most once at the end.
     pub(crate) fn set_sizes_by_name(&mut self, updates: &[(VfsName, u64)]) -> usize {
         if updates.is_empty() {
             return 0;
         }
+        let typed: Vec<(VfsName, u64, DirSizePrecision)> = updates
+            .iter()
+            .map(|(name, size)| (name.clone(), *size, DirSizePrecision::Exact))
+            .collect();
+        self.set_sizes_by_name_with_precision(&typed)
+    }
+
+    /// Overwrite the `size` column and precision (`Exact` or `Approximate`) for
+    /// every occupied directory whose raw name appears in `updates`, rebuilding
+    /// the view at most once at the end. Unknown names and non-directories are
+    /// skipped. Returns how many entries were updated.
+    pub(crate) fn set_sizes_by_name_with_precision(
+        &mut self,
+        updates: &[(VfsName, u64, DirSizePrecision)],
+    ) -> usize {
+        if updates.is_empty() {
+            return 0;
+        }
         let mut applied = 0usize;
-        if let [(target_name, target_size)] = updates {
+        if let [(target_name, target_size, target_precision)] = updates {
             if let Some(idx) = self
                 .columns
                 .raw_names
@@ -1526,8 +1579,8 @@ impl ListingTable {
             {
                 if let Some(slot) = self.columns.sizes.get_mut(idx) {
                     *slot = *target_size;
-                    if let Some(cached) = self.columns.size_cached.get_mut(idx) {
-                        *cached = true;
+                    if let Some(state) = self.columns.size_state.get_mut(idx) {
+                        *state = SizeState::from(*target_precision);
                     }
                     applied = 1;
                 }
@@ -1545,12 +1598,12 @@ impl ListingTable {
                     dir_indices.insert(name.clone(), i);
                 }
             }
-            for (name, size) in updates {
+            for (name, size, precision) in updates {
                 if let Some(&idx) = dir_indices.get(name) {
                     if let Some(slot) = self.columns.sizes.get_mut(idx) {
                         *slot = *size;
-                        if let Some(cached) = self.columns.size_cached.get_mut(idx) {
-                            *cached = true;
+                        if let Some(state) = self.columns.size_state.get_mut(idx) {
+                            *state = SizeState::from(*precision);
                         }
                         applied += 1;
                     }
@@ -1563,10 +1616,10 @@ impl ListingTable {
         applied
     }
 
-    /// Clear `size_cached` for occupied directories whose raw names appear in
-    /// `names`, rebuilding the view at most once. Used when a space-usage
-    /// watch hook marks a branch stale (or an in-place rescan is cancelled) so
-    /// open parent listings stop reporting `dir_size_computed = true`.
+    /// Clear `size_state` back to `Unknown` for occupied directories whose raw
+    /// names appear in `names`, rebuilding the view at most once. Used when a
+    /// space-usage scan is cleared or a subtree rescan resets a folder back to
+    /// `Queued`.
     pub(crate) fn clear_dir_sizes_by_name(&mut self, names: &[VfsName]) -> usize {
         if names.is_empty() {
             return 0;
@@ -1581,11 +1634,15 @@ impl ListingTable {
         {
             if *occupied
                 && self.columns.flags.get(i).is_some_and(|f| f.is_dir())
-                && self.columns.size_cached.get(i) == Some(&true)
+                && self
+                    .columns
+                    .size_state
+                    .get(i)
+                    .is_some_and(|&state| state != SizeState::Unknown)
                 && names.iter().any(|target| target == raw)
             {
-                if let Some(cached) = self.columns.size_cached.get_mut(i) {
-                    *cached = false;
+                if let Some(state) = self.columns.size_state.get_mut(i) {
+                    *state = SizeState::Unknown;
                 }
                 cleared += 1;
             }
@@ -1641,21 +1698,21 @@ impl ListingTable {
         let casefolded = display.to_lowercase();
         let flags = EntryFlags::from(&metadata);
         let key = NameKey::new(flags.is_dir(), &casefolded);
-        let (size, size_cached) = if flags.is_dir() {
+        let (size, size_state) = if flags.is_dir() {
             if let Some(lookup) = self.known_dir_size.0.as_ref() {
                 #[cfg(test)]
                 {
                     self.known_dir_size_lookups.0 += 1;
                 }
                 match lookup(&name) {
-                    Some(known) => (known, true),
-                    None => (metadata.size, false),
+                    Some((known, precision)) => (known, SizeState::from(precision)),
+                    None => (metadata.size, SizeState::Unknown),
                 }
             } else {
-                (metadata.size, false)
+                (metadata.size, SizeState::Unknown)
             }
         } else {
-            (metadata.size, true)
+            (metadata.size, SizeState::Exact)
         };
         let mtime = metadata.mtime;
 
@@ -1667,15 +1724,7 @@ impl ListingTable {
         let idx = if let Some(slot) = self.free_list.pop() {
             let i = slot as usize;
             self.overwrite_slot(
-                i,
-                name,
-                display,
-                casefolded,
-                key,
-                size,
-                size_cached,
-                mtime,
-                flags,
+                i, name, display, casefolded, key, size, size_state, mtime, flags,
             );
             if let Some(v) = self.columns.stamps.get_mut(i) {
                 *v = stamp;
@@ -1690,7 +1739,7 @@ impl ListingTable {
             self.columns.casefolded.push(casefolded);
             self.columns.keys.push(key);
             self.columns.sizes.push(size);
-            self.columns.size_cached.push(size_cached);
+            self.columns.size_state.push(size_state);
             self.columns.mtimes.push(mtime);
             self.columns.flags.push(flags);
             self.columns.stamps.push(stamp);
@@ -1713,7 +1762,7 @@ impl ListingTable {
         casefolded: String,
         key: NameKey,
         size: u64,
-        size_cached: bool,
+        size_state: SizeState,
         mtime: Option<i64>,
         flags: EntryFlags,
     ) {
@@ -1732,8 +1781,8 @@ impl ListingTable {
         if let Some(v) = self.columns.sizes.get_mut(i) {
             *v = size;
         }
-        if let Some(v) = self.columns.size_cached.get_mut(i) {
-            *v = size_cached;
+        if let Some(v) = self.columns.size_state.get_mut(i) {
+            *v = size_state;
         }
         if let Some(v) = self.columns.mtimes.get_mut(i) {
             *v = mtime;
@@ -2756,8 +2805,18 @@ fn ext_cmp(columns: &Columns, a: EntryId, b: EntryId) -> Ordering {
 /// `key_order` breaks ties by natural name ascending without consulting raw
 /// provider sizes.
 fn size_cmp(columns: &Columns, direction: SortDirection, a: EntryId, b: EntryId) -> Ordering {
-    let a_known = columns.size_cached.get(a.index()).copied().unwrap_or(false);
-    let b_known = columns.size_cached.get(b.index()).copied().unwrap_or(false);
+    let a_known = columns
+        .size_state
+        .get(a.index())
+        .copied()
+        .unwrap_or(SizeState::Unknown)
+        != SizeState::Unknown;
+    let b_known = columns
+        .size_state
+        .get(b.index())
+        .copied()
+        .unwrap_or(SizeState::Unknown)
+        != SizeState::Unknown;
     match (a_known, b_known) {
         (true, false) => Ordering::Less,
         (false, true) => Ordering::Greater,
@@ -3154,6 +3213,63 @@ mod tests {
             vec!["c", "a", "b", "d", "small.bin", "big.bin"],
             "size-asc: computed dirs asc, then uncomputed dirs by name asc, then files asc"
         );
+    }
+
+    /// Regression: `Stale` and `Incomplete` directories (`DirSizePrecision::Approximate`)
+    /// must rank alongside `Exact` directories under `SortKey::Size` (rather than
+    /// sinking to the bottom in both directions) while still reporting
+    /// `dir_size_computed = false`.
+    #[test]
+    fn size_sort_ranks_approximate_directories_without_marking_dir_size_computed() {
+        let mut table = ListingTable::from_rows(Vec::new());
+        let _ignacy = table.insert(dir_entry("ignacy", 0, true, false));
+        let _public = table.insert(dir_entry("Public", 0, true, false));
+        let _irena = table.insert(dir_entry("Irena", 0, true, false));
+        let _unsized = table.insert(dir_entry("QueuedDir", 0, true, false));
+
+        table.set_sizes_by_name_with_precision(&[
+            (VfsName::from("ignacy"), 2_700_000, DirSizePrecision::Exact),
+            (
+                VfsName::from("Public"),
+                6_300_000_000,
+                DirSizePrecision::Exact,
+            ),
+            (
+                VfsName::from("Irena"),
+                138_000_000_000,
+                DirSizePrecision::Approximate,
+            ),
+        ]);
+
+        table.set_sort(SortKey::Size, SortDirection::Desc);
+        let desc = table.query_window(0, 10).rows;
+        let desc_names: Vec<&str> = desc.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(desc_names, vec!["Irena", "Public", "ignacy", "QueuedDir"]);
+        assert!(
+            !desc[0].dir_size_computed,
+            "approximate directory must not set dir_size_computed"
+        );
+        assert!(desc[1].dir_size_computed);
+
+        table.set_sort(SortKey::Size, SortDirection::Asc);
+        let asc_names: Vec<String> = table
+            .query_window(0, 10)
+            .rows
+            .into_iter()
+            .map(|r| r.name)
+            .collect();
+        assert_eq!(asc_names, vec!["ignacy", "Public", "Irena", "QueuedDir"]);
+
+        // Clearing resets approximate directories back to uncomputed.
+        assert_eq!(table.clear_dir_sizes_by_name(&[VfsName::from("Irena")]), 1);
+        table.set_sort(SortKey::Size, SortDirection::Desc);
+        let after_clear: Vec<String> = table
+            .query_window(0, 10)
+            .rows
+            .into_iter()
+            .map(|r| r.name)
+            .collect();
+        assert_eq!(after_clear, vec!["Public", "ignacy", "Irena", "QueuedDir"]);
     }
 
     /// Task 5.7 foundation: `position_of`/`id_at` are how a workspace cursor
