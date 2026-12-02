@@ -1,0 +1,36 @@
+{
+  "change": "command-dock",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "cli-run-exit-code: helm-cli run streams output and propagates the child's exit code from a real shell",
+      "cmd": "cargo test -p helm-cli --jobs 2 --test cmdline_run run_propagates_exit_code_and_output -- --test-threads=2",
+      "expect": "1 passed"
+    },
+    {
+      "name": "cli-run-creates-file: a run that creates a file in a temp folder is visible in the next listing of that folder",
+      "cmd": "cargo test -p helm-cli --jobs 2 --test cmdline_run run_side_effect_visible_in_listing -- --test-threads=2",
+      "expect": "1 passed"
+    },
+    {
+      "name": "cli-run-cd: a standalone cd line navigates the headless pane and prints the new path without spawning",
+      "cmd": "cargo test -p helm-cli --jobs 2 --test cmdline_run cd_line_navigates_pane -- --test-threads=2",
+      "expect": "1 passed"
+    },
+    {
+      "name": "cli-run-destructive-refused: rm -rf without --yes exits non-zero and the folder still exists",
+      "cmd": "cargo test -p helm-cli --jobs 2 --test cmdline_run destructive_line_refused_without_yes -- --test-threads=2",
+      "expect": "1 passed"
+    },
+    {
+      "name": "cli-history-recorded: two runs are recorded in cmdline_history.json, ranked folder-first, leading-space line absent",
+      "cmd": "cargo test -p helm-cli --jobs 2 --test cmdline_run history_recorded_folder_first -- --test-threads=2",
+      "expect": "1 passed"
+    },
+    {
+      "name": "desktop-dock-run + desktop-dock-cd: real desktop binary — type a line in the dock, Enter, drawer shows output and the pane refreshes; cd .. moves the pane",
+      "cmd": "cd apps/helm-desktop/frontend && npm run test:e2e -- command-dock.spec.ts",
+      "expect": "passed"
+    }
+  ]
+}

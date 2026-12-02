@@ -1,0 +1,96 @@
+<!-- forge-brief-specs-hash:b2abfdb922251340 -->
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Command Dock — a better command line for Helm</title>
+<style>
+body{max-width:48rem;margin:3rem auto;padding:0 1rem;font:17px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif;color:#172734;background:#fff}
+h1{font-size:1.7rem;margin-bottom:.3rem}h2{font-size:1.2rem;margin-top:2rem}
+pre.mock{background:#0f1720;color:#d6e2ee;padding:.9rem 1rem;border-radius:6px;font:13px/1.45 ui-monospace,Consolas,monospace;overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:.95rem}td,th{border-bottom:1px solid #dde4ea;padding:.35rem .5rem;text-align:left;vertical-align:top}
+kbd{border:1px solid #b9c4ce;border-bottom-width:2px;border-radius:4px;padding:0 .3rem;font:13px ui-monospace,Consolas,monospace;background:#f5f7f9}
+.muted{color:#5a6b7a}
+</style>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<script>mermaid.initialize({ startOnLoad: true });</script>
+<main>
+<h1>Command Dock</h1>
+<p class="muted">A Total Commander–style command line for Helm, with clearer feedback and safer handling than TC's.</p>
+
+<h2>TL;DR</h2>
+<p>Helm gets a one-line command bar above the F-key bar. Type a command and press <kbd>Enter</kbd>. It runs in the active pane's folder, and its output, exit code and duration appear in a small drawer instead of a console window that flashes and disappears. TC habits keep working: <kbd>Ctrl+Enter</kbd> pastes the file name, <kbd>Ctrl+Shift+Enter</kbd> the full path, and <code>cd</code> moves the pane. Names with spaces or odd characters are always quoted correctly.</p>
+
+<h2>What you'll get</h2>
+<ul>
+<li>A slim command row that always shows which folder a command will run in. Each tab keeps its own unfinished line.</li>
+<li>Output you can read and copy, with a ✓/✗ exit badge and duration. A long command keeps running while you browse, and you can stop it (including anything it started).</li>
+<li><kbd>Shift+Enter</kbd> sends the line to your real terminal, for interactive tools like <code>vim</code> or <code>ssh</code>.</li>
+<li><code>cd folder</code>, <code>cd ..</code>, <code>cd -</code> and <code>x:</code> move the pane, even inside zip files and remote connections.</li>
+<li>History ranked by folder, so commands you ran in this folder come first. Each entry shows its last exit code and can be forgotten. A line that starts with a space is never saved.</li>
+<li><kbd>Tab</kbd> completes file names from the current folder, already quoted.</li>
+<li>A second-Enter check before obviously destructive commands (<code>rm -rf</code>, <code>del /s</code>, <code>format</code>, <code>git reset --hard</code> …). It says the command runs outside Helm's Undo.</li>
+<li>The same command line in the terminal version of Helm, and a <code>helm-cli run</code> command for scripts.</li>
+</ul>
+
+<pre class="mock"> S:\tmp\demo ❯ git diff -- 'report final.csv'▏          SHELL · pwsh   ↵ run  ⇧↵ terminal
+ ✓ git status · 0 · 41ms                                            History ▴   ↺ Undo
+ [F3 View] [F4 Edit] [F5 Copy] [F6 Move] [F7 New folder] [F8 Delete] [F9 Terminal]</pre>
+
+<h2>How it works</h2>
+<p>When you press Enter, Helm decides what the line is. A <code>cd</code> moves the pane. A line starting with <code>&gt;</code> opens the Ctrl+P command palette. Anything else is a shell command. Shell commands run in the background in the pane's folder, and Helm keeps a bounded tail of their output (the last 1,000 lines). When the command finishes, the pane refreshes so new files show up. All of this lives in Helm's core, so the desktop app, the terminal app and the CLI behave the same way.</p>
+<pre class="mermaid">
+flowchart LR
+  A[You press Enter] --> B{What is the line?}
+  B -- "cd / x:" --> C[Move the pane]
+  B -- "> text" --> D[Open Ctrl+P palette]
+  B -- shell command --> E{Destructive?}
+  E -- yes --> F[Ask: press Enter again]
+  F --> G
+  E -- no --> G{Local folder?}
+  G -- no --> H[Explain: needs a local folder]
+  G -- yes --> I[Run in background]
+  I --> J[Drawer: output, exit code, Stop]
+  I --> K[Refresh the pane when done]
+</pre>
+
+<h2>What changes for you</h2>
+<table>
+<tr><th>Key</th><th>Does</th></tr>
+<tr><td><kbd>Ctrl+`</kbd> (terminal app: <kbd>Ctrl+O</kbd>)</td><td>Focus the command line</td></tr>
+<tr><td><kbd>Ctrl+Enter</kbd> / <kbd>Ctrl+Shift+Enter</kbd></td><td>Insert cursor file name / full path (quoted)</td></tr>
+<tr><td><kbd>Ctrl+E</kbd>, <kbd>↑</kbd>/<kbd>↓</kbd></td><td>Previous / next command from history</td></tr>
+<tr><td><kbd>Alt+F8</kbd></td><td>History list (as in TC)</td></tr>
+<tr><td><kbd>Enter</kbd> / <kbd>Shift+Enter</kbd></td><td>Run here / run in your terminal</td></tr>
+<tr><td><kbd>Esc</kbd></td><td>Back to the files; your line is kept</td></tr>
+</table>
+<p>Typing letters in the file list still jumps to files (quick search). It does not jump into the command line. If you use the <em>vanilla TC</em> key preset, <kbd>Ctrl+P</kbd> now inserts the folder path into the command line, as in TC. Settings gain <strong>Show command dock</strong> (on by default) and <strong>Shell</strong>. Shell is automatic by default: PowerShell 7, then Windows PowerShell, then cmd. On Linux and macOS it is your <code>$SHELL</code>.</p>
+
+<h2>Risks and open questions</h2>
+<ul>
+<li><strong>cmd.exe quoting is irregular.</strong> Every quoting rule is tested by running a list of awkward file names through the real shell and comparing the result.</li>
+<li><strong>The destructive check is a convenience, not a security wall.</strong> It catches common accidents. It cannot stop every harmful command, and the guide says so.</li>
+<li><strong>Programs started from the dock keep running after Helm closes.</strong> This is deliberate, so a GUI app you opened isn't killed. Their output just stops being collected.</li>
+<li><strong>PowerShell takes about half a second to start.</strong> Choose cmd in Settings if speed matters more.</li>
+<li>At most 5 commands can run at once. A 6th is refused with a clear message.</li>
+<li>Later, maybe: colored output in the drawer (colors are removed for now).</li>
+</ul>
+
+<h2>Out of scope</h2>
+<ul>
+<li>A full terminal inside Helm. F9 and Shift+Enter hand off to your real terminal.</li>
+<li>Scripting, aliases, or a shell session that remembers variables between commands.</li>
+<li>Running Helm's own commands from the bar. Those stay in the Ctrl+P palette.</li>
+<li>For now: <code>cd</code> to a favorite alias, inserting the marked files or the other pane's folder, and completing program names from PATH.</li>
+</ul>
+
+<h2>Work overview</h2>
+<table>
+<tr><th>Group</th><th>What</th><th>Size</th></tr>
+<tr><td>1</td><td>Start, capture and stop shell commands on every OS; pick the shell</td><td>3 tasks</td></tr>
+<tr><td>2</td><td>Understand lines, quote names safely, clean up output text</td><td>3 tasks</td></tr>
+<tr><td>3</td><td>Core run tracking, the shared contract between core and the apps, history and completion, keys and settings</td><td>4 tasks</td></tr>
+<tr><td>4</td><td><code>helm-cli run</code> as the end-to-end proof</td><td>1 task</td></tr>
+<tr><td>5</td><td>Desktop: dock row, suggestions, output drawer, settings</td><td>3 tasks</td></tr>
+<tr><td>6</td><td>Terminal app: dock row and output view</td><td>1 task</td></tr>
+<tr><td>7</td><td>User guide, TC migration notes, and a full real-app acceptance run</td><td>2 tasks</td></tr>
+</table>
+</main>
+</html>
