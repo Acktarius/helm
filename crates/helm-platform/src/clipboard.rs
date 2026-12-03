@@ -321,6 +321,10 @@ pub fn encode_dropfiles(paths: &[String]) -> Result<Vec<u8>> {
         out.extend_from_slice(&word.to_le_bytes());
     }
     for path in paths {
+        // VMware Tools (host paste from a guest) cannot stat `\\?\` paths.
+        // dunce keeps the prefix only where Win32 would alter the name.
+        #[cfg(windows)]
+        let path = dunce::simplified(Path::new(path)).to_str().unwrap_or(path);
         for word in path.encode_utf16().chain(std::iter::once(0)) {
             out.extend_from_slice(&word.to_le_bytes());
         }

@@ -115,6 +115,30 @@ fn windows_dropfiles_codec_is_unicode_exact_and_refuses_unterminated_lists() {
     );
 }
 
+/// Pasting a Helm Copy into a VMware host failed with "Cannot get attributes
+/// of file on virtual machine": VMware Tools cannot stat `\\?\` paths, which
+/// the local provider produces. Offer the plain form whenever it is lossless.
+#[cfg(windows)]
+#[test]
+fn windows_dropfiles_offer_plain_paths_when_the_verbatim_prefix_is_unneeded() {
+    use helm_platform::clipboard::{decode_dropfiles, encode_dropfiles};
+    let long = format!(r"\\?\C:\{}\f.txt", "d".repeat(300));
+    let paths = vec![
+        r"\\?\S:\Projects\helm\target\release\helm-desktop.exe".to_owned(),
+        r"\\?\C:\trailing dot.".to_owned(),
+        long.clone(),
+    ];
+    assert_eq!(
+        decode_dropfiles(&encode_dropfiles(&paths).unwrap()).unwrap(),
+        vec![
+            r"S:\Projects\helm\target\release\helm-desktop.exe".to_owned(),
+            r"\\?\C:\trailing dot.".to_owned(),
+            long,
+        ],
+        "only names Win32 would alter or truncate keep the verbatim prefix"
+    );
+}
+
 #[test]
 fn file_uri_syntax_is_validated_before_any_native_url_normalization() {
     use helm_platform::clipboard::validate_file_uri;
