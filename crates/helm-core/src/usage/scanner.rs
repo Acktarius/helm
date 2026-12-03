@@ -43,6 +43,7 @@ fn on_scan_volume(metadata: &helm_vfs::Metadata, check: bool, volume: Option<u64
 pub(crate) enum BoundedSizeError {
     Incomplete,
     UnconfirmedVolume,
+    OtherVolume,
 }
 
 impl BoundedSizeError {
@@ -52,6 +53,7 @@ impl BoundedSizeError {
             Self::UnconfirmedVolume => {
                 "Size unavailable: could not confirm that subfolders are on the same volume"
             }
+            Self::OtherVolume => "Size unavailable: a subfolder is on a different volume",
         }
     }
 }
@@ -66,7 +68,7 @@ pub(crate) fn bounded_folder_bytes(
     check_volume: bool,
     volume: Option<u64>,
 ) -> Result<u64, BoundedSizeError> {
-    use BoundedSizeError::{Incomplete, UnconfirmedVolume};
+    use BoundedSizeError::{Incomplete, OtherVolume, UnconfirmedVolume};
     if *budget == 0 {
         return Err(Incomplete);
     }
@@ -87,8 +89,10 @@ pub(crate) fn bounded_folder_bytes(
                 .object_identity
                 .map(|id| id.0[0])
                 .or_else(|| native_volume(provider, &path));
-            if !matches!((volume, actual), (Some(expected), Some(actual)) if expected == actual) {
-                return Err(UnconfirmedVolume);
+            match (volume, actual) {
+                (Some(expected), Some(actual)) if expected == actual => {}
+                (Some(_), Some(_)) => return Err(OtherVolume),
+                _ => return Err(UnconfirmedVolume),
             }
         }
         for entry in list_for_usage(provider, &path).map_err(|_| Incomplete)? {
@@ -1444,6 +1448,30 @@ mod tests {
         assert_eq!(
             error.reason(),
             "Size unavailable: could not confirm that subfolders are on the same volume"
+        );
+    }
+
+    #[test]
+    fn bounded_scan_names_a_confirmed_other_volume() {
+        let provider = FakeVfs::builder()
+            .file("/data", 10)
+            .dir("/child")
+            .file("/child/nested", 20)
+            .build();
+        let child = provider.metadata_no_follow(&vp("/child")).expect("child");
+        let child_volume = child.object_identity.expect("fake identity").0[0];
+        let error = bounded_folder_bytes(
+            &provider,
+            &vp("/"),
+            &mut 10,
+            true,
+            Some(child_volume.wrapping_add(1)),
+        )
+        .unwrap_err();
+        assert_eq!(error, BoundedSizeError::OtherVolume);
+        assert_eq!(
+            error.reason(),
+            "Size unavailable: a subfolder is on a different volume"
         );
     }
 
