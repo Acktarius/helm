@@ -7680,15 +7680,17 @@ impl App {
                 (PaneSide::Left, None)
             }
         };
-        let show_dock = self.dock_visible.get() || self.mode == UiMode::CommandDock;
-        if self.quick_view.is_some() && (area.height >= 7 || self.mode != UiMode::CommandDock) {
+        let dock_focused = self.mode == UiMode::CommandDock;
+        let room_for_dock = area.height >= 7;
+        let show_dock = dock_focused || (room_for_dock && self.dock_visible.get());
+        if self.quick_view.is_some() && (room_for_dock || !dock_focused) {
             self.draw_quick_view_shell(
                 frame,
                 area,
                 active,
                 &theme,
                 settings_error.as_deref(),
-                tab.filter(|_| show_dock && area.height >= 7),
+                tab.filter(|_| show_dock),
             );
             self.draw_name_dialog(frame, area, &theme);
             self.draw_safety_dialog(frame, area, &theme);
@@ -21389,7 +21391,8 @@ theme = \"dark\"
             "path retains trailing folder: {}",
             line(1)
         );
-        let footer = line(21);
+        // The pane summary sits above activity, the dock, and the status line.
+        let footer = line(buffer.area.height - 4);
         assert!(footer.contains("2 selected"), "core aggregate: {footer}");
         assert!(footer.contains("2.0 KB"), "known bytes: {footer}");
         assert!(
@@ -21915,8 +21918,9 @@ theme = \"dark\"
             app.handle_key(KeyEvent::from(KeyCode::Char(c)));
         }
         let buffer = render_buffer(&mut app, 80, 24);
+        let filter_row = buffer.area.height - 5;
         let filter = (0..40)
-            .map(|x| buffer[(x, 20)].symbol())
+            .map(|x| buffer[(x, filter_row)].symbol())
             .collect::<String>();
         assert!(filter.contains("*.txt"));
         assert!(
@@ -21924,7 +21928,7 @@ theme = \"dark\"
             "owning-pane live count: {filter}"
         );
         let other = (41..80)
-            .map(|x| buffer[(x, 20)].symbol())
+            .map(|x| buffer[(x, filter_row)].symbol())
             .collect::<String>();
         assert!(!other.contains("Filter"));
         let hints = (0..80)
@@ -22863,19 +22867,15 @@ theme = \"dark\"
         move_active_cursor_to_name(&mut app, "beta.txt");
         app.handle_chord(Chord::from_str("Tab").expect("Tab"));
         app.handle_chord(Chord::from_str("Ctrl+Q").expect("Ctrl+Q"));
-        render_buffer(&mut app, terminal.width, terminal.height);
+        let preview = buffer_text(&render_buffer(&mut app, terminal.width, terminal.height));
         let panes_before = app
             .workspace_snapshot()
             .expect("panes before preview movement");
-        let view = calculate_viewer_layout(
-            terminal,
-            ViewerSurface::Quick {
-                active: PaneSide::Left,
-            },
-        )
-        .view_area()
-        .expect("quick-view area");
-        let payload_rows = u64::from(view.height.saturating_sub(3).max(1));
+        let payload_rows = preview.matches("alpha-payload-").count() as u64;
+        assert_eq!(
+            payload_rows, 5,
+            "one row is reserved for the dock: {preview}"
+        );
 
         app.reset_query_counts();
         assert_eq!(
@@ -22934,6 +22934,8 @@ theme = \"dark\"
             panic!("right cursor must preview beta");
         };
         assert!(beta.path.as_str().ends_with("beta.txt"));
+        let tiny = buffer_text(&render_buffer(&mut app, 24, 6));
+        assert!(tiny.contains("right-pane-beta"), "{tiny}");
     }
 
     #[test]
@@ -24384,7 +24386,10 @@ theme = \"dark\"
         };
         app.reset_query_counts();
         let buffer = render_buffer(&mut app, 160, 36);
-        let row: String = (0..160).map(|x| buffer[(x, 34)].symbol()).collect();
+        let activity_row = buffer.area.height - 3;
+        let row: String = (0..160)
+            .map(|x| buffer[(x, activity_row)].symbol())
+            .collect();
         assert!(row.contains(&format!("#{}", failures[0])));
         assert!(
             row.contains("+2 unfinished"),
@@ -24449,15 +24454,14 @@ theme = \"dark\"
         };
         let tall = render_buffer(&mut app, 120, 36);
         for (index, id) in ids.iter().enumerate() {
-            let row: String = (0..120)
-                .map(|x| tall[(x, 33 + index as u16)].symbol())
-                .collect();
+            let activity_row = tall.area.height - 4 + index as u16;
+            let row: String = (0..120).map(|x| tall[(x, activity_row)].symbol()).collect();
             assert!(
                 row.contains(&format!("#{id}")),
                 "each operation gets a row: {row}"
             );
             assert_eq!(
-                tall[(0, 33 + index as u16)].style().fg,
+                tall[(0, activity_row)].style().fg,
                 TuiTheme::from_choice(ThemeChoice::System).warning.fg
             );
         }
@@ -28400,7 +28404,8 @@ theme = \"dark\"
             // Normal panes have identity, path, columns and summary. Compact
             // panes merge identity into the path and omit column headings.
             let pane_chrome = if height == 6 { 2 } else { 4 };
-            let body_rows = height - 2 - pane_chrome;
+            let shell_rows = if height == 6 { 2 } else { 3 };
+            let body_rows = height - shell_rows - pane_chrome;
             assert_eq!(
                 view_row_indices(&buffer, if width >= 80 { width / 2 } else { width }).len(),
                 usize::from(body_rows)
@@ -28429,6 +28434,25 @@ theme = \"dark\"
                 assert!(buffer_text(&buffer).contains("dest R"));
             }
         }
+        let browse = buffer_text(&render_buffer(&mut app, 24, 6));
+        assert!(browse.contains("Ctrl+O Command Dock"), "{browse}");
+        assert!(matches!(
+            app.handle_chord(Chord::from_str("Ctrl+O").expect("Ctrl+O")),
+            FeedOutcome::Executed { ref id } if id == "cmdline.focus"
+        ));
+        for ch in "probe".chars() {
+            app.handle_key(KeyEvent::from(KeyCode::Char(ch)));
+        }
+        let dock = buffer_text(&render_buffer(&mut app, 24, 6));
+        assert!(
+            dock.contains("probe") && dock.contains("Esc  Pane"),
+            "{dock}"
+        );
+        app.handle_key(KeyEvent::from(KeyCode::Esc));
+        let restored = render_buffer(&mut app, 24, 6);
+        assert_eq!(view_row_indices(&restored, 24).len(), 2);
+        assert!(!buffer_text(&restored).contains("probe"));
+
         app.reset_query_counts();
         render_buffer(&mut app, 23, 6);
         assert_eq!(app.query_counts().list_window, 0);
@@ -28440,7 +28464,7 @@ theme = \"dark\"
         app.open_quick_filter().expect("open filter");
         app.reset_query_counts();
         let filtered = render_buffer(&mut app, 80, 24);
-        let idle_body = 24 - 2 - 4;
+        let idle_body = 24 - 3 - 4;
         assert_eq!(view_row_indices(&filtered, 40).len(), idle_body - 1);
         let right: String = (0..24)
             .flat_map(|y| (41..80).map(move |x| (x, y)))

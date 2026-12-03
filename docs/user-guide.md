@@ -1104,6 +1104,7 @@ uses `$SHELL` or `/bin/sh`. If the configured shell cannot start, check the
 setting and `HELM_SHELL`. See the [settings example](../crates/helm-core/settings.toml.example).
 
 In `helm-tui`, **Ctrl+O** from the pane focuses the dock above the footer.
+In a six-row terminal, the field appears on focus so the idle pane keeps its browsing space.
 Use **Tab** to cycle completions or **Alt+F8** to open command history.
 **Enter** in history recalls the highlighted line. **Enter** in the dock
 submits it and opens the full-screen output view.

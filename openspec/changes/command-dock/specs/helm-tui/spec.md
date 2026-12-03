@@ -15,6 +15,10 @@ Shift+Enter, where the terminal distinguishes it, or the Commands palette entry
 SHALL suspend the TUI, run the line interactively on the real terminal in the
 pane folder, and restore the TUI afterwards.
 
+#### Scenario: Browse and enter a command in a six-row terminal
+- **WHEN** the terminal is 24 columns wide and six rows tall
+- **THEN** browsing preserves the pane body height, Ctrl+O reveals the command field, and Esc restores the browsing layout
+
 #### Scenario: Revisit a running command
 - **WHEN** the user leaves captured output with Esc, returns to that tab's empty dock and presses F3
 - **THEN** the same run's output is visible and the user can stop the run from the keyboard
