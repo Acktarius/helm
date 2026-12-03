@@ -30,3 +30,7 @@ No cleanup actions in this change.
 - `helm-api`: additive managed-folders query, report snapshot and commands (snapshot update).
 - `helm-cli`: `managed` subcommands. Desktop and TUI come in `managed-folders-view`.
 - Docs: `managed.toml.example`, `managed.local.toml.example`, lease JSON Schema under `docs/`, running-helm, and the managed-folders section of `docs/agent-settings-guide.md`.
+
+## Decision record
+
+This change is recorded as ADR-0164 (docs/adr/0164-managed-folders-use-an-open-location-bound-lease.md).
