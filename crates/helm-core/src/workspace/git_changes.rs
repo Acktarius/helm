@@ -298,11 +298,13 @@ impl Workspace {
             ));
         }
         let path = root.visible_path(&row.path);
-        let canonical = root.canonical_root.join(&row.path);
         let Some(parent) = path.parent() else {
             return Err(refused("The changed path has no parent"));
         };
-        if std::fs::canonicalize(parent).ok().as_deref() != canonical.parent() {
+        // Recheck the alias captured at discovery. Git may also list files
+        // inside directory junctions below that anchor.
+        if std::fs::canonicalize(&root.visible_anchor).ok().as_ref() != Some(&root.canonical_anchor)
+        {
             return Err(refused("The worktree path has moved"));
         }
         let relative_file = provider.native_path_to_relative(&path)?;

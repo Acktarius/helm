@@ -28,3 +28,4 @@
 - The TUI test verifies that Enter stays inactive after requesting a refresh and cannot use a revision that has not been painted.
 - The provider test verifies that another worktree's request cannot replace a queued refresh for a retained root.
 - The native Windows Forge product loop verifies that a junction shares the physical worktree's scan, jump selects the exact file through the visible route, and a pane refresh preserves that route and the other pane.
+- Git also lists untracked files below a junction inside the repository. The CLI regression reproduced the rejected jump and now verifies the file cursor, visible route through both junctions, and other pane.

@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
@@ -294,17 +296,24 @@ fn workspace_git_jump_preserves_the_junction_route() {
     git(&repo, &["init", "--template=", "-b", "main"]);
     std::fs::write(repo.join("changed file"), "change").unwrap();
 
-    let junction = Command::new("cmd.exe")
-        .args(["/d", "/c", "mklink", "/J"])
-        .arg(&alias)
-        .arg(&repo)
-        .output()
-        .unwrap();
-    assert!(
-        junction.status.success(),
-        "{}",
-        String::from_utf8_lossy(&junction.stderr)
-    );
+    let link_directory = |link: &Path, target: &Path| {
+        let junction = Command::new("cmd.exe")
+            .args(["/d", "/c", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .unwrap();
+        assert!(
+            junction.status.success(),
+            "{}",
+            String::from_utf8_lossy(&junction.stderr)
+        );
+    };
+    link_directory(&alias, &repo);
+    let data = fixture.path().join("data");
+    std::fs::create_dir(&data).unwrap();
+    std::fs::write(data.join("item.txt"), "change").unwrap();
+    link_directory(&repo.join("vendor"), &data);
 
     let mut workspace = Workspace::start(&repo.join("nested"), &stores, false);
     let native_path = |path: &Path| helm_vfs::VPath::from_os_path(path).unwrap().display();
@@ -312,7 +321,7 @@ fn workspace_git_jump_preserves_the_junction_route() {
     workspace.send(&format!("command {navigate}"));
     workspace.send(r#"command {"SetGitEnabled":{"enabled":true}}"#);
     workspace.send(r#"command {"OpenGitChanges":{"pane":"right"}}"#);
-    assert_eq!(workspace.page(0)["Ready"]["total"], 1);
+    assert_eq!(workspace.page(0)["Ready"]["total"], 2);
     workspace.send(r#"command {"OpenGitChanges":{"pane":"left"}}"#);
     let page = workspace.page(0)["Ready"].clone();
     assert_eq!(page["rows"][0]["path"], "changed file");
@@ -343,8 +352,26 @@ fn workspace_git_jump_preserves_the_junction_route() {
         refreshed["Workspace"]["right"],
         before["Workspace"]["right"]
     );
+    let index = page["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|row| Path::new(row["path"].as_str().unwrap()) == Path::new("vendor/item.txt"))
+        .unwrap();
+    let jump = json!({"JumpGitChange":{"generation":page["generation"],"index":index}});
+    workspace.send(&format!("command {jump}"));
+    let inside = workspace.query(json!("Workspace"));
+    assert_eq!(
+        inside["Workspace"]["left"]["tabs"][0]["path"],
+        native_path(&alias.join("vendor"))
+    );
+    assert_eq!(inside["Workspace"]["right"], before["Workspace"]["right"]);
+    let window = workspace.query(json!({"ListWindow":{"tab":tab,"offset":0,"len":20}}));
+    let cursor = window["Window"]["cursor_index"].as_u64().unwrap() as usize;
+    assert_eq!(window["Window"]["rows"][cursor]["name"], "item.txt");
     workspace.finish();
     let trace = std::fs::read_to_string(stores.join("git-trace.log")).unwrap();
     assert_eq!(trace.matches("status --porcelain=v2").count(), 1);
+    std::fs::remove_dir(repo.join("vendor")).unwrap();
     std::fs::remove_dir(&alias).unwrap();
 }
