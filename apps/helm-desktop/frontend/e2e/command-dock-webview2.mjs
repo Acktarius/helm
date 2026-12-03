@@ -49,8 +49,8 @@ const historyFile = join(isolation, "cmdline_history.json");
 const sample = "O'Brien & notes.txt";
 const created = "dock-result.txt";
 const payload = "Command Dock fixture";
-const createLine = `Set-Content -Encoding ascii -LiteralPath '${created}' -Value '${payload}'; Write-Output 'Created ${created}'`;
-const stderrLine = "[Console]::Error.WriteLine('Fixture error on stderr'); exit 7";
+const createLine = `Add-Content -Encoding ascii -LiteralPath '${created}' -Value '${payload}'; Write-Output 'Created ${created}'`;
+const stderrLine = "1..30 | ForEach-Object { [Console]::Error.WriteLine(\"Fixture error on stderr $_\") }; exit 7";
 const silentLine = "$null = 'silent fixture'";
 const stoppedFile = "should-not-finish.txt";
 const longLine = `Write-Output "Waiting in the fixture (PID $PID)"; Start-Sleep -Seconds 40; Set-Content -LiteralPath '${stoppedFile}' -Value 'unexpected'`;
@@ -118,6 +118,14 @@ async function captureLayout(name, width, height, controls) {
     deviceScale: devicePixelRatio,
   }));
   expect([geometry.width, geometry.height]).toEqual([width, height]);
+  if (geometry.scrollHeight > height || geometry.scrollWidth > width) {
+    const overflow = await page.evaluate(() => Array.from(document.querySelectorAll("body *"))
+      .filter(el => el.getBoundingClientRect().top >= innerHeight &&
+        getComputedStyle(el).position === "absolute")
+      .slice(-5).map(el => ({ tag: el.tagName, class: el.className,
+        top: el.getBoundingClientRect().top, containingBlock: el.offsetParent?.className })));
+    await record(`Unexpected document overflow at ${name}: ${JSON.stringify({ geometry, overflow })}`);
+  }
   expect(geometry.scrollWidth).toBeLessThanOrEqual(width);
   expect(geometry.scrollHeight).toBeLessThanOrEqual(height);
   await page.screenshot({ path: join(evidence, name), scale: "css", animations: "disabled" });
@@ -183,7 +191,7 @@ try {
   const drawer = page.getByRole("region", { name: "Command output" });
   const lines = page.getByTestId("command-dock-lines");
   const historyButton = page.getByTestId("command-dock-history");
-  const history = page.getByRole("region", { name: "Command history" });
+  const history = page.locator("#command-dock-suggestions");
   const bar = page.getByTestId("function-key-bar");
   const palette = page.getByRole("dialog", { name: "Command palette" });
   const closeDrawer = drawer.getByRole("button", { name: "Close", exact: true });
@@ -210,17 +218,23 @@ try {
     await expect(input).toBeFocused();
   };
   const chooseRun = async (line) => {
-    await drawer.getByRole("combobox", { name: "Run" }).selectOption({ label: line });
-    await expect(drawer.locator("strong")).toHaveText(line);
+    const select = drawer.getByRole("combobox", { name: "Run" });
+    const option = select.locator("option").filter({ hasText: line });
+    await expect(option).toHaveCount(1);
+    await select.selectOption(await option.getAttribute("value"));
+    await expect(select.locator("option:checked")).toContainText(line);
   };
 
   await expect(leftFile("dock-work")).toBeVisible();
   expect(new URL(page.url()).hostname, "The page must come from the packaged Helm WebView").toBe("tauri.localhost");
   const entry = await page.locator('script[type="module"][src]').getAttribute("src");
+  const stylesheet = await page.locator('link[rel="stylesheet"][href]').getAttribute("href");
   expect(entry).toMatch(/^\.\/assets\/index-[\w-]+\.js$/);
+  expect(stylesheet).toMatch(/^\.\/assets\/index-[\w-]+\.css$/);
   const dist = await readFile(new URL("../dist/index.html", import.meta.url), "utf8");
   expect(dist, "The executable must embed the current frontend build").toContain(`src="${entry}"`);
-  await record(`The packaged webview loaded ${entry} from the current production build.`);
+  expect(dist, "The executable must embed the current stylesheet").toContain(`href="${stylesheet}"`);
+  await record(`The packaged webview loaded ${entry} and ${stylesheet} from the current production build.`);
   await resizeWindow(1280, 800);
   await leftFile("dock-work").dblclick();
   await expect(leftFile(sample)).toBeVisible();
@@ -234,6 +248,18 @@ try {
   await leftFile(sample).click();
   await choosePalette("Focus Command Dock");
   await expect(shellMode).toHaveText(/^powershell\.exe$/i);
+  await expect(input).toHaveAttribute("placeholder", /\S/);
+  await page.keyboard.press("Tab");
+  await expect(historyButton).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(input).toBeFocused();
+  await input.fill("no-such-fixture-command-xyz");
+  await page.keyboard.press("Tab");
+  await expect(dock.getByText("No completions", { exact: true })).toBeVisible();
+  await expect(input).toBeFocused();
+  await page.keyboard.type("x");
+  await expect(input).toHaveValue("no-such-fixture-command-xyzx");
+  await input.fill("");
   await page.keyboard.press("Escape");
   await expect(leftRows).toBeFocused();
   await page.keyboard.press("Control+Enter");
@@ -311,7 +337,10 @@ try {
   await page.keyboard.press("Alt+F8");
   await expect(history).toBeVisible();
   const recall = history.getByText(createLine, { exact: true });
-  await recall.click();
+  await expect(recall).toBeVisible();
+  await page.keyboard.press("ArrowDown");
+  await expect(history.locator("[data-dock-history-choice]:focus")).toContainText(createLine);
+  await page.keyboard.press("Enter");
   await expect(history).toBeHidden();
   await expect(input).toHaveValue(createLine);
   await expect(drawer).toBeHidden();
@@ -342,7 +371,11 @@ try {
   await focusDock();
   await send(stderrLine);
   await expect(drawer.getByText("Exit 7", { exact: true })).toBeVisible();
-  await expect(lines.locator('[data-stream="stderr"]')).toContainText("Fixture error on stderr");
+  const finalError = lines.locator('[data-stream="stderr"]').last();
+  await expect(finalError).toContainText("Fixture error on stderr 30");
+  await expect(finalError).toBeInViewport({ ratio: 0.99 });
+  await expect.poll(() => lines.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(2);
+  expect(await readFile(join(workFolder, created), "utf8")).toBe(`${payload}\r\n`);
   await captureLayout("minimum-stderr-900x480.png", 900, 480,
     [leftRows, rightRows, bar, input, historyButton, output, drawer, lines, closeDrawer,
       drawer.getByRole("button", { name: "Copy" }), drawer.getByRole("button", { name: "Open in terminal" })]);
@@ -359,7 +392,10 @@ try {
   await expect(dock.getByRole("status").filter({ hasText: /^Done in / })).toBeVisible();
   await expect(drawer).toBeHidden();
   await page.keyboard.press("Alt+F8");
-  const recent = history.getByRole("button").filter({ hasText: silentLine });
+  await expect(history.getByText(silentLine, { exact: true })).toBeVisible();
+  await page.keyboard.press("ArrowDown");
+  const recent = history.locator("[data-dock-history-choice]:focus");
+  await expect(recent).toContainText(silentLine);
   await expect(recent).toBeVisible();
   await captureLayout("minimum-history-900x480.png", 900, 480,
     [leftRows, rightRows, bar, input, output, historyButton, history, recent]);
@@ -369,11 +405,12 @@ try {
 
   phase = "stop a running shell";
   await send(longLine);
-  const stop = dock.locator(".command-dock__row").getByRole("button", { name: "Stop", exact: true });
+  const stop = dock.getByRole("button", { name: "Stop", exact: true });
   await expect(stop).toBeEnabled();
   await output.click();
-  await expect(drawer.locator("strong")).toHaveText(longLine);
   await expect(drawer.getByText("Running", { exact: true })).toBeVisible();
+  await expect(stop).toHaveCount(1);
+  expect((await input.boundingBox()).width).toBeGreaterThanOrEqual(240);
   const runningLine = lines.locator('[data-stream="stdout"]');
   const pidLine = /^Waiting in the fixture \(PID ([1-9]\d*)\)$/;
   await expect(runningLine).toHaveText(pidLine);
@@ -383,6 +420,7 @@ try {
   process.kill(shellPid, 0); // Confirm this was a live OS process before using Stop.
   await stop.click();
   await expect(drawer.getByText("Stopped", { exact: true })).toBeVisible();
+  await page.screenshot({ path: join(evidence, "minimum-stopped-900x480.png"), scale: "css" });
   await expect(stop).toHaveCount(0);
   await expect.poll(() => {
     try {
@@ -396,7 +434,7 @@ try {
   await expect(stat(join(root, stoppedFile))).rejects.toHaveProperty("code", "ENOENT");
   await expect(output).toBeFocused();
   await chooseRun(stderrLine);
-  await expect(lines.locator('[data-stream="stderr"]')).toContainText("Fixture error on stderr");
+  await expect(finalError).toContainText("Fixture error on stderr 30");
   await closeDrawer.click();
   await page.keyboard.press("Escape");
   await expect(leftRows).toBeFocused();
@@ -432,6 +470,47 @@ try {
   await expect(drawer.getByText("Exit 3", { exact: true })).toBeVisible();
   await expect(drawer.getByText("No output", { exact: true })).toBeVisible();
   await record("A silent exit 3 opened its own drawer with the exit code and an empty output view.");
+
+  phase = "announce background failure while leaving browsing uninterrupted";
+  await page.keyboard.press("Escape");
+  await expect(drawer).toBeHidden();
+  await input.focus();
+  const release = "release-background-command.txt";
+  const background = `$deadline = [DateTime]::UtcNow.AddSeconds(30); while (!(Test-Path -LiteralPath '${release}') -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 100 }; exit 9`;
+  await send(background);
+  const secondRun = "Set-Content -Encoding ascii -LiteralPath 'newer-run.txt' -Value 'finished'";
+  await send(secondRun);
+  await expect.poll(async () => (await storedHistory()).find(entry => entry.line === secondRun)?.last_exit_code).toBe(0);
+  expect(await readFile(join(root, "newer-run.txt"), "utf8")).toBe("finished\r\n");
+  await page.keyboard.press("Escape");
+  await expect(rightRows).toBeFocused();
+  await writeFile(join(root, release), "finish");
+  await expect(output).toHaveAccessibleName(/Exit 9/i);
+  await expect(drawer).toBeHidden();
+  await expect(rightRows).toBeFocused();
+  await output.click();
+  await expect(drawer.getByText("Exit 9", { exact: true })).toBeVisible();
+  await record("An older background run failed after a newer run had succeeded. Output announced Exit 9, left the right file list focused, and opened the failing run on request.");
+  await closeDrawer.click();
+  await input.focus();
+  phase = "complete a filename and edit a confirmation without executing";
+  await input.fill("Get-Content al");
+  await page.keyboard.press("End");
+  await page.keyboard.press("Tab");
+  await expect(input).toHaveValue(/alpha\.txt/);
+  await expect(history).toContainText("alpha.txt");
+  await captureLayout("minimum-completion-900x480.png", 900, 480, [rightRows, input, history]);
+  await page.keyboard.press("Escape");
+  await expect(history).toBeHidden();
+  const missing = "never-created-command-dock-fixture";
+  await input.fill(`Remove-Item -Recurse -LiteralPath '${missing}'`);
+  await page.keyboard.press("Enter");
+  await expect(shellMode).toHaveText("Enter to confirm");
+  await captureLayout("minimum-confirmation-900x480.png", 900, 480, [rightRows, input, shellMode]);
+  await input.fill("Write-Output 'edited'");
+  await expect(shellMode).not.toContainText("confirm");
+  await expect.poll(async () => (await storedHistory()).some(({ line }) => line.includes(missing))).toBe(false);
+  await record("Tab inserted the matching filename. The first Enter on a recursive remove showed confirmation. Editing cleared the warning and the command stayed out of history.");
 } catch (error) {
   await appendFile(journal, `\n## Failed during ${phase}\n\n\`\`\`text\n${error.stack ?? error}\n${stderr}\n\`\`\`\n`);
   if (page) await page.screenshot({ path: join(evidence, "failure.png"), timeout: 3000 }).catch(() => undefined);

@@ -177,6 +177,7 @@
 .command-dock__drawer select { max-width: 75%; }
 
 .command-dock__lines {
+  position: relative;
   flex: 0 1 auto;
   max-height: min(24vh, 14rem);
   min-height: 2rem;
