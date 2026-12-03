@@ -1,6 +1,6 @@
 ## Decisions
 
-A profile file has `version`, `id`, optional `detect` file names, an `[env]` table and `[[folder]]` entries with a repo-relative `path` and a `kind`. Bundled profiles are compiled in; a user file with the same id replaces the bundled one whole. Only profiles listed in `managed.toml` contribute environment values; `detect` only labels folders in reports.
+A profile file has `version`, `id`, `description`, optional `detect` file names, an `[env]` table and `[[folder]]` entries with a repo-relative `path` and a `kind`. Bundled profiles are compiled in. A user file with the same id replaces the entire bundled profile. Only profiles listed in `managed.toml` contribute environment values. `profiles list --repo` shows detection and advisory folder labels with resolved paths, kinds and existence. Labels grant no authority over folders. Applying profile labels in managed-folder reports is deferred.
 
 Templates are expanded from the fixed vocabulary and nothing else. Expanded paths must stay inside a managed root; an unknown placeholder, a path escaping its root, or a reserved variable (`PATH`, `HOME`, `USERPROFILE`, `SystemRoot`, `COMSPEC`, `SHELL`) rejects the profile. Profiles have no keys for programs, arguments or hooks; unknown keys are rejected.
 

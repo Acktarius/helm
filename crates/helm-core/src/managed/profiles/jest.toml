@@ -1,0 +1,9 @@
+# https://jestjs.io/docs/configuration#coveragedirectory-string
+version = 1
+id = "jest"
+description = "Jest coverage reports"
+detect = ["jest.config.js", "jest.config.cjs", "jest.config.mjs", "jest.config.ts", "jest.config.json"]
+
+[[folder]]
+path = "coverage"
+kind = "evidence"

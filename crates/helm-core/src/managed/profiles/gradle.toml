@@ -1,0 +1,12 @@
+# https://docs.gradle.org/current/userguide/build_environment.html#sec:gradle_environment_variables
+version = 1
+id = "gradle"
+description = "Gradle user files and build caches"
+detect = ["build.gradle", "build.gradle.kts"]
+
+[env]
+GRADLE_USER_HOME = "{caches}/gradle"
+
+[[folder]]
+path = ".gradle"
+kind = "cache"

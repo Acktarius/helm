@@ -1,0 +1,16 @@
+# https://playwright.dev/docs/browsers#managing-browser-binaries
+version = 1
+id = "playwright"
+description = "Playwright browser downloads and test results"
+detect = ["playwright.config.ts", "playwright.config.js", "playwright.config.mts", "playwright.config.mjs"]
+
+[env]
+PLAYWRIGHT_BROWSERS_PATH = "{caches}/playwright"
+
+[[folder]]
+path = "test-results"
+kind = "evidence"
+
+[[folder]]
+path = "playwright-report"
+kind = "evidence"

@@ -2124,6 +2124,12 @@ them with `managed adopt PATH --kind scratch`. Use `managed pin PATH` to keep a
 folder forever, and `managed unpin PATH` to release the user pin. The report
 does not move or delete files. See [running Helm](running-helm.md#managed-folders).
 
+Use a [managed tool session](running-helm.md#start-a-tool-session) to give
+each shell or agent its own temporary folder. Enable profiles for tools
+whose cache paths you want Helm to supply. For Cargo, each worktree gets
+its own build folder. When the session ends, use `managed close` to record
+the end time in its folder note.
+
 ## Honest limits (MVP)
 
 - Installers may be **unsigned** until signing secrets are configured ([packaging.md](packaging.md)).

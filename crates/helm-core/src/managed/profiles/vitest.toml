@@ -1,0 +1,9 @@
+# https://vite.dev/config/shared-options.html#cachedir
+version = 1
+id = "vitest"
+description = "Vite and Vitest caches"
+detect = ["vitest.config.ts", "vitest.config.js", "vitest.config.mts", "vitest.config.mjs"]
+
+[[folder]]
+path = "node_modules/.vite"
+kind = "cache"

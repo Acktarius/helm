@@ -12,7 +12,12 @@
 #### Scenario: Path with spaces
 
 - **WHEN** the root path contains spaces and quotes
-- **THEN** the printed assignments set the exact path in that shell
+- **THEN** the printed assignments set the exact path in every shell that can represent the value
+
+#### Scenario: Value cannot be exported to cmd
+
+- **WHEN** cmd output is requested and an environment value contains a double quote, percent sign or newline
+- **THEN** the command refuses the value with an error naming the variable and suggesting `--shell json` or `--shell pwsh`
 
 ### Requirement: Each worktree gets its own build folder
 

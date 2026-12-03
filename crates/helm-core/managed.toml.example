@@ -1,6 +1,16 @@
 # Copy to Helm's data directory as managed.toml, or configure through helm-cli.
 version = 1
 
+# Enabled tool profiles, applied in the order listed. Defaults to none.
+# profiles = ["cargo", "sccache"]
+
+# Location IDs, with local paths set in managed.local.toml. Uncomment
+# [sessions] and the settings you use. Root must be an allocate location.
+# [sessions]
+# root = "scratch"
+# scratch = "scratch"
+# caches = "caches"
+
 [policy]
 # Maximum days a lease can request. Keep this at least as high as each type.
 max_retain_days = 90

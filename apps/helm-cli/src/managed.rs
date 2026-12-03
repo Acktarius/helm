@@ -1,7 +1,10 @@
 use std::path::PathBuf;
 
 use clap::{Args, Subcommand, ValueEnum};
-use helm_api::{ManagedConfigEdit, ManagedFolderCommand, ManagedReportQuery, ManagedRootMode};
+use helm_api::{
+    ManagedConfigEdit, ManagedFolderCommand, ManagedReportQuery, ManagedRootMode,
+    ManagedSessionShell,
+};
 use helm_core::managed::{self, ManagedStore};
 
 use crate::CliError;
@@ -70,6 +73,73 @@ enum ManagedAction {
     },
     /// Explain each setting and its allowed values.
     Describe,
+    /// Create a temporary session folder and print environment assignments.
+    Env {
+        #[arg(long, value_enum)]
+        shell: SessionShell,
+        /// Worktree to use for tool paths.
+        #[arg(long)]
+        repo: Option<String>,
+        /// Name to record in the session's folder note.
+        #[arg(long)]
+        producer: Option<String>,
+        /// Process to record instead of this command's parent.
+        #[arg(long)]
+        pid: Option<u32>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Record the end of a session by id or folder path.
+    Close { session: String },
+    /// Show which tools are available or change which tools get managed paths.
+    Profiles {
+        #[command(subcommand)]
+        action: ProfileAction,
+    },
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum SessionShell {
+    Pwsh,
+    Bash,
+    Zsh,
+    Fish,
+    Cmd,
+    Json,
+}
+
+impl From<SessionShell> for ManagedSessionShell {
+    fn from(shell: SessionShell) -> Self {
+        match shell {
+            SessionShell::Pwsh => Self::Pwsh,
+            SessionShell::Bash => Self::Bash,
+            SessionShell::Zsh => Self::Zsh,
+            SessionShell::Fish => Self::Fish,
+            SessionShell::Cmd => Self::Cmd,
+            SessionShell::Json => Self::Json,
+        }
+    }
+}
+
+#[derive(Subcommand, Debug)]
+enum ProfileAction {
+    /// Show available tools, including detections and advisory folders for a worktree.
+    List {
+        #[arg(long)]
+        repo: Option<String>,
+    },
+    /// Apply a tool's paths in new sessions.
+    Enable {
+        id: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Stop applying a tool's paths in new sessions.
+    Disable {
+        id: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -179,6 +249,13 @@ pub fn run(args: ManagedArgs) -> Result<(), CliError> {
                     if let Some(producer) = folder.producer {
                         println!("    Created by {}", crate::escape_cli_controls(&producer));
                     }
+                    if let Some(session) = folder.session {
+                        let session = crate::escape_cli_controls(&session);
+                        match folder.ended {
+                            Some(ended) => println!("    Session {session} ended at {ended}"),
+                            None => println!("    Session {session} is open"),
+                        }
+                    }
                     if let Some(retention) = folder.retain_until {
                         println!("    Keep until {retention}");
                     }
@@ -194,6 +271,27 @@ pub fn run(args: ManagedArgs) -> Result<(), CliError> {
         }
         ManagedAction::Describe => return print_json(serde_json::to_value(managed::settings())),
         ManagedAction::Config { action } => return config(&store, action, args.json),
+        ManagedAction::Profiles { action } => return profiles(&store, action, args.json),
+        ManagedAction::Env {
+            shell,
+            repo,
+            producer,
+            pid,
+            dry_run,
+        } => (
+            ManagedFolderCommand::Env {
+                shell: if args.json {
+                    ManagedSessionShell::Json
+                } else {
+                    shell.into()
+                },
+                repo,
+                producer,
+                pid,
+            },
+            dry_run,
+        ),
+        ManagedAction::Close { session } => (ManagedFolderCommand::Close { session }, false),
         ManagedAction::New {
             kind,
             why,
@@ -228,6 +326,21 @@ pub fn run(args: ManagedArgs) -> Result<(), CliError> {
         ),
     };
     let action = store.command(command, dry_run).map_err(fail)?;
+    if let managed::ActionResult::Session {
+        output,
+        script: Some(script),
+    } = &action
+    {
+        for skipped in &output.skipped {
+            eprintln!(
+                "Skipped {}. {}",
+                crate::escape_cli_controls(&skipped.profile),
+                crate::escape_cli_controls(&skipped.reason)
+            );
+        }
+        print!("{script}");
+        return Ok(());
+    }
     if !args.json && !dry_run {
         if let managed::ActionResult::Folder(folder) = &action {
             println!("{}", folder.path);
@@ -236,6 +349,49 @@ pub fn run(args: ManagedArgs) -> Result<(), CliError> {
     }
     println!("{}", serde_json::to_string_pretty(&action).map_err(fail)?);
     Ok(())
+}
+
+fn profiles(store: &ManagedStore, action: ProfileAction, json: bool) -> Result<(), CliError> {
+    let (id, active, dry_run) = match action {
+        ProfileAction::List { repo } => {
+            let profiles = store.profiles(repo.as_deref()).map_err(fail)?;
+            if json {
+                return print_json(serde_json::to_value(profiles));
+            }
+            for profile in profiles {
+                let state = if profile.active {
+                    "enabled"
+                } else {
+                    "disabled"
+                };
+                let detected = if profile.detected { ", detected" } else { "" };
+                let source = match profile.source {
+                    helm_api::ManagedProfileSource::Bundled => "bundled",
+                    helm_api::ManagedProfileSource::User => "user",
+                };
+                println!(
+                    "{} ({source}, {state}{detected})  {}",
+                    profile.id,
+                    crate::escape_cli_controls(&profile.description)
+                );
+                for label in profile.advisory_folders {
+                    let exists = if label.exists { "exists" } else { "absent" };
+                    println!(
+                        "  Advisory  {}  {} ({exists})",
+                        crate::escape_cli_controls(&label.path),
+                        label.kind
+                    );
+                }
+            }
+            return Ok(());
+        }
+        ProfileAction::Enable { id, dry_run } => (id, true, dry_run),
+        ProfileAction::Disable { id, dry_run } => (id, false, dry_run),
+    };
+    let change = store
+        .edit_config(ManagedConfigEdit::SetProfile { id, active }, dry_run)
+        .map_err(fail)?;
+    print_json(serde_json::to_value(change))
 }
 
 fn config(store: &ManagedStore, action: ConfigAction, json: bool) -> Result<(), CliError> {

@@ -166,6 +166,7 @@ pub mod native_names;
 pub mod opener;
 pub mod paths;
 pub mod pdf_process;
+pub mod process_identity;
 pub mod quick_access;
 mod rename_no_replace;
 pub mod shell;
