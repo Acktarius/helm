@@ -45,6 +45,8 @@ const SECTION_ICONS: Record<SettingsSectionId, PhosphorIconName> = {
 };
 
 export interface SettingsOverlayProps {
+  gitSettings?: { installed: boolean; enabled: boolean };
+  onGitSettingChange?: (enabled: boolean) => Promise<void>;
   /** Dialog closed (Esc or the Done button) — parent clears its open signal. */
   onDismissed: () => void;
   /** A keymap edit changed live command labels or bindings. */
@@ -71,6 +73,7 @@ export function SettingsOverlay(props: SettingsOverlayProps) {
   const [sectionIndex, setSectionIndex] = createSignal(
     props.initialSection ? settingsSectionIndex(props.initialSection) : defaultSettingsIndex(),
   );
+  const [gitError, setGitError] = createSignal("");
   const [saveState, setSaveState] = createSignal<SettingsSaveState>({ kind: "idle" });
   const [searchQuery, setSearchQuery] = createSignal("");
   const [searchResults, setSearchResults] = createSignal<SettingsSearchEntry[]>([]);
@@ -364,6 +367,27 @@ export function SettingsOverlay(props: SettingsOverlayProps) {
             </Match>
             <Match when={activeSection() === "general"}>
               <GeneralSection />
+              <Show when={props.gitSettings?.installed}>
+                <label>
+                  <input type="checkbox" checked={props.gitSettings?.enabled}
+                    onChange={async (event) => {
+                      const checkbox = event.currentTarget;
+                      checkbox.disabled = true;
+                      try {
+                        await props.onGitSettingChange?.(checkbox.checked);
+                        setGitError("");
+                      } catch (error) {
+                        checkbox.checked = props.gitSettings?.enabled ?? false;
+                        setGitError(String(error));
+                      } finally {
+                        checkbox.disabled = false;
+                      }
+                    }}
+                  />
+                  Enable Git integration
+                </label>
+                <Show when={gitError()}>{message => <p role="alert">{message()}</p>}</Show>
+              </Show>
             </Match>
           </Switch>
         </div>

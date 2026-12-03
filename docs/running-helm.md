@@ -4152,3 +4152,28 @@ The stderr message names what failed, on which target, and what to do about it. 
 directive adds two of its own: nothing selected and no cursor (`NothingChosen`), and a job that
 ended `AwaitingDecision` because the destination name was taken — see
 [Pressing F5 from a shell](#pressing-f5-from-a-shell).
+
+## Git Changes
+
+Enable Git integration in desktop Settings under General. In TUI Settings, press
+`Ctrl+G` to toggle it. The setting is available when Git is installed and starts
+off for existing configurations.
+
+From a local worktree, choose **Git Changes** in the desktop toolbar or press
+`Ctrl+G` in the terminal workspace. The view covers the entire worktree, including
+changes outside the open folder. The first marker is the index status and the
+second is the working-tree status. Refresh after changing the index externally.
+Select a path to jump to it in the pane that opened the view.
+
+The workspace CLI accepts the same operations through its JSON directives.
+
+```text
+command {"SetGitEnabled":{"enabled":true}}
+command {"OpenGitChanges":{"pane":"left"}}
+query-api {"GitChanges":{"offset":0,"limit":25}}
+command "RefreshGitChanges"
+```
+
+A ready page reports its generation. Jump with
+`command {"JumpGitChange":{"generation":1,"index":0}}`, using the actual
+generation and absolute row index from your page.

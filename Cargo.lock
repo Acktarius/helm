@@ -2514,6 +2514,7 @@ dependencies = [
  "helm-ops",
  "helm-platform",
  "helm-testkit",
+ "helm-vcs",
  "helm-vfs",
  "insta",
  "kamadak-exif",
@@ -2642,6 +2643,9 @@ dependencies = [
 [[package]]
 name = "helm-vcs"
 version = "0.1.0"
+dependencies = [
+ "helm-platform",
+]
 
 [[package]]
 name = "helm-vfs"

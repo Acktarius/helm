@@ -1,6 +1,8 @@
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Change {
@@ -8,6 +10,7 @@ pub struct Change {
     pub original: Option<PathBuf>,
     pub markers: [u8; 2],
     pub conflict: bool,
+    pub can_jump: bool,
 }
 
 #[derive(Debug, Default)]
@@ -16,42 +19,154 @@ pub struct Status {
     pub changes: Vec<Change>,
 }
 
-pub fn discover(directory: &Path) -> io::Result<PathBuf> {
-    let output = git(directory, &["rev-parse", "--show-toplevel"])?;
+pub fn discover(directory: &Path, cancel: &AtomicBool) -> io::Result<PathBuf> {
+    let output = git(directory, &["rev-parse", "--show-toplevel"], cancel)?;
     let root = output.strip_suffix(b"\n").ok_or_else(invalid_record)?;
-    path(root.strip_suffix(b"\r").unwrap_or(root))
+    #[cfg(windows)]
+    let root = root.strip_suffix(b"\r").unwrap_or(root);
+    std::fs::canonicalize(path(root)?)
 }
 
-pub fn scan(root: &Path) -> io::Result<Status> {
+fn scan_with_cancel(root: &Path, cancel: &AtomicBool) -> io::Result<Status> {
     parse(&git(
         root,
         &[
             "--no-optional-locks",
+            "-c",
+            "core.fsmonitor=false",
             "status",
             "--porcelain=v2",
             "-z",
             "--branch",
             "--untracked-files=all",
+            "--renames",
         ],
+        cancel,
     )?)
 }
 
-fn git(directory: &Path, args: &[&str]) -> io::Result<Vec<u8>> {
-    let mut command = Command::new("git");
-    command.current_dir(directory).args(args);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+pub fn installed() -> bool {
+    executable().is_some()
+}
+
+fn executable() -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    let name = if cfg!(windows) { "git.exe" } else { "git" };
+    std::env::split_paths(&path)
+        .filter(|directory| directory.is_absolute())
+        .map(|directory| directory.join(name))
+        .find(|path| {
+            let Ok(metadata) = path.metadata() else {
+                return false;
+            };
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if metadata.permissions().mode() & 0o111 == 0 {
+                    return false;
+                }
+            }
+            metadata.is_file()
+        })
+}
+
+fn git(directory: &Path, args: &[&str], cancel: &AtomicBool) -> io::Result<Vec<u8>> {
+    let executable = executable()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Git is unavailable"))?;
+    let mut command = Command::new(executable);
+    command
+        .current_dir(directory)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for name in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_PREFIX",
+        "GIT_NAMESPACE",
+        "GIT_QUARANTINE_PATH",
+        "GIT_IMPLICIT_WORK_TREE",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_COUNT",
+    ] {
+        command.env_remove(name);
     }
-    let output = command.output()?;
-    if output.status.success() {
-        Ok(output.stdout)
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let check = || {
+        if cancel.load(Ordering::Acquire) {
+            Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "Git scan cancelled",
+            ))
+        } else if Instant::now() >= deadline {
+            Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "Git scan timed out",
+            ))
+        } else {
+            Ok(())
+        }
+    };
+    check()?;
+    let (mut child, group) = helm_platform::shell::spawn_background_process(&mut command)?;
+    let result = (|| {
+        let stdout = read_pipe(child.stdout.take().ok_or_else(invalid_record)?)?;
+        let stderr = read_pipe(child.stderr.take().ok_or_else(invalid_record)?)?;
+        let collect = |pipe: std::sync::mpsc::Receiver<io::Result<Vec<u8>>>| loop {
+            check()?;
+            match pipe.recv_timeout(Duration::from_millis(10)) {
+                Ok(result) => return result,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(invalid_record())
+                }
+            }
+        };
+        // Drain both pipes before reaping the child. On Unix its unreaped
+        // PID keeps the private process group identifiable on cancellation.
+        let output = collect(stdout)?;
+        let errors = collect(stderr)?;
+        loop {
+            check()?;
+            if let Some(status) = child.try_wait()? {
+                return Ok((status, output, errors));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    })();
+    let (status, output, errors) = match result {
+        Ok(completed) => completed,
+        Err(error) => {
+            let _ = group.terminate();
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
+        }
+    };
+    if status.success() {
+        Ok(output)
     } else {
-        Err(io::Error::other(
-            String::from_utf8_lossy(&output.stderr).trim(),
-        ))
+        Err(io::Error::other(String::from_utf8_lossy(&errors).trim()))
     }
+}
+
+fn read_pipe(
+    mut pipe: impl Read + Send + 'static,
+) -> io::Result<std::sync::mpsc::Receiver<io::Result<Vec<u8>>>> {
+    let (send, receive) = std::sync::mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("helm-git-output".into())
+        .spawn(move || {
+            let mut bytes = Vec::new();
+            let result = pipe.read_to_end(&mut bytes).map(|_| bytes);
+            let _ = send.send(result);
+        })?;
+    Ok(receive)
 }
 
 fn invalid_record() -> io::Error {
@@ -72,6 +187,23 @@ fn path(bytes: &[u8]) -> io::Result<PathBuf> {
         Ok(PathBuf::from(
             std::str::from_utf8(bytes).map_err(|_| invalid_record())?,
         ))
+    }
+}
+
+fn relative_path(bytes: &[u8]) -> io::Result<(PathBuf, bool)> {
+    let can_jump = cfg!(unix) || std::str::from_utf8(bytes).is_ok();
+    let path = if can_jump {
+        path(bytes)?
+    } else {
+        PathBuf::from(String::from_utf8_lossy(bytes).into_owned())
+    };
+    if path
+        .components()
+        .all(|part| matches!(part, std::path::Component::Normal(_)))
+    {
+        Ok((path, can_jump))
+    } else {
+        Err(invalid_record())
     }
 }
 
@@ -107,12 +239,14 @@ fn parse(output: &[u8]) -> io::Result<Status> {
             )
         };
         let original = if kind == b"2" {
-            Some(path(records.next().ok_or_else(invalid_record)?)?)
+            Some(relative_path(records.next().ok_or_else(invalid_record)?)?.0)
         } else {
             None
         };
+        let (path, can_jump) = relative_path(filename)?;
         status.changes.push(Change {
-            path: path(filename)?,
+            path,
+            can_jump,
             original,
             markers,
             conflict: kind == b"u",
@@ -124,6 +258,22 @@ fn parse(output: &[u8]) -> io::Result<Status> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalid_utf8_does_not_hide_other_rows() {
+        let status = parse(b"? bad-\xff-name\0? valid\0").unwrap();
+        assert_eq!(status.changes.len(), 2);
+        assert_eq!(status.changes[0].can_jump, cfg!(unix));
+        assert_eq!(status.changes[1].path, Path::new("valid"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            assert_eq!(
+                status.changes[0].path.as_os_str().as_bytes(),
+                b"bad-\xff-name"
+            );
+        }
+    }
 
     #[test]
     fn parses_git_porcelain_records_with_spaces_and_original_paths() {

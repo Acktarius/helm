@@ -2,7 +2,9 @@ use std::io;
 use std::process::{Child, Command};
 
 #[cfg(windows)]
-pub(super) use windows::{spawn, ProcessGroup};
+pub(super) use windows::spawn;
+#[cfg(windows)]
+pub use windows::{spawn_hidden, ProcessGroup};
 
 #[cfg(windows)]
 mod windows {
@@ -18,24 +20,54 @@ mod windows {
     };
     use windows_sys::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicAccountingInformation,
-        QueryInformationJobObject, TerminateJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+        JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
+        TerminateJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     };
     use windows_sys::Win32::System::Threading::{
         GetProcessIdOfThread, OpenThread, ResumeThread, CREATE_NO_WINDOW, CREATE_SUSPENDED,
         THREAD_QUERY_LIMITED_INFORMATION, THREAD_SUSPEND_RESUME,
     };
 
-    pub(crate) struct ProcessGroup(OwnedHandle);
+    /// Private job for a process and the descendants it starts.
+    pub struct ProcessGroup(OwnedHandle);
 
     pub(crate) fn spawn(command: &mut Command) -> io::Result<(Child, ProcessGroup)> {
+        spawn_in_job(command, false)
+    }
+
+    /// Spawn a hidden child and terminate its job when the last handle closes.
+    pub fn spawn_hidden(command: &mut Command) -> io::Result<(Child, ProcessGroup)> {
+        spawn_in_job(command, true)
+    }
+
+    fn spawn_in_job(
+        command: &mut Command,
+        kill_on_close: bool,
+    ) -> io::Result<(Child, ProcessGroup)> {
         // SAFETY: null arguments create a private job with the default limits.
-        // In particular, closing the handle does not kill its processes.
         let job = unsafe { CreateJobObjectW(null(), null()) };
         if job.is_null() {
             return Err(io::Error::last_os_error());
         }
         // SAFETY: the successful call returned a new owned handle.
         let job = unsafe { OwnedHandle::from_raw_handle(job) };
+        if kill_on_close {
+            let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            // SAFETY: the job stays open and limits is an initialized buffer of the supplied size.
+            let configured = unsafe {
+                SetInformationJobObject(
+                    job.as_raw_handle(),
+                    JobObjectExtendedLimitInformation,
+                    (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                    size_of_val(&limits) as u32,
+                )
+            };
+            if configured == 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
         let mut child = command
             .creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW)
             .spawn()?;
@@ -110,11 +142,17 @@ mod windows {
     }
 
     impl ProcessGroup {
-        pub(crate) fn stop(&self) -> io::Result<()> {
+        /// Terminate processes that belong to this private Windows job.
+        pub fn terminate(&self) -> io::Result<()> {
             // SAFETY: the private job handle stays open for this operation.
             if unsafe { TerminateJobObject(self.0.as_raw_handle(), 1) } == 0 {
                 return Err(io::Error::last_os_error());
             }
+            Ok(())
+        }
+
+        pub(crate) fn stop(&self) -> io::Result<()> {
+            self.terminate()?;
             loop {
                 let mut accounting = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
                 // SAFETY: pointer and size describe the initialized accounting buffer.
@@ -139,11 +177,13 @@ mod windows {
     }
 }
 
+/// A private process group identified by its unreaped leader.
 #[cfg(unix)]
-pub(super) struct ProcessGroup(libc::pid_t);
+pub struct ProcessGroup(libc::pid_t);
 
+/// Spawn a child in a private Unix process group.
 #[cfg(unix)]
-pub(super) fn spawn(command: &mut Command) -> io::Result<(Child, ProcessGroup)> {
+pub fn spawn(command: &mut Command) -> io::Result<(Child, ProcessGroup)> {
     use std::os::unix::process::CommandExt;
     // SAFETY: this pre-exec callback uses only async-signal-safe setpgid and
     // reports errno on failure.
@@ -163,6 +203,11 @@ pub(super) fn spawn(command: &mut Command) -> io::Result<(Child, ProcessGroup)> 
 
 #[cfg(unix)]
 impl ProcessGroup {
+    /// Terminate this private group while its leader remains unreaped.
+    pub fn terminate(&self) -> io::Result<()> {
+        self.signal(libc::SIGKILL).map(|_| ())
+    }
+
     pub(super) fn stop(&self) -> io::Result<()> {
         if self.signal(libc::SIGTERM)? {
             std::thread::sleep(std::time::Duration::from_secs(2));

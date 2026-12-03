@@ -5,7 +5,19 @@
 ## 2. Workspace and frontends
 
 - [x] 2.1 Test shared scans, paging, refresh, and generation checks.
-- [ ] 2.2 Wire navigation and the changes view in CLI, desktop, and terminal.
-- [ ] 2.3 Verify the throwaway Git repository scenario through the workspace CLI.
+- [x] 2.2 Wire navigation and the changes view in CLI, desktop, and terminal.
+- [x] 2.3 Verify the throwaway Git repository scenario through the workspace CLI.
 
-Provider verification: the porcelain regression failed before implementation. Both provider tests passed after implementation. The workspace CLI product loop is pending.
+## 3. Integration settings
+
+- [x] 3.1 Persist an independent Git toggle and show it only when Git is installed.
+- [x] 3.2 Gate each invocation and discard results when Git is disabled. Verify disabling and enabling again through the product.
+
+
+## Verification
+
+- Native Windows provider tests and Clippy passed. They cover porcelain records, unrepresentable names, stale paging after refresh failure, coalescing, cache bounds, and cancellation.
+- The native Windows CLI product loop passed with a real repository, including its recorded Forge E2E run. It verified three rows across two pages, exact cursor placement, an unchanged other pane, external staging and refresh, rename detection despite repository configuration, worktree reuse across nested paths, ignored output, and listing with Git unavailable.
+- The CLI also verified that disabled dispatch rejects open, refresh, and jump without invoking Git, that disabling discards results, and that re-enabling starts a fresh scan.
+- The public API snapshot passed. The Unix-only raw filename identity and symlink cases require execution on a Unix host.
+- The native TUI build check, desktop typecheck, and desktop settings and toolbar tests passed. Interactive UI checks were outside this product loop.

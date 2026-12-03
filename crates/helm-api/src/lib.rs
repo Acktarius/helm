@@ -818,6 +818,17 @@ pub enum Category {
 /// tab/pane-switching command id), then dispatches.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum Command {
+    SetGitEnabled {
+        enabled: bool,
+    },
+    OpenGitChanges {
+        pane: PaneSide,
+    },
+    RefreshGitChanges,
+    JumpGitChange {
+        generation: u64,
+        index: usize,
+    },
     /// Classify and submit the line in the addressed pane's active tab.
     CmdlineSubmit {
         pane: PaneSide,
@@ -1534,9 +1545,40 @@ pub struct TransferValidation {
     pub refusal: Option<TransferRefusal>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GitChangeRow {
+    pub path: String,
+    pub original: Option<String>,
+    pub staged: char,
+    pub unstaged: char,
+    pub conflict: bool,
+    pub can_jump: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum GitChangesPage {
+    Disabled,
+    Closed,
+    Pending,
+    Unavailable(String),
+    Ready {
+        branch: Option<String>,
+        generation: u64,
+        total: usize,
+        rows: Vec<GitChangeRow>,
+        refreshing: bool,
+        error: Option<String>,
+    },
+}
+
 /// Synchronous-feeling reads with bounded payloads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum Query {
+    GitSettings,
+    GitChanges {
+        offset: usize,
+        limit: usize,
+    },
     /// Read the dock prompt and optionally classify the supplied draft.
     CmdlineDockState {
         pane: PaneSide,
@@ -2366,6 +2408,11 @@ impl Query {
 /// type to serialize.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum QueryResult {
+    GitSettings {
+        installed: bool,
+        enabled: bool,
+    },
+    GitChanges(GitChangesPage),
     /// Answers [`Command::CmdlineSubmit`].
     CmdlineSubmitted(CmdlineSubmitOutcome),
     /// Answers [`Command::CmdlineRunInTerminal`].

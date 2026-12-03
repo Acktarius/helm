@@ -77,6 +77,7 @@ export interface ToolbarProps {
   hotlistCommandId: string;
   quickViewCommandId: string;
   findCommandId: string;
+  onOpenGitChanges?: () => void;
 }
 
 function Glyph(props: { name: PhosphorIconName; class?: string }) {
@@ -453,6 +454,11 @@ export function Toolbar(props: ToolbarProps) {
         testId={TOOLBAR_FIND_TEST_ID}
         onClick={() => activate(props.findCommandId)}
       />
+      <Show when={props.onOpenGitChanges}>
+        <button type="button" class="toolbar__group-button" onClick={() => props.onOpenGitChanges?.()}>
+          Git Changes
+        </button>
+      </Show>
       <div class="toolbar__menu" ref={toolsMenuRef} onFocusOut={onToolsMenuFocusOut}>
         <button
           type="button"

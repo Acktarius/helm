@@ -736,6 +736,8 @@ pub struct FindSettings {
 /// ([`SCHEMA_VERSION`]), not runtime state: saving always writes it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Settings {
+    /// Independently enabled version control integrations.
+    pub vcs: VcsSettings,
     /// `[favorites]` section. Machine-local health recording defaults on.
     pub favorites: FavoritesSettings,
     /// `[navigation]` section. Activity is session-only and defaults on.
@@ -754,6 +756,13 @@ pub struct Settings {
     pub safety: SafetySettings,
     /// `[find]` section.
     pub find: FindSettings,
+}
+
+/// Version control preferences. Missing entries use the provider's default.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct VcsSettings {
+    pub git: bool,
 }
 
 /// Favorite health preference; identity capture is independent.
@@ -847,6 +856,7 @@ impl SettingsStore {
         }
 
         let doc = RawSettingsDocOut {
+            vcs: &settings.vcs,
             favorites: settings.favorites.clone(),
             version: SCHEMA_VERSION,
             ui: RawUiSettingsOut {
@@ -937,6 +947,8 @@ impl SettingsStore {
 
 #[derive(Debug, Deserialize)]
 struct RawSettingsDoc {
+    #[serde(default)]
+    vcs: VcsSettings,
     #[serde(default)]
     favorites: FavoritesSettings,
     #[serde(default = "default_version")]
@@ -1083,6 +1095,7 @@ struct RawNavigationSettings {
 /// so defaults are spelled out, never omitted.
 #[derive(Debug, Serialize)]
 struct RawSettingsDocOut<'a> {
+    vcs: &'a VcsSettings,
     favorites: FavoritesSettings,
     version: u32,
     ui: RawUiSettingsOut<'a>,
@@ -1367,6 +1380,7 @@ fn parse_settings_toml(path: &Path, source: &str) -> Result<Settings, SettingsEr
         find: FindSettings {
             record_recent_searches: doc.find.record_recent_searches.unwrap_or(false),
         },
+        vcs: doc.vcs,
         navigation: NavigationSettings {
             record_recent_folders: doc.navigation.record_recent_folders.unwrap_or(true),
             folder_suggestions: doc.navigation.folder_suggestions,
@@ -2598,6 +2612,20 @@ mod tests {
         assert_eq!(legacy.version, SCHEMA_VERSION);
         assert_eq!(legacy.ui.theme, fixture.ui.theme.as_str());
         assert_eq!(legacy.ui.first_run_seen, fixture.ui.first_run_seen);
+    }
+
+    #[test]
+    fn git_preference_defaults_off_and_persists_both_states() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = SettingsStore::at(dir.path().join("settings.toml"));
+        std::fs::write(store.path(), "version = 1\n").expect("legacy settings");
+        let mut settings = store.load().expect("load legacy settings");
+        assert!(!settings.vcs.git);
+        for enabled in [true, false, true] {
+            settings.vcs.git = enabled;
+            store.save(&settings).expect("save Git preference");
+            assert_eq!(store.load().expect("read Git preference").vcs.git, enabled);
+        }
     }
 
     #[test]

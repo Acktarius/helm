@@ -4,7 +4,7 @@ Inspect pending Git work across a repository without leaving Helm.
 
 ## What Changes
 
-Add a read-only, paged Git changes view to the desktop, terminal, and workspace CLI. Use installed Git for discovery and status. SVN is deferred.
+Add a read-only, paged Git changes view to the desktop, terminal, and workspace CLI. Use installed Git for discovery and status. Persist an independent Git toggle, provisionally off by default. SVN is deferred and will have its own toggle.
 
 ## Capabilities
 

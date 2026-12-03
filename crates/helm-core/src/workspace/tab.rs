@@ -1079,13 +1079,22 @@ impl FileTab {
     /// hold — see [`Self::adopt_epoch_of`].
     pub(super) fn set_cursor_to_basename(&mut self, name: &str) -> bool {
         let (ids, epoch) = self.session.resolve_basenames(std::slice::from_ref(&name));
+        self.set_resolved_cursor(ids.first().copied().flatten(), epoch, name)
+    }
+
+    pub(super) fn set_cursor_to_native_name(&mut self, name: &std::ffi::OsStr) -> bool {
+        let (id, epoch) = self.session.resolve_native_name(name);
+        self.set_resolved_cursor(id, epoch, &name.to_string_lossy())
+    }
+
+    fn set_resolved_cursor(&mut self, id: Option<EntryId>, epoch: u64, display: &str) -> bool {
         self.adopt_epoch_of(epoch);
-        match ids.first().copied().flatten() {
+        match id {
             Some(id) => {
                 self.pending_cursor = None;
                 self.provisional_cursor = false;
                 self.cursor = Some(TabCursor::Entry(id));
-                self.cursor_basename = Some(name.to_owned());
+                self.cursor_basename = Some(display.to_owned());
                 self.touch_context();
                 true
             }

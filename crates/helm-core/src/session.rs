@@ -2254,6 +2254,16 @@ impl ListingSession {
         (ids, epoch)
     }
 
+    /// Locate an exact platform-native name in the current view.
+    pub(crate) fn resolve_native_name(&self, name: &std::ffi::OsStr) -> (Option<EntryId>, u64) {
+        let table = lock_or_recover(&self.shared.table);
+        let epoch = self.shared.enumeration_epoch.load(Ordering::SeqCst);
+        let id = table
+            .visible_entries()
+            .find_map(|(id, entry)| (entry.name.as_os_str() == name).then_some(id));
+        (id, epoch)
+    }
+
     /// Every id in the current active view, **together with the enumeration
     /// epoch those ids belong to**, from one acquisition of the table lock.
     ///
@@ -5317,6 +5327,30 @@ mod tests {
                 Vec::<Option<EntryId>>::new(),
                 "no names is not an error, it is an empty answer"
             );
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn native_name_resolver_distinguishes_identical_lossy_display_names() {
+            use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+            let vfs = FakeVfs::builder().dir("/").build();
+            let session = ListingSession::open(Arc::new(vfs), root()).expect("open");
+            assert!(wait_for(|| session.is_complete(), POLL_TIMEOUT));
+            let first = OsStr::from_bytes(b"file-\xfe");
+            let second = OsStr::from_bytes(b"file-\xff");
+            assert_eq!(first.to_string_lossy(), second.to_string_lossy());
+            let (first_id, second_id) = {
+                let mut table = lock_or_recover(&session.shared.table);
+                let mut one = file_entry("one");
+                one.name = VfsName::from(first);
+                let mut two = file_entry("two");
+                two.name = VfsName::from(second);
+                (table.insert_sorted(one), table.insert_sorted(two))
+            };
+            assert_ne!(first_id, second_id);
+            assert_eq!(session.resolve_native_name(first).0, Some(first_id));
+            assert_eq!(session.resolve_native_name(second).0, Some(second_id));
         }
 
         #[test]

@@ -851,6 +851,22 @@ fn handle_command_core(
             }))
         }
 
+        Command::SetGitEnabled { enabled } => {
+            workspace.set_git_enabled(enabled)?;
+            Ok(None)
+        }
+        Command::OpenGitChanges { pane } => {
+            workspace.open_git_changes(pane)?;
+            Ok(None)
+        }
+        Command::RefreshGitChanges => {
+            workspace.refresh_git_changes()?;
+            Ok(None)
+        }
+        Command::JumpGitChange { generation, index } => {
+            workspace.jump_git_change(generation, index)?;
+            Ok(None)
+        }
         Command::SessionFlush => {
             workspace.flush_session().map_err(CoreError::from)?;
             Ok(None)
@@ -1660,6 +1676,16 @@ fn handle_query_core(
         Query::ResolveChord { sequence } => Ok(QueryResult::ChordResolution(
             resolve_chord_sequence(keymap, &sequence)?,
         )),
+        Query::GitSettings => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            Ok(workspace.git_settings())
+        }
+        Query::GitChanges { offset, limit } => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            Ok(QueryResult::GitChanges(
+                workspace.git_changes_page(offset, limit),
+            ))
+        }
         Query::Settings => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
             let settings = settings_store(workspace)?.load().map_err(CoreError::from)?;

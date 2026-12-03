@@ -158,6 +158,7 @@ import { createPropertiesRouter } from "./overlays/propertiesRoute";
 import { showSystemProperties } from "./overlays/systemProperties";
 import { hotlistPickerSource, routeExecutedShellOverlay } from "./overlays/routing";
 import { createShellCommandActivator } from "./shellCommandRoute";
+import { GitChangesOverlay } from "./overlays/GitChangesOverlay";
 import { SettingsOverlay } from "./overlays/SettingsOverlay";
 import { loadSettingsSnapshot, updateSettings } from "./overlays/setting-controls";
 import type { SettingsSectionId } from "./overlays/settings";
@@ -872,6 +873,21 @@ interface AppProps {
 
 function App(props: AppProps) {
   const [workspace, { refetch }] = createResource(loadWorkspace);
+  const [gitSettings, { refetch: refetchGitSettings }] = createResource(async () => {
+    const result = await query("GitSettings").catch(() => undefined);
+    return result && typeof result === "object" && "GitSettings" in result
+      ? result.GitSettings : undefined;
+  });
+  const [gitChangesOpen, setGitChangesOpen] = createSignal(false);
+
+  async function openGitChanges() {
+    try {
+      await coreCommands.dispatch({ OpenGitChanges: { pane: resolveActiveSide() } });
+      setGitChangesOpen(true);
+    } catch (error) {
+      setMessage(String(error));
+    }
+  }
   const requestListingWorkspaceRefresh = createSingleFlightTrailingRequest(() => refetch());
   const refreshWorkspaceForChrome = async (): Promise<WorkspaceSnapshot> => {
     const refreshed = await refetch();
@@ -5392,7 +5408,7 @@ function App(props: AppProps) {
     historyOpen: historyOpen(),
     locationsOpen: locationsOpen(),
     addNetworkLocationOpen: networkLocationDraft() != null,
-    settingsOpen: settingsOpen(),
+    settingsOpen: settingsOpen() || gitChangesOpen(),
     settingsMenuOpen: settingsMenuOpen(),
     helpHandoffActive: helpHandoffOpen(),
     viewerOpen: viewerOpen() || (quickViewEnabled() && document.querySelector(".quick-view-window[open]") != null),
@@ -5916,6 +5932,7 @@ function App(props: AppProps) {
         hotlistCommandId="hotlist.go"
         quickViewCommandId="view.quick_toggle"
         findCommandId="find.start"
+        onOpenGitChanges={gitSettings()?.enabled ? () => void openGitChanges() : undefined}
       />
       <FavoriteDropMenu snapshot={favoriteDropSnapshot()} controller={favoriteDropMenu} />
       <Show when={favoritesQuickMenu()}>{request => <FavoritesQuickMenu
@@ -6329,8 +6346,19 @@ function App(props: AppProps) {
           />
         )}
       </Show>
+      <Show when={gitChangesOpen()}>
+        <GitChangesOverlay
+          onClose={() => setGitChangesOpen(false)}
+          onJump={() => void refetch()}
+        />
+      </Show>
       <Show when={settingsOpen()}>
         <SettingsOverlay
+          gitSettings={gitSettings()}
+          onGitSettingChange={async (enabled) => {
+            await coreCommands.dispatch({ SetGitEnabled: { enabled } });
+            await refetchGitSettings();
+          }}
           initialSection={settingsEntrySection()}
           keymapTargetCommandId={keymapTargetCommandId()}
           onBackToHelp={

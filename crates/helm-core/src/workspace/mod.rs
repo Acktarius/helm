@@ -102,6 +102,7 @@ mod folder_identity_work;
 #[cfg(test)]
 mod folder_identity_work_tests;
 mod folder_navigation;
+mod git_changes;
 pub use folder_navigation::{project_folder_open_args, ProjectPlaceActivation, ProjectPlaceProbe};
 mod folder_remotes;
 mod folders;
@@ -371,6 +372,7 @@ fn side_label(side: PaneSide) -> &'static str {
 /// side is active. The dispatch context navigation/tab/history/hotlist/
 /// filter commands run against (see [`commands::build_registry`]).
 pub struct Workspace {
+    git_changes: git_changes::GitChanges,
     /// Lazy resolution inputs. Configuration and cached queries never read them;
     /// explicit resolution workers clone the handles before releasing the lock.
     environment: Arc<dyn crate::EnvLookup>,
@@ -899,6 +901,7 @@ impl Workspace {
 
         let cmdline = cmdline::workspace::CmdlineRuns::new(initial_settings.as_ref());
         let mut workspace = Self {
+            git_changes: git_changes::GitChanges::default(),
             environment: Arc::new(crate::SystemEnvLookup),
             known_folders: Arc::new(crate::OsKnownFolders),
             local_calendar: Arc::new(crate::SystemLocalCalendar::default()),

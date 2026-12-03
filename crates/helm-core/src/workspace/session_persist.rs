@@ -378,6 +378,7 @@ impl Workspace {
             bus.global_sender(),
         );
         let mut ws = Self {
+            git_changes: super::git_changes::GitChanges::default(),
             environment: Arc::new(crate::SystemEnvLookup),
             known_folders: Arc::new(crate::OsKnownFolders),
             local_calendar: Arc::new(crate::SystemLocalCalendar::default()),

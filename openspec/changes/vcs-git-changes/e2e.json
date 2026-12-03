@@ -1,0 +1,11 @@
+{
+  "change": "vcs-git-changes",
+  "steps": [
+    {
+      "name": "Inspect Git changes, jump, refresh, and toggle through helm-cli workspace",
+      "cmd": "cargo test -p helm-cli --test git_changes --jobs 2 -- --test-threads=2",
+      "expect": "workspace_git_changes_page_jump_refresh_and_toggle \\.\\.\\. ok",
+      "timeoutMs": 900000
+    }
+  ]
+}

@@ -17,6 +17,7 @@ unrar = ["helm-vfs/unrar"]
 soak-diag = ["helm-vfs/soak-diag"]
 
 [dependencies]
+helm-vcs = { path = "../helm-vcs" }
 helm-api = { path = "../helm-api" }
 helm-vfs = { path = "../helm-vfs" }
 helm-ops = { path = "../helm-ops" }

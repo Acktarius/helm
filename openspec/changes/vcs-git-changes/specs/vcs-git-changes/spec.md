@@ -12,7 +12,7 @@ Helm SHALL expose worktree-wide changes from a nested local folder in a separate
 #### Scenario: Refresh and page
 
 - **WHEN** a user requests another page or manually refreshes
-- **THEN** paging reads the current result and refresh starts a new scan whose result cannot be overwritten by an older scan.
+- **THEN** paging continues to read the last successful result and refresh marks it as refreshing or stale on failure. Repeated refreshes coalesce, and older scans cannot replace newer data.
 
 #### Scenario: Missing Git
 
@@ -23,3 +23,22 @@ Helm SHALL expose worktree-wide changes from a nested local folder in a separate
 
 - **WHEN** a user jumps to a changed file that still exists
 - **THEN** Helm reveals it in the owning pane and preserves the other pane.
+
+#### Scenario: An unrepresentable filename
+
+- **WHEN** a Git filename cannot be represented natively
+- **THEN** its change remains visible alongside the other rows, and Helm refuses to jump using its display text.
+
+### Requirement: Enable VCS integrations independently
+
+Helm SHALL persist a separate enable preference for each supported VCS integration. Settings SHALL show controls only for installed integrations. Git defaults to disabled when its preference is absent. SVN and future providers SHALL have independent preferences and SHALL follow the same execution guard.
+
+#### Scenario: Disable during a scan
+
+- **WHEN** Git is disabled while discovery or a scan is in flight
+- **THEN** Helm discards its results and prevents any further discovery, scans, or Git actions through every entry point.
+
+#### Scenario: Enable again
+
+- **WHEN** the user enables installed Git again
+- **THEN** the changes action becomes available and opens with fresh status.

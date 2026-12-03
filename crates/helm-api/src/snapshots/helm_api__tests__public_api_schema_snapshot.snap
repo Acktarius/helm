@@ -3986,6 +3986,80 @@ expression: rendered
       "description": "Imperative frontend commands (fire-and-forget or await).\n\nUnless a variant names its own target, it acts on the workspace's currently active pane's active tab — the same \"current context\" a keybinding acts on. A frontend that wants to act on a specific, possibly-inactive tab first switches to it (`Execute` with a tab/pane-switching command id), then dispatches.",
       "oneOf": [
         {
+          "type": "string",
+          "enum": [
+            "RefreshGitChanges"
+          ]
+        },
+        {
+          "type": "object",
+          "required": [
+            "SetGitEnabled"
+          ],
+          "properties": {
+            "SetGitEnabled": {
+              "type": "object",
+              "required": [
+                "enabled"
+              ],
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "OpenGitChanges"
+          ],
+          "properties": {
+            "OpenGitChanges": {
+              "type": "object",
+              "required": [
+                "pane"
+              ],
+              "properties": {
+                "pane": {
+                  "$ref": "#/definitions/PaneSide"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "JumpGitChange"
+          ],
+          "properties": {
+            "JumpGitChange": {
+              "type": "object",
+              "required": [
+                "generation",
+                "index"
+              ],
+              "properties": {
+                "generation": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "index": {
+                  "type": "integer",
+                  "format": "uint",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "Classify and submit the line in the addressed pane's active tab.",
           "type": "object",
           "required": [
@@ -15515,6 +15589,118 @@ expression: rendered
         }
       ]
     },
+    "GitChangeRow": {
+      "type": "object",
+      "required": [
+        "can_jump",
+        "conflict",
+        "path",
+        "staged",
+        "unstaged"
+      ],
+      "properties": {
+        "can_jump": {
+          "type": "boolean"
+        },
+        "conflict": {
+          "type": "boolean"
+        },
+        "original": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "type": "string"
+        },
+        "staged": {
+          "type": "string",
+          "maxLength": 1,
+          "minLength": 1
+        },
+        "unstaged": {
+          "type": "string",
+          "maxLength": 1,
+          "minLength": 1
+        }
+      }
+    },
+    "GitChangesPage": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "Disabled",
+            "Closed",
+            "Pending"
+          ]
+        },
+        {
+          "type": "object",
+          "required": [
+            "Unavailable"
+          ],
+          "properties": {
+            "Unavailable": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "Ready"
+          ],
+          "properties": {
+            "Ready": {
+              "type": "object",
+              "required": [
+                "generation",
+                "refreshing",
+                "rows",
+                "total"
+              ],
+              "properties": {
+                "branch": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "error": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "generation": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "refreshing": {
+                  "type": "boolean"
+                },
+                "rows": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/definitions/GitChangeRow"
+                  }
+                },
+                "total": {
+                  "type": "integer",
+                  "format": "uint",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
     "GroupEntryOutcome": {
       "type": "object",
       "required": [
@@ -19518,6 +19704,40 @@ expression: rendered
       "description": "Synchronous-feeling reads with bounded payloads.",
       "oneOf": [
         {
+          "type": "string",
+          "enum": [
+            "GitSettings"
+          ]
+        },
+        {
+          "type": "object",
+          "required": [
+            "GitChanges"
+          ],
+          "properties": {
+            "GitChanges": {
+              "type": "object",
+              "required": [
+                "limit",
+                "offset"
+              ],
+              "properties": {
+                "limit": {
+                  "type": "integer",
+                  "format": "uint",
+                  "minimum": 0.0
+                },
+                "offset": {
+                  "type": "integer",
+                  "format": "uint",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "Read the dock prompt and optionally classify the supplied draft.",
           "type": "object",
           "required": [
@@ -21615,6 +21835,42 @@ expression: rendered
     "QueryResult": {
       "description": "The answer to a [`Query`] — one variant per `Query` case, so a transport that carries \"the response to whatever was asked\" has a single result type to serialize.",
       "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "GitSettings"
+          ],
+          "properties": {
+            "GitSettings": {
+              "type": "object",
+              "required": [
+                "enabled",
+                "installed"
+              ],
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "installed": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "GitChanges"
+          ],
+          "properties": {
+            "GitChanges": {
+              "$ref": "#/definitions/GitChangesPage"
+            }
+          },
+          "additionalProperties": false
+        },
         {
           "description": "Answers [`Command::CmdlineSubmit`].",
           "type": "object",

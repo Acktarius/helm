@@ -11,6 +11,13 @@ use std::time::Duration;
 use thiserror::Error;
 
 mod process;
+
+#[cfg(unix)]
+pub use process::{spawn as spawn_background_process, ProcessGroup as BackgroundProcessGroup};
+#[cfg(windows)]
+pub use process::{
+    spawn_hidden as spawn_background_process, ProcessGroup as BackgroundProcessGroup,
+};
 pub mod resolve;
 
 pub use resolve::{resolve_shell, ResolvedShell, ShellNotFound};

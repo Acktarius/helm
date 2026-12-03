@@ -84,3 +84,7 @@ confirm_trash = true
 # the recent-searches history beside saved-searches.json. Off by default:
 # criteria can hold private content text. Turning it off clears the history.
 record_recent_searches = false
+
+[vcs]
+# Enable the Git Changes view when Git is installed.
+git = false
