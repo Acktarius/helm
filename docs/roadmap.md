@@ -241,3 +241,40 @@ Keep the headless core, shared commands, bounded frontend data, and failure/reco
 requirements. SMB stays OS-assisted under ADR-0038/ADR-0095; this roadmap proposes
 no in-process SMB provider. Dependency, architecture, platform-support, and
 publication decisions remain explicit work, not implications of a candidate list.
+
+## 8. Distinctive candidates (December 2026 review)
+
+A December 2026 review compared Helm's specs, in-flight changes and this roadmap
+with competitor documentation (Total Commander, Directory Opus, XYplorer, Finder,
+Explorer, Dolphin, yazi, Beyond Compare, WizTree, OffShoot and others). Its
+competitor gaps are proposed as separate OpenSpec changes:
+[indexed-name-search](../openspec/changes/indexed-name-search/proposal.md),
+[folder-tree](../openspec/changes/folder-tree/proposal.md),
+[transfer-filters-verify-and-throttle](../openspec/changes/transfer-filters-verify-and-throttle/proposal.md),
+[link-creation](../openspec/changes/link-creation/proposal.md),
+[archive-formats-and-encryption](../openspec/changes/archive-formats-and-encryption/proposal.md),
+[trash-browse-and-restore](../openspec/changes/trash-browse-and-restore/proposal.md),
+[elevated-operation-retry](../openspec/changes/elevated-operation-retry/proposal.md),
+[file-color-rules](../openspec/changes/file-color-rules/proposal.md) and
+[cloud-storage-access](../openspec/changes/cloud-storage-access/proposal.md).
+
+The candidates below had no equivalent in the reviewed file managers' documentation.
+That is a documentation review, not a claim that no product offers them. Each
+needs user evidence, its own proposal and acceptance criteria; none is scheduled.
+
+| ID | Candidate | User value and initial scope | Scope considerations |
+|---|---|---|---|
+| R19 | **Operation plans with destination preflight** | Stage several moves, renames, copies, deletes and unpacks as one reviewable plan; see the resulting tree, conflicts and byte totals; untick items; apply as one journaled job. The preflight lists what the destination cannot represent: names that collide only by case, files over its size limit, permissions, streams or timestamps that will not survive | Generalizes R13 and the reviewed-sync `plan_digest`. Distinguish proven loss from unknown provider support. A plan file is also a safe hand-off point for scripts and coding agents: they propose, a person approves. `helm-cli plan create/diff/apply` |
+| R20 | **Aligned compare panes** | Both panes scroll in lockstep with gap rows for one-sided entries and same/different/newer markers; entering a folder enters it on both sides; F3–F8 keep working | Builds on directory-compare. Paired projection over two bounded listings; no extra recursion beyond the visible level. Define behavior when one side is slow or unavailable |
+| R21 | **Folder checkpoints** | One key records a folder's state; later diff or restore single files even after external tools, scripts or agents changed it | Use reflink/CoW clones where the filesystem supports them (the local fast-copy path already detects this), with bounded retention otherwise. Undo history stops at external edits; checkpoints cover that gap for non-Git folders |
+| R22 | **Collecting basket** | Gather entries from local folders, archives and remote servers without copying, then copy, move, pack or rename them together; save the basket | Virtual listing of exact paths; staleness and missing-entry behavior must be explicit. Relates to the "tags/collections" candidate |
+| R23 | **Recorded workflows as CLI recipes** | Record a sequence of Helm commands in the desktop or TUI and save it as a readable, parameterized recipe that `helm-cli` can replay, with a dry run | Records typed `helm-api` commands, not keystrokes. Coordinate with user-commands-and-command-bar; recipes need the same argument-safety rules |
+| R24 | **Lock and origin inspector** | Answer "which process is holding this file?" when a delete or move fails, and "where did this come from?" from download marks and Helm's own transfer history | On demand only, off the listing path (ADR-0096). Reuse the open-file probe planned for managed cleanup. Platform coverage differs and must be stated |
+| R25 | **Structure-aware compare** | Compare JSON/YAML/TOML by keys, CSV/TSV by rows and columns, and images side by side with a difference overlay | Extends file-diff windows. Canonicalization must stay bounded for large inputs; fall back to text/hex |
+| R26 | **Reclaimable space for a selection** | Show how much deleting the selection would actually free, accounting for surviving hard links and for trash on the same volume | On-demand query next to space-usage, which deliberately counts logical bytes. Report snapshots and shared blocks as unknown rather than guessing |
+| R27 | **Verified offload to several destinations** | Copy a card or folder to two destinations, re-read each copy, resume after interruption, and keep a receipt of which files are verified where | Builds on the transfer queue and checksum work (duplicates-and-checksums, transfer verify). The receipt reports verification only; erasing the source stays a user action |
+| R28 | **Data files as browsable folders** | Open SQLite, Parquet or XLSX files like archives: tables or sheets become entries you can preview, export with F5 or compare | Read-only providers with bounded reads. New parser dependencies need tech-stack review. Audience-dependent |
+| R29 | **Link-impact check before moving** | Before reorganizing a folder, list symbolic links under a chosen root that would break, and preview relative-target repairs | Read-only walk of an explicit root first; repairs later. Pairs with link creation and link-target navigation |
+
+Recommended first candidate: **R19**, because it extends Helm's stated reason to
+switch: understand what will happen, and recover safely.
