@@ -18,7 +18,7 @@ The Windows local provider now reads directories with `GetFileInformationByHandl
   The exe is paged back in before the timer starts.
 - **What the purge cannot reach:** it only clears the cache inside the guest. The VMware host cache is outside our control, so a truly cold host can be slower than measured here.
 
-## Results ([raw](results-cli.txt))
+## Results ([cold raw](results-cli.txt), [warm raw](results-warm.txt))
 
 | `helm-cli ls S:\archive` | Cold (3 runs) | Warm (median of 10, range) |
 | --- | --- | --- |
