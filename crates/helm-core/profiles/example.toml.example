@@ -1,12 +1,12 @@
 # Copy to profiles/example.toml in Helm's managed configuration directory.
 version = 1
 id = "example"
-description = "Gradle user files and build caches"
-detect = ["build.gradle", "build.gradle.kts"]
+description = "Build cache for my example tool"
+detect = ["mytool.toml"]
 
 [env]
-GRADLE_USER_HOME = "{caches}/gradle"
+MYTOOL_CACHE_DIR = "{caches}/mytool"
 
 [[folder]]
-path = ".gradle"
+path = ".mytool-cache"
 kind = "cache"

@@ -133,7 +133,16 @@ Validate the file with `helm-cli managed config validate`, then use
 
 When two enabled profiles set the same variable, the later profile in
 `managed.toml` supplies the value. The bundled pnpm profile uses the
-`pnpm_config_` prefix introduced in pnpm 11.
+`pnpm_config_` prefix introduced in pnpm 11. pnpm 10 and earlier use
+`npm_config_store_dir`. For those versions, copy the
+[bundled pnpm profile](../crates/helm-core/src/managed/profiles/pnpm.toml) to
+`profiles/pnpm.toml` in your managed configuration directory and replace its
+`[env]` table with the one below. See the [pnpm 11 release notes](https://pnpm.io/blog/releases/11.0#npmrc-is-authregistry-only).
+
+```toml
+[env]
+npm_config_store_dir = "{caches}/pnpm"
+```
 
 ## Suggested AGENTS.md block for your repository
 

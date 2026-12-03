@@ -93,7 +93,7 @@ impl Profile {
             ));
         }
         for name in &data.detect {
-            if !relative_path(name) || name == "." || name.contains(['/', '\\']) {
+            if !relative_path(name) || name.contains(['/', '\\']) {
                 return Err(profile_error(
                     file,
                     "detect",
@@ -177,11 +177,9 @@ fn validate_template(value: &str) -> Result<(), &'static str> {
 }
 
 fn relative_path(value: &str) -> bool {
-    !value.is_empty()
-        && !value.starts_with(['/', '\\'])
-        && value.as_bytes().get(1) != Some(&b':')
-        && !value.contains('\0')
-        && !value.split(['/', '\\']).any(|piece| piece == "..")
+    value.split(['/', '\\']).all(|component| {
+        !component.trim_end_matches(['.', ' ']).is_empty() && !component.contains([':', '\0'])
+    })
 }
 
 fn profile_error(file: &Path, setting: &str, problem: impl Into<String>) -> ManagedError {

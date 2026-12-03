@@ -41,6 +41,45 @@ fn malformed_profile_is_rejected_with_file_and_reason() {
     }
 }
 
+#[test]
+fn profile_paths_reject_dot_space_components_and_colons() {
+    let dir = tempfile::tempdir().unwrap();
+    let profiles = dir.path().join("profiles");
+    fs::create_dir(&profiles).unwrap();
+    let store = ManagedStore::at(dir.path());
+    for path in [
+        ".. ",
+        "sub/.. /..",
+        "./x",
+        "a:b",
+        "name/child:stream",
+        "sub//child",
+        "sub/   ",
+    ] {
+        for (fields, setting) in [
+            (
+                format!("[[folder]]\npath = '{path}'\nkind = 'cache'"),
+                "folder.path",
+            ),
+            (format!("detect = ['{path}']"), "detect"),
+        ] {
+            fs::write(
+                profiles.join("example.toml"),
+                format!("version = 1\nid = 'example'\ndescription = 'Example tool'\n{fields}\n"),
+            )
+            .unwrap();
+            let Err(error) = store.config() else {
+                panic!("expected rejection for {setting} {path:?}");
+            };
+            let error = error.to_string();
+            assert!(
+                error.contains("example.toml") && error.contains(setting),
+                "{error}"
+            );
+        }
+    }
+}
+
 #[cfg(windows)]
 #[test]
 fn profile_reserved_environment_names_are_case_insensitive_on_windows() {

@@ -192,11 +192,15 @@ fn shell_script(
     for (name, value) in env {
         let line = match shell {
             Pwsh => {
-                let value = value
-                    .replace('\'', "''")
-                    .replace('‘', "‘‘")
-                    .replace('’', "’’");
-                format!("$env:{name} = '{value}'")
+                let mut escaped = String::with_capacity(value.len());
+                for ch in value.chars() {
+                    // PowerShell treats all five characters as single-quote delimiters.
+                    if matches!(ch, '\'' | '\u{2018}' | '\u{2019}' | '\u{201a}' | '\u{201b}') {
+                        escaped.push(ch);
+                    }
+                    escaped.push(ch);
+                }
+                format!("$env:{name} = '{escaped}'")
             }
             Bash | Zsh => {
                 let value = value.replace('\'', "'\\''");
@@ -258,6 +262,10 @@ mod tests {
             );
         }
         assert_eq!(
+            render(Pwsh, r#"a b'c‘d’e‚f‛g"$\h"#).unwrap().unwrap(),
+            "$env:TEST_DIR = 'a b''c‘‘d’’e‚‚f‛‛g\"$\\h'\n"
+        );
+        assert_eq!(
             render(Cmd, "a b'c").unwrap().unwrap(),
             "set \"TEST_DIR=a b'c\"\n"
         );
@@ -305,7 +313,7 @@ mod tests {
                 } else {
                     "pwsh"
                 }),
-                "[Console]::Write($env:TEST_DIR)",
+                "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n[Console]::Write($env:TEST_DIR)",
             ),
         ] {
             let mut command = Command::new(program);
@@ -315,8 +323,14 @@ mod tests {
             } else {
                 dir.path().join("check.sh")
             };
+            let (value, bom) = if shell == Pwsh {
+                // Windows PowerShell reads a BOM-less script in the active code page.
+                (r#"a b'c‘d’e‚f‛g"$\h"#, "\u{feff}")
+            } else {
+                (value, "")
+            };
             let script = render(shell, value).unwrap().unwrap();
-            fs::write(&script_path, format!("{script}{tail}\n")).unwrap();
+            fs::write(&script_path, format!("{bom}{script}{tail}\n")).unwrap();
             let output = match command.arg(script_path).output() {
                 Ok(output) => output,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
