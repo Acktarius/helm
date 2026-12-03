@@ -852,7 +852,7 @@ impl SettingsStore {
                 first_run_seen: settings.ui.first_run_seen,
                 pane_split_percent: settings.ui.pane_split_percent,
                 fn_bar_hidden: settings.ui.fn_bar_hidden,
-                command_dock: (!settings.ui.command_dock).then_some(false),
+                command_dock: settings.ui.command_dock,
                 density: settings.ui.density.as_str(),
                 icon_size: settings.ui.icon_size.as_str(),
                 cursor_style: settings.ui.cursor_style.as_str(),
@@ -866,7 +866,7 @@ impl SettingsStore {
             },
             tools: RawToolsSettingsOut {
                 editor: &settings.tools.editor,
-                shell: settings.tools.shell.as_deref(),
+                shell: settings.tools.shell.as_deref().unwrap_or_default(),
                 editor_rules: &settings.tools.editor_rules,
                 open_created_file_in_editor: settings.tools.open_created_file_in_editor,
             },
@@ -1108,8 +1108,7 @@ struct RawUiSettingsOut<'a> {
     first_run_seen: bool,
     pane_split_percent: u8,
     fn_bar_hidden: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    command_dock: Option<bool>,
+    command_dock: bool,
     density: &'a str,
     icon_size: &'a str,
     cursor_style: &'a str,
@@ -1128,8 +1127,7 @@ struct RawKeymapSettingsOut<'a> {
 
 #[derive(Debug, Serialize)]
 struct RawToolsSettingsOut<'a> {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    shell: Option<&'a str>,
+    shell: &'a str,
     editor: &'a str,
     open_created_file_in_editor: bool,
     #[serde(skip_serializing_if = "slice_is_empty")]
