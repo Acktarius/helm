@@ -1,7 +1,7 @@
 # Managed folders plan
 
-Updated: **2026-12-03**. Status: **proposed**. Nothing here is committed scope, and no
-OpenSpec change exists yet.
+Updated: **2026-12-03**. Status: **proposed backlog**. Each increment has its own
+OpenSpec change; none of them is committed scope.
 
 ## Origin
 
@@ -216,15 +216,15 @@ use `managed new`, one agent per worktree, tests use the session temp folder.
 
 ## Delivery order
 
-| # | Increment | Size |
-| - | --------- | ---- |
-| 1 | Config loaders, lease schema, `report` for observe roots, `new`, `pin`. Read-only otherwise | M |
-| 2 | Profiles, session folders, `env`. Concurrent sessions get distinct folders | M |
-| 3 | Safety checks and `plan`. Still changes nothing | M |
-| 4 | `apply`, quarantine, restore, purge through the operation queue, with crash recovery | L |
-| 5 | Managed folders view in desktop and TUI | M |
-| 6 | `schedule` and the startup report banner | S |
-| 7 | `exec` supervised runs and project `.helm/managed.toml` | M |
+| # | Increment | Size | Change |
+| - | --------- | ---- | ------ |
+| 1 | Config loaders, lease schema, `report`, `new`, `pin`, `adopt`. Read-only otherwise | M | [managed-folders-report](../openspec/changes/managed-folders-report/proposal.md) |
+| 2 | Profiles, session folders, `env`, `close`. Concurrent sessions get distinct folders | M | [managed-folder-sessions](../openspec/changes/managed-folder-sessions/proposal.md) |
+| 3 | Safety checks and `plan`. Still changes nothing | M | [managed-cleanup-plan](../openspec/changes/managed-cleanup-plan/proposal.md) |
+| 4 | `apply`, quarantine, restore, purge through the operation queue, with crash recovery | L | [managed-folder-quarantine](../openspec/changes/managed-folder-quarantine/proposal.md) |
+| 5 | Managed folders view in desktop and TUI | M | [managed-folders-view](../openspec/changes/managed-folders-view/proposal.md) |
+| 6 | `schedule` and the startup report notice | S | [managed-folders-schedule](../openspec/changes/managed-folders-schedule/proposal.md) |
+| 7 | `exec` supervised runs and project `.helm/managed.toml` | M | [managed-exec-and-project-rules](../openspec/changes/managed-exec-and-project-rules/proposal.md) |
 
 Every increment: `FakeVfs` tests that count work, not time, and a `helm-cli` product
 loop.
