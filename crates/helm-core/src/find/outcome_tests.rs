@@ -291,6 +291,7 @@ fn find_outcome_submitted_query_records_every_find_start_criterion() {
     wire.wait_find();
 
     let expected = FindQueryInfo {
+        index: helm_api::FindIndexMode::Off,
         root: text(SEARCH),
         name: text("al.*"),
         content: Some(text("needle")),
@@ -305,6 +306,8 @@ fn find_outcome_submitted_query_records_every_find_start_criterion() {
         // Task 6.1: the same legacy arguments, as the typed model maps them.
         scope: helm_api::FindScope::Custom,
         roots: vec![helm_api::FindQueryRoot {
+            source: helm_api::FindSource::Walk,
+            fallback_reason: None,
             path: text(SEARCH),
             remote: None,
         }],

@@ -281,6 +281,7 @@ fn fresh_status(result: &SearchView) -> String {
         }
         (FindOutcome::Exhausted, _) if page.collected == 0 => "Complete · No matches".into(),
         (FindOutcome::Exhausted, _) => format!("Complete · {total} hits"),
+        (FindOutcome::CompleteFromIndex, _) => format!("Complete from index · {total} hits"),
         (_, EnumerationPhase::Streaming) => format!("Searching · {total} hits"),
         (_, EnumerationPhase::Slow) => format!("Slow · {total} hits"),
         (_, EnumerationPhase::Stalled) => format!("Stalled · {total} hits"),

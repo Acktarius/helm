@@ -1186,6 +1186,7 @@ mod tests {
                 selection_style: None,
                 selection_opacity: None,
                 record_recent_searches: None,
+                use_system_index: None,
                 record_health: None,
                 record_recent_folders: None,
                 folder_suggestions: None,

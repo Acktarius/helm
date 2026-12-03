@@ -36,6 +36,7 @@ pub(super) fn merge(settings: &mut Settings, command: Command) -> Result<()> {
         selection_opacity,
         confirm_trash,
         record_recent_searches,
+        use_system_index,
         record_recent_folders,
         folder_suggestions,
         suggest_network_folders,
@@ -153,6 +154,10 @@ pub(super) fn merge(settings: &mut Settings, command: Command) -> Result<()> {
     if let Some(record_recent_searches) = record_recent_searches {
         settings.find.record_recent_searches = record_recent_searches;
     }
+    if let Some(use_system_index) = use_system_index {
+        settings.find.use_system_index =
+            crate::UseSystemIndex::parse(&use_system_index).map_err(CoreError::from)?;
+    }
     if let Some(enabled) = record_recent_folders {
         settings.navigation.record_recent_folders = enabled;
     }
@@ -167,7 +172,7 @@ pub(super) fn merge(settings: &mut Settings, command: Command) -> Result<()> {
     }
     if let Some(patterns) = suggestion_exclusions {
         crate::settings::validate_suggestion_exclusions(&patterns).map_err(CoreError::from)?;
-        settings.navigation.suggestion_exclusions = patterns;
+        settings.navigation.suggestion_exclusions = patterns.into_vec();
     }
     if let Some(enabled) = project_places {
         settings.navigation.project_places = enabled;

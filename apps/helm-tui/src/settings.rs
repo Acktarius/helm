@@ -1135,12 +1135,17 @@ impl SettingsScreen {
             selection_style: None,
             selection_opacity: None,
             record_recent_searches: None,
+            use_system_index: None,
             record_health: None,
             record_recent_folders: None,
             folder_suggestions: self.edits.folder_suggestions,
             suggest_network_folders: self.edits.suggest_network_folders,
             suggest_removable_folders: self.edits.suggest_removable_folders,
-            suggestion_exclusions: self.edits.suggestion_exclusions.clone(),
+            suggestion_exclusions: self
+                .edits
+                .suggestion_exclusions
+                .clone()
+                .map(Vec::into_boxed_slice),
             project_places: None,
         })
     }

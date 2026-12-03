@@ -102,6 +102,7 @@ impl Default for FindControls {
             field: 0,
             horizontal: 0,
             criteria: FindCriteriaDraft {
+                index: None,
                 scope: FindScope::CurrentPane,
                 roots: Vec::new(),
                 name: String::new(),

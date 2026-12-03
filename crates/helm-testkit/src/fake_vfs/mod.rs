@@ -142,6 +142,13 @@ impl Default for FakeVfs {
 }
 
 impl FakeVfs {
+    pub(crate) fn snapshot_paths(&self) -> Vec<VPath> {
+        lock_or_recover(&self.tree)
+            .paths()
+            .map(|segments| VPath::from_segments(segments.clone()))
+            .collect()
+    }
+
     pub fn empty() -> Self {
         FakeVfsBuilder::new().build()
     }

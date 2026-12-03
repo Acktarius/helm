@@ -8964,12 +8964,13 @@ fn run_settings_set_with_suggestions(
             selection_style,
             selection_opacity,
             record_recent_searches,
+            use_system_index: None,
             record_health,
             record_recent_folders,
             folder_suggestions,
             suggest_network_folders,
             suggest_removable_folders,
-            suggestion_exclusions,
+            suggestion_exclusions: suggestion_exclusions.map(Vec::into_boxed_slice),
             project_places,
         },
     )
@@ -10212,6 +10213,7 @@ fn find_outcome_name(outcome: helm_api::FindOutcome) -> &'static str {
         helm_api::FindOutcome::Running => "running",
         helm_api::FindOutcome::Stopped => "stopped",
         helm_api::FindOutcome::Exhausted => "exhausted",
+        helm_api::FindOutcome::CompleteFromIndex => "complete_from_index",
         helm_api::FindOutcome::Failed => "failed",
     }
 }
@@ -13184,6 +13186,7 @@ mod tests {
                 selection_style: None,
                 selection_opacity: None,
                 record_recent_searches: None,
+                use_system_index: None,
                 record_health: None,
                 record_recent_folders: None,
                 folder_suggestions: None,

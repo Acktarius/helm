@@ -584,6 +584,8 @@ impl RootSlot {
     fn to_status(&self) -> FindRootStatus {
         FindRootStatus {
             state: self.state,
+            source: helm_api::FindSource::Walk,
+            fallback_reason: None,
             failure: self.failure.clone().map(ApiError::from),
             duplicate_of: self.duplicate_of,
         }
@@ -702,6 +704,7 @@ fn outcome_to_u8(outcome: FindOutcome) -> u8 {
         FindOutcome::Stopped => 2,
         FindOutcome::Exhausted => 3,
         FindOutcome::Failed => 4,
+        FindOutcome::CompleteFromIndex => 5,
     }
 }
 
@@ -711,6 +714,7 @@ fn outcome_from_u8(value: u8) -> FindOutcome {
         2 => FindOutcome::Stopped,
         3 => FindOutcome::Exhausted,
         4 => FindOutcome::Failed,
+        5 => FindOutcome::CompleteFromIndex,
         _ => FindOutcome::Unknown,
     }
 }

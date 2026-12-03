@@ -95,6 +95,7 @@ fn update_settings(record_recent_searches: Option<bool>) -> Command {
         selection_style: None,
         selection_opacity: None,
         record_recent_searches,
+        use_system_index: None,
         record_health: None,
         record_recent_folders: None,
         folder_suggestions: None,

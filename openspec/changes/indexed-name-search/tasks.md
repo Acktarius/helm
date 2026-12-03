@@ -13,18 +13,18 @@
 
 ## 3. Fake index (`helm-testkit`)
 
-- [ ] 3.1 `FakeNameIndex`: scripted availability, coverage, freshness, omissions, candidates, batch delay, timeout, mid-stream failure and call counters; a builder from a `FakeVfs` tree using the reference matchers; and a JSON fixture loader for `helm-cli`. Verify: `cargo test -p helm-testkit`, including the stale-after-mutation test.
+- [x] 3.1 `FakeNameIndex`: scripted availability, coverage, freshness, omissions, candidates, batch delay, timeout, mid-stream failure and call counters; a builder from a `FakeVfs` tree using the reference matchers; and a JSON fixture loader for `helm-cli`. Verify: `cargo test -p helm-testkit`, including the stale-after-mutation test.
 
 ## 4. Core find integration and setting (`helm-core`)
 
-- [ ] 4.1 Add the `find.use_system_index` setting (`off`|`auto`, default `off`), its validation, the checked example and typed query/update. Verify: legacy-load, round-trip and refused-`require` tests via `cargo test -p helm-core`.
+- [x] 4.1 Add the `find.use_system_index` setting (`off`|`auto`, default `off`), its validation, the checked example and typed query/update. Verify: legacy-load, round-trip and refused-`require` tests via `cargo test -p helm-core`.
 - [ ] 4.2 Inject the port into the workspace. Implement `index` resolution, per-root eligibility and fallback reasons, the `require` pre-start error that leaves the prior session intact, and `Query::FindIndexStatus` with the 30 s cache. Verify: `FakeNameIndex` tests for each fallback reason, the mixed local and remote roots case, the `require` error, and cache call counts.
 - [ ] 4.3 Index source in `FindEngine`: per-alternative queries with path de-duplication, candidate checking (root containment, matcher, depth, exclusions, `metadata_no_follow` with the 4,096-directory ancestor cache, link ancestors, hidden handling, kind/size/date), stale-entry counting, batch appends, the limit, cancel/stop, fallback only before the first candidate, overlap de-duplication with walked roots, and scanned/current-root progress. Verify: the walk-equivalence property test on an unchanged tree, deleted-file, link-ancestor, limit, cancel and mid-stream-failure tests, and an existing find test run showing `off` unchanged.
 - [ ] 4.4 P1 guard: a call-counting fake shows zero index calls during listing, refresh, navigation, quick filter, quick search, Go to queries, suggestions and settings reads. Verify: dedicated test in `cargo test -p helm-core`.
 
 ## 5. API (`helm-api`)
 
-- [ ] 5.1 Add `FindIndexMode`, `FindSource`, fallback reasons, the complete-from-index outcome, `Query::FindIndexStatus` and `IndexUnavailable`, with serde defaults for older payloads. Bump the schema snapshot deliberately, with a version narrative. Verify: `cargo test -p helm-api` and `cargo insta review` accepted only for the intended shapes.
+- [x] 5.1 Add `FindIndexMode`, `FindSource`, fallback reasons, the complete-from-index outcome, `Query::FindIndexStatus` and `IndexUnavailable`, with serde defaults for older payloads. Bump the schema snapshot deliberately, with a version narrative. Verify: `cargo test -p helm-api` and `cargo insta review` accepted only for the intended shapes.
 
 ## 6. Headless CLI and e2e (`helm-cli`)
 

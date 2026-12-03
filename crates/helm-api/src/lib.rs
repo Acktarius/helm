@@ -295,6 +295,15 @@
 //!   refused with the existing [`ApiErrorKind::NoFindSession`], like
 //!   [`Query::Find`].
 //!
+//! # System name index compatibility (indexed-name-search)
+//!
+//! Indexed Find extends API v2 / crate 0.2.0. Omitted criteria use the
+//! workspace setting at submission. An older settings snapshot or submitted
+//! query reads as off, and older per-root status reads as walk.
+//! [`FindOutcome::CompleteFromIndex`] distinguishes a finished index search
+//! from folder exhaustion. The new status query, outcome and refusal require
+//! a matching updated core and frontend.
+//!
 //! # Find criteria and coverage (workspace-find-redesign)
 //!
 //! Relative to the contract above, `find.start` takes one typed criteria
@@ -555,11 +564,17 @@ pub use diff::*;
 pub use sync::*;
 mod favorites_interchange;
 mod favorites_interchange_query;
+mod find_index;
 pub use favorite_health::{
     FavoriteFailureCause, FavoriteHealthObservation, FavoriteHealthOutcome, FavoriteIdentityStatus,
     FavoriteIdentityUnsupportedReason,
 };
 pub use favorites_interchange::*;
+pub use find_index::{
+    FindIndexAvailability, FindIndexBackend, FindIndexCoverage, FindIndexCoverageReason,
+    FindIndexFallbackReason, FindIndexFreshness, FindIndexMode, FindIndexProbe,
+    FindIndexRootStatus, FindIndexSetting, FindIndexStatus, FindIndexUnavailableReason, FindSource,
+};
 mod project_places;
 pub use project_places::*;
 mod managed;
@@ -1148,6 +1163,10 @@ pub enum Command {
         /// be cleared refuses the whole update with its typed error).
         #[serde(default)]
         record_recent_searches: Option<bool>,
+        /// `[find] use_system_index` — `off | auto`. A string so an invalid
+        /// choice can earn [`ApiErrorKind::SettingsInvalidChoice`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        use_system_index: Option<Box<String>>,
         /// `[navigation] record_recent_folders`; disabling clears session recents.
         #[serde(default)]
         record_recent_folders: Option<bool>,
@@ -1163,7 +1182,7 @@ pub enum Command {
         suggest_removable_folders: Option<bool>,
         /// `[navigation] suggestion_exclusions`, a list of patterns.
         #[serde(default)]
-        suggestion_exclusions: Option<Vec<String>>,
+        suggestion_exclusions: Option<Box<[String]>>,
         /// `[navigation] project_places`. Absent leaves the stored value
         /// untouched. `false` stops discovery and clears the session cache.
         #[serde(default)]
@@ -2098,6 +2117,16 @@ pub enum Query {
     /// schema version plus every group's id, label and extensions — what a
     /// frontend lists and shows as help. Needs no workspace.
     FindExtensionGroups,
+    /// Probe the system name index and check coverage for up to
+    /// [`FIND_MAX_ROOTS`] folders.
+    FindIndexStatus {
+        #[serde(default, deserialize_with = "find_index::bounded_roots")]
+        #[schemars(length(max = 16))]
+        roots: Vec<FindRoot>,
+        /// Bypass the cached probe.
+        #[serde(default)]
+        refresh: bool,
+    },
     /// One page of the active find session's skipped entries, each with its
     /// typed reason ([`FindSkippedPage`]) — why coverage is incomplete, apart
     /// from intentional exclusions (counted, never listed). `len` is clamped
@@ -2582,6 +2611,8 @@ pub enum QueryResult {
     Find(FindResult),
     /// Answers [`Query::FindStatus`] — find status and counts, no rows.
     FindStatus(FindStatus),
+    /// Answers [`Query::FindIndexStatus`].
+    FindIndexStatus(FindIndexStatus),
     /// Answers [`Query::FindExtensionGroups`] — the versioned group table.
     FindExtensionGroups(FindExtensionGroupTable),
     /// Answers [`Query::FindSkipped`] — one page of skipped entries.
@@ -3762,7 +3793,13 @@ pub const FIND_COMMON_PROJECT_EXCLUDED_FOLDERS: [&str; 3] = [".git", "node_modul
 pub struct FindRootStatus {
     /// Where this root stands.
     pub state: FindRootState,
-    /// Why the root could not be listed, when `state` is `failed`.
+    /// How this root was searched.
+    #[serde(default)]
+    pub source: FindSource,
+    /// Why the walk was used or the index search has partial coverage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_reason: Option<FindIndexFallbackReason>,
+    /// Why searching the root failed, or why an index query stopped partway.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<ApiError>,
     /// For a `duplicate` root: the index of the earlier, identical root that
@@ -3780,9 +3817,9 @@ pub enum FindRootState {
     Pending,
     /// Being searched.
     Searching,
-    /// Searched completely.
+    /// The chosen source finished searching this root.
     Complete,
-    /// Searched, but some folder under it could not be listed.
+    /// Some folders could not be listed, or the index search was cut short.
     Partial,
     /// The root itself could not be listed (`failure` says why); the other
     /// roots are searched regardless.
@@ -3793,7 +3830,7 @@ pub enum FindRootState {
     Stopped,
 }
 
-/// How a find session's walk ended — authoritative, set by core when the walk
+/// How a find session ended — authoritative, set by core when the search
 /// settles, never inferred by a frontend.
 ///
 /// Mapping onto the legacy window fields, which keep their meaning for old
@@ -3803,14 +3840,14 @@ pub enum FindRootState {
 /// | ----------- | ---------- | ------------------- | ----- |
 /// | `running`   | false      | Streaming / Slow    | — |
 /// | `exhausted` | true       | Complete            | — |
+/// | `complete_from_index` | true | Complete       | One or more roots used an index |
 /// | `stopped`   | true       | Complete            | — (`find.stop`; results are partial) |
 /// | `failed`    | true       | Failed              | `window.listing_error` / [`FindStatus::failure`] |
 ///
 /// A stop therefore still reads Complete on the legacy fields, exactly as
 /// before this field existed; only `outcome` tells it from exhaustion.
-/// `complete: true` implies a terminal outcome (`stopped`, `exhausted` or
-/// `failed`, never `running`); an observation from a peer that predates this
-/// field reports `unknown` whatever `complete` says. The first way the walk
+/// `complete: true` implies a terminal outcome. A peer that predates this
+/// field reports `unknown` whatever `complete` says. The first way the search
 /// settled wins (a `find.stop` after exhaustion stays `exhausted`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -3825,6 +3862,8 @@ pub enum FindOutcome {
     Stopped,
     /// The walk visited everything its criteria allow.
     Exhausted,
+    /// Finished with results from an index for at least one root.
+    CompleteFromIndex,
     /// The walk died (root unreadable, no progress within the hard deadline).
     Failed,
 }
@@ -4054,7 +4093,7 @@ pub enum FindModified {
 /// [`PaneRoute::File`] carries, so a root read back from
 /// [`FindQueryInfo::roots`] reopens the same place. A `remote` that no longer
 /// matches what `path` names is refused, never searched as if it did.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FindRoot {
     /// Folder path (display form, as tab routes carry it), at most
@@ -4073,6 +4112,12 @@ pub struct FindQueryRoot {
     /// Remote identity of the folder, when it is remote.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote: Option<RemoteRouteIdentity>,
+    /// How this root was searched.
+    #[serde(default)]
+    pub source: FindSource,
+    /// Why the walk was used or the index search has partial coverage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_reason: Option<FindIndexFallbackReason>,
 }
 
 /// What is wrong with one `find.start` criterion — the `problem` of
@@ -4144,6 +4189,9 @@ pub struct FindQueryInfo {
     pub whole_words: bool,
     /// Entry-kind restriction.
     pub target: FindQueryTarget,
+    /// Search method resolved at submission.
+    #[serde(default)]
+    pub index: FindIndexMode,
     /// Minimum entry size in bytes.
     pub size_min: Option<u64>,
     /// Maximum entry size in bytes.
@@ -4484,6 +4532,9 @@ pub struct FindCriteriaDraft {
     pub content_whole_word: bool,
     /// Entry kind.
     pub target: FindQueryTarget,
+    /// Search method override. Omitted uses the setting at submission.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index: Option<FindIndexMode>,
     /// Extension group ids.
     #[serde(default)]
     pub extension_groups: Vec<String>,
@@ -7157,6 +7208,9 @@ pub struct FindSettingsSnapshot {
     /// hold private content text, so history is opt-in. Turning it off
     /// through [`Command::UpdateSettings`] also clears the history.
     pub record_recent_searches: bool,
+    /// Default method for Find submissions without an index override.
+    #[serde(default)]
+    pub use_system_index: FindIndexSetting,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -7559,6 +7613,11 @@ pub enum ApiErrorKind {
         field: String,
         /// What is wrong with it.
         problem: FindCriteriaProblem,
+    },
+    /// An index-only Find could not use the index for this root.
+    IndexUnavailable {
+        root: Box<FindRoot>,
+        reason: FindIndexFallbackReason,
     },
     /// A saved-search name was refused (`find.saved.save` /
     /// `find.saved.rename`); nothing was written.
@@ -8770,10 +8829,14 @@ mod tests {
             scope: FindScope::Custom,
             roots: vec![
                 FindQueryRoot {
+                    source: FindSource::Walk,
+                    fallback_reason: None,
                     path: FindQueryText::bounded("/home/me/projects"),
                     remote: None,
                 },
                 FindQueryRoot {
+                    source: FindSource::Walk,
+                    fallback_reason: None,
                     path: FindQueryText::bounded("/net/files/team"),
                     remote: Some(RemoteRouteIdentity::Sftp {
                         host: "files.example".into(),
@@ -8786,6 +8849,7 @@ mod tests {
             ],
             name_mode: FindNameMode::Text,
             name_target: FindNameTarget::RelativePath,
+            index: FindIndexMode::Off,
             name_match_case: true,
             content_mode: FindContentMode::NotContains,
             content_match_case: false,
@@ -8842,6 +8906,7 @@ mod tests {
     #[test]
     fn public_api_surface_round_trips_through_json() {
         let recent_draft = FindCriteriaDraft {
+            index: None,
             scope: FindScope::Custom,
             roots: vec![FindRoot {
                 path: "/remote/sftp/files.example/22/me/reports".to_owned(),
@@ -10000,6 +10065,7 @@ quick_search: Default::default(),
                 },
                 find: FindSettingsSnapshot {
                     record_recent_searches: true,
+                    use_system_index: FindIndexSetting::Off,
                 },
             }),
             query_result_session: QueryResult::Session(SessionSnapshot {
@@ -10120,6 +10186,8 @@ quick_search: None,
                 coverage: FindCoverage {
                     roots: vec![FindRootStatus {
                         state: FindRootState::Complete,
+                        source: FindSource::Walk,
+                        fallback_reason: None,
                         failure: None,
                         duplicate_of: None,
                     }],
@@ -10153,6 +10221,8 @@ quick_search: None,
                 coverage: FindCoverage {
                     roots: vec![FindRootStatus {
                         state: FindRootState::Searching,
+                        source: FindSource::Walk,
+                        fallback_reason: None,
                         failure: None,
                         duplicate_of: None,
                     }],
@@ -10214,6 +10284,7 @@ quick_search: None,
             query_result_saved_search: QueryResult::SavedSearch(SavedSearchDraft {
                 name: "Rust sources".to_owned(),
                 criteria: FindCriteriaDraft {
+                    index: None,
                     scope: FindScope::Custom,
                     roots: vec![FindRoot {
                         path: "/work".to_owned(),
@@ -10903,6 +10974,7 @@ quick_search: None,
                 selection_style: None,
                 selection_opacity: None,
                 record_recent_searches: None,
+                use_system_index: None,
                 record_health: None,
                 record_recent_folders: None,
                 folder_suggestions: None,
@@ -10940,6 +11012,7 @@ quick_search: None,
             selection_style: None,
             selection_opacity: None,
             record_recent_searches: None,
+            use_system_index: None,
             record_health: None,
             record_recent_folders: None,
             folder_suggestions: None,
@@ -11024,6 +11097,7 @@ quick_search: None,
             selection_style: None,
             selection_opacity: None,
             record_recent_searches: None,
+            use_system_index: None,
             record_health: None,
             record_recent_folders: None,
             folder_suggestions: None,
@@ -11183,6 +11257,7 @@ quick_search: None,
             selection_style: None,
             selection_opacity: None,
             record_recent_searches: None,
+            use_system_index: None,
             record_health: None,
             record_recent_folders: None,
             folder_suggestions: None,
@@ -11368,6 +11443,7 @@ quick_search: None,
             },
             find: FindSettingsSnapshot {
                 record_recent_searches: true,
+                use_system_index: FindIndexSetting::Off,
             },
         };
         let value = serde_json::to_value(&snapshot).expect("serialize");

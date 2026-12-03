@@ -246,6 +246,10 @@ pub(crate) struct Tree {
 }
 
 impl Tree {
+    pub(crate) fn paths(&self) -> impl Iterator<Item = &Key> {
+        self.nodes.keys()
+    }
+
     /// Build a tree from an already-assembled node map, ensuring a root.
     pub(crate) fn new(mut nodes: BTreeMap<Key, Node>) -> Self {
         nodes.entry(Key::new()).or_insert_with(|| Node::dir(false));

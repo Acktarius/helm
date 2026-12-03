@@ -335,6 +335,12 @@ impl Workspace {
     /// Native custom roots that cannot be stored losslessly report the
     /// recording limitation through `Query::RecentSearches`.
     pub fn start_find(&mut self, args: FindStartArgs) -> Result<()> {
+        if matches!(
+            args.index,
+            Some(helm_api::FindIndexMode::Auto | helm_api::FindIndexMode::Require)
+        ) {
+            return Err(CoreError::CommandNotWired("find.start index".into()));
+        }
         if !self.has_prepared_picks()
             && args
                 .alias_expectations

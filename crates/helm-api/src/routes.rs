@@ -14,7 +14,7 @@ pub enum NetworkRouteView {
 
 /// Authoritative remote identity captured from a provider or OS mount.
 /// Never construct this from a friendly label or a guessed legacy path.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "protocol", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RemoteRouteIdentity {
     /// Exact SMB endpoint and path within the share.
