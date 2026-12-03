@@ -187,9 +187,8 @@ export function createCommandDock(deps: DockDependencies) {
       updateDraft("");
     } catch (error) {
       if (!current()) return;
-      const kind = error instanceof CoreError ? error.api.kind : undefined;
-      if (typeof kind === "object" && "CmdlineConfirmationRequired" in kind) {
-        setArmed({ terminal, message: errorText(error) });
+      if (error instanceof CoreError && typeof error.api.kind === "object" && "CmdlineConfirmationRequired" in error.api.kind) {
+        setArmed({ terminal, message: error.api.reason });
       } else setMessage(errorText(error));
     } finally {
       if (!disposed) setSubmitting(false);

@@ -163,7 +163,7 @@ export function CommandDock(props: {
     <>
     <span class="command-dock__sr-only" role="status">{runAnnouncement()}</span>
     <span class="command-dock__sr-only" role="status">{completionAnnouncement()}</span>
-    <span id="command-dock-notice" class="command-dock__sr-only" role="status">{notice()}</span>
+    <span id="command-dock-notice" class="command-dock__sr-only" role="status">{notice()} {dock.armed() && dock.line()}</span>
     <Show when={dock.visible() || runs.attention() || runs.running() || runs.run()}>
       <section class="command-dock" aria-label="Command dock" data-testid="command-dock"
         onKeyDown={onKeyDown}
@@ -194,7 +194,9 @@ export function CommandDock(props: {
           </span>
           </Show>
           <Show when={runningInRow()} fallback={
-            <Show when={runs.success()}><span class="command-dock__mode" role="status">{runs.success()}</span></Show>
+            <Show when={!dock.armed() && !runs.running() && !runs.run() && runs.success()}>
+              <span class="command-dock__mode" role="status">{runs.success()}</span>
+            </Show>
           }>
             {run => <>
               <span class="command-dock__running" title={run().line}>{run().line}</span>
@@ -252,7 +254,9 @@ export function CommandDock(props: {
                             title={displayPath(entry.cwd)}>
                             <code>{entry.line}</code>
                             <Show when={entry.cwd === dock.state()?.folder_display}><span>Here</span></Show>
-                            <span>{entry.last_exit_code == null ? "No exit status" : `Exit ${entry.last_exit_code}`}</span>
+                            <span classList={{ "command-dock__warning": !!entry.last_exit_code }}>
+                              {entry.last_exit_code == null ? "No exit status" : `Exit ${entry.last_exit_code}`}
+                            </span>
                             <span>{age(entry.last_run_at_unix_ms)}</span>
                           </button>
                           <button type="button" data-dock-forget aria-label={`Forget ${entry.line}`}
@@ -314,7 +318,10 @@ export function CommandDock(props: {
           </Show>
           <Show when={notice()}>
             <div class="command-dock__notice" aria-hidden="true"
-              classList={{ "command-dock__warning": !!warning() }}>{notice()}</div>
+              classList={{ "command-dock__warning": !!warning() }}>
+              {notice()}
+              <Show when={dock.armed()}><code class="command-dock__confirm-line">{dock.line()}</code></Show>
+            </div>
           </Show>
         </div>
       </section>

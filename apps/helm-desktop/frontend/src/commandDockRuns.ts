@@ -96,6 +96,10 @@ export function createCommandDockRuns(deps: RunDependencies) {
         if (!live || !("CmdlineRuns" in result)) continue;
         const previous = runs();
         const incoming = result.CmdlineRuns.runs;
+        if (previous[0]?.run !== incoming[0]?.run) {
+          clearTimeout(successTimer);
+          setSuccess(undefined);
+        }
         const incomingIds = new Set(incoming.map(run => run.run));
         const byId = new Map(previous.map(run => [run.run, run]));
         // Keep unchanged summaries by reference so unrelated run events do not fetch output.
@@ -116,7 +120,7 @@ export function createCommandDockRuns(deps: RunDependencies) {
           if (run.state.kind === "running" || finished.has(run.run)) continue;
           finished.add(run.run);
           if (!initialized && (newestEvent.get(run.run) ?? -1) < 0) continue;
-          if (run.state.kind === "exited" && run.state.code === 0 && run.output_lines === 0) {
+          if (run.run === incoming[0]?.run && run.state.kind === "exited" && run.state.code === 0 && run.output_lines === 0) {
             clearTimeout(successTimer);
             setSuccess(`Done in ${Math.max(0, (Date.now() - run.started_at_unix_ms) / 1000).toFixed(1)} s`);
             successTimer = setTimeout(() => setSuccess(undefined), 3500);

@@ -407,9 +407,11 @@ try {
   await send(longLine);
   const stop = dock.getByRole("button", { name: "Stop", exact: true });
   await expect(stop).toBeEnabled();
+  await captureLayout("minimum-running-inline-900x480.png", 900, 480, [rightRows, input, stop, output]);
   await output.click();
   await expect(drawer.getByText("Running", { exact: true })).toBeVisible();
   await expect(stop).toHaveCount(1);
+  await expect(dock.getByText(/^Done in /)).toHaveCount(0);
   expect((await input.boundingBox()).width).toBeGreaterThanOrEqual(240);
   const runningLine = lines.locator('[data-stream="stdout"]');
   const pidLine = /^Waiting in the fixture \(PID ([1-9]\d*)\)$/;
@@ -420,6 +422,7 @@ try {
   process.kill(shellPid, 0); // Confirm this was a live OS process before using Stop.
   await stop.click();
   await expect(drawer.getByText("Stopped", { exact: true })).toBeVisible();
+  await expect(dock.getByText(/^Done in /)).toHaveCount(0);
   await page.screenshot({ path: join(evidence, "minimum-stopped-900x480.png"), scale: "css" });
   await expect(stop).toHaveCount(0);
   await expect.poll(() => {
@@ -488,6 +491,7 @@ try {
   await expect(output).toHaveAccessibleName(/Exit 9/i);
   await expect(drawer).toBeHidden();
   await expect(rightRows).toBeFocused();
+  await captureLayout("minimum-background-failure-900x480.png", 900, 480, [rightRows, output]);
   await output.click();
   await expect(drawer.getByText("Exit 9", { exact: true })).toBeVisible();
   await record("An older background run failed after a newer run had succeeded. Output announced Exit 9, left the right file list focused, and opened the failing run on request.");
@@ -506,7 +510,11 @@ try {
   await input.fill(`Remove-Item -Recurse -LiteralPath '${missing}'`);
   await page.keyboard.press("Enter");
   await expect(shellMode).toHaveText("Enter to confirm");
-  await captureLayout("minimum-confirmation-900x480.png", 900, 480, [rightRows, input, shellMode]);
+  const commandToConfirm = dock.locator(".command-dock__confirm-line");
+  await expect(commandToConfirm).toHaveText(`Remove-Item -Recurse -LiteralPath '${missing}'`);
+  await expect(dock.getByText(/^Done in /)).toHaveCount(0);
+  expect((await historyButton.boundingBox()).height).toBeLessThanOrEqual((await dock.locator(".command-dock__row").boundingBox()).height);
+  await captureLayout("minimum-confirmation-900x480.png", 900, 480, [rightRows, input, shellMode, commandToConfirm]);
   await input.fill("Write-Output 'edited'");
   await expect(shellMode).not.toContainText("confirm");
   await expect.poll(async () => (await storedHistory()).some(({ line }) => line.includes(missing))).toBe(false);

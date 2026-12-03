@@ -78,7 +78,7 @@ function mount({ visible = true, bindings }: { visible?: boolean; bindings?: Rea
     if (typeof command === "object" && "CmdlineSubmit" in command) {
       if (command.CmdlineSubmit.line === "rm -rf build" && !command.CmdlineSubmit.confirmed) {
         throw new CoreError({ kind: { CmdlineConfirmationRequired: { pattern: "rm -rf" } },
-          reason: "Confirm rm -rf", action: "This runs outside Helm Undo." });
+          reason: "Confirm rm -rf. This command runs outside Helm Undo.", action: "confirm this line to run it" });
       }
       return { CmdlineSubmitted: { kind: "navigated", path: left.folder } };
     }
@@ -186,6 +186,7 @@ it("5.1 confirms only a fresh second Enter and hands Shift+Enter to the terminal
     expect(key("Enter").defaultPrevented).toBe(true);
     await settle();
     expect(t.host.textContent).toContain("outside Helm Undo");
+    expect(t.host.querySelector(".command-dock__notice code")?.textContent).toBe("rm -rf build");
     expect(t.host.querySelector("#command-dock-mode")?.textContent).toBe("Enter to confirm");
     key("Enter", { repeat: true });
     expect(t.dispatchInScope).toHaveBeenCalledTimes(1);
@@ -530,6 +531,18 @@ it("5.2 lets Stop address a live run and keeps silent success compact", async ()
   expect(t.host.textContent).toContain("Done in 1.0 s");
   expect(t.host.querySelector("#command-dock-drawer")).toBeNull();
   await vi.advanceTimersByTimeAsync(3500);
+  expect(t.host.textContent).not.toContain("Done in");
+});
+
+it("keeps a previous success chip out of a running drawer", async () => {
+  const t = mount();
+  await t.runs.refresh();
+  await t.showRun({ kind: "exited", code: 0 }, 1);
+  expect(t.host.textContent).toContain("Done in");
+  await t.showRun({ kind: "running" }, 1, 0, 8);
+  t.runs.setSelected(8);
+  await settle();
+  expect(t.host.querySelector("#command-dock-drawer")?.textContent).toContain("Running");
   expect(t.host.textContent).not.toContain("Done in");
 });
 

@@ -61,7 +61,7 @@
 
 .command-dock__row input::placeholder { color: var(--text-secondary); opacity: 1; }
 .command-dock__row input:focus { border-color: var(--accent); }
-.app:has(#command-dock-input:focus) .pane[data-active="true"] { --cursor-outline: var(--cursor-outline-inactive); }
+.app:has(.command-dock:focus-within) .pane[data-active="true"] { --cursor-outline: var(--cursor-outline-inactive); }
 
 .command-dock button {
   min-height: 24px;
@@ -110,7 +110,7 @@
 .command-dock__running { max-width: 20%; font-family: var(--font-mono); }
 .command-dock__elapsed { flex: 0 0 auto; font-variant-numeric: tabular-nums; }
 .command-dock__output { flex-shrink: 0; white-space: nowrap; }
-.command-dock__row button { border-color: var(--border-subtle); }
+.command-dock__row button { border-color: var(--border-subtle); white-space: nowrap; }
 
 .command-dock__float {
   position: absolute;
@@ -137,10 +137,20 @@
 .command-dock__overlay {
   max-height: min(45vh, 23rem);
   overflow: auto;
+  border: 1px solid var(--border-subtle);
 }
 
 .command-dock__notice {
   overflow-wrap: anywhere;
+}
+
+.command-dock__confirm-line {
+  display: block;
+  max-height: 20vh;
+  overflow: auto;
+  margin-block-start: var(--space-1);
+  color: var(--text-primary);
+  white-space: pre-wrap;
 }
 
 .command-dock__overlay p { margin: var(--space-1) var(--space-2); }
@@ -164,6 +174,7 @@
 
 .command-dock__choices button:first-child { flex: 1; text-align: left; min-height: 28px; }
 .command-dock__choices span { flex: none; color: var(--text-secondary); font-size: var(--text-xs); }
+.command-dock__choices .command-dock__warning { color: var(--danger); }
 .command-dock__choices code,
 .command-dock__run-header strong { flex: 1; font-family: var(--font-mono); }
 .command-dock__run-folder { color: var(--text-secondary); margin-bottom: var(--space-2); }
@@ -174,7 +185,7 @@
 }
 
 .command-dock__drawer > :not(.command-dock__lines) { flex-shrink: 0; }
-.command-dock__drawer select { max-width: 75%; }
+.command-dock__drawer select { max-width: 75%; padding-inline-end: var(--space-3); }
 
 .command-dock__lines {
   position: relative;
