@@ -212,7 +212,7 @@ export class ChordResolver {
    * then something unrelated has abandoned the sequence, and keeping it would
    * make the *next* unrelated key resolve strangely.
    */
-  async feed(event: KeyEventLike, beforeDockEntry?: () => boolean | Promise<boolean>): Promise<FeedOutcome> {
+  async feed(event: KeyEventLike, beforeDockEntry?: () => boolean | Promise<boolean>, dockOnly = false): Promise<FeedOutcome> {
     const shellAction = this.#captureShellAction?.();
     const generation = ++this.#holdGeneration;
     const chord = chordFromEvent(event);
@@ -223,7 +223,7 @@ export class ChordResolver {
     }
 
     const holdKey =
-      this.#sequence.length === 0 && isBareKey(event) ? physicalHoldKey(event) : undefined;
+      !dockOnly && this.#sequence.length === 0 && isBareKey(event) ? physicalHoldKey(event) : undefined;
     if (holdKey === undefined) {
       this.#heldMovement.clear();
       this.#drainAfterDeliveredInputs();
@@ -232,7 +232,7 @@ export class ChordResolver {
     const delivery = holdKey === undefined
       ? undefined
       : this.#reserveMovementDelivery(event.repeat === true);
-    return await this.#resolveAndExecute(chord, generation, holdKey, delivery, shellAction, beforeDockEntry);
+    return await this.#resolveAndExecute(chord, generation, holdKey, delivery, shellAction, beforeDockEntry, dockOnly);
   }
 
   async #resolveAndExecute(
@@ -242,6 +242,7 @@ export class ChordResolver {
     delivery?: MovementDelivery,
     shellAction?: (id: string) => Promise<boolean>,
     beforeDockEntry?: () => boolean | Promise<boolean>,
+    dockOnly = false,
   ): Promise<FeedOutcome> {
     this.#lastConfirmationReason = null;
     let candidate: string[] | undefined;
@@ -266,7 +267,7 @@ export class ChordResolver {
         if (delivery?.blocked) {
           await delivery.before;
         }
-        candidate = [...this.#sequence, chord];
+        candidate = dockOnly ? [chord] : [...this.#sequence, chord];
         const request = this.#resolve(candidate);
         if (holdKey !== undefined) {
           held = { generation, request };
@@ -304,6 +305,10 @@ export class ChordResolver {
 
     if (resolution === "Pending") {
       delivery?.release();
+      if (dockOnly) {
+        this.#sequence = [];
+        return { kind: "ignored" };
+      }
       const pending = candidate ?? [...this.#sequence, chord];
       this.#sequence = pending;
       return { kind: "pending", sequence: pending };
@@ -318,6 +323,7 @@ export class ChordResolver {
     const bindingChord = (candidate ?? [...this.#sequence, chord]).join(", ");
     this.#sequence = [];
     const { id, args } = resolution.Command;
+    if (dockOnly && !isDockEntry(id)) return { kind: "ignored" };
     if (isComparisonControl(id)) {
       delivery?.release();
       return { kind: "failed", message: "Use the controls on the comparison screen." };

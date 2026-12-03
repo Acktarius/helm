@@ -17,6 +17,8 @@
   border-top: 1px solid var(--border-subtle);
 }
 
+.command-dock__row--compact { justify-content: flex-end; }
+
 .command-dock__prompt {
   display: flex;
   min-width: 0;
@@ -26,8 +28,7 @@
   white-space: nowrap;
 }
 
-.command-dock__prompt > :first-child,
-.command-dock__prompt > :last-child,
+.command-dock__prompt > span,
 .command-dock__running,
 .command-dock__run-header strong,
 .command-dock__run-folder,
@@ -38,8 +39,7 @@
   white-space: nowrap;
 }
 
-.command-dock__prompt > :last-child { flex-shrink: 0; max-width: 55%; }
-.command-dock__prompt > :last-child:empty { display: none; }
+.command-dock__leaf { flex-shrink: 0; max-width: 60%; }
 
 .command-dock__row input,
 .command-dock select {
@@ -59,6 +59,10 @@
   font-family: var(--font-mono);
 }
 
+.command-dock__row input::placeholder { color: var(--text-secondary); opacity: 1; }
+.command-dock__row input:focus { border-color: var(--accent); }
+.app:has(#command-dock-input:focus) .pane[data-active="true"] { --cursor-outline: var(--cursor-outline-inactive); }
+
 .command-dock button {
   min-height: 24px;
   padding: 0 var(--space-2);
@@ -72,6 +76,7 @@
 
 .command-dock button:hover,
 .command-dock button[aria-expanded="true"],
+.command-dock__choices li:focus-within,
 .command-dock .command-dock__candidate--active {
   background: var(--surface-hover);
 }
@@ -104,6 +109,8 @@
 .command-dock__mode:empty { display: none; }
 .command-dock__running { max-width: 20%; font-family: var(--font-mono); }
 .command-dock__elapsed { flex: 0 0 auto; font-variant-numeric: tabular-nums; }
+.command-dock__output { flex-shrink: 0; white-space: nowrap; }
+.command-dock__row button { border-color: var(--border-subtle); }
 
 .command-dock__float {
   position: absolute;
@@ -134,7 +141,6 @@
 
 .command-dock__notice {
   overflow-wrap: anywhere;
-  color: var(--danger);
 }
 
 .command-dock__overlay p { margin: var(--space-1) var(--space-2); }
@@ -161,9 +167,17 @@
 .command-dock__choices code,
 .command-dock__run-header strong { flex: 1; font-family: var(--font-mono); }
 .command-dock__run-folder { color: var(--text-secondary); margin-bottom: var(--space-2); }
+.command-dock__drawer {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.command-dock__drawer > :not(.command-dock__lines) { flex-shrink: 0; }
 .command-dock__drawer select { max-width: 75%; }
 
 .command-dock__lines {
+  flex: 0 1 auto;
   max-height: min(24vh, 14rem);
   min-height: 2rem;
   overflow: auto;
@@ -175,6 +189,9 @@
   line-height: 1.4;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+  overflow-anchor: none;
 }
 
 .command-dock__actions { justify-content: flex-end; }

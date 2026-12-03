@@ -8,8 +8,9 @@ interface RunDependencies {
   dispatch: (command: Command) => Promise<QueryResult | null>;
   openTerminal: (scope: DockScope) => Promise<QueryResult | null>;
   scope: () => DockScope | undefined;
-  visible: () => boolean;
+  canAutoOpen: () => boolean;
   onError: (message: string) => void;
+  onNotice: (message: string) => void;
 }
 
 export function runStatus(run: CmdlineRunSummary): string {
@@ -23,13 +24,15 @@ export function runStatus(run: CmdlineRunSummary): string {
 
 export function createCommandDockRuns(deps: RunDependencies) {
   const [runs, setRuns] = createSignal<readonly CmdlineRunSummary[]>([]);
-  const [selected, setSelected] = createSignal<number>();
+  const [selected, select] = createSignal<number>();
+  const [unread, setUnread] = createSignal<readonly number[]>([]);
   const [output, setOutput] = createSignal<CmdlineOutputWindow>();
   const [outputError, setOutputError] = createSignal<string>();
   const [success, setSuccess] = createSignal<string>();
   const [stopping, setStopping] = createSignal<number>();
   const [now, setNow] = createSignal(Date.now());
   const run = () => runs().find(run => run.run === selected());
+  const attention = createMemo(() => runs().find(run => run.run === unread()[0]));
   const running = createMemo(() => runs().find(run => run.state.kind === "running" && run.tab === deps.scope()?.tab)
     ?? runs().find(run => run.state.kind === "running"));
   const elapsed = () => Math.max(0, ((now() - (running()?.started_at_unix_ms ?? now())) / 1000)).toFixed(1);
@@ -48,15 +51,24 @@ export function createCommandDockRuns(deps: RunDependencies) {
 
   // This clock only paints the elapsed label. Run state and output move on IPC events.
   createEffect(() => {
-    if (!running() || !deps.visible()) return;
+    if (!running()) return;
     setNow(Date.now());
     const clock = setInterval(() => setNow(Date.now()), 250);
     onCleanup(() => clearInterval(clock));
   });
 
+  function setSelected(id: number | undefined) {
+    if (selected() === id) return;
+    const previous = run();
+    if (previous && previous.state.kind !== "running") {
+      setUnread(ids => ids.filter(id => id !== previous.run));
+    }
+    select(id);
+  }
+
   createEffect(() => {
     const current = run();
-    if (!current || !deps.visible()) {
+    if (!current) {
       setOutput(undefined);
       return;
     }
@@ -84,17 +96,21 @@ export function createCommandDockRuns(deps: RunDependencies) {
         if (!live || !("CmdlineRuns" in result)) continue;
         const previous = runs();
         const incoming = result.CmdlineRuns.runs;
+        const incomingIds = new Set(incoming.map(run => run.run));
         const byId = new Map(previous.map(run => [run.run, run]));
         // Keep unchanged summaries by reference so unrelated run events do not fetch output.
         setRuns(incoming.map(run => {
           const old = byId.get(run.run);
           return old && old.generation >= run.generation ? old : run;
         }));
-        if (selected() !== undefined && !incoming.some(run => run.run === selected())) setSelected(undefined);
-        for (const id of finished) if (!incoming.some(run => run.run === id)) finished.delete(id);
-        newestEvent = new Map([...newestEvent].filter(([id]) => queued || incoming.some(run => run.run === id)));
-        // Incoming is newest first. Show the newest newly finished failure.
-        let failedRun: number | undefined;
+        const selectedId = selected();
+        if (selectedId !== undefined && !incomingIds.has(selectedId)) setSelected(undefined);
+        for (const id of finished) if (!incomingIds.has(id)) finished.delete(id);
+        newestEvent = new Map([...newestEvent].filter(([id]) => queued || incomingIds.has(id)));
+        // Incoming is ordered by start time. Track completions separately so an
+        // older background run can surface its result when it finishes later.
+        const failures: number[] = [];
+        const results: number[] = [];
         let successfulOutput: number | undefined;
         for (const run of incoming) {
           if (run.state.kind === "running" || finished.has(run.run)) continue;
@@ -106,13 +122,17 @@ export function createCommandDockRuns(deps: RunDependencies) {
             successTimer = setTimeout(() => setSuccess(undefined), 3500);
           }
           if (run.state.kind === "failed_to_start") deps.onError(new CoreError(run.state.error).message);
-          if (run.state.kind === "exited") {
-            if (run.state.code !== 0) failedRun ??= run.run;
-            else if (run.output_lines > 0) successfulOutput ??= run.run;
+          if (run.state.kind === "failed_to_start" || (run.state.kind === "exited" && run.state.code !== 0)) {
+            failures.push(run.run);
+          } else if (run.state.kind === "stopped" || run.output_lines > 0) {
+            results.push(run.run);
+            if (run.state.kind === "exited") successfulOutput ??= run.run;
           }
         }
-        if (failedRun !== undefined) setSelected(failedRun);
-        else if (selected() === undefined && successfulOutput !== undefined) setSelected(successfulOutput);
+        const completed = [...failures, ...results];
+        setUnread(ids => completed.concat(ids.filter(id => incomingIds.has(id))));
+        const autoOpen = failures[0] ?? successfulOutput;
+        if (selected() === undefined && autoOpen !== undefined && deps.canAutoOpen()) setSelected(autoOpen);
         initialized = true;
       }
     } catch (error) {
@@ -156,11 +176,14 @@ export function createCommandDockRuns(deps: RunDependencies) {
   async function copy() {
     const window = output();
     if (!window) return;
-    try { await navigator.clipboard.writeText(window.lines.map(line => line.text).join("\n")); }
+    try {
+      await navigator.clipboard.writeText(window.lines.map(line => line.text).join("\n"));
+      if (live) deps.onNotice("Copied output");
+    }
     catch (error) { if (live) deps.onError(errorText(error)); }
   }
 
-  return { runs, selected, setSelected, run, running, output, outputError, success, elapsed, stopping,
+  return { runs, selected, setSelected, run, running, attention, output, outputError, success, elapsed, stopping,
     onRunUpdated, refresh, stop, terminalScope, openTerminal, copy };
 }
 

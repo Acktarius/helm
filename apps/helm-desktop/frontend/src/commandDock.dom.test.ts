@@ -2,7 +2,7 @@
 import { createComponent, createSignal } from "solid-js";
 import { render } from "solid-js/web";
 import { afterEach, expect, it, vi } from "vitest";
-import { CommandDock } from "./CommandDock";
+import { CommandDock, commandDockBindings, isCommandDockChord } from "./CommandDock";
 import { CoreError } from "./coreError";
 import { createCommandDock, type DockScope } from "./commandDockState";
 import { createCommandDockRuns } from "./commandDockRuns";
@@ -33,7 +33,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function mount({ visible = true }: { visible?: boolean } = {}) {
+function mount({ visible = true, bindings }: { visible?: boolean; bindings?: ReadonlySet<string> } = {}) {
   const [scope, setScope] = createSignal(left);
   const [enabled, setEnabled] = createSignal(visible);
   let history: CmdlineHistoryWindow = {
@@ -43,7 +43,7 @@ function mount({ visible = true }: { visible?: boolean } = {}) {
     ],
   };
   let runRows: CmdlineRunSummary[] = [];
-  let output: Extract<QueryResult, { CmdlineOutputWindow: unknown }>["CmdlineOutputWindow"];
+  const outputs = new Map<number, Extract<QueryResult, { CmdlineOutputWindow: unknown }>["CmdlineOutputWindow"]>();
   const query = vi.fn(async (request: Query): Promise<QueryResult> => {
     if (request === "CmdlineRuns") return { CmdlineRuns: { runs: runRows as [CmdlineRunSummary] } };
     if (typeof request === "string") throw Error(request);
@@ -57,13 +57,13 @@ function mount({ visible = true }: { visible?: boolean } = {}) {
       } };
     }
     if ("CmdlineHistory" in request) return { CmdlineHistory: history };
-    if ("CmdlineOutputWindow" in request) return { CmdlineOutputWindow: output };
+    if ("CmdlineOutputWindow" in request) return { CmdlineOutputWindow: outputs.get(request.CmdlineOutputWindow.run)! };
     if ("CmdlineCompletion" in request) return { CmdlineCompletion: {
       replace_start: 8, replace_end: 11,
-      candidates: [
+      candidates: request.CmdlineCompletion.line.endsWith(" tail") ? [
         { label: "report final.csv", text: "'report final.csv'", is_directory: false },
         { label: "report folder", text: "'report folder'", is_directory: true },
-      ],
+      ] : [],
     } };
     throw Error(JSON.stringify(request));
   });
@@ -98,17 +98,18 @@ function mount({ visible = true }: { visible?: boolean } = {}) {
     dock = createCommandDock({ scope, visible: enabled, dispatch, dispatchInScope, query, openPalette,
       focusPane: () => pane.focus(), refreshWorkspace });
     runs = createCommandDockRuns({ query, dispatch, scope: dock.scope, onError: dock.setMessage,
-      visible: dock.visible, openTerminal });
-    return createComponent(CommandDock, { dock, runs, openHistory: () => { dock.handleEntry("cmdline.history_open"); } });
+      canAutoOpen: () => dock.hasFocus() && !dock.popover(), onNotice: dock.setNotice, openTerminal });
+    return createComponent(CommandDock, { dock, runs, bindings, openHistory: () => { dock.handleEntry("cmdline.history_open"); } });
   }, host);
-  async function showRun(state: CmdlineRunSummary["state"], generation: number, outputLines = 0) {
-    runRows = [{ run: 7, generation, state, line: "fixture command", cwd: left.folder, tab: left.tab, pane: left.pane,
-      started_at_unix_ms: Date.now() - 1000, output_lines: outputLines }];
-    output = { run: 7, generation, dropped_earlier: outputLines > 0, completed_until: 1002, first_retained_offset: 1000,
+  async function showRun(state: CmdlineRunSummary["state"], generation: number, outputLines = 0, id = 7) {
+    const summary = { run: id, generation, state, line: "fixture command", cwd: left.folder, tab: left.tab, pane: left.pane,
+      started_at_unix_ms: Date.now() - 1000, output_lines: outputLines };
+    runRows = [...runRows.filter(run => run.run !== id), summary].sort((a, b) => b.run - a.run);
+    outputs.set(id, { run: id, generation, dropped_earlier: outputLines > 0, completed_until: 1002, first_retained_offset: 1000,
       offset: 1000, total: outputLines, lines: outputLines ? [
         { stream: "stdout", text: "hello" }, { stream: "stderr", text: "fixture failure" },
-      ] : [] };
-    runs.onRunUpdated(7, generation);
+      ] : [] });
+    runs.onRunUpdated(id, generation);
     await settle();
   }
   return { host, pane, dock, runs, query, dispatch, dispatchInScope, openPalette, refreshWorkspace, openTerminal,
@@ -311,7 +312,42 @@ it("5.2 shows ranked history metadata and typed recovery warnings, and forgets w
   expect(document.activeElement).toBe(t.input());
 });
 
-it("5.2 shows the failing run, bounded output and actions, re-querying only on fresh events", async () => {
+it("desktop UX selects History with arrows, uses Enter to recall, then Enter to submit", async () => {
+  const t = mount();
+  t.dock.focus();
+  type(t.input(), "unfinished");
+  t.dock.handleEntry("cmdline.history_open");
+  await settle();
+  key("ArrowDown");
+  expect(document.activeElement?.textContent).toContain("cargo test");
+  key("ArrowDown");
+  expect(document.activeElement?.textContent).toContain("git status");
+  expect(t.input().value).toBe("unfinished");
+  key("Enter");
+  expect(t.input().value).toBe("git status");
+  expect(t.host.querySelector("#command-dock-suggestions")).toBeNull();
+  expect(document.activeElement).toBe(t.input());
+  expect(t.dispatchInScope).not.toHaveBeenCalled();
+  key("Enter");
+  expect(t.dispatchInScope).toHaveBeenCalledWith(left,
+    { CmdlineSubmit: { pane: "left", line: "git status", confirmed: false } }, expect.any(Function));
+});
+
+it("desktop UX leaves empty Tab to native navigation and keeps a nonempty miss in the input", async () => {
+  const t = mount();
+  t.dock.focus();
+  expect(key("Tab").defaultPrevented).toBe(false);
+  expect(t.query.mock.calls.some(([request]) => typeof request !== "string" && "CmdlineCompletion" in request)).toBe(false);
+  type(t.input(), "echo xyz");
+  expect(key("Tab").defaultPrevented).toBe(true);
+  await settle();
+  expect(t.input().value).toBe("echo xyz");
+  expect(document.activeElement).toBe(t.input());
+  expect(t.host.querySelector('#command-dock-notice[role="status"]')?.textContent).toContain("No completions");
+  expect(key("Tab", { shiftKey: true }).defaultPrevented).toBe(false);
+});
+
+it("desktop UX shows a failing run on demand with bounded output and only re-queries on fresh events", async () => {
   vi.useFakeTimers();
   const t = mount();
   await t.runs.refresh();
@@ -321,13 +357,21 @@ it("5.2 shows the failing run, bounded output and actions, re-querying only on f
   const idle = counts();
   await vi.advanceTimersByTimeAsync(5000);
   expect(counts()).toBe(idle);
-  t.dock.focus();
+  t.pane.focus();
   await t.showRun({ kind: "exited", code: 1 }, 2, 2);
+  expect(document.activeElement).toBe(t.pane);
+  expect(t.host.querySelector("#command-dock-drawer")).toBeNull();
+  const output = t.host.querySelector<HTMLButtonElement>('[data-testid="command-dock-output"]')!;
+  expect(output.textContent).toContain("Exit 1");
+  expect(t.query).not.toHaveBeenCalledWith({ CmdlineOutputWindow: { run: 7, offset: 0, limit: 1000 } });
+  output.focus();
+  output.click();
+  await settle();
   expect(t.host.querySelector("#command-dock-drawer")?.textContent).toContain("Exit 1");
   expect(t.host.querySelector("#command-dock-drawer")?.textContent).toContain("Earlier output was dropped");
   expect(t.host.querySelector('[data-stream="stderr"]')?.textContent).toContain("fixture failure");
   expect(t.query).toHaveBeenCalledWith({ CmdlineOutputWindow: { run: 7, offset: 0, limit: 1000 } });
-  expect(document.activeElement).toBe(t.input());
+  expect(document.activeElement).toBe(output);
   const done = counts();
   t.runs.onRunUpdated(7, 2);
   await vi.advanceTimersByTimeAsync(5000);
@@ -339,15 +383,140 @@ it("5.2 shows the failing run, bounded output and actions, re-querying only on f
   buttons.find(button => button.textContent === "Open in terminal")!.click();
   expect(writeText).toHaveBeenCalledWith("hello\nfixture failure");
   expect(t.openTerminal).toHaveBeenCalledWith(left);
+  await settle();
+  expect(t.host.querySelector('#command-dock-notice[role="status"]')?.textContent).toContain("Copied output");
 });
 
-it("5.2 opens the exit badge for a silent failure", async () => {
-  const t = mount();
+it("desktop UX keeps Stop and output reachable while the command line is hidden", async () => {
+  const t = mount({ visible: false });
   await t.runs.refresh();
   await t.showRun({ kind: "running" }, 1);
+  const output = t.host.querySelector<HTMLButtonElement>('[data-testid="command-dock-output"]')!;
+  expect(output?.textContent).toContain("Running");
+  expect(t.input()).toBeNull();
+  const stops = () => [...t.host.querySelectorAll("button")].filter(button => button.textContent === "Stop");
+  expect(stops()).toHaveLength(1);
+  output.click();
+  expect(stops()).toHaveLength(1);
+  expect(stops()[0]?.closest("#command-dock-drawer")).toBeTruthy();
   await t.showRun({ kind: "exited", code: 1 }, 2, 0);
   expect(t.host.querySelector("#command-dock-drawer")?.textContent).toContain("Exit 1");
+  expect(stops()).toHaveLength(0);
   expect(t.host.textContent).not.toContain("Done in");
+});
+
+it("desktop result attention points to a later background failure and keeps the selected run", async () => {
+  const t = mount();
+  await t.runs.refresh();
+  t.pane.focus();
+  await t.showRun({ kind: "running" }, 1);
+  await t.showRun({ kind: "exited", code: 0 }, 1, 2, 8);
+  const indicator = t.host.querySelector<HTMLButtonElement>('[data-testid="command-dock-output"]')!;
+  indicator.focus();
+  indicator.click();
+  await settle();
+  const drawer = t.host.querySelector("#command-dock-drawer")!;
+  expect(drawer.querySelector("select")?.value).toBe("8");
+  await t.showRun({ kind: "exited", code: 9 }, 2, 2);
+  expect(drawer.querySelector("select")?.value).toBe("8");
+  expect(indicator.textContent).toContain("Exit 9");
+  expect([...t.host.querySelectorAll('[role="status"]')].some(element => element.textContent?.includes("Exit 9"))).toBe(true);
+  indicator.click();
+  expect(drawer.querySelector("select")?.value).toBe("7");
+});
+
+it("desktop result attention releases the hidden footer after inspecting and closing the last run", async () => {
+  const t = mount({ visible: false });
+  await t.runs.refresh();
+  await t.showRun({ kind: "running" }, 1);
+  await t.showRun({ kind: "exited", code: 9 }, 2, 2);
+  const indicator = t.host.querySelector<HTMLButtonElement>('[data-testid="command-dock-output"]')!;
+  indicator.focus();
+  indicator.click();
+  await settle();
+  const close = [...t.host.querySelectorAll("button")].find(button => button.textContent === "Close")!;
+  close.focus();
+  key("Escape");
+  expect(t.host.querySelector('[data-testid="command-dock"]')).toBeNull();
+  expect(document.activeElement).toBe(t.pane);
+});
+
+it("follows new output at the bottom, preserves scrollback, and reopens output at the tail", async () => {
+  const t = mount();
+  await t.runs.refresh();
+  t.dock.focus();
+  await t.showRun({ kind: "exited", code: 0 }, 1, 2);
+  const lines = t.host.querySelector<HTMLDivElement>("#command-dock-drawer [data-testid='command-dock-lines']")!;
+  expect(lines).not.toBeNull();
+  let height = 100;
+  let scrollTop = 0;
+  const measure = (viewport: HTMLDivElement) => Object.defineProperties(viewport, {
+    scrollHeight: { get: () => height },
+    clientHeight: { value: 30 },
+    scrollTop: { get: () => scrollTop, set: value => { scrollTop = Math.min(value, height - 30); } },
+  });
+  measure(lines);
+  height = 120;
+  await t.showRun({ kind: "exited", code: 0 }, 2, 2);
+  expect(lines.scrollTop).toBe(90);
+  lines.scrollTop = 10;
+  lines.dispatchEvent(new Event("scroll"));
+  height = 160;
+  await t.showRun({ kind: "exited", code: 0 }, 3, 2);
+  expect(lines.scrollTop).toBe(10);
+  lines.scrollTop = 130;
+  lines.dispatchEvent(new Event("scroll"));
+  height = 200;
+  await t.showRun({ kind: "exited", code: 0 }, 4, 2);
+  expect(lines.scrollTop).toBe(170);
+  lines.scrollTop = 10;
+  lines.dispatchEvent(new Event("scroll"));
+  t.click('[data-testid="command-dock-output"]');
+  expect(lines.isConnected).toBe(false);
+  t.click('[data-testid="command-dock-output"]');
+  const reopened = t.host.querySelector<HTMLDivElement>("[data-testid='command-dock-lines']")!;
+  measure(reopened);
+  await settle();
+  expect(reopened.scrollTop).toBe(170);
+});
+
+it("routes effective folder insertion shortcuts from the dock and preserves native text edits", async () => {
+  const bindings = commandDockBindings([
+    { id: "cmdline.insert_dir", bindings: ["Ctrl+P", "F10", "Ctrl+C"] },
+    { id: "file.copy", bindings: ["F5"] },
+  ]);
+  const t = mount({ bindings });
+  t.dock.focus();
+  type(t.input(), "echo selected");
+  t.input().setSelectionRange(5, 13);
+  chordQuery.mockReset().mockResolvedValue({ ChordResolution: { Command: { id: "cmdline.insert_dir" } } });
+  chordExecute.mockReset().mockResolvedValue({ CmdlineInsertText: "/S/tmp" });
+  const resolver = new ChordResolver();
+  const windowKey = vi.fn(async (event: KeyboardEvent) => {
+    if (!isCommandDockChord(event, bindings)) return;
+    event.preventDefault();
+    const outcome = await resolver.feed(event, t.dock.entryGuard(), true);
+    if (outcome.kind === "executed") t.dock.handleEntry(outcome.id, outcome.dockInsert);
+  });
+  window.addEventListener("keydown", windowKey);
+  try {
+    expect(key("c", { ctrlKey: true }).defaultPrevented).toBe(false);
+    expect(key("x", { ctrlKey: true }).defaultPrevented).toBe(false);
+    expect(key("ArrowLeft", { ctrlKey: true }).defaultPrevented).toBe(false);
+    expect(key("F5").defaultPrevented).toBe(false);
+    expect(windowKey).not.toHaveBeenCalled();
+    expect(key("p", { ctrlKey: true }).defaultPrevented).toBe(true);
+    await settle();
+    expect(t.input().value).toBe("echo /S/tmp");
+    type(t.input(), "echo ");
+    expect(key("F10").defaultPrevented).toBe(true);
+    await settle();
+    expect(t.input().value).toBe("echo /S/tmp");
+    chordQuery.mockResolvedValue({ ChordResolution: { Command: { id: "file.copy" } } });
+    key("F10");
+    await settle();
+    expect(chordExecute).toHaveBeenCalledTimes(2);
+  } finally { window.removeEventListener("keydown", windowKey); }
 });
 
 it("5.2 lets Stop address a live run and keeps silent success compact", async () => {

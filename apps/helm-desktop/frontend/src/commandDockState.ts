@@ -46,6 +46,7 @@ export function createCommandDock(deps: DockDependencies) {
   const [previewLine, setPreviewLine] = createSignal<string>();
   const [stateRevision, refreshState] = createSignal(0);
   const [message, setMessage] = createSignal<string>();
+  const [notice, setNotice] = createSignal<string>();
   const [armed, setArmed] = createSignal<{ terminal: boolean; message: string }>();
   const [submitting, setSubmitting] = createSignal(false);
   const [popover, setPopover] = createSignal<"history" | "completion">();
@@ -74,6 +75,7 @@ export function createCommandDock(deps: DockDependencies) {
     setPreviewLine(undefined);
     setArmed(undefined);
     setMessage(undefined);
+    setNotice(undefined);
     walk = undefined;
     dismissed();
   }));
@@ -102,6 +104,8 @@ export function createCommandDock(deps: DockDependencies) {
     input?.focus();
   }
 
+  const hasFocus = () => input?.closest(".command-dock")?.contains(document.activeElement) ?? false;
+
   function blur() {
     focusEpoch++;
     setArmed(undefined);
@@ -116,6 +120,7 @@ export function createCommandDock(deps: DockDependencies) {
     editEpoch++;
     setArmed(undefined);
     setMessage(undefined);
+    setNotice(undefined);
     if (!keepSuggestions) {
       walk = undefined;
       dismissed();
@@ -201,6 +206,8 @@ export function createCommandDock(deps: DockDependencies) {
     const captured = scope();
     if (!captured) return;
     dismissed();
+    setMessage(undefined);
+    setNotice(undefined);
     walk = undefined;
     const token = suggestionEpoch;
     setPopover("history");
@@ -246,12 +253,16 @@ export function createCommandDock(deps: DockDependencies) {
     const token = suggestionEpoch;
     setHistoryBusy(true);
     setMessage(undefined);
+    setNotice(undefined);
     try {
       await deps.dispatch({ CmdlineHistoryForget: { line: text } });
       if (disposed || scope() !== captured || token !== suggestionEpoch) return;
       if (document.activeElement?.closest("[data-dock-forget]")) focus();
       const result = await readHistory(captured);
-      if (!disposed && scope() === captured && token === suggestionEpoch) setHistory(result);
+      if (!disposed && scope() === captured && token === suggestionEpoch) {
+        setHistory(result);
+        setNotice("History entry forgotten");
+      }
     } catch (error) {
       if (!disposed && scope() === captured && token === suggestionEpoch) setMessage(errorText(error));
     } finally {
@@ -273,7 +284,7 @@ export function createCommandDock(deps: DockDependencies) {
     if (!close) setCandidate(index);
   }
 
-  async function complete(onEmpty: () => void) {
+  async function complete() {
     walk = undefined;
     const captured = scope();
     if (!captured) return;
@@ -284,6 +295,8 @@ export function createCommandDock(deps: DockDependencies) {
     }
     const token = ++suggestionEpoch;
     const draft = line();
+    setNotice(undefined);
+    setMessage(undefined);
     const caret = input?.selectionStart ?? draft.length;
     try {
       const result = await deps.query({
@@ -292,8 +305,7 @@ export function createCommandDock(deps: DockDependencies) {
       if (disposed || scope() !== captured || token !== suggestionEpoch || document.activeElement !== input ||
           input?.selectionStart !== caret || !("CmdlineCompletion" in result)) return;
       if (result.CmdlineCompletion.candidates.length === 0) {
-        setMessage("No completions");
-        onEmpty();
+        setNotice("No completions");
         return;
       }
       completionBase = draft;
@@ -316,7 +328,7 @@ export function createCommandDock(deps: DockDependencies) {
   return {
     scope, visible, line, state, mode: () => previewLine() === line() ? state()?.mode : undefined,
     setInput: (element: HTMLInputElement) => { input = element; },
-    focus, blur, edit, handleEntry, submit, submitting, armed, message, setMessage, refreshState,
+    focus, hasFocus, blur, edit, handleEntry, submit, submitting, armed, message, setMessage, notice, setNotice, refreshState,
     entryGuard: () => {
       const target = scope();
       const epoch = editEpoch;

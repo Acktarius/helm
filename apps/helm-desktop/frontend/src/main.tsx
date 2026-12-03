@@ -29,7 +29,7 @@ import type { DropTargetFeedback } from "./panel/dropTargetFeedback";
  */
 import { render } from "solid-js/web";
 import { createStore } from "solid-js/store";
-import { createEffect, createResource, createSignal, ErrorBoundary, For, Match, onCleanup, onMount, Show, Switch } from "solid-js";
+import { createEffect, createMemo, createResource, createSignal, ErrorBoundary, For, Match, onCleanup, onMount, Show, Switch } from "solid-js";
 
 import { hydratePaneCapacity, query, queueStatus, refreshPaneCapacity, CoreError } from "./api";
 import { coreCommands, dispatch, execute } from "./coreCommandGateway";
@@ -297,7 +297,7 @@ import { QueueConflictCard } from "./queue/QueueConflictCard";
 import { conflictQuestionOpen } from "./queue/conflict";
 import { suppressUnavailableUndo } from "./queue/activityRow";
 import { JobPanel } from "./queue/JobPanel";
-import { CommandDock, isCommandDockChord } from "./CommandDock";
+import { CommandDock, commandDockBindings, isCommandDockChord } from "./CommandDock";
 import { createCommandDock, errorText, isDockEntry } from "./commandDockState";
 import { createCommandDockRuns } from "./commandDockRuns";
 import { dockScope, sameDockScope, type DockScope } from "./commandDockScope";
@@ -916,6 +916,8 @@ function App(props: AppProps) {
   const [fnBarCommands, { refetch: refetchCommands }] = createResource(() =>
     loadPaletteCommands(""),
   );
+  const dockBindings = createMemo(() => commandDockBindings(fnBarCommands() ?? []));
+  const dockBindingHint = (id: string) => fnBarCommands()?.find(command => command.id === id)?.bindings[0];
   const [contextMenuIntent, setContextMenuIntent] = createSignal<ContextMenuIntent | null>(null);
   // The pane background's folder menu (pane-mouse-actions). Never open at the
   // same time as the row menu; each open closes the other.
@@ -1153,8 +1155,8 @@ function App(props: AppProps) {
     onRunStarted: () => void dockRuns.refresh(),
   });
   const dockRuns = createCommandDockRuns({
-    query, dispatch, scope: dock.scope, visible: dock.visible,
-    onError: dock.setMessage,
+    query, dispatch, scope: dock.scope, canAutoOpen: () => dock.hasFocus() && !dock.popover(),
+    onError: dock.setMessage, onNotice: dock.setNotice,
     openTerminal: scope => coreCommands.dispatchDock(scope,
       { Execute: { id: "shell.open_terminal" } }, () => dock.scope() === scope),
   });
@@ -5465,7 +5467,7 @@ function App(props: AppProps) {
         return routeFilenameSearch(candidate, searchTarget, {
           feed: () => resolver.feed(keyEvent, clickedPane
             ? async () => await clickedPane.ready && dockEntryAllowed()
-            : dockEntryAllowed),
+            : dockEntryAllowed, isCommandDockChord(keyEvent, dockBindings())),
           executed: pane => ({ kind: "executed", id: "cursor.quick_search", pane }),
           current: () => list === document.activeElement && list?.dataset.sourceId === String(searchTarget?.source_id) && list?.dataset.tab === String(searchTarget?.tab) && !shouldSuppressChords(overlayChordState()),
           execute: args => execute("cursor.quick_search", args),
@@ -5473,7 +5475,7 @@ function App(props: AppProps) {
       },
       confirmationReason: () => resolver.lastConfirmationReason,
       allowEditableTarget: (keyEvent) =>
-        quickViewEnabled() && isQuickViewEditableShortcut(keyEvent) || isCommandDockChord(keyEvent),
+        quickViewEnabled() && isQuickViewEditableShortcut(keyEvent) || isCommandDockChord(keyEvent, dockBindings()),
       routeLocalShortcut: (keyEvent) =>
         quickViewEnabled() &&
         quickViewController != null &&
@@ -6571,7 +6573,8 @@ function App(props: AppProps) {
           void queue.openDetails(jobId);
         }}
       />
-      <CommandDock dock={dock} runs={dockRuns} openHistory={() => void activateDockEntry("cmdline.history_open")} />
+      <CommandDock dock={dock} runs={dockRuns} bindings={dockBindings()} focusHint={dockBindingHint("cmdline.focus")}
+        historyHint={dockBindingHint("cmdline.history_open")} openHistory={() => void activateDockEntry("cmdline.history_open")} />
       {/* UX-20: the status line is part of the activity area, not a band of
           its own. It sits directly under the activity row and collapses
           entirely while it has nothing to say (`.statusbar` in base.css), so
