@@ -168,6 +168,11 @@ requests Linux verification; report missing Linux evidence otherwise.
 - Run one Cargo build/test/lint command at a time per checkout, including across
   agents. A build-directory lock wait is a reason to inspect the existing command,
   not to start another retry or create another target directory.
+- Build without debug symbols: set `CARGO_PROFILE_DEV_DEBUG=0` and, on Windows,
+  `CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C link-arg=/DEBUG:NONE"` (the MSVC
+  linker writes a PDB even at debug 0) for every Cargo command. Claude Code sets both
+  via `.claude/settings.json`. Keep them for the whole session: switching rebuilds
+  everything.
 - On a shared development VM, use at most two Cargo build workers (`--jobs 2`) and
   two test threads (`-- --test-threads=2`, for test binaries). Explicitly requested
   stress/parallelism checks may override these limits.
