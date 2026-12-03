@@ -1,0 +1,5 @@
+{
+  "change": "managed-cleanup-plan",
+  "notApplicable": "sync CLI query only: managed plan reads state and computes verdicts in one call; no async producer/consumer. The product loop is task 4.1 (helm-cli integration test on real folders).",
+  "rows": []
+}
