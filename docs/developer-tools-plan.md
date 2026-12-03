@@ -1,0 +1,87 @@
+# Developer tools plan
+
+Updated: **2026-12-03**. Status: **proposed backlog**. Git Changes has shipped. Each
+remaining item has its own OpenSpec change, and none of them is committed scope.
+
+## Origin
+
+Three models (Astra 6.2, Gemini 4 Neon and Muse Wonder Full 1.0) brainstormed how
+Helm could serve software developers. Each wrote a proposal, then critiqued the
+others and revised its own. They converged on the plan below. The owner confirmed
+that SVN is in daily use, so SVN comes first among the remaining items.
+
+## Product position
+
+Helm does not become a Git client or an IDE. It treats files as the primary
+objects, and developer support takes three forms:
+
+1. **Status over ordinary files.** Changes views and markers that leave normal
+   browsing unaffected.
+2. **History as read-only folders.** Older revisions open in a pane, where existing
+   compare, view and copy tools work on them.
+3. **A few whole-file actions.** Stage and unstage only, after read-only views have
+   earned trust.
+
+Commit graphs, rebasing, hunk staging, merge editors, commit, fetch, pull and push
+stay with the Command Dock, the terminal and external tools.
+
+## Technical decisions
+
+These apply to every VCS item. [ADR-0162](adr/0162-run-optional-git-scans-in-the-workspace.md)
+records the Git basis.
+
+- **Use the installed executables.** Git uses NUL-delimited porcelain v2 output
+  with optional locks disabled. SVN uses `--xml --non-interactive`. No embedded Git
+  library and no libsvn. If revision reads prove too slow, measure
+  `git cat-file --batch` before considering `gix`, and record the choice in an ADR.
+- **Concrete providers.** Git and SVN keep separate code and settings. Share only
+  wire types that both actually need.
+- **Listing never waits for VCS.** Scans run in the background, are shared per
+  worktree, carry a generation, and report pending, refreshing, stale or
+  unavailable state explicitly. A blank marker never means "clean" by accident.
+- **Every integration has its own off switch** under `[vcs]`, checked before any
+  provider work, as the `vcs-git-changes` spec requires.
+- **Watches are per directory.** The local provider does not watch recursively, so
+  manual refresh remains part of every VCS view.
+- **Directory Compare matches by name and modified time.** Revision trees must not
+  invent timestamps; they compare by object identity or content instead.
+
+## Backlog
+
+Sizes are relative (S, M, L). The order is the proposed delivery order.
+
+| # | Item | Size | Change | Depends on |
+|---|------|------|--------|------------|
+| 0 | Git Changes view | M | Shipped in 2.4.0 ([archive](../openspec/changes/archive/2026-12-03-vcs-git-changes/proposal.md)) | — |
+| 1 | SVN Changes view with lock and externals visibility | M | [vcs-svn-changes](../openspec/changes/vcs-svn-changes/proposal.md) | — |
+| 2 | Ignore-aware Find and jump to the matching line | M | [find-ignore-rules-and-line-jump](../openspec/changes/find-ignore-rules-and-line-jump/proposal.md) | — |
+| 3 | Git diffs and file history in Quick View | M | [git-quick-view-diff](../openspec/changes/git-quick-view-diff/proposal.md) | 0 |
+| 4 | Git status markers in ordinary panels | M | [git-status-badges](../openspec/changes/git-status-badges/proposal.md) | 0 |
+| 5 | Open a Git revision as a read-only folder | L | [git-revision-browse](../openspec/changes/git-revision-browse/proposal.md) | 0 |
+| 6 | Follow a growing log in the viewer | M | [viewer-log-follow](../openspec/changes/viewer-log-follow/proposal.md) | — |
+| 7 | Stage whole files and open sibling worktrees | M | [git-stage-and-worktrees](../openspec/changes/git-stage-and-worktrees/proposal.md) | 0, ideally 3 |
+| 8 | Compare two archives by content | S | [archive-content-compare](../openspec/changes/archive-content-compare/proposal.md) | — |
+| 9 | JSON Lines records and link targets | M | [jsonl-viewer-and-link-targets](../openspec/changes/jsonl-viewer-and-link-targets/proposal.md) | — |
+
+## Overlaps with other in-flight changes
+
+- **`thumbnails-and-custom-columns`** proposes a separate `git-status-enrichment`
+  capability with its own `ui.git_status_enabled` setting and Git probe. Item 4
+  replaces that design with the shared `helm-vcs` scan and the `[vcs]` switch.
+  Drop the Git part of that change, or make it consume item 4, before either is
+  implemented.
+- **`duplicates-and-checksums`** already proposes checksum creation and
+  verification. Item 8 covers only archive comparison and does not duplicate it.
+- Items 6 and 9 both add requirements to `internal-viewer`. They do not conflict,
+  but whichever lands second rebases onto the other's archived spec.
+
+## Rejected or deferred
+
+- Commit graph, rebase editor, hunk staging, three-way merge editor.
+- Commit, fetch, pull and push from Helm. The Command Dock and terminal cover them.
+- Remote SVN repository browsing. Deferred until a concrete need appears; it
+  would also need SVN credential support that does not exist today.
+- SVN lock and unlock commands. Item 1 shows lock state; acting on it comes later.
+- Docker and S3 providers, process and port views, built-in AI panels.
+- Automatic project task discovery, because it turns repository text into runnable
+  commands. Clickable `file:line` output from the Command Dock is the safer route.
