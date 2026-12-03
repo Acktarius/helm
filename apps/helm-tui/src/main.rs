@@ -98,8 +98,9 @@ fn run_loop(
             match event::read()? {
                 Event::Key(key) if key.kind == KeyEventKind::Press => {
                     app.handle_key(key);
-                    if attached.take_redraw() {
+                    if let Some(status) = attached.take_status() {
                         terminal.clear()?;
+                        app.report_attached_status(attached_terminal::describe_result(status));
                     }
                 }
                 Event::Resize(width, height) => app.handle_resize(width, height),

@@ -1,11 +1,13 @@
 use std::collections::HashMap;
+use std::ops::Range;
 use std::path::Path;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use helm_api::{
-    ApiError, ApiErrorKind, CmdlineDockState, CmdlineInsertSource, CmdlineLineMode,
-    CmdlineOutputStream, CmdlineOutputWindow, CmdlineRunId, CmdlineRunState, CmdlineRunSummary,
-    CmdlineShellState, CmdlineSubmitOutcome, Command, PaneSide, Query, QueryResult, TabId,
+    ApiError, ApiErrorKind, CmdlineCompletionCandidate, CmdlineDockState, CmdlineInsertSource,
+    CmdlineLineMode, CmdlineOutputStream, CmdlineOutputWindow, CmdlineRunId, CmdlineRunState,
+    CmdlineRunSummary, CmdlineShellState, CmdlineSubmitOutcome, Command, PaneSide, Query,
+    QueryResult, TabId,
 };
 use ratatui::{layout::Rect, style::Style, text::Line, widgets::Paragraph, Frame};
 
@@ -21,7 +23,9 @@ pub(super) struct CommandDock {
     target: Option<(PaneSide, TabId)>,
     confirmation: Option<Confirmation>,
     history: Option<History>,
+    completion: Option<Completion>,
     output: Option<Output>,
+    pub(super) attached_status: Option<(String, bool)>,
 }
 
 #[derive(Clone, Default)]
@@ -82,7 +86,14 @@ struct Confirmation {
     pattern: String,
 }
 
+struct Completion {
+    range: Range<usize>,
+    candidates: Vec<CmdlineCompletionCandidate>,
+    next: usize,
+}
+
 struct History {
+    choosing: bool,
     original: Draft,
     lines: Vec<String>,
     index: usize,
@@ -94,8 +105,11 @@ struct Output {
     window: Option<CmdlineOutputWindow>,
     offset: Option<u64>,
     rows: u32,
+    left: usize,
     error: Option<String>,
 }
+
+const OUTPUT_CHROME_ROWS: u16 = 5;
 
 impl Output {
     fn new(run: CmdlineRunId) -> Self {
@@ -105,8 +119,19 @@ impl Output {
             window: None,
             offset: None,
             rows: 0,
+            left: 0,
             error: None,
         }
+    }
+
+    fn max_pan(&self) -> usize {
+        self.window
+            .iter()
+            .flat_map(|window| &window.lines)
+            .map(|line| presentation::width(&presentation::escape(&line.text)))
+            .max()
+            .unwrap_or(0)
+            .saturating_sub(1)
     }
 
     fn generation(&self) -> u64 {
@@ -118,6 +143,14 @@ impl Output {
 }
 
 impl App {
+    /// Show the outcome reported by the terminal attached to this TUI.
+    pub fn report_attached_status(&mut self, result: Result<(String, bool), String>) {
+        match result {
+            Ok(status) => self.command_dock.attached_status = Some(status),
+            Err(error) => self.last_error = Some(error),
+        }
+    }
+
     fn dock_query(&self, query: Query) -> Result<QueryResult, ApiError> {
         self.shell
             .with_workspace(|ws, reg, km| helm_core::handle_query(Some(ws), reg, km, query))
@@ -192,7 +225,12 @@ impl App {
         match id {
             "cmdline.run" => return Some(self.submit_dock(false)),
             "cmdline.run_in_terminal" => return Some(self.submit_dock(true)),
-            "cmdline.recall_previous" | "cmdline.history_open" => {
+            "cmdline.history_open" => {
+                if let Err(error) = self.load_dock_history(pane, tab, true) {
+                    return Some(self.dock_failed(&error));
+                }
+            }
+            "cmdline.recall_previous" => {
                 if let Err(error) = self.walk_dock_history(pane, tab, true) {
                     return Some(self.dock_failed(&error));
                 }
@@ -211,12 +249,12 @@ impl App {
     fn dock_edited(&mut self) {
         self.command_dock.confirmation = None;
         self.command_dock.history = None;
+        self.command_dock.completion = None;
         self.last_error = None;
     }
 
     fn return_from_command_dock(&mut self) {
         self.command_dock.target = None;
-        self.command_dock.output = None;
         self.dock_edited();
         self.mode = UiMode::Normal;
     }
@@ -227,6 +265,14 @@ impl App {
         };
         if key.kind != KeyEventKind::Press {
             return FeedOutcome::Ignored;
+        }
+        if self
+            .command_dock
+            .history
+            .as_ref()
+            .is_some_and(|history| history.choosing)
+        {
+            return self.handle_dock_history_key(tab, key);
         }
         let result = match (key.code, key.modifiers) {
             (KeyCode::Esc, KeyModifiers::NONE) | (KeyCode::Char('o'), KeyModifiers::CONTROL) => {
@@ -248,6 +294,17 @@ impl App {
             (KeyCode::Down, KeyModifiers::NONE) | (KeyCode::Char('x'), KeyModifiers::CONTROL) => {
                 self.walk_dock_history(pane, tab, false)
             }
+            (KeyCode::F(3), KeyModifiers::NONE) if self.dock_draft_is_empty(tab) => {
+                return match self.dock_state(pane, tab) {
+                    Ok(state) => {
+                        if let Some(summary) = state.current_run {
+                            self.show_dock_output(summary.run);
+                        }
+                        FeedOutcome::Ignored
+                    }
+                    Err(error) => self.dock_failed(&error),
+                };
+            }
             (KeyCode::Tab, KeyModifiers::NONE) => self.complete_dock(pane, tab),
             (KeyCode::Enter, KeyModifiers::CONTROL) => {
                 return self
@@ -262,8 +319,15 @@ impl App {
                     .unwrap_or(FeedOutcome::Ignored)
             }
             _ => {
-                if self.command_dock.drafts.entry(tab).or_default().edit(key) {
+                if let Some(id) = self.dock_editor_binding(key) {
+                    return self.dock_command(&id).unwrap_or(FeedOutcome::Ignored);
+                }
+                let draft = self.command_dock.drafts.entry(tab).or_default();
+                let caret = draft.caret;
+                if draft.edit(key) {
                     self.dock_edited();
+                } else if draft.caret != caret {
+                    self.command_dock.completion = None;
                 }
                 Ok(())
             }
@@ -274,34 +338,157 @@ impl App {
         }
     }
 
+    fn dock_editor_binding(&self, key: KeyEvent) -> Option<String> {
+        if matches!(key.code, KeyCode::Char(ch) if is_text_input(key.modifiers, ch)) {
+            return None;
+        }
+        let chord = crate::chord::chord_from_key(key)?;
+        self.shell
+            .with_workspace(|_, _, keymap| match keymap.resolver().feed(chord) {
+                helm_core::Resolution::Command { id, .. }
+                    if matches!(
+                        id.as_str(),
+                        "cmdline.history_open"
+                            | "cmdline.insert_dir"
+                            | "cmdline.insert_name"
+                            | "cmdline.insert_path"
+                            | "cmdline.recall_previous"
+                    ) =>
+                {
+                    Some(id)
+                }
+                _ => None,
+            })
+    }
+
+    fn dock_draft_is_empty(&self, tab: TabId) -> bool {
+        self.command_dock
+            .drafts
+            .get(&tab)
+            .is_none_or(|draft| draft.text.is_empty())
+    }
+
+    fn load_dock_history(
+        &mut self,
+        pane: PaneSide,
+        tab: TabId,
+        choosing: bool,
+    ) -> Result<(), ApiError> {
+        let QueryResult::CmdlineHistory(history) = self.dock_query(Query::CmdlineHistory {
+            pane,
+            prefix: None,
+            limit: if choosing {
+                helm_api::MAX_CMDLINE_HISTORY_ENTRIES
+            } else {
+                50
+            },
+        })?
+        else {
+            return Ok(());
+        };
+        self.dock_edited();
+        self.command_dock.history = Some(History {
+            choosing,
+            original: self.command_dock.drafts.entry(tab).or_default().clone(),
+            index: usize::from(choosing && !history.entries.is_empty()),
+            lines: history
+                .entries
+                .into_iter()
+                .map(|entry| entry.line)
+                .collect(),
+        });
+        Ok(())
+    }
+
+    fn handle_dock_history_key(&mut self, tab: TabId, key: KeyEvent) -> FeedOutcome {
+        let Some(history) = self.command_dock.history.as_mut() else {
+            return FeedOutcome::Ignored;
+        };
+        match (key.code, key.modifiers) {
+            (KeyCode::Esc, KeyModifiers::NONE) => self.dock_edited(),
+            (KeyCode::Char('o'), KeyModifiers::CONTROL) => self.return_from_command_dock(),
+            (KeyCode::Up, KeyModifiers::NONE) if history.index > 1 => history.index -= 1,
+            (KeyCode::Down, KeyModifiers::NONE) if history.index < history.lines.len() => {
+                history.index += 1
+            }
+            (KeyCode::Enter, KeyModifiers::NONE) => {
+                if let Some(line) = history
+                    .index
+                    .checked_sub(1)
+                    .and_then(|row| history.lines.get(row))
+                {
+                    self.command_dock
+                        .drafts
+                        .entry(tab)
+                        .or_default()
+                        .replace(line.clone());
+                }
+                self.dock_edited();
+            }
+            _ => {}
+        }
+        FeedOutcome::Ignored
+    }
+
+    pub(super) fn draw_dock_history(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        theme: &TuiTheme,
+    ) -> bool {
+        let Some(history) = self
+            .command_dock
+            .history
+            .as_ref()
+            .filter(|history| history.choosing)
+        else {
+            return false;
+        };
+        if self.mode != UiMode::CommandDock {
+            return false;
+        }
+        let rows = usize::from(area.height.saturating_sub(2));
+        let selected = history.index.saturating_sub(1);
+        let start = selected.saturating_sub(rows.saturating_sub(1));
+        let mut lines = vec![Line::styled("Command History", theme.active_border)];
+        if history.lines.is_empty() && rows > 0 {
+            lines.push(Line::styled("No recent commands", theme.muted));
+        }
+        lines.extend(history.lines.iter().enumerate().skip(start).take(rows).map(
+            |(index, line)| {
+                let (marker, style) = if index == selected {
+                    ("> ", theme.cursor)
+                } else {
+                    ("  ", theme.primary)
+                };
+                Line::styled(format!("{marker}{}", presentation::escape(line)), style)
+            },
+        ));
+        if area.height > 0 {
+            frame.render_widget(
+                Paragraph::new(lines),
+                Rect::new(area.x, area.y, area.width, area.height - 1),
+            );
+            frame.render_widget(
+                Paragraph::new("Esc  Cancel   Enter  Recall   Up/Down  Select").style(theme.muted),
+                Rect::new(area.x, area.bottom() - 1, area.width, 1),
+            );
+        }
+        true
+    }
+
     fn walk_dock_history(
         &mut self,
         pane: PaneSide,
         tab: TabId,
         older: bool,
     ) -> Result<(), ApiError> {
+        self.command_dock.completion = None;
         if self.command_dock.history.is_none() {
             if !older {
                 return Ok(());
             }
-            let QueryResult::CmdlineHistory(history) = self.dock_query(Query::CmdlineHistory {
-                pane,
-                prefix: None,
-                limit: 50,
-            })?
-            else {
-                return Ok(());
-            };
-            let draft = self.command_dock.drafts.entry(tab).or_default();
-            self.command_dock.history = Some(History {
-                original: draft.clone(),
-                lines: history
-                    .entries
-                    .into_iter()
-                    .map(|entry| entry.line)
-                    .collect(),
-                index: 0,
-            });
+            self.load_dock_history(pane, tab, false)?;
         }
         let Some(history) = self.command_dock.history.as_mut() else {
             return Ok(());
@@ -323,29 +510,52 @@ impl App {
     }
 
     fn complete_dock(&mut self, pane: PaneSide, tab: TabId) -> Result<(), ApiError> {
-        let Some(draft) = self.command_dock.drafts.get(&tab) else {
-            return Ok(());
-        };
-        let QueryResult::CmdlineCompletion(completion) =
-            self.dock_query(Query::CmdlineCompletion {
-                pane,
-                line: draft.text.clone(),
-                caret: draft.caret as u32,
-            })?
-        else {
-            return Ok(());
-        };
-        if let Some(candidate) = completion.candidates.first() {
-            let start = completion.replace_start as usize;
-            let end = completion.replace_end as usize;
-            let draft = self.command_dock.drafts.entry(tab).or_default();
-            if draft.text.get(start..end).is_some() {
-                draft.text.replace_range(start..end, &candidate.text);
-                draft.caret = start + candidate.text.len();
-                self.dock_edited();
+        if self.command_dock.completion.is_none() {
+            let Some(draft) = self.command_dock.drafts.get(&tab) else {
+                return Ok(());
+            };
+            let QueryResult::CmdlineCompletion(completion) =
+                self.dock_query(Query::CmdlineCompletion {
+                    pane,
+                    line: draft.text.clone(),
+                    caret: draft.caret as u32,
+                })?
+            else {
+                return Ok(());
+            };
+            let range = completion.replace_start as usize..completion.replace_end as usize;
+            if completion.candidates.is_empty() || draft.text.get(range.clone()).is_none() {
+                return Ok(());
             }
+            self.dock_edited();
+            self.command_dock.completion = Some(Completion {
+                range,
+                candidates: completion.candidates,
+                next: 0,
+            });
+        }
+        if let Some(cycle) = &mut self.command_dock.completion {
+            let draft = self.command_dock.drafts.entry(tab).or_default();
+            let text = &cycle.candidates[cycle.next].text;
+            draft.text.replace_range(cycle.range.clone(), text);
+            draft.caret = cycle.range.start + text.len();
+            cycle.range.end = draft.caret;
+            cycle.next = (cycle.next + 1) % cycle.candidates.len();
         }
         Ok(())
+    }
+
+    fn show_dock_output(&mut self, run: CmdlineRunId) {
+        if self
+            .command_dock
+            .output
+            .as_ref()
+            .is_none_or(|output| output.run != run)
+        {
+            self.command_dock.output = Some(Output::new(run));
+        }
+        self.mode = UiMode::CommandOutput;
+        self.refresh_dock_output();
     }
 
     fn submit_dock(&mut self, interactive: bool) -> FeedOutcome {
@@ -361,6 +571,7 @@ impl App {
             .drafts
             .get(&tab)
             .map_or_else(String::new, |d| d.text.clone());
+        self.command_dock.completion = None;
         let confirmed = self
             .command_dock
             .confirmation
@@ -394,9 +605,7 @@ impl App {
             Ok(Some(QueryResult::CmdlineSubmitted(CmdlineSubmitOutcome::RunStarted { run }))) => {
                 self.command_dock.drafts.remove(&tab);
                 self.dock_edited();
-                self.command_dock.output = Some(Output::new(run));
-                self.mode = UiMode::CommandOutput;
-                self.refresh_dock_output();
+                self.show_dock_output(run);
             }
             Ok(Some(QueryResult::CmdlineSubmitted(CmdlineSubmitOutcome::PaletteHandoff {
                 query,
@@ -438,10 +647,12 @@ impl App {
     }
 
     pub(super) fn dock_output_event(&self, run: CmdlineRunId, generation: u64) -> bool {
-        self.command_dock
-            .output
-            .as_ref()
-            .is_some_and(|output| output.run == run && generation > output.generation())
+        self.mode == UiMode::CommandOutput
+            && self
+                .command_dock
+                .output
+                .as_ref()
+                .is_some_and(|output| output.run == run && generation > output.generation())
     }
 
     pub(super) fn refresh_dock_output(&mut self) {
@@ -449,7 +660,7 @@ impl App {
             return;
         };
         let run = output.run;
-        let rows = u32::from(self.palette_size.get().1.saturating_sub(4))
+        let rows = u32::from(self.palette_size.get().1.saturating_sub(OUTPUT_CHROME_ROWS))
             .min(helm_api::MAX_CMDLINE_OUTPUT_LINES);
         let result = (|| {
             let QueryResult::CmdlineRuns(runs) = self.dock_query(Query::CmdlineRuns)? else {
@@ -492,7 +703,11 @@ impl App {
     }
 
     pub(super) fn handle_dock_output_key(&mut self, key: KeyEvent) -> FeedOutcome {
-        if key.kind != KeyEventKind::Press || !key.modifiers.is_empty() {
+        let stop = matches!(
+            (key.code, key.modifiers),
+            (KeyCode::F(8), KeyModifiers::NONE) | (KeyCode::Char('c'), KeyModifiers::CONTROL)
+        );
+        if key.kind != KeyEventKind::Press || (!stop && !key.modifiers.is_empty()) {
             return FeedOutcome::Ignored;
         }
         let Some(output) = &mut self.command_dock.output else {
@@ -503,7 +718,7 @@ impl App {
             self.return_from_command_dock();
             return FeedOutcome::Ignored;
         }
-        if key.code == KeyCode::F(8)
+        if stop
             && output
                 .summary
                 .as_ref()
@@ -523,10 +738,23 @@ impl App {
                 }
             }
         }
+        let step = (usize::from(self.palette_size.get().0) / 2).max(1);
+        match key.code {
+            KeyCode::Left => {
+                output.left = output.left.saturating_sub(step);
+                return FeedOutcome::Ignored;
+            }
+            KeyCode::Right => {
+                output.left = output.left.saturating_add(step).min(output.max_pan());
+                return FeedOutcome::Ignored;
+            }
+            _ => {}
+        }
         let Some(window) = &output.window else {
             return FeedOutcome::Ignored;
         };
         let offset = window.offset;
+        output.left = 0;
         let page = u64::from(output.rows.max(1));
         let next = match key.code {
             KeyCode::Up => Some(offset.saturating_sub(1)),
@@ -546,7 +774,10 @@ impl App {
 
     pub(super) fn dock_footer(&self, theme: &TuiTheme) -> (String, Style) {
         if let Some(error) = &self.last_error {
-            return (format!("Error: {error}   Esc  Pane"), theme.failure);
+            return (
+                format!("Esc  Pane   |   {}", presentation::escape(error)),
+                theme.failure,
+            );
         }
         if self.command_dock.confirmation.is_some() {
             return (
@@ -554,10 +785,20 @@ impl App {
                 theme.warning,
             );
         }
-        (
-            "Enter  Run   Esc  Pane   Up/Down  History   Tab  Complete".into(),
-            theme.muted,
-        )
+        let mut actions = "Esc  Pane".to_string();
+        if let Some((pane, tab)) = self.command_dock.target {
+            if self.dock_draft_is_empty(tab) {
+                if let Some(run) = self
+                    .dock_state(pane, tab)
+                    .ok()
+                    .and_then(|state| state.current_run)
+                {
+                    actions.push_str(&format!("   F3  Output ({})", run_label(&run.state)));
+                }
+            }
+        }
+        actions.push_str("   Enter  Run   Shift+Enter  Attach   Tab  Complete   Up/Down  Recall");
+        (actions, theme.muted)
     }
 
     pub(super) fn draw_command_dock(
@@ -570,7 +811,15 @@ impl App {
     ) {
         let focused = self.mode == UiMode::CommandDock;
         let (prompt, chip) = match self.dock_state(pane, tab) {
-            Ok(state) => (state.folder_display.clone(), mode_chip(&state)),
+            Ok(state) => {
+                let mut chip = mode_chip(&state);
+                if !focused {
+                    if let Some(run) = &state.current_run {
+                        chip.push_str(&format!(" | {}", run_label(&run.state)));
+                    }
+                }
+                (native_folder(&state.folder_display, state.is_local), chip)
+            }
             Err(_) => (String::new(), "No folder".to_string()),
         };
         let (chip, chip_style) = if let Some(confirm) = &self.command_dock.confirmation {
@@ -586,23 +835,19 @@ impl App {
             )
         };
         let width = usize::from(area.width);
-        let chip_width = presentation::width(&chip).min(width / 2);
-        let prompt_width = presentation::width(&prompt).min((width - chip_width) / 2);
-        let suffix = presentation::pan(
-            &prompt,
-            presentation::width(&prompt).saturating_sub(prompt_width / 3),
-        );
-        let prompt = presentation::clip(&prompt, prompt_width, &suffix);
-        let editor_x = area.x + prompt_width as u16 + 2;
+        let chip_width = presentation::width(&chip).min(width / 3);
+        let prompt = clip_folder(&prompt, (width - chip_width) / 3);
+        let prompt_width = presentation::width(&prompt);
+        let editor_x = area.x.saturating_add((prompt_width + 2).min(width) as u16);
         let chip_x = area.right().saturating_sub(chip_width as u16);
-        let editor_width = chip_x.saturating_sub(editor_x + 1);
+        let editor_width = chip_x.saturating_sub(editor_x.saturating_add(1));
         let prompt_style = if focused {
             theme.active_border
         } else {
             theme.muted
         };
         frame.render_widget(
-            Paragraph::new(format!("{prompt} >")).style(prompt_style),
+            Paragraph::new(format!("{prompt}> ")).style(prompt_style),
             Rect::new(area.x, area.y, (prompt_width + 2).min(width) as u16, 1),
         );
         frame.render_widget(
@@ -632,7 +877,8 @@ impl App {
     }
 
     pub(super) fn draw_dock_output(&mut self, frame: &mut Frame, area: Rect, theme: &TuiTheme) {
-        let rows = u32::from(area.height.saturating_sub(4)).min(helm_api::MAX_CMDLINE_OUTPUT_LINES);
+        let rows = u32::from(area.height.saturating_sub(OUTPUT_CHROME_ROWS))
+            .min(helm_api::MAX_CMDLINE_OUTPUT_LINES);
         if self
             .command_dock
             .output
@@ -656,22 +902,63 @@ impl App {
             .summary
             .as_ref()
             .map_or("", |summary| summary.line.as_str());
-        let notice = output.error.as_deref().unwrap_or_else(|| {
-            if output
-                .window
-                .as_ref()
-                .is_some_and(|window| window.dropped_earlier)
-            {
-                "Earlier output was discarded"
-            } else {
-                ""
-            }
+        let failure = output
+            .summary
+            .as_ref()
+            .and_then(|summary| match &summary.state {
+                CmdlineRunState::FailedToStart { error } => {
+                    Some(format_actionable_api_error(error))
+                }
+                _ => None,
+            });
+        let notice = output
+            .error
+            .as_deref()
+            .or(failure.as_deref())
+            .unwrap_or_else(|| {
+                if output
+                    .window
+                    .as_ref()
+                    .is_some_and(|window| window.dropped_earlier)
+                {
+                    "Earlier output was discarded"
+                } else {
+                    ""
+                }
+            });
+        let failed = output.summary.as_ref().is_some_and(|summary| {
+            !matches!(
+                summary.state,
+                CmdlineRunState::Running
+                    | CmdlineRunState::Exited { code: 0 }
+                    | CmdlineRunState::Stopped
+            )
+        });
+        let state_style = if failed {
+            theme.failure
+        } else {
+            theme.active_border
+        };
+        let cwd = output.summary.as_ref().map_or_else(String::new, |summary| {
+            clip_folder(
+                &native_folder(summary.cwd.as_ref(), true),
+                usize::from(area.width).saturating_sub(5),
+            )
         });
         let mut lines = vec![
-            Line::styled(header, theme.active_border),
+            Line::styled(header, state_style),
             Line::styled(presentation::escape(detail), theme.muted),
-            Line::styled(notice, theme.warning),
+            Line::styled(format!("cwd  {cwd}"), theme.muted),
         ];
+        if failure.is_some() {
+            lines.extend(
+                presentation::wrap(notice, usize::from(area.width))
+                    .into_iter()
+                    .map(|line| Line::styled(line, theme.failure)),
+            );
+        } else {
+            lines.push(Line::styled(presentation::escape(notice), theme.warning));
+        }
         if let Some(window) = &output.window {
             lines.extend(window.lines.iter().map(|line| {
                 let style = if line.stream == CmdlineOutputStream::Stderr {
@@ -679,7 +966,12 @@ impl App {
                 } else {
                     theme.primary
                 };
-                Line::styled(presentation::escape(&line.text), style)
+                let text = if output.left == 0 {
+                    presentation::escape(&line.text)
+                } else {
+                    presentation::pan(&line.text, output.left)
+                };
+                Line::styled(text, style)
             }));
         }
         frame.render_widget(
@@ -687,9 +979,9 @@ impl App {
             Rect::new(area.x, area.y, area.width, area.height.saturating_sub(1)),
         );
         let actions = if running {
-            "Esc  Back   Up/Down  Scroll   F8  Stop"
+            "Esc  Pane   Ctrl+C/F8  Stop   Up/Down  Scroll   Left/Right  Pan"
         } else {
-            "Esc  Back   Up/Down  Scroll"
+            "Esc  Pane   Up/Down  Scroll   Left/Right  Pan"
         };
         if area.height > 0 {
             frame.render_widget(
@@ -721,6 +1013,34 @@ fn run_label(state: &CmdlineRunState) -> String {
         CmdlineRunState::Running => "Running".to_string(),
         CmdlineRunState::Exited { code } => format!("Exited {code}"),
         CmdlineRunState::Stopped => "Stopped".to_string(),
-        CmdlineRunState::FailedToStart { error } => format_actionable_api_error(error),
+        CmdlineRunState::FailedToStart { .. } => "Failed to start".to_string(),
     }
+}
+
+fn native_folder(path: &str, local: bool) -> String {
+    if cfg!(windows) && local {
+        if let Some(unc) = path.strip_prefix("/:unc/") {
+            return format!(r"\\{}", unc.replace('/', "\\"));
+        }
+        if let Some(path) = path.strip_prefix('/') {
+            let (drive, rest) = path.split_once('/').unwrap_or((path, ""));
+            if drive.len() == 1 && drive.as_bytes()[0].is_ascii_alphabetic() {
+                return format!(r"{drive}:\{}", rest.replace('/', "\\"));
+            }
+        }
+    }
+    path.to_owned()
+}
+
+fn clip_folder(path: &str, cells: usize) -> String {
+    let suffix = path.rfind(['/', '\\']).map_or("", |index| &path[index..]);
+    let suffix = if presentation::width(&presentation::escape(suffix)) + 6 <= cells {
+        suffix.to_owned()
+    } else {
+        presentation::pan(
+            path,
+            presentation::width(&presentation::escape(path)).saturating_sub(cells / 2),
+        )
+    };
+    presentation::clip(path, cells, &suffix)
 }

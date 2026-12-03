@@ -1,22 +1,35 @@
 use std::io;
 use std::path::Path;
+use std::process::ExitStatus;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use super::{command::attached_invocation, TerminalCommand, TerminalError};
 
 static ATTACHED_RUN: Mutex<()> = Mutex::new(());
+static ATTACHED_INTERRUPTED: AtomicBool = AtomicBool::new(false);
+
+/// Outcome of an attached shell and whether its host received Ctrl+C.
+pub struct AttachedExit {
+    pub status: ExitStatus,
+    pub interrupted: bool,
+}
 
 /// Run the shell line on the current terminal and wait for it to leave.
 /// The caller must put its terminal into normal input and screen modes first.
 /// A nonzero status, including interruption, still counts as a successful handoff.
-pub fn run_attached(cwd: &Path, request: &TerminalCommand) -> Result<(), TerminalError> {
+pub fn run_attached(cwd: &Path, request: &TerminalCommand) -> Result<AttachedExit, TerminalError> {
     let _run = ATTACHED_RUN
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let run = || -> io::Result<()> {
+    ATTACHED_INTERRUPTED.store(false, Ordering::Relaxed);
+    let run = || -> io::Result<AttachedExit> {
         let _interrupt = ParentInterruptGuard::install()?;
-        attached_invocation(request)?.current_dir(cwd).status()?;
-        Ok(())
+        let status = attached_invocation(request)?.current_dir(cwd).status()?;
+        Ok(AttachedExit {
+            status,
+            interrupted: ATTACHED_INTERRUPTED.load(Ordering::Relaxed),
+        })
     };
     run().map_err(|error| TerminalError::Spawn {
         program: request.shell.program.display().to_string(),
@@ -48,7 +61,11 @@ impl ParentInterruptGuard {
 unsafe extern "system" fn handle_interrupt(event: u32) -> i32 {
     use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT};
 
-    i32::from(matches!(event, CTRL_C_EVENT | CTRL_BREAK_EVENT))
+    let interrupt = matches!(event, CTRL_C_EVENT | CTRL_BREAK_EVENT);
+    if interrupt {
+        ATTACHED_INTERRUPTED.store(true, Ordering::Relaxed);
+    }
+    i32::from(interrupt)
 }
 
 #[cfg(windows)]
@@ -69,7 +86,9 @@ struct ParentInterruptGuard {
 #[cfg(unix)]
 impl ParentInterruptGuard {
     fn install() -> io::Result<Self> {
-        extern "C" fn keep_parent_alive(_: libc::c_int) {}
+        extern "C" fn keep_parent_alive(_: libc::c_int) {
+            ATTACHED_INTERRUPTED.store(true, Ordering::Relaxed);
+        }
 
         // Keep Helm in the foreground group. exec resets this caught signal
         // to its default in the child, where the shell can handle it normally.

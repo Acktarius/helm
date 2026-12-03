@@ -3163,6 +3163,7 @@ impl App {
     pub fn handle_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
         use crossterm::event::{KeyCode, KeyModifiers};
 
+        self.command_dock.attached_status = None;
         match self.mode {
             UiMode::CommandDock => return self.handle_dock_key(event),
             UiMode::CommandOutput => return self.handle_dock_output_key(event),
@@ -7529,6 +7530,9 @@ impl App {
             self.draw_dock_output(frame, area, &theme);
             return;
         }
+        if self.draw_dock_history(frame, area, &theme) {
+            return;
+        }
 
         if matches!(self.mode, UiMode::Conflict { .. }) {
             if area.width >= 24 && area.height >= 20 {
@@ -11311,6 +11315,15 @@ impl App {
             UiMode::Normal => {
                 if let Some(error) = settings_error {
                     (error.to_string(), theme.failure)
+                } else if let Some((status, failed)) = &self.command_dock.attached_status {
+                    (
+                        status.clone(),
+                        if *failed {
+                            theme.failure
+                        } else {
+                            theme.primary
+                        },
+                    )
                 } else if let Some(error) = self.normal_status_text(theme) {
                     error
                 } else {

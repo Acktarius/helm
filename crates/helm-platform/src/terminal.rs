@@ -45,7 +45,7 @@ use crate::shell::ResolvedShell;
 mod attached;
 mod command;
 
-pub use attached::run_attached;
+pub use attached::{run_attached, AttachedExit};
 
 /// Shell and line to hand off to an external terminal.
 #[derive(Debug, Clone, PartialEq, Eq)]

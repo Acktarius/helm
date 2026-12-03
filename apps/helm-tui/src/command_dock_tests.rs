@@ -110,7 +110,15 @@ fn command_dock_confirmation_is_disarmed_even_when_an_edit_is_reversed() {
         assert!(Instant::now() < deadline, "confirmed command did not start");
         std::thread::sleep(Duration::from_millis(10));
     }
-    key(&mut app, KeyCode::F(8));
+    key(&mut app, KeyCode::Esc);
+    focus(&mut app);
+    assert!(screen(&mut app).contains("F3  Output"));
+    key(&mut app, KeyCode::F(3));
+    assert_eq!(app.mode(), &UiMode::CommandOutput);
+    assert!(matches!(
+        app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)),
+        FeedOutcome::Executed { ref id } if id == "cmdline.stop"
+    ));
     let deadline = Instant::now() + Duration::from_secs(5);
     while !app.shell().with_workspace(|ws, registry, keymap| {
         let result = helm_core::handle_query(Some(ws), registry, keymap, Query::CmdlineRuns);
@@ -132,7 +140,7 @@ fn command_dock_output_refreshes_on_run_events_and_escape_returns_to_the_pane() 
     let runner = Arc::new(FakeShellRunner::new([FakeShellRun::Output {
         chunks: vec![OutputChunk {
             stream: OutputStream::Stdout,
-            bytes: b"mock output\n".to_vec(),
+            bytes: format!("mock output{}last-visible\n", "x".repeat(125)).into_bytes(),
         }],
         exit_code: 4,
     }]));
@@ -167,6 +175,12 @@ fn command_dock_output_refreshes_on_run_events_and_escape_returns_to_the_pane() 
     assert_eq!(after.right.active_tab, before.right.active_tab);
     assert!(!screen(&mut app).contains("mock output"));
     assert_eq!(runner.requests().len(), 1);
+    focus(&mut app);
+    key(&mut app, KeyCode::F(3));
+    assert!(screen(&mut app).contains("mock output"));
+    assert!(!screen(&mut app).contains("last-visible"));
+    key(&mut app, KeyCode::Right);
+    assert!(screen(&mut app).contains("last-visible"));
 }
 
 #[test]
@@ -209,4 +223,73 @@ fn command_dock_shift_enter_hands_the_exact_line_to_the_pane_terminal() {
         app.workspace_snapshot().unwrap().active_side,
         PaneSide::Right
     );
+}
+
+#[test]
+fn command_dock_tab_cycles_original_argument_matches_and_preserves_suffix() {
+    let dir = tempfile::tempdir().expect("folder");
+    std::fs::write(dir.path().join("alpha.txt"), "").unwrap();
+    std::fs::write(dir.path().join("alpine.txt"), "").unwrap();
+    let mut app = crate::test_support::open_isolated_app(dir.path());
+    focus(&mut app);
+    type_line(&mut app, "echo al tail");
+    for _ in 0..5 {
+        key(&mut app, KeyCode::Left);
+    }
+    key(&mut app, KeyCode::Tab);
+    assert!(screen(&mut app).lines().any(|line| {
+        line.contains("echo ") && line.contains("alpha.txt") && line.contains(" tail")
+    }));
+    key(&mut app, KeyCode::Tab);
+    assert!(screen(&mut app).lines().any(|line| {
+        line.contains("echo ") && line.contains("alpine.txt") && line.contains(" tail")
+    }));
+    key(&mut app, KeyCode::Tab);
+    assert!(screen(&mut app).lines().any(|line| {
+        line.contains("echo ") && line.contains("alpha.txt") && line.contains(" tail")
+    }));
+}
+
+#[test]
+fn command_dock_history_picker_enter_selects_and_second_enter_runs() {
+    let dir = tempfile::tempdir().expect("folder");
+    let mut app = crate::test_support::open_isolated_app(dir.path());
+    let runner = Arc::new(FakeShellRunner::new([FakeShellRun::Output {
+        chunks: Vec::new(),
+        exit_code: 0,
+    }]));
+    app.shell()
+        .with_workspace_mut(|ws, _| ws.set_shell_runner(runner.clone()));
+    focus(&mut app);
+    type_line(&mut app, "echo recent");
+    key(&mut app, KeyCode::Enter);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !app.shell().with_workspace(|ws, registry, keymap| {
+        let result = helm_core::handle_query(
+            Some(ws),
+            registry,
+            keymap,
+            Query::CmdlineHistory {
+                pane: PaneSide::Left,
+                prefix: None,
+                limit: 50,
+            },
+        );
+        matches!(result, Ok(QueryResult::CmdlineHistory(history)) if !history.entries.is_empty())
+    }) {
+        assert!(Instant::now() < deadline, "history entry was not written");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    key(&mut app, KeyCode::Esc);
+    let history = KeyEvent::new(KeyCode::F(8), KeyModifiers::ALT);
+    app.handle_key(history);
+    assert!(screen(&mut app).contains("Enter  Recall"));
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.mode(), &UiMode::CommandDock);
+    assert!(screen(&mut app).contains("echo recent"));
+    assert_eq!(runner.requests().len(), 1);
+    assert!(matches!(
+        key(&mut app, KeyCode::Enter),
+        FeedOutcome::Executed { .. }
+    ));
 }
