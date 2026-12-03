@@ -15,6 +15,7 @@ beforeEach(() => {
   query.mockReset();
   dispatch.mockReset().mockResolvedValue(null);
   Object.defineProperty(HTMLDialogElement.prototype, "showModal", { configurable: true, value: () => {} });
+  Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: () => {} });
 });
 
 afterEach(() => {
@@ -51,6 +52,56 @@ function button(name: string) {
   return found!;
 }
 
+function option(path: string) {
+  const found = [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+    .find(node => node.getAttribute("aria-label")?.startsWith(path + ". "));
+  expect(found).toBeDefined();
+  return found!;
+}
+
+function key(name: string, ctrlKey = false) {
+  const list = document.querySelector('[role="listbox"]');
+  expect(list).not.toBeNull();
+  const event = new KeyboardEvent("keydown", { key: name, ctrlKey, bubbles: true, cancelable: true });
+  list!.dispatchEvent(event);
+  expect(event.defaultPrevented).toBe(true);
+}
+
+it("pages, refreshes and opens the highlighted available row from the keyboard", async () => {
+  const missing = row("missing", { content: "missing", can_jump: false });
+  const changed = row("dir/changed", { content: "modified", properties: "conflicted" });
+  const next = row("next");
+  const firstPage = ready([missing, changed], 1);
+  const refreshed = ready([missing, changed], 2);
+  query.mockResolvedValueOnce(firstPage).mockResolvedValueOnce(ready([next], 1))
+    .mockResolvedValueOnce(firstPage).mockResolvedValueOnce(refreshed);
+  dispatch.mockImplementation(command => typeof command === "object" ? new Promise(() => {}) : Promise.resolve(null));
+  mount();
+  await vi.waitFor(() => option(missing.path));
+  key("Enter");
+  expect(dispatch).not.toHaveBeenCalled();
+  key("PageDown");
+  await vi.waitFor(() => option(next.path));
+  key("PageUp");
+  await vi.waitFor(() => option(changed.path));
+  key("ArrowDown");
+  expect(option(changed.path).getAttribute("aria-selected")).toBe("true");
+  expect(option(changed.path).getAttribute("aria-label")).toContain("Content: Modified, Properties: Conflicted");
+  key("r", true);
+  await vi.waitFor(() => expect(option(changed.path).hasAttribute("aria-disabled")).toBe(false));
+  key("Enter");
+  expect(dispatch.mock.calls).toEqual([
+    ["RefreshSvnChanges"], [{ JumpSvnChange: { generation: refreshed.SvnChanges.Ready.generation, index: 1 } }],
+  ]);
+  expect(query.mock.calls.map(([request]) => request.SvnChanges.offset)).toEqual([0, pageSize, 0, 0]);
+});
+
+it("points to Version control settings when SVN integration is disabled", async () => {
+  query.mockResolvedValueOnce({ SvnChanges: "Disabled" });
+  mount();
+  await vi.waitFor(() => expect(document.body.textContent).toContain("Settings → Version control"));
+});
+
 it("renders SVN headers, independent status columns and markers from an explicit server check", async () => {
   const property = row("property.txt", { properties: "modified" });
   const external = row("external", { content: "external", external: true });
@@ -68,27 +119,28 @@ it("renders SVN headers, independent status columns and markers from an explicit
       2, { Done: { checked_at: checkedAt } }))
     .mockResolvedValueOnce(ready(rows, 3, { AuthenticationFailed: "credentials required" }));
   mount();
-  await vi.waitFor(() => button(changed.path));
+  await vi.waitFor(() => option(changed.path));
   const body = () => document.body.textContent ?? "";
   expect(body()).toContain(fixture.root);
   expect(body()).toContain(fixture.url);
   expect(body()).toContain(fixture.range.join("–"));
   expect(body()).toMatch(/partial coverage/i);
-  const cells = (path: string) => [...button(path).closest("tr")!.querySelectorAll("td")].map(cell => cell.textContent);
-  expect(cells(property.path).slice(0, 2)).toEqual([" ", "M"]);
-  expect(cells(external.path)[0]).toBe("X");
-  expect(cells(modifiedExternal.path)[0]).toBe("M");
-  expect(cells(modifiedExternal.path)[2]).toContain("X");
-  expect(cells(changed.path).slice(0, 2)).toEqual(["M", "C"]);
-  expect(cells(changed.path)[2]).toMatch(/tree conflict.*switched.*K/);
-  expect(cells(changed.path)[2]).toContain(changed.external_root);
+  const markers = (path: string) => [...option(path).querySelectorAll(".git-changes__marker")]
+    .map(marker => marker.textContent);
+  expect(markers(property.path)).toEqual([" ", "M"]);
+  expect(markers(external.path)[0]).toBe("X");
+  expect(markers(modifiedExternal.path)[0]).toBe("M");
+  expect(option(modifiedExternal.path).textContent).toContain("X External");
+  expect(markers(changed.path)).toEqual(["M", "C"]);
+  expect(option(changed.path).textContent).toMatch(/tree conflict.*switched.*K/i);
+  expect(option(changed.path).textContent).toContain(changed.external_root);
   expect(dispatch).not.toHaveBeenCalled();
   button("Check server").click();
   await vi.waitFor(() => expect(body()).toMatch(/Checking server/));
   expect(dispatch).toHaveBeenCalledWith("CheckSvnServer");
   await vi.waitFor(() => expect(body()).toContain(new Date(checkedAt * 1000).toISOString()));
-  expect(cells(changed.path)[2]).toContain("*");
-  expect(cells(changed.path)[2]).toContain(owner);
+  expect(option(changed.path).textContent).toContain("* Out of date");
+  expect(option(changed.path).textContent).toContain(owner);
   button("Check server").click();
   await vi.waitFor(() => expect(body()).toMatch(/authentication failed.*credentials required/i));
 });
@@ -102,13 +154,13 @@ it("keeps the displayed page inactive during delayed paging and jumps from the n
     .mockImplementationOnce(() => new Promise(resolve => { deliver = resolve; }));
   dispatch.mockImplementation(() => new Promise(() => {}));
   mount();
-  await vi.waitFor(() => button(first.path));
+  await vi.waitFor(() => option(first.path));
   button("Next").click();
-  expect(button(first.path).disabled).toBe(true);
-  button(first.path).click();
+  expect(option(first.path).getAttribute("aria-disabled")).toBe("true");
+  option(first.path).click();
   expect(dispatch).not.toHaveBeenCalled();
   deliver(delivered);
-  await vi.waitFor(() => button(next.path).click());
+  await vi.waitFor(() => option(next.path).click());
   expect(dispatch).toHaveBeenCalledWith({
     JumpSvnChange: { generation: delivered.SvnChanges.Ready.generation, index: pageSize },
   });
@@ -122,13 +174,13 @@ it("announces refresh and scan errors with stale rows and keeps unavailable rows
     .mockResolvedValueOnce(ready([old], 2, "NotRun", false, "timed out"))
     .mockResolvedValueOnce(ready([missing], 3));
   mount();
-  await vi.waitFor(() => button(old.path));
+  await vi.waitFor(() => option(old.path));
   button("Refresh").click();
   expect(dispatch).toHaveBeenCalledWith("RefreshSvnChanges");
   await vi.waitFor(() => expect(document.querySelector('[role="status"]')?.textContent).toMatch(/Refreshing/));
-  expect(button(old.path).disabled).toBe(true);
+  expect(option(old.path).getAttribute("aria-disabled")).toBe("true");
   await vi.waitFor(() => expect(document.querySelector('[role="alert"]')?.textContent).toContain("timed out"));
-  expect(button(old.path).disabled).toBe(true);
+  expect(option(old.path).getAttribute("aria-disabled")).toBe("true");
   button("Refresh").click();
-  await vi.waitFor(() => expect(button(missing.path).disabled).toBe(true));
+  await vi.waitFor(() => expect(option(missing.path).getAttribute("aria-disabled")).toBe("true"));
 });

@@ -372,6 +372,8 @@ export function SettingsOverlay(props: SettingsOverlayProps) {
               <VcsSection
                 git={props.gitSettings}
                 onGitChange={props.onGitSettingChange}
+                svn={props.svnSettings}
+                onSvnChange={props.onSvnSettingChange}
                 trackWrite={(write) => saveTracker.track(write)}
               />
             </Match>

@@ -7,7 +7,7 @@ import {
   toolbarToolsItemTestId,
   TOOLS_POPOVER_WIDTH_PX,
   GIT_CHANGES_TOOL_ID,
-  withGitChanges,
+  withVcsChanges,
 } from "./toolsMenu";
 
 function cmd(id: string, title: string, bindings: string[] = []): CommandInfo {
@@ -53,13 +53,23 @@ describe("toolbarToolsGroups", () => {
 
   it("lists Git Changes under Version control only while Git integration is on", () => {
     const base = toolbarToolsGroups([cmd("panel.compare_dirs", "Compare Directories", ["Shift+F2"])]);
-    expect(withGitChanges(base, false)).toEqual(base);
-    const groups = withGitChanges(base, true);
+    expect(withVcsChanges(base, false, false)).toEqual(base);
+    const groups = withVcsChanges(base, true, false);
     expect(groups.map((g) => g.heading)).toEqual(["Compare & batch", "Version control"]);
     expect(groups[1]?.actions).toEqual([
       { id: GIT_CHANGES_TOOL_ID, title: "Git Changes", binding: null, icon: "gitBranch" },
     ]);
     expect(toolbarToolsItemTestId(GIT_CHANGES_TOOL_ID)).toBe("toolbar-tools-menu-vcs-git-changes");
+  });
+
+  it("adds SVN independently of Git in the same Version control group", () => {
+    expect(withVcsChanges([], false, true)).toEqual([{
+      heading: "Version control",
+      actions: [{ id: "vcs.svn_changes", title: "SVN Changes", binding: null, icon: "gitBranch" }],
+    }]);
+    const both = withVcsChanges([], true, true);
+    expect(both).toHaveLength(1);
+    expect(both[0]?.actions.map(action => action.id)).toEqual(["vcs.git_changes", "vcs.svn_changes"]);
   });
 
   it("clamps the left-aligned Tools popover inside the viewport", () => {

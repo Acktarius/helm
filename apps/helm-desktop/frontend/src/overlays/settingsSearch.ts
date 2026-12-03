@@ -229,6 +229,13 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     description: "Adds Git Changes to the Tools menu for local worktrees.",
     keywords: ["git", "vcs", "vcs.git", "source control", "changes", "changed files", "worktree", "repository"],
   },
+  {
+    id: "vcs.svn",
+    section: "vcs",
+    label: "SVN integration",
+    description: "Adds SVN Changes to the Tools menu for local working copies.",
+    keywords: ["svn", "subversion", "tortoise", "tortoisesvn", "vcs.svn", "working copy"],
+  },
 ];
 
 function sectionLabelFor(id: SettingsSectionId): string {

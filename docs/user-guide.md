@@ -1891,32 +1891,6 @@ helm-cli multi-rename --preset numbered photo.jpg picture.jpg
 helm-cli multi-rename --names-file names.txt photo.jpg picture.jpg
 ```
 
-## Version control changes
-
-In desktop **Settings → General**, turn on **Enable Git integration** or
-**Enable SVN integration**. In terminal Settings, press **Ctrl+G** for Git or
-**Alt+G** for SVN. Each switch is available when its command-line client is
-installed.
-
-From a folder in your project, choose **Git Changes** or **SVN Changes** in the
-desktop toolbar. In the terminal workspace, press **Ctrl+G** or **Alt+G**.
-Either view includes changes outside the folder you currently have open.
-
-- **Git.** The first column shows staged changes and the second shows unstaged
-  changes. Common markers include `M` for modified, `A` for added, `D` for
-  deleted, `R` for renamed, `?` for untracked, and `.` for unchanged.
-- **SVN.** The first column shows file or directory changes and the second shows
-  SVN property changes. `M` means modified, `A` added, `D` scheduled for
-  deletion, `!` missing or incomplete, and `?` unversioned. `X` marks an
-  external working copy and `K` marks a local lock token. The view also labels
-  tree conflicts and switched paths.
-
-Choose **Refresh** or press **R** in the terminal to rescan. Activate a file
-row (press **Enter** in the terminal) to reveal the file in the pane that
-opened the view. SVN opens and refreshes offline. Choose **Check server**
-(**C** in the terminal) to see out-of-date paths marked with `*`, current
-lock owners, and the time of the check.
-
 ## Connections and network locations
 
 Open **Locations** with **Alt+F1** or **Alt+F2** (each key always targets its own
@@ -2129,10 +2103,31 @@ scriptable as `tools.open_created_file_in_editor`), **F3 Wrap**, and **Quick
 View Wrap** separately. The wrap values are scriptable as `viewer.wrap_f3` and
 `viewer.wrap_quick_view` through `helm-cli settings set`.
 
-Settings → **Version control** holds **Git integration**. Turn it on to
-get **Git Changes** under **Tools → Version control** for local worktrees; Helm runs Git only while
-it is on. If Git is not installed, its card says **Not installed**: install Git,
-then restart Helm. Scripts and agents use `helm-cli settings set vcs.git true`.
+### Version control
+
+Turn on **Git integration** or **SVN integration** in **Settings → Version control**.
+In terminal Settings, press **Ctrl+G** for Git or **Alt+G** for SVN. If Helm
+shows **Not installed**, install the provider's command-line client and restart Helm.
+For TortoiseSVN, select **command line client tools** in its installer.
+Scripts and agents can use `helm-cli settings set vcs.git true` or
+`helm-cli settings set vcs.svn true`.
+
+From a project folder, choose **Git Changes** or **SVN Changes** under
+**Tools → Version control**. In the terminal workspace, press **Ctrl+G** for Git
+or **Alt+G** for SVN. The view covers the whole worktree or working copy,
+including changes outside the open folder.
+
+- **Git.** The columns show staged and unstaged changes independently.
+- **SVN.** The columns show file or directory status and property status
+  independently. `D` means scheduled for deletion, `!` means missing or
+  incomplete, `X` marks an external, and `K` marks a local lock token. The
+  view labels tree conflicts and switched paths.
+
+Press **Enter** on a file to reveal it in the pane that opened the view.
+Use **Refresh** (**Ctrl+R** on desktop or **R** in the terminal) to rescan.
+SVN opens and refreshes offline. Choose **Check server** (**C** in the
+terminal) to see out-of-date paths marked with `*`, current lock owners, and
+the time of the check.
 
 ## Managed folders
 

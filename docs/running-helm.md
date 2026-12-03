@@ -609,6 +609,7 @@ executable path/name and is not shell-parsed,
 | `navigation.suggest_removable_folders` | `true` \| `false` | `false` | Offer suggestions for folders on removable volumes. Read from memory on each visit |
 | `navigation.suggestion_exclusions` | JSON array of patterns, at most 64, each at most 512 UTF-8 bytes | `[]` | Skip and purge matching learned folders and their descendants. `helm-cli settings set` takes the list as a JSON array, for example `["/secret/**","**/tmp"]`; see [pattern syntax](user-guide.md#suggested-folders) |
 | `vcs.git` | `true` \| `false` | `false` | Allow Helm to run Git for [Git Changes](#git-changes). `true` is refused with `Git is unavailable` when no `git` executable is on `PATH`; `false` always succeeds and discards in-flight scans |
+| `vcs.svn` | `true` \| `false` | `false` | Allow Helm to run SVN for [SVN Changes](#svn-changes). Enabling requires `svn` on `PATH`. Disabling cancels in-flight scans and server checks and discards their results |
 
 ```bash
 helm-cli settings --store /tmp/demo-settings.toml set ui.pane_split_percent 63
@@ -4270,19 +4271,20 @@ generation and absolute row index from your page.
 
 ## SVN Changes
 
-Enable SVN integration in desktop Settings under General or press `Alt+G`
-in TUI Settings. The setting is available when the SVN client is installed
-and starts off. It is independent of the Git setting.
+Turn on **SVN integration** in desktop Settings → **Version control**, or press
+`Alt+G` in TUI Settings. The switch starts off and is independent of Git. If Helm
+cannot find `svn` on `PATH`, the card shows **Not installed** and explains how
+to install the command-line tools.
 
-With SVN integration enabled, choose **SVN Changes** in the desktop toolbar
-or press `Alt+G` in the terminal workspace. The view covers the entire working
-copy, even when you open it from a nested folder. It shows the working-copy
-root, repository URL, and revision range.
+With SVN integration enabled, choose **Tools → Version control → SVN Changes**
+from the desktop toolbar or press `Alt+G` in the terminal workspace. The view
+covers the entire working copy, even when you open it from a nested folder.
+It shows the working-copy root, repository URL, and revision range.
 
 | Marker | Meaning |
 | --- | --- |
-| First column | File or directory status. `M` modified, `A` added, `D` scheduled for deletion, `R` replaced, `C` conflicted, `!` missing or incomplete, `?` unversioned, `~` obstructed, `I` ignored. Blank means normal or no state. |
-| Second column | SVN property status. For example, a blank first column and `M` in the second mean only the properties changed. |
+| Content | File or directory status. `M` modified, `A` added, `D` scheduled for deletion, `R` replaced, `C` conflicted, `!` missing or incomplete, `?` unversioned, `~` obstructed, `I` ignored. A blank means no change. |
+| Properties | SVN property status. `M` here with no content marker means only the properties changed. |
 | `X` | External boundary. A change inside an external shows that external's working-copy root. |
 | `K` | The working copy has a local lock token. |
 | `tree conflict` | A conflict involving a file or directory addition, deletion, or move. |
@@ -4295,14 +4297,30 @@ copy offline. Choose **Check server** (`C` in the TUI) to fetch current lock
 owners and out-of-date status. The view shows when the check ran. Helm reports
 authentication failures without prompting and never stores SVN credentials.
 Activate an existing file to reveal it in the pane that opened the view
-(`Enter` in the TUI).
+(`Enter` in either view). On desktop, `↑`/`↓`, `Home` and `End` move the
+highlight, `PageUp`/`PageDown` change page, `Ctrl+R` refreshes and `Esc` closes.
+Hover a status marker to read its meaning.
 
 **Partial coverage** means SVN Changes could report only part of the scan or
 check. **Unavailable** can mean that the selected folder is outside an SVN
 working copy, or that Helm cannot find `svn` on PATH. On Windows, select
 **command line client tools** in TortoiseSVN setup to install it.
 
-The workspace CLI accepts the same operations through its JSON directives.
+### For agents: enable and read SVN Changes
+
+The CLI, desktop and TUI write `[vcs] svn` through the guarded
+`SetSvnEnabled` command.
+
+| Goal | Command or control |
+| --- | --- |
+| Check the current value | `helm-cli settings` → `vcs.svn=true\|false` |
+| Enable or disable | `helm-cli settings set vcs.svn true` or `helm-cli settings set vcs.svn false`. Enabling is refused with `SVN is unavailable` when `svn` is missing |
+| Check installed and enabled together | Workspace directive `query-api "SvnSettings"` → `{"installed":…,"enabled":…}` |
+| Drive the desktop switch over CDP | The card is `[data-setting-id="vcs.svn"]`. Its test IDs are `vcs-svn-card`, `vcs-svn` (switch), `vcs-svn-missing`, and `vcs-svn-error`. The sidebar item is `settings-section-tab-vcs` |
+| Drive the desktop view over CDP | Open `toolbar-tools-menu` and choose `toolbar-tools-menu-vcs-svn-changes`. The dialog is `svn-changes` and each row is `svn-change-row-<n>`, with a page-relative index and `aria-disabled="true"` while it cannot be opened. The controls are `svn-changes-previous`, `svn-changes-next`, `svn-changes-refresh`, `svn-changes-check`, `svn-changes-close` and `svn-changes-range` |
+
+Use the command path while Helm is running so turning SVN off cancels in-flight
+work. The workspace CLI accepts the same operations through its JSON directives.
 
 ```text
 command {"SetSvnEnabled":{"enabled":true}}

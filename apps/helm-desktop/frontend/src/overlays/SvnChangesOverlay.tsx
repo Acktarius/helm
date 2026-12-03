@@ -2,38 +2,39 @@ import { createSignal, For, Match, onCleanup, onMount, Show, Switch } from "soli
 import { query } from "../api";
 import { coreCommands } from "../coreCommandGateway";
 import type { SvnChangeRow, SvnChangesPage, SvnServerCheckState } from "../generated/api";
+import { Glyph } from "./Glyph";
 
 const PAGE_SIZE = 25;
 
-function marker(state: string): string {
-  switch (state) {
-    case "none":
-    case "normal": return " ";
-    case "modified": return "M";
-    case "added": return "A";
-    case "deleted": return "D";
-    case "replaced": return "R";
-    case "conflicted": return "C";
-    case "missing":
-    case "incomplete": return "!";
-    case "unversioned": return "?";
-    case "obstructed": return "~";
-    case "external": return "X";
-    case "ignored": return "I";
-    default: return state;
-  }
+const STATUS: Record<string, readonly [string, string]> = {
+  none: [" ", "No change"],
+  normal: [" ", "No change"],
+  modified: ["M", "Modified"],
+  added: ["A", "Added"],
+  deleted: ["D", "Scheduled for deletion"],
+  replaced: ["R", "Replaced"],
+  conflicted: ["C", "Conflicted"],
+  missing: ["!", "Missing"],
+  incomplete: ["!", "Incomplete"],
+  unversioned: ["?", "Unversioned"],
+  obstructed: ["~", "Obstructed"],
+  external: ["X", "External"],
+  ignored: ["I", "Ignored"],
+};
+
+function status(state: string): readonly [string, string] {
+  return STATUS[state] ?? [state, state];
 }
 
-function rowDetails(row: SvnChangeRow, checked: boolean): string {
+function rowDetails(row: SvnChangeRow, checked: boolean): string[] {
   const details = [];
-  if (row.external && row.content !== "external") details.push("X");
-  if (row.tree_conflicted) details.push("tree conflict");
-  if (row.switched) details.push("switched");
-  if (row.local_lock) details.push("K");
-  if (checked && row.out_of_date) details.push("*");
+  if (row.external && row.content !== "external") details.push("X External");
+  if (row.switched) details.push("Switched");
+  if (row.local_lock) details.push("K Local lock");
+  if (checked && row.out_of_date) details.push("* Out of date");
   if (checked && row.server_lock_owner) details.push(`Lock owner: ${row.server_lock_owner}`);
   if (row.external_root) details.push(`External root: ${row.external_root}`);
-  return details.length ? ` · ${details.join(" · ")}` : "";
+  return details;
 }
 
 function serverStatus(state: SvnServerCheckState): string {
@@ -55,6 +56,7 @@ export function SvnChangesOverlay(props: { onClose: () => void; onJump: () => vo
   const [scanPending, setScanPending] = createSignal(false);
   const [error, setError] = createSignal("");
   const [action, setAction] = createSignal<"refresh" | "check" | "jump">();
+  const [highlight, setHighlight] = createSignal(0);
   const busy = () => action() !== undefined;
   let dialog: HTMLDialogElement | undefined;
   let revision = 0;
@@ -76,7 +78,10 @@ export function SvnChangesOverlay(props: { onClose: () => void; onJump: () => vo
       }
       setError("");
       setScanPending(current === "Pending");
-      if (current !== "Pending") setDisplayed({ offset: start, page: current });
+      if (current !== "Pending") {
+        if (start !== offset()) setHighlight(0);
+        setDisplayed({ offset: start, page: current });
+      }
       if (current === "Pending" || readyPage?.refreshing) {
         timer = setTimeout(() => void load(start, version), 100);
       }
@@ -125,15 +130,73 @@ export function SvnChangesOverlay(props: { onClose: () => void; onJump: () => vo
     const current = page();
     return typeof current === "object" && "Ready" in current ? current.Ready : undefined;
   };
+  const unavailable = () => {
+    const current = page();
+    return typeof current === "object" && "Unavailable" in current ? current.Unavailable : undefined;
+  };
   const checking = () => action() === "check" || ready()?.server_check === "Running";
   const refreshing = () => action() === "refresh" || scanPending() || (!!ready()?.refreshing && !checking());
   const checked = () => {
     const state = ready()?.server_check;
     return !checking() && !refreshing() && typeof state === "object" && "Done" in state;
   };
+  const rows = () => ready()?.rows ?? [];
+  const active = () => Math.max(0, Math.min(highlight(), rows().length - 1));
+  const total = () => ready()?.total ?? 0;
+  const canPrevious = () => offset() > 0 && !busy() && !loading();
+  const canNext = () => !!ready() && offset() + PAGE_SIZE < total() && !busy() && !loading();
+  const canRefresh = () => !busy() && !loading();
+
+  function blocked(row: SvnChangeRow): string | undefined {
+    const current = ready();
+    if (!row.can_jump) return "This path cannot be opened.";
+    if (!current || busy() || loading() || scanPending() || error() || current.refreshing
+      || current.error || current.generation === 0) return "Wait for a successful scan.";
+    return undefined;
+  }
+
+  function open(index: number) {
+    const row = rows()[index];
+    const current = ready();
+    if (!row || !current || blocked(row)) return;
+    void jump(current.generation, offset() + index);
+  }
+
+  function move(index: number) {
+    setHighlight(Math.max(0, Math.min(index, rows().length - 1)));
+    document.getElementById(`svn-change-row-${active()}`)?.scrollIntoView({ block: "nearest" });
+  }
+
+  function onKeyDown(event: KeyboardEvent) {
+    if (event.target instanceof HTMLButtonElement && (event.key === "Enter" || event.key === " ")) return;
+    const step: Record<string, () => void> = {
+      ArrowDown: () => move(active() + 1),
+      ArrowUp: () => move(active() - 1),
+      Home: () => move(0),
+      End: () => move(rows().length - 1),
+      PageDown: () => { if (canNext()) showPage(offset() + PAGE_SIZE); },
+      PageUp: () => { if (canPrevious()) showPage(offset() - PAGE_SIZE); },
+      Enter: () => open(active()),
+    };
+    const handler = event.ctrlKey && event.key.toLowerCase() === "r"
+      ? () => { if (canRefresh()) void rescan("refresh"); }
+      : event.ctrlKey || event.altKey ? undefined : step[event.key];
+    if (!handler) return;
+    event.preventDefault();
+    event.stopPropagation();
+    handler();
+  }
+
+  function focusList(list: HTMLUListElement) {
+    queueMicrotask(() => {
+      const focused = document.activeElement;
+      if (list.isConnected && (focused == null || focused === document.body || focused === dialog)) list.focus();
+    });
+  }
 
   onMount(() => {
     dialog?.showModal();
+    dialog?.focus();
     showPage(0);
   });
   onCleanup(() => {
@@ -142,68 +205,140 @@ export function SvnChangesOverlay(props: { onClose: () => void; onJump: () => vo
   });
 
   return (
-    <dialog ref={dialog} class="shell-overlay" aria-label="SVN Changes" onClose={props.onClose}>
+    <dialog ref={dialog} class="shell-overlay git-changes svn-changes" data-testid="svn-changes"
+      tabIndex={-1} aria-label="SVN Changes" onClose={props.onClose} onKeyDown={onKeyDown}>
       <header class="shell-overlay__header">
         <h2 class="shell-overlay__title">SVN Changes</h2>
+        <p class="shell-overlay__hint">
+          The whole working copy, including files outside this folder. Enter opens the highlighted
+          file, Ctrl+R refreshes.
+        </p>
       </header>
-      <div class="shell-overlay__body" style={{ "overflow-wrap": "anywhere" }}>
+      <div class="shell-overlay__body git-changes__body">
         <Switch>
-          <Match when={page() === "Pending"}><p role="status">Scanning working copy...</p></Match>
-          <Match when={page() === "Disabled"}><p>SVN integration is disabled.</p></Match>
-          <Match when={page() === "Closed"}><p>Open SVN Changes to select a working copy.</p></Match>
-          <Match when={(() => {
-            const current = page();
-            return typeof current === "object" && "Unavailable" in current ? current.Unavailable : undefined;
-          })()}>{message => <p>SVN status unavailable. {message()}</p>}</Match>
+          <Match when={page() === "Pending"}>
+            <p class="shell-overlay__loading" role="status">Scanning the working copy…</p>
+          </Match>
+          <Match when={page() === "Disabled"}>
+            <p class="shell-overlay__loading" data-testid="svn-changes-disabled">
+              SVN integration is off. Turn it on in Settings → Version control.
+            </p>
+          </Match>
+          <Match when={page() === "Closed"}>
+            <p class="shell-overlay__loading">Open SVN Changes from a folder inside an SVN working copy.</p>
+          </Match>
+          <Match when={unavailable()}>{message =>
+            <div class="git-changes__notice" data-testid="svn-changes-unavailable">
+              <Glyph name="warning" class="git-changes__notice-icon" />
+              <p class="git-changes__notice-text"><strong>SVN status is unavailable.</strong> {message()}</p>
+            </div>
+          }</Match>
           <Match when={ready()}>{result => <>
-            <p>Working copy: {result().working_copy_root}</p>
-            <p>Repository: {result().repository_url}</p>
-            <p>Revisions {result().revision_range.join("–")} · {result().total} changes</p>
-            <Show when={result().partial}><p>Partial coverage. Some paths could not be checked.</p></Show>
-            <p role={checking() ? "status" : undefined}>{serverStatus(checking() ? "Running" : result().server_check)}</p>
-            <Show when={refreshing()}>
-              <p role="status">Refreshing. Showing the previous scan.</p>
+            <div class="svn-changes__metadata">
+              <p>Working copy: {result().working_copy_root}</p>
+              <p>Repository: {result().repository_url}</p>
+              <p>Revisions {result().revision_range.join("–")} · {result().total} changes</p>
+            </div>
+            <Show when={result().partial}>
+              <div class="git-changes__notice">
+                <Glyph name="warning" class="git-changes__notice-icon" />
+                <p class="git-changes__notice-text"><strong>Partial coverage.</strong> Some paths could not be checked.</p>
+              </div>
             </Show>
-            <Show when={loading() && !refreshing() && !checking()}><p role="status">Loading changes...</p></Show>
+            <p class="git-changes__status" role={checking() ? "status" : undefined}>
+              {serverStatus(checking() ? "Running" : result().server_check)}
+            </p>
+            <Show when={refreshing()}>
+              <p class="git-changes__status" role="status">
+                <Glyph name="arrowClockwise" class="git-changes__status-icon" />
+                Refreshing. Showing the previous scan.
+              </p>
+            </Show>
+            <Show when={loading() && !refreshing() && !checking()}>
+              <p class="git-changes__status" role="status">Loading changes…</p>
+            </Show>
             <Show when={!error() && !refreshing() && result().error}>{failure =>
-              <p role="alert">Refresh failed. Showing the previous scan. {failure()}</p>
+              <p class="shell-overlay__error" role="alert">Refresh failed. Showing the previous scan. {failure()}</p>
             }</Show>
             <Show when={result().total === 0}>
-              <p>{refreshing() || loading() || result().error || error()
-                ? "The previous scan found no changes." : "Working copy is clean."}</p>
+              <p class="git-changes__clean" data-testid="svn-changes-clean">
+                <Glyph name="checkCircle" class="git-changes__clean-icon" />
+                {refreshing() || loading() || result().error || error()
+                  ? "The previous scan found no changes." : "Working copy is clean."}
+              </p>
             </Show>
             <Show when={result().rows.length > 0}>
-              <table style={{ width: "100%" }}>
-                <thead><tr><th>Content</th><th>Properties</th><th>Path</th></tr></thead>
-                <tbody><For each={result().rows}>{(row, index) => (
-                  <tr>
-                    <td>{marker(row.content)}</td>
-                    <td>{marker(row.properties)}</td>
-                    <td>
-                      <button type="button" disabled={busy() || loading() || scanPending() || !!error() ||
-                          result().refreshing || !!result().error || result().generation === 0 || !row.can_jump}
-                        onClick={() => void jump(result().generation, offset() + index())}>
-                        {row.path}
-                      </button>
-                      {rowDetails(row, checked())}
-                    </td>
-                  </tr>
-                )}</For></tbody>
-              </table>
+              <div class="git-changes__columns" aria-hidden="true">
+                <span>Content</span><span>Properties</span><span>File</span>
+              </div>
+              <ul ref={focusList} class="shell-overlay__list git-changes__list"
+                data-testid="svn-changes-list" role="listbox" tabIndex={0} aria-label="Changed paths"
+                aria-activedescendant={`svn-change-row-${active()}`}>
+                <For each={result().rows}>{(row, index) => {
+                  const cut = row.path.lastIndexOf("/") + 1;
+                  const columns = [["Content", status(row.content)], ["Properties", status(row.properties)]] as const;
+                  const details = () => rowDetails(row, checked());
+                  const label = () => `${row.path}. ${[
+                    ...columns.map(([side, [, word]]) => `${side}: ${word}`),
+                    ...(row.tree_conflicted ? ["Tree conflict"] : []),
+                    ...details(),
+                  ].join(", ")}`;
+                  return (
+                    <li id={`svn-change-row-${index()}`} data-testid={`svn-change-row-${index()}`}
+                      class="shell-overlay__row git-changes__row"
+                      classList={{ "shell-overlay__row--active": index() === active() }}
+                      role="option" aria-selected={index() === active()}
+                      aria-disabled={blocked(row) ? "true" : undefined} aria-label={label()}
+                      title={blocked(row) ?? "Open in its pane"}
+                      onClick={() => { setHighlight(index()); open(index()); }}>
+                      <For each={columns}>{([side, [marker, word]]) =>
+                        <span class="git-changes__marker" classList={{
+                          "git-changes__marker--none": marker === " ",
+                          "git-changes__marker--deleted": marker === "D" || marker === "!",
+                        }} title={`${side}: ${word}`}>{marker}</span>
+                      }</For>
+                      <span class="git-changes__path">
+                        <span class="git-changes__name">{row.path.slice(cut)}</span>
+                        <span class="git-changes__folder">{row.path.slice(0, cut)}</span>
+                      </span>
+                      <Show when={row.tree_conflicted}>
+                        <span class="git-changes__conflict">Tree conflict</span>
+                      </Show>
+                      <Show when={details().length > 0}>
+                        <span class="svn-changes__details">{details().join(" · ")}</span>
+                      </Show>
+                    </li>
+                  );
+                }}</For>
+              </ul>
             </Show>
-            <button type="button" disabled={offset() === 0 || busy() || loading()} onClick={() => showPage(offset() - PAGE_SIZE)}>Previous</button>
-            <button type="button" disabled={offset() + PAGE_SIZE >= result().total || busy() || loading()} onClick={() => showPage(offset() + PAGE_SIZE)}>Next</button>
           </>}</Match>
         </Switch>
         <Show when={error()}>{message =>
-          <p role="alert">{message()}{ready() ? " Showing the previous page." : ""}</p>
+          <p class="shell-overlay__error" role="alert">{message()}{ready() ? " Showing the previous page." : ""}</p>
         }</Show>
       </div>
-      <div class="shell-overlay__actions">
-        <button type="button" class="shell-overlay__btn" disabled={busy() || loading()} onClick={() => void rescan("refresh")}>Refresh</button>
-        <button type="button" class="shell-overlay__btn" disabled={!ready() || busy() || loading() || refreshing() || checking()}
+      <div class="shell-overlay__actions git-changes__actions">
+        <Show when={ready() && total() > 0}>
+          <div class="git-changes__pager">
+            <button type="button" class="shell-overlay__btn" aria-label="Previous page" title="Previous page (PageUp)"
+              data-testid="svn-changes-previous" disabled={!canPrevious()}
+              onClick={() => showPage(offset() - PAGE_SIZE)}>Previous</button>
+            <span class="git-changes__range" data-testid="svn-changes-range">
+              {offset() + 1}–{Math.min(offset() + rows().length, total())} of {total()}
+            </span>
+            <button type="button" class="shell-overlay__btn" aria-label="Next page" title="Next page (PageDown)"
+              data-testid="svn-changes-next" disabled={!canNext()}
+              onClick={() => showPage(offset() + PAGE_SIZE)}>Next</button>
+          </div>
+        </Show>
+        <button type="button" class="shell-overlay__btn" title="Refresh (Ctrl+R)" data-testid="svn-changes-refresh"
+          disabled={!canRefresh()} onClick={() => void rescan("refresh")}>Refresh</button>
+        <button type="button" class="shell-overlay__btn" data-testid="svn-changes-check"
+          disabled={!ready() || busy() || loading() || refreshing() || checking()}
           onClick={() => void rescan("check")}>Check server</button>
-        <button type="button" class="shell-overlay__btn" onClick={() => dialog?.close()}>Close</button>
+        <button type="button" class="shell-overlay__btn shell-overlay__btn--primary" data-testid="svn-changes-close"
+          onClick={() => dialog?.close()}>Close</button>
       </div>
     </dialog>
   );
