@@ -23,3 +23,7 @@ Every tool and agent picks its own temp, cache and build folders, so outputs lan
 - `helm-api`: additive session commands (snapshot update).
 - `helm-cli`: `managed env` and `managed close`.
 - Docs: bundled profiles, `profiles/example.toml.example`, shell snippets, a direnv snippet, example agent hooks for Claude Code, Codex and Cursor, and an `AGENTS.md` block.
+
+## Decision record
+
+[ADR-0165](../../../../docs/adr/0165-tool-profiles-are-data-only-environment-maps.md): tool profiles are data-only environment maps.
