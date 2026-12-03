@@ -12,6 +12,19 @@ expression: "serde_json::to_string_pretty(&json).unwrap()"
   },
   "commandSchema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "ManagedSessionShell": {
+        "enum": [
+          "pwsh",
+          "bash",
+          "zsh",
+          "fish",
+          "cmd",
+          "json"
+        ],
+        "type": "string"
+      }
+    },
     "oneOf": [
       {
         "properties": {
@@ -112,6 +125,62 @@ expression: "serde_json::to_string_pretty(&json).unwrap()"
           "action",
           "kind",
           "path"
+        ],
+        "type": "object"
+      },
+      {
+        "properties": {
+          "action": {
+            "enum": [
+              "env"
+            ],
+            "type": "string"
+          },
+          "pid": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "producer": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "repo": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "shell": {
+            "$ref": "#/definitions/ManagedSessionShell"
+          }
+        },
+        "required": [
+          "action",
+          "shell"
+        ],
+        "type": "object"
+      },
+      {
+        "properties": {
+          "action": {
+            "enum": [
+              "close"
+            ],
+            "type": "string"
+          },
+          "session": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "session"
         ],
         "type": "object"
       }
@@ -241,9 +310,95 @@ expression: "serde_json::to_string_pretty(&json).unwrap()"
           "id"
         ],
         "type": "object"
+      },
+      {
+        "properties": {
+          "action": {
+            "enum": [
+              "set-profile"
+            ],
+            "type": "string"
+          },
+          "active": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "active",
+          "id"
+        ],
+        "type": "object"
       }
     ],
     "title": "ManagedConfigEdit"
+  },
+  "profileInfoSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "ManagedProfileFolderLabel": {
+        "properties": {
+          "exists": {
+            "type": "boolean"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "exists",
+          "kind",
+          "path"
+        ],
+        "type": "object"
+      },
+      "ManagedProfileSource": {
+        "enum": [
+          "bundled",
+          "user"
+        ],
+        "type": "string"
+      }
+    },
+    "properties": {
+      "active": {
+        "type": "boolean"
+      },
+      "advisoryFolders": {
+        "items": {
+          "$ref": "#/definitions/ManagedProfileFolderLabel"
+        },
+        "type": "array"
+      },
+      "description": {
+        "type": "string"
+      },
+      "detected": {
+        "type": "boolean"
+      },
+      "id": {
+        "type": "string"
+      },
+      "source": {
+        "$ref": "#/definitions/ManagedProfileSource"
+      }
+    },
+    "required": [
+      "active",
+      "advisoryFolders",
+      "description",
+      "detected",
+      "id",
+      "source"
+    ],
+    "title": "ManagedProfileInfo",
+    "type": "object"
   },
   "query": {
     "root": "scratch"
@@ -269,6 +424,7 @@ expression: "serde_json::to_string_pretty(&json).unwrap()"
           {
             "ageSeconds": 0,
             "created": "2026-12-03T08:00:00+00:00",
+            "ended": "2026-12-03T08:30:00Z",
             "kind": "scratch",
             "path": "/managed/repro",
             "pins": [
@@ -280,6 +436,7 @@ expression: "serde_json::to_string_pretty(&json).unwrap()"
               "unbound"
             ],
             "retainUntil": null,
+            "session": "abcd1234",
             "size": {
               "state": "pending"
             },
@@ -307,6 +464,12 @@ expression: "serde_json::to_string_pretty(&json).unwrap()"
             ]
           },
           "created": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ended": {
             "type": [
               "string",
               "null"
@@ -346,6 +509,12 @@ expression: "serde_json::to_string_pretty(&json).unwrap()"
             "type": "array"
           },
           "retainUntil": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "session": {
             "type": [
               "string",
               "null"
@@ -483,6 +652,65 @@ expression: "serde_json::to_string_pretty(&json).unwrap()"
       "roots"
     ],
     "title": "ManagedReport",
+    "type": "object"
+  },
+  "sessionCloseCommand": {
+    "action": "close",
+    "session": "abcd1234"
+  },
+  "sessionEnvCommand": {
+    "action": "env",
+    "pid": 84,
+    "producer": "runner",
+    "repo": "/work/first",
+    "shell": "json"
+  },
+  "sessionEnvSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "SkippedManagedProfile": {
+        "properties": {
+          "profile": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "profile",
+          "reason"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "env": {
+        "additionalProperties": {
+          "type": "string"
+        },
+        "type": "object"
+      },
+      "path": {
+        "type": "string"
+      },
+      "session": {
+        "type": "string"
+      },
+      "skipped": {
+        "items": {
+          "$ref": "#/definitions/SkippedManagedProfile"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "env",
+      "path",
+      "session",
+      "skipped"
+    ],
+    "title": "ManagedSessionEnv",
     "type": "object"
   }
 }

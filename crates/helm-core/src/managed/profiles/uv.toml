@@ -1,0 +1,8 @@
+# https://docs.astral.sh/uv/reference/environment/#uv_cache_dir
+version = 1
+id = "uv"
+description = "uv package cache"
+detect = ["uv.lock", "uv.toml"]
+
+[env]
+UV_CACHE_DIR = "{caches}/uv"

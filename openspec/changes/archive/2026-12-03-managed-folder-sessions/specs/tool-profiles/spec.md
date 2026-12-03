@@ -30,9 +30,14 @@ Profiles SHALL NOT contain programs, arguments or hooks; unknown keys SHALL reje
 
 ### Requirement: Profiles are managed from the CLI
 
-`helm-cli managed profiles list` SHALL show every available profile with its description, whether it is active and whether its tool was detected in the given folder. `enable` and `disable` SHALL change the active list with `--json` and `--dry-run` support.
+`helm-cli managed profiles list` SHALL show every available profile with its description, whether it is active and whether its tool was detected in the given folder. With `--repo`, it SHALL show the profile's advisory folder labels with resolved paths, kinds and existence. These labels SHALL grant no authority over folders. `enable` and `disable` SHALL change the active list with `--json` and `--dry-run` support.
 
 #### Scenario: Enable a detected tool
 
 - **WHEN** the user lists profiles in a Cargo project and enables `cargo`
 - **THEN** the list marks `cargo` as detected, and after enabling it the next `managed env` includes its variables
+
+#### Scenario: Advisory folder label
+
+- **WHEN** a listed profile labels a folder below the given repository
+- **THEN** the list shows its resolved path, kind and whether the folder exists as advisory information

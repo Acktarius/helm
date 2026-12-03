@@ -854,13 +854,40 @@ must be moved aside before adoption.
 the user pin. A `.keep` file and a producer pin are shown separately in the
 report. This feature reports folder lifetimes and leaves cleanup to the user.
 
-All commands accept `--config-dir PATH` and `--json`. Write commands accept
-`--dry-run`. The two settings files are
+All commands accept `--config-dir PATH` and `--json`. Settings changes, folder
+creation, adoption and pins accept `--dry-run`. The two settings files are
 [managed.toml](../crates/helm-core/managed.toml.example) and
 [managed.local.toml](../crates/helm-core/managed.local.toml.example). Other tools
 can write a [.helm-lease.json file](schemas/helm-lease-v1.schema.json) directly.
 When it has no path, Helm reports the note as unbound. When a recorded path
 points elsewhere, Helm reports a path mismatch.
+
+#### Start a tool session
+
+Choose an allocate location for temporary folders and an existing managed
+location for tool caches. The example uses the previously enrolled `scratch`
+location for both. You can point `sessions.caches` at a separate location.
+
+```powershell
+helm-cli managed config set sessions.root scratch
+helm-cli managed config set sessions.caches scratch
+helm-cli managed profiles list --repo . --json
+helm-cli managed profiles enable cargo --dry-run --json
+helm-cli managed profiles enable cargo
+helm-cli managed env --repo . --shell json --dry-run
+```
+
+Drop `--dry-run` to create the session folder and write its lease.
+`managed env` supplies temporary-folder variables and the variables for your
+enabled profiles. Cargo gets a separate target path for each worktree. Pass
+`--producer NAME` to identify the tool in reports, or `--pid PID` to identify
+the calling process explicitly. `managed close SESSION_ID_OR_PATH` records the
+end time, which you can see in `managed report --json`.
+
+Use `managed profiles disable ID` to stop applying a profile to new sessions.
+With `--repo`, profile listings show detection and advisory folder labels.
+See the [shell and hook examples](managed-session-setup.md) for applying
+the returned environment and defining a custom profile.
 
 ## 3. The workspace session — the actual file manager
 

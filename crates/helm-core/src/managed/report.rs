@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use chrono::{DateTime, Days, Utc};
+use chrono::{DateTime, Days, SecondsFormat, Utc};
 use helm_api::{
     ManagedFolderReport, ManagedLeaseState, ManagedPin, ManagedRootReport, ManagedSize,
 };
@@ -109,6 +109,8 @@ pub(super) fn blank(path: &Path) -> ManagedFolderReport {
         created: None,
         retain_until: None,
         producer: None,
+        session: None,
+        ended: None,
         reason: None,
         state: ManagedLeaseState::Unclassified,
         pins: Vec::new(),
@@ -230,6 +232,10 @@ impl Inspection<'_> {
                 .push("Pinned by the producer in the folder note.".into());
         }
         folder.producer = Some(lease.producer);
+        folder.session = lease.session;
+        folder.ended = lease
+            .ended
+            .map(|ended| ended.to_rfc3339_opts(SecondsFormat::AutoSi, true));
         folder.reason = lease.reason;
         folder.created = Some(lease.created.to_rfc3339());
         folder.age_seconds = Some(self.age_seconds(lease.created));

@@ -2,8 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::{self, Read};
 use std::path::Path;
+use std::time::SystemTime;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use helm_platform::fs_no_follow::{self, OpenError};
 use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::value::{to_raw_value, RawValue};
@@ -63,6 +64,8 @@ pub struct Lease {
     pub retain_until: Option<DateTime<Utc>>,
     pub reason: Option<String>,
     pub path: Option<String>,
+    pub session: Option<String>,
+    pub ended: Option<DateTime<Utc>>,
     pub pin: bool,
 }
 
@@ -92,14 +95,15 @@ impl Lease {
                 .transpose()
         };
         field::<u32>(&fields, "pid", "expected a process ID")?;
-        field::<String>(&fields, "session", "expected a string")?;
         parse_date("pidStarted")?;
-        if fields
+        let ended = if fields
             .get("ended")
             .is_some_and(|value| value.get() != "null")
         {
-            parse_date("ended")?;
-        }
+            parse_date("ended")?
+        } else {
+            None
+        };
         Ok(Self {
             kind: required_string(&fields, "kind")?,
             producer: required_string(&fields, "producer")?,
@@ -107,6 +111,8 @@ impl Lease {
             retain_until: parse_date("retainUntil")?,
             reason: field(&fields, "reason", "expected a string")?,
             path: field(&fields, "path", "expected a string")?,
+            session: field(&fields, "session", "expected a string")?,
+            ended,
             pin: field(&fields, "pin", "expected a boolean")?.unwrap_or_default(),
             fields,
         })
@@ -141,6 +147,33 @@ impl Lease {
             return Err(LeaseError::TooLarge);
         }
         Ok(bytes)
+    }
+
+    pub(super) fn for_session(
+        path: String,
+        session: String,
+        producer: &str,
+        at: DateTime<Utc>,
+        identity: Option<(u32, SystemTime)>,
+    ) -> Result<Self, LeaseError> {
+        let mut fields = Self::for_folder(None, "tmp".into(), None, path, at)?.fields;
+        fields.insert("session".into(), to_raw_value(&session)?);
+        fields.insert("producer".into(), to_raw_value(producer)?);
+        if let Some((pid, start)) = identity {
+            let start = DateTime::<Utc>::from(start).to_rfc3339_opts(SecondsFormat::AutoSi, true);
+            fields.insert("pid".into(), to_raw_value(&pid)?);
+            fields.insert("pidStarted".into(), to_raw_value(&start)?);
+        }
+        Self::from_fields(fields)
+    }
+
+    pub(super) fn end(&mut self, time: DateTime<Utc>) -> Result<(), LeaseError> {
+        if self.ended.is_none() {
+            let value = time.to_rfc3339_opts(SecondsFormat::AutoSi, true);
+            self.fields.insert("ended".into(), to_raw_value(&value)?);
+            self.ended = Some(time);
+        }
+        Ok(())
     }
 }
 

@@ -1,0 +1,8 @@
+# https://docs.npmjs.com/using-npm/config/#cache
+version = 1
+id = "npm"
+description = "npm package download cache"
+detect = ["package-lock.json", "npm-shrinkwrap.json"]
+
+[env]
+npm_config_cache = "{caches}/npm"

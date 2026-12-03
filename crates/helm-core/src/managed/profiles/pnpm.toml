@@ -1,0 +1,12 @@
+# https://pnpm.io/pnpm-cli#environment-variables and https://pnpm.io/settings#storedir
+version = 1
+id = "pnpm"
+description = "pnpm package store"
+detect = ["pnpm-lock.yaml", "pnpm-workspace.yaml"]
+
+[env]
+pnpm_config_store_dir = "{caches}/pnpm"
+
+[[folder]]
+path = "node_modules/.pnpm"
+kind = "cache"

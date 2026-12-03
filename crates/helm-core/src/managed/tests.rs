@@ -3,6 +3,105 @@ use helm_api::*;
 use std::fs;
 
 #[test]
+fn malformed_profile_is_rejected_with_file_and_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    let profiles = dir.path().join("profiles");
+    fs::create_dir(&profiles).unwrap();
+    for (fields, key, reason) in [
+        ("program = 'echo'", "program", "unknown field"),
+        (
+            "[env]\nWORK = '{caches}/{unknown}'",
+            "env.WORK",
+            "placeholder",
+        ),
+        ("[env]\nWORK = '{caches}/../outside'", "env.WORK", "inside"),
+        ("[env]\nPATH = '{tmp}'", "env.PATH", "reserved"),
+        (
+            "[env]\nHELM_SESSION_ID = '{tmp}'",
+            "env.HELM_SESSION_ID",
+            "reserved",
+        ),
+        (
+            "[[folder]]\npath = '/outside'\nkind = 'cache'",
+            "folder.path",
+            "inside",
+        ),
+    ] {
+        fs::write(
+            profiles.join("example.toml"),
+            format!("version = 1\nid = 'example'\ndescription = 'Example tool'\n{fields}\n"),
+        )
+        .unwrap();
+        let error = ManagedStore::at(dir.path())
+            .config()
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("example.toml"), "{error}");
+        assert!(error.contains(key) && error.contains(reason), "{error}");
+    }
+}
+
+#[test]
+fn profile_paths_reject_dot_space_components_and_colons() {
+    let dir = tempfile::tempdir().unwrap();
+    let profiles = dir.path().join("profiles");
+    fs::create_dir(&profiles).unwrap();
+    let store = ManagedStore::at(dir.path());
+    for path in [
+        ".. ",
+        "sub/.. /..",
+        "./x",
+        "a:b",
+        "name/child:stream",
+        "sub//child",
+        "sub/   ",
+    ] {
+        for (fields, setting) in [
+            (
+                format!("[[folder]]\npath = '{path}'\nkind = 'cache'"),
+                "folder.path",
+            ),
+            (format!("detect = ['{path}']"), "detect"),
+        ] {
+            fs::write(
+                profiles.join("example.toml"),
+                format!("version = 1\nid = 'example'\ndescription = 'Example tool'\n{fields}\n"),
+            )
+            .unwrap();
+            let Err(error) = store.config() else {
+                panic!("expected rejection for {setting} {path:?}");
+            };
+            let error = error.to_string();
+            assert!(
+                error.contains("example.toml") && error.contains(setting),
+                "{error}"
+            );
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn profile_reserved_environment_names_are_case_insensitive_on_windows() {
+    let dir = tempfile::tempdir().unwrap();
+    let profiles = dir.path().join("profiles");
+    fs::create_dir(&profiles).unwrap();
+    fs::write(
+        profiles.join("example.toml"),
+        "version = 1\nid = 'example'\ndescription = 'Example tool'\n[env]\npath = '{tmp}'\n",
+    )
+    .unwrap();
+    let error = ManagedStore::at(dir.path())
+        .config()
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("env.path") && error.contains("reserved"),
+        "{error}"
+    );
+}
+
+#[test]
 fn config_defaults_dormant_and_builtin_lifetimes() {
     let dir = tempfile::tempdir().unwrap();
     let effective = Documents::load(dir.path())
@@ -31,7 +130,7 @@ fn config_defaults_dormant_and_builtin_lifetimes() {
 fn config_fails_closed_with_fix_and_file_name() {
     let dir = tempfile::tempdir().unwrap();
     for (contents, expected) in [
-        ("version=1\nprofiles=[]", "profiles"),
+        ("version=1\nunknown=[]", "unknown"),
         ("version=4", "version 4"),
         ("version = [", "configuration"),
         ("[policy]\nmax_retain_days=90", "version"),

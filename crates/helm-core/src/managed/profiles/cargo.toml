@@ -1,0 +1,12 @@
+# https://doc.rust-lang.org/cargo/reference/environment-variables.html
+version = 1
+id = "cargo"
+description = "Cargo build files per worktree"
+detect = ["Cargo.toml"]
+
+[env]
+CARGO_TARGET_DIR = "{caches}/cargo/{repo}-{worktree_hash}"
+
+[[folder]]
+path = "target"
+kind = "cache"

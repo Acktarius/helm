@@ -1,14 +1,378 @@
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+
+fn managed_command(config: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_helm-cli"));
+    command.args(["managed", "--config-dir"]).arg(config);
+    command
+}
 
 #[allow(clippy::expect_used)] // Shared test helper.
 fn managed(config: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_helm-cli"))
-        .args(["managed", "--config-dir"])
-        .arg(config)
+    managed_command(config)
         .args(args)
         .output()
         .expect("run helm-cli managed")
+}
+
+#[allow(clippy::expect_used)] // Shared test fixture.
+fn session_config(base: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    let config = base.join("config");
+    let root = base.join("session owner's scratch");
+    std::fs::create_dir(&root).expect("create session root");
+    json(managed(
+        &config,
+        &[
+            "config",
+            "add-root",
+            "scratch",
+            "--path",
+            root.to_str().expect("UTF-8 test path"),
+            "--mode",
+            "allocate",
+        ],
+    ));
+    for setting in ["sessions.root", "sessions.caches", "sessions.scratch"] {
+        json(managed(&config, &["config", "set", setting, "scratch"]));
+    }
+    (config, root)
+}
+
+#[allow(clippy::expect_used)] // Shared test fixture.
+fn git(in_dir: &Path, args: &[&str]) {
+    let output = Command::new("git")
+        .current_dir(in_dir)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", in_dir.join("absent.gitconfig"))
+        .args([
+            "-c",
+            "user.name=Helm test",
+            "-c",
+            "user.email=helm@example.test",
+        ])
+        .args(args)
+        .output()
+        .expect("run Git for worktree fixture");
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn concurrent_cargo_sessions_report_open_and_close_by_id_or_path() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let (config, root) = session_config(&base);
+    let first = base.join("first");
+    let second = base.join("second");
+    git(&base, &["init", "-q", "first"]);
+    std::fs::write(first.join("Cargo.toml"), "[workspace]\n").unwrap();
+    git(&first, &["add", "Cargo.toml"]);
+    git(&first, &["commit", "-qm", "Fixture"]);
+    git(&first, &["worktree", "add", "--detach", "../second"]);
+    json(managed(&config, &["profiles", "enable", "cargo"]));
+
+    let start = |repo: &Path, pid: Option<u32>| {
+        let mut command = managed_command(&config);
+        command
+            .args([
+                "env",
+                "--shell",
+                "json",
+                "--producer",
+                "cargo-loop",
+                "--repo",
+            ])
+            .arg(repo);
+        if let Some(pid) = pid {
+            command.args(["--pid", &pid.to_string()]);
+        }
+        command
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let first_child = start(&first, Some(std::process::id()));
+    let second_child = start(&second, None);
+    let first_session = json(first_child.wait_with_output().unwrap());
+    let second_session = json(second_child.wait_with_output().unwrap());
+    assert_ne!(first_session["path"], second_session["path"]);
+    assert_ne!(
+        first_session["env"]["CARGO_TARGET_DIR"],
+        second_session["env"]["CARGO_TARGET_DIR"]
+    );
+
+    let repeat = json(managed(
+        &config,
+        &[
+            "env",
+            "--shell",
+            "json",
+            "--repo",
+            first.to_str().unwrap(),
+            "--dry-run",
+        ],
+    ));
+    assert_eq!(
+        repeat["env"]["CARGO_TARGET_DIR"],
+        first_session["env"]["CARGO_TARGET_DIR"]
+    );
+    assert!(!Path::new(repeat["path"].as_str().unwrap()).exists());
+    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2);
+
+    for session in [&first_session, &second_session] {
+        let path = Path::new(session["path"].as_str().unwrap());
+        let id = session["session"].as_str().unwrap();
+        assert_eq!(id.len(), 8);
+        assert!(id.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        assert!(path
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .ends_with(&format!("-session-{id}")));
+        for key in ["TMP", "TEMP", "TMPDIR", "HELM_SESSION_DIR"] {
+            assert_eq!(session["env"][key], session["path"]);
+        }
+        assert_eq!(session["env"]["HELM_SESSION_ID"], id);
+        let lease = path.join(".helm-lease.json");
+        let bytes = std::fs::read_to_string(&lease).unwrap();
+        let fields: serde_json::Value = serde_json::from_str(&bytes).unwrap();
+        assert_eq!(fields["path"], session["path"]);
+        assert_eq!(fields["kind"], "tmp");
+        assert_eq!(fields["producer"], "cargo-loop");
+        assert_eq!(fields["session"], id);
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+        {
+            assert_eq!(fields["pid"], std::process::id());
+            assert!(fields["pidStarted"]
+                .as_str()
+                .is_some_and(|time| time.ends_with('Z')));
+        }
+        // Keep the extension in its original spelling, including number precision.
+        std::fs::write(lease, format!("{{\"extension\":1e1000,{}", &bytes[1..])).unwrap();
+    }
+    let report = || json(managed(&config, &["report", "--root", "scratch", "--json"]));
+    let before = report();
+    let rows = before["roots"][0]["folders"].as_array().unwrap();
+    for session in [&first_session, &second_session] {
+        assert!(rows.iter().any(|row| row["session"] == session["session"]
+            && row.get("ended").is_some_and(serde_json::Value::is_null)));
+    }
+    let id = first_session["session"].as_str().unwrap();
+    let path = first_session["path"].as_str().unwrap();
+    let closed = json(managed(&config, &["close", id, "--json"]));
+    assert!(closed["ended"]
+        .as_str()
+        .is_some_and(|time| time.ends_with('Z')));
+    let closed_again = json(managed(&config, &["close", path, "--json"]));
+    assert_eq!(closed["ended"], closed_again["ended"]);
+    let after = report();
+    let rows = after["roots"][0]["folders"].as_array().unwrap();
+    let updated = rows.iter().find(|row| row["session"] == id).unwrap();
+    assert_eq!(updated["ended"], closed["ended"]);
+    let bytes = std::fs::read_to_string(Path::new(path).join(".helm-lease.json")).unwrap();
+    assert!(bytes.contains("\"extension\":1e1000"));
+}
+
+#[test]
+fn profiles_list_advisory_labels_and_enable_or_disable_with_preview() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let (config, root) = session_config(&base);
+    let settings = root.join("tool-settings.toml");
+    std::fs::write(&settings, "version = 1").unwrap();
+    let repo = base.join("project");
+    std::fs::create_dir_all(repo.join(".gradle")).unwrap();
+    std::fs::write(repo.join("Cargo.toml"), "[workspace]\n").unwrap();
+    std::fs::write(repo.join("build.gradle"), "").unwrap();
+    let user_profiles = config.join("profiles");
+    std::fs::create_dir(&user_profiles).unwrap();
+    std::fs::write(
+        user_profiles.join("gradle.toml"),
+        r#"version = 1
+id = "gradle"
+description = "Gradle override"
+detect = ["build.gradle"]
+[env]
+GRADLE_USER_HOME = "{caches}/custom-gradle"
+EXAMPLE_TOOL_SETTINGS = "{scratch}/tool-settings.toml"
+EXAMPLE_TOOL_RUN_LOG = "{tmp}/run.log"
+[[folder]]
+path = ".gradle"
+kind = "cache"
+[[folder]]
+path = "build"
+kind = "evidence"
+"#,
+    )
+    .unwrap();
+    let repo = repo.to_str().unwrap();
+    let list = json(managed(
+        &config,
+        &["profiles", "list", "--repo", repo, "--json"],
+    ));
+    let items = list.as_array().unwrap();
+    let cargo = items
+        .iter()
+        .find(|profile| profile["id"] == "cargo")
+        .unwrap();
+    assert_eq!(cargo["source"], "bundled");
+    assert_eq!(cargo["detected"], true);
+    assert_eq!(cargo["active"], false);
+    let gradle = items
+        .iter()
+        .find(|profile| profile["id"] == "gradle")
+        .unwrap();
+    assert_eq!(gradle["source"], "user");
+    assert_eq!(gradle["description"], "Gradle override");
+    assert_eq!(gradle["detected"], true);
+    assert_eq!(gradle["advisoryFolders"][0]["kind"], "cache");
+    assert_eq!(gradle["advisoryFolders"][0]["exists"], true);
+    assert_eq!(gradle["advisoryFolders"][1]["exists"], false);
+    assert_eq!(
+        Path::new(gradle["advisoryFolders"][0]["path"].as_str().unwrap())
+            .canonicalize()
+            .unwrap(),
+        Path::new(repo).join(".gradle").canonicalize().unwrap()
+    );
+    let env = || {
+        json(managed(
+            &config,
+            &["env", "--shell", "json", "--repo", repo, "--dry-run"],
+        ))
+    };
+    assert!(env()["env"].get("GRADLE_USER_HOME").is_none());
+    let preview = json(managed(
+        &config,
+        &["profiles", "enable", "cargo", "--json", "--dry-run"],
+    ));
+    assert_eq!(preview["dryRun"], true);
+    assert!(env()["env"].get("CARGO_TARGET_DIR").is_none());
+    json(managed(&config, &["profiles", "enable", "cargo", "--json"]));
+    json(managed(
+        &config,
+        &["profiles", "enable", "gradle", "--json"],
+    ));
+    let active = env();
+    assert!(active["env"]["CARGO_TARGET_DIR"].is_string());
+    assert!(active["env"]["GRADLE_USER_HOME"]
+        .as_str()
+        .unwrap()
+        .ends_with("custom-gradle"));
+    assert_eq!(
+        Path::new(active["env"]["EXAMPLE_TOOL_SETTINGS"].as_str().unwrap())
+            .canonicalize()
+            .unwrap(),
+        settings.canonicalize().unwrap()
+    );
+    assert_eq!(
+        Path::new(active["env"]["EXAMPLE_TOOL_RUN_LOG"].as_str().unwrap()),
+        Path::new(active["path"].as_str().unwrap()).join("run.log")
+    );
+    json(managed(
+        &config,
+        &["profiles", "disable", "cargo", "--dry-run", "--json"],
+    ));
+    assert!(env()["env"].get("CARGO_TARGET_DIR").is_some());
+    json(managed(
+        &config,
+        &["profiles", "disable", "cargo", "--json"],
+    ));
+    assert!(env()["env"].get("CARGO_TARGET_DIR").is_none());
+}
+
+#[test]
+fn session_settings_validate_and_all_bundled_profiles_expand() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let (config, root) = session_config(&base);
+    let repo = base.join("project");
+    std::fs::create_dir(&repo).unwrap();
+    let repo = repo.to_str().unwrap();
+    let profiles = [
+        ("cargo", Some("CARGO_TARGET_DIR")),
+        ("sccache", Some("SCCACHE_DIR")),
+        ("npm", Some("npm_config_cache")),
+        ("pnpm", Some("pnpm_config_store_dir")),
+        ("jest", None),
+        ("vitest", None),
+        ("playwright", Some("PLAYWRIGHT_BROWSERS_PATH")),
+        ("pip", Some("PIP_CACHE_DIR")),
+        ("uv", Some("UV_CACHE_DIR")),
+        ("gradle", Some("GRADLE_USER_HOME")),
+        ("go", Some("GOCACHE")),
+    ];
+    let list = json(managed(&config, &["profiles", "list", "--json"]));
+    assert_eq!(list.as_array().unwrap().len(), profiles.len());
+    for (profile, _) in profiles {
+        json(managed(&config, &["profiles", "enable", profile]));
+    }
+    let output = json(managed(
+        &config,
+        &["env", "--shell", "json", "--repo", repo, "--dry-run"],
+    ));
+    let vars = output["env"].as_object().unwrap();
+    assert_eq!(
+        vars.len(),
+        5 + profiles.iter().filter(|(_, key)| key.is_some()).count()
+    );
+    for key in profiles.into_iter().filter_map(|(_, key)| key) {
+        let value = Path::new(vars[key].as_str().unwrap());
+        assert!(value.is_absolute());
+        assert!(value.ancestors().any(|parent| {
+            parent
+                .canonicalize()
+                .is_ok_and(|parent| parent == root.canonicalize().unwrap())
+        }));
+    }
+    let output = json(managed(&config, &["env", "--shell", "json", "--dry-run"]));
+    assert!(output["env"].get("CARGO_TARGET_DIR").is_none());
+    assert_eq!(output["skipped"][0]["profile"], "cargo");
+    assert!(output["skipped"][0]["reason"]
+        .as_str()
+        .unwrap()
+        .contains("--repo"));
+
+    let failed = |args: &[&str], message: &str| {
+        let output = managed(&config, args);
+        assert!(!output.status.success());
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains(message), "{error}");
+    };
+    failed(&["config", "set", "sessions.root", "unknown"], "unknown");
+    failed(&["profiles", "enable", "unknown"], "unknown");
+    json(managed(
+        &config,
+        &["config", "add-root", "watch", "--mode", "observe"],
+    ));
+    failed(&["config", "set", "sessions.root", "watch"], "allocate");
+    json(managed(
+        &config,
+        &[
+            "config",
+            "set",
+            "sessions.caches",
+            "unset",
+            "--dry-run",
+            "--json",
+        ],
+    ));
+    json(managed(
+        &config,
+        &["env", "--shell", "json", "--repo", repo, "--dry-run"],
+    ));
+    json(managed(
+        &config,
+        &["config", "set", "sessions.caches", "unset"],
+    ));
+    failed(
+        &["env", "--shell", "json", "--repo", repo],
+        "helm-cli managed config set sessions.caches",
+    );
+    assert_eq!(std::fs::read_dir(root).unwrap().count(), 0);
 }
 
 #[allow(clippy::expect_used)] // Shared test helper.
@@ -169,6 +533,10 @@ fn descriptions_cover_each_setting_in_plain_language() {
         "kind.retain_days",
         "pin.path",
         "pin.identity",
+        "profiles",
+        "sessions.root",
+        "sessions.caches",
+        "sessions.scratch",
     ] {
         let record = records
             .iter()
@@ -181,6 +549,78 @@ fn descriptions_cover_each_setting_in_plain_language() {
             );
         }
     }
+}
+
+#[test]
+fn cmd_rejects_unrepresentable_environment_before_creating_a_folder() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let root = base.join("100% scratch");
+    let config = base.join("config");
+    std::fs::create_dir(&root).unwrap();
+    json(managed(
+        &config,
+        &[
+            "config",
+            "add-root",
+            "scratch",
+            "--path",
+            root.to_str().unwrap(),
+            "--mode",
+            "allocate",
+        ],
+    ));
+    json(managed(
+        &config,
+        &["config", "set", "sessions.root", "scratch"],
+    ));
+    let output = managed(&config, &["env", "--shell", "cmd"]);
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        error.contains("HELM_SESSION_DIR") && error.contains("--shell json"),
+        "{error}"
+    );
+    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+
+    let another_root = base.join("plain root");
+    std::fs::create_dir(&another_root).unwrap();
+    json(managed(
+        &config,
+        &[
+            "config",
+            "set",
+            "paths.scratch",
+            another_root.to_str().unwrap(),
+        ],
+    ));
+    json(managed(
+        &config,
+        &["config", "set", "sessions.caches", "scratch"],
+    ));
+    let profiles = config.join("profiles");
+    std::fs::create_dir(&profiles).unwrap();
+    for path in ["{caches}/double\"quote", "{caches}/new\nline"] {
+        std::fs::write(
+            profiles.join("probe.toml"),
+            format!(
+                "version = 1\nid = 'probe'\ndescription = 'Shell quoting test'\n[env]\nEXAMPLE_OUTPUT = {}\n",
+                serde_json::to_string(path).unwrap()
+            ),
+        )
+        .unwrap();
+        json(managed(&config, &["profiles", "enable", "probe"]));
+        let output = managed(&config, &["env", "--shell", "cmd"]);
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            error.contains("EXAMPLE_OUTPUT") && error.contains("--shell json"),
+            "{error}"
+        );
+    }
+    assert_eq!(std::fs::read_dir(another_root).unwrap().count(), 0);
 }
 
 #[test]

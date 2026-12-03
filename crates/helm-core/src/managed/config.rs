@@ -9,11 +9,11 @@ use helm_api::{ManagedConfigEdit, ManagedRootMode};
 use helm_platform::fs_no_follow::{self, OpenError};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
-use super::ManagedError;
+use super::{profiles, ManagedError};
 
 pub const PORTABLE: &str = "managed.toml";
 pub const LOCAL: &str = "managed.local.toml";
-const VERSION: u32 = 1;
+pub(super) const VERSION: u32 = 1;
 pub(super) const CONFIG_LIMIT: usize = 256 * 1024;
 pub(super) const DEFAULT_MAX_DAYS: u32 = 90;
 
@@ -41,6 +41,8 @@ impl Default for Documents {
                 root: Vec::new(),
                 kind: Vec::new(),
                 pin: Vec::new(),
+                profiles: Vec::new(),
+                sessions: SessionRoots::default(),
             },
             local: Local {
                 version: VERSION,
@@ -54,6 +56,10 @@ impl Default for Documents {
 #[serde(deny_unknown_fields)]
 pub struct Portable {
     version: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub profiles: Vec<String>,
+    #[serde(default, skip_serializing_if = "SessionRoots::is_empty")]
+    pub sessions: SessionRoots,
     #[serde(default)]
     pub policy: Policy,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -62,6 +68,23 @@ pub struct Portable {
     pub kind: Vec<Kind>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pin: Vec<Pin>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionRoots {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub root: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub caches: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scratch: Option<String>,
+}
+
+impl SessionRoots {
+    fn is_empty(&self) -> bool {
+        self.root.is_none() && self.caches.is_none() && self.scratch.is_none()
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -122,6 +145,10 @@ pub struct Config {
     pub roots: Vec<EffectiveRoot>,
     pub kinds: BTreeMap<String, Option<u32>>,
     pub max_retain_days: u32,
+    pub profiles: Vec<String>,
+    pub sessions: SessionRoots,
+    #[serde(skip)]
+    pub(super) profile_catalog: BTreeMap<String, profiles::Profile>,
 }
 
 impl Documents {
@@ -265,14 +292,52 @@ impl Documents {
                 ));
             }
         }
+        for (setting, id) in [
+            ("sessions.root", &self.portable.sessions.root),
+            ("sessions.caches", &self.portable.sessions.caches),
+            ("sessions.scratch", &self.portable.sessions.scratch),
+        ] {
+            let Some(id) = id else { continue };
+            let root = roots
+                .iter()
+                .find(|root| root.id == *id)
+                .ok_or_else(|| missing(&portable, setting, id))?;
+            if setting == "sessions.root" && root.mode != ManagedRootMode::Allocate {
+                return Err(invalid(
+                    &portable, setting, format!("location {id:?} must use allocate mode"),
+                    "choose an allocate location or change its mode with helm-cli managed config set",
+                ));
+            }
+        }
+        let profile_catalog = profiles::load(dir)?;
+        let mut active = BTreeSet::new();
+        for id in &self.portable.profiles {
+            check_id(&portable, "profiles", id, &mut active)?;
+            if !profile_catalog.contains_key(id) {
+                return Err(invalid(
+                    &portable,
+                    "profiles",
+                    format!("unknown tool profile {id:?}"),
+                    "use helm-cli managed profiles list to check profile ids",
+                ));
+            }
+        }
         Ok(Config {
             roots,
             kinds,
             max_retain_days: max_days,
+            profiles: self.portable.profiles.clone(),
+            sessions: self.portable.sessions.clone(),
+            profile_catalog,
         })
     }
 
-    pub(super) fn edit(&mut self, dir: &Path, edit: ManagedConfigEdit) -> Result<(), ManagedError> {
+    pub(super) fn edit(
+        &mut self,
+        dir: &Path,
+        config: &Config,
+        edit: ManagedConfigEdit,
+    ) -> Result<(), ManagedError> {
         let portable = dir.join(PORTABLE);
         let local = dir.join(LOCAL);
         match edit {
@@ -306,6 +371,23 @@ impl Documents {
                     .ok_or_else(|| missing(&portable, "kind.id", &id))?;
                 self.portable.kind.remove(index);
             }
+            ManagedConfigEdit::SetProfile { id, active } => {
+                if !config.profile_catalog.contains_key(&id) {
+                    return Err(invalid(
+                        &portable,
+                        "profiles",
+                        format!("unknown tool profile {id:?}"),
+                        "run helm-cli managed profiles list to check profile ids",
+                    ));
+                }
+                if active {
+                    if !self.portable.profiles.contains(&id) {
+                        self.portable.profiles.push(id);
+                    }
+                } else {
+                    self.portable.profiles.retain(|entry| entry != &id);
+                }
+            }
             ManagedConfigEdit::Set { setting, value } => {
                 let parts: Vec<_> = setting.split('.').collect();
                 match parts.as_slice() {
@@ -331,6 +413,14 @@ impl Documents {
                                 ))
                             }
                         };
+                    }
+                    ["sessions", key @ ("root" | "caches" | "scratch")] => {
+                        let target = match *key {
+                            "root" => &mut self.portable.sessions.root,
+                            "caches" => &mut self.portable.sessions.caches,
+                            _ => &mut self.portable.sessions.scratch,
+                        };
+                        *target = (value != "unset").then_some(value);
                     }
                     ["paths", id] => {
                         if !self.portable.root.iter().any(|root| root.id == *id) {
@@ -464,7 +554,7 @@ fn days(file: &Path, setting: &str, value: &str) -> Result<u32, ManagedError> {
     })
 }
 
-fn check_id<'a>(
+pub(super) fn check_id<'a>(
     file: &Path,
     setting: &str,
     id: &'a str,
@@ -489,7 +579,7 @@ fn check_id<'a>(
 
 pub(super) type RawDocuments = (Documents, Option<Vec<u8>>, Option<Vec<u8>>);
 
-fn read_config(file: &Path) -> Result<Option<Vec<u8>>, ManagedError> {
+pub(super) fn read_config(file: &Path) -> Result<Option<Vec<u8>>, ManagedError> {
     let handle = match fs_no_follow::open_regular_file(file) {
         Ok(handle) => handle,
         Err(OpenError::Io(error)) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -533,6 +623,13 @@ fn parse<T: DeserializeOwned>(
     let Some(bytes) = bytes else {
         return Ok(default);
     };
+    parse_toml(file, bytes)
+}
+
+pub(super) fn parse_toml<T: DeserializeOwned>(
+    file: &Path,
+    bytes: &[u8],
+) -> Result<T, ManagedError> {
     let text = std::str::from_utf8(bytes).map_err(|error| {
         invalid(
             file,
