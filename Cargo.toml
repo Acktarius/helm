@@ -4,6 +4,7 @@ members = [
     "crates/helm-api",
     "crates/helm-core",
     "crates/helm-vfs",
+    "crates/helm-vcs",
     "crates/helm-ops",
     "crates/helm-platform",
     "crates/helm-testkit",

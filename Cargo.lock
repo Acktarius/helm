@@ -2640,6 +2640,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "helm-vcs"
+version = "0.1.0"
+
+[[package]]
 name = "helm-vfs"
 version = "0.1.0"
 dependencies = [
