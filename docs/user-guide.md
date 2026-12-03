@@ -3,6 +3,7 @@
 End-user guide for the Helm desktop file manager. For building from source,
 CLI scripting, and agent/developer workflows, see [running-helm.md](running-helm.md).
 Total Commander users: start with [tc-migration.md](tc-migration.md).
+To run a command from a file pane, try the [Windows command line walkthrough](#try-the-command-line-on-windows).
 
 ## Install / open
 
@@ -998,6 +999,39 @@ Each tab keeps its own unfinished line while Helm is open. Click the command fie
 or press **Ctrl+backtick** (`` Ctrl+` ``) to focus it. Typing in the file list
 still drives filename quick search with the default settings.
 
+### Try the command line on Windows
+
+Open a local folder in either pane and click the command field at the bottom of
+Helm. The path beside the field shows where your command will run. These
+examples work with both PowerShell and Command Prompt.
+
+1. **List the folder.** Type `dir` and press **Enter**. Open **Output** to
+   see the files and folders from that pane. Press **Esc** to close the drawer.
+2. **Read a file with spaces in its name.** In a folder containing
+   `sample notes.txt`, enter `type "sample notes.txt"`. **Output** shows the
+   text inside the file. You can use any text file you already have. To make
+   the example file yourself, press **Shift+F4** in the file list, name it
+   `sample notes.txt`, select **Open in editor**, then create it. Type a
+   line in the editor and save it before running the command.
+3. **Insert a filename without typing it.** Click the file in the list,
+   focus the command field, type `type` followed by a space, and press
+   **Ctrl+Enter**. Helm inserts the selected name with the quotes your shell
+   needs. Press **Enter** to read it.
+4. **Recall and edit a command.** Press **Alt+F8**, highlight the earlier
+   `dir` command, and press **Enter** to put it back in the field. Change it
+   to `dir *.txt` and press **Enter** again. The output lists the text files.
+5. **Move the pane to another folder.** From a folder below the drive root,
+   enter `cd ..`. The active pane moves up one level. Enter `cd -` to return
+   to the folder you just left.
+
+**Open a separate Command Prompt.** Click the pane you want, then click
+**F9 Terminal** or press **F9**. A new window opens with its prompt in that
+pane’s folder. With the Windows default (`cmd.exe`), type `cd` there and press
+**Enter** to print its working directory. To use a different terminal for F9,
+choose **Settings → Tools → External terminal**.
+
+### Desktop shortcuts
+
 | Key | Desktop Command Dock |
 | --- | --- |
 | **Enter** | Submit the line. |
@@ -1134,6 +1168,15 @@ standard output and standard error and return the command’s exit code. A
 navigation line prints the resulting path. Use `--yes` for destructive
 confirmation or `--terminal` to hand the command to the configured external
 terminal without capture.
+
+For example, open PowerShell in a folder containing `sample notes.txt` and
+run the following with `helm-cli` on your PATH. The first command lists the
+text files in that folder. The second prints its parent folder’s path.
+
+```powershell
+helm-cli run --path . -- 'dir *.txt'
+helm-cli run --path . -- 'cd ..'
+```
 
 ## File operations
 
