@@ -15,3 +15,7 @@ Add a read-only, paged Git changes view to the desktop, terminal, and workspace 
 ## Impact
 
 Shared workspace state and all three frontends consume the Git status provider.
+
+## Decision record
+
+[ADR-0162. Run optional Git scans in the workspace](../../../../docs/adr/0162-run-optional-git-scans-in-the-workspace.md)
