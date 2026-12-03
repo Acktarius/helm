@@ -14,6 +14,9 @@ pub struct CmdlineSettingsUpdate {
     /// Shell program path or name. An empty value restores automatic resolution.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shell: Option<String>,
+    /// External terminal executable path or name. An empty value restores automatic resolution.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<String>,
 }
 
 pub const MAX_CMDLINE_RUNS: usize = 5;

@@ -4,8 +4,8 @@ use std::path::Path;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use helm_api::{
-    Command, DensityChoice, IconSizeChoice, KeymapPreset, SettingsSnapshot, SortDirection, SortKey,
-    ThemeChoice, ViewerDefaultMode,
+    CmdlineSettingsUpdate, Command, DensityChoice, IconSizeChoice, KeymapPreset, SettingsSnapshot,
+    SortDirection, SortKey, ThemeChoice, ViewerDefaultMode,
 };
 use ratatui::layout::Rect;
 use ratatui::widgets::Paragraph;
@@ -90,6 +90,7 @@ enum FieldId {
     QuickSearch,
     Editor,
     OpenCreatedFileInEditor,
+    Terminal,
     Capture,
     Command,
     Display,
@@ -108,6 +109,7 @@ struct Edits {
     quick_search: Option<helm_api::QuickSearchMode>,
     editor: Option<String>,
     open_created_file_in_editor: Option<bool>,
+    terminal: Option<String>,
     folder_suggestions: Option<bool>,
     suggest_network_folders: Option<bool>,
     suggest_removable_folders: Option<bool>,
@@ -258,6 +260,12 @@ impl SettingsScreen {
                 }
             }
             KeyCode::Backspace => self.backspace(),
+            KeyCode::Char(ch)
+                if event.modifiers == KeyModifiers::SHIFT
+                    && self.focused_id() == Some(FieldId::Terminal) =>
+            {
+                self.edit_program(|draft| draft.push(ch));
+            }
             KeyCode::Char(ch) if event.modifiers.is_empty() => self.type_char(ch),
             _ => {}
         }
@@ -325,6 +333,7 @@ impl SettingsScreen {
                 snapshot,
                 self.edits.editor.as_deref(),
                 self.edits.open_created_file_in_editor,
+                self.edits.terminal.as_deref(),
             ),
             Section::General => general_fields(snapshot),
         }
@@ -493,11 +502,9 @@ impl SettingsScreen {
             self.command_target.pop();
             return;
         }
-        if self.focused_id() == Some(FieldId::Editor) {
-            self.edit_editor(|draft| {
-                draft.pop();
-            });
-        }
+        self.edit_program(|draft| {
+            draft.pop();
+        });
     }
 
     fn type_char(&mut self, ch: char) {
@@ -509,18 +516,25 @@ impl SettingsScreen {
             self.command_target.push(ch);
             return;
         }
-        if self.focused_id() == Some(FieldId::Editor) {
-            self.edit_editor(|draft| draft.push(ch));
-        }
+        self.edit_program(|draft| draft.push(ch));
     }
 
-    fn edit_editor(&mut self, change: impl FnOnce(&mut String)) {
-        let current = self
-            .loaded
-            .as_ref()
-            .map(|snapshot| snapshot.tools.editor.clone())
-            .unwrap_or_default();
-        change(self.edits.editor.get_or_insert(current));
+    fn edit_program(&mut self, change: impl FnOnce(&mut String)) {
+        let Some(snapshot) = &self.loaded else {
+            return;
+        };
+        let draft = match self.focused_id() {
+            Some(FieldId::Editor) => self
+                .edits
+                .editor
+                .get_or_insert_with(|| snapshot.tools.editor.clone()),
+            Some(FieldId::Terminal) => self
+                .edits
+                .terminal
+                .get_or_insert_with(|| snapshot.tools.terminal.clone().unwrap_or_default()),
+            _ => return,
+        };
+        change(draft);
         self.saved = false;
     }
 }
@@ -653,6 +667,7 @@ fn tools_fields(
     snapshot: &SettingsSnapshot,
     editor: Option<&str>,
     open_created_file_in_editor: Option<bool>,
+    terminal: Option<&str>,
 ) -> Vec<Field> {
     let editor = match editor {
         Some(value) => value.to_string(),
@@ -673,6 +688,16 @@ fn tools_fields(
             label: "Open created file in editor",
             value: on_off(open_created),
             note: "Shift+F4 default",
+        },
+        Field {
+            id: FieldId::Terminal,
+            label: "External terminal",
+            value: terminal
+                .or(snapshot.tools.terminal.as_deref())
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or("(automatic)")
+                .to_owned(),
+            note: "Path or name. Clear for automatic.",
         },
         Field {
             id: FieldId::Display,
@@ -1084,7 +1109,10 @@ impl SettingsScreen {
             pane_split_percent: None,
             column_widths: None,
             fn_bar_hidden: None,
-            dock: Box::default(),
+            dock: Box::new(CmdlineSettingsUpdate {
+                terminal: self.edits.terminal.clone(),
+                ..Default::default()
+            }),
             preset: self
                 .edits
                 .preset
@@ -1170,6 +1198,7 @@ impl SettingsScreen {
             || self.edits.quick_search.is_some()
             || self.edits.editor.is_some()
             || self.edits.open_created_file_in_editor.is_some()
+            || self.edits.terminal.is_some()
             || self.edits.folder_suggestions.is_some()
             || self.edits.suggest_network_folders.is_some()
             || self.edits.suggest_removable_folders.is_some()
@@ -1224,6 +1253,12 @@ impl SettingsScreen {
             .open_created_file_in_editor
             .is_some_and(|value| snapshot.tools.open_created_file_in_editor != value)
         {
+            return false;
+        }
+        if self.edits.terminal.as_deref().is_some_and(|terminal| {
+            let expected = (!terminal.trim().is_empty()).then_some(terminal);
+            snapshot.tools.terminal.as_deref() != expected
+        }) {
             return false;
         }
         true

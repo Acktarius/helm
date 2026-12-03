@@ -109,7 +109,7 @@ pub(super) fn resolve_content_paths(command: &mut Commands) -> Result<(), CliErr
         | Commands::Watch { path, .. }
         | Commands::View { path, .. }
         | Commands::Edit { path, .. }
-        | Commands::Terminal { path }
+        | Commands::Terminal { path, .. }
         | Commands::Workspace { root: path, .. } => {
             *path = paths.resolve(path)?;
             Ok(())

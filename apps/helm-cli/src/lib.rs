@@ -1160,6 +1160,9 @@ pub enum Commands {
         /// Open the line in the external terminal.
         #[arg(long)]
         terminal: bool,
+        /// Settings TOML path (defaults to `data_dir()/settings.toml`).
+        #[arg(long)]
+        settings_store: Option<PathBuf>,
         /// Pass the entire line as one argument after --.
         #[arg(last = true, value_name = "LINE")]
         line: String,
@@ -1346,7 +1349,7 @@ pub enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Open a platform terminal with cwd = a local directory (`HELM_TERMINAL`).
+    /// Open the configured external terminal in a local directory.
     ///
     /// Dispatches the same `shell.open_terminal` command as the F9 keymap.
     /// Exits zero once the terminal process is started (does not wait for
@@ -1355,6 +1358,9 @@ pub enum Commands {
     Terminal {
         /// OS path of the directory to open as the terminal cwd.
         path: PathBuf,
+        /// Settings TOML path (defaults to `data_dir()/settings.toml`).
+        #[arg(long)]
+        settings_store: Option<PathBuf>,
     },
     /// Apply multi-rename rules to the given paths (`file.multi_rename.apply`).
     ///
@@ -2121,7 +2127,7 @@ pub enum SettingsAction {
     Set {
         /// Field name — one of `ui.theme`, `ui.first_run_seen`,
         /// `ui.pane_split_percent`, `ui.command_dock`, `keymap.preset`,
-        /// `tools.editor`, `tools.shell`,
+        /// `tools.editor`, `tools.shell`, `tools.terminal`,
         /// `viewer.default_mode`, `panel.show_hidden`, `panel.sort_key`,
         /// `panel.sort_direction`, `safety.confirm_permanent_delete`,
         /// `find.record_recent_searches` (turning it off clears the
@@ -2257,8 +2263,9 @@ fn run_main_inner() -> Result<i32, CliError> {
             path,
             yes,
             terminal,
+            settings_store,
             line,
-        } => return cmdline::run(&path, yes, terminal, line),
+        } => return cmdline::run(&path, yes, terminal, settings_store, line),
         Commands::Hotlist { action } => hotlist::run(action),
         Commands::Suggestions { action } => suggestions::run(action),
         Commands::ProjectPlaces { action } => project_places::run(action),
@@ -2380,7 +2387,10 @@ fn run_main_inner() -> Result<i32, CliError> {
             print!("{out}");
             Ok(())
         }
-        Commands::Terminal { path } => run_terminal(&path),
+        Commands::Terminal {
+            path,
+            settings_store,
+        } => run_terminal_with_settings(&path, settings_store),
         Commands::MultiRename {
             paths,
             rules,
@@ -4527,10 +4537,16 @@ pub fn run_editors(
 /// Open a platform terminal with cwd = `path` via `shell.open_terminal`.
 ///
 /// `path` must be an existing local directory. Opens a [`Workspace`] rooted
-/// there and dispatches `shell.open_terminal` — the same
-/// `TerminalLauncher` / `HELM_TERMINAL` stack as the F9 keymap. Success means
+/// there and dispatches `shell.open_terminal`, matching the F9 keymap. Success means
 /// the terminal process was started (does not wait for exit).
 pub fn run_terminal(path: &Path) -> Result<(), CliError> {
+    run_terminal_with_settings(path, None)
+}
+
+fn run_terminal_with_settings(
+    path: &Path,
+    settings_store: Option<PathBuf>,
+) -> Result<(), CliError> {
     let meta =
         std::fs::metadata(path).map_err(|e| CliError::Path(format!("{}: {e}", path.display())))?;
     if !meta.is_dir() {
@@ -4539,7 +4555,8 @@ pub fn run_terminal(path: &Path) -> Result<(), CliError> {
             path.display()
         )));
     }
-    let (mut ws, ctx, _tab_id) = open_workspace_at(path)?;
+    let settings = settings_store_from_flag(settings_store)?;
+    let (mut ws, ctx, _tab_id) = open_workspace_at_with_settings(path, Some(&settings))?;
     handle_command(
         &mut ws,
         &ctx.registry,
@@ -8550,7 +8567,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
         "settings: ui.theme={} ui.first_run_seen={} ui.pane_split_percent={} \
          ui.fn_bar_hidden={} ui.command_dock={} ui.density={} ui.icon_size={} ui.cursor_style={} \
          ui.selection_style={} ui.selection_opacity={} ui.column_widths={} \
-         keymap.preset={} keymap.quick_search={} tools.editor={:?} tools.shell={:?} \
+         keymap.preset={} keymap.quick_search={} tools.editor={:?} tools.shell={:?} tools.terminal={:?} \
          tools.open_created_file_in_editor={} \
          viewer.default_mode={} viewer.wrap_f3={} viewer.wrap_quick_view={} \
          viewer.maximized_f3={} \
@@ -8582,6 +8599,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
         },
         snapshot.tools.editor,
         snapshot.tools.shell.as_deref().unwrap_or(""),
+        snapshot.tools.terminal.as_deref().unwrap_or(""),
         snapshot.tools.open_created_file_in_editor,
         viewer_default_mode_str(snapshot.viewer.default_mode),
         snapshot.viewer.wrap_f3,
@@ -8607,7 +8625,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
 const SETTINGS_FIELD_NAMES: &str =
     "ui.theme, ui.first_run_seen, ui.pane_split_percent, ui.fn_bar_hidden, ui.command_dock, ui.density, \
      ui.icon_size, ui.cursor_style, ui.selection_style, ui.selection_opacity, ui.column_widths, \
-     keymap.preset, keymap.quick_search, tools.editor, tools.shell, tools.editor_rules, tools.open_created_file_in_editor, viewer.default_mode, viewer.wrap_f3, viewer.wrap_quick_view, \
+     keymap.preset, keymap.quick_search, tools.editor, tools.shell, tools.terminal, tools.editor_rules, tools.open_created_file_in_editor, viewer.default_mode, viewer.wrap_f3, viewer.wrap_quick_view, \
      viewer.maximized_f3, \
      panel.show_hidden, panel.sort_key, panel.sort_direction, safety.confirm_permanent_delete, \
      find.record_recent_searches, favorites.record_health, navigation.record_recent_folders, \
@@ -8720,6 +8738,7 @@ fn run_settings_set_with_suggestions(
     let mut fn_bar_hidden = None;
     let mut command_dock = None;
     let mut shell = None;
+    let mut terminal = None;
     let mut preset = None;
     let mut quick_search = None;
     let mut editor = None;
@@ -8805,6 +8824,7 @@ fn run_settings_set_with_suggestions(
             })
         }
         "tools.shell" => shell = Some(value.to_owned()),
+        "tools.terminal" => terminal = Some(value.to_owned()),
         "tools.editor" => editor = Some(value.to_owned()),
         "tools.editor_rules" => {
             let parsed: Vec<helm_api::EditorRuleSnapshot> =
@@ -8895,6 +8915,7 @@ fn run_settings_set_with_suggestions(
             dock: Box::new(helm_api::CmdlineSettingsUpdate {
                 command_dock,
                 shell,
+                terminal,
             }),
             preset,
             editor,

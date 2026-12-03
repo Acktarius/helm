@@ -1,5 +1,5 @@
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use helm_api::{
     CmdlineRunState, CmdlineSubmitOutcome, CmdlineTerminalOutcome, Command, PaneSide, Query,
@@ -13,8 +13,14 @@ use crate::{
     DispatchContext,
 };
 
-pub(super) fn run(path: &Path, yes: bool, terminal: bool, line: String) -> Result<i32, CliError> {
-    let store = settings_store_from_flag(None)?;
+pub(super) fn run(
+    path: &Path,
+    yes: bool,
+    terminal: bool,
+    settings_store: Option<PathBuf>,
+    line: String,
+) -> Result<i32, CliError> {
+    let store = settings_store_from_flag(settings_store)?;
     let (mut workspace, context) =
         open_workspace_pair_with_drives(path, DriveCache::native(), Some(&store))?;
     run_in_workspace(
@@ -53,7 +59,7 @@ fn run_in_workspace(
             Some(QueryResult::CmdlineTerminal(CmdlineTerminalOutcome::CommandPassed)) => Ok(0),
             Some(QueryResult::CmdlineTerminal(CmdlineTerminalOutcome::OpenedWithoutCommand)) => {
                 Err(CliError::Msg(
-                    "The terminal opened in the pane folder. To pass a command, configure a supported terminal with HELM_TERMINAL."
+                    "The terminal opened in the pane folder. To pass a command, choose a supported terminal in [tools] terminal or HELM_TERMINAL."
                         .into(),
                 ))
             }

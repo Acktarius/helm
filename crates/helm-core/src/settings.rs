@@ -490,6 +490,8 @@ pub struct EditorRule {
 pub struct ToolsSettings {
     /// Shell executable path or name. Absent means automatic resolution.
     pub shell: Option<String>,
+    /// External terminal executable path or name. Absent means automatic resolution.
+    pub terminal: Option<String>,
     /// External editor executable path/name plus optional fixed arguments; empty
     /// means automatic resolution (`VISUAL`, `EDITOR`, then the supported
     /// platform default). Never shell-parsed.
@@ -867,6 +869,7 @@ impl SettingsStore {
             tools: RawToolsSettingsOut {
                 editor: &settings.tools.editor,
                 shell: settings.tools.shell.as_deref().unwrap_or_default(),
+                terminal: settings.tools.terminal.as_deref().unwrap_or_default(),
                 editor_rules: &settings.tools.editor_rules,
                 open_created_file_in_editor: settings.tools.open_created_file_in_editor,
             },
@@ -1014,6 +1017,7 @@ struct RawEditorRule {
 #[derive(Debug, Default, Deserialize)]
 struct RawToolsSettings {
     shell: Option<String>,
+    terminal: Option<String>,
     #[serde(default)]
     editor: Option<String>,
     #[serde(default)]
@@ -1128,6 +1132,7 @@ struct RawKeymapSettingsOut<'a> {
 #[derive(Debug, Serialize)]
 struct RawToolsSettingsOut<'a> {
     shell: &'a str,
+    terminal: &'a str,
     editor: &'a str,
     open_created_file_in_editor: bool,
     #[serde(skip_serializing_if = "slice_is_empty")]
@@ -1325,7 +1330,8 @@ fn parse_settings_toml(path: &Path, source: &str) -> Result<Settings, SettingsEr
             quick_search: doc.keymap.quick_search.unwrap_or_default(),
         },
         tools: ToolsSettings {
-            shell: normalize_shell_setting(doc.tools.shell),
+            shell: normalize_program_setting(doc.tools.shell),
+            terminal: normalize_program_setting(doc.tools.terminal),
             editor: {
                 let editor = doc.tools.editor.unwrap_or_default();
                 validate_editor_setting(&editor)?;
@@ -1374,7 +1380,7 @@ fn parse_settings_toml(path: &Path, source: &str) -> Result<Settings, SettingsEr
     Ok(settings)
 }
 
-pub(crate) fn normalize_shell_setting(value: Option<String>) -> Option<String> {
+pub(crate) fn normalize_program_setting(value: Option<String>) -> Option<String> {
     value.filter(|value| !value.trim().is_empty())
 }
 
@@ -2083,6 +2089,7 @@ mod tests {
         let settings = Settings {
             tools: ToolsSettings {
                 shell: None,
+                terminal: Some(r"C:\Program Files\Terminal\terminal.exe".to_owned()),
                 editor: "nvim".to_owned(),
                 editor_rules: Vec::new(),
                 open_created_file_in_editor: false,

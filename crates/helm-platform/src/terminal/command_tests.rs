@@ -1,6 +1,58 @@
 use super::*;
 use crate::shell::{ResolvedShell, ShellGrammar};
 
+#[cfg(windows)]
+#[test]
+fn windows_default_terminal_is_command_prompt() {
+    assert_eq!(
+        default_terminal_program().as_deref(),
+        Some(Path::new("cmd.exe"))
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn command_prompt_maps_the_active_unc_folder_for_the_lifetime_of_the_window() {
+    let regular = r"\\server\share\pane ! & č";
+    for folder in [regular, r"\\?\UNC\server\share\pane ! & č"] {
+        let launch = command::folder_invocation(Path::new("cmd.exe"), Path::new(folder));
+        assert!(launch
+            .get_envs()
+            .any(|(key, value)| key == "HELM_DOCK_CWD" && value == Some(regular.as_ref())));
+        let bootstrap = launch.get_args().next().unwrap().to_str().unwrap();
+        assert!(bootstrap.contains(r#"pushd "!HELM_DOCK_CWD!" && (start "" /wait "#));
+        assert!(bootstrap.contains("& popd"));
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn default_console_handoff_runs_powershell_in_the_pane_with_interactive_handles() {
+    let root = tempfile::tempdir().unwrap();
+    let submitted = request(
+        "powershell.exe",
+        ShellGrammar::PowerShell,
+        r#"[IO.File]::WriteAllText((Join-Path $PWD 'receipt.txt'), "a & b!; " + [Console]::IsInputRedirected + ' ' + [Console]::IsOutputRedirected)"#,
+    );
+    let mut launch = command::invocation(Path::new("cmd.exe"), root.path(), &submitted).unwrap();
+    // Close our test's prompt as soon as the real handoff returns.
+    let (_, line) = launch
+        .get_envs()
+        .find(|(k, _)| k == &"HELM_DOCK_LINE")
+        .unwrap();
+    let line = format!("{} & exit", line.unwrap().to_str().unwrap());
+    assert!(launch
+        .env("HELM_DOCK_LINE", line)
+        .current_dir(root.path())
+        .status()
+        .unwrap()
+        .success());
+    assert_eq!(
+        std::fs::read_to_string(root.path().join("receipt.txt")).unwrap(),
+        "a & b!; False False"
+    );
+}
+
 fn request(program: &str, grammar: ShellGrammar, line: &str) -> TerminalCommand {
     TerminalCommand {
         shell: ResolvedShell {
@@ -104,7 +156,18 @@ fn direct_cmd_handoff_preserves_inserted_directory_ending_in_backslash() {
     std::fs::write(target.join("dock.marker"), []).unwrap();
     // quote_literal places the trailing backslash outside the quoted argument.
     let submitted = request("cmd.exe", ShellGrammar::Cmd, r#"cd /d "a b"\"#);
-    let mut command = command::invocation(Path::new("cmd.exe"), root.path(), &submitted).unwrap();
+    let launch = command::invocation(Path::new("cmd.exe"), root.path(), &submitted).unwrap();
+    // Feed the second line through the test pipe instead of a physical console.
+    let mut command = Command::new(launch.get_program());
+    let bootstrap = launch.get_args().next().unwrap().to_str().unwrap();
+    command.raw_arg(bootstrap.replace(r#"start "" /wait "#, ""));
+    for (key, value) in launch.get_envs() {
+        if let Some(value) = value {
+            command.env(key, value);
+        } else {
+            command.env_remove(key);
+        }
+    }
     let mut child = command
         .creation_flags(CREATE_NO_WINDOW)
         .current_dir(root.path())
@@ -143,10 +206,8 @@ fn windows_terminal_cmd_uses_keep_open_and_escapes_only_terminal_delimiters() {
     );
     let direct = command::invocation(Path::new("cmd.exe"), cwd, &submitted).unwrap();
     assert_eq!(direct.get_program(), "cmd.exe");
-    assert_eq!(
-        direct.get_args().collect::<Vec<_>>(),
-        [r#"/D /V:OFF /S /K "echo "a;b ^! %CD%"""#]
-    );
+    assert!(direct.get_envs().any(|(key, value)| key == "HELM_DOCK_LINE"
+        && value == Some(std::ffi::OsStr::new(&submitted.line))));
 }
 
 #[cfg(target_os = "linux")]

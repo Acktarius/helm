@@ -25,7 +25,7 @@
 //! | -- | ------- |
 //! | Linux | `x-terminal-emulator` |
 //! | macOS | `/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal` |
-//! | Windows | `wt.exe` |
+//! | Windows | `cmd.exe` (new console) |
 //! | other | none → [`TerminalError::NotConfigured`] |
 //!
 //! E2E and CI should set `HELM_TERMINAL` to a stub that records cwd.
@@ -140,7 +140,11 @@ impl OsTerminalLauncher {
 
 impl TerminalLauncher for OsTerminalLauncher {
     fn launch(&self, program: &Path, cwd: &Path) -> Result<(), TerminalError> {
-        spawn_terminal(Command::new(program), program, cwd)
+        #[cfg(windows)]
+        let invocation = command::folder_invocation(program, cwd);
+        #[cfg(not(windows))]
+        let invocation = Command::new(program);
+        spawn_terminal(invocation, program, cwd)
     }
 
     fn launch_with_command(
@@ -160,6 +164,8 @@ impl TerminalLauncher for OsTerminalLauncher {
 }
 
 fn spawn_terminal(mut command: Command, program: &Path, cwd: &Path) -> Result<(), TerminalError> {
+    #[cfg(windows)]
+    let cwd = dunce::simplified(cwd);
     // Drop the Child on success — do not wait for terminal exit.
     command
         .current_dir(cwd)
@@ -286,7 +292,7 @@ pub fn default_terminal_program() -> Option<PathBuf> {
     }
     #[cfg(target_os = "windows")]
     {
-        Some(PathBuf::from("wt.exe"))
+        Some(PathBuf::from("cmd.exe"))
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
@@ -306,6 +312,16 @@ pub fn default_terminal_program() -> Option<PathBuf> {
 /// [`TerminalError::NotConfigured`] when env is missing/empty and no platform
 /// default is available.
 pub fn resolve_terminal_program() -> Result<PathBuf, TerminalError> {
+    resolve_terminal_program_with_setting(None)
+}
+
+/// Prefer the saved executable over the environment and platform defaults.
+pub fn resolve_terminal_program_with_setting(
+    setting: Option<&str>,
+) -> Result<PathBuf, TerminalError> {
+    if let Some(program) = setting.filter(|value| !value.trim().is_empty()) {
+        return Ok(PathBuf::from(program));
+    }
     resolve_terminal_program_from(
         std::env::var("HELM_TERMINAL").ok().as_deref(),
         default_terminal_program(),

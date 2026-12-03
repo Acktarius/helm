@@ -1,4 +1,4 @@
-//! Native OS executable picker for Settings → Tools → External editor.
+//! Native OS executable picker for the editor and terminal in Settings → Tools.
 //!
 //! Pure shell affordance: never touches `Workspace` or `ShellState`, keeping
 //! `bridge.rs` as the sole command gateway into `helm-core`. Runs on a
@@ -22,6 +22,20 @@ pub(crate) fn format_picked_editor_path(path: &Path) -> String {
 /// when cancelled, or `Err(message)` when the OS picker is unavailable.
 #[tauri::command]
 pub async fn pick_editor_executable(window: WebviewWindow) -> Result<Option<String>, String> {
+    let path = pick_executable(window, "Choose external editor").await?;
+    Ok(path.map(|path| format_picked_editor_path(Path::new(&path))))
+}
+
+/// Open the same picker and return a literal terminal executable path.
+#[tauri::command]
+pub async fn pick_terminal_executable(window: WebviewWindow) -> Result<Option<String>, String> {
+    pick_executable(window, "Choose external terminal").await
+}
+
+async fn pick_executable(
+    window: WebviewWindow,
+    title: &'static str,
+) -> Result<Option<String>, String> {
     #[cfg(target_os = "windows")]
     let owner_hwnd = window.hwnd().map(|hwnd| hwnd.0 as isize).unwrap_or(0);
     #[cfg(not(target_os = "windows"))]
@@ -30,14 +44,13 @@ pub async fn pick_editor_executable(window: WebviewWindow) -> Result<Option<Stri
         0_isize
     };
 
-    tauri::async_runtime::spawn_blocking(move || pick_editor_blocking(owner_hwnd))
+    tauri::async_runtime::spawn_blocking(move || pick_executable_blocking(owner_hwnd, title))
         .await
-        .map_err(|err| format!("editor picker worker failed: {err}"))?
+        .map_err(|err| format!("executable picker worker failed: {err}"))?
 }
 
 #[cfg(target_os = "windows")]
-fn pick_editor_blocking(owner_hwnd: isize) -> Result<Option<String>, String> {
-    use std::path::PathBuf;
+fn pick_executable_blocking(owner_hwnd: isize, title: &str) -> Result<Option<String>, String> {
     use windows::core::{PCWSTR, PWSTR};
     use windows::Win32::Foundation::{HWND, RPC_E_CHANGED_MODE};
     use windows::Win32::System::Com::{
@@ -81,7 +94,7 @@ fn pick_editor_blocking(owner_hwnd: isize) -> Result<Option<String>, String> {
         let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)
             .map_err(|err| format!("could not open Windows file picker: {err}"))?;
 
-        let title = to_wide("Choose external editor");
+        let title = to_wide(title);
         let _ = dialog.SetTitle(PCWSTR(title.as_ptr()));
 
         let existing = dialog.GetOptions().unwrap_or_default();
@@ -124,21 +137,19 @@ fn pick_editor_blocking(owner_hwnd: isize) -> Result<Option<String>, String> {
             .map_err(|err| format!("chosen path was not valid UTF-16: {err}"));
         CoTaskMemFree(Some(raw_ptr.0 as *const std::ffi::c_void));
 
-        let path = PathBuf::from(path_string?);
-        Ok(Some(format_picked_editor_path(&path)))
+        path_string.map(Some)
     }
 }
 
 #[cfg(target_os = "macos")]
-fn pick_editor_blocking(_owner_hwnd: isize) -> Result<Option<String>, String> {
-    use std::path::PathBuf;
+fn pick_executable_blocking(_owner_hwnd: isize, title: &str) -> Result<Option<String>, String> {
     use std::process::Command;
 
     let output = Command::new("osascript")
-        .args([
-            "-e",
-            "POSIX path of (choose file with prompt \"Choose external editor\")",
-        ])
+        .arg("-e")
+        .arg(format!(
+            r#"POSIX path of (choose file with prompt "{title}")"#
+        ))
         .output()
         .map_err(|err| format!("could not open macOS file picker: {err}"))?;
     if !output.status.success() {
@@ -148,36 +159,32 @@ fn pick_editor_blocking(_owner_hwnd: isize) -> Result<Option<String>, String> {
     if path.is_empty() {
         Ok(None)
     } else {
-        Ok(Some(format_picked_editor_path(&PathBuf::from(path))))
+        Ok(Some(path))
     }
 }
 
 #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
-fn pick_editor_blocking(_owner_hwnd: isize) -> Result<Option<String>, String> {
-    use std::path::PathBuf;
+fn pick_executable_blocking(_owner_hwnd: isize, title: &str) -> Result<Option<String>, String> {
     use std::process::Command;
 
+    let zenity_title = format!("--title={title}");
     for (program, args) in [
+        ("zenity", &["--file-selection", zenity_title.as_str()][..]),
         (
-            "zenity",
-            &["--file-selection", "--title=Choose external editor"][..],
+            "kdialog",
+            &["--title", title, "--getopenfilename", "/usr/bin"][..],
         ),
-        ("kdialog", &["--getopenfilename", "/usr/bin"][..]),
     ] {
         if let Ok(output) = Command::new(program).args(args).output() {
             if !output.status.success() {
                 return Ok(None);
             }
             let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            return Ok(if path.is_empty() {
-                None
-            } else {
-                Some(format_picked_editor_path(&PathBuf::from(path)))
-            });
+            return Ok((!path.is_empty()).then_some(path));
         }
     }
     Err(
-        "No native file picker (zenity or kdialog) was found; enter the editor path manually."
+        "No native file picker (zenity or kdialog) was found. Enter the executable path manually."
             .into(),
     )
 }

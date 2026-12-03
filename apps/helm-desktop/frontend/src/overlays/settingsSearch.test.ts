@@ -23,6 +23,12 @@ it("finds the filename typing mode by its user-facing terms", () => {
   }
 });
 
+it("finds the external terminal by its action, shortcut and Windows default", () => {
+  for (const text of ["Open Terminal Here", "F9", "cmd.exe"]) {
+    expect(searchSettings(text).map(entry => entry.id)).toContain("tools.terminal");
+  }
+});
+
 /** Shape-complete `SettingsSnapshot` fixture — copied from
  *  `setting-controls.test.ts`, not imported from it (that file is guarded). */
 function settingsFixture(overrides: Partial<SettingsSnapshot> = {}): SettingsSnapshot {
@@ -54,6 +60,7 @@ const CONTRACT_CONTROLS: readonly {
   { id: "keymap.commands", section: "keymap", label: "Filter commands" },
   { id: "tools.editor", section: "tools", label: "External editor command" },
   { id: "tools.open-created-file-in-editor", section: "tools", label: "Open created file in editor" },
+  { id: "tools.terminal", section: "tools", label: "External terminal" },
   { id: "tools.viewer-mode", section: "tools", label: "Viewer default mode" },
   { id: "tools.wrap-f3", section: "tools", label: "F3 Wrap" },
   { id: "tools.wrap-quick-view", section: "tools", label: "Quick View Wrap" },

@@ -45,6 +45,13 @@
     {
       "file": "api.ts",
       "local": "invoke",
+      "command": "pick_terminal_executable",
+      "line": 85,
+      "column": 10
+    },
+    {
+      "file": "api.ts",
+      "local": "invoke",
       "command": "queue_status",
       "line": 36,
       "column": 10

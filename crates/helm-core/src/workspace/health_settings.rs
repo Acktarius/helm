@@ -76,7 +76,10 @@ pub(super) fn merge(settings: &mut Settings, command: Command) -> Result<()> {
         settings.ui.command_dock = visible;
     }
     if let Some(shell) = dock.shell {
-        settings.tools.shell = crate::settings::normalize_shell_setting(Some(shell));
+        settings.tools.shell = crate::settings::normalize_program_setting(Some(shell));
+    }
+    if let Some(terminal) = dock.terminal {
+        settings.tools.terminal = crate::settings::normalize_program_setting(Some(terminal));
     }
     if let Some(preset) = preset {
         settings.keymap.preset = crate::KeymapPreset::parse(&preset).map_err(CoreError::from)?;

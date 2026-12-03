@@ -79,3 +79,8 @@ export async function configDiagnostics(): Promise<ConfigDiagnostics> {
 export async function pickEditorExecutable(): Promise<string | null> {
   return invoke<string | null>("pick_editor_executable");
 }
+
+/** Open the OS native file picker and return the terminal executable path. */
+export async function pickTerminalExecutable(): Promise<string | null> {
+  return invoke<string | null>("pick_terminal_executable");
+}

@@ -34,6 +34,7 @@ const SETTING_IDS = [
   "keymap.commands",
   "tools.editor",
   "tools.open-created-file-in-editor",
+  "tools.terminal",
   "tools.viewer-mode",
   "tools.wrap-f3",
   "tools.wrap-quick-view",

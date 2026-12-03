@@ -4978,6 +4978,13 @@ expression: rendered
                     "type": "string"
                   }
                 },
+                "terminal": {
+                  "description": "External terminal executable path or name. An empty value restores automatic resolution.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
                 "theme": {
                   "default": null,
                   "type": [
@@ -25837,6 +25844,13 @@ expression: rendered
         },
         "shell": {
           "description": "Shell program path or name. Absent means automatic resolution.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "terminal": {
+          "description": "External terminal executable path or name. Absent means automatic resolution.",
           "type": [
             "string",
             "null"

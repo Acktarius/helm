@@ -2912,8 +2912,9 @@ in the listing cache and shows up on the next `query window` (or UI refresh).
 Navigating away cancels an in-flight walk so a slow tree cannot hostage the pane.
 
 **F9 / `shell.open_terminal`:** opens a **platform terminal** whose working
-directory is the active pane path. Resolution: **`HELM_TERMINAL`** when set,
-else a platform default (e.g. `x-terminal-emulator` on Linux). Paths must map
+directory is the active pane path. Helm uses **Settings → Tools → External terminal**
+(`tools.terminal`), then **`HELM_TERMINAL`**, then the platform default
+(`cmd.exe` on Windows, `x-terminal-emulator` on Linux). Paths must map
 through `to_os_path` — remotes/archives are refused with an action hint.
 CI/product-loop sets `HELM_TERMINAL` to a stub that records cwd.
 

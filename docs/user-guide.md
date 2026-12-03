@@ -1060,9 +1060,17 @@ one to finish or use **Stop** before starting another. Each run keeps its newest
 when that limit is reached. Closing Helm ends capture. Running processes can
 outlive Helm, including GUI programs launched from the dock.
 
+Click a local pane, then click **F9 Terminal** on the bottom bar or press **F9**.
+The new terminal starts in the folder shown by that pane. On Windows,
+the default is Command Prompt (`cmd.exe`). To choose another program, open
+**Settings → Tools → External terminal**. Use **Browse** to pick and save the
+executable, or type its name or path and choose **Save terminal**. Clearing and saving the field uses
+`HELM_TERMINAL` if set, then the platform default. **Shell** controls the
+language used for Command Dock lines.
+
 Use **Shift+Enter** for programs that need input. It applies the same local
-folder and confirmation checks, then hands off to the terminal selected by
-`HELM_TERMINAL` or the platform default. If that terminal can open the folder
+folder and confirmation checks, then hands off to the selected terminal.
+If that terminal can open the folder
 but cannot accept a command, Helm reports **The terminal opened without the
 command.** The line stays in the dock so you can paste it into the terminal.
 The drawer’s **Open in terminal** opens a terminal in the run folder when

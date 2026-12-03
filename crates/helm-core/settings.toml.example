@@ -55,9 +55,12 @@ preset = "helm-default"
 [tools]
 # One executable path/name. Empty uses VISUAL, EDITOR, then the supported platform default.
 editor = ""
-# One shell executable path/name. Empty uses HELM_SHELL, then pwsh.exe,
-# powershell.exe or cmd.exe on Windows, and $SHELL then /bin/sh elsewhere.
+# One shell executable path or name. Empty uses HELM_SHELL, then cmd.exe on
+# Windows or $SHELL then /bin/sh elsewhere.
 shell = ""
+# One external terminal executable path or name. Empty uses HELM_TERMINAL,
+# then the platform default. Use a TOML literal string for Windows paths.
+terminal = ""
 # When true, Shift+F4 (file.create) launches the external editor after clean local creation.
 open_created_file_in_editor = false
 

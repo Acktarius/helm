@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use helm_platform::terminal::{
-    resolve_terminal_program, OsTerminalLauncher, TerminalError, TerminalLauncher,
+    resolve_terminal_program_with_setting, OsTerminalLauncher, TerminalError, TerminalLauncher,
 };
 use helm_vfs::VfsError;
 
@@ -20,6 +20,14 @@ impl Workspace {
     /// Borrow the workspace terminal launcher.
     pub fn terminal_launcher(&self) -> &dyn TerminalLauncher {
         self.terminal_launcher.as_ref()
+    }
+
+    pub(super) fn external_terminal_program(&self) -> Result<std::path::PathBuf> {
+        let configured = self
+            .settings_store()
+            .and_then(|store| store.load().ok())
+            .and_then(|settings| settings.tools.terminal);
+        resolve_terminal_program_with_setting(configured.as_deref()).map_err(map_terminal_resolve)
     }
 
     /// `shell.open_terminal`: open a platform terminal with cwd = the active
@@ -42,7 +50,7 @@ impl Workspace {
             Err(err) => return Err(err.into()),
         };
 
-        let program = resolve_terminal_program().map_err(map_terminal_resolve)?;
+        let program = self.external_terminal_program()?;
         self.terminal_launcher
             .launch(&program, &os_path)
             .map_err(map_terminal_launch)
@@ -216,12 +224,24 @@ mod tests {
             registry
                 .dispatch(&mut ws, "shell.open_terminal", json!(null))
                 .expect("shell.open_terminal on local pane");
+            registry
+                .dispatch(&mut ws, "panel.switch", json!(null))
+                .expect("activate right pane");
+            registry
+                .dispatch(&mut ws, "shell.open_terminal", json!(null))
+                .expect("terminal on right");
         });
 
         assert_eq!(
             fake.launched(),
-            vec![(PathBuf::from("/usr/bin/custom-term"), expected_os)],
-            "HELM_TERMINAL must win and FakeTerminal must record the OS cwd"
+            vec![
+                (PathBuf::from("/usr/bin/custom-term"), expected_os),
+                (
+                    PathBuf::from("/usr/bin/custom-term"),
+                    provider.to_os_path(&vp("/right")).unwrap()
+                )
+            ],
+            "each F9 uses the active pane's own directory"
         );
     }
 

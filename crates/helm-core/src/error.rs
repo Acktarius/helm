@@ -1963,7 +1963,7 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
         CoreError::TerminalNotConfigured { .. } => (
             Kind::TerminalNotConfigured,
             None,
-            Some("set HELM_TERMINAL to a non-empty program path"),
+            Some("choose an external terminal in Settings → Tools or set HELM_TERMINAL"),
         ),
         CoreError::CmdlineConfirmation { pattern } => (
             Kind::CmdlineConfirmationRequired { pattern: (*pattern).to_owned() },
@@ -1994,7 +1994,7 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
         CoreError::TerminalLaunch { .. } => (
             Kind::TerminalLaunch,
             None,
-            Some("check the terminal program path and try again"),
+            Some("check External terminal in Settings → Tools and try again"),
         ),
         CoreError::SystemOpenPathUnsupported { path } => (
             Kind::SystemOpenPathUnsupported,

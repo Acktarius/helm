@@ -6939,6 +6939,9 @@ pub struct ToolsSettingsSnapshot {
     /// Shell program path or name. Absent means automatic resolution.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shell: Option<String>,
+    /// External terminal executable path or name. Absent means automatic resolution.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<String>,
     /// External editor executable path/name plus optional fixed arguments; empty
     /// means automatic resolution through `VISUAL`, `EDITOR`, then the
     /// supported platform default.
@@ -9926,6 +9929,7 @@ quick_search: Default::default(),
                 },
                 tools: ToolsSettingsSnapshot {
                     shell: None,
+                    terminal: None,
                     editor: "nvim".into(),
                     editor_rules: Vec::new(),
                     open_created_file_in_editor: false,
@@ -11207,6 +11211,7 @@ quick_search: None,
             },
             tools: ToolsSettingsSnapshot {
                 shell: None,
+                terminal: None,
                 editor: String::new(),
                 editor_rules: Vec::new(),
                 open_created_file_in_editor: false,
@@ -11292,6 +11297,7 @@ quick_search: None,
             },
             tools: ToolsSettingsSnapshot {
                 shell: None,
+                terminal: None,
                 editor: "nvim".into(),
                 editor_rules: Vec::new(),
                 open_created_file_in_editor: false,

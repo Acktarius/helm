@@ -2302,6 +2302,7 @@ fn to_api_settings_snapshot(settings: &crate::Settings) -> helm_api::SettingsSna
         tools: helm_api::ToolsSettingsSnapshot {
             editor: settings.tools.editor.clone(),
             shell: settings.tools.shell.clone(),
+            terminal: settings.tools.terminal.clone(),
             editor_rules: settings
                 .tools
                 .editor_rules
@@ -8077,6 +8078,7 @@ mod dispatch_tests {
             tools: helm_api::ToolsSettingsSnapshot {
                 editor: editor.to_owned(),
                 shell: None,
+                terminal: None,
                 editor_rules: Vec::new(),
                 open_created_file_in_editor: false,
             },

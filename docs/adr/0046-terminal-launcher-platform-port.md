@@ -14,7 +14,9 @@ uses an injectable `EditorLauncher` (ADR-0044). Dir sizes already live on
 ## Decision
 
 - Add `TerminalLauncher` in `helm-platform` (`OsTerminalLauncher` + `FakeTerminal`).
-- Resolve `HELM_TERMINAL`, then a platform default; typed not-configured error.
+- Resolve the saved `tools.terminal` executable, then `HELM_TERMINAL`, then the
+  platform default. The Tools preference was added on 2026-12-03. Windows
+  defaults to Command Prompt. An unresolved program returns a typed error.
 - Core command `shell.open_terminal` (keymap `F9`) maps the active pane through
   `to_os_path` and launches without waiting; remotes/archives refused.
 - Keep `Space` → `select.toggle_size` for async directory size (no new binding).

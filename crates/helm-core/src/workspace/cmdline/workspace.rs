@@ -388,8 +388,7 @@ impl Workspace {
         let cwd = self.shell_cwd(origin)?;
         self.check_shell_line(&line, confirmed)?;
         let shell = self.cmdline.shell()?;
-        let program = helm_platform::terminal::resolve_terminal_program()
-            .map_err(crate::workspace::terminal::map_terminal_resolve)?;
+        let program = self.external_terminal_program()?;
         let command = TerminalCommand { shell, line };
         let result = self
             .terminal_launcher()

@@ -75,8 +75,12 @@ fn assert_recorded_cwd(recorded: &str, expected: &Path, context: &str) {
 }
 
 fn run_terminal(path: &Path, terminal: Option<&Path>) -> Output {
+    let stores = tempfile::tempdir().expect("stores");
     let mut cmd = helm_cli();
-    cmd.arg("terminal").arg(path);
+    cmd.arg("terminal")
+        .arg(path)
+        .arg("--settings-store")
+        .arg(stores.path().join("settings.toml"));
     match terminal {
         Some(t) => {
             cmd.env("HELM_TERMINAL", t);
@@ -100,6 +104,8 @@ fn run_workspace(root: &Path, script: &str, terminal: &Path) -> Output {
         .arg(root)
         .arg("--session-store")
         .arg(&session_path)
+        .arg("--settings-store")
+        .arg(session_dir.path().join("settings.toml"))
         .env("HELM_TERMINAL", terminal)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -118,12 +124,15 @@ fn run_workspace(root: &Path, script: &str, terminal: &Path) -> Output {
 }
 
 fn run_workspace_hang_list(script: &str, terminal: &Path) -> Output {
+    let stores = tempfile::tempdir().expect("stores");
     let mut child = helm_cli()
         .arg("workspace")
         .arg("--root")
         .arg(".")
         .arg("--hang-list")
         .arg("docs")
+        .arg("--settings-store")
+        .arg(stores.path().join("settings.toml"))
         .env("HELM_TERMINAL", terminal)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -163,6 +172,76 @@ fn terminal_launches_stub_with_directory_cwd() {
 }
 
 #[test]
+fn saved_terminal_controls_launch_until_cleared() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let configured_dir = dir.path().join("configured terminal with spaces");
+    fs::create_dir(&configured_dir).expect("configured terminal directory");
+    let selected_log = dir.path().join("selected-cwd.txt");
+    let fallback_log = dir.path().join("fallback-cwd.txt");
+    let configured = write_stub_terminal(&configured_dir, &selected_log);
+    let fallback = write_stub_terminal(dir.path(), &fallback_log);
+    let store = dir.path().join("settings.toml");
+
+    let settings = || {
+        let mut cmd = helm_cli();
+        cmd.args(["settings", "--store"]).arg(&store);
+        cmd
+    };
+    let terminal = || {
+        let mut cmd = helm_cli();
+        cmd.arg("terminal")
+            .arg(dir.path())
+            .arg("--settings-store")
+            .arg(&store)
+            .env("HELM_TERMINAL", &fallback);
+        cmd
+    };
+    let value = configured.to_str().expect("terminal path as text");
+    let out = settings()
+        .args(["set", "tools.terminal", value])
+        .output()
+        .expect("save terminal preference");
+    assert!(out.status.success(), "{:?}", out);
+    let out = settings().output().expect("show terminal preference");
+    assert!(out.status.success(), "{:?}", out);
+    assert!(String::from_utf8_lossy(&out.stdout).contains(&format!("tools.terminal={value:?}")));
+
+    let out = terminal().output().expect("launch configured terminal");
+    assert!(out.status.success(), "{:?}", out);
+    let recorded = wait_for_cwd(&selected_log, Duration::from_secs(2));
+    assert_recorded_cwd(&recorded, dir.path(), "configured terminal");
+    assert!(!fallback_log.exists());
+
+    fs::remove_file(&selected_log).expect("clear terminal log");
+    let out = helm_cli()
+        .args(["run", "--terminal", "--path"])
+        .arg(dir.path())
+        .arg("--settings-store")
+        .arg(&store)
+        .args(["--", "echo test"])
+        .env("HELM_TERMINAL", &fallback)
+        .output()
+        .expect("dispatch run to the configured terminal");
+    assert!(!out.status.success(), "the stub only opens the directory");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("terminal opened in the pane folder"));
+    let recorded = wait_for_cwd(&selected_log, Duration::from_secs(2));
+    assert_recorded_cwd(&recorded, dir.path(), "run --terminal");
+    assert!(!fallback_log.exists());
+
+    let out = settings()
+        .args(["set", "tools.terminal", ""])
+        .output()
+        .expect("clear terminal preference");
+    assert!(out.status.success(), "{:?}", out);
+    let out = terminal()
+        .output()
+        .expect("launch terminal from environment");
+    assert!(out.status.success(), "{:?}", out);
+    let recorded = wait_for_cwd(&fallback_log, Duration::from_secs(2));
+    assert_recorded_cwd(&recorded, dir.path(), "automatic terminal");
+}
+
+#[test]
 fn open_terminal_alias_launches_stub() {
     let dir = tempfile::tempdir().expect("tempdir");
     let pane = dir.path().join("pane");
@@ -173,6 +252,8 @@ fn open_terminal_alias_launches_stub() {
     let out = helm_cli()
         .arg("open-terminal")
         .arg(&pane)
+        .arg("--settings-store")
+        .arg(dir.path().join("settings.toml"))
         .env("HELM_TERMINAL", &stub)
         .output()
         .expect("open-terminal must spawn");

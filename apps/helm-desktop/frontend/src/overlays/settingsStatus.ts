@@ -12,7 +12,7 @@ export type SettingsSaveState =
 export const FOOTER_IDLE_COPY: Record<SettingsSectionId, string> = {
   appearance: "Changes apply immediately; use this sample to compare readability.",
   keymap: "Changes apply immediately.",
-  tools: "The editor command is saved with Save editor; other choices apply immediately.",
+  tools: "Save text fields with Enter or their Save button.",
   general: "Changes apply immediately.",
 };
 

@@ -104,6 +104,13 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     keywords: ["shift+f4", "new file", "create", "editor", "f4"],
   },
   {
+    id: "tools.terminal",
+    section: "tools",
+    label: "External terminal",
+    description: "Program launched in the active folder.",
+    keywords: ["f9", "command prompt", "cmd.exe", "open terminal here", "helm_terminal"],
+  },
+  {
     id: "tools.viewer-mode",
     section: "tools",
     label: "Viewer default mode",

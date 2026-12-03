@@ -66,10 +66,9 @@ describe("VIEWER_MODE_OPTIONS", () => {
 });
 
 describe("loadToolsSettings", () => {
-  it("reads both fields out of the stored snapshot, not a default", async () => {
-    // Discriminating: neither value is its schema default ("" and "auto").
+  it("reads saved editor, terminal, and viewer preferences", async () => {
     const fixture = settingsFixture({
-      tools: { editor: "nvim" },
+      tools: { editor: "nvim", terminal: "kitty" },
       viewer: { default_mode: "hex", maximized_f3: false, wrap_f3: true, wrap_quick_view: false },
     });
     queryMock.mockResolvedValueOnce({ Settings: fixture });
@@ -79,6 +78,7 @@ describe("loadToolsSettings", () => {
     expect(queryMock).toHaveBeenCalledWith("Settings");
     expect(loaded).toEqual({
       editor: "nvim",
+      terminal: "kitty",
       shell: "",
       editorRules: [],
       openCreatedFileInEditor: false,

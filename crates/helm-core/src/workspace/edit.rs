@@ -574,6 +574,7 @@ mod tests {
         let settings = crate::Settings {
             tools: crate::ToolsSettings {
                 shell: None,
+                terminal: None,
                 editor: "/opt/configured-ed".to_owned(),
                 editor_rules: Vec::new(),
                 open_created_file_in_editor: false,
@@ -927,6 +928,7 @@ mod tests {
         let settings = crate::Settings {
             tools: crate::ToolsSettings {
                 shell: None,
+                terminal: None,
                 editor: "/opt/refused-configured-ed".to_owned(),
                 editor_rules: Vec::new(),
                 open_created_file_in_editor: false,
@@ -1061,6 +1063,7 @@ mod tests {
         let settings = crate::Settings {
             tools: crate::ToolsSettings {
                 shell: None,
+                terminal: None,
                 editor: "/opt/default-ed".to_owned(),
                 editor_rules: vec![crate::EditorRule {
                     extensions: vec!["rs".to_owned(), "toml".to_owned()],
@@ -1135,6 +1138,7 @@ mod tests {
         let settings = crate::Settings {
             tools: crate::ToolsSettings {
                 shell: None,
+                terminal: None,
                 editor: "notepad.exe".into(),
                 editor_rules: validated,
                 open_created_file_in_editor: false,
@@ -1201,6 +1205,7 @@ mod tests {
         let mut settings = crate::Settings {
             tools: crate::ToolsSettings {
                 shell: None,
+                terminal: None,
                 editor: "/opt/create-ed".to_owned(),
                 editor_rules: Vec::new(),
                 open_created_file_in_editor: false,

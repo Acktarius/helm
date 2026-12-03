@@ -2,7 +2,8 @@
  * Tools section of the Config UI (task 6.1, restyled to the Appearance
  * standard by task 02-7): external editor picker (detected editors, native
  * Browse, command with optional flags, live validation, and per-extension F4
- * rules) plus the viewer's default mode and line wrapping.
+ * rules), the external terminal executable, the command dock shell, and
+ * the viewer's default mode and line wrapping.
  *
  * All decision logic — the option list, the reads, the writes, and the
  * synchronous control state — lives in `./tools.ts` and, under it,
@@ -13,7 +14,7 @@
  */
 import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
 
-import { pickEditorExecutable } from "../api";
+import { pickEditorExecutable, pickTerminalExecutable } from "../api";
 import type {
   DetectedEditorSnapshot,
   EditorRuleSnapshot,
@@ -74,6 +75,12 @@ export function ToolsSection() {
   const [wrapQuickView, setWrapQuickView] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [loaded, setLoaded] = createSignal(false);
+  const [terminalDraft, setTerminalDraft] = createSignal("");
+  const [terminalStored, setTerminalStored] = createSignal("");
+  const terminal = new SettingTextController(
+    async value => (await updateSettings({ terminal: value })).tools.terminal ?? "",
+    { onDraftChange: setTerminalDraft, onStoredChange: setTerminalStored, onError: setError },
+  );
   const [shellDraft, setShellDraft] = createSignal("");
   const [shellStored, setShellStored] = createSignal("");
   const shell = new SettingTextController(
@@ -146,6 +153,7 @@ export function ToolsSection() {
     loadToolsSettings()
       .then((settings) => {
         editor.initialize(settings.editor);
+        terminal.initialize(settings.terminal);
         shell.initialize(settings.shell);
         setEditorRules(settings.editorRules);
         openCreatedInEditor.initialize(settings.openCreatedFileInEditor);
@@ -164,20 +172,20 @@ export function ToolsSection() {
     await editor.submit();
   }
 
-  async function browseForEditor(target: "default" | "rule") {
+  async function browseForExecutable(target: "editor" | "editor-rule" | "terminal") {
     if (browsing()) return;
     setBrowsing(true);
     setError(null);
     try {
-      const picked = await pickEditorExecutable();
-      if (picked) {
-        if (target === "default") {
-          editor.setDraft(picked);
-          await editor.submit();
-        } else {
-          setRuleEditorDraft(picked);
-        }
+      const picked = await (target === "terminal" ? pickTerminalExecutable() : pickEditorExecutable());
+      if (!picked) return;
+      if (target === "editor-rule") {
+        setRuleEditorDraft(picked);
+        return;
       }
+      const field = target === "terminal" ? terminal : editor;
+      field.setDraft(picked);
+      await field.submit();
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -233,7 +241,7 @@ export function ToolsSection() {
   return (
     <>
       <h3 class="settings-overlay__panel-title">Tools</h3>
-      <p class="settings-overlay__panel-copy">Configure the shell, external editor and built-in viewer.</p>
+      <p class="settings-overlay__panel-copy">Configure the editor, external terminal, command dock, and viewer.</p>
       <Show when={loaded()} fallback={<p class="shell-overlay__loading">Loading…</p>}>
         <div class="appearance-group__head">
           <p class="appearance-group__label">Editor (F4)</p>
@@ -313,7 +321,7 @@ export function ToolsSection() {
               class="shell-overlay__btn"
               data-testid="tools-editor-browse"
               disabled={browsing()}
-              onClick={() => void browseForEditor("default")}
+              onClick={() => void browseForExecutable("editor")}
             >
               Browse…
             </button>
@@ -435,7 +443,7 @@ export function ToolsSection() {
               class="shell-overlay__btn"
               disabled={browsing() || savingRules()}
               data-testid="tools-editor-rule-browse"
-              onClick={() => void browseForEditor("rule")}
+              onClick={() => void browseForExecutable("editor-rule")}
             >
               Browse…
             </button>
@@ -474,6 +482,59 @@ export function ToolsSection() {
             onChange={(event) => void openCreatedInEditor.set(event.currentTarget.checked)}
           />
         </div>
+
+        <hr class="settings-overlay__divider" />
+
+        <form onSubmit={(event) => {
+          event.preventDefault();
+          void terminal.submit();
+        }}>
+          <label class="appearance-choice__label" for="tools-terminal">External terminal</label>
+          <p class="appearance-choice__help" id="tools-terminal-help">
+            Open Terminal Here (F9 by default) starts this program in the active folder.
+            Enter an executable name or path without quotes or arguments.
+            Leave empty to use HELM_TERMINAL or the platform default (cmd.exe on Windows).
+          </p>
+          <div class="settings-editor__field">
+            <input
+              id="tools-terminal"
+              class="shell-overlay__filter"
+              style={{ flex: "1", "min-width": "0" }}
+              type="text"
+              autocomplete="off"
+              spellcheck={false}
+              placeholder="Automatic"
+              data-testid="tools-terminal"
+              data-setting-id="tools.terminal"
+              aria-describedby="tools-terminal-help"
+              value={terminalDraft()}
+              onInput={(event) => terminal.setDraft(event.currentTarget.value)}
+            />
+            <button
+              type="button"
+              class="shell-overlay__btn"
+              aria-label="Browse for terminal executable"
+              data-testid="tools-terminal-browse"
+              disabled={browsing()}
+              onClick={() => void browseForExecutable("terminal")}
+            >
+              Browse…
+            </button>
+            <button
+              type="submit"
+              class="shell-overlay__btn shell-overlay__btn--primary"
+              data-testid="tools-terminal-save"
+              disabled={terminalDraft() === terminalStored()}
+            >
+              Save terminal
+            </button>
+          </div>
+          <p class="appearance-choice__help settings-editor__status" data-testid="tools-terminal-stored" role="status">
+            {terminalDraft() === terminalStored()
+              ? "Saved. Takes effect the next time you open a terminal."
+              : "Unsaved. Press Enter or Save terminal."}
+          </p>
+        </form>
 
         <hr class="settings-overlay__divider" />
 

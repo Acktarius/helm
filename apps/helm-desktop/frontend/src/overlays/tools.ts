@@ -1,19 +1,12 @@
 /**
  * Pure logic for the Tools section of the Config UI (task 6.1): the external
  * editor command, per-extension editor rules, editor auto-detection/validation,
- * and the viewer's default mode.
+ * the external terminal, the command dock shell, and the viewer's settings.
  *
- * Both go through `./setting-controls.ts` — the dispatch → re-query write
+ * These go through `./setting-controls.ts` — the dispatch → re-query write
  * path and the two control state machines every settings control in this
  * shell shares. See that file's header for the rule they exist to enforce:
  * the value shown is always the value the store actually holds.
- *
- * # Why these two live together
- *
- * `tools.editor` and `viewer.default_mode` are the two settings about *what
- * opens a file* — the external editor Helm hands a file to, and the mode the
- * built-in viewer starts in. `[panel]` and `[safety]` are about how the
- * browser itself behaves and are the General section's (`./general.ts`).
  */
 import { query } from "../api";
 import type {
@@ -59,6 +52,7 @@ export const VIEWER_MODE_OPTIONS: readonly SettingChoiceOption<ViewerDefaultMode
 /** The Tools section's settings, as the store holds them. */
 export interface ToolsSettings {
   editor: string;
+  terminal: string;
   shell: string;
   editorRules: EditorRuleSnapshot[];
   openCreatedFileInEditor: boolean;
@@ -71,6 +65,7 @@ export interface ToolsSettings {
 export function toolsSettingsFrom(snapshot: SettingsSnapshot): ToolsSettings {
   return {
     editor: snapshot.tools.editor,
+    terminal: snapshot.tools.terminal ?? "",
     shell: snapshot.tools.shell ?? "",
     editorRules: snapshot.tools.editor_rules ?? [],
     openCreatedFileInEditor: snapshot.tools.open_created_file_in_editor ?? false,

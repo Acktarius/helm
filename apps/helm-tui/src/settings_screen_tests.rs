@@ -620,6 +620,72 @@ fn settings_7_2_editor_owns_keys_and_rejects_a_shell_command() {
 }
 
 #[test]
+fn settings_external_terminal_saves_path_and_restores_automatic() {
+    let root = fixture();
+    let mut app = open_with_source(root.path(), "version = 1\n");
+    open_settings(&mut app);
+    for code in [
+        KeyCode::Right,
+        KeyCode::Right,
+        KeyCode::Down,
+        KeyCode::Down,
+        KeyCode::Down,
+    ] {
+        app.handle_key(key(code));
+    }
+    let automatic = render_screen(&mut app, 100, 24);
+    assert!(
+        automatic.contains("> External terminal  (automatic)"),
+        "{automatic}"
+    );
+
+    let program = if cfg!(windows) {
+        r"C:\Terminal Tools\terminal.exe"
+    } else {
+        "/opt/Terminal Tools/terminal"
+    };
+    for ch in program.chars() {
+        let modifiers = if ch.is_ascii_uppercase() {
+            KeyModifiers::SHIFT
+        } else {
+            KeyModifiers::NONE
+        };
+        app.handle_key(KeyEvent::new(KeyCode::Char(ch), modifiers));
+    }
+    assert_eq!(load_settings(&app).tools.terminal, None);
+
+    let store = SettingsStore::at(settings_path(&app));
+    let mut external = store.load().expect("external load");
+    external.tools.editor = "external-editor".into();
+    external.tools.shell = Some("external-shell".into());
+    store.save(&external).expect("external save");
+
+    app.handle_key(ctrl('s'));
+    let stored = load_settings(&app);
+    assert_eq!(stored.tools.terminal.as_deref(), Some(program));
+    assert_eq!(stored.tools.editor, external.tools.editor);
+    assert_eq!(stored.tools.shell, external.tools.shell);
+    let saved = render_screen(&mut app, 100, 24);
+    assert!(
+        saved.contains(&format!("> External terminal  {program}")),
+        "{saved}"
+    );
+    assert!(saved.contains("Saved"), "{saved}");
+
+    for _ in program.chars() {
+        app.handle_key(key(KeyCode::Backspace));
+    }
+    app.handle_key(ctrl('s'));
+    assert_eq!(load_settings(&app).tools.terminal, None);
+    let cleared = render_screen(&mut app, 100, 24);
+    assert!(
+        cleared.contains("> External terminal  (automatic)"),
+        "{cleared}"
+    );
+    assert!(cleared.contains("Saved"), "{cleared}");
+}
+
+#[test]
 fn settings_7_2_capture_does_not_run_the_chord_and_escape_cancels() {
     let root = fixture();
     let mut app = open_with_source(root.path(), "version = 1\n");
