@@ -1,0 +1,221 @@
+use super::*;
+use helm_api::*;
+use std::fs;
+
+#[test]
+fn config_defaults_dormant_and_builtin_lifetimes() {
+    let dir = tempfile::tempdir().unwrap();
+    let effective = Documents::load(dir.path())
+        .unwrap()
+        .validate(dir.path())
+        .unwrap();
+    assert!(effective.roots.is_empty());
+    assert_eq!(effective.kinds["tmp"], Some(1));
+    assert_eq!(effective.kinds["scratch"], Some(7));
+    assert_eq!(effective.kinds["worktree"], Some(14));
+    assert_eq!(effective.kinds["evidence"], Some(30));
+    assert_eq!(effective.kinds["cache"], None);
+    fs::write(
+        dir.path().join(PORTABLE),
+        "version = 1\n[[root]]\nid='remote'\nmode='observe'\n",
+    )
+    .unwrap();
+    let report = ManagedStore::at(dir.path())
+        .report(ManagedReportQuery { root: None })
+        .unwrap();
+    assert!(report.roots[0].dormant);
+    assert!(report.roots[0].folders.is_empty());
+}
+
+#[test]
+fn config_fails_closed_with_fix_and_file_name() {
+    let dir = tempfile::tempdir().unwrap();
+    for (contents, expected) in [
+        ("version=1\nprofiles=[]", "profiles"),
+        ("version=4", "version 4"),
+        ("version = [", "configuration"),
+        ("[policy]\nmax_retain_days=90", "version"),
+        (
+            "version=1\n[policy]\nmax_retain_days='forever'",
+            "max_retain_days",
+        ),
+    ] {
+        fs::write(dir.path().join(PORTABLE), contents).unwrap();
+        let error = Documents::load(dir.path()).unwrap_err().to_string();
+        assert!(error.contains(PORTABLE), "{error}");
+        assert!(error.contains(expected), "{error}");
+        assert!(error.contains("Fix"), "{error}");
+    }
+}
+
+#[test]
+fn config_rejects_volume_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().ancestors().last().unwrap();
+    let error = ManagedStore::at(dir.path())
+        .edit_config(
+            ManagedConfigEdit::AddRoot {
+                id: "volume".into(),
+                mode: ManagedRootMode::Observe,
+                path: Some(path.display().to_string()),
+            },
+            true,
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("volume root") && error.contains(LOCAL),
+        "{error}"
+    );
+}
+
+#[test]
+fn lease_rejects_invalid_json_and_preserves_extension_data() {
+    use serde_json::json;
+    let valid = json!({"schema":"helm.lease/v1","kind":"tmp","producer":"runner","created":"2026-12-03T08:00:00Z","extension":{"x":[1,2]}});
+    let parse = |value: &serde_json::Value| lease::Lease::parse(value.to_string().as_bytes());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&parse(&valid).unwrap().encode().unwrap())
+            .unwrap(),
+        valid
+    );
+    let large_extension = br#"{"schema":"helm.lease/v1","kind":"tmp","producer":"runner","created":"2026-12-03T08:00:00Z","extension":123456789012345678901234567890}"#;
+    let reencoded = lease::Lease::parse(large_extension)
+        .unwrap()
+        .encode()
+        .unwrap();
+    assert!(std::str::from_utf8(&reencoded)
+        .unwrap()
+        .contains("123456789012345678901234567890"));
+    for (key, value, reason) in [
+        ("schema", json!("helm.lease/v2"), "unsupported-version"),
+        ("pin", json!("yes"), "pin"),
+        ("path", json!(null), "path"),
+        ("created", json!("yesterday"), "created"),
+        ("producer", json!(false), "producer"),
+    ] {
+        let mut invalid = valid.clone();
+        invalid[key] = value;
+        assert!(parse(&invalid).unwrap_err().to_string().contains(reason));
+    }
+    for key in ["schema", "kind", "producer", "created"] {
+        let mut missing = valid.clone();
+        missing.as_object_mut().unwrap().remove(key);
+        assert!(parse(&missing).unwrap_err().to_string().contains(key));
+    }
+    assert!(lease::Lease::parse(&vec![b' '; 16 * 1024 + 1])
+        .unwrap_err()
+        .to_string()
+        .contains("16 KiB"));
+    for input in [
+        br#"{"kind":"tmp","kind":"cache"}"#.as_slice(),
+        br#"{"future":{"id":1,"id":2}}"#,
+    ] {
+        assert!(lease::Lease::parse(input)
+            .unwrap_err()
+            .to_string()
+            .contains("duplicate key"));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn lease_link_is_never_followed() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("outside.json");
+    fs::write(&target, b"target should never be read").unwrap();
+    let link = dir.path().join(lease::FILE_NAME);
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    assert!(lease::read_disk(&link)
+        .unwrap_err()
+        .to_string()
+        .contains("link refused"));
+}
+
+#[test]
+fn report_classifies_fake_folders_and_counts_scan_work() {
+    use chrono::DateTime;
+    use helm_testkit::FakeVfs;
+    use helm_vfs::VPath;
+    let path = Path::new(if cfg!(windows) {
+        r"C:\managed"
+    } else {
+        "/managed"
+    });
+    let root = config::EffectiveRoot {
+        id: "scratch".into(),
+        mode: ManagedRootMode::Observe,
+        path: Some(path.into()),
+    };
+    let mut documents = Documents::default();
+    documents.portable.pin.push(config::Pin {
+        path: path.join("a"),
+        identity: None,
+    });
+    let config = documents.validate(Path::new("/settings")).unwrap();
+    let lease = |extra: &str| {
+        format!(
+            r#"{{"schema":"helm.lease/v1","kind":"tmp","producer":"runner","created":"2026-12-03T08:00:00Z"{extra}}}"#,
+        )
+    };
+    let a_path = serde_json::to_string(&path.join("a")).unwrap();
+    let c_path = serde_json::to_string(&path.join("c")).unwrap();
+    let fake = FakeVfs::builder()
+        .dir("/a")
+        .file_with_content("/a/.helm-lease.json", lease(r#","retainUntil":"2028-01-01T00:00:00Z""#))
+        .dir("/b")
+        .file_with_content("/b/.helm-lease.json", lease(&format!(r#","path":{a_path}"#)))
+        .file("/b/.keep", 0)
+        .dir("/c")
+        .file_with_content("/c/.helm-lease.json", lease(&format!(r#","pin":true,"path":{c_path}"#)))
+        .dir("/d")
+        .dir("/e")
+        .file_with_content("/e/.helm-lease.json", lease(r#","retainUntil":"2028-01-01T00:00:00Z""#))
+        .dir("/f")
+        .file_with_content("/f/.helm-lease.json", lease(r#","retainUntil":"2026-12-03T08:01:00Z""#))
+        .dir("/g")
+        .file_with_content("/g/.helm-lease.json", br#"{"schema":"helm.lease/v2","kind":"tmp","producer":"runner","created":"2026-12-03T08:00:00Z"}"#.to_vec())
+        .dir("/h")
+        .file_with_content("/h/.helm-lease.json", br#"{"schema":"helm.lease/v1","kind":"cache","producer":"runner","created":"2026-12-03T08:00:00Z","retainUntil":"2026-12-04T08:00:00Z"}"#.to_vec())
+        .dir("/i")
+        .symlink("/i/.helm-lease.json", Some(helm_vfs::TargetKind::File))
+        .build();
+    let mut budget = 1;
+    let report = report::scan_root(
+        &fake,
+        &VPath::root(),
+        &root,
+        &documents,
+        &config,
+        DateTime::from_timestamp(1_800_000_000, 0).unwrap(),
+        &mut budget,
+    );
+    let [a, b, c, d, e, f, g, h, i] = report.folders.as_slice() else {
+        panic!("nine folders")
+    };
+    assert_eq!(budget, 0);
+    assert!(matches!(a.size, ManagedSize::Known { bytes } if bytes > 0));
+    assert_eq!(a.state, ManagedLeaseState::Unbound);
+    assert_eq!(a.kind.as_deref(), Some("tmp"));
+    assert_eq!(a.pins, [ManagedPin::User]);
+    assert!(a.retain_until.is_none());
+    assert!(a.reasons.iter().any(|reason| reason.contains("clamped")));
+    assert_eq!(b.size, ManagedSize::Pending);
+    assert_eq!(b.state, ManagedLeaseState::PathMismatch);
+    assert_eq!(b.pins, [ManagedPin::KeepFile]);
+    assert_eq!(c.pins, [ManagedPin::Producer]);
+    assert_eq!(d.state, ManagedLeaseState::Unclassified);
+    assert!(d.retain_until.is_none());
+    assert_eq!(e.retain_until.as_deref(), Some("2027-03-03T08:00:00+00:00"));
+    assert!(e.reasons.iter().any(|reason| reason.contains("clamped")));
+    assert_eq!(f.retain_until.as_deref(), Some("2026-12-04T08:00:00+00:00"));
+    assert_eq!(g.state, ManagedLeaseState::Invalid);
+    assert!(g
+        .reasons
+        .iter()
+        .any(|reason| reason.contains("unsupported-version")));
+    assert_eq!(h.kind.as_deref(), Some("cache"));
+    assert!(h.retain_until.is_none());
+    assert_eq!(i.state, ManagedLeaseState::Invalid);
+    assert!(i.reasons.iter().any(|reason| reason.contains("link")));
+}

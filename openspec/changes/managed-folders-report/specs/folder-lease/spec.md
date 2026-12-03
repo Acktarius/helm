@@ -25,12 +25,17 @@ Helm SHALL ignore and preserve unknown fields. A newer schema version, duplicate
 
 ### Requirement: A lease is bound to its location
 
-A lease SHALL count only in a direct child of a managed root and only when its recorded path matches that location. Reading a lease SHALL NOT follow links.
+A lease SHALL be read only in a direct child of a managed root. Reading a lease SHALL NOT follow links. When present, the recorded path SHALL match the folder's canonical path, using the filesystem's case sensitivity. A lease without a path SHALL supply classification and effective retention and SHALL be reported as unbound. Helm SHALL write the canonical path on creation and explicit adoption. Explicit adoption MAY bind an unbound or mismatched lease and SHALL preserve its unknown fields.
 
 #### Scenario: Copied folder
 
 - **WHEN** a folder with a lease is copied to another location in the root
 - **THEN** the copy is reported with a path-mismatch reason
+
+#### Scenario: Lease without a path
+
+- **WHEN** a direct child has a valid lease with no recorded path
+- **THEN** Helm reports its kind and effective retention with an unbound note explaining that Helm cannot tell whether the folder was copied
 
 ### Requirement: Retention is clamped
 

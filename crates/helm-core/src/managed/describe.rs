@@ -1,0 +1,101 @@
+use serde::Serialize;
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingDescription {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub description: &'static str,
+    pub allowed_values: &'static str,
+    pub default: &'static str,
+    pub risk_note: Option<&'static str>,
+}
+
+pub fn settings() -> Vec<SettingDescription> {
+    [
+        (
+            "version",
+            "Configuration format",
+            "Tells Helm how to read each settings file.",
+            "1",
+            "1",
+            None,
+        ),
+        (
+            "policy.max_retain_days",
+            "Maximum days to keep",
+            "Limits how far a folder note can extend its type’s keep date.",
+            "Positive whole days, at least as large as each type’s keep period",
+            "90 days",
+            None,
+        ),
+        (
+            "root.id",
+            "Managed location name",
+            "Gives a managed location the same name on each machine.",
+            "Unique name of 1–64 ASCII letters, numbers, hyphens or underscores",
+            "No managed locations",
+            None,
+        ),
+        (
+            "root.mode",
+            "Use of this location",
+            "Controls whether Helm watches existing folders or also creates folders here.",
+            "observe (watch existing folders), allocate (create folders here)",
+            "Choose when adding a location",
+            None,
+        ),
+        (
+            "paths.<id>",
+            "Folder on this machine",
+            "Sets which folder Helm uses for a managed location on this machine.",
+            "Absolute path to an existing folder outside other managed locations, or unset",
+            "Unset",
+            None,
+        ),
+        (
+            "kind.id",
+            "Folder type name",
+            "Names a type of folder with its own keep period.",
+            "Unique name of 1–64 ASCII letters, numbers, hyphens or underscores",
+            "tmp, scratch, worktree, evidence and cache",
+            None,
+        ),
+        (
+            "kind.retain_days",
+            "Days to keep this type",
+            "Sets how long a folder of this type is kept from the date in its folder note.",
+            "Whole days up to the policy limit, or none for cache",
+            "Temporary 1, Scratch 7, Worktree 14, Evidence 30, Cache has no expiry",
+            None,
+        ),
+        (
+            "pin.path",
+            "Folder to keep forever",
+            "Keeps a folder protected until you unpin it.",
+            "Absolute path of a folder directly inside a managed location",
+            "No pinned folders",
+            Some("Unpinning removes this protection."),
+        ),
+        (
+            "pin.identity",
+            "Pinned folder identity",
+            "Checks that a pin still names the same folder if something takes its place.",
+            "Assigned by Helm where the filesystem provides it",
+            "Set automatically when available",
+            None,
+        ),
+    ]
+    .into_iter()
+    .map(
+        |(id, label, description, allowed_values, default, risk_note)| SettingDescription {
+            id,
+            label,
+            description,
+            allowed_values,
+            default,
+            risk_note,
+        },
+    )
+    .collect()
+}

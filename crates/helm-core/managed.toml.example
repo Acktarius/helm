@@ -1,0 +1,23 @@
+# Copy to Helm's data directory as managed.toml, or configure through helm-cli.
+version = 1
+
+[policy]
+# Maximum days a lease can request. Keep this at least as high as each type.
+max_retain_days = 90
+
+# No folders are enrolled by default. Choose a stable id and either
+# "observe" (watch existing folders) or "allocate" (create folders here).
+# [[root]]
+# id = "scratch"
+# mode = "allocate"
+
+# Built-in lifetimes in days are tmp=1, scratch=7, worktree=14, evidence=30.
+# Cache has no age-based expiry. Add a type or override one of those defaults.
+# [[kind]]
+# id = "bench"
+# retain_days = 3
+
+# Manage pins with helm-cli managed pin/unpin. A pin has an absolute
+# canonical path and an optional identity recorded by Helm.
+# [[pin]]
+# path = 'C:\Dev\run\folder-to-keep'

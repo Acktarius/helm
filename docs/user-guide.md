@@ -2103,6 +2103,22 @@ scriptable as `tools.open_created_file_in_editor`), **F3 Wrap**, and **Quick
 View Wrap** separately. The wrap values are scriptable as `viewer.wrap_f3` and
 `viewer.wrap_quick_view` through `helm-cli settings set`.
 
+## Managed folders
+
+Use `helm-cli managed` to track temporary folders, scratch work, worktrees,
+evidence and caches. Choose a folder you want Helm to watch and enroll it with
+`managed config add-root ID --path PATH --mode observe`. Choose `allocate` if
+you also want Helm to create folders there. Use `--dry-run --json` to preview a
+change. Helm starts with no enrolled locations.
+
+`managed new scratch --why "Parser repro"` creates a folder with a note that
+records why it exists and how long to keep it. `managed report` shows each
+direct child, its size or pending size, and what the folder note says. Existing
+folders have no keep date until a tool writes a note or you explicitly adopt
+them with `managed adopt PATH --kind scratch`. Use `managed pin PATH` to keep a
+folder forever, and `managed unpin PATH` to release the user pin. The report
+does not move or delete files. See [running Helm](running-helm.md#managed-folders).
+
 ## Honest limits (MVP)
 
 - Installers may be **unsigned** until signing secrets are configured ([packaging.md](packaging.md)).

@@ -22,6 +22,60 @@ use crate::workspace::TaggedEvent;
 /// Fixed concurrency bound for background space-usage scans (`design.md` §3).
 pub(crate) const WORKERS: usize = 2;
 
+fn list_for_usage(
+    provider: &dyn VfsProvider,
+    path: &VPath,
+) -> helm_vfs::Result<helm_vfs::ListingStream> {
+    provider.list(
+        path,
+        ListOptions {
+            max_workers: Some(0),
+        },
+    )
+}
+
+fn on_scan_volume(metadata: &helm_vfs::Metadata, check: bool, volume: Option<u64>) -> bool {
+    !check
+        || matches!((volume, metadata.object_identity), (Some(expected), Some(actual)) if expected == actual.0[0])
+}
+
+/// One-shot scan for consumers that need a size without retaining a workspace
+/// tree. Every stream entry costs one unit shared across the report. An
+/// incomplete traversal cannot supply an exact size.
+pub(crate) fn bounded_folder_bytes(
+    provider: &dyn VfsProvider,
+    path: &VPath,
+    budget: &mut usize,
+    check_volume: bool,
+    volume: Option<u64>,
+) -> Option<u64> {
+    if *budget == 0 {
+        return None;
+    }
+    let mut pending = vec![path.clone()];
+    let mut bytes = 0u64;
+    while let Some(path) = pending.pop() {
+        let metadata = provider.metadata_no_follow(&path).ok()?;
+        if !metadata.is_dir() || !on_scan_volume(&metadata, check_volume, volume) {
+            return None;
+        }
+        for entry in list_for_usage(provider, &path).ok()? {
+            *budget = budget.checked_sub(1)?;
+            let entry = entry.ok()?;
+            match entry.metadata.file_type {
+                FileType::File => bytes = bytes.checked_add(entry.metadata.size)?,
+                FileType::Dir if on_scan_volume(&entry.metadata, check_volume, volume) => {
+                    let mut child = path.clone();
+                    child.push(entry.name);
+                    pending.push(child);
+                }
+                FileType::Dir | FileType::Symlink { .. } => {}
+            }
+        }
+    }
+    Some(bytes)
+}
+
 /// Minimum interval between non-final progress flushes (at most 4 per second).
 pub(crate) const FLUSH_INTERVAL: Duration = Duration::from_millis(250);
 
@@ -1092,12 +1146,7 @@ impl UsageScan {
         if self.is_aborted_for(dir_id, generation) {
             return None;
         }
-        let stream = match self.provider.list(
-            provider_path,
-            ListOptions {
-                max_workers: Some(0),
-            },
-        ) {
+        let stream = match list_for_usage(self.provider.as_ref(), provider_path) {
             Ok(s) => s,
             Err(_) => {
                 if self.is_aborted_for(dir_id, generation) {
@@ -1133,12 +1182,8 @@ impl UsageScan {
                     }
                 }
                 FileType::Dir => {
-                    let same_volume = if self.check_cross_volume {
-                        let child_dev = entry.metadata.object_identity.map(|id| id.0[0]);
-                        matches!((root_dev, child_dev), (Some(r), Some(c)) if r == c)
-                    } else {
-                        true
-                    };
+                    let same_volume =
+                        on_scan_volume(&entry.metadata, self.check_cross_volume, root_dev);
                     if same_volume {
                         child_dirs.push(entry.name);
                     } else {

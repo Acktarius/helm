@@ -73,10 +73,26 @@ The full list of fields, values and defaults is in [running-helm.md](running-hel
 - `safety.confirm_trash` cannot be set from the CLI yet; ask the person to use
   Settings → General.
 
-## Managed folders (planned)
+## Managed folders
 
-When the [managed folders](managed-folders-plan.md) feature ships, use
-`helm-cli managed config …` to add or change managed locations, types and tools, always
-with `--dry-run` first, and `helm-cli managed describe --json` to read what each setting
-means. Leave automatic cleanup, scheduling and permanent deletion off unless the person
-explicitly asks for them after you have explained what they do.
+Read the current settings with `helm-cli managed config show --json` and the
+setting descriptions with `helm-cli managed describe --json`. Helm keeps
+portable settings in `managed.toml` and paths for this machine in
+`managed.local.toml`. A location without a path is inactive on this machine.
+
+Preview a write with `--dry-run --json`, then confirm and apply it. Run
+`managed config validate --json` and `managed report --json` to verify the
+result. Pass `--config-dir PATH` to use an isolated configuration.
+
+| The person says | Do |
+| --- | --- |
+| “Watch this location” | `managed config add-root ID --path PATH --mode observe` |
+| “Create scratch folders here” | Add the location with `--mode allocate`, or use `managed config set root.ID.mode allocate` |
+| “Leave the location available on my other machines” | `managed config set paths.ID unset` |
+| “Stop managing this location” | `managed config remove-root ID` |
+| “Keep benchmark folders for three days” | `managed config add-kind bench --retain-days 3` |
+| “Reset the Scratch lifetime” | `managed config remove-kind scratch` removes its override |
+| “Keep this folder forever” | `managed pin PATH`, reversed with `managed unpin PATH` |
+
+Use `managed config set policy.max_retain_days DAYS` to change the upper limit.
+Each type's keep period must fit within that limit. See [running Helm](running-helm.md#managed-folders).

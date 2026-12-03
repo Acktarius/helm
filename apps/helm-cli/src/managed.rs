@@ -1,0 +1,282 @@
+use std::path::PathBuf;
+
+use clap::{Args, Subcommand, ValueEnum};
+use helm_api::{ManagedConfigEdit, ManagedFolderCommand, ManagedReportQuery, ManagedRootMode};
+use helm_core::managed::{self, ManagedStore};
+
+use crate::CliError;
+
+/// Show and create temporary, scratch and other folders in chosen locations.
+#[derive(Args, Debug)]
+pub struct ManagedArgs {
+    /// Directory holding managed.toml and managed.local.toml.
+    #[arg(long, global = true)]
+    config_dir: Option<PathBuf>,
+    /// Print JSON output.
+    #[arg(long, global = true)]
+    json: bool,
+    #[command(subcommand)]
+    command: ManagedAction,
+}
+
+#[derive(Subcommand, Debug)]
+enum ManagedAction {
+    /// Show folders, their size, and how long to keep them.
+    Report {
+        #[arg(long)]
+        root: Option<String>,
+    },
+    /// Create a folder and write its folder note.
+    New {
+        kind: String,
+        #[arg(long)]
+        why: String,
+        #[arg(long)]
+        root: Option<String>,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Keep a folder forever.
+    Pin {
+        path: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Remove a folder's user pin.
+    Unpin {
+        path: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Write or update a folder note for an existing folder.
+    Adopt {
+        path: String,
+        #[arg(long)]
+        kind: String,
+        #[arg(long)]
+        why: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Show, check or change managed folder settings.
+    Config {
+        #[command(subcommand)]
+        action: ConfigAction,
+    },
+    /// Explain each setting and its allowed values.
+    Describe,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum Mode {
+    Observe,
+    Allocate,
+}
+
+impl From<Mode> for ManagedRootMode {
+    fn from(mode: Mode) -> Self {
+        match mode {
+            Mode::Observe => Self::Observe,
+            Mode::Allocate => Self::Allocate,
+        }
+    }
+}
+
+#[derive(Subcommand, Debug)]
+enum ConfigAction {
+    /// Show saved and effective settings.
+    Show,
+    /// Check that the settings files can be used.
+    Validate,
+    /// Add a managed location. Omit the path to leave it inactive on this machine.
+    AddRoot {
+        id: String,
+        #[arg(long)]
+        path: Option<String>,
+        #[arg(long, value_enum)]
+        mode: Mode,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Remove a managed location from the report.
+    RemoveRoot {
+        id: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Change a setting. Use describe to see the setting IDs.
+    Set {
+        setting: String,
+        value: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Add a folder type or set a lifetime for a built-in type.
+    AddKind {
+        id: String,
+        #[arg(long)]
+        retain_days: Option<u32>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Remove a custom type or reset a built-in type to its default.
+    RemoveKind {
+        id: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+pub fn run(args: ManagedArgs) -> Result<(), CliError> {
+    let store = match args.config_dir {
+        Some(dir) => ManagedStore::at(dir),
+        None => ManagedStore::open_default().map_err(fail)?,
+    };
+    let (command, dry_run) = match args.command {
+        ManagedAction::Report { root } => {
+            let report = store.report(ManagedReportQuery { root }).map_err(fail)?;
+            if args.json {
+                return print_json(serde_json::to_value(report));
+            }
+            if report.roots.is_empty() {
+                println!("No managed locations. Add one with helm-cli managed config add-root.");
+            }
+            for root in report.roots {
+                println!(
+                    "{}  {}",
+                    crate::escape_cli_controls(&root.id),
+                    root.path.as_deref().map_or_else(
+                        || "Inactive on this machine".into(),
+                        crate::escape_cli_controls
+                    )
+                );
+                for reason in root.reasons {
+                    println!("  {}", crate::escape_cli_controls(&reason));
+                }
+                for folder in root.folders {
+                    let size = match folder.size {
+                        helm_api::ManagedSize::Known { bytes } => format!("{bytes} bytes"),
+                        helm_api::ManagedSize::Pending => "size pending".into(),
+                    };
+                    let pins = if folder.pins.is_empty() {
+                        ""
+                    } else {
+                        "  Pinned"
+                    };
+                    println!(
+                        "  {}  {size}  {}{pins}",
+                        crate::escape_cli_controls(&folder.path),
+                        folder.kind.as_deref().unwrap_or("Unclassified")
+                    );
+                    if let Some(age) = folder.age_seconds {
+                        println!("    Age {age} seconds");
+                    }
+                    if let Some(producer) = folder.producer {
+                        println!("    Created by {}", crate::escape_cli_controls(&producer));
+                    }
+                    if let Some(retention) = folder.retain_until {
+                        println!("    Keep until {retention}");
+                    }
+                    if let Some(reason) = folder.reason {
+                        println!("    {}", crate::escape_cli_controls(&reason));
+                    }
+                    for reason in folder.reasons {
+                        println!("    {}", crate::escape_cli_controls(&reason));
+                    }
+                }
+            }
+            return Ok(());
+        }
+        ManagedAction::Describe => return print_json(serde_json::to_value(managed::settings())),
+        ManagedAction::Config { action } => return config(&store, action, args.json),
+        ManagedAction::New {
+            kind,
+            why,
+            root,
+            name,
+            dry_run,
+        } => (
+            ManagedFolderCommand::New {
+                kind,
+                why,
+                root,
+                name,
+            },
+            dry_run,
+        ),
+        ManagedAction::Pin { path, dry_run } => (ManagedFolderCommand::Pin { path }, dry_run),
+        ManagedAction::Unpin { path, dry_run } => (ManagedFolderCommand::Unpin { path }, dry_run),
+        ManagedAction::Adopt {
+            path,
+            kind,
+            why,
+            dry_run,
+        } => (ManagedFolderCommand::Adopt { path, kind, why }, dry_run),
+    };
+    let action = store.command(command, dry_run).map_err(fail)?;
+    let value = serde_json::to_value(action).map_err(fail)?;
+    if !args.json && !dry_run {
+        if let Some(path) = value.get("path").and_then(serde_json::Value::as_str) {
+            println!("{path}");
+            return Ok(());
+        }
+    }
+    print_json(Ok(value))
+}
+
+fn config(store: &ManagedStore, action: ConfigAction, json: bool) -> Result<(), CliError> {
+    let (edit, dry_run) = match action {
+        ConfigAction::Show => {
+            return print_json(serde_json::to_value(store.config().map_err(fail)?))
+        }
+        ConfigAction::Validate => {
+            store.config().map_err(fail)?;
+            if json {
+                println!("{{\"valid\":true}}");
+            } else {
+                println!("Managed folder settings are valid.");
+            }
+            return Ok(());
+        }
+        ConfigAction::AddRoot {
+            id,
+            path,
+            mode,
+            dry_run,
+        } => (
+            ManagedConfigEdit::AddRoot {
+                id,
+                path,
+                mode: mode.into(),
+            },
+            dry_run,
+        ),
+        ConfigAction::RemoveRoot { id, dry_run } => (ManagedConfigEdit::RemoveRoot { id }, dry_run),
+        ConfigAction::Set {
+            setting,
+            value,
+            dry_run,
+        } => (ManagedConfigEdit::Set { setting, value }, dry_run),
+        ConfigAction::AddKind {
+            id,
+            retain_days,
+            dry_run,
+        } => (ManagedConfigEdit::AddKind { id, retain_days }, dry_run),
+        ConfigAction::RemoveKind { id, dry_run } => (ManagedConfigEdit::RemoveKind { id }, dry_run),
+    };
+    print_json(serde_json::to_value(
+        store.edit_config(edit, dry_run).map_err(fail)?,
+    ))
+}
+
+fn print_json(value: Result<serde_json::Value, serde_json::Error>) -> Result<(), CliError> {
+    let value = value.map_err(fail)?;
+    println!("{}", serde_json::to_string_pretty(&value).map_err(fail)?);
+    Ok(())
+}
+
+fn fail(error: impl std::fmt::Display) -> CliError {
+    CliError::Msg(crate::escape_cli_controls(&error.to_string()))
+}

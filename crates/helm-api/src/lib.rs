@@ -562,6 +562,8 @@ pub use favorite_health::{
 pub use favorites_interchange::*;
 mod project_places;
 pub use project_places::*;
+mod managed;
+pub use managed::*;
 mod routes;
 mod viewer_preview;
 pub use catalogue::{
