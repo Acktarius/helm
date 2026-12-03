@@ -17,3 +17,7 @@ On Windows without Windows Terminal, both F9 and Command Dock handoff try to sta
 ## Impact
 
 Affects the platform launcher, workspace settings, desktop, TUI and CLI.
+
+## Decision record
+
+No ADR — non-architectural change. [ADR-0046](../../../../docs/adr/0046-terminal-launcher-platform-port.md) describes the existing launcher and the updated terminal preference order.

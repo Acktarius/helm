@@ -1,8 +1,10 @@
 # open-terminal Specification
 
 ## Purpose
-TBD - created by archiving change phase-6-dir-sizes-terminal. Update Purpose after archive.
+Define how Helm chooses an external terminal and opens it in the active pane's local working directory.
+
 ## Requirements
+
 ### Requirement: Open terminal in the active pane directory
 Helm SHALL provide a command `shell.open_terminal` that spawns a platform
 terminal or shell with its working directory set to the active pane's current
@@ -22,20 +24,27 @@ The spawn MUST NOT wait for the terminal process to exit.
   directing the operator to use a local Location
 
 ### Requirement: Terminal program resolution
-Helm SHALL resolve the terminal program from the `HELM_TERMINAL` environment
-variable when set to a non-empty value, otherwise a documented platform default.
-When no program can be resolved, the command SHALL fail with a typed
-not-configured error naming `HELM_TERMINAL`.
+Helm SHALL resolve the external terminal using a non-empty saved `tools.terminal` executable, then `HELM_TERMINAL`, then the platform default. Windows SHALL default to `cmd.exe` in a new console. Desktop Settings SHALL allow typing or browsing for an executable and clearing it to restore automatic selection. The next external launch SHALL use the saved value. The dock shell remains independently configurable.
+
+#### Scenario: Command Prompt on Windows
+- **WHEN** a Windows user presses F9 in a local pane with no override
+- **THEN** a Command Prompt opens in that folder even when Windows Terminal is absent
+
+#### Scenario: User selects a terminal
+- **WHEN** a user saves a terminal executable whose path includes spaces
+- **THEN** F9 and external dock handoff select that program on the next invocation
+
+#### Scenario: Clicking F9 follows the active pane
+- **WHEN** two panes show different local folders and the user clicks a pane followed by the F9 Terminal button
+- **THEN** the new terminal starts in that pane's current folder, including after switching to the other pane
 
 #### Scenario: HELM_TERMINAL overrides the default
-- **WHEN** `HELM_TERMINAL` is set to a non-empty program path and
-  `shell.open_terminal` runs on a local directory
-- **THEN** that program is the one launched
+- **WHEN** the saved terminal is empty or absent
+- **THEN** a non-empty `HELM_TERMINAL` takes precedence over the platform default
 
 #### Scenario: Missing terminal configuration is typed
-- **WHEN** neither `HELM_TERMINAL` nor a usable platform default is available
-- **THEN** the command fails with a not-configured error mentioning
-  `HELM_TERMINAL`
+- **WHEN** neither a preference, environment override nor platform default is available
+- **THEN** the command fails with a typed not-configured error naming `HELM_TERMINAL`
 
 ### Requirement: Injectable terminal launcher port
 `helm-platform` SHALL expose an injectable `TerminalLauncher` port used by
@@ -46,4 +55,3 @@ records `(program, cwd)` launches for tests without spawning a real terminal.
 - **WHEN** a Fake terminal launcher is injected and `shell.open_terminal`
   succeeds
 - **THEN** the Fake records the resolved program and the OS cwd used
-
