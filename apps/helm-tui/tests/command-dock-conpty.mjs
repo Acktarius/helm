@@ -275,10 +275,12 @@ async function main() {
       await sendLine("echo never-started");
       await runAttached();
       const launchError = "Shell launch failed";
-      const invalidExecutable = /os error (193|216)|Win32 application|not compatible with the version of Windows/i;
+      const invalidExecutable = /os error (193|216)\b/i;
       await waitFor("failed launch restored TUI and reported the error", (s) =>
         s.includes(launchError) && invalidExecutable.test(s) && s.includes("Esc  Pane") && s.includes("left-marker.txt"));
       await capture("restore");
+      const restored = await readFile(join(receiptPath, "failed-launch-restore.txt"), "utf8");
+      assert.match(restored, /Esc  Pane.*Shell launch failed: OS error (193|216): \S+/);
       send(esc);
       await waitFor("Esc returned to working panes", (s) => panesReady(s) && !s.includes(launchError));
       await focus();
@@ -286,9 +288,12 @@ async function main() {
       await waitFor("captured launch failure includes its OS reason", (s) =>
         s.includes("Failed to start") && invalidExecutable.test(s.replaceAll("\n", "")));
       await capture("captured-failure");
+      const failure = (await readFile(join(receiptPath, "failed-launch-captured-failure.txt"), "utf8")).replaceAll("\n", "");
+      assert.equal([...failure.matchAll(/check \[tools\] shell or HELM_SHELL/gi)].length, 1);
       send(esc);
       await waitFor("captured failure returns to panes", panesReady);
     });
+    assert.match(await readFile(join(receiptPath, "dock-attached-exit-3-return.txt"), "utf8"), /Last capture: Stopped/);
     const binary = resolve(exePath);
     const hash = createHash("sha256");
     for await (const chunk of createReadStream(binary)) hash.update(chunk);

@@ -18,10 +18,20 @@ pub struct ResolvedShell {
 }
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
-#[error("shell not found{}. Check [tools] shell or HELM_SHELL", .program.as_ref().map(|p| format!(": {}", p.display())).unwrap_or_default())]
+#[error("{}. Check [tools] shell or HELM_SHELL", self.diagnosis())]
 pub struct ShellNotFound {
     /// The missing override, if the user set one.
     pub program: Option<PathBuf>,
+}
+
+impl ShellNotFound {
+    /// The unavailable program, for callers that display advice separately.
+    pub fn diagnosis(&self) -> String {
+        self.program.as_ref().map_or_else(
+            || "shell not found".into(),
+            |program| format!("shell not found: {}", program.display()),
+        )
+    }
 }
 
 /// Resolve the configured shell, the HELM_SHELL override, or the native

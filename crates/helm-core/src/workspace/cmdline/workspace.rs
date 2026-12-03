@@ -640,7 +640,7 @@ impl Pump {
                 },
                 false,
             ),
-            Err(error) => (shell_failed(error), false),
+            Err(error) => (shell_failed(error.diagnosis()), false),
         };
         if let CmdlineRunState::Exited { code } = state {
             if let Some(ticket) = ticket {

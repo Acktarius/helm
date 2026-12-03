@@ -122,6 +122,49 @@ fn workspace_routes_archive_navigation_and_refuses_nonlocal_shell() {
 }
 
 #[test]
+fn workspace_shell_failure_keeps_one_corrective_action() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ws = history_workspace(dir.path());
+    ws.set_shell_runner(Arc::new(FakeShellRunner::new([
+        FakeShellRun::SpawnFailure("fixture OS launch failure".into()),
+    ])));
+    let id = run(&mut ws, "echo fixture");
+    let CmdlineRunState::FailedToStart { error } = terminal_state(&mut ws, id) else {
+        panic!("expected a shell launch failure");
+    };
+    assert_eq!(error.kind, ApiErrorKind::CmdlineShellStartFailed);
+    assert!(
+        error.reason.contains("fixture OS launch failure"),
+        "{error:?}"
+    );
+    assert!(!error.reason.contains("HELM_SHELL"), "{error:?}");
+    assert_eq!(
+        error.action.as_deref(),
+        Some("check [tools] shell or HELM_SHELL")
+    );
+}
+
+#[test]
+fn workspace_shell_failure_missing_program_keeps_one_corrective_action() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ws = history_workspace(dir.path());
+    let missing = "helm-fixture-shell-does-not-exist";
+    let settings = serde_json::from_value(serde_json::json!({
+        "UpdateSettings": { "shell": missing }
+    }))
+    .unwrap();
+    handle_command(&mut ws, &helm_core::build_registry().unwrap(), settings).unwrap();
+    let error = submit(&mut ws, "echo fixture").unwrap_err();
+    assert_eq!(error.kind, ApiErrorKind::CmdlineShellNotFound);
+    assert!(error.reason.contains(missing), "{error:?}");
+    assert!(!error.reason.contains("HELM_SHELL"), "{error:?}");
+    assert_eq!(
+        error.action.as_deref(),
+        Some("check [tools] shell or HELM_SHELL")
+    );
+}
+
+#[test]
 fn workspace_reports_output_and_exit_in_one_clock_interval() {
     let dir = tempfile::tempdir().unwrap();
     let mut mounts = MountTable::new();

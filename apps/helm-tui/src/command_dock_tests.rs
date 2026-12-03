@@ -131,6 +131,15 @@ fn command_dock_confirmation_is_disarmed_even_when_an_edit_is_reversed() {
         screen(&mut app).contains("Running"),
         "draw must use cached output until a run event"
     );
+    key(&mut app, KeyCode::Esc);
+    app.report_attached_status(Ok(("Attached command exited 3".into(), true)));
+    let rendered = screen(&mut app);
+    assert!(rendered.contains("Last capture: Stopped"), "{rendered}");
+    assert!(rendered.contains("Attached command exited 3"), "{rendered}");
+    focus(&mut app);
+    assert!(screen(&mut app).contains("F3  Output (Stopped)"));
+    key(&mut app, KeyCode::F(3));
+    assert!(screen(&mut app).contains("Command Output  |  Stopped"));
 }
 
 #[test]

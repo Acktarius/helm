@@ -31,10 +31,22 @@ pub fn run_attached(cwd: &Path, request: &TerminalCommand) -> Result<AttachedExi
             interrupted: ATTACHED_INTERRUPTED.load(Ordering::Relaxed),
         })
     };
-    run().map_err(|error| TerminalError::Spawn {
-        program: request.shell.program.display().to_string(),
-        cwd: cwd.display().to_string(),
-        reason: error.to_string(),
+    run().map_err(|error| {
+        let detail = error.to_string();
+        let reason = match error.raw_os_error() {
+            // Move the code before the OS text so it fits in the TUI footer.
+            Some(code) => {
+                let suffix = format!(" (os error {code})");
+                let detail = detail.strip_suffix(&suffix).unwrap_or(&detail);
+                format!("OS error {code}: {detail}")
+            }
+            None => detail,
+        };
+        TerminalError::Spawn {
+            program: request.shell.program.display().to_string(),
+            cwd: cwd.display().to_string(),
+            reason,
+        }
     })
 }
 

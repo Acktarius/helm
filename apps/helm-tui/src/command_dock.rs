@@ -815,7 +815,12 @@ impl App {
                 let mut chip = mode_chip(&state);
                 if !focused {
                     if let Some(run) = &state.current_run {
-                        chip.push_str(&format!(" | {}", run_label(&run.state)));
+                        let label = run_label(&run.state);
+                        if run.state == CmdlineRunState::Running {
+                            chip.push_str(&format!(" | {label}"));
+                        } else {
+                            chip.push_str(&format!(" | Last capture: {label}"));
+                        }
                     }
                 }
                 (native_folder(&state.folder_display, state.is_local), chip)
@@ -835,7 +840,8 @@ impl App {
             )
         };
         let width = usize::from(area.width);
-        let chip_width = presentation::width(&chip).min(width / 3);
+        let chip_width =
+            presentation::width(&chip).min(if focused { width / 3 } else { width / 2 });
         let prompt = clip_folder(&prompt, (width - chip_width) / 3);
         let prompt_width = presentation::width(&prompt);
         let editor_x = area.x.saturating_add((prompt_width + 2).min(width) as u16);

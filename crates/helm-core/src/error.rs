@@ -10,9 +10,9 @@ pub enum CoreError {
     CmdlineConfirmation { pattern: &'static str },
     #[error("The folder {path} has no local shell path")]
     CmdlineNoLocalFolder { path: String },
-    #[error(transparent)]
+    #[error("{}", .0.diagnosis())]
     CmdlineShellNotFound(#[from] helm_platform::shell::ShellNotFound),
-    #[error("Shell could not start or finish: {reason}. Check [tools] shell or HELM_SHELL.")]
+    #[error("Shell could not start or finish: {reason}")]
     CmdlineShellFailed { reason: String },
     #[error("Five commands are already running")]
     CmdlineTooManyRuns,

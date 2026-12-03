@@ -56,7 +56,7 @@ pub enum RunEvent {
 }
 
 #[derive(Debug, Error)]
-#[error("cannot start shell {shell:?} in {cwd:?}: {reason}. Check [tools] shell or HELM_SHELL")]
+#[error("{}. Check [tools] shell or HELM_SHELL", self.diagnosis())]
 pub struct ShellSpawnError {
     pub shell: PathBuf,
     pub cwd: PathBuf,
@@ -65,6 +65,14 @@ pub struct ShellSpawnError {
 }
 
 impl ShellSpawnError {
+    /// The launch context and OS reason, for callers that display advice separately.
+    pub fn diagnosis(&self) -> String {
+        format!(
+            "cannot start shell {:?} in {:?}: {}",
+            self.shell, self.cwd, self.reason
+        )
+    }
+
     fn new(shell: &Path, cwd: &Path, reason: io::Error) -> Self {
         Self {
             shell: shell.into(),
