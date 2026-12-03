@@ -4,11 +4,12 @@ use chrono::{DateTime, Days, SecondsFormat, Utc};
 use helm_api::{
     ManagedFolderReport, ManagedLeaseState, ManagedPin, ManagedRootReport, ManagedSize,
 };
-use helm_vfs::{FileType, ListOptions, TargetKind, VPath, VfsError, VfsProvider};
+use helm_vfs::{DirEntry, FileType, ListOptions, TargetKind, VPath, VfsError, VfsProvider};
 
 use super::actions::{lease_read_error, STAGING_PREFIX};
 use super::config::{canonical_folder, Config, Documents, EffectiveRoot};
 use super::lease::{self, Lease};
+use super::plan::LeaseProcess;
 
 pub(super) const SIZE_BUDGET: usize = 10_000;
 
@@ -35,42 +36,7 @@ pub(super) fn scan_root(
             .push("No folder is set for this managed location on this machine.".into());
         return report;
     };
-    let entries = match provider.list(
-        base,
-        ListOptions {
-            max_workers: Some(0),
-        },
-    ) {
-        Ok(entries) => entries,
-        Err(error) => {
-            report
-                .reasons
-                .push(format!("Could not list this managed location: {error}"));
-            return report;
-        }
-    };
-    let mut folders = Vec::new();
-    for entry in entries {
-        match entry {
-            Ok(entry)
-                if matches!(
-                    entry.metadata.file_type,
-                    FileType::Dir
-                        | FileType::Symlink {
-                            target: None | Some(TargetKind::Dir)
-                        }
-                ) =>
-            {
-                folders.push(entry);
-            }
-            Ok(_) => {}
-            Err(error) => report
-                .reasons
-                .push(format!("Could not read an entry: {error}")),
-        }
-    }
-    folders.sort_unstable_by(|a, b| a.name.as_os_str().cmp(b.name.as_os_str()));
-    for entry in folders {
+    for entry in root_entries(provider, base, &mut report.reasons) {
         let path = path.join(entry.name.as_os_str());
         let mut relative = base.clone();
         relative.push(entry.name);
@@ -100,6 +66,45 @@ pub(super) fn scan_root(
     report
 }
 
+pub(super) fn root_entries(
+    provider: &dyn VfsProvider,
+    base: &VPath,
+    reasons: &mut Vec<String>,
+) -> Vec<DirEntry> {
+    let entries = match provider.list(
+        base,
+        ListOptions {
+            max_workers: Some(0),
+        },
+    ) {
+        Ok(entries) => entries,
+        Err(error) => {
+            reasons.push(format!("Could not list this managed location: {error}"));
+            return Vec::new();
+        }
+    };
+    let mut folders = Vec::new();
+    for entry in entries {
+        match entry {
+            Ok(entry)
+                if matches!(
+                    entry.metadata.file_type,
+                    FileType::Dir
+                        | FileType::Symlink {
+                            target: None | Some(TargetKind::Dir)
+                        }
+                ) =>
+            {
+                folders.push(entry);
+            }
+            Ok(_) => {}
+            Err(error) => reasons.push(format!("Could not read an entry: {error}")),
+        }
+    }
+    folders.sort_unstable_by(|a, b| a.name.as_os_str().cmp(b.name.as_os_str()));
+    folders
+}
+
 pub(super) fn blank(path: &Path) -> ManagedFolderReport {
     ManagedFolderReport {
         path: path.display().to_string(),
@@ -123,6 +128,12 @@ pub(super) struct Inspection<'a> {
     pub documents: &'a Documents,
     pub config: &'a Config,
     pub now: DateTime<Utc>,
+}
+
+#[derive(Default)]
+pub(super) struct NoteFacts {
+    pub lease_process: Option<LeaseProcess>,
+    pub pin_error: Option<String>,
 }
 
 impl Inspection<'_> {
@@ -165,7 +176,46 @@ impl Inspection<'_> {
             Ok(bytes) => folder.size = ManagedSize::Known { bytes },
             Err(error) => folder.reasons.push(error.reason().into()),
         }
+        self.read_notes(relative, path, folder, real);
+    }
 
+    pub(super) fn inspect_notes(
+        &self,
+        relative: &VPath,
+        path: &Path,
+        folder: &mut ManagedFolderReport,
+    ) -> NoteFacts {
+        match self.provider.metadata_no_follow(relative) {
+            Ok(metadata) if metadata.is_dir() => self.read_notes(
+                relative,
+                path,
+                folder,
+                self.provider.to_os_path(relative).is_ok(),
+            ),
+            Ok(_) => {
+                folder.state = ManagedLeaseState::Link;
+                folder
+                    .reasons
+                    .push("Entry is no longer a folder reached without links.".into());
+                NoteFacts::default()
+            }
+            Err(error) => {
+                folder
+                    .reasons
+                    .push(format!("Could not inspect this folder. {error}"));
+                NoteFacts::default()
+            }
+        }
+    }
+
+    fn read_notes(
+        &self,
+        relative: &VPath,
+        path: &Path,
+        folder: &mut ManagedFolderReport,
+        real: bool,
+    ) -> NoteFacts {
+        let mut facts = NoteFacts::default();
         for pin in &self.documents.portable.pin {
             if path_matches(path, &pin.path, real) {
                 add_user_pin(folder, pin.identity.as_deref(), || {
@@ -178,13 +228,15 @@ impl Inspection<'_> {
         }
         let mut keep = relative.clone();
         keep.push(".keep".into());
-        if self
-            .provider
-            .metadata_no_follow(&keep)
-            .is_ok_and(|meta| matches!(meta.file_type, FileType::File))
-        {
-            folder.pins.push(ManagedPin::KeepFile);
-            folder.reasons.push("Pinned by a .keep file.".into());
+        match self.provider.metadata_no_follow(&keep) {
+            Ok(meta) if matches!(meta.file_type, FileType::File) => {
+                folder.pins.push(ManagedPin::KeepFile);
+                folder.reasons.push("Pinned by a .keep file.".into());
+            }
+            Ok(_) | Err(VfsError::NotFound { .. }) => {}
+            Err(error) => {
+                facts.pin_error = Some(format!("Could not check for a .keep file. {error}"))
+            }
         }
         let mut lease_path = relative.clone();
         lease_path.push(lease::FILE_NAME.into());
@@ -195,7 +247,7 @@ impl Inspection<'_> {
             Ok(bytes) => Lease::parse(&bytes),
             Err(VfsError::NotFound { .. }) => {
                 folder.reasons.push("Folder has no lease.".into());
-                return;
+                return facts;
             }
             Err(error) => Err(error.into()),
         };
@@ -206,7 +258,7 @@ impl Inspection<'_> {
                 folder
                     .reasons
                     .push(lease_read_error(&path.join(lease::FILE_NAME), &error).to_string());
-                return;
+                return facts;
             }
         };
         folder.state = match &lease.path {
@@ -222,7 +274,7 @@ impl Inspection<'_> {
                     .reasons
                     .push("path-mismatch: the lease names a different folder.".into());
                 folder.state = ManagedLeaseState::PathMismatch;
-                return;
+                return facts;
             }
         };
         if lease.pin {
@@ -231,6 +283,10 @@ impl Inspection<'_> {
                 .reasons
                 .push("Pinned by the producer in the folder note.".into());
         }
+        facts.lease_process = lease
+            .pid
+            .zip(lease.pid_started)
+            .map(|(pid, started)| LeaseProcess { pid, started });
         folder.producer = Some(lease.producer);
         folder.session = lease.session;
         folder.ended = lease
@@ -244,7 +300,7 @@ impl Inspection<'_> {
             folder
                 .reasons
                 .push(format!("{} names an unknown type {:?}. Fix: run helm-cli managed config show and adopt this folder with a configured type.", lease::FILE_NAME, lease.kind));
-            return;
+            return facts;
         };
         folder.kind = Some(lease.kind);
         folder.retain_until = match default {
@@ -281,6 +337,7 @@ impl Inspection<'_> {
                 None
             }
         };
+        facts
     }
 
     fn age_seconds(&self, created: DateTime<Utc>) -> u64 {

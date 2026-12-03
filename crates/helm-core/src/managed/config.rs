@@ -47,6 +47,7 @@ impl Default for Documents {
             local: Local {
                 version: VERSION,
                 paths: BTreeMap::new(),
+                policy: LocalPolicy::default(),
             },
         }
     }
@@ -93,19 +94,37 @@ pub struct Local {
     version: u32,
     #[serde(default)]
     pub paths: BTreeMap<String, PathBuf>,
+    #[serde(default, skip_serializing_if = "LocalPolicy::is_empty")]
+    pub policy: LocalPolicy,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct Policy {
     pub max_retain_days: u32,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub never_touch: Vec<String>,
 }
 
 impl Default for Policy {
     fn default() -> Self {
         Self {
             max_retain_days: DEFAULT_MAX_DAYS,
+            never_touch: Vec::new(),
         }
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct LocalPolicy {
+    #[serde(default)]
+    pub never_touch: Vec<String>,
+}
+
+impl LocalPolicy {
+    fn is_empty(&self) -> bool {
+        self.never_touch.is_empty()
     }
 }
 
@@ -145,6 +164,7 @@ pub struct Config {
     pub roots: Vec<EffectiveRoot>,
     pub kinds: BTreeMap<String, Option<u32>>,
     pub max_retain_days: u32,
+    pub never_touch: Vec<String>,
     pub profiles: Vec<String>,
     pub sessions: SessionRoots,
     #[serde(skip)]
@@ -196,6 +216,19 @@ impl Documents {
                 "retention limit is zero",
                 "enter a positive whole number of days",
             ));
+        }
+        let mut never_touch = Vec::new();
+        let mut seen = BTreeSet::new();
+        for (file, patterns) in [
+            (&portable, &self.portable.policy.never_touch),
+            (&local, &self.local.policy.never_touch),
+        ] {
+            for pattern in patterns {
+                validate_never_touch(file, pattern)?;
+                if seen.insert(pattern.to_lowercase()) {
+                    never_touch.push(pattern.clone());
+                }
+            }
         }
         let mut kinds: BTreeMap<_, _> = BUILTIN
             .into_iter()
@@ -326,6 +359,7 @@ impl Documents {
             roots,
             kinds,
             max_retain_days: max_days,
+            never_touch,
             profiles: self.portable.profiles.clone(),
             sessions: self.portable.sessions.clone(),
             profile_catalog,
@@ -463,6 +497,18 @@ impl Documents {
         }
         Ok(())
     }
+}
+
+pub(super) fn validate_never_touch(file: &Path, pattern: &str) -> Result<(), ManagedError> {
+    if pattern.trim().is_empty() || pattern.contains(['/', '\\']) {
+        return Err(invalid(
+            file,
+            "policy.never_touch",
+            format!("invalid folder name pattern {pattern:?}"),
+            "enter a nonblank folder name pattern without path separators",
+        ));
+    }
+    Ok(())
 }
 
 // Pins live in the portable file. A path from another operating system

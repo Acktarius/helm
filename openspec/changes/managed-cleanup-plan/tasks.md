@@ -1,7 +1,7 @@
 ## 1. Planner
 
-- [ ] 1.1 Test verdicts on `FakeVfs` with the stepped clock: expiry, missing and invalid leases, cache kind, pins, `never_touch`; count evaluations.
-- [ ] 1.2 Implement the planner and plan file with identities, config revision and expiry.
+- [x] 1.1 Test verdicts on `FakeVfs` with the stepped clock: expiry, missing and invalid leases, cache kind, pins, `never_touch`; count evaluations.
+- [x] 1.2 Implement the planner and plan file with identities, config revision and expiry.
 
 ## 2. Probes
 

@@ -5,9 +5,12 @@ use helm_api::{
     ManagedConfigEdit, ManagedFolderCommand, ManagedReportQuery, ManagedRootMode,
     ManagedSessionShell,
 };
-use helm_core::managed::{self, ManagedStore};
+use helm_core::managed::{self, ManagedStore, NeverTouchEdit};
 
 use crate::CliError;
+
+#[cfg(test)]
+mod config_tests;
 
 /// Show and create temporary, scratch and other folders in chosen locations.
 #[derive(Args, Debug)]
@@ -197,6 +200,24 @@ enum ConfigAction {
     /// Remove a custom type or reset a built-in type to its default.
     RemoveKind {
         id: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Always keep folders with a matching name.
+    AddNeverTouch {
+        pattern: String,
+        /// Apply the protection only on this machine.
+        #[arg(long)]
+        local: bool,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Remove an always-keep pattern from the selected settings file.
+    RemoveNeverTouch {
+        pattern: String,
+        /// Remove the pattern from this machine's settings.
+        #[arg(long)]
+        local: bool,
         #[arg(long)]
         dry_run: bool,
     },
@@ -433,6 +454,26 @@ fn config(store: &ManagedStore, action: ConfigAction, json: bool) -> Result<(), 
             dry_run,
         } => (ManagedConfigEdit::AddKind { id, retain_days }, dry_run),
         ConfigAction::RemoveKind { id, dry_run } => (ManagedConfigEdit::RemoveKind { id }, dry_run),
+        ConfigAction::AddNeverTouch {
+            pattern,
+            local,
+            dry_run,
+        } => {
+            let change = store
+                .edit_never_touch(NeverTouchEdit::Add { pattern, local }, dry_run)
+                .map_err(fail)?;
+            return print_json(serde_json::to_value(change));
+        }
+        ConfigAction::RemoveNeverTouch {
+            pattern,
+            local,
+            dry_run,
+        } => {
+            let change = store
+                .edit_never_touch(NeverTouchEdit::Remove { pattern, local }, dry_run)
+                .map_err(fail)?;
+            return print_json(serde_json::to_value(change));
+        }
     };
     print_json(serde_json::to_value(
         store.edit_config(edit, dry_run).map_err(fail)?,
