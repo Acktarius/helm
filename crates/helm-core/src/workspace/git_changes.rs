@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
@@ -28,12 +28,55 @@ struct View {
 
 enum Root {
     Finding(Discovery),
-    Ready(PathBuf),
+    Ready(Worktree),
     Unavailable(String),
 }
 
+struct Worktree {
+    canonical_root: PathBuf,
+    canonical_anchor: PathBuf,
+    visible_anchor: PathBuf,
+}
+
+impl Worktree {
+    fn discover(directory: &Path, cancel: &AtomicBool) -> std::io::Result<Self> {
+        let canonical_root = helm_vcs::discover(directory, cancel)?;
+        let mut canonical_anchor = std::fs::canonicalize(directory)?;
+        let mut visible_anchor = directory.to_owned();
+        while canonical_anchor != canonical_root {
+            let Some(name) = visible_anchor.file_name() else {
+                break;
+            };
+            let Some(parent) = visible_anchor.parent() else {
+                break;
+            };
+            let canonical_parent = std::fs::canonicalize(parent)?;
+            if !canonical_parent.starts_with(&canonical_root)
+                || canonical_parent.join(name) != canonical_anchor
+            {
+                break;
+            }
+            canonical_anchor = canonical_parent;
+            visible_anchor = parent.to_owned();
+        }
+        Ok(Self {
+            canonical_root,
+            canonical_anchor,
+            visible_anchor,
+        })
+    }
+
+    fn visible_path(&self, relative: &Path) -> PathBuf {
+        let canonical = self.canonical_root.join(relative);
+        match canonical.strip_prefix(&self.canonical_anchor) {
+            Ok(suffix) => self.visible_anchor.join(suffix),
+            Err(_) => canonical,
+        }
+    }
+}
+
 struct Discovery {
-    receive: Receiver<std::io::Result<PathBuf>>,
+    receive: Receiver<std::io::Result<Worktree>>,
     cancel: Arc<AtomicBool>,
 }
 
@@ -111,7 +154,7 @@ impl Workspace {
                 match std::thread::Builder::new()
                     .name("helm-git-discover".into())
                     .spawn(move || {
-                        let _ = send.send(helm_vcs::discover(&directory, &worker_cancel));
+                        let _ = send.send(Worktree::discover(&directory, &worker_cancel));
                     }) {
                     Ok(_) => Root::Finding(Discovery { receive, cancel }),
                     Err(error) => Root::Unavailable(error.to_string()),
@@ -141,7 +184,7 @@ impl Workspace {
             .ok_or_else(|| refused("Open Git Changes first"))?;
         if let Root::Ready(root) = &view.root {
             self.git_changes.generation += 1;
-            self.git_changes.scans.request(root, true);
+            self.git_changes.scans.request(&root.canonical_root, true);
             Ok(())
         } else if matches!(view.root, Root::Finding(_)) {
             Ok(())
@@ -160,7 +203,7 @@ impl Workspace {
         if let Root::Finding(discovery) = &view.root {
             match discovery.receive.try_recv() {
                 Ok(Ok(root)) => {
-                    self.git_changes.scans.request(&root, false);
+                    self.git_changes.scans.request(&root.canonical_root, false);
                     view.root = Root::Ready(root);
                 }
                 Ok(Err(error)) => view.root = Root::Unavailable(error.to_string()),
@@ -173,41 +216,47 @@ impl Workspace {
         match &view.root {
             Root::Finding(_) => GitChangesPage::Pending,
             Root::Unavailable(error) => GitChangesPage::Unavailable(error.clone()),
-            Root::Ready(root) => match self.git_changes.scans.page(root, offset, limit.min(250)) {
-                Page::Pending => GitChangesPage::Pending,
-                Page::Unavailable(error) => GitChangesPage::Unavailable(error.to_owned()),
-                Page::Ready {
-                    branch,
-                    total,
-                    rows,
-                    refreshing,
-                    error,
-                } => GitChangesPage::Ready {
-                    branch: branch.map(str::to_owned),
-                    generation: if refreshing {
-                        0
-                    } else {
-                        self.git_changes.generation
+            Root::Ready(root) => {
+                match self
+                    .git_changes
+                    .scans
+                    .page(&root.canonical_root, offset, limit.min(250))
+                {
+                    Page::Pending => GitChangesPage::Pending,
+                    Page::Unavailable(error) => GitChangesPage::Unavailable(error.to_owned()),
+                    Page::Ready {
+                        branch,
+                        total,
+                        rows,
+                        refreshing,
+                        error,
+                    } => GitChangesPage::Ready {
+                        branch: branch.map(str::to_owned),
+                        generation: if refreshing {
+                            0
+                        } else {
+                            self.git_changes.generation
+                        },
+                        refreshing,
+                        error: error.map(str::to_owned),
+                        total,
+                        rows: rows
+                            .iter()
+                            .map(|row| GitChangeRow {
+                                path: row.path.to_string_lossy().into_owned(),
+                                original: row
+                                    .original
+                                    .as_ref()
+                                    .map(|path| path.to_string_lossy().into_owned()),
+                                staged: char::from(row.markers[0]),
+                                unstaged: char::from(row.markers[1]),
+                                conflict: row.conflict,
+                                can_jump: row.can_jump,
+                            })
+                            .collect(),
                     },
-                    refreshing,
-                    error: error.map(str::to_owned),
-                    total,
-                    rows: rows
-                        .iter()
-                        .map(|row| GitChangeRow {
-                            path: row.path.to_string_lossy().into_owned(),
-                            original: row
-                                .original
-                                .as_ref()
-                                .map(|path| path.to_string_lossy().into_owned()),
-                            staged: char::from(row.markers[0]),
-                            unstaged: char::from(row.markers[1]),
-                            conflict: row.conflict,
-                            can_jump: row.can_jump,
-                        })
-                        .collect(),
-                },
-            },
+                }
+            }
         }
     }
 
@@ -236,7 +285,7 @@ impl Workspace {
             rows,
             refreshing: false,
             ..
-        } = self.git_changes.scans.page(root, index, 1)
+        } = self.git_changes.scans.page(&root.canonical_root, index, 1)
         else {
             return Err(refused("Git changes are unavailable"));
         };
@@ -248,14 +297,18 @@ impl Workspace {
                 "Git did not provide a native filename for this change",
             ));
         }
-        let path = root.join(&row.path);
+        let path = root.visible_path(&row.path);
+        let canonical = root.canonical_root.join(&row.path);
+        let Some(parent) = path.parent() else {
+            return Err(refused("The changed path has no parent"));
+        };
+        if std::fs::canonicalize(parent).ok().as_deref() != canonical.parent() {
+            return Err(refused("The worktree path has moved"));
+        }
         let relative_file = provider.native_path_to_relative(&path)?;
         let metadata = provider
             .metadata_no_follow(&relative_file)
             .map_err(|_| refused("The changed path no longer exists"))?;
-        let parent = path
-            .parent()
-            .ok_or_else(|| refused("The changed path has no parent"))?;
         let relative = provider.native_path_to_relative(parent)?;
         let target = VPath::from_segments(
             mount

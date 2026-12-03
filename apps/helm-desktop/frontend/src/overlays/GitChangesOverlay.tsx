@@ -6,15 +6,22 @@ import type { GitChangesPage } from "../generated/api";
 const PAGE_SIZE = 25;
 
 export function GitChangesOverlay(props: { onClose: () => void; onJump: () => void }) {
-  const [offset, setOffset] = createSignal(0);
-  const [page, setPage] = createSignal<GitChangesPage>("Pending");
+  const [displayed, setDisplayed] = createSignal<{ offset: number; page: GitChangesPage }>({
+    offset: 0, page: "Pending",
+  });
+  const offset = () => displayed().offset;
+  const page = () => displayed().page;
+  const [loading, setLoading] = createSignal(false);
+  const [scanPending, setScanPending] = createSignal(false);
   const [error, setError] = createSignal("");
-  const [busy, setBusy] = createSignal(false);
+  const [action, setAction] = createSignal<"refresh" | "jump">();
+  const busy = () => action() !== undefined;
   let dialog: HTMLDialogElement | undefined;
   let revision = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   async function load(start: number, version: number) {
+    setLoading(true);
     try {
       const result = await query({ GitChanges: { offset: start, limit: PAGE_SIZE } });
       if (version !== revision || typeof result !== "object" || !("GitChanges" in result)) return;
@@ -27,39 +34,42 @@ export function GitChangesOverlay(props: { onClose: () => void; onJump: () => vo
           return;
         }
       }
-      setPage(current);
+      setError("");
+      setScanPending(current === "Pending");
+      if (current !== "Pending") setDisplayed({ offset: start, page: current });
       if (current === "Pending" || readyPage?.refreshing) {
         timer = setTimeout(() => void load(start, version), 100);
       }
     } catch (failure) {
       if (version === revision) setError(String(failure));
+    } finally {
+      if (version === revision) setLoading(false);
     }
   }
 
   function showPage(start: number) {
     clearTimeout(timer);
-    setOffset(start);
     setError("");
-    setPage("Pending");
     void load(start, ++revision);
   }
 
   async function refresh() {
-    setBusy(true);
+    setAction("refresh");
+    setError("");
     clearTimeout(timer);
-    ++revision;
+    const version = ++revision;
     try {
       await coreCommands.dispatch("RefreshGitChanges");
-      await load(offset(), revision);
+      if (version === revision) await load(offset(), version);
     } catch (failure) {
       setError(String(failure));
     } finally {
-      setBusy(false);
+      setAction(undefined);
     }
   }
 
   async function jump(generation: number, index: number) {
-    setBusy(true);
+    setAction("jump");
     try {
       await coreCommands.dispatch({ JumpGitChange: { generation, index } });
       props.onJump();
@@ -67,7 +77,7 @@ export function GitChangesOverlay(props: { onClose: () => void; onJump: () => vo
     } catch (failure) {
       setError(String(failure));
     } finally {
-      setBusy(false);
+      setAction(undefined);
     }
   }
 
@@ -75,6 +85,8 @@ export function GitChangesOverlay(props: { onClose: () => void; onJump: () => vo
     const current = page();
     return typeof current === "object" && "Ready" in current ? current.Ready : undefined;
   };
+
+  const refreshing = () => action() === "refresh" || scanPending() || !!ready()?.refreshing;
 
   onMount(() => {
     dialog?.showModal();
@@ -100,9 +112,16 @@ export function GitChangesOverlay(props: { onClose: () => void; onJump: () => vo
             return typeof current === "object" && "Unavailable" in current ? current.Unavailable : undefined;
           })()}>{message => <p>Git status unavailable. {message()}</p>}</Match>
           <Match when={ready()}>{result => <>
+            <Show when={refreshing()}>
+              <p role="status">Refreshing. Showing the previous scan.</p>
+            </Show>
+            <Show when={loading() && !refreshing()}><p role="status">Loading changes...</p></Show>
+            <Show when={!error() && !refreshing() && result().error}>{failure =>
+              <p role="alert">Refresh failed. Showing the previous scan. {failure()}</p>
+            }</Show>
             <p>{result().branch ?? "Unknown branch"} · {result().total} changes</p>
             <Show when={result().total === 0}>
-              <p>{result().refreshing || result().error ? "The previous scan found no changes." : "Worktree is clean."}</p>
+              <p>{refreshing() || loading() || result().error || error() ? "The previous scan found no changes." : "Worktree is clean."}</p>
             </Show>
             <Show when={result().rows.length > 0}>
               <table style={{ width: "100%", "overflow-wrap": "anywhere" }}>
@@ -111,7 +130,8 @@ export function GitChangesOverlay(props: { onClose: () => void; onJump: () => vo
                   <tr>
                     <td>{row.staged}</td><td>{row.unstaged}</td>
                     <td>
-                      <button type="button" disabled={busy()}
+                      <button type="button" disabled={busy() || loading() || scanPending() || !!error() ||
+                          result().refreshing || !!result().error || result().generation === 0 || !row.can_jump}
                         onClick={() => void jump(result().generation, offset() + index())}>
                         {row.original ? row.original + " → " : ""}{row.path}
                       </button>
@@ -121,14 +141,16 @@ export function GitChangesOverlay(props: { onClose: () => void; onJump: () => vo
                 )}</For></tbody>
               </table>
             </Show>
-            <button type="button" disabled={offset() === 0 || busy()} onClick={() => showPage(offset() - PAGE_SIZE)}>Previous</button>
-            <button type="button" disabled={offset() + PAGE_SIZE >= result().total || busy()} onClick={() => showPage(offset() + PAGE_SIZE)}>Next</button>
+            <button type="button" disabled={offset() === 0 || busy() || loading()} onClick={() => showPage(offset() - PAGE_SIZE)}>Previous</button>
+            <button type="button" disabled={offset() + PAGE_SIZE >= result().total || busy() || loading()} onClick={() => showPage(offset() + PAGE_SIZE)}>Next</button>
           </>}</Match>
         </Switch>
-        <Show when={error()}>{message => <p role="alert">{message()}</p>}</Show>
+        <Show when={error()}>{message =>
+          <p role="alert">{message()}{ready() ? " Showing the previous page." : ""}</p>
+        }</Show>
       </div>
       <div class="shell-overlay__actions">
-        <button type="button" class="shell-overlay__btn" disabled={busy()} onClick={() => void refresh()}>Refresh</button>
+        <button type="button" class="shell-overlay__btn" disabled={busy() || loading()} onClick={() => void refresh()}>Refresh</button>
         <button type="button" class="shell-overlay__btn" onClick={() => dialog?.close()}>Close</button>
       </div>
     </dialog>

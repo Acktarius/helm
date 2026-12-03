@@ -114,6 +114,15 @@ impl Workspace {
     }
 }
 
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        if matches!(self.child.try_wait(), Ok(None)) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
 #[test]
 fn workspace_git_changes_page_jump_refresh_and_toggle() {
     let fixture = tempfile::tempdir().unwrap();
@@ -272,4 +281,70 @@ fn workspace_git_changes_page_jump_refresh_and_toggle() {
         String::from_utf8_lossy(&listing.stderr)
     );
     assert!(String::from_utf8_lossy(&listing.stdout).contains("renamed file"));
+}
+#[cfg(windows)]
+#[test]
+fn workspace_git_jump_preserves_the_junction_route() {
+    let fixture = tempfile::tempdir().unwrap();
+    let repo = fixture.path().join("physical");
+    let alias = fixture.path().join("visible");
+    let stores = fixture.path().join("stores");
+    std::fs::create_dir_all(repo.join("nested")).unwrap();
+    std::fs::create_dir(&stores).unwrap();
+    git(&repo, &["init", "--template=", "-b", "main"]);
+    std::fs::write(repo.join("changed file"), "change").unwrap();
+
+    let junction = Command::new("cmd.exe")
+        .args(["/d", "/c", "mklink", "/J"])
+        .arg(&alias)
+        .arg(&repo)
+        .output()
+        .unwrap();
+    assert!(
+        junction.status.success(),
+        "{}",
+        String::from_utf8_lossy(&junction.stderr)
+    );
+
+    let mut workspace = Workspace::start(&repo.join("nested"), &stores, false);
+    let native_path = |path: &Path| helm_vfs::VPath::from_os_path(path).unwrap().display();
+    let navigate = json!({"Navigate":{"path":native_path(&alias.join("nested"))}});
+    workspace.send(&format!("command {navigate}"));
+    workspace.send(r#"command {"SetGitEnabled":{"enabled":true}}"#);
+    workspace.send(r#"command {"OpenGitChanges":{"pane":"right"}}"#);
+    assert_eq!(workspace.page(0)["Ready"]["total"], 1);
+    workspace.send(r#"command {"OpenGitChanges":{"pane":"left"}}"#);
+    let page = workspace.page(0)["Ready"].clone();
+    assert_eq!(page["rows"][0]["path"], "changed file");
+    let before = workspace.query(json!("Workspace"));
+    assert_eq!(
+        before["Workspace"]["left"]["tabs"][0]["path"],
+        native_path(&alias.join("nested"))
+    );
+    let jump = json!({"JumpGitChange":{"generation":page["generation"],"index":0}});
+    workspace.send(&format!("command {jump}"));
+    let after = workspace.query(json!("Workspace"));
+    assert_eq!(
+        after["Workspace"]["left"]["tabs"][0]["path"],
+        native_path(&alias)
+    );
+    assert_eq!(after["Workspace"]["right"], before["Workspace"]["right"]);
+    let tab = after["Workspace"]["left"]["active_tab"].clone();
+    let window = workspace.query(json!({"ListWindow":{"tab":tab,"offset":0,"len":20}}));
+    let cursor = window["Window"]["cursor_index"].as_u64().unwrap() as usize;
+    assert_eq!(window["Window"]["rows"][cursor]["name"], "changed file");
+    workspace.send("exec nav.refresh null");
+    let refreshed = workspace.query(json!("Workspace"));
+    assert_eq!(
+        refreshed["Workspace"]["left"]["tabs"][0]["path"],
+        native_path(&alias)
+    );
+    assert_eq!(
+        refreshed["Workspace"]["right"],
+        before["Workspace"]["right"]
+    );
+    workspace.finish();
+    let trace = std::fs::read_to_string(stores.join("git-trace.log")).unwrap();
+    assert_eq!(trace.matches("status --porcelain=v2").count(), 1);
+    std::fs::remove_dir(&alias).unwrap();
 }

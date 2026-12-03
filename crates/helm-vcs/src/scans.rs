@@ -35,7 +35,7 @@ pub struct Scans {
     entries: HashMap<PathBuf, Entry>,
     recent: VecDeque<PathBuf>,
     running: Option<(PathBuf, u64)>,
-    queued: Option<PathBuf>,
+    queued: VecDeque<PathBuf>,
     next_generation: u64,
     cancel: Arc<AtomicBool>,
     send: Sender<Completion>,
@@ -62,7 +62,7 @@ impl Scans {
             entries: HashMap::new(),
             recent: VecDeque::new(),
             running: None,
-            queued: None,
+            queued: VecDeque::new(),
             next_generation: 0,
             cancel: Arc::new(AtomicBool::new(false)),
             send,
@@ -77,6 +77,7 @@ impl Scans {
         if self.recent.len() > MAX_CACHED_WORKTREES {
             if let Some(old) = self.recent.pop_front() {
                 self.entries.remove(&old);
+                self.queued.retain(|root| root != &old);
             }
         }
         let entry = self.entries.entry(root.to_owned()).or_default();
@@ -84,12 +85,14 @@ impl Scans {
             .running
             .as_ref()
             .is_some_and(|(path, version)| path == root && *version == entry.generation)
-            || (entry.generation != 0 && self.queued.as_deref() == Some(root));
+            || (entry.generation != 0 && self.queued.iter().any(|queued| queued == root));
         if refresh || (!pending && entry.status.is_none() && entry.error.is_none()) {
             self.next_generation += 1;
             entry.generation = self.next_generation;
             entry.error = None;
-            self.queued = Some(root.to_owned());
+            if !self.queued.iter().any(|queued| queued == root) {
+                self.queued.push_back(root.to_owned());
+            }
         }
         self.poll();
     }
@@ -99,7 +102,7 @@ impl Scans {
             self.complete(completion);
         }
         if self.running.is_none() {
-            if let Some(root) = self.queued.take() {
+            if let Some(root) = self.queued.pop_front() {
                 self.start(root);
             }
         }
@@ -152,7 +155,7 @@ impl Scans {
         let Some(entry) = self.entries.get(root) else {
             return Page::Pending;
         };
-        let refreshing = self.queued.as_deref() == Some(root)
+        let refreshing = self.queued.iter().any(|queued| queued == root)
             || self.running.as_ref().is_some_and(|(path, _)| path == root);
         let Some(status) = &entry.status else {
             return entry
@@ -205,7 +208,11 @@ mod tests {
             scans.request(Path::new(root), true);
         }
         assert_eq!(scans.entries.len(), MAX_CACHED_WORKTREES);
-        assert_eq!(scans.queued.as_deref(), Some(Path::new("latest")));
+        assert_eq!(scans.queued.len(), MAX_CACHED_WORKTREES);
+        assert_eq!(
+            scans.queued.back().map(PathBuf::as_path),
+            Some(Path::new("latest"))
+        );
         let (_, dummy) = mpsc::channel();
         let receive = std::mem::replace(&mut scans.receive, dummy);
         drop(scans);
@@ -215,6 +222,48 @@ mod tests {
         assert!(matches!(
             receive.recv_timeout(Duration::from_secs(5)),
             Err(mpsc::RecvTimeoutError::Disconnected)
+        ));
+    }
+
+    #[test]
+    fn refresh_intent_survives_requests_for_other_retained_worktrees() {
+        fn scan(root: &Path, _: &AtomicBool) -> io::Result<Status> {
+            Ok(Status {
+                branch: Some(root.display().to_string()),
+                changes: Vec::new(),
+            })
+        }
+        let mut scans = Scans::new(scan);
+        let a = Path::new("a");
+        scans.request(a, false);
+        let initial = scans.receive.recv_timeout(Duration::from_secs(5)).unwrap();
+        scans.complete(initial);
+        scans.request(a, true);
+        let superseded = scans.receive.recv_timeout(Duration::from_secs(5)).unwrap();
+        scans.request(a, true);
+        scans.request(Path::new("b"), false);
+        scans.request(Path::new("c"), false);
+        scans.request(a, false);
+        scans.complete(superseded);
+        assert!(matches!(
+            scans.page(a, 0, 0),
+            Page::Ready {
+                refreshing: true,
+                ..
+            }
+        ));
+        for root in ["a", "b", "c"] {
+            let completion = scans.receive.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(completion.0, Path::new(root));
+            scans.complete(completion);
+            scans.page(a, 0, 0);
+        }
+        assert!(matches!(
+            scans.page(a, 0, 0),
+            Page::Ready {
+                refreshing: false,
+                ..
+            }
         ));
     }
 

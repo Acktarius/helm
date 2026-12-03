@@ -24,6 +24,11 @@ Helm SHALL expose worktree-wide changes from a nested local folder in a separate
 - **WHEN** a user jumps to a changed file that still exists
 - **THEN** Helm reveals it in the owning pane and preserves the other pane.
 
+#### Scenario: Jump through a worktree alias
+
+- **WHEN** a pane opens Git Changes through a directory alias for the worktree and jumps to an existing file reachable through that alias
+- **THEN** Helm shares the canonical worktree scan, keeps the visible alias in the owning pane, and can refresh that directory.
+
 #### Scenario: An unrepresentable filename
 
 - **WHEN** a Git filename cannot be represented natively

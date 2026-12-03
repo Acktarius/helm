@@ -11,6 +11,7 @@ use super::{format_api_error, handle_query, App, FeedOutcome, TuiTheme};
 #[derive(Default)]
 pub(super) struct GitView {
     selected: usize,
+    painted_jump: Option<(u64, usize)>,
     error: Option<String>,
 }
 
@@ -108,14 +109,19 @@ impl App {
         }
         view.error = None;
         if event.code == KeyCode::Char('r') {
-            match self.git_command(Command::RefreshGitChanges) {
-                Ok(()) => {}
-                Err(error) => view.error = Some(error),
+            view.painted_jump = None;
+            if let Err(error) = self.git_command(Command::RefreshGitChanges) {
+                view.error = Some(error);
             }
-        } else if let GitChangesPage::Ready {
-            generation, total, ..
-        } = self.git_page(0, 0)
-        {
+        } else if event.code == KeyCode::Enter {
+            if let Some((generation, index)) = view.painted_jump.take() {
+                match self.git_command(Command::JumpGitChange { generation, index }) {
+                    Ok(()) => return FeedOutcome::Ignored,
+                    Err(error) => view.error = Some(error),
+                }
+            }
+        } else if let GitChangesPage::Ready { total, .. } = self.git_page(0, 0) {
+            let previous = view.selected;
             let page_size = self.git_page_size();
             match event.code {
                 KeyCode::Up => view.selected = view.selected.saturating_sub(1),
@@ -124,16 +130,10 @@ impl App {
                 KeyCode::PageDown => {
                     view.selected = (view.selected + page_size).min(total.saturating_sub(1))
                 }
-                KeyCode::Enter if total > 0 => {
-                    match self.git_command(Command::JumpGitChange {
-                        generation,
-                        index: view.selected,
-                    }) {
-                        Ok(()) => return FeedOutcome::Ignored,
-                        Err(error) => view.error = Some(error),
-                    }
-                }
                 _ => {}
+            }
+            if previous != view.selected {
+                view.painted_jump = None;
             }
         }
         self.git_view = Some(view);
@@ -171,6 +171,23 @@ impl App {
                     view.selected = selected;
                 }
             }
+        }
+        if let Some(view) = self.git_view.as_mut() {
+            view.painted_jump = match &page {
+                GitChangesPage::Ready {
+                    generation,
+                    rows,
+                    refreshing: false,
+                    error: None,
+                    ..
+                } if *generation != 0 && area.width > 2 => {
+                    let row = selected - offset;
+                    (row < usize::from(area.height.saturating_sub(3))
+                        && rows.get(row).is_some_and(|row| row.can_jump))
+                    .then_some((*generation, selected))
+                }
+                _ => None,
+            };
         }
         let mut lines = match page {
             GitChangesPage::Pending => vec!["Scanning worktree...".into()],
@@ -232,5 +249,106 @@ impl App {
                 .block(Block::default().borders(Borders::ALL).title("Git Changes")),
             area,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::{backend::TestBackend, Terminal};
+    use std::{
+        fs, process,
+        time::{Duration, Instant},
+    };
+
+    #[test]
+    fn git_enter_uses_the_painted_revision_even_if_a_new_scan_has_finished() {
+        let disk = tempfile::tempdir().unwrap();
+        fs::create_dir(disk.path().join("old")).unwrap();
+        fs::create_dir(disk.path().join("new")).unwrap();
+        let mut git = process::Command::new("git");
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().starts_with("GIT_") {
+                git.env_remove(name);
+            }
+        }
+        let init = git
+            .current_dir(disk.path())
+            .args(["init", "--template="])
+            .output()
+            .unwrap();
+        assert!(init.status.success());
+        fs::write(disk.path().join("old/first"), "old").unwrap();
+        let mut app = crate::test_support::open_isolated_app_with_settings(
+            disk.path(),
+            "version = 1\n[vcs]\ngit = true\n",
+        );
+        assert!(app.open_git_view());
+        let wait_for = |app: &App, path: &str| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                if let GitChangesPage::Ready {
+                    refreshing: false,
+                    rows,
+                    ..
+                } = app.git_page(0, 1)
+                {
+                    if rows.first().is_some_and(|row| row.path == path) {
+                        return;
+                    }
+                }
+                assert!(Instant::now() < deadline, "Git never produced {path}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        wait_for(&app, "old/first");
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        terminal
+            .draw(|frame| {
+                app.draw_git_view(
+                    frame,
+                    frame.area(),
+                    &TuiTheme::from_choice(super::super::ThemeChoice::System),
+                )
+            })
+            .unwrap();
+
+        app.handle_git_key(KeyCode::Char('r').into());
+        app.handle_git_key(KeyCode::Enter.into());
+        assert!(app
+            .git_view
+            .as_ref()
+            .is_some_and(|view| view.error.is_none()));
+
+        wait_for(&app, "old/first");
+        terminal
+            .draw(|frame| {
+                app.draw_git_view(
+                    frame,
+                    frame.area(),
+                    &TuiTheme::from_choice(super::super::ThemeChoice::System),
+                )
+            })
+            .unwrap();
+        fs::remove_file(disk.path().join("old/first")).unwrap();
+        fs::write(disk.path().join("new/second"), "new").unwrap();
+        app.git_command(Command::RefreshGitChanges).unwrap();
+        wait_for(&app, "new/second");
+        let before = app.workspace_snapshot().unwrap();
+        app.handle_git_key(KeyCode::Enter.into());
+        assert!(app.git_view.is_some());
+        assert_eq!(app.workspace_snapshot().unwrap().left, before.left);
+        terminal
+            .draw(|frame| {
+                app.draw_git_view(
+                    frame,
+                    frame.area(),
+                    &TuiTheme::from_choice(super::super::ThemeChoice::System),
+                )
+            })
+            .unwrap();
+        app.handle_git_key(KeyCode::Enter.into());
+        assert!(app.git_view.is_none());
+        assert_ne!(app.workspace_snapshot().unwrap().left, before.left);
     }
 }

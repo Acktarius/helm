@@ -265,7 +265,15 @@ fn open_session_with_refresh_cache(
     let policy = crate::ListingBudgets::default().for_class(class);
     if class == crate::listing_deadline::ListingBudgetClass::Local {
         let meta = provider.metadata(&relative).map_err(CoreError::from)?;
-        if !meta.is_dir() {
+        // A logical route through a directory link must also support refresh
+        // and session restore. Reject broken links and links to files.
+        let directory_link = matches!(
+            meta.file_type,
+            helm_vfs::FileType::Symlink {
+                target: Some(helm_vfs::TargetKind::Dir)
+            }
+        );
+        if !meta.is_dir() && !directory_link {
             return Err(CoreError::Vfs(helm_vfs::VfsError::NotADirectory {
                 path: relative.display(),
             }));
