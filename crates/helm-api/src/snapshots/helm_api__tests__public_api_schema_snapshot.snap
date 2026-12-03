@@ -25612,6 +25612,15 @@ expression: rendered
                 "partial": {
                   "type": "boolean"
                 },
+                "previous_server_check_at": {
+                  "description": "Timestamp of the data still shown while a later server check runs or after it fails.",
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
                 "refreshing": {
                   "description": "Poll while either the local scan or server check is running.",
                   "type": "boolean"

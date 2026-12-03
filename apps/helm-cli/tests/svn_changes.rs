@@ -19,6 +19,9 @@ const PROPERTY: &str = "property.txt";
 const DELETED: &str = "deleted.txt";
 const MISSING: &str = "missing.txt";
 const LOCKED: &str = "locked.txt";
+const OUTDATED: &str = "outdated.txt";
+const REMOTE_LOCKED: &str = "remote-locked.txt";
+const REMOTE_OWNER: &str = "helm-svn-upstream";
 const NEW_FILE: &str = "new file.txt";
 const CONFLICT: &str = "nested/conflict.txt";
 const EXTERNAL: &str = "vendor";
@@ -38,13 +41,22 @@ fn run(command: &mut Command) -> Output {
     output
 }
 
-fn executable(name: &str) -> PathBuf {
+fn executable(name: &str) -> Option<PathBuf> {
     let filename = format!("{name}{}", std::env::consts::EXE_SUFFIX);
-    std::env::split_paths(&std::env::var_os("PATH").unwrap())
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let found = std::env::split_paths(&path)
         .filter(|directory| directory.is_absolute())
         .map(|directory| directory.join(&filename))
-        .find(|path| path.is_file())
-        .unwrap_or_else(|| panic!("{filename} must be installed and on PATH for the SVN test"))
+        .find(|path| path.is_file());
+    if found.is_none() {
+        assert!(
+            std::env::var_os("HELM_REQUIRE_SVN_TESTS").as_deref()
+                != Some(std::ffi::OsStr::new("1")),
+            "{filename} must be installed and on PATH for the SVN test"
+        );
+        eprintln!("Skipping real SVN test: {filename} must be installed and on PATH");
+    }
+    found
 }
 
 fn file_url(path: &Path) -> String {
@@ -211,10 +223,14 @@ fn disabled(workspace: &mut Workspace, jump: &Value) {
 
 #[test]
 fn workspace_svn_changes_page_jump_server_check_and_toggle() {
+    let Some(real_svn) = executable("svn") else {
+        return;
+    };
+    let Some(svnadmin) = executable("svnadmin") else {
+        return;
+    };
     let fixture = tempfile::tempdir().unwrap();
     let root = fixture.path();
-    let real_svn = executable("svn");
-    let svnadmin = executable("svnadmin");
     let control = root.join("svn-bin");
     fs::create_dir(&control).unwrap();
     let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
@@ -241,7 +257,15 @@ fn workspace_svn_changes_page_jump_server_check_and_toggle() {
     for dir in ["trunk/nested", "trunk/jump", "trunk/switched", "library"] {
         fs::create_dir_all(seed.join(dir)).unwrap();
     }
-    for path in [MODIFIED, PROPERTY, DELETED, MISSING, LOCKED] {
+    for path in [
+        MODIFIED,
+        PROPERTY,
+        DELETED,
+        MISSING,
+        LOCKED,
+        OUTDATED,
+        REMOTE_LOCKED,
+    ] {
         fs::write(seed.join("trunk").join(path), "base\n").unwrap();
     }
     fs::write(seed.join("library").join(EXTERNAL_FILE), "base\n").unwrap();
@@ -267,9 +291,24 @@ fn workspace_svn_changes_page_jump_server_check_and_toggle() {
     svn(root, &["checkout", &trunk_url, "upstream"]);
     let upstream = root.join("upstream");
     fs::write(upstream.join(MODIFIED), "upstream edit\n").unwrap();
+    fs::write(upstream.join(OUTDATED), "upstream-only edit\n").unwrap();
     fs::write(upstream.join(CONFLICT), "upstream addition\n").unwrap();
     svn(&upstream, &["add", CONFLICT]);
     svn(&upstream, &["commit", "-m", "upstream changes"]);
+    run(Command::new(&real_svn)
+        .current_dir(&upstream)
+        .args([
+            "lock",
+            REMOTE_LOCKED,
+            "-m",
+            "upstream lock",
+            "--username",
+            REMOTE_OWNER,
+            "--non-interactive",
+            "--no-auth-cache",
+        ])
+        .arg("--config-dir")
+        .arg(&config));
 
     fs::write(wc.join(CONFLICT), "local addition\n").unwrap();
     svn(&wc, &["add", CONFLICT]);
@@ -427,15 +466,30 @@ fn workspace_svn_changes_page_jump_server_check_and_toggle() {
         .as_u64()
         .unwrap();
     assert!((started_at..=now()).contains(&checked_at));
-    let server_rows = page_rows(&mut workspace, &checked, expected.len());
-    assert_eq!(
-        server_rows[positions[Path::new(LOCKED)]]["server_lock_owner"],
-        USER
-    );
-    assert_eq!(
-        server_rows[positions[Path::new(MODIFIED)]]["out_of_date"],
-        true
-    );
+    let server_only = [
+        (OUTDATED, true, Value::Null),
+        (REMOTE_LOCKED, false, json!(REMOTE_OWNER)),
+    ];
+    let server_rows = page_rows(&mut workspace, &checked, expected.len() + server_only.len());
+    assert_ne!(checked["generation"], refreshed["generation"]);
+    let checked_row = |path| {
+        server_rows
+            .iter()
+            .find(|row| relative_path(row) == path)
+            .unwrap()
+    };
+    for (path, out_of_date, owner) in server_only {
+        assert!(!expected.contains_key(Path::new(path)));
+        assert_eq!(fs::read_to_string(wc.join(path)).unwrap(), "base\n");
+        let row = checked_row(path);
+        assert_eq!(row["content"], "normal");
+        assert_eq!(row["properties"], "none");
+        assert_eq!(row["out_of_date"], out_of_date);
+        assert_eq!(row["server_lock_owner"], owner);
+        assert_eq!(row["can_jump"], true);
+    }
+    assert_eq!(checked_row(LOCKED)["server_lock_owner"], USER);
+    assert_eq!(checked_row(MODIFIED)["out_of_date"], true);
     let checked_trace = launches(&control);
     assert_eq!(
         checked_trace[offline_trace.len()..],
@@ -488,7 +542,7 @@ fn workspace_svn_changes_page_jump_server_check_and_toggle() {
         .any(|row| row["name"] == conflict_file));
     unavailable.finish();
 
-    for path in [DELETED, MISSING] {
-        assert_eq!(row(path)["can_jump"], false, "{path} is absent from disk");
+    for path in [DELETED, MISSING, SWITCHED, EXTERNAL] {
+        assert_eq!(row(path)["can_jump"], false, "{path} is not a file on disk");
     }
 }

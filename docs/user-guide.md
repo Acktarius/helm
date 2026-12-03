@@ -2127,7 +2127,9 @@ Press **Enter** on a file to reveal it in the pane that opened the view.
 Use **Refresh** (**Ctrl+R** on desktop or **R** in the terminal) to rescan.
 SVN opens and refreshes offline. Choose **Check server** (**C** in the
 terminal) to see out-of-date paths marked with `*`, current lock owners, and
-the time of the check.
+the time of the check. Paths that are out of date or locked on the server also
+appear when you have no local changes to them. Their Content and Properties
+columns are blank.
 
 ## Managed folders
 

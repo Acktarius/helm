@@ -4294,7 +4294,11 @@ It shows the working-copy root, repository URL, and revision range.
 
 Opening the view and choosing **Refresh** (`R` in the TUI) scan the working
 copy offline. Choose **Check server** (`C` in the TUI) to fetch current lock
-owners and out-of-date status. The view shows when the check ran. Helm reports
+owners and out-of-date status. Paths with no local change also appear if they
+are out of date or locked on the server. Their Content and Properties columns
+are blank, with a `*` marker for out-of-date paths and a **Lock owner** label
+for locked paths. If a later check fails, the view keeps the last successful
+result and its time until you refresh locally or check successfully again. Helm reports
 authentication failures without prompting and never stores SVN credentials.
 Activate an existing file to reveal it in the pane that opened the view
 (`Enter` in either view). On desktop, `↑`/`↓`, `Home` and `End` move the
@@ -4316,6 +4320,7 @@ The CLI, desktop and TUI write `[vcs] svn` through the guarded
 | Check the current value | `helm-cli settings` → `vcs.svn=true\|false` |
 | Enable or disable | `helm-cli settings set vcs.svn true` or `helm-cli settings set vcs.svn false`. Enabling is refused with `SVN is unavailable` when `svn` is missing |
 | Check installed and enabled together | Workspace directive `query-api "SvnSettings"` → `{"installed":…,"enabled":…}` |
+| Include server-only paths | Run `command "CheckSvnServer"` after the local scan. Ready pages include paths with no local change and set `out_of_date` or `server_lock_owner` on those rows. Use the generation from the checked page for jumps |
 | Drive the desktop switch over CDP | The card is `[data-setting-id="vcs.svn"]`. Its test IDs are `vcs-svn-card`, `vcs-svn` (switch), `vcs-svn-missing`, and `vcs-svn-error`. The sidebar item is `settings-section-tab-vcs` |
 | Drive the desktop view over CDP | Open `toolbar-tools-menu` and choose `toolbar-tools-menu-vcs-svn-changes`. The dialog is `svn-changes` and each row is `svn-change-row-<n>`, with a page-relative index and `aria-disabled="true"` while it cannot be opened. The controls are `svn-changes-previous`, `svn-changes-next`, `svn-changes-refresh`, `svn-changes-check`, `svn-changes-close` and `svn-changes-range` |
 

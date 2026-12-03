@@ -32,6 +32,8 @@ jobs:
   ci:
     name: ci (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    env:
+      HELM_REQUIRE_SVN_TESTS: "1"
     strategy:
       fail-fast: false
       matrix:
@@ -61,7 +63,25 @@ jobs:
             librsvg2-dev \
             libxdo-dev \
             libssl-dev \
-            xvfb
+            xvfb \
+            subversion
+
+      - name: Install Subversion (macOS)
+        if: matrix.os == 'macos-latest'
+        run: brew install subversion
+
+      - name: Install Subversion (Windows)
+        if: matrix.os == 'windows-latest'
+        run: |
+          # The Chocolatey package enables all MSI features, including the CLI tools.
+          choco install tortoisesvn -y --no-progress
+          if ($LASTEXITCODE -notin 0, 3010) { exit $LASTEXITCODE }
+          $svnBin = Join-Path $env:ProgramFiles 'TortoiseSVN\bin'
+          foreach ($tool in 'svn.exe', 'svnadmin.exe') {
+            & (Join-Path $svnBin $tool) --version --quiet
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $svnBin >> $env:GITHUB_PATH
 
       # The desktop shell's frontend. `cargo build` works without Node — a
       # build script writes a placeholder page — but that placeholder is an

@@ -151,4 +151,45 @@ fn svn_changes_workspace_keys_render_refresh_check_and_jump_from_a_painted_row()
     let after = app.workspace_snapshot().unwrap();
     assert_ne!(after.left, before.left);
     assert_eq!(after.right, before.right);
+
+    fs::remove_file(wc.join("nested/new")).unwrap();
+    svn(&wc, &["update"]);
+    svn(disk.path(), &["checkout", &url, "upstream"]);
+    let upstream = disk.path().join("upstream");
+    fs::write(upstream.join("nested/content"), "upstream edit").unwrap();
+    svn(&upstream, &["commit", "-m", "upstream only"]);
+    svn(
+        &upstream,
+        &[
+            "lock",
+            "nested/property",
+            "-m",
+            "upstream lock",
+            "--username",
+            "other-owner",
+        ],
+    );
+    app.handle_key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::ALT));
+    wait_for(&app, "nested/new", false);
+    app.handle_key(KeyCode::Char('r').into());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if draw(&mut app, &mut terminal).contains("Working copy is clean.") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "SVN working copy never appeared clean"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    app.handle_key(KeyCode::Char('c').into());
+    wait_for(&app, "nested/content", true);
+    let painted = draw(&mut app, &mut terminal).replace(r"\\", "/");
+    assert!(!painted.contains("Working copy is clean."), "{painted}");
+    assert!(painted.contains(">     nested/content · *"), "{painted}");
+    assert!(
+        painted.contains("      nested/property · Lock owner: other-owner"),
+        "{painted}"
+    );
 }

@@ -76,6 +76,8 @@ cargo llvm-cov -p helm-ops --fail-under-lines 90 --summary-only
 cargo llvm-cov -p helm-platform --fail-under-lines 80 --summary-only
 ```
 
+Set `HELM_REQUIRE_SVN_TESTS=1` to make the `helm-cli` SVN integration test fail if `svn` or `svnadmin` is missing. Without it, the test skips when either tool is missing.
+
 Desktop/TUI shells are scaffolds until Phase 2+; don’t invent npm/Vite workflows until
 those apps land their frontend toolchains in-tree.
 

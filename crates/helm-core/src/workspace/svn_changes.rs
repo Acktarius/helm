@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -33,7 +33,12 @@ impl Default for SvnChanges {
 }
 
 fn scan(root: &Path, cancel: &AtomicBool) -> io::Result<Status> {
-    svn::scan(root, cancel).map_err(|error| io::Error::other(unavailable(error)))
+    let mut status =
+        svn::scan(root, cancel).map_err(|error| io::Error::other(unavailable(error)))?;
+    status.changes.sort_unstable_by(|a, b| {
+        (&a.path, &a.working_copy_root).cmp(&(&b.path, &b.working_copy_root))
+    });
+    Ok(status)
 }
 
 impl SvnChanges {
@@ -75,34 +80,50 @@ enum Root {
     Unavailable(String),
 }
 
-enum ServerState {
-    Report(SvnServerCheckState),
-    Running(Worker<std::result::Result<ServerCheck, svn::Error>>),
-    Done {
-        checked_at: u64,
-        changes: HashMap<PathBuf, (PathBuf, RepositoryStatus)>,
-        partial: bool,
-    },
+struct ServerState {
+    report: SvnServerCheckState,
+    worker: Option<Worker<std::result::Result<ServerCheck, svn::Error>>>,
+    last_success: Option<CheckedChanges>,
+}
+
+struct CheckedChanges {
+    checked_at: u64,
+    changes: Vec<Change>,
+    partial: bool,
+}
+
+impl Default for ServerState {
+    fn default() -> Self {
+        Self {
+            report: SvnServerCheckState::NotRun,
+            worker: None,
+            last_success: None,
+        }
+    }
 }
 
 impl ServerState {
-    fn poll(&mut self) {
-        let Self::Running(worker) = self else { return };
-        *self = match worker.receive.try_recv() {
-            Ok(Ok(check)) => Self::Done {
-                checked_at: check
+    /// Returns true when a new set of rows has landed.
+    fn poll(&mut self, local: &Status) -> bool {
+        let Some(worker) = &self.worker else {
+            return false;
+        };
+        let result = worker.receive.try_recv();
+        self.report = match result {
+            Ok(Ok(check)) => {
+                let checked_at = check
                     .checked_at
                     .duration_since(UNIX_EPOCH)
                     .unwrap_or_default()
-                    .as_secs(),
-                changes: check
-                    .changes
-                    .into_iter()
-                    .filter_map(|row| Some((row.path, (row.working_copy_root, row.repository?))))
-                    .collect(),
-                partial: check.partial,
-            },
-            Ok(Err(error)) => Self::Report(match error {
+                    .as_secs();
+                self.last_success = Some(CheckedChanges {
+                    checked_at,
+                    changes: merge_server_changes(&local.changes, check.changes),
+                    partial: check.partial,
+                });
+                SvnServerCheckState::Done { checked_at }
+            }
+            Ok(Err(error)) => match error {
                 svn::Error::AuthenticationFailed(_) => {
                     SvnServerCheckState::AuthenticationFailed(error.to_string())
                 }
@@ -110,31 +131,47 @@ impl ServerState {
                     SvnServerCheckState::MissingExecutable(error.to_string())
                 }
                 _ => SvnServerCheckState::Failed(error.to_string()),
-            }),
-            Err(mpsc::TryRecvError::Disconnected) => Self::Report(SvnServerCheckState::Failed(
-                "SVN server check stopped".into(),
-            )),
-            Err(mpsc::TryRecvError::Empty) => return,
+            },
+            Err(mpsc::TryRecvError::Disconnected) => {
+                SvnServerCheckState::Failed("SVN server check stopped".into())
+            }
+            Err(mpsc::TryRecvError::Empty) => return false,
         };
+        self.worker = None;
+        matches!(self.report, SvnServerCheckState::Done { .. })
     }
 
-    fn report(&self) -> SvnServerCheckState {
-        match self {
-            Self::Report(state) => state.clone(),
-            Self::Running(_) => SvnServerCheckState::Running,
-            Self::Done { checked_at, .. } => SvnServerCheckState::Done {
-                checked_at: *checked_at,
-            },
+    fn rows<'a>(&'a self, local: &'a Status) -> &'a [Change] {
+        self.last_success
+            .as_ref()
+            .map_or(&local.changes, |check| &check.changes)
+    }
+}
+
+fn merge_server_changes(local: &[Change], server: Vec<Change>) -> Vec<Change> {
+    let key = |row: &Change| (row.path.clone(), row.working_copy_root.clone());
+    let mut changes: BTreeMap<_, _> = local.iter().map(|row| (key(row), row.clone())).collect();
+    for mut row in server {
+        let Some(status) = row.repository.take() else {
+            continue;
+        };
+        if let Some(local) = changes.get_mut(&key(&row)) {
+            local.repository = Some(status);
+        } else if status.out_of_date() || status.lock_owner.is_some() {
+            // Only the offline scan is authoritative for local changes.
+            if row.item != "none" {
+                row.item = "normal".into();
+            }
+            row.props = "none".into();
+            row.tree_conflicted = false;
+            row.switched = false;
+            row.external = false;
+            row.local_lock = false;
+            row.repository = Some(status);
+            changes.insert(key(&row), row);
         }
     }
-
-    fn status_for(&self, row: &Change) -> Option<&RepositoryStatus> {
-        let Self::Done { changes, .. } = self else {
-            return None;
-        };
-        let (root, status) = changes.get(&row.path)?;
-        (root == &row.working_copy_root).then_some(status)
-    }
+    changes.into_values().collect()
 }
 
 struct Worker<T> {
@@ -189,10 +226,17 @@ fn external_root<'a>(root: &Worktree, row: &'a Change) -> Option<&'a Path> {
         .filter(|path| !path.as_os_str().is_empty())
 }
 
-fn can_jump(row: &Change) -> bool {
+fn selectable(row: &Change) -> bool {
     row.path != Path::new(".")
         && row.path.to_str().is_some()
-        && !matches!(row.item.as_str(), "external" | "deleted" | "missing")
+        && !matches!(
+            row.item.as_str(),
+            "external" | "deleted" | "missing" | "incomplete"
+        )
+}
+
+fn is_regular_file(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file())
 }
 
 impl Workspace {
@@ -259,7 +303,7 @@ impl Workspace {
             mount,
             provider,
             root,
-            server: ServerState::Report(SvnServerCheckState::NotRun),
+            server: ServerState::default(),
         });
         Ok(())
     }
@@ -276,7 +320,7 @@ impl Workspace {
         match &view.root {
             Root::Finding(_) => Ok(()),
             Root::Ready(root) => {
-                view.server = ServerState::Report(SvnServerCheckState::NotRun);
+                view.server = ServerState::default();
                 self.svn_changes.generation += 1;
                 self.svn_changes.scans.request(&root.canonical_root, true);
                 Ok(())
@@ -300,23 +344,28 @@ impl Workspace {
         else {
             return Err(refused("Open SVN Changes first"));
         };
-        if !matches!(
-            self.svn_changes.scans.state(&root.canonical_root),
-            ScanState::Ready {
-                refreshing: false,
-                ..
-            }
-        ) {
+        let ScanState::Ready {
+            status,
+            refreshing: false,
+            ..
+        } = self.svn_changes.scans.state(&root.canonical_root)
+        else {
             return Err(refused("Wait for the local SVN scan to finish"));
+        };
+        if server.poll(status) {
+            self.svn_changes.generation += 1;
         }
-        server.poll();
-        if !matches!(server, ServerState::Running(_)) {
+        if server.worker.is_none() {
             let root = root.canonical_root.clone();
             let check = self.svn_changes.check;
-            *server = match Worker::start("helm-svn-server", move |cancel| check(&root, cancel)) {
-                Ok(worker) => ServerState::Running(worker),
-                Err(error) => ServerState::Report(SvnServerCheckState::Failed(error.to_string())),
-            };
+            server.report =
+                match Worker::start("helm-svn-server", move |cancel| check(&root, cancel)) {
+                    Ok(worker) => {
+                        server.worker = Some(worker);
+                        SvnServerCheckState::Running
+                    }
+                    Err(error) => SvnServerCheckState::Failed(error.to_string()),
+                };
         }
         Ok(())
     }
@@ -355,8 +404,11 @@ impl Workspace {
                 error,
             } => (status, refreshing, error),
         };
-        view.server.poll();
-        let total = status.changes.len();
+        if view.server.poll(status) {
+            self.svn_changes.generation += 1;
+        }
+        let rows = view.server.rows(status);
+        let total = rows.len();
         let start = offset.min(total);
         let end = start.saturating_add(limit.min(250)).min(total);
         SvnChangesPage::Ready {
@@ -372,10 +424,10 @@ impl Workspace {
                 self.svn_changes.generation
             },
             total,
-            rows: status.changes[start..end]
+            rows: rows[start..end]
                 .iter()
                 .map(|row| {
-                    let server = view.server.status_for(row);
+                    let server = row.repository.as_ref();
                     SvnChangeRow {
                         path: row.path.to_string_lossy().into_owned(),
                         content: row.item.clone(),
@@ -388,15 +440,25 @@ impl Workspace {
                         local_lock: row.local_lock,
                         out_of_date: server.map(RepositoryStatus::out_of_date),
                         server_lock_owner: server.and_then(|status| status.lock_owner.clone()),
-                        can_jump: can_jump(row),
+                        can_jump: selectable(row) && is_regular_file(&root.visible_path(&row.path)),
                     }
                 })
                 .collect(),
-            refreshing: refreshing || matches!(view.server, ServerState::Running(_)),
+            refreshing: refreshing || view.server.worker.is_some(),
             error: error.map(str::to_owned),
             partial: status.partial
-                || matches!(view.server, ServerState::Done { partial: true, .. }),
-            server_check: view.server.report(),
+                || view
+                    .server
+                    .last_success
+                    .as_ref()
+                    .is_some_and(|check| check.partial),
+            server_check: view.server.report.clone(),
+            previous_server_check_at: view
+                .server
+                .last_success
+                .as_ref()
+                .filter(|_| !matches!(view.server.report, SvnServerCheckState::Done { .. }))
+                .map(|check| check.checked_at),
         }
     }
 
@@ -413,7 +475,7 @@ impl Workspace {
             provider,
             mount,
             root: Root::Ready(root),
-            ..
+            server,
         }) = self.svn_changes.view.as_ref()
         else {
             return Err(refused("SVN changes are unavailable"));
@@ -430,11 +492,11 @@ impl Workspace {
         else {
             return Err(refused("SVN changes are unavailable"));
         };
-        let row = status
-            .changes
+        let row = server
+            .rows(status)
             .get(index)
             .ok_or_else(|| refused("SVN change is out of range"))?;
-        if !can_jump(row) {
+        if !selectable(row) {
             return Err(refused("The change has no selectable native filename"));
         }
         if !root.anchor_unchanged() {
@@ -456,7 +518,7 @@ impl Workspace {
         let metadata = provider
             .metadata_no_follow(&relative_file)
             .map_err(|_| refused("The changed path no longer exists"))?;
-        if metadata.file_type != FileType::File && !path.is_file() {
+        if metadata.file_type != FileType::File || !is_regular_file(&path) {
             return Err(refused("The changed path is not a file"));
         }
         let relative = provider.native_path_to_relative(parent)?;

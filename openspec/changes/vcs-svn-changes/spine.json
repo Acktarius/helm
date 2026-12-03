@@ -15,10 +15,10 @@
       "capability": "Explicit SVN server check for out-of-date paths and lock owners",
       "library": "crates/helm-vcs (SVN provider)",
       "runtimeOwner": "helm-core dispatch handle_command_core -> Workspace::check_svn_server in crates/helm-core/src/workspace/svn_changes.rs",
-      "writes": "Server-check worker decorates the current scan's rows with out-of-date and lock-owner fields.",
+      "writes": "Server-check worker merges the -u result with the current scan's rows by path and working-copy root: local rows gain out-of-date and lock-owner fields, server-only paths are added, and the view gets a new generation.",
       "reads": "SVN changes page queries show server fields with their check time.",
       "uiConsumer": "Desktop, terminal and helm-cli server-check actions",
-      "evidence": "apps/helm-cli/tests/svn_changes.rs::workspace_svn_changes_page_jump_server_check_and_toggle (e2e.json; forge e2e run GREEN) \u2014 CheckSvnServer reports check time, the lock owner and out-of-date paths from a second working copy"
+      "evidence": "apps/helm-cli/tests/svn_changes.rs::workspace_svn_changes_page_jump_server_check_and_toggle (e2e.json, HELM_REQUIRE_SVN_TESTS=1; forge e2e run GREEN) \u2014 CheckSvnServer reports the check time, the lock owner, out-of-date paths from a second working copy, and exactly two server-only rows (unmodified out-of-date file, file locked by another user); core tests svn_failed_server_rechecks_keep_the_previous_rows and svn_can_jump_only_to_existing_regular_files"
     },
     {
       "capability": "Persist and enforce the SVN integration switch",

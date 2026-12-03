@@ -41,7 +41,7 @@ Helm SHALL contact the SVN server only when the user requests a server check. Lo
 #### Scenario: Server check reports locks and out-of-date paths
 
 - **WHEN** the user runs a server check
-- **THEN** rows gain out-of-date markers and server lock owners, and an authentication failure is reported as a typed outcome without prompting or storing credentials
+- **THEN** rows gain out-of-date markers and server lock owners, paths that are out of date or locked on the server with no local change are listed too, and an authentication failure is reported as a typed outcome without prompting or storing credentials
 
 ### Requirement: SVN has its own enable preference
 

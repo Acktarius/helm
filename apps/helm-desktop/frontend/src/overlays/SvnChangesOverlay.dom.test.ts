@@ -102,6 +102,37 @@ it("points to Version control settings when SVN integration is disabled", async 
   await vi.waitFor(() => expect(document.body.textContent).toContain("Settings → Version control"));
 });
 
+it("shows server-only rows with blank local columns and retains them after a failed retry", async () => {
+  const updated = row("updated.txt", { out_of_date: true });
+  const locked = row("locked.txt", { content: "none", out_of_date: false, server_lock_owner: "repo-user", can_jump: false });
+  const checkedAt = Date.UTC(2026, 11, 3, 11) / 1000;
+  const rows = [updated, locked];
+  const clean = ready([], 1);
+  clean.SvnChanges.Ready.total = 0;
+  const checked = ready(rows, 2, { Done: { checked_at: checkedAt } });
+  checked.SvnChanges.Ready.total = rows.length;
+  const failed = ready(rows, 2, { AuthenticationFailed: "credentials required" });
+  failed.SvnChanges.Ready.total = rows.length;
+  query.mockResolvedValueOnce(clean).mockResolvedValueOnce(checked).mockResolvedValueOnce({
+    SvnChanges: { Ready: { ...failed.SvnChanges.Ready, previous_server_check_at: checkedAt } },
+  });
+  mount();
+  await vi.waitFor(() => expect(document.querySelector('[data-testid="svn-changes-clean"]')).not.toBeNull());
+  button("Check server").click();
+  await vi.waitFor(() => option(updated.path));
+  expect(document.querySelector('[data-testid="svn-changes-clean"]')).toBeNull();
+  for (const { path } of rows) {
+    expect([...option(path).querySelectorAll(".git-changes__marker")].map(marker => marker.textContent))
+      .toEqual([" ", " "]);
+  }
+  expect(option(locked.path).getAttribute("aria-disabled")).toBe("true");
+  button("Check server").click();
+  await vi.waitFor(() => expect(document.body.textContent).toMatch(/authentication failed.*credentials required/i));
+  expect(document.body.textContent).toContain(new Date(checkedAt * 1000).toISOString());
+  expect(option(updated.path).textContent).toContain("* Out of date");
+  expect(option(locked.path).textContent).toContain("Lock owner: repo-user");
+});
+
 it("renders SVN headers, independent status columns and markers from an explicit server check", async () => {
   const property = row("property.txt", { properties: "modified" });
   const external = row("external", { content: "external", external: true });

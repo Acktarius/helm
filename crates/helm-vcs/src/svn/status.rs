@@ -8,7 +8,7 @@ use std::time::SystemTime;
 
 const MAX_ROWS: usize = 50_000;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Change {
     /// Path relative to the scanned working copy, even for an external.
     pub path: PathBuf,
@@ -24,7 +24,7 @@ pub struct Change {
     pub repository: Option<RepositoryStatus>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RepositoryStatus {
     pub item: String,
     pub props: String,

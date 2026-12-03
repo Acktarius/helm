@@ -2,8 +2,8 @@
   "change": "vcs-svn-changes",
   "steps": [
     {
-      "name": "Inspect SVN changes, page, jump, check the server, and toggle through helm-cli workspace against a file:// repository",
-      "cmd": "cargo test -p helm-cli --test svn_changes --jobs 2 -- --test-threads=2",
+      "name": "Inspect SVN changes, page, jump, check the server (incl. server-only paths), and toggle through helm-cli workspace against a file:// repository; svn required",
+      "cmd": "set HELM_REQUIRE_SVN_TESTS=1&& cargo test -p helm-cli --test svn_changes --jobs 2 -- --test-threads=2",
       "expect": "workspace_svn_changes_page_jump_server_check_and_toggle \\.\\.\\. ok",
       "timeoutMs": 900000
     }

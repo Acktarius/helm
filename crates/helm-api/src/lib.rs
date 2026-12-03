@@ -1634,6 +1634,9 @@ pub enum SvnChangesPage {
         error: Option<String>,
         partial: bool,
         server_check: SvnServerCheckState,
+        /// Timestamp of the data still shown while a later server check runs or after it fails.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        previous_server_check_at: Option<u64>,
     },
 }
 

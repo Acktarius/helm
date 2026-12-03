@@ -200,6 +200,7 @@ impl App {
                 error,
                 partial,
                 server_check,
+                previous_server_check_at,
             } => {
                 let mut lines = vec![
                     format!("Working copy: {}", working_copy_root.escape_debug()),
@@ -207,6 +208,12 @@ impl App {
                     format!("Revisions {low}–{high} · {total} changes"),
                     server_status(&server_check),
                 ];
+                if let Some(checked_at) = previous_server_check_at {
+                    lines.push(format!(
+                        "Last successful server check: {}",
+                        check_time(checked_at)
+                    ));
+                }
                 if partial {
                     lines.push("Partial coverage. Some paths could not be checked.".into());
                 }
@@ -226,7 +233,6 @@ impl App {
                         "Working copy is clean.".into()
                     });
                 }
-                let checked = matches!(server_check, SvnServerCheckState::Done { .. });
                 for (index, row) in rows.iter().enumerate() {
                     let is_selected = offset + index == selected;
                     // A clipped or inactive row must never supply an Enter target.
@@ -240,7 +246,7 @@ impl App {
                     {
                         view.painted_jump = Some((generation, selected));
                     }
-                    lines.push(format_row(row, is_selected, checked));
+                    lines.push(format_row(row, is_selected));
                 }
                 lines
             }
@@ -270,7 +276,7 @@ fn marker(state: &str) -> &str {
     }
 }
 
-fn format_row(row: &SvnChangeRow, selected: bool, checked: bool) -> String {
+fn format_row(row: &SvnChangeRow, selected: bool) -> String {
     let cursor = if selected { ">" } else { " " };
     let content = marker(&row.content);
     let mut line = format!(
@@ -290,13 +296,11 @@ fn format_row(row: &SvnChangeRow, selected: bool, checked: bool) -> String {
     if row.local_lock {
         line.push_str(" · K");
     }
-    if checked {
-        if row.out_of_date == Some(true) {
-            line.push_str(" · *");
-        }
-        if let Some(owner) = &row.server_lock_owner {
-            line.push_str(&format!(" · Lock owner: {}", owner.escape_debug()));
-        }
+    if row.out_of_date == Some(true) {
+        line.push_str(" · *");
+    }
+    if let Some(owner) = &row.server_lock_owner {
+        line.push_str(&format!(" · Lock owner: {}", owner.escape_debug()));
     }
     if let Some(root) = &row.external_root {
         line.push_str(&format!(" · External root: {}", root.escape_debug()));
@@ -304,15 +308,19 @@ fn format_row(row: &SvnChangeRow, selected: bool, checked: bool) -> String {
     line
 }
 
+fn check_time(checked_at: u64) -> String {
+    let hours = checked_at / 3_600 % 24;
+    let minutes = checked_at / 60 % 60;
+    let seconds = checked_at % 60;
+    format!("{hours:02}:{minutes:02}:{seconds:02} UTC")
+}
+
 fn server_status(state: &SvnServerCheckState) -> String {
     match state {
         SvnServerCheckState::NotRun => "Server: not checked".into(),
         SvnServerCheckState::Running => "Checking server...".into(),
         SvnServerCheckState::Done { checked_at } => {
-            let hours = checked_at / 3_600 % 24;
-            let minutes = checked_at / 60 % 60;
-            let seconds = checked_at % 60;
-            format!("Server checked at {hours:02}:{minutes:02}:{seconds:02} UTC")
+            format!("Server checked at {}", check_time(*checked_at))
         }
         SvnServerCheckState::AuthenticationFailed(error) => {
             format!("Server authentication failed. {error}")

@@ -136,10 +136,6 @@ export function SvnChangesOverlay(props: { onClose: () => void; onJump: () => vo
   };
   const checking = () => action() === "check" || ready()?.server_check === "Running";
   const refreshing = () => action() === "refresh" || scanPending() || (!!ready()?.refreshing && !checking());
-  const checked = () => {
-    const state = ready()?.server_check;
-    return !checking() && !refreshing() && typeof state === "object" && "Done" in state;
-  };
   const rows = () => ready()?.rows ?? [];
   const active = () => Math.max(0, Math.min(highlight(), rows().length - 1));
   const total = () => ready()?.total ?? 0;
@@ -248,6 +244,11 @@ export function SvnChangesOverlay(props: { onClose: () => void; onJump: () => vo
             <p class="git-changes__status" role={checking() ? "status" : undefined}>
               {serverStatus(checking() ? "Running" : result().server_check)}
             </p>
+            <Show when={result().previous_server_check_at != null}>
+              <p class="git-changes__status">
+                Last successful server check: {new Date((result().previous_server_check_at ?? 0) * 1000).toISOString()}
+              </p>
+            </Show>
             <Show when={refreshing()}>
               <p class="git-changes__status" role="status">
                 <Glyph name="arrowClockwise" class="git-changes__status-icon" />
@@ -277,7 +278,7 @@ export function SvnChangesOverlay(props: { onClose: () => void; onJump: () => vo
                 <For each={result().rows}>{(row, index) => {
                   const cut = row.path.lastIndexOf("/") + 1;
                   const columns = [["Content", status(row.content)], ["Properties", status(row.properties)]] as const;
-                  const details = () => rowDetails(row, checked());
+                  const details = () => rowDetails(row, !refreshing());
                   const label = () => `${row.path}. ${[
                     ...columns.map(([side, [, word]]) => `${side}: ${word}`),
                     ...(row.tree_conflicted ? ["Tree conflict"] : []),

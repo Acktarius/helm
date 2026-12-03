@@ -116,8 +116,8 @@ fn server(root: &Path, cancel: &AtomicBool) -> Result<ServerCheck, Error> {
                 props: "none".into(),
                 lock_owner: Some(OWNER.into()),
             });
-            let mut wrong_root = change(root, OTHER);
-            wrong_root.working_copy_root = root.join("external");
+            let mut wrong_root = change(root, FILE);
+            wrong_root.working_copy_root = root.into();
             wrong_root.repository = Some(RepositoryStatus {
                 item: "modified".into(),
                 props: "none".into(),
@@ -148,6 +148,232 @@ fn settled(ws: &mut Workspace, offset: usize, limit: usize) -> SvnChangesPage {
             _ => panic!("unexpected SVN page: {page:?}"),
         }
     })
+}
+
+#[test]
+fn svn_server_check_pages_server_only_rows_and_invalidates_old_jumps() {
+    const REMOTE: &str = "remote-only.txt";
+
+    fn scan(root: &Path, _: &AtomicBool) -> io::Result<Status> {
+        Ok(Status {
+            working_copy_root: root.into(),
+            repository_url: "file:///fixture".into(),
+            revision_range: 1..=1,
+            changes: Vec::new(),
+            partial: false,
+        })
+    }
+
+    fn check(root: &Path, _: &AtomicBool) -> Result<ServerCheck, Error> {
+        let rows = [
+            (REMOTE, "none", "none", Some(OWNER)),
+            (FILE, "normal", "modified", None),
+        ];
+        Ok(ServerCheck {
+            checked_at: SystemTime::now(),
+            changes: rows
+                .into_iter()
+                .map(|(file, local, remote, owner)| Change {
+                    item: local.into(),
+                    repository: Some(RepositoryStatus {
+                        item: remote.into(),
+                        props: "none".into(),
+                        lock_owner: owner.map(str::to_owned),
+                    }),
+                    ..change(root, file)
+                })
+                .collect(),
+            partial: true,
+        })
+    }
+
+    let (dir, mut ws) = fixture();
+    attach_settings(&mut ws, dir.path());
+    ws.svn_changes = SvnChanges::new(discover, scan, check, || true);
+    ws.set_svn_enabled(true).unwrap();
+    ws.open_svn_changes(PaneSide::Left).unwrap();
+    let SvnChangesPage::Ready {
+        generation: local,
+        total: 0,
+        ..
+    } = settled(&mut ws, 0, 1)
+    else {
+        unreachable!();
+    };
+    ws.check_svn_server().unwrap();
+    let SvnChangesPage::Ready {
+        generation,
+        total,
+        rows,
+        partial,
+        ..
+    } = settled(&mut ws, 0, 1)
+    else {
+        unreachable!();
+    };
+    assert_eq!(total, 2);
+    assert!(partial);
+    assert_ne!(generation, local);
+    assert_eq!(Path::new(&rows[0].path), Path::new(FILE));
+    assert_eq!(rows[0].content, "normal");
+    assert_eq!(rows[0].properties, "none");
+    assert_eq!(rows[0].out_of_date, Some(true));
+    assert!(rows[0].external_root.is_some());
+    assert!(rows[0].can_jump);
+    assert!(ws.jump_svn_change(local, 0).is_err());
+    ws.jump_svn_change(generation, 0).unwrap();
+
+    let SvnChangesPage::Ready {
+        generation: next,
+        rows,
+        ..
+    } = settled(&mut ws, 1, 1)
+    else {
+        unreachable!();
+    };
+    assert_eq!(generation, next);
+    assert_eq!(rows[0].path, REMOTE);
+    assert_eq!(rows[0].content, "none");
+    assert_eq!(rows[0].properties, "none");
+    assert_eq!(rows[0].out_of_date, Some(false));
+    assert_eq!(rows[0].server_lock_owner.as_deref(), Some(OWNER));
+    assert!(!rows[0].can_jump);
+    assert!(ws.jump_svn_change(generation, 1).is_err());
+    ws.refresh_svn_changes().unwrap();
+    assert!(matches!(
+        settled(&mut ws, 0, 1),
+        SvnChangesPage::Ready {
+            total: 0,
+            partial: false,
+            server_check: SvnServerCheckState::NotRun,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn svn_can_jump_only_to_existing_regular_files() {
+    const INCOMPLETE: &str = "incomplete.txt";
+
+    fn scan(root: &Path, _: &AtomicBool) -> io::Result<Status> {
+        Ok(Status {
+            working_copy_root: root.into(),
+            repository_url: "file:///fixture".into(),
+            revision_range: 1..=1,
+            changes: vec![
+                Change {
+                    item: "incomplete".into(),
+                    ..change(root, INCOMPLETE)
+                },
+                Change {
+                    item: "normal".into(),
+                    props: "modified".into(),
+                    ..change(root, "external")
+                },
+                Change {
+                    item: "normal".into(),
+                    switched: true,
+                    ..change(root, "nested")
+                },
+                change(root, OTHER),
+            ],
+            partial: false,
+        })
+    }
+
+    let (dir, mut ws) = fixture();
+    std::fs::write(dir.path().join(INCOMPLETE), "").unwrap();
+    attach_settings(&mut ws, dir.path());
+    ws.svn_changes = SvnChanges::new(discover, scan, server, || true);
+    ws.set_svn_enabled(true).unwrap();
+    ws.open_svn_changes(PaneSide::Left).unwrap();
+    let SvnChangesPage::Ready {
+        generation, rows, ..
+    } = settled(&mut ws, 0, 4)
+    else {
+        unreachable!();
+    };
+    assert_eq!(rows.len(), 4);
+    for (index, row) in rows.iter().enumerate() {
+        assert_eq!(row.can_jump, row.path == OTHER, "{row:?}");
+        assert_eq!(ws.jump_svn_change(generation, index).is_ok(), row.can_jump);
+    }
+}
+
+#[test]
+fn svn_failed_server_rechecks_keep_the_previous_rows() {
+    static ATTEMPTS: AtomicUsize = AtomicUsize::new(0);
+
+    fn scan(root: &Path, _: &AtomicBool) -> io::Result<Status> {
+        Ok(Status {
+            working_copy_root: root.into(),
+            repository_url: "file:///fixture".into(),
+            revision_range: 1..=1,
+            changes: vec![change(root, FILE)],
+            partial: false,
+        })
+    }
+
+    fn check(root: &Path, _: &AtomicBool) -> Result<ServerCheck, Error> {
+        match ATTEMPTS.fetch_add(1, SeqCst) {
+            0 => Ok(ServerCheck {
+                checked_at: SystemTime::now(),
+                changes: vec![Change {
+                    repository: Some(RepositoryStatus {
+                        item: "modified".into(),
+                        props: "none".into(),
+                        lock_owner: Some(OWNER.into()),
+                    }),
+                    ..change(root, FILE)
+                }],
+                partial: true,
+            }),
+            1 => Err(Error::AuthenticationFailed("fixture credentials".into())),
+            _ => Err(Error::Server("fixture connection".into())),
+        }
+    }
+
+    let (dir, mut ws) = fixture();
+    attach_settings(&mut ws, dir.path());
+    ws.svn_changes = SvnChanges::new(discover, scan, check, || true);
+    ws.set_svn_enabled(true).unwrap();
+    ws.open_svn_changes(PaneSide::Left).unwrap();
+    settled(&mut ws, 0, 1);
+    ws.check_svn_server().unwrap();
+    let SvnChangesPage::Ready {
+        generation,
+        rows: checked,
+        server_check: SvnServerCheckState::Done { checked_at },
+        ..
+    } = settled(&mut ws, 0, 1)
+    else {
+        unreachable!();
+    };
+    assert_eq!(checked[0].server_lock_owner.as_deref(), Some(OWNER));
+    for auth in [true, false] {
+        ws.check_svn_server().unwrap();
+        let SvnChangesPage::Ready {
+            generation: current,
+            rows,
+            server_check,
+            partial,
+            previous_server_check_at,
+            ..
+        } = settled(&mut ws, 0, 1)
+        else {
+            unreachable!();
+        };
+        assert_eq!(rows, checked);
+        assert_eq!(current, generation);
+        assert_eq!(previous_server_check_at, Some(checked_at));
+        assert!(partial);
+        assert!(match server_check {
+            SvnServerCheckState::AuthenticationFailed(message) =>
+                auth && message.contains("fixture credentials"),
+            SvnServerCheckState::Failed(message) => !auth && message.contains("fixture connection"),
+            _ => false,
+        });
+    }
 }
 
 #[test]
@@ -233,14 +459,23 @@ fn svn_workspace_shares_pages_and_rejects_superseded_scans() {
     ws.check_svn_server().unwrap();
     let SvnChangesPage::Ready {
         rows, server_check, ..
-    } = settled(&mut ws, 0, files.len())
+    } = settled(&mut ws, 0, files.len() + 1)
     else {
         unreachable!();
     };
     assert!(matches!(server_check, SvnServerCheckState::Done { .. }));
-    assert_eq!(rows[0].server_lock_owner.as_deref(), Some(OWNER));
-    assert_eq!(rows[0].out_of_date, Some(true));
-    assert_eq!(rows[1].out_of_date, None);
+    assert_eq!(rows.len(), files.len() + 1);
+    assert_eq!(
+        rows[0].server_lock_owner.as_deref(),
+        Some("Other working copy")
+    );
+    assert!(rows[0].external_root.is_none());
+    assert_eq!(rows[0].content, "normal");
+    assert_eq!(rows[1].server_lock_owner.as_deref(), Some(OWNER));
+    assert!(rows[1].external_root.is_some());
+    assert_eq!(rows[1].content, "modified");
+    assert_eq!(rows[1].out_of_date, Some(true));
+    assert_eq!(rows[2].out_of_date, None);
 
     ws.check_svn_server().unwrap();
     assert!(matches!(
