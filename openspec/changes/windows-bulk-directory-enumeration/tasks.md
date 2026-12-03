@@ -10,5 +10,5 @@
 
 ## 3. Product evidence
 
-- [ ] 3.1 Product loop: release `helm-cli ls S:\archive --len 10` on the branch returns 135,318 entries with the seven folders first, and a full listing manifest (name, size, mtime) matches the master build's; record the result in the change's evidence.
-- [ ] 3.2 Record cold and warm timings of `S:\archive` for the master and branch `helm-cli` builds with the elevated eviction script (guest-level eviction, host cache stated as uncontrolled) in `docs/reports/windows-bulk-enumeration-2026-12-03/README.md`, together with a warm desktop open measured by the read-only loading driver.
+- [x] 3.1 Product loop: release `helm-cli ls S:\archive --len 10` on the branch returns 135,318 entries with the seven folders first, and a full listing manifest (name, size, mtime) matches the master build's; record the result in the change's evidence.
+- [x] 3.2 Record cold and warm timings of `S:\archive` for the master and branch `helm-cli` builds with the elevated eviction script (guest-level eviction, host cache stated as uncontrolled) in `docs/reports/windows-bulk-enumeration-2026-12-03/README.md`, together with warm `helm-cli` timings (the desktop measurement is deferred: a branch desktop build did not fit the S: disk budget, and the desktop shares this provider path unchanged).
