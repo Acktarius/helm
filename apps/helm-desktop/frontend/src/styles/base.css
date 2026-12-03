@@ -8945,6 +8945,24 @@ img.row__icon {
   outline-offset: 2px;
 }
 
+/* Busy or unavailable: still visible, plainly not clickable. */
+.settings-switch:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* Status in place of a switch, e.g. "Not installed" for a missing VCS tool. */
+.settings-chip {
+  flex: none;
+  padding: 2px var(--space-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: var(--surface-sunken);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+}
+
 /* A single bordered card — not one card per problem — with a danger accent
    stripe down the left edge; the (rare) failed-config case reads as one
    contained callout rather than a loose stack of danger-coloured text. */

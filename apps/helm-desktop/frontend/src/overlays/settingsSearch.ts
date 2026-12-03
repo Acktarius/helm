@@ -222,6 +222,13 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     description: "Ascending or descending order in the panel.",
     keywords: ["ascending", "descending"],
   },
+  {
+    id: "general.vcs-git",
+    section: "general",
+    label: "Git integration",
+    description: "Adds Git Changes to the toolbar for local worktrees.",
+    keywords: ["git", "vcs", "version control", "source control", "changes", "worktree", "repository"],
+  },
 ];
 
 function sectionLabelFor(id: SettingsSectionId): string {
