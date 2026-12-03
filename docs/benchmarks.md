@@ -57,7 +57,9 @@ is what actually pins that.
 - **enumerate** — `ListingSession::open` through enumeration complete: `readdir`,
   a per-entry `lstat` (parallelised across a bounded pool), building the columnar
   table, and merging each landed batch into the sorted view. The fixture creation
-  itself is outside the timed window.
+  itself is outside the timed window. On Windows the `readdir` + `lstat` step is a
+  1 MiB bulk directory query that already carries each entry's metadata
+  ([report](reports/windows-bulk-enumeration-2026-12-03/README.md)).
 - **re-sort** — one `handle_command(SetSort)` dispatch on the fully-enumerated
   table, sorting by `Name`/`Desc`. The stress fixture is uniform in size and
   extension, so `Size`/`Mtime`/`Ext` would tie-break straight back to
