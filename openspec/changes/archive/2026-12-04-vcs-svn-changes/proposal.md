@@ -28,3 +28,7 @@ No SVN mutations (update, commit, revert, lock, unlock) and no remote repository
 - `helm-api` gains additive SVN changes commands and a page query that clients poll while a scan runs, matching Git Changes (snapshot update).
 - `helm-cli`, `helm-desktop` and `helm-tui` gain the view and settings toggle.
 - Docs: running-helm and user guide.
+
+## Decision record
+
+This change is recorded as ADR-0167 (docs/adr/0167-run-svn-through-the-installed-client-with-an-explicit-server-check.md).
