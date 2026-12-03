@@ -1,0 +1,38 @@
+## ADDED Requirements
+
+### Requirement: Ordinary panes show Git markers without delaying listing
+
+When Git integration is enabled, local panes inside a Git worktree SHALL show a Git marker for each visible entry and a rollup for folders containing changes. Listing windows SHALL be returned without waiting for Git; markers SHALL arrive afterwards through an invalidation event. A marker SHALL keep index and worktree state separately.
+
+#### Scenario: Listing before scan
+
+- **WHEN** a pane opens a folder in a worktree whose scan has not finished
+- **THEN** the window is returned immediately with the pane state pending and no row marked clean
+
+#### Scenario: Markers after scan
+
+- **WHEN** the scan completes
+- **THEN** a modified file, a staged-and-modified file, an untracked file and a conflicted file each show their marker, and a folder with a changed descendant shows a rollup
+
+#### Scenario: Non-local pane
+
+- **WHEN** a pane shows an SFTP or archive folder
+- **THEN** Helm starts no Git process for it
+
+### Requirement: Pane header shows Git state
+
+The pane header SHALL show branch or detached commit and the scan state: pending, current, refreshing, stale or unavailable.
+
+#### Scenario: Refresh failure
+
+- **WHEN** a refresh fails after an earlier successful scan
+- **THEN** the previous markers remain and the header shows them as stale
+
+### Requirement: Ignored state is computed for visible entries only
+
+Helm SHALL determine ignored state only for entries in the requested windows, in batches, and SHALL NOT list all ignored files of a worktree. Dimming ignored entries SHALL be a separate setting.
+
+#### Scenario: Large ignored folder
+
+- **WHEN** a worktree has an ignored build folder with a million files and the user browses the root
+- **THEN** Helm checks only the visible root entries and the build folder shows as ignored
