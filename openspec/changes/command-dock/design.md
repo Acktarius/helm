@@ -122,7 +122,9 @@ output stops being captured. This is documented in the user guide.
 
 **D10 — Desktop layout.** The new grid row is `auto`, about 30 px, placed
 between `activity` and `statusbar`. When `[ui] command_dock` is false the row
-takes no track until a `cmdline.*` UI entry command reveals it. The drawer and
+takes no track when idle. A `cmdline.*` UI entry command reveals the editor,
+and compact run controls keep Stop and unread results reachable when the editor
+is hidden. The drawer and
 popovers are absolutely positioned overlays anchored to the dock, so pane
 height never jumps when output arrives. The minimum-window test baseline is
 updated deliberately.

@@ -23,9 +23,13 @@ single command gateway.
 In the dock, Enter SHALL submit the line through `cmdline.run`. The first Enter
 on a confirmation-required refusal SHALL arm the warning chip, and a second
 Enter SHALL resubmit with confirmation. Any edit to the line SHALL disarm it.
+While armed, the warning SHALL display the submitted line so the user can
+inspect its target even when it extends past the input field.
 Shift+Enter SHALL submit through `cmdline.run_in_terminal`. Up/Down and
 Ctrl+E/Ctrl+X SHALL walk history, and moving past the newest entry SHALL restore
-the unfinished draft. Tab SHALL accept or cycle completion. Esc SHALL first close
+the unfinished draft. Tab SHALL accept or cycle completion for a nonempty
+draft. When there are no matches, the input SHALL keep focus so editing can
+continue. Tab on an empty draft SHALL move to the next control. Esc SHALL first close
 an open popover, then return focus to the active pane with the draft intact.
 Typing `>` into an empty dock SHALL open the Ctrl+P palette carrying the rest of
 the typed text.
@@ -39,17 +43,20 @@ the typed text.
 - **THEN** focus returns to the active pane and refocusing the dock shows `git log --one`
 
 ### Requirement: The desktop shows runs in a bounded drawer
-The desktop SHALL show the current run inline in the dock (command, elapsed
-time, Stop) and an expandable run drawer that opens upward over the panes. The
+The desktop SHALL show the current run and its Stop action in the dock,
+combining these controls when its expandable drawer is open above the panes. The
 drawer renders the core output window with stdout and stderr distinguished, the
 exit status, the run folder, a dropped-earlier marker, and Stop, Copy and
 "Open in terminal" actions. A zero-exit run with no output SHALL show only a
-brief success chip without opening the drawer. A failed run with output SHALL
-open the drawer. The drawer SHALL render only a bounded window of lines and
-SHALL refresh from run-updated events, not by polling.
+brief success chip without opening the drawer. A failed run SHALL open the
+drawer while the user is in the dock. When the user is browsing files, the
+dock SHALL announce the exit and offer that run through Output without covering
+the panes or moving focus. The drawer SHALL render a bounded, selectable window
+of lines and refresh from run-updated events. On open it SHALL show the newest
+output. Scrolling back SHALL preserve the user's reading position as output arrives.
 
 #### Scenario: Failing command opens the drawer
-- **WHEN** a run writes to stderr and exits 1
+- **WHEN** a run writes to stderr and exits 1 while the user is in the dock
 - **THEN** the drawer opens showing the stderr lines and an exit-code-1 badge
 
 #### Scenario: Silent success stays compact
@@ -61,7 +68,8 @@ Alt+F8, `cmdline.history_open`, or the dock's history button SHALL open an
 upward popover listing core history for the active pane. Entries from this
 folder are marked, and each entry shows its last exit code and age. Each row
 SHALL offer Forget. Choosing a row SHALL place its line in the draft without
-running it.
+running it. While the popover is open, the arrow keys SHALL select a visible,
+announced entry and Enter SHALL put it in the draft and close the popover.
 
 #### Scenario: Choosing history does not run
 - **WHEN** the user picks `cargo test` in the history popover

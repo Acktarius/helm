@@ -14,7 +14,10 @@ unchanged.
 ### Requirement: Command dock visibility is a typed UI setting
 The settings store SHALL carry an optional `[ui] command_dock` boolean, default
 `true` when absent. `false` hides the dock row while `cmdline.*` UI entry
-commands still reveal and focus it until focus leaves. The value SHALL
+commands still reveal and focus it until focus leaves. A live run or a result
+waiting to be inspected may expose compact run controls while the editor is
+hidden. After the last such result is inspected and closed the idle dock
+SHALL relinquish the row. The value SHALL
 round-trip through the typed settings boundary.
 
 #### Scenario: Hidden dock still focuses on demand

@@ -994,7 +994,7 @@ taller. The same setting is available through
 ## Command Dock
 
 The Command Dock shows the active pane’s folder below the desktop activity row.
-Each tab keeps its own unfinished line while Helm is open. Click **Command line**
+Each tab keeps its own unfinished line while Helm is open. Click the command field
 or press **Ctrl+backtick** (`` Ctrl+` ``) to focus it. Typing in the file list
 still drives filename quick search with the default settings.
 
@@ -1005,8 +1005,8 @@ still drives filename quick search with the default settings.
 | **Ctrl+Enter** / **Ctrl+Shift+Enter** | Insert the cursor item’s name or full local path at the caret. |
 | **Ctrl+E** | Focus the dock and recall the previous command. |
 | **Up** / **Down** or **Ctrl+E** / **Ctrl+X** in the input | Walk backward or forward through history. Going past the newest entry restores your draft. **Ctrl+X** in the pane cuts files. |
-| **Alt+F8** | Open **History**. |
-| **Tab** in the input | Complete from command history for the first word or from the active pane’s listing for an argument. Press it again to cycle suggestions. |
+| **Alt+F8** | Open command history. Use the arrow keys to highlight a line and **Enter** to put it in the field. Press **Enter** again to run it. |
+| **Tab** in the input | On a blank line, move to the next control. On a partial line, complete from history for the first word or from the active pane’s listing for an argument. Press again to cycle suggestions. |
 | **Esc** | Close suggestions or **Output** first. With those closed, return to the pane and keep the draft. |
 
 Insert commands quote names and paths for the selected shell. For the pane
@@ -1032,7 +1032,8 @@ and archive panes you can still insert a name.
 
 Helm asks for confirmation when a shell line matches a fixed list of patterns,
 including recursive deletes, format commands and `git reset --hard`. The warning
-names the pattern and shows **Enter to confirm** or **Shift+Enter to confirm**.
+shows the matched pattern and the full command, including its target. The dock
+shows **Enter to confirm** or **Shift+Enter to confirm**.
 Repeat the same shortcut to proceed. Editing the line or leaving the dock
 cancels confirmation.
 The prompt is a usability aid that only checks those patterns. Review commands
@@ -1047,8 +1048,11 @@ run ends, Helm refreshes the originating tab if it still shows that folder.
 The desktop **Output** drawer shows the run folder, exit status, standard output
 and standard error. Use **Run** to switch between retained runs, **Copy** to copy
 the displayed output, and **Stop** to end a running shell and its child
-processes. Failed runs with output open the drawer. A successful run with no
-output shows a brief status in the dock.
+processes. While you are in the dock, a failed run opens the drawer with its
+exit code, even when it printed nothing. If you have returned to browsing
+files, **Output** shows the result and opens the run when you choose it. A
+successful run with no output shows a brief status in the dock. New lines
+stay in view until you scroll back to read earlier output.
 
 Helm keeps up to **5 runs** per workspace. If all five are running, wait for
 one to finish or use **Stop** before starting another. Each run keeps its newest
@@ -1071,7 +1075,7 @@ Other submitted shell lines are saved locally in `cmdline_history.json` beside
 `settings.toml`. Helm keeps up to 500 distinct lines with the last folder,
 run time, use count and exit code when available.
 
-Open **History** to see commands from this folder first, marked **Here**, then
+Open command history to see commands from this folder first, then
 commands from other folders by recency. Choosing a row fills the draft. Use
 **Forget** on a row or choose **Clear Command History** from **Commands**.
 
@@ -1087,7 +1091,9 @@ Closing the window before recovery can lose history still held only in memory.
 
 Under **Window** in desktop **Settings → General**, **Show command dock** is on by default.
 Turn it off to hide the row (`[ui] command_dock = false`). The focus shortcut
-and other dock entry commands bring it back until focus leaves. In
+and other dock entry commands bring it back until focus leaves. While the
+editor is hidden, compact controls let you stop a running command or inspect
+its result. In
 **Settings → Tools**, enter one executable name or path in the **Shell** field and
 choose **Save shell**. An empty field shows **Automatic**.
 
@@ -1098,12 +1104,19 @@ uses `$SHELL` or `/bin/sh`. If the configured shell cannot start, check the
 setting and `HELM_SHELL`. See the [settings example](../crates/helm-core/settings.toml.example).
 
 In `helm-tui`, **Ctrl+O** from the pane focuses the dock above the footer.
-**Enter** submits and opens a full-screen view for captured output. **Esc**
-closes the output view or returns dock focus to the pane with the draft
-kept. **Shift+Enter**, where the terminal reports it separately, or
-**Run Command in External Terminal** from **Commands** runs interactively
-in the current terminal and restores Helm when the command ends. Use
-**Commands** for insert actions if your terminal cannot send their shortcuts.
+Use **Tab** to cycle completions or **Alt+F8** to open command history.
+**Enter** in history recalls the highlighted line. **Enter** in the dock
+submits it and opens the full-screen output view.
+
+Use **Left** and **Right** to read a long output line, or **F8** or **Ctrl+C**
+to stop a captured run. **Esc** returns to the pane. To revisit that tab’s
+latest retained output, focus the dock and press **F3** with an empty draft.
+
+**Shift+Enter**, where the terminal reports it separately, or **Run Command
+in External Terminal** from **Commands** runs interactively in the current
+terminal. On an ordinary nonzero exit, the shell output stays visible until
+you press **Enter**. Interrupting with **Ctrl+C** returns to Helm automatically.
+Use **Commands** for insert actions if your terminal cannot send their shortcuts.
 
 For scripts, use `helm-cli run [--path DIR] [--yes] [--terminal] -- <line>`.
 Pass the line as one argument to Helm, preserving any leading space. The
