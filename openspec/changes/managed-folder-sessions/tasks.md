@@ -9,6 +9,7 @@
 - [ ] 2.2 Test and implement shell output for pwsh, bash, zsh, fish, cmd and json, including paths with spaces and quotes.
 - [ ] 2.3 Test per-worktree target folders: two worktrees of one repository get different `CARGO_TARGET_DIR` values.
 - [ ] 2.4 Implement `close`; add API commands and update snapshots.
+- [ ] 2.5 Test and implement `profiles list|enable|disable` with `--json`, `--dry-run` and detection marks.
 
 ## 3. Product loop
 

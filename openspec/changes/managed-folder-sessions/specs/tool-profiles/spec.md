@@ -27,3 +27,12 @@ Profiles SHALL NOT contain programs, arguments or hooks; unknown keys SHALL reje
 
 - **WHEN** a profile contains a `program` key
 - **THEN** the profile is rejected as having an unknown key
+
+### Requirement: Profiles are managed from the CLI
+
+`helm-cli managed profiles list` SHALL show every available profile with its description, whether it is active and whether its tool was detected in the given folder. `enable` and `disable` SHALL change the active list with `--json` and `--dry-run` support.
+
+#### Scenario: Enable a detected tool
+
+- **WHEN** the user lists profiles in a Cargo project and enables `cargo`
+- **THEN** the list marks `cargo` as detected, and after enabling it the next `managed env` includes its variables

@@ -1,0 +1,75 @@
+# Settings UX rules
+
+Updated: **2026-12-03**. Applies to every setting Helm adds or changes, in the desktop
+Settings overlay, the TUI Settings screen and `helm-cli`. New settings are not finished
+until they meet these rules; reviewers check them like tests.
+
+The goal: a person who has never read the docs can find a setting, understand what it
+does, change it safely and undo it. An LLM agent can do the same for them through
+`helm-cli`, without editing files by hand (see [agent-settings-guide.md](agent-settings-guide.md)).
+
+## Rules
+
+1. **Plain words in the UI.** Labels say what the user gets, not how Helm stores it.
+   Technical ids (`ui.density`, `kind = "tmp"`) appear only in the CLI, files and an
+   optional "Setting id" detail. Use the vocabulary table below.
+2. **Every setting explains itself.** One short sentence under the control says what
+   changes and when it takes effect ("Applies to new tabs"). Settings that delete,
+   move or hide data say so in that sentence.
+3. **Show the effect before it matters.** Where a setting changes what the user sees or
+   what Helm will do, show a live sample or a preview (Appearance already shows a sample
+   listing; cleanup settings show which folders would be affected).
+4. **Safe defaults, explicit opt-in for risk.** Anything that deletes, moves, sends data
+   off the machine or runs unattended is off by default and turned on with a clear
+   consequence sentence. No setting weakens a safety check.
+5. **Guided setup for multi-part settings.** When a feature needs several values to be
+   useful (a folder plus its type plus how long to keep things), offer a short step-by-
+   step flow with sensible suggestions, and an empty state that explains the feature in
+   one sentence and offers that flow. Never require editing a file.
+6. **Validate as the user types, and say how to fix it.** Errors name the problem and a
+   fix ("This folder is inside *Scratch*. Choose a folder outside it."). The UI cannot
+   save what the core loader would reject; it uses the same validation.
+7. **Truthful saving.** The UI shows *saved* only after the store confirms it, keeps the
+   user's input on failure and says why (existing settings-store contract).
+8. **Undoable.** Each change can be reverted: a per-setting *Reset to default*, and undo
+   for changes that act on files. Where a value came from another file (a project file,
+   a machine file), the UI says which one.
+9. **Findable.** Every setting is reachable from Settings search by its label, its plain
+   synonyms and its id, and from the command palette when it is a toggle.
+10. **Keyboard first, accessible.** Every control works with the keyboard alone, has an
+    accessible name, and keeps focus predictable (TC users rarely reach for the mouse).
+11. **Same truth everywhere.** Desktop, TUI and CLI read and write the same core store
+    with the same validation and the same names. A setting that exists only in one
+    frontend is a bug unless it is presentation-only (pane geometry, column widths).
+12. **Scriptable and agent-ready.** Every user-facing setting can be read and changed
+    through `helm-cli` with `--json` output, a dry run that shows the change before
+    writing, and plain-language descriptions an agent can read back to the user.
+
+## Vocabulary
+
+| In files and CLI | In the UI |
+| ---------------- | --------- |
+| root | Managed location |
+| kind | Type (Temporary, Scratch, Worktree, Evidence, Cache) |
+| retention, `retainUntil` | Keep for / Keep until |
+| lease, `.helm-lease.json` | Folder note |
+| pin | Keep forever (pinned) |
+| quarantine | Set aside (can be restored) |
+| purge | Delete permanently |
+| profile | Tool (Cargo, Jest, uv, …) |
+| observe / allocate | Watch existing folders / Create folders here |
+
+## Quick check of existing settings (2026-12-03)
+
+Checked against the rules by reading the Settings overlay code, specs and docs, not by a
+hands-on pass. A hands-on audit is a separate follow-up.
+
+| Area | Meets | Gaps |
+| ---- | ----- | ---- |
+| Overlay structure | Sections, search, keyboard navigation, truthful save states (rules 7, 9, 10) | No `Ctrl+,` to open Settings (UX-29) |
+| Appearance | Live sample listing (rule 3) | `Night Helm` and `Dark` look nearly identical with no explanation (UX-29, rule 2) |
+| General | Validation messages name the problem (rule 6) | Mixed topics in one section; review grouping in the hands-on audit |
+| CLI | `helm-cli settings set` validates fields (rule 11) | No `--json` output or dry run (rule 12); `safety.confirm_trash` is not settable from the CLI (rule 11) |
+
+The CLI gaps matter most for agents and are the first follow-up. Managed-folders settings
+must meet every rule from their first change.

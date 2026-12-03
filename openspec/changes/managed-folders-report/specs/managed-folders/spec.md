@@ -68,3 +68,26 @@ The user SHALL be able to pin and unpin a managed folder. Existing folders SHALL
 
 - **WHEN** the user pins a folder
 - **THEN** the report shows it pinned with no retention end
+
+### Requirement: Configuration is changeable without editing files
+
+`helm-cli managed config` SHALL show, validate and change managed-folders configuration, including adding and removing roots and kinds and setting values. Every command SHALL support `--json`. Every write SHALL support `--dry-run`, which prints the exact change and writes nothing. A write SHALL apply only if the resulting configuration passes the loaders' validation; otherwise files SHALL stay unchanged.
+
+#### Scenario: Dry run
+
+- **WHEN** an agent runs `managed config add-root scratch --path <dir> --mode allocate --dry-run --json`
+- **THEN** the output shows the entries that would be added to `managed.toml` and `managed.local.toml`, and neither file changes
+
+#### Scenario: Rejected value
+
+- **WHEN** `managed config add-root` names a folder inside an existing root
+- **THEN** the command fails with a message naming both roots and a fix, and no file changes
+
+### Requirement: Every setting describes itself
+
+Helm SHALL keep one description record per managed-folders setting with a plain-language label, a one-sentence description, allowed values, the default and any risk note. `helm-cli managed describe --json` SHALL return all records, and frontends SHALL use the same records for labels and help text.
+
+#### Scenario: Agent reads a setting
+
+- **WHEN** an agent runs `managed describe --json`
+- **THEN** every setting appears with a label, description, allowed values and default

@@ -256,6 +256,13 @@ errors (`thiserror`) with actionable context.
 Don’t broaden lint policy or mass-reformat the tree as a side effect. If an error is
 pre-existing and unrelated to your change, leave it and note it.
 
+## Settings
+
+Every new or changed user-facing setting follows [`docs/settings-ux.md`](docs/settings-ux.md)
+(plain words, explanation, validation with a fix, reachable from `helm-cli` with `--json`
+and a dry run) and is added to [`docs/agent-settings-guide.md`](docs/agent-settings-guide.md)
+in the same change.
+
 ## Ecosystem impact (update downstream consumers)
 
 Helm shares contracts across crates and frontends even when code is split. **When a

@@ -8,6 +8,7 @@ Every tool and agent picks its own temp, cache and build folders, so outputs lan
 - Profile templates use a fixed vocabulary: `{scratch}`, `{caches}`, `{tmp}`, `{repo}`, `{worktree_hash}`. Profiles cannot name programs or hooks.
 - `helm-cli managed env --shell pwsh|bash|zsh|fish|cmd|json [--repo <path>]` creates a session folder with a lease in an allocate root and prints `TMP`, `TEMP`, `TMPDIR`, `HELM_SESSION_DIR` and the active profiles' variables for that shell. With a repository, Cargo gets one target folder per worktree.
 - `helm-cli managed close <session>` records that a session ended.
+- `helm-cli managed profiles list|enable|disable [--json] [--dry-run]`, with detected tools marked, so people and agents turn tools on without editing files. Each bundled profile carries a plain-language description.
 
 ## Capabilities
 

@@ -12,6 +12,9 @@ Developers, test runners and coding agents create temporary, scratch and evidenc
 - `helm-cli managed new <kind> --why …` creates a folder with its lease in an allocate root and prints the path.
 - `helm-cli managed pin|unpin|adopt <path>`. `adopt` writes a lease for an existing folder with an explicitly chosen kind; Helm never assigns an expiry on its own.
 
+- `helm-cli managed config show|validate|add-root|remove-root|set|add-kind|remove-kind` changes configuration without editing files. Every command supports `--json`; every write supports `--dry-run`, which prints the exact change without writing. `helm-cli managed describe --json` lists every setting with its plain-language label, description, allowed values and default, so an LLM agent can explain and change settings for a person ([agent-settings-guide](../../../docs/agent-settings-guide.md)).
+- Error messages name the file, the setting, the problem and a fix. User-facing labels follow the vocabulary in [settings-ux](../../../docs/settings-ux.md).
+
 No cleanup actions in this change.
 
 ## Capabilities
@@ -26,4 +29,4 @@ No cleanup actions in this change.
 - `helm-core`: config loaders and schemas, lease reader/writer, report built on bounded `space-usage` scans.
 - `helm-api`: additive managed-folders query, report snapshot and commands (snapshot update).
 - `helm-cli`: `managed` subcommands. Desktop and TUI come in `managed-folders-view`.
-- Docs: `managed.toml.example`, `managed.local.toml.example`, lease JSON Schema under `docs/`, running-helm.
+- Docs: `managed.toml.example`, `managed.local.toml.example`, lease JSON Schema under `docs/`, running-helm, and the managed-folders section of `docs/agent-settings-guide.md`.

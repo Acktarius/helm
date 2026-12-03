@@ -15,7 +15,13 @@
 - [ ] 3.2 Implement `new`, `pin`, `unpin` and `adopt` with atomic writes.
 - [ ] 3.3 Add API query and commands; update snapshots.
 
-## 4. Product loop
+## 4. Configuration commands
 
-- [ ] 4.1 Through `helm-cli`, configure an allocate root in a temporary directory, create a folder with `managed new`, copy it, pin another, adopt a third, and assert the JSON report shows the correct kind, retention, pin and mismatch reasons.
-- [ ] 4.2 Update running-helm and the user guide.
+- [ ] 4.1 Test and implement `managed config show|validate|add-root|remove-root|set|add-kind|remove-kind` with `--json` and `--dry-run`; dry run writes nothing; rejected values leave files unchanged.
+- [ ] 4.2 Add the setting description records and `managed describe --json`; test every setting has a label, description and default.
+- [ ] 4.3 Test that error messages name the file, setting, problem and a fix.
+
+## 5. Product loop
+
+- [ ] 5.1 Through `helm-cli managed config` (no hand-edited files), configure an allocate root in a temporary directory, create a folder with `managed new`, copy it, pin another, adopt a third, and assert the JSON report shows the correct kind, retention, pin and mismatch reasons.
+- [ ] 5.2 Update running-helm, the user guide and the managed-folders section of `docs/agent-settings-guide.md`.

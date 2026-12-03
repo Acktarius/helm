@@ -31,3 +31,12 @@ Desktop and TUI SHALL show a notice from the last scheduled report with the numb
 
 - **WHEN** a root's volume is below its warning threshold in the last report
 - **THEN** the startup notice shows the warning with the free space
+
+### Requirement: Automatic options explain their consequences
+
+Settings and `helm-cli managed config` SHALL expose the daily check and the automatic set-aside and delete options with a sentence stating what each will do. The automatic options SHALL be unavailable until a daily check is installed, and enabling one SHALL require confirmation.
+
+#### Scenario: Enable automatic set-aside
+
+- **WHEN** the user turns on automatic set-aside for a location
+- **THEN** Helm states which folders it will move and when, and saves only after the user confirms

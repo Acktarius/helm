@@ -189,11 +189,18 @@ core.
 | `env --shell pwsh\|bash\|zsh\|fish\|json` | Session folder plus profile environment for a shell or agent |
 | `exec -- <argv>` | Run a command with its own session folder; Helm records the exit and kills only its own child tree (Windows job object, POSIX process group) |
 | `pin`, `unpin`, `adopt`, `close` | Protect, release, backfill a lease, mark a run finished |
+| `config show\|validate\|add-root\|remove-root\|set\|add-kind\|remove-kind` | Change configuration without editing files; `--json`, and `--dry-run` on every write |
+| `describe --json`, `profiles list\|enable\|disable` | Plain-language description of every setting; turn tools on and off |
 | `schedule print\|install\|remove` | User-level Task Scheduler, launchd or systemd timer. Only on request |
 
 Desktop and TUI get a **Managed folders** view: reclaimable, active, blocked, worktrees
 and caches, with Enter to open, pin, and plan → quarantine through the queue. No TC
 binding changes.
+
+Settings follow [settings-ux.md](settings-ux.md) in full: a guided *Add a managed
+location* flow with a preview, plain words instead of root/kind/lease, inline validation
+with a fix, and labels shared with `describe --json`. LLM agents configure Helm for a
+person through `helm-cli` as described in [agent-settings-guide.md](agent-settings-guide.md).
 
 **No daemon.** The scheduled job runs `managed plan` and writes a report; the next Helm
 launch shows "N folders ready to quarantine". Unattended quarantine is opt-in per root
