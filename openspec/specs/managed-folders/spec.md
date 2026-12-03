@@ -1,7 +1,7 @@
 # managed-folders Specification
 
 ## Purpose
-TBD - created by archiving change managed-folders-report. Update Purpose after archive.
+Let users choose which local folders Helm manages, define how long each type of folder lives, and report every managed folder with its size, type, retention, pins and reasons, configurable without editing files.
 
 ## Requirements
 

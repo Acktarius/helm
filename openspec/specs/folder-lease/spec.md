@@ -1,7 +1,7 @@
 # folder-lease Specification
 
 ## Purpose
-TBD - created by archiving change managed-folders-report. Update Purpose after archive.
+Define `.helm-lease.json`, the open versioned note any tool can write to say why a managed folder exists and how long to keep it, and the rules Helm uses to trust it.
 
 ## Requirements
 
