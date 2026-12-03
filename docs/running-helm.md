@@ -608,6 +608,7 @@ executable path/name and is not shell-parsed,
 | `navigation.suggest_network_folders` | `true` \| `false` | `false` | Offer suggestions for folders on network volumes. Read from memory on each visit |
 | `navigation.suggest_removable_folders` | `true` \| `false` | `false` | Offer suggestions for folders on removable volumes. Read from memory on each visit |
 | `navigation.suggestion_exclusions` | JSON array of patterns, at most 64, each at most 512 UTF-8 bytes | `[]` | Skip and purge matching learned folders and their descendants. `helm-cli settings set` takes the list as a JSON array, for example `["/secret/**","**/tmp"]`; see [pattern syntax](user-guide.md#suggested-folders) |
+| `vcs.git` | `true` \| `false` | `false` | Allow Helm to run Git for [Git Changes](#git-changes). `true` is refused with `Git is unavailable` when no `git` executable is on `PATH`; `false` always succeeds and discards in-flight scans |
 
 ```bash
 helm-cli settings --store /tmp/demo-settings.toml set ui.pane_split_percent 63
@@ -4155,9 +4156,25 @@ ended `AwaitingDecision` because the destination name was taken — see
 
 ## Git Changes
 
-Enable Git integration in desktop Settings under General. In TUI Settings, press
-`Ctrl+G` to toggle it. The setting is available when Git is installed and starts
-off for existing configurations.
+Turn on **Git integration** in desktop Settings → General → Version control (or
+search Settings for *git*). In TUI Settings, press `Ctrl+G` to toggle it. The
+switch appears when Git is on `PATH`; otherwise the row reads **Not installed**
+and says to install Git and restart Helm. It starts off.
+
+### For agents: enable and read Git Changes
+
+Every surface writes the same `[vcs] git` key through the same guarded command
+(`SetGitEnabled`), so pick whichever fits:
+
+| Goal | Command |
+| --- | --- |
+| Check the current value | `helm-cli settings` → `vcs.git=true\|false` |
+| Enable or disable | `helm-cli settings set vcs.git true` (refused with `Git is unavailable` when Git is missing) |
+| Check installed and enabled together | workspace directive `query-api "GitSettings"` → `{"installed":…,"enabled":…}` |
+| Drive the desktop switch over CDP | `[data-setting-id="general.vcs-git"]` row; the switch is `[data-testid="general-vcs-git"]`, the missing-Git chip `[data-testid="general-vcs-git-missing"]` |
+
+Do not hand-edit `settings.toml` while Helm runs; the command path holds the
+settings gate and discards in-flight scans when Git is turned off.
 
 From a local worktree, choose **Git Changes** in the desktop toolbar or press
 `Ctrl+G` in the terminal workspace. The view covers the entire worktree, including
