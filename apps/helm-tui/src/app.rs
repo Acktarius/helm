@@ -7693,17 +7693,13 @@ impl App {
         }
         if matches!(self.mode, UiMode::Settings) {
             if let Some(screen) = &self.settings {
-                let mut settings_area = area;
-                if self.git_setting.is_some() && area.height > 4 {
-                    settings_area.height -= 1;
-                }
-                let svn_area = settings_area;
-                if self.svn_setting.is_some() && settings_area.height > 4 {
-                    settings_area.height -= 1;
-                }
-                crate::settings::draw_settings(frame, settings_area, &theme, screen);
-                self.draw_git_setting(frame, area, &theme);
-                self.draw_svn_setting(frame, svn_area, &theme);
+                crate::settings::draw_settings(
+                    frame,
+                    area,
+                    &theme,
+                    screen,
+                    [self.git_setting_shortcut(), self.svn_setting_shortcut()],
+                );
             }
             return;
         }

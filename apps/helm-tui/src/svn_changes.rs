@@ -55,21 +55,14 @@ impl App {
         }
     }
 
-    pub(super) fn draw_svn_setting(&self, frame: &mut Frame, area: Rect, theme: &TuiTheme) {
-        let Some(enabled) = self.svn_setting else {
-            return;
-        };
-        if area.height > 4 && area.width >= 4 {
-            let text = if enabled {
+    pub(super) fn svn_setting_shortcut(&self) -> Option<&'static str> {
+        self.svn_setting.map(|enabled| {
+            if enabled {
                 "Alt+G Disable SVN · Alt+G opens changes in workspace"
             } else {
                 "Alt+G Enable SVN integration"
-            };
-            frame.render_widget(
-                Paragraph::new(text).style(theme.surface),
-                Rect::new(area.x + 2, area.bottom() - 1, area.width - 4, 1),
-            );
-        }
+            }
+        })
     }
 
     pub(super) fn open_svn_view(&mut self) -> bool {
