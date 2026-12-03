@@ -1,0 +1,24 @@
+{
+  "change": "vcs-git-changes",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "Inspect, refresh, and navigate Git worktree changes",
+      "library": "crates/helm-vcs/src/lib.rs and scans.rs",
+      "runtimeOwner": "Workspace opens discovery and requests worktree scans in crates/helm-core/src/workspace/git_changes.rs",
+      "writes": "Git discovery and status workers send their results to the workspace-owned view and page cache.",
+      "reads": "GitChanges queries read the requested page. JumpGitChange resolves the selected native path and moves the original pane cursor.",
+      "uiConsumer": "Desktop Git Changes dialog, terminal Git Changes view, and helm-cli workspace",
+      "evidence": "cargo test -p helm-cli --test git_changes --jobs 2 -- --test-threads=2"
+    },
+    {
+      "capability": "Persist and enforce the Git integration switch",
+      "library": "crates/helm-core/src/settings.rs and workspace/git_changes.rs",
+      "runtimeOwner": "Workspace handles SetGitEnabled and GitSettings",
+      "writes": "The settings store saves vcs.git. Disabling releases the active view and cancels its workers.",
+      "reads": "The workspace checks the preference on open, refresh, page, and jump.",
+      "uiConsumer": "Desktop General settings, terminal settings, and helm-cli workspace",
+      "evidence": "cargo test -p helm-cli --test git_changes --jobs 2 -- --test-threads=2"
+    }
+  ]
+}

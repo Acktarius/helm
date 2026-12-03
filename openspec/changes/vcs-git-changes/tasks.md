@@ -20,4 +20,4 @@
 - The native Windows CLI product loop passed with a real repository, including its recorded Forge E2E run. It verified three rows across two pages, exact cursor placement, an unchanged other pane, external staging and refresh, rename detection despite repository configuration, worktree reuse across nested paths, ignored output, and listing with Git unavailable.
 - The CLI also verified that disabled dispatch rejects open, refresh, and jump without invoking Git, that disabling discards results, and that re-enabling starts a fresh scan.
 - The public API snapshot passed. The Unix-only raw filename identity and symlink cases require execution on a Unix host.
-- The native TUI build check, desktop typecheck, and desktop settings and toolbar tests passed. Interactive UI checks were outside this product loop.
+- The native TUI build check, desktop typecheck, and desktop settings and toolbar tests passed. A native WebView2 smoke test enabled Git from General settings, opened a real repository, refreshed, jumped to a file, and disabled Git again. A Windows ConPTY smoke test verified open, refresh after an external change, and jump after the refreshed rows appeared.
