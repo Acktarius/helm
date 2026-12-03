@@ -62,8 +62,10 @@ const ROLES = {
   selection: "selection.svg",
   browsers: "browsers.svg",
   info: "info.svg",
+  starFill: "star-fill.svg",
   star: "star.svg",
   lock: "lock.svg",
+  gitBranch: "git-branch.svg",
 };
 
 function pathOf(file) {
