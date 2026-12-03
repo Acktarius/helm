@@ -33,6 +33,7 @@ mod listing;
 mod listing_deadline;
 mod local_calendar;
 mod locations;
+pub mod managed;
 mod multi_rename;
 mod multi_rename_presets;
 mod name_filter;

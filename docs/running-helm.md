@@ -826,6 +826,42 @@ covered by Playwright against the real webview.
 
 ---
 
+### Managed folders
+
+Helm starts with no managed locations. Add an existing absolute folder path, then
+create a scratch folder and inspect the report. Replace `C:\Dev\run` with your
+own folder on this machine.
+
+```powershell
+helm-cli managed config add-root scratch --path 'C:\Dev\run' --mode allocate --dry-run --json
+helm-cli managed config add-root scratch --path 'C:\Dev\run' --mode allocate
+helm-cli managed new scratch --why 'Parser repro'
+helm-cli managed report --root scratch --json
+```
+
+Use `observe` to report on an existing location, or `allocate` to allow
+`managed new`. Pass `--root ID` to `new` when more than one location can create
+folders. The report lists direct child folders. A pending size means the bounded
+scan could not finish. An unclassified folder has no lease or keep date.
+
+Use `managed adopt PATH --kind scratch` to write a folder note deliberately.
+If an existing note is invalid or unreadable, use `managed adopt PATH --kind scratch
+--replace --dry-run --json` to preview a fresh note. The preview shows
+`replacesInvalidLease: true`. Drop `--dry-run` to save it. A fresh note starts
+a new keep period and discards fields from the old note. A note that is a link
+must be moved aside before adoption.
+`managed pin PATH` keeps a folder protected and `managed unpin PATH` releases
+the user pin. A `.keep` file and a producer pin are shown separately in the
+report. This feature reports folder lifetimes and leaves cleanup to the user.
+
+All commands accept `--config-dir PATH` and `--json`. Write commands accept
+`--dry-run`. The two settings files are
+[managed.toml](../crates/helm-core/managed.toml.example) and
+[managed.local.toml](../crates/helm-core/managed.local.toml.example). Other tools
+can write a [.helm-lease.json file](schemas/helm-lease-v1.schema.json) directly.
+When it has no path, Helm reports the note as unbound. When a recorded path
+points elsewhere, Helm reports a path mismatch.
+
 ## 3. The workspace session — the actual file manager
 
 `helm-cli workspace --root <DIR>` opens **one real two-pane workspace** (both panes start at

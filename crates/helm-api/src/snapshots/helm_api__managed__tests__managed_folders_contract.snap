@@ -1,0 +1,488 @@
+---
+source: crates/helm-api/src/managed.rs
+expression: "serde_json::to_string_pretty(&json).unwrap()"
+---
+{
+  "command": {
+    "action": "new",
+    "kind": "scratch",
+    "name": "repro",
+    "root": "scratch",
+    "why": "Parser repro"
+  },
+  "commandSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "oneOf": [
+      {
+        "properties": {
+          "action": {
+            "enum": [
+              "new"
+            ],
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "root": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "why": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "kind",
+          "why"
+        ],
+        "type": "object"
+      },
+      {
+        "properties": {
+          "action": {
+            "enum": [
+              "pin"
+            ],
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "path"
+        ],
+        "type": "object"
+      },
+      {
+        "properties": {
+          "action": {
+            "enum": [
+              "unpin"
+            ],
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "path"
+        ],
+        "type": "object"
+      },
+      {
+        "properties": {
+          "action": {
+            "enum": [
+              "adopt"
+            ],
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "replace": {
+            "default": false,
+            "type": "boolean"
+          },
+          "why": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "action",
+          "kind",
+          "path"
+        ],
+        "type": "object"
+      }
+    ],
+    "title": "ManagedFolderCommand"
+  },
+  "configEditSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "ManagedRootMode": {
+        "enum": [
+          "observe",
+          "allocate"
+        ],
+        "type": "string"
+      }
+    },
+    "oneOf": [
+      {
+        "properties": {
+          "action": {
+            "enum": [
+              "add-root"
+            ],
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "mode": {
+            "$ref": "#/definitions/ManagedRootMode"
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "action",
+          "id",
+          "mode"
+        ],
+        "type": "object"
+      },
+      {
+        "properties": {
+          "action": {
+            "enum": [
+              "remove-root"
+            ],
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "id"
+        ],
+        "type": "object"
+      },
+      {
+        "properties": {
+          "action": {
+            "enum": [
+              "set"
+            ],
+            "type": "string"
+          },
+          "setting": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "setting",
+          "value"
+        ],
+        "type": "object"
+      },
+      {
+        "properties": {
+          "action": {
+            "enum": [
+              "add-kind"
+            ],
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "retain_days": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "action",
+          "id"
+        ],
+        "type": "object"
+      },
+      {
+        "properties": {
+          "action": {
+            "enum": [
+              "remove-kind"
+            ],
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "id"
+        ],
+        "type": "object"
+      }
+    ],
+    "title": "ManagedConfigEdit"
+  },
+  "query": {
+    "root": "scratch"
+  },
+  "querySchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "root": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "title": "ManagedReportQuery",
+    "type": "object"
+  },
+  "report": {
+    "roots": [
+      {
+        "dormant": false,
+        "folders": [
+          {
+            "ageSeconds": 0,
+            "created": "2026-12-03T08:00:00+00:00",
+            "kind": "scratch",
+            "path": "/managed/repro",
+            "pins": [
+              "producer"
+            ],
+            "producer": "runner",
+            "reason": "Parser repro",
+            "reasons": [
+              "unbound"
+            ],
+            "retainUntil": null,
+            "size": {
+              "state": "pending"
+            },
+            "state": "unbound"
+          }
+        ],
+        "id": "scratch",
+        "mode": "allocate",
+        "path": "/managed",
+        "reasons": []
+      }
+    ]
+  },
+  "reportSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "ManagedFolderReport": {
+        "properties": {
+          "ageSeconds": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "created": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "type": "string"
+          },
+          "pins": {
+            "items": {
+              "$ref": "#/definitions/ManagedPin"
+            },
+            "type": "array"
+          },
+          "producer": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "retainUntil": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "size": {
+            "$ref": "#/definitions/ManagedSize"
+          },
+          "state": {
+            "$ref": "#/definitions/ManagedLeaseState"
+          }
+        },
+        "required": [
+          "path",
+          "pins",
+          "reasons",
+          "size",
+          "state"
+        ],
+        "type": "object"
+      },
+      "ManagedLeaseState": {
+        "enum": [
+          "unclassified",
+          "bound",
+          "unbound",
+          "invalid",
+          "path-mismatch",
+          "link"
+        ],
+        "type": "string"
+      },
+      "ManagedPin": {
+        "enum": [
+          "user",
+          "keep-file",
+          "producer"
+        ],
+        "type": "string"
+      },
+      "ManagedRootMode": {
+        "enum": [
+          "observe",
+          "allocate"
+        ],
+        "type": "string"
+      },
+      "ManagedRootReport": {
+        "properties": {
+          "dormant": {
+            "type": "boolean"
+          },
+          "folders": {
+            "items": {
+              "$ref": "#/definitions/ManagedFolderReport"
+            },
+            "type": "array"
+          },
+          "id": {
+            "type": "string"
+          },
+          "mode": {
+            "$ref": "#/definitions/ManagedRootMode"
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "dormant",
+          "folders",
+          "id",
+          "mode",
+          "reasons"
+        ],
+        "type": "object"
+      },
+      "ManagedSize": {
+        "oneOf": [
+          {
+            "properties": {
+              "bytes": {
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "state": {
+                "enum": [
+                  "known"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "bytes",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "state": {
+                "enum": [
+                  "pending"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          }
+        ]
+      }
+    },
+    "properties": {
+      "roots": {
+        "items": {
+          "$ref": "#/definitions/ManagedRootReport"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "roots"
+    ],
+    "title": "ManagedReport",
+    "type": "object"
+  }
+}

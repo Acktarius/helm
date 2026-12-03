@@ -96,6 +96,7 @@ mod dynamic_bench;
 mod dynamic_cli;
 mod file_diff;
 mod hotlist;
+mod managed;
 mod project_places;
 #[cfg(feature = "dev-fixtures")]
 mod small_file_bench;
@@ -1114,6 +1115,8 @@ pub enum Commands {
         #[command(subcommand)]
         action: project_places::ProjectPlacesAction,
     },
+    /// Report on and create folders in managed locations.
+    Managed(managed::ManagedArgs),
     /// Copy paths into a destination directory, as a queued job.
     Copy {
         /// Sources first, then the destination directory last — the shape
@@ -2269,6 +2272,7 @@ fn run_main_inner() -> Result<i32, CliError> {
         Commands::Hotlist { action } => hotlist::run(action),
         Commands::Suggestions { action } => suggestions::run(action),
         Commands::ProjectPlaces { action } => project_places::run(action),
+        Commands::Managed(args) => managed::run(args),
         Commands::Ls {
             path,
             provider,

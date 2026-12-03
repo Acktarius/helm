@@ -1,0 +1,347 @@
+mod actions;
+mod config;
+mod describe;
+mod lease;
+mod report;
+#[cfg(test)]
+mod tests;
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
+
+use chrono::{DateTime, Utc};
+use helm_api::{ManagedConfigEdit, ManagedReport, ManagedReportQuery};
+use helm_platform::folder_identity::{
+    FolderIdentityPort, IdentityCancelToken, IdentityCapture, OsFolderIdentity,
+};
+use helm_vfs::{LocalProvider, VPath};
+use serde::Serialize;
+
+use crate::store_lock::{acquire_store_lock, StoreLockError};
+
+use self::config::{invalid, Config, Documents, LOCAL, PORTABLE};
+
+pub use actions::ActionResult;
+pub use config::{Config as EffectiveConfig, Documents as ConfigDocuments};
+pub use describe::{settings, SettingDescription};
+
+#[derive(Debug, thiserror::Error)]
+pub enum ManagedError {
+    #[error("{} ({setting}): {problem}. Fix: {fix}.", file.display())]
+    Setting {
+        file: PathBuf,
+        setting: String,
+        problem: String,
+        fix: String,
+    },
+    #[error("{} ({operation}): {source}. Fix: check folder permissions and try again.", path.display())]
+    Io {
+        path: PathBuf,
+        operation: &'static str,
+        #[source]
+        source: io::Error,
+    },
+    #[error("Could not locate managed.toml: {0}. Fix: pass --config-dir with an absolute configuration path.")]
+    DataDirectory(helm_platform::PlatformError),
+}
+
+impl ManagedError {
+    fn io(path: &Path, operation: &'static str, source: io::Error) -> Self {
+        Self::Io {
+            path: path.into(),
+            operation,
+            source,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct ManagedStore {
+    dir: PathBuf,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ConfigView {
+    pub documents: Documents,
+    pub effective: Config,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigChange {
+    pub dry_run: bool,
+    pub files: Vec<FileChange>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct FileChange {
+    pub file: &'static str,
+    pub before: Option<serde_json::Value>,
+    pub after: serde_json::Value,
+}
+
+impl ManagedStore {
+    pub fn at(dir: impl Into<PathBuf>) -> Self {
+        Self { dir: dir.into() }
+    }
+
+    pub fn open_default() -> Result<Self, ManagedError> {
+        helm_platform::paths::data_dir()
+            .map(Self::at)
+            .map_err(ManagedError::DataDirectory)
+    }
+
+    pub fn config(&self) -> Result<ConfigView, ManagedError> {
+        let documents = self.read_documents()?;
+        let effective = documents.validate(&self.dir)?;
+        Ok(ConfigView {
+            documents,
+            effective,
+        })
+    }
+
+    pub fn report(&self, query: ManagedReportQuery) -> Result<ManagedReport, ManagedError> {
+        let ConfigView {
+            documents,
+            effective,
+        } = self.config()?;
+        if let Some(id) = &query.root {
+            if !effective.roots.iter().any(|root| root.id == *id) {
+                return Err(invalid(
+                    &self.dir.join(PORTABLE),
+                    "root.id",
+                    format!("unknown managed location {id:?}"),
+                    "run helm-cli managed config show to check the ids",
+                ));
+            }
+        }
+        let now = now();
+        let mut budget = report::SIZE_BUDGET;
+        let roots = effective
+            .roots
+            .iter()
+            .filter(|root| query.root.as_ref().is_none_or(|id| id == &root.id))
+            .map(|root| {
+                let provider = LocalProvider::new(root.path.clone().unwrap_or_default());
+                report::scan_root(
+                    &provider,
+                    &VPath::root(),
+                    root,
+                    &documents,
+                    &effective,
+                    now,
+                    &mut budget,
+                )
+            })
+            .collect();
+        Ok(ManagedReport { roots })
+    }
+
+    pub fn edit_config(
+        &self,
+        edit: ManagedConfigEdit,
+        dry_run: bool,
+    ) -> Result<ConfigChange, ManagedError> {
+        let remove_root = matches!(edit, ManagedConfigEdit::RemoveRoot { .. });
+        self.change_config(dry_run, remove_root, |documents| {
+            documents.edit(&self.dir, edit)
+        })
+    }
+
+    fn change_config(
+        &self,
+        dry_run: bool,
+        remove_root: bool,
+        change: impl FnOnce(&mut Documents) -> Result<(), ManagedError>,
+    ) -> Result<ConfigChange, ManagedError> {
+        let _guard = if dry_run {
+            None
+        } else {
+            Some(self.lock_writer()?)
+        };
+        let (before, raw_portable, raw_local) = if dry_run {
+            self.read_snapshot()?
+        } else {
+            Documents::read(&self.dir)?
+        };
+        before.validate(&self.dir)?;
+        let mut after = before.clone();
+        change(&mut after)?;
+        after.validate(&self.dir)?;
+        let portable =
+            self.prepare_file(PORTABLE, &before.portable, &after.portable, raw_portable)?;
+        let local = self.prepare_file(LOCAL, &before.local, &after.local, raw_local)?;
+        let order = if remove_root {
+            [local, portable]
+        } else {
+            [portable, local]
+        };
+        let files: Vec<_> = order.into_iter().flatten().collect();
+        if !dry_run {
+            self.publish(&files)?;
+        }
+        Ok(ConfigChange {
+            dry_run,
+            files: files.into_iter().map(|file| file.change).collect(),
+        })
+    }
+
+    fn prepare_file<T: PartialEq + Serialize>(
+        &self,
+        name: &'static str,
+        before: &T,
+        after: &T,
+        original: Option<Vec<u8>>,
+    ) -> Result<Option<PreparedFile>, ManagedError> {
+        if before == after {
+            return Ok(None);
+        }
+        let path = self.dir.join(name);
+        let invalid_output = |problem| {
+            invalid(
+                &path,
+                "configuration",
+                problem,
+                "remove unused configuration entries and try again",
+            )
+        };
+        let body =
+            toml::to_string_pretty(after).map_err(|error| invalid_output(error.to_string()))?;
+        if body.len() > config::CONFIG_LIMIT {
+            return Err(invalid_output("file would exceed 256 KiB".into()));
+        }
+        let to_json =
+            |value| serde_json::to_value(value).map_err(|error| invalid_output(error.to_string()));
+        let change = FileChange {
+            file: name,
+            before: if original.is_some() {
+                Some(to_json(before)?)
+            } else {
+                None
+            },
+            after: to_json(after)?,
+        };
+        Ok(Some(PreparedFile {
+            path,
+            original,
+            body,
+            change,
+        }))
+    }
+
+    fn publish(&self, files: &[PreparedFile]) -> Result<(), ManagedError> {
+        for (index, file) in files.iter().enumerate() {
+            if let Err(error) = crate::atomic_file::write(&file.path, file.body.as_bytes()) {
+                for previous in files[..index].iter().rev() {
+                    let result = match &previous.original {
+                        Some(bytes) => crate::atomic_file::write(&previous.path, bytes),
+                        None => fs::remove_file(&previous.path),
+                    };
+                    result.map_err(|error| {
+                        ManagedError::io(&previous.path, "restore after failed save", error)
+                    })?;
+                }
+                return Err(ManagedError::io(&file.path, "save configuration", error));
+            }
+        }
+        Ok(())
+    }
+
+    fn read_documents(&self) -> Result<Documents, ManagedError> {
+        self.read_snapshot().map(|(documents, _, _)| documents)
+    }
+
+    fn read_snapshot(&self) -> Result<config::RawDocuments, ManagedError> {
+        let lock = self.dir.join("managed.lock");
+        let reader = || -> Result<Option<fs::File>, ManagedError> {
+            match fs::File::open(&lock) {
+                Ok(file) => {
+                    file.lock_shared()
+                        .map_err(|error| ManagedError::io(&lock, "read configuration", error))?;
+                    Ok(Some(file))
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(error) => Err(ManagedError::io(&lock, "open configuration lock", error)),
+            }
+        };
+        if let Some(_guard) = reader()? {
+            return Documents::read(&self.dir);
+        }
+        let first = Documents::read(&self.dir);
+        // The first writer may have created the lock while we read the pair.
+        if let Some(_guard) = reader()? {
+            return Documents::read(&self.dir);
+        }
+        first
+    }
+
+    fn lock_writer(&self) -> Result<fs::File, ManagedError> {
+        fs::create_dir_all(&self.dir).map_err(|error| {
+            ManagedError::io(&self.dir, "create configuration directory", error)
+        })?;
+        let path = self.dir.join("managed.lock");
+        acquire_store_lock(
+            &path,
+            Duration::from_secs(2),
+            Instant::now,
+            std::thread::sleep,
+        )
+        .map_err(|error| match error {
+            StoreLockError::Busy => invalid(
+                &path,
+                "configuration",
+                "another Helm process is writing",
+                "retry once the current write finishes",
+            ),
+            StoreLockError::Io { message, .. } => invalid(
+                &path,
+                "configuration",
+                message,
+                "check folder permissions and try again",
+            ),
+        })
+    }
+}
+
+struct PreparedFile {
+    path: PathBuf,
+    original: Option<Vec<u8>>,
+    body: String,
+    change: FileChange,
+}
+
+fn now() -> DateTime<Utc> {
+    SystemTime::now().into()
+}
+
+fn folder_identity(path: &Path) -> Option<String> {
+    match OsFolderIdentity
+        .capture(path, &IdentityCancelToken::default())
+        .ok()?
+    {
+        IdentityCapture::Captured(identity) => serde_json::to_string(&identity).ok(),
+        IdentityCapture::Unsupported(_) => None,
+    }
+}
+
+#[cfg(unix)]
+fn is_volume_root(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    path.parent()
+        .and_then(|parent| {
+            Some((
+                fs::metadata(path).ok()?.dev(),
+                fs::metadata(parent).ok()?.dev(),
+            ))
+        })
+        .is_none_or(|(child, parent)| child != parent)
+}
+
+#[cfg(not(unix))]
+fn is_volume_root(_path: &Path) -> bool {
+    // Drive roots have no parent and Windows volume mount points are reparse
+    // points, already refused by the canonical folder check.
+    false
+}

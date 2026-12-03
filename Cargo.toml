@@ -33,6 +33,7 @@ tokio = { version = "=1.52.1", default-features = false, features = ["rt-multi-t
 rand = { version = "0.10", features = ["thread_rng"] }
 blake3 = "1.8"
 quick-xml = "0.41"
+chrono = { version = "0.4.45", default-features = false, features = ["std"] }
 
 [workspace.lints.clippy]
 unwrap_used = "deny"

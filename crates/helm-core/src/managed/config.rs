@@ -1,0 +1,552 @@
+//! Version 1 of managed.toml and managed.local.toml. The examples beside
+//! Cargo.toml document the portable settings and this machine's path map.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+
+use helm_api::{ManagedConfigEdit, ManagedRootMode};
+use helm_platform::fs_no_follow::{self, OpenError};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+
+use super::ManagedError;
+
+pub const PORTABLE: &str = "managed.toml";
+pub const LOCAL: &str = "managed.local.toml";
+const VERSION: u32 = 1;
+pub(super) const CONFIG_LIMIT: usize = 256 * 1024;
+pub(super) const DEFAULT_MAX_DAYS: u32 = 90;
+
+const BUILTIN: [(&str, Option<u32>); 5] = [
+    ("tmp", Some(1)),
+    ("scratch", Some(7)),
+    ("worktree", Some(14)),
+    ("evidence", Some(30)),
+    ("cache", None),
+];
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Documents {
+    pub portable: Portable,
+    pub local: Local,
+}
+
+impl Default for Documents {
+    fn default() -> Self {
+        Self {
+            portable: Portable {
+                version: VERSION,
+                policy: Policy::default(),
+                root: Vec::new(),
+                kind: Vec::new(),
+                pin: Vec::new(),
+            },
+            local: Local {
+                version: VERSION,
+                paths: BTreeMap::new(),
+            },
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Portable {
+    version: u32,
+    #[serde(default)]
+    pub policy: Policy,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub root: Vec<Root>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kind: Vec<Kind>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pin: Vec<Pin>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Local {
+    version: u32,
+    #[serde(default)]
+    pub paths: BTreeMap<String, PathBuf>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Policy {
+    pub max_retain_days: u32,
+}
+
+impl Default for Policy {
+    fn default() -> Self {
+        Self {
+            max_retain_days: DEFAULT_MAX_DAYS,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Root {
+    pub id: String,
+    pub mode: ManagedRootMode,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Kind {
+    pub id: String,
+    pub retain_days: Option<u32>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pin {
+    pub path: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EffectiveRoot {
+    pub id: String,
+    pub mode: ManagedRootMode,
+    pub path: Option<PathBuf>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Config {
+    pub roots: Vec<EffectiveRoot>,
+    pub kinds: BTreeMap<String, Option<u32>>,
+    pub max_retain_days: u32,
+}
+
+impl Documents {
+    pub fn load(dir: &Path) -> Result<Self, ManagedError> {
+        Self::read(dir).and_then(|(documents, _, _)| {
+            documents.validate(dir)?;
+            Ok(documents)
+        })
+    }
+
+    pub(super) fn read(dir: &Path) -> Result<RawDocuments, ManagedError> {
+        let defaults = Self::default();
+        let portable_path = dir.join(PORTABLE);
+        let local_path = dir.join(LOCAL);
+        let portable = read_config(&portable_path)?;
+        let local = read_config(&local_path)?;
+        let docs = Self {
+            portable: parse(&portable_path, portable.as_deref(), defaults.portable)?,
+            local: parse(&local_path, local.as_deref(), defaults.local)?,
+        };
+        Ok((docs, portable, local))
+    }
+
+    pub fn validate(&self, dir: &Path) -> Result<Config, ManagedError> {
+        let portable = dir.join(PORTABLE);
+        let local = dir.join(LOCAL);
+        for (file, version) in [
+            (&portable, self.portable.version),
+            (&local, self.local.version),
+        ] {
+            if version != VERSION {
+                return Err(invalid(
+                    file,
+                    "version",
+                    format!("version {version} is unsupported"),
+                    "use version 1",
+                ));
+            }
+        }
+        let max_days = self.portable.policy.max_retain_days;
+        if max_days == 0 {
+            return Err(invalid(
+                &portable,
+                "policy.max_retain_days",
+                "retention limit is zero",
+                "enter a positive whole number of days",
+            ));
+        }
+        let mut kinds: BTreeMap<_, _> = BUILTIN
+            .into_iter()
+            .map(|(id, days)| (id.to_owned(), days))
+            .collect();
+        let mut kind_ids = BTreeSet::new();
+        for kind in &self.portable.kind {
+            check_id(&portable, "kind.id", &kind.id, &mut kind_ids)?;
+            if (kind.id == "cache") != kind.retain_days.is_none() {
+                return Err(invalid(
+                    &portable,
+                    "kind.retain_days",
+                    format!("invalid lifetime for {:?}", kind.id),
+                    "leave it out for cache and enter a number of days for other types",
+                ));
+            }
+            kinds.insert(kind.id.clone(), kind.retain_days);
+        }
+        for (id, days) in &kinds {
+            if days.is_some_and(|days| days == 0 || days > max_days) {
+                return Err(invalid(
+                    &portable,
+                    "kind.retain_days / policy.max_retain_days",
+                    format!("the lifetime for {id:?} is outside 1 through {max_days} days"),
+                    "adjust the type lifetime or increase the retention limit",
+                ));
+            }
+        }
+        let mut root_ids = BTreeSet::new();
+        let mut roots: Vec<EffectiveRoot> = Vec::new();
+        for root in &self.portable.root {
+            check_id(&portable, "root.id", &root.id, &mut root_ids)?;
+            let setting = format!("paths.{}", root.id);
+            let path = self
+                .local
+                .paths
+                .get(&root.id)
+                .map(|p| canonical_folder(p, &local, &setting))
+                .transpose()?;
+            if let Some(path) = &path {
+                if path.parent().is_none() || super::is_volume_root(path) {
+                    return Err(invalid(
+                        &local,
+                        &setting,
+                        "a volume root cannot be managed",
+                        "choose a folder inside the volume",
+                    ));
+                }
+                for existing in &roots {
+                    if existing
+                        .path
+                        .as_ref()
+                        .is_some_and(|other| other.starts_with(path) || path.starts_with(other))
+                    {
+                        return Err(invalid(
+                            &local,
+                            &setting,
+                            format!(
+                                "managed locations {:?} and {:?} overlap",
+                                root.id, existing.id
+                            ),
+                            "choose a folder outside the other managed location",
+                        ));
+                    }
+                }
+            }
+            roots.push(EffectiveRoot {
+                id: root.id.clone(),
+                mode: root.mode,
+                path,
+            });
+        }
+        for id in self.local.paths.keys() {
+            if !root_ids.contains(id.as_str()) {
+                return Err(invalid(
+                    &local,
+                    &format!("paths.{id}"),
+                    "the managed location has no matching id",
+                    "add that id to managed.toml or remove this path",
+                ));
+            }
+        }
+        let mut pins = BTreeSet::new();
+        for pin in &self.portable.pin {
+            if !is_absolute_pin(&pin.path)
+                || !pins.insert(&pin.path)
+                || pin.identity.as_ref().is_some_and(String::is_empty)
+            {
+                return Err(invalid(
+                    &portable,
+                    "pin",
+                    "a pin has a relative path, duplicate path or empty identity",
+                    "use one pin per absolute folder path and omit unavailable identities",
+                ));
+            }
+        }
+        Ok(Config {
+            roots,
+            kinds,
+            max_retain_days: max_days,
+        })
+    }
+
+    pub(super) fn edit(&mut self, dir: &Path, edit: ManagedConfigEdit) -> Result<(), ManagedError> {
+        let portable = dir.join(PORTABLE);
+        let local = dir.join(LOCAL);
+        match edit {
+            ManagedConfigEdit::AddRoot { id, mode, path } => {
+                if let Some(path) = path {
+                    let canonical =
+                        canonical_folder(Path::new(&path), &local, &format!("paths.{id}"))?;
+                    self.local.paths.insert(id.clone(), canonical);
+                }
+                self.portable.root.push(Root { id, mode });
+            }
+            ManagedConfigEdit::RemoveRoot { id } => {
+                let index = self
+                    .portable
+                    .root
+                    .iter()
+                    .position(|root| root.id == id)
+                    .ok_or_else(|| missing(&portable, "root.id", &id))?;
+                self.portable.root.remove(index);
+                self.local.paths.remove(&id);
+            }
+            ManagedConfigEdit::AddKind { id, retain_days } => {
+                self.portable.kind.push(Kind { id, retain_days })
+            }
+            ManagedConfigEdit::RemoveKind { id } => {
+                let index = self
+                    .portable
+                    .kind
+                    .iter()
+                    .position(|kind| kind.id == id)
+                    .ok_or_else(|| missing(&portable, "kind.id", &id))?;
+                self.portable.kind.remove(index);
+            }
+            ManagedConfigEdit::Set { setting, value } => {
+                let parts: Vec<_> = setting.split('.').collect();
+                match parts.as_slice() {
+                    ["policy", "max_retain_days"] => {
+                        self.portable.policy.max_retain_days = days(&portable, &setting, &value)?
+                    }
+                    ["root", id, "mode"] => {
+                        let root = self
+                            .portable
+                            .root
+                            .iter_mut()
+                            .find(|root| root.id == *id)
+                            .ok_or_else(|| missing(&portable, &setting, id))?;
+                        root.mode = match value.as_str() {
+                            "allocate" => ManagedRootMode::Allocate,
+                            "observe" => ManagedRootMode::Observe,
+                            _ => {
+                                return Err(invalid(
+                                    &portable,
+                                    &setting,
+                                    "unknown managed location mode",
+                                    "use observe or allocate",
+                                ))
+                            }
+                        };
+                    }
+                    ["paths", id] => {
+                        if !self.portable.root.iter().any(|root| root.id == *id) {
+                            return Err(missing(&local, &setting, id));
+                        }
+                        if value == "unset" {
+                            self.local.paths.remove(*id);
+                        } else {
+                            let path = canonical_folder(Path::new(&value), &local, &setting)?;
+                            self.local.paths.insert((*id).to_owned(), path);
+                        }
+                    }
+                    ["kind", id, "retain_days"] => {
+                        if !BUILTIN.iter().any(|(builtin, _)| builtin == id)
+                            && !self.portable.kind.iter().any(|kind| kind.id == *id)
+                        {
+                            return Err(missing(&portable, &setting, id));
+                        }
+                        let retain_days = if value == "none" {
+                            None
+                        } else {
+                            Some(days(&portable, &setting, &value)?)
+                        };
+                        self.portable.kind.retain(|kind| kind.id != *id);
+                        self.portable.kind.push(Kind {
+                            id: (*id).into(),
+                            retain_days,
+                        });
+                    }
+                    _ => {
+                        return Err(invalid(
+                            &portable,
+                            &setting,
+                            "unknown setting",
+                            "run helm-cli managed describe --json for supported settings",
+                        ))
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+// Pins live in the portable file. A path from another operating system
+// remains stored but can never match a folder on this machine.
+fn is_absolute_pin(path: &Path) -> bool {
+    let text = path.to_string_lossy();
+    let bytes = text.as_bytes();
+    path.is_absolute()
+        || text.starts_with('/')
+        || text.starts_with(r"\\")
+        || matches!(bytes, [drive, b':', b'\\' | b'/', ..] if drive.is_ascii_alphabetic())
+}
+
+pub(super) fn canonical_folder(
+    path: &Path,
+    file: &Path,
+    setting: &str,
+) -> Result<PathBuf, ManagedError> {
+    let bad_path = |problem| {
+        invalid(
+            file,
+            setting,
+            problem,
+            "choose an absolute path to an existing folder reached without links",
+        )
+    };
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|part| matches!(part, std::path::Component::ParentDir))
+    {
+        return Err(bad_path(format!(
+            "{} is relative or contains '..'",
+            path.display()
+        )));
+    }
+    for ancestor in path
+        .ancestors()
+        .filter(|ancestor| ancestor.parent().is_some())
+    {
+        let (metadata, link) = fs_no_follow::metadata(ancestor).map_err(|error| {
+            bad_path(format!("cannot inspect {} ({error})", ancestor.display()))
+        })?;
+        if link || !metadata.is_dir() {
+            return Err(bad_path(format!(
+                "{} is a link or is not a folder",
+                ancestor.display()
+            )));
+        }
+    }
+    #[cfg(windows)]
+    let canonical = dunce::canonicalize(path);
+    #[cfg(not(windows))]
+    let canonical = std::fs::canonicalize(path);
+    canonical.map_err(|error| bad_path(format!("cannot resolve {} ({error})", path.display())))
+}
+
+pub(super) fn invalid(
+    file: &Path,
+    setting: &str,
+    problem: impl Into<String>,
+    fix: impl Into<String>,
+) -> ManagedError {
+    ManagedError::Setting {
+        file: file.into(),
+        setting: setting.into(),
+        problem: problem.into(),
+        fix: fix.into(),
+    }
+}
+
+fn missing(file: &Path, setting: &str, id: &str) -> ManagedError {
+    invalid(
+        file,
+        setting,
+        format!("id {id:?} does not exist"),
+        "run helm-cli managed config show to check the ids",
+    )
+}
+
+fn days(file: &Path, setting: &str, value: &str) -> Result<u32, ManagedError> {
+    value.parse().map_err(|_| {
+        invalid(
+            file,
+            setting,
+            format!("{value:?} is not a number of days"),
+            "enter a positive whole number",
+        )
+    })
+}
+
+fn check_id<'a>(
+    file: &Path,
+    setting: &str,
+    id: &'a str,
+    seen: &mut BTreeSet<&'a str>,
+) -> Result<(), ManagedError> {
+    if id.is_empty()
+        || id.len() > 64
+        || !id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        || !seen.insert(id)
+    {
+        return Err(invalid(
+            file,
+            setting,
+            format!("{id:?} is invalid or duplicated"),
+            "use a unique id of 1–64 ASCII letters, numbers, hyphens or underscores",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) type RawDocuments = (Documents, Option<Vec<u8>>, Option<Vec<u8>>);
+
+fn read_config(file: &Path) -> Result<Option<Vec<u8>>, ManagedError> {
+    let handle = match fs_no_follow::open_regular_file(file) {
+        Ok(handle) => handle,
+        Err(OpenError::Io(error)) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(invalid(
+                file,
+                "configuration",
+                error.to_string(),
+                "use a readable regular file",
+            ))
+        }
+    };
+    let mut bytes = Vec::new();
+    handle
+        .take(CONFIG_LIMIT as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| {
+            invalid(
+                file,
+                "configuration",
+                error.to_string(),
+                "check file access and try again",
+            )
+        })?;
+    if bytes.len() > CONFIG_LIMIT {
+        return Err(invalid(
+            file,
+            "configuration",
+            "file exceeds 256 KiB",
+            "remove unused configuration entries",
+        ));
+    }
+    Ok(Some(bytes))
+}
+
+fn parse<T: DeserializeOwned>(
+    file: &Path,
+    bytes: Option<&[u8]>,
+    default: T,
+) -> Result<T, ManagedError> {
+    let Some(bytes) = bytes else {
+        return Ok(default);
+    };
+    let text = std::str::from_utf8(bytes).map_err(|error| {
+        invalid(
+            file,
+            "configuration",
+            error.to_string(),
+            "save the file as UTF-8",
+        )
+    })?;
+    toml::from_str(text).map_err(|error| {
+        invalid(
+            file,
+            "configuration",
+            error.to_string(),
+            "correct the setting shown and run helm-cli managed config validate",
+        )
+    })
+}

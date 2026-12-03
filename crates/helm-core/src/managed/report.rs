@@ -1,0 +1,352 @@
+use std::path::Path;
+
+use chrono::{DateTime, Days, Utc};
+use helm_api::{
+    ManagedFolderReport, ManagedLeaseState, ManagedPin, ManagedRootReport, ManagedSize,
+};
+use helm_vfs::{FileType, ListOptions, TargetKind, VPath, VfsError, VfsProvider};
+
+use super::actions::{lease_read_error, STAGING_PREFIX};
+use super::config::{canonical_folder, Config, Documents, EffectiveRoot};
+use super::lease::{self, Lease};
+
+pub(super) const SIZE_BUDGET: usize = 10_000;
+
+pub(super) fn scan_root(
+    provider: &dyn VfsProvider,
+    base: &VPath,
+    root: &EffectiveRoot,
+    documents: &Documents,
+    config: &Config,
+    now: DateTime<Utc>,
+    budget: &mut usize,
+) -> ManagedRootReport {
+    let mut report = ManagedRootReport {
+        id: root.id.clone(),
+        mode: root.mode,
+        path: root.path.as_ref().map(|path| path.display().to_string()),
+        dormant: root.path.is_none(),
+        folders: Vec::new(),
+        reasons: Vec::new(),
+    };
+    let Some(path) = &root.path else {
+        report
+            .reasons
+            .push("No folder is set for this managed location on this machine.".into());
+        return report;
+    };
+    let entries = match provider.list(
+        base,
+        ListOptions {
+            max_workers: Some(0),
+        },
+    ) {
+        Ok(entries) => entries,
+        Err(error) => {
+            report
+                .reasons
+                .push(format!("Could not list this managed location: {error}"));
+            return report;
+        }
+    };
+    let mut folders = Vec::new();
+    for entry in entries {
+        match entry {
+            Ok(entry)
+                if matches!(
+                    entry.metadata.file_type,
+                    FileType::Dir
+                        | FileType::Symlink {
+                            target: None | Some(TargetKind::Dir)
+                        }
+                ) =>
+            {
+                folders.push(entry);
+            }
+            Ok(_) => {}
+            Err(error) => report
+                .reasons
+                .push(format!("Could not read an entry: {error}")),
+        }
+    }
+    folders.sort_unstable_by(|a, b| a.name.as_os_str().cmp(b.name.as_os_str()));
+    for entry in folders {
+        let path = path.join(entry.name.as_os_str());
+        let mut relative = base.clone();
+        relative.push(entry.name);
+        let mut folder = blank(&path);
+        if entry.metadata.is_symlink() {
+            folder.state = ManagedLeaseState::Link;
+            folder.reasons.push("Folder link was skipped.".into());
+        } else {
+            if path.file_name().is_some_and(|name| {
+                name.to_str()
+                    .is_some_and(|name| name.starts_with(STAGING_PREFIX))
+            }) {
+                folder
+                    .reasons
+                    .push("Unfinished folder creation by Helm; safe to delete".into());
+            }
+            let inspection = Inspection {
+                provider,
+                documents,
+                config,
+                now,
+            };
+            inspection.inspect(&relative, &path, &mut folder, budget);
+        }
+        report.folders.push(folder);
+    }
+    report
+}
+
+pub(super) fn blank(path: &Path) -> ManagedFolderReport {
+    ManagedFolderReport {
+        path: path.display().to_string(),
+        size: ManagedSize::Pending,
+        kind: None,
+        age_seconds: None,
+        created: None,
+        retain_until: None,
+        producer: None,
+        reason: None,
+        state: ManagedLeaseState::Unclassified,
+        pins: Vec::new(),
+        reasons: Vec::new(),
+    }
+}
+
+pub(super) struct Inspection<'a> {
+    pub provider: &'a dyn VfsProvider,
+    pub documents: &'a Documents,
+    pub config: &'a Config,
+    pub now: DateTime<Utc>,
+}
+
+impl Inspection<'_> {
+    pub(super) fn inspect(
+        &self,
+        relative: &VPath,
+        path: &Path,
+        folder: &mut ManagedFolderReport,
+        budget: &mut usize,
+    ) {
+        let Ok(metadata) = self.provider.metadata_no_follow(relative) else {
+            folder.reasons.push("Could not inspect this folder.".into());
+            return;
+        };
+        if !metadata.is_dir() {
+            folder.state = ManagedLeaseState::Link;
+            folder
+                .reasons
+                .push("Entry is no longer a folder reached without links.".into());
+            return;
+        }
+        let real = self.provider.to_os_path(relative).is_ok();
+        if real {
+            folder.age_seconds = helm_platform::fs_no_follow::metadata(path)
+                .ok()
+                .filter(|(_, link)| !link)
+                .and_then(|(metadata, _)| metadata.created().ok())
+                .map(DateTime::<Utc>::from)
+                .map(|created| self.age_seconds(created));
+        }
+        let same_volume = cfg!(unix) && real;
+        let volume = metadata.object_identity.map(|id| id.0[0]);
+        match crate::usage::scanner::bounded_folder_bytes(
+            self.provider,
+            relative,
+            budget,
+            same_volume,
+            volume,
+        ) {
+            Ok(bytes) => folder.size = ManagedSize::Known { bytes },
+            Err(error) => folder.reasons.push(error.reason().into()),
+        }
+
+        for pin in &self.documents.portable.pin {
+            if path_matches(path, &pin.path, real) {
+                add_user_pin(folder, pin.identity.as_deref(), || {
+                    super::folder_identity(path)
+                });
+                if folder.pins.contains(&ManagedPin::User) {
+                    break;
+                }
+            }
+        }
+        let mut keep = relative.clone();
+        keep.push(".keep".into());
+        if self
+            .provider
+            .metadata_no_follow(&keep)
+            .is_ok_and(|meta| matches!(meta.file_type, FileType::File))
+        {
+            folder.pins.push(ManagedPin::KeepFile);
+            folder.reasons.push("Pinned by a .keep file.".into());
+        }
+        let mut lease_path = relative.clone();
+        lease_path.push(lease::FILE_NAME.into());
+        let result = match self
+            .provider
+            .read_bounded_no_follow(&lease_path, lease::MAX_BYTES)
+        {
+            Ok(bytes) => Lease::parse(&bytes),
+            Err(VfsError::NotFound { .. }) => {
+                folder.reasons.push("Folder has no lease.".into());
+                return;
+            }
+            Err(error) => Err(error.into()),
+        };
+        let lease = match result {
+            Ok(lease) => lease,
+            Err(error) => {
+                folder.state = ManagedLeaseState::Invalid;
+                folder
+                    .reasons
+                    .push(lease_read_error(&path.join(lease::FILE_NAME), &error).to_string());
+                return;
+            }
+        };
+        folder.state = match &lease.path {
+            None => {
+                folder.reasons.push("unbound: written without a path; Helm cannot tell whether this folder was copied.".into());
+                ManagedLeaseState::Unbound
+            }
+            Some(recorded) if path_matches(path, Path::new(recorded), real) => {
+                ManagedLeaseState::Bound
+            }
+            Some(_) => {
+                folder
+                    .reasons
+                    .push("path-mismatch: the lease names a different folder.".into());
+                folder.state = ManagedLeaseState::PathMismatch;
+                return;
+            }
+        };
+        if lease.pin {
+            folder.pins.push(ManagedPin::Producer);
+            folder
+                .reasons
+                .push("Pinned by the producer in the folder note.".into());
+        }
+        folder.producer = Some(lease.producer);
+        folder.reason = lease.reason;
+        folder.created = Some(lease.created.to_rfc3339());
+        folder.age_seconds = Some(self.age_seconds(lease.created));
+        let Some(default) = self.config.kinds.get(&lease.kind) else {
+            folder.state = ManagedLeaseState::Invalid;
+            folder
+                .reasons
+                .push(format!("{} names an unknown type {:?}. Fix: run helm-cli managed config show and adopt this folder with a configured type.", lease::FILE_NAME, lease.kind));
+            return;
+        };
+        folder.kind = Some(lease.kind);
+        folder.retain_until = match default {
+            Some(days) => {
+                let earliest = lease.created.checked_add_days(Days::new(u64::from(*days)));
+                let latest = lease
+                    .created
+                    .checked_add_days(Days::new(u64::from(self.config.max_retain_days)));
+                if let Some(earliest) = earliest {
+                    let latest = latest.unwrap_or(DateTime::<Utc>::MAX_UTC);
+                    let requested = lease.retain_until.unwrap_or(earliest);
+                    let effective = requested.clamp(earliest, latest);
+                    if requested != effective {
+                        folder.reasons.push(
+                            "Retention was clamped to the type default or policy limit.".into(),
+                        );
+                    }
+                    if folder.pins.is_empty() {
+                        Some(effective.to_rfc3339())
+                    } else {
+                        None
+                    }
+                } else {
+                    folder
+                        .reasons
+                        .push("Retention date falls outside the supported range.".into());
+                    None
+                }
+            }
+            None => {
+                folder
+                    .reasons
+                    .push("This type has no age-based expiry.".into());
+                None
+            }
+        };
+    }
+
+    fn age_seconds(&self, created: DateTime<Utc>) -> u64 {
+        u64::try_from((self.now - created).num_seconds()).unwrap_or_default()
+    }
+}
+
+fn add_user_pin(
+    folder: &mut ManagedFolderReport,
+    expected: Option<&str>,
+    capture: impl FnOnce() -> Option<String>,
+) {
+    let reason = match expected {
+        None => "Pinned in user settings.",
+        Some(expected) => match capture() {
+            Some(actual) if actual == expected => "Pinned in user settings.",
+            Some(_) => {
+                folder
+                    .reasons
+                    .push("User pin refers to a different folder identity.".into());
+                return;
+            }
+            None => "Pinned; Helm could not check the folder identity",
+        },
+    };
+    folder.pins.push(ManagedPin::User);
+    folder.reasons.push(reason.into());
+}
+
+pub(super) fn path_matches(actual: &Path, recorded: &Path, real: bool) -> bool {
+    if actual == recorded {
+        return true;
+    }
+    real && canonical_folder(recorded, actual, "path").is_ok_and(|canonical| canonical == actual)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pin_identity_read_failure_keeps_pin_but_confirmed_replacement_drops_it() {
+        let mut report = blank(Path::new("folder"));
+        add_user_pin(&mut report, Some("stored"), || None);
+        assert_eq!(report.pins, [ManagedPin::User]);
+        assert_eq!(
+            report.reasons,
+            ["Pinned; Helm could not check the folder identity"]
+        );
+
+        let mut report = blank(Path::new("folder"));
+        add_user_pin(&mut report, Some("stored"), || Some("replacement".into()));
+        assert!(report.pins.is_empty());
+        assert_eq!(
+            report.reasons,
+            ["User pin refers to a different folder identity."]
+        );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn path_matching_resolves_existing_spelling_without_assuming_case_insensitivity() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let actual = root.join("Job");
+        std::fs::create_dir(&actual).unwrap();
+        assert!(path_matches(&actual, &root.join("./Job"), true));
+        // A differently cased path to an existing, distinct directory must
+        // never match. Some macOS filesystems make it the same directory.
+        let different = root.join("JOB");
+        if std::fs::create_dir(&different).is_ok() {
+            assert!(!path_matches(&actual, &different, true));
+        }
+    }
+}
