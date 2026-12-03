@@ -1891,6 +1891,32 @@ helm-cli multi-rename --preset numbered photo.jpg picture.jpg
 helm-cli multi-rename --names-file names.txt photo.jpg picture.jpg
 ```
 
+## Version control changes
+
+In desktop **Settings → General**, turn on **Enable Git integration** or
+**Enable SVN integration**. In terminal Settings, press **Ctrl+G** for Git or
+**Alt+G** for SVN. Each switch is available when its command-line client is
+installed.
+
+From a folder in your project, choose **Git Changes** or **SVN Changes** in the
+desktop toolbar. In the terminal workspace, press **Ctrl+G** or **Alt+G**.
+Either view includes changes outside the folder you currently have open.
+
+- **Git.** The first column shows staged changes and the second shows unstaged
+  changes. Common markers include `M` for modified, `A` for added, `D` for
+  deleted, `R` for renamed, `?` for untracked, and `.` for unchanged.
+- **SVN.** The first column shows file or directory changes and the second shows
+  SVN property changes. `M` means modified, `A` added, `D` scheduled for
+  deletion, `!` missing or incomplete, and `?` unversioned. `X` marks an
+  external working copy and `K` marks a local lock token. The view also labels
+  tree conflicts and switched paths.
+
+Choose **Refresh** or press **R** in the terminal to rescan. Activate a file
+row (press **Enter** in the terminal) to reveal the file in the pane that
+opened the view. SVN opens and refreshes offline. Choose **Check server**
+(**C** in the terminal) to see out-of-date paths marked with `*`, current
+lock owners, and the time of the check.
+
 ## Connections and network locations
 
 Open **Locations** with **Alt+F1** or **Alt+F2** (each key always targets its own

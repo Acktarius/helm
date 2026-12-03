@@ -17,5 +17,5 @@
 
 ## 4. Product loop
 
-- [ ] 4.1 With a local `file://` repository created by `svnadmin`, check out a working copy, then: modify a file's content, change another's property only, delete one with `svn delete`, remove one from disk, add an unversioned file with spaces, add an external, and lock a file. From a nested folder, drive `helm-cli workspace` to open SVN changes in 2-row pages and assert every row and both state fields. Jump to the unversioned file. Run the server check and assert the lock owner. Disable SVN and assert no `svn` process runs.
-- [ ] 4.2 Update running-helm (settings field row and the "For agents" table under Git Changes, or an SVN twin of it) and the user guide's Version control paragraph.
+- [x] 4.1 With a local `file://` repository created by `svnadmin`, check out a working copy, then: modify a file's content, change another's property only, delete one with `svn delete`, remove one from disk, add an unversioned file with spaces, add an external, and lock a file. From a nested folder, drive `helm-cli workspace` to open SVN changes in 2-row pages and assert every row and both state fields. Jump to the unversioned file. Run the server check and assert the lock owner. Disable SVN and assert no `svn` process runs.
+- [x] 4.2 Update running-helm (settings field row and the "For agents" table under Git Changes, or an SVN twin of it) and the user guide's Version control paragraph.

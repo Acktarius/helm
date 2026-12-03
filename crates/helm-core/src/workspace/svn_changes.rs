@@ -190,7 +190,9 @@ fn external_root<'a>(root: &Worktree, row: &'a Change) -> Option<&'a Path> {
 }
 
 fn can_jump(row: &Change) -> bool {
-    row.path != Path::new(".") && row.path.to_str().is_some() && row.item != "external"
+    row.path != Path::new(".")
+        && row.path.to_str().is_some()
+        && !matches!(row.item.as_str(), "external" | "deleted" | "missing")
 }
 
 impl Workspace {

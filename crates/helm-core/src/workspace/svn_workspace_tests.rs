@@ -151,6 +151,45 @@ fn settled(ws: &mut Workspace, offset: usize, limit: usize) -> SvnChangesPage {
 }
 
 #[test]
+fn svn_missing_and_scheduled_deleted_files_are_not_jump_targets() {
+    const ABSENT: [(&str, &str); 2] = [("deleted.txt", "deleted"), ("missing.txt", "missing")];
+
+    fn scan(root: &Path, _: &AtomicBool) -> io::Result<Status> {
+        let changes = ABSENT
+            .into_iter()
+            .map(|(file, state)| Change {
+                item: state.into(),
+                ..change(root, file)
+            })
+            .collect();
+        Ok(Status {
+            working_copy_root: root.into(),
+            repository_url: "file:///fixture".into(),
+            revision_range: 1..=1,
+            changes,
+            partial: false,
+        })
+    }
+
+    let (dir, mut ws) = fixture();
+    attach_settings(&mut ws, dir.path());
+    ws.svn_changes = SvnChanges::new(discover, scan, server, || true);
+    ws.set_svn_enabled(true).unwrap();
+    ws.open_svn_changes(PaneSide::Left).unwrap();
+    let SvnChangesPage::Ready {
+        generation, rows, ..
+    } = settled(&mut ws, 0, ABSENT.len())
+    else {
+        unreachable!();
+    };
+    assert_eq!(rows.len(), ABSENT.len());
+    for (index, row) in rows.iter().enumerate() {
+        assert!(ws.jump_svn_change(generation, index).is_err());
+        assert!(!row.can_jump, "{} is absent from disk", row.path);
+    }
+}
+
+#[test]
 fn svn_workspace_shares_pages_and_rejects_superseded_scans() {
     let (dir, mut ws) = fixture();
     attach_settings(&mut ws, dir.path());

@@ -4276,10 +4276,48 @@ and starts off. It is independent of the Git setting.
 
 With SVN integration enabled, choose **SVN Changes** in the desktop toolbar
 or press `Alt+G` in the terminal workspace. The view covers the entire working
-copy and shows separate content and property markers. `X` marks an external
-boundary and `K` marks a local lock token.
+copy, even when you open it from a nested folder. It shows the working-copy
+root, repository URL, and revision range.
 
-Opening the view and refreshing it (`R` in the TUI) scan the working copy
-offline. Choose **Check server** (`C` in the TUI) for out-of-date markers
-(`*`) and server lock owners. The view shows when the check ran. Activate a
-path to reveal it in the pane that opened the view.
+| Marker | Meaning |
+| --- | --- |
+| First column | File or directory status. `M` modified, `A` added, `D` scheduled for deletion, `R` replaced, `C` conflicted, `!` missing or incomplete, `?` unversioned, `~` obstructed, `I` ignored. Blank means normal or no state. |
+| Second column | SVN property status. For example, a blank first column and `M` in the second mean only the properties changed. |
+| `X` | External boundary. A change inside an external shows that external's working-copy root. |
+| `K` | The working copy has a local lock token. |
+| `tree conflict` | A conflict involving a file or directory addition, deletion, or move. |
+| `switched` | The path uses a different repository URL from the one inherited from its parent. |
+| `*` | The path is out of date at the time of the server check. |
+| **Lock owner** | The lock owner SVN reported at the time of the server check. |
+
+Opening the view and choosing **Refresh** (`R` in the TUI) scan the working
+copy offline. Choose **Check server** (`C` in the TUI) to fetch current lock
+owners and out-of-date status. The view shows when the check ran. Helm reports
+authentication failures without prompting and never stores SVN credentials.
+Activate an existing file to reveal it in the pane that opened the view
+(`Enter` in the TUI).
+
+**Partial coverage** means SVN Changes could report only part of the scan or
+check. **Unavailable** can mean that the selected folder is outside an SVN
+working copy, or that Helm cannot find `svn` on PATH. On Windows, select
+**command line client tools** in TortoiseSVN setup to install it.
+
+The workspace CLI accepts the same operations through its JSON directives.
+
+```text
+command {"SetSvnEnabled":{"enabled":true}}
+command {"OpenSvnChanges":{"pane":"left"}}
+query-api {"SvnChanges":{"offset":0,"limit":25}}
+```
+
+Repeat the page query until it returns a ready page. Run
+`command "RefreshSvnChanges"` to rescan. Once the local scan has finished,
+run `command "CheckSvnServer"` and repeat the page query to read the result.
+
+To jump, pass the ready page's generation and the absolute row index
+(the page offset plus the zero-based position within that page). If the
+generation is `1` and the target is the first row, run the following directive.
+
+```text
+command {"JumpSvnChange":{"generation":1,"index":0}}
+```
