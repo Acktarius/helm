@@ -1,0 +1,74 @@
+<!-- forge-brief-specs-hash:44a2dd30ef971b8c -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Brief: faster folder reading on Windows</title>
+<style>
+  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; max-width: 48rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.55; color: #1d1d1f; background: #fff; }
+  h1 { font-size: 1.6rem; } h2 { font-size: 1.2rem; margin-top: 2rem; border-bottom: 1px solid #ddd; padding-bottom: .2rem; }
+  table { border-collapse: collapse; width: 100%; margin: .5rem 0; } th, td { border: 1px solid #ddd; padding: .35rem .5rem; text-align: left; }
+  th { background: #f5f5f7; } td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  code { background: #f5f5f7; padding: 0 .25rem; border-radius: 3px; }
+</style>
+</head>
+<body>
+<h1>Faster folder reading on Windows</h1>
+
+<h2>TL;DR</h2>
+<p>Opening a huge folder such as <code>S:\archive</code> (135,318 files) on a cold disk takes about 6 seconds in Helm. Almost all of that time goes into how Helm asks Windows for the folder's entries: in small pieces, each waiting on its own disk read. This change makes Helm ask in 1 MB chunks. The same cold open then takes about 1.2 seconds; warm opens are unchanged.</p>
+
+<h2>What you'll get</h2>
+<ul>
+  <li>The "Reading folder…" wait on a cold first open of <code>S:\archive</code> drops from about 6 s to about 1 s, based on measurements on this VM.</li>
+  <li>Warm opens stay about the same (about 0.6 s end to end in <code>helm-cli</code>): the faster read (0.39 s to 0.25 s) is lost in sorting and row building, which this change does not touch.</li>
+  <li>The same files, folders, symlinks, hidden flags, sizes and dates as today. A test compares the old and new readers entry by entry.</li>
+  <li>The desktop app, the terminal UI and the command line all benefit, since they share the same reader.</li>
+</ul>
+
+<h2>How it works</h2>
+<p>Today Helm uses Rust's standard folder reader, which receives entries from Windows in small pieces. The new reader opens the folder once and asks for as many entries as fit in a 1 MB buffer per request: about 23 requests for the whole archive folder on S: (how many entries Windows fits in each request varies by drive). Each entry already carries its type, size and date, so no extra request per file is needed. A few filesystems or old network shares might refuse this kind of request; for those, Helm quietly uses today's reader for that folder.</p>
+<pre class="mermaid">
+flowchart LR
+  A[Open folder] --> B{Bulk query accepted?}
+  B -- yes --> C[Read entries in 1 MB chunks]
+  B -- "not supported" --> D[Today's reader]
+  C --> E[Same entry details as today]
+  D --> E
+  E --> F[Listing in pane: sort, folders first, reveal]
+</pre>
+
+<table>
+  <tr><th>Reading S:\archive after clearing the Windows cache</th><th>Cold</th><th>Warm</th></tr>
+  <tr><td>Helm today (<code>helm-cli ls</code>, end to end)</td><td class="num">5.4–6.2 s</td><td class="num">~0.64 s</td></tr>
+  <tr><td>This change (<code>helm-cli ls</code>, end to end)</td><td class="num">1.17–1.28 s</td><td class="num">~0.60 s</td></tr>
+</table>
+
+<h2>What changes for you</h2>
+<p>Nothing to learn. Large folders simply open faster on Windows. Linux and macOS are unchanged.</p>
+
+<h2>Risks and open questions</h2>
+<ul>
+  <li>An unusual filesystem could report symlinks or attributes differently. Mitigation: the comparison test runs on real NTFS symlinks and junctions, and any filesystem that refuses the bulk query gets today's reader.</li>
+  <li>Each listing in progress uses 1 MB of memory, released when it finishes.</li>
+  <li>The cold numbers clear only the Windows cache inside the VM; the VMware host cache is outside our control. A fully cold host could still be slower than measured.</li>
+</ul>
+
+<h2>Out of scope</h2>
+<ul>
+  <li>The "Reading folder…" screen itself and the extra data the desktop sends while it is shown (proposed next step).</li>
+  <li>Remembering folder listings between app restarts.</li>
+  <li>Other code that walks folder trees on its own (copy planning, cleanup scans).</li>
+</ul>
+
+<h2>Work overview</h2>
+<ul>
+  <li><strong>Bulk folder reader</strong> (2 tasks): the Windows reader, plus the rule for when to fall back.</li>
+  <li><strong>Hook it into Helm's local provider</strong> (2 tasks): identical entry details, the old-vs-new comparison test, existing tests still green.</li>
+  <li><strong>Proof</strong> (2 tasks): full listing of <code>S:\archive</code> checked against an independent reader, plus cold and warm timings before and after, in a short report.</li>
+</ul>
+
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<script>mermaid.initialize({ startOnLoad: true });</script>
+</body>
+</html>

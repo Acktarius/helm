@@ -1,0 +1,15 @@
+{
+  "change": "windows-bulk-directory-enumeration",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "local-provider: Windows listings read directories in bulk (+ fallback on refusing filesystems)",
+      "library": "crates/helm-platform/src/dir_enum.rs (bulk reader) + crates/helm-vfs/src/local.rs (record mapping, fallback)",
+      "runtimeOwner": "LocalProvider::list (VfsProvider) -> helm-core ListingSession -> helm-cli ls / helm-desktop / helm-tui panes",
+      "writes": "N/A (read-only listing stream feeding the ListingTable)",
+      "reads": "Windows directory handle via GetFileInformationByHandleEx(FileFullDirectoryInfo)",
+      "uiConsumer": "helm-cli ls window; desktop/TUI pane listing (unchanged API)",
+      "evidence": "forge e2e run (helm-cli ls on S:/archive vs master manifest) + docs/reports/windows-bulk-enumeration-2026-12-03/README.md"
+    }
+  ]
+}

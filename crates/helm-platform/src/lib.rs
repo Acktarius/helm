@@ -142,6 +142,8 @@ use thiserror::Error;
 
 pub mod clipboard;
 pub mod credentials;
+#[cfg(windows)]
+pub mod dir_enum;
 pub mod discovery;
 pub mod drives;
 pub mod editor;

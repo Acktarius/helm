@@ -1,0 +1,18 @@
+start 2026-12-03T14:14:42.9408792+01:00
+cold master round1 | priv=0x0 empty=0x0 flush=0x0 purge=0x0 | ms=5726
+cold branch round1 | priv=0x0 empty=0x0 flush=0x0 purge=0x0 | ms=1169
+cold master round2 | priv=0x0 empty=0x0 flush=0x0 purge=0x0 | ms=5370
+cold branch round2 | priv=0x0 empty=0x0 flush=0x0 purge=0x0 | ms=1284
+cold master round3 | priv=0x0 empty=0x0 flush=0x0 purge=0x0 | ms=6225
+cold branch round3 | priv=0x0 empty=0x0 flush=0x0 purge=0x0 | ms=1185
+warm master round1 | ms=515
+warm branch round1 | ms=673
+warm master round2 | ms=464
+warm branch round2 | ms=792
+warm master round3 | ms=652
+warm branch round3 | ms=652
+warm master round4 | ms=414
+warm branch round4 | ms=829
+warm master round5 | ms=490
+warm branch round5 | ms=609
+end 2026-12-03T14:16:58.4054855+01:00

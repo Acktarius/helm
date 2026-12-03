@@ -8,6 +8,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::UNIX_EPOCH;
 
+#[cfg(windows)]
+use helm_platform::dir_enum::{is_bulk_query_unsupported, BulkDirReader, RawDirEntry};
 use notify::event::{ModifyKind, RenameMode};
 use notify::{EventKind, RecursiveMode, Watcher};
 
@@ -547,13 +549,18 @@ fn windows_root_identity(path: &Path, follow: bool) -> Option<RootIdentity> {
     })
 }
 
+#[cfg(windows)]
+const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+#[cfg(windows)]
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+#[cfg(windows)]
+const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+
 /// `FILE_ATTRIBUTE_DIRECTORY` set and `FILE_ATTRIBUTE_REPARSE_POINT` clear:
 /// a plain directory, not a junction, mount point or symlink.
 #[cfg(windows)]
 fn windows_plain_directory(mode: u32) -> bool {
-    const DIRECTORY: u32 = 0x10;
-    const REPARSE_POINT: u32 = 0x400;
-    mode & DIRECTORY != 0 && mode & REPARSE_POINT == 0
+    mode & FILE_ATTRIBUTE_DIRECTORY != 0 && mode & FILE_ATTRIBUTE_REPARSE_POINT == 0
 }
 
 impl BoundRoot {
@@ -2112,7 +2119,28 @@ impl LocalProvider {
         // directory itself) is still reported synchronously from `list`
         // rather than surfacing as an empty stream later. Opening the
         // directory reads none of its entries.
-        let read_dir = fs::read_dir(&dir).map_err(|err| map_io_error(&err, path))?;
+        #[cfg(not(windows))]
+        let (read_dir, map) = (
+            fs::read_dir(&dir).map_err(|err| map_io_error(&err, path))?,
+            entry_result_from_fs,
+        );
+        #[cfg(windows)]
+        let (read_dir, map) = {
+            let mut reader = open_bulk_reader(&dir).map_err(|err| map_io_error(&err, path))?;
+            let source = windows_listing_source(dir.clone(), move || {
+                let item = reader.next();
+                let queries = reader.queries();
+                #[cfg(test)]
+                windows_bulk_listing_tests::SMALL_BUFFER_QUERIES.with(|observed| {
+                    if observed.get().is_some() {
+                        observed.set(Some(queries));
+                    }
+                });
+                (item, queries)
+            });
+            let parent = dir.clone();
+            (source, move |item| windows_listing_entry(&parent, item))
+        };
         // Staging files are dropped *after* the stat fan-out rather than
         // before it, so the filter reads the `VfsName` the mapper already
         // built. Filtering the `read_dir` items instead would mean an
@@ -2122,7 +2150,7 @@ impl LocalProvider {
         // stat-ing the occasional one is the cheaper trade by far. The name
         // alone rules out an undo backup or marker for nearly every entry,
         // so the joined path is only built for a name shaped like one.
-        let ownership_dir = dir.clone();
+        let ownership_dir = dir;
         let listed = move |item: &Result<DirEntry>| {
             item.as_ref().map_or(true, |entry| {
                 let name = entry.name.as_os_str();
@@ -2134,13 +2162,13 @@ impl LocalProvider {
         // No helper threads left: the caller is already one of several
         // listing side by side, so the entries are mapped as it pulls them.
         if opts.max_workers == Some(0) {
-            let entries = read_dir.map(entry_result_from_fs).filter(listed);
+            let entries = read_dir.map(map).filter(listed);
             return Ok(ListingStream::from_iter(entries));
         }
         let pool = opts
             .max_workers
             .map_or(self.stat_pool, |max| self.stat_pool.capped(max));
-        let entries = parallel_map(read_dir, entry_result_from_fs, pool, liveness).filter(listed);
+        let entries = parallel_map(read_dir, map, pool, liveness).filter(listed);
         Ok(ListingStream::from_iter(entries))
     }
 
@@ -3513,21 +3541,111 @@ thread_local! {
 /// common non-symlink entry.
 fn classify_file_type(real: impl FnOnce() -> PathBuf, meta: &fs::Metadata) -> FileType {
     if meta.file_type().is_symlink() {
-        #[cfg(test)]
-        FOLLOWING_TARGET_LOOKUPS.with(|calls| calls.set(calls.get() + 1));
-        let target = fs::metadata(real()).ok().map(|target_meta| {
-            if target_meta.is_dir() {
-                TargetKind::Dir
-            } else {
-                TargetKind::File
-            }
-        });
-        FileType::Symlink { target }
+        symlink_type(&real())
     } else if meta.is_dir() {
         FileType::Dir
     } else {
         FileType::File
     }
+}
+
+fn symlink_type(path: &Path) -> FileType {
+    #[cfg(test)]
+    FOLLOWING_TARGET_LOOKUPS.with(|calls| calls.set(calls.get() + 1));
+    let target = fs::metadata(path).ok().map(|target_meta| {
+        if target_meta.is_dir() {
+            TargetKind::Dir
+        } else {
+            TargetKind::File
+        }
+    });
+    FileType::Symlink { target }
+}
+
+#[cfg(windows)]
+fn open_bulk_reader(dir: &Path) -> io::Result<BulkDirReader> {
+    #[cfg(test)]
+    if windows_bulk_listing_tests::SMALL_BUFFER_QUERIES
+        .get()
+        .is_some()
+    {
+        return BulkDirReader::with_buffer_size(dir, 4096);
+    }
+    BulkDirReader::open(dir)
+}
+
+#[cfg(windows)]
+enum WindowsEntry {
+    Bulk(RawDirEntry),
+    // The Windows std entry contains a full WIN32_FIND_DATAW. Keep bulk items compact.
+    Standard(Box<fs::DirEntry>),
+}
+
+#[cfg(windows)]
+fn windows_listing_source(
+    dir: PathBuf,
+    mut next_bulk: impl FnMut() -> (Option<io::Result<RawDirEntry>>, usize),
+) -> impl Iterator<Item = io::Result<WindowsEntry>> {
+    let mut fallback: Option<fs::ReadDir> = None;
+    let mut first = true;
+    std::iter::from_fn(move || {
+        if fallback.is_none() {
+            let (item, queries) = next_bulk();
+            let item = item?;
+            let refused = std::mem::take(&mut first)
+                && queries == 1
+                && item.as_ref().is_err_and(is_bulk_query_unsupported);
+            if !refused {
+                return Some(item.map(WindowsEntry::Bulk));
+            }
+            fallback = match fs::read_dir(&dir) {
+                Ok(entries) => Some(entries),
+                Err(err) => return Some(Err(err)),
+            };
+        }
+        fallback
+            .as_mut()?
+            .next()
+            .map(|item| item.map(|entry| WindowsEntry::Standard(Box::new(entry))))
+    })
+}
+
+#[cfg(windows)]
+fn windows_listing_entry(dir: &Path, item: io::Result<WindowsEntry>) -> Result<DirEntry> {
+    let raw = match item {
+        Ok(WindowsEntry::Bulk(entry)) => entry,
+        Ok(WindowsEntry::Standard(entry)) => return entry_result_from_fs(Ok(*entry)),
+        Err(error) => return entry_result_from_fs(Err(error)),
+    };
+    const NAME_SURROGATE: u32 = 0x2000_0000;
+    let file_type = if raw.attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        && raw.reparse_tag & NAME_SURROGATE != 0
+    {
+        symlink_type(&dir.join(&raw.name))
+    } else if raw.attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
+        FileType::Dir
+    } else {
+        FileType::File
+    };
+    Ok(DirEntry {
+        name: VfsName::from(raw.name),
+        metadata: Metadata {
+            object_identity: None,
+            file_type,
+            is_hidden: raw.attributes & FILE_ATTRIBUTE_HIDDEN != 0,
+            size: raw.size,
+            mtime: filetime_secs(raw.last_write),
+        },
+    })
+}
+
+#[cfg(windows)]
+fn filetime_secs(ticks: i64) -> Option<i64> {
+    use std::time::Duration;
+    let ticks = u64::try_from(ticks).ok()?;
+    let windows_epoch = UNIX_EPOCH - Duration::from_secs(11_644_473_600);
+    let elapsed = Duration::new(ticks / 10_000_000, (ticks % 10_000_000) as u32 * 100);
+    unix_seconds(windows_epoch.checked_add(elapsed)?)
 }
 
 /// Map one raw `read_dir` item to a listing item, exactly as the previous
@@ -3601,9 +3719,12 @@ fn local_object_identity(meta: &fs::Metadata) -> Option<crate::ObjectIdentity> {
 /// Modification time as Unix epoch seconds, or `None` when unavailable
 /// (platform doesn't support it, or the timestamp predates the epoch).
 fn mtime_secs(meta: &fs::Metadata) -> Option<i64> {
-    meta.modified()
+    unix_seconds(meta.modified().ok()?)
+}
+
+fn unix_seconds(time: std::time::SystemTime) -> Option<i64> {
+    time.duration_since(UNIX_EPOCH)
         .ok()
-        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
         .and_then(|duration| i64::try_from(duration.as_secs()).ok())
 }
 
@@ -3629,7 +3750,6 @@ fn is_hidden(entry_name: &OsStr, _meta: &fs::Metadata) -> bool {
 #[cfg(windows)]
 fn is_hidden(_entry_name: &OsStr, meta: &fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
-    const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
     meta.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0
 }
 
@@ -5332,5 +5452,117 @@ mod notify_mapping_tests {
         );
         // No file name at all.
         assert_eq!(child_vpath(&dir, &base, Path::new("/")), None);
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_bulk_listing_tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::os::windows::fs::{symlink_dir, symlink_file};
+    use std::process::Command;
+
+    thread_local! {
+        // Set only on the inline parity test's thread to use 4 KiB batches.
+        pub(super) static SMALL_BUFFER_QUERIES: Cell<Option<usize>> = const { Cell::new(None) };
+    }
+
+    #[test]
+    fn local_bulk_listing_matches_read_dir_across_queries() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        fs::write(root.join("file"), b"payload").unwrap();
+        fs::create_dir(root.join("directory")).unwrap();
+        fs::write(root.join("hidden"), b"secret").unwrap();
+        helm_platform::file_attrs::set_times(&root.join("file"), None, Some(-1)).unwrap();
+        helm_platform::file_attrs::set_windows_attrs(
+            &root.join("hidden"),
+            helm_platform::file_attrs::WindowsAttrsPatch {
+                hidden: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        symlink_file(root.join("file"), root.join("file-link")).unwrap();
+        symlink_dir(root.join("directory"), root.join("dir-link")).unwrap();
+        symlink_file(root.join("missing"), root.join("broken-link")).unwrap();
+        assert!(Command::new("cmd")
+            .current_dir(root)
+            .args(["/d", "/c", "mklink", "/J", "junction", "directory"])
+            .status()
+            .unwrap()
+            .success());
+        for i in 0..64 {
+            fs::write(root.join(format!("{}-{i}", "ž界".repeat(90))), b"").unwrap();
+        }
+        let mut expected = fs::read_dir(root)
+            .unwrap()
+            .map(entry_result_from_fs)
+            .collect::<Result<Vec<_>>>()
+            .unwrap();
+        let provider = LocalProvider::new(root.to_owned());
+        SMALL_BUFFER_QUERIES.set(Some(0));
+        let mut actual = provider
+            .list(
+                &VPath::root(),
+                ListOptions {
+                    max_workers: Some(0),
+                },
+            )
+            .unwrap()
+            .collect::<Result<Vec<_>>>()
+            .unwrap();
+        let queries = SMALL_BUFFER_QUERIES.replace(None).unwrap();
+        if actual != expected {
+            eprintln!("Source order or metadata differed before sorting");
+        }
+        expected.sort_by(|a, b| a.name.cmp(&b.name));
+        actual.sort_by(|a, b| a.name.cmp(&b.name));
+        assert_eq!(actual, expected);
+        assert!(queries > 2, "expected several bulk queries, saw {queries}");
+    }
+
+    #[test]
+    fn local_fallback_only_for_unsupported_first_query() {
+        let temp = tempfile::tempdir().unwrap();
+        fs::write(temp.path().join("entry"), b"payload").unwrap();
+        let source = |dir: &Path, code, queries| {
+            let mut error = Some(Err(io::Error::from_raw_os_error(code)));
+            windows_listing_source(dir.to_owned(), move || (error.take(), queries))
+        };
+        const NOT_SUPPORTED: i32 = 50;
+        const ACCESS_DENIED: i32 = 5;
+        let expected = fs::read_dir(temp.path())
+            .unwrap()
+            .map(entry_result_from_fs)
+            .collect::<Result<Vec<_>>>()
+            .unwrap();
+        let actual = source(temp.path(), NOT_SUPPORTED, 1)
+            .map(|item| windows_listing_entry(temp.path(), item))
+            .collect::<Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(actual, expected);
+        for (code, queries) in [(ACCESS_DENIED, 1), (NOT_SUPPORTED, 2)] {
+            let mut entries = source(temp.path(), code, queries);
+            let error = entries.next().unwrap().err().expect("query failure");
+            assert_eq!(error.raw_os_error(), Some(code));
+            assert!(entries.next().is_none());
+        }
+        let mut entries = source(&temp.path().join("missing"), NOT_SUPPORTED, 1);
+        assert_eq!(
+            entries.next().unwrap().err().unwrap().kind(),
+            io::ErrorKind::NotFound
+        );
+        assert!(entries.next().is_none());
+    }
+
+    #[test]
+    fn local_bulk_open_errors_are_synchronous() {
+        let temp = tempfile::tempdir().unwrap();
+        fs::write(temp.path().join("file"), b"x").unwrap();
+        let provider = LocalProvider::new(temp.path().to_owned());
+        let list = |name| provider.list(&VPath::parse(name).unwrap(), ListOptions::default());
+        assert!(matches!(list("/missing"), Err(VfsError::NotFound { .. })));
+        assert!(matches!(list("/file"), Err(VfsError::NotADirectory { .. })));
     }
 }

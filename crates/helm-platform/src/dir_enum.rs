@@ -1,0 +1,445 @@
+//! Windows directory enumeration using batches of full directory records.
+
+use std::{
+    ffi::OsString,
+    fs::{File, OpenOptions},
+    io,
+    mem::{offset_of, size_of, size_of_val},
+    os::windows::{ffi::OsStringExt, fs::OpenOptionsExt, io::AsRawHandle},
+    path::Path,
+    slice,
+};
+
+use windows::Win32::{
+    Foundation::{ERROR_DIRECTORY, ERROR_NO_MORE_FILES, HANDLE, WIN32_ERROR},
+    Storage::FileSystem::{
+        FileFullDirectoryInfo, FileFullDirectoryRestartInfo, GetFileInformationByHandleEx,
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FULL_DIR_INFO,
+        FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+        FILE_SHARE_WRITE,
+    },
+};
+
+/// Metadata returned by the directory query itself.
+#[derive(Debug)]
+pub struct RawDirEntry {
+    /// File name relative to the directory handle.
+    pub name: OsString,
+    /// Native file attribute bits.
+    pub attributes: u32,
+    /// Native reparse tag, or zero for an ordinary entry.
+    pub reparse_tag: u32,
+    /// Logical end-of-file size in bytes.
+    pub size: u64,
+    /// Last write time in 100 ns ticks since 1601-01-01 UTC.
+    pub last_write: i64,
+}
+
+/// Whether the filesystem refused bulk enumeration. Apply only to an iterator
+/// error with `reader.queries() == 1`. Open and later query errors propagate.
+pub fn is_bulk_query_unsupported(error: &io::Error) -> bool {
+    use windows::Win32::Foundation::{
+        ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, WIN32_ERROR,
+    };
+    matches!(
+        error.raw_os_error().map(|code| WIN32_ERROR(code as u32)),
+        Some(ERROR_INVALID_FUNCTION | ERROR_INVALID_PARAMETER | ERROR_NOT_SUPPORTED)
+    )
+}
+
+enum Position {
+    Query,
+    Record(usize), // Offset in u64 words.
+    End,
+}
+
+/// Reads a directory in batches, preserving filesystem order.
+pub struct BulkDirReader {
+    file: File,
+    buffer: Vec<u64>,
+    position: Position,
+    queries: usize,
+}
+
+impl BulkDirReader {
+    /// Opens the directory synchronously. The first call to next issues the
+    /// first query. A query error with queries() == 1 is a first-query failure.
+    pub fn open(path: &Path) -> io::Result<Self> {
+        Self::with_buffer_size(path, 1024 * 1024)
+    }
+
+    /// Opens with a custom batch size in bytes, a positive multiple of eight.
+    pub fn with_buffer_size(path: &Path, bytes: u32) -> io::Result<Self> {
+        if bytes == 0 || !bytes.is_multiple_of(8) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected a positive multiple of eight bytes",
+            ));
+        }
+        let file = OpenOptions::new()
+            .access_mode(FILE_LIST_DIRECTORY.0 | FILE_READ_ATTRIBUTES.0)
+            .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0 | FILE_SHARE_DELETE.0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+            .open(path)?;
+        if !file.metadata()?.is_dir() {
+            return Err(io::Error::from_raw_os_error(ERROR_DIRECTORY.0 as i32));
+        }
+        Ok(Self {
+            file,
+            buffer: vec![0; bytes as usize / 8],
+            position: Position::Query,
+            queries: 0,
+        })
+    }
+
+    /// Number of directory queries issued, including EOF and failed queries.
+    pub fn queries(&self) -> usize {
+        self.queries
+    }
+
+    fn query(&mut self) -> io::Result<Position> {
+        let class = if self.queries == 0 {
+            FileFullDirectoryRestartInfo
+        } else {
+            FileFullDirectoryInfo
+        };
+        self.queries += 1;
+        // SAFETY: file owns the handle and the exclusively borrowed, aligned
+        // buffer spans the specified number of bytes (a u32 at construction).
+        let result = unsafe {
+            GetFileInformationByHandleEx(
+                HANDLE(self.file.as_raw_handle()),
+                class,
+                self.buffer.as_mut_ptr().cast(),
+                size_of_val(self.buffer.as_slice()) as u32,
+            )
+        };
+        match result {
+            Ok(()) => Ok(Position::Record(0)),
+            Err(error) => query_error(error),
+        }
+    }
+}
+
+fn query_error(error: windows::core::Error) -> io::Result<Position> {
+    match WIN32_ERROR::from_error(&error) {
+        Some(ERROR_NO_MORE_FILES) => Ok(Position::End),
+        Some(code) => Err(io::Error::from_raw_os_error(code.0 as i32)),
+        None => Err(io::Error::from(error)),
+    }
+}
+
+fn invalid_record() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        "malformed FILE_FULL_DIR_INFO record",
+    )
+}
+
+/// Returns an entry and the distance in words to its successor (zero at batch end).
+fn parse_record(words: &[u64]) -> io::Result<(RawDirEntry, usize)> {
+    let bytes = size_of_val(words);
+    if bytes < size_of::<FILE_FULL_DIR_INFO>() {
+        return Err(invalid_record());
+    }
+    // SAFETY: the slice starts on an eight-byte boundary, holds a complete
+    // fixed header, and is initialized. Its fields accept every bit pattern.
+    let header = unsafe { &*words.as_ptr().cast::<FILE_FULL_DIR_INFO>() };
+    let next = header.NextEntryOffset as usize;
+    let limit = if next == 0 {
+        bytes
+    } else {
+        if !next.is_multiple_of(8) || next > bytes - size_of::<FILE_FULL_DIR_INFO>() {
+            return Err(invalid_record());
+        }
+        next
+    };
+    let name_offset = offset_of!(FILE_FULL_DIR_INFO, FileName);
+    let name_bytes = header.FileNameLength as usize;
+    if name_bytes == 0
+        || !name_bytes.is_multiple_of(2)
+        || name_offset
+            .checked_add(name_bytes)
+            .is_none_or(|end| end > limit)
+    {
+        return Err(invalid_record());
+    }
+    // SAFETY: FileName is u16-aligned, and its entire byte range was checked
+    // against this record. Derive the pointer from the full allocation.
+    let name = unsafe {
+        slice::from_raw_parts(
+            words.as_ptr().cast::<u8>().add(name_offset).cast::<u16>(),
+            name_bytes / 2,
+        )
+    };
+    Ok((
+        RawDirEntry {
+            name: OsString::from_wide(name),
+            attributes: header.FileAttributes,
+            reparse_tag: if header.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+                header.EaSize
+            } else {
+                0
+            },
+            size: u64::try_from(header.EndOfFile).map_err(|_| invalid_record())?,
+            last_write: header.LastWriteTime,
+        },
+        next / 8,
+    ))
+}
+
+impl Iterator for BulkDirReader {
+    type Item = io::Result<RawDirEntry>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let terminal = loop {
+            match std::mem::replace(&mut self.position, Position::End) {
+                Position::End => break None,
+                Position::Query => match self.query() {
+                    Ok(position) => self.position = position,
+                    Err(error) => break Some(Err(error)),
+                },
+                Position::Record(offset) => {
+                    let (entry, next) = match parse_record(&self.buffer[offset..]) {
+                        Ok(record) => record,
+                        Err(error) => break Some(Err(error)),
+                    };
+                    self.position = if next == 0 {
+                        Position::Query
+                    } else {
+                        Position::Record(offset + next)
+                    };
+                    if entry.name != "." && entry.name != ".." {
+                        return Some(Ok(entry));
+                    }
+                }
+            }
+        };
+        self.buffer = Vec::new();
+        terminal
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{collections::BTreeSet, fs, os::windows::fs::MetadataExt};
+    use tempfile::tempdir;
+
+    #[test]
+    fn first_query_refusal_only_accepts_unsupported_errors() {
+        use windows::Win32::Foundation::{
+            ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_INVALID_FUNCTION,
+            ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED,
+        };
+        for code in [
+            ERROR_INVALID_PARAMETER,
+            ERROR_NOT_SUPPORTED,
+            ERROR_INVALID_FUNCTION,
+        ] {
+            assert!(is_bulk_query_unsupported(&io::Error::from_raw_os_error(
+                code.0 as i32
+            )));
+        }
+        for code in [ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND] {
+            assert!(!is_bulk_query_unsupported(&io::Error::from_raw_os_error(
+                code.0 as i32
+            )));
+        }
+        assert!(!is_bulk_query_unsupported(&io::Error::other("no OS code")));
+    }
+
+    #[test]
+    fn empty_directory_has_no_entries() -> io::Result<()> {
+        let dir = tempdir()?;
+        let mut reader = BulkDirReader::open(dir.path())?;
+        assert!(reader.next().is_none());
+        assert_eq!(reader.buffer.capacity(), 0);
+        let queries = reader.queries();
+        assert!(reader.next().is_none());
+        assert_eq!(reader.queries(), queries);
+        Ok(())
+    }
+
+    #[test]
+    fn bulk_and_small_buffers_return_every_file_once() -> io::Result<()> {
+        let dir = tempdir()?;
+        let mut expected = BTreeSet::new();
+        for index in 0..5_000 {
+            let name = OsString::from(format!("entry-{index}"));
+            fs::File::create(dir.path().join(&name))?;
+            expected.insert(name);
+        }
+        let readers = [
+            BulkDirReader::open(dir.path())?,
+            BulkDirReader::with_buffer_size(dir.path(), 4096)?,
+        ];
+        let mut counts = Vec::new();
+        for mut reader in readers {
+            let mut actual = BTreeSet::new();
+            for entry in &mut reader {
+                assert!(actual.insert(entry?.name), "duplicate entry");
+            }
+            assert_eq!(actual, expected);
+            counts.push(reader.queries());
+        }
+        assert!(counts[0] <= expected.len() / 256 + 1, "{counts:?}");
+        assert!(counts[1] > counts[0]);
+        Ok(())
+    }
+
+    #[test]
+    fn names_and_metadata_match_the_filesystem() -> io::Result<()> {
+        let dir = tempdir()?;
+        let dirname = "長い名前".repeat(53);
+        let filename = "Živjo-📂.txt";
+        fs::create_dir(dir.path().join(&dirname))?;
+        fs::write(dir.path().join(filename), b"known payload")?;
+        let mut names = BTreeSet::from([OsString::from(dirname), OsString::from(filename)]);
+        for entry in BulkDirReader::open(dir.path())? {
+            let entry = entry?;
+            assert!(names.remove(&entry.name));
+            let meta = fs::symlink_metadata(dir.path().join(entry.name))?;
+            assert_eq!(entry.attributes, meta.file_attributes());
+            assert_eq!(entry.size, meta.len());
+            assert_eq!(entry.last_write, meta.last_write_time() as i64);
+            assert_eq!(entry.reparse_tag, 0);
+        }
+        assert!(names.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_truncated_overlapping_and_misaligned_records() {
+        let header_size = size_of::<FILE_FULL_DIR_INFO>();
+        assert!(parse_record(&[]).is_err());
+        let name_len = offset_of!(FILE_FULL_DIR_INFO, FileNameLength);
+        for (next, name_bytes) in [
+            (0, 0),
+            (0, 3),
+            (0, u32::MAX - 1),
+            (8, 2),
+            (header_size as u32 + 1, 2),
+            (header_size as u32, 16),
+            (2 * header_size as u32, 2),
+        ] {
+            let mut bytes = vec![0; header_size * 2];
+            bytes[..4].copy_from_slice(&next.to_ne_bytes());
+            bytes[name_len..name_len + 4].copy_from_slice(&name_bytes.to_ne_bytes());
+            let words: Vec<_> = bytes
+                .chunks_exact(8)
+                .map(|chunk| u64::from_ne_bytes(chunk.try_into().unwrap()))
+                .collect();
+            assert_eq!(
+                parse_record(&words).unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
+    }
+
+    #[test]
+    fn non_win32_query_errors_keep_their_hresult() {
+        use windows::{
+            core::{Error, HRESULT},
+            Win32::Foundation::ERROR_INVALID_PARAMETER,
+        };
+        for code in [ERROR_NO_MORE_FILES, ERROR_INVALID_PARAMETER] {
+            let hresult = HRESULT((0x8004_0000 | code.0) as i32);
+            let error = query_error(Error::from_hresult(hresult))
+                .err()
+                .expect("query failure");
+            assert_eq!(error.raw_os_error(), Some(hresult.0));
+            assert!(!is_bulk_query_unsupported(&error));
+        }
+    }
+
+    #[test]
+    fn regular_file_fails_at_open_like_read_dir() -> io::Result<()> {
+        let dir = tempdir()?;
+        let path = dir.path().join("file");
+        File::create(&path)?;
+        let expected = fs::read_dir(&path).unwrap_err();
+        let actual = BulkDirReader::open(&path)
+            .err()
+            .expect("regular file opened");
+        assert_eq!(actual.kind(), expected.kind());
+        Ok(())
+    }
+
+    #[test]
+    fn directory_link_lists_target_and_file_link_has_name_surrogate_tag() -> io::Result<()> {
+        use std::os::windows::fs::{symlink_dir, symlink_file};
+        let dir = tempdir()?;
+        let target = dir.path().join("target");
+        let alias = dir.path().join("alias");
+        fs::create_dir(&target)?;
+        let file = dir.path().join("file");
+        File::create(&file)?;
+        let link = target.join("link");
+        symlink_file(file, &link)?;
+        symlink_dir(&target, &alias)?;
+        let entries = BulkDirReader::open(&alias)?.collect::<io::Result<Vec<_>>>()?;
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, link.file_name().unwrap());
+        assert_ne!(entries[0].attributes & FILE_ATTRIBUTE_REPARSE_POINT.0, 0);
+        assert_ne!(entries[0].reparse_tag & 0x2000_0000, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn record_tag_depends_on_reparse_attribute_and_size_must_be_nonnegative() {
+        let tag = 0xa000_000c_u32;
+        for (attributes, size, expected) in [
+            (FILE_ATTRIBUTE_REPARSE_POINT.0, 0_i64, Some(tag)),
+            (0, 0, Some(0)),
+            (0, -1, None),
+        ] {
+            let mut bytes = [0; size_of::<FILE_FULL_DIR_INFO>()];
+            let attrs = offset_of!(FILE_FULL_DIR_INFO, FileAttributes);
+            let ea = offset_of!(FILE_FULL_DIR_INFO, EaSize);
+            let eof = offset_of!(FILE_FULL_DIR_INFO, EndOfFile);
+            let len = offset_of!(FILE_FULL_DIR_INFO, FileNameLength);
+            let name = offset_of!(FILE_FULL_DIR_INFO, FileName);
+            bytes[attrs..attrs + 4].copy_from_slice(&attributes.to_ne_bytes());
+            bytes[ea..ea + 4].copy_from_slice(&tag.to_ne_bytes());
+            bytes[eof..eof + 8].copy_from_slice(&size.to_ne_bytes());
+            bytes[len..len + 4].copy_from_slice(&2_u32.to_ne_bytes());
+            bytes[name..name + 2].copy_from_slice(&u16::from(b'x').to_ne_bytes());
+            let words: Vec<_> = bytes
+                .chunks_exact(8)
+                .map(|chunk| u64::from_ne_bytes(chunk.try_into().unwrap()))
+                .collect();
+            let result = parse_record(&words);
+            match expected {
+                Some(tag) => assert_eq!(result.unwrap().0.reparse_tag, tag),
+                None => assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData),
+            }
+        }
+    }
+
+    #[test]
+    fn terminal_parse_error_releases_buffer() -> io::Result<()> {
+        let dir = tempdir()?;
+        let mut reader = BulkDirReader::open(dir.path())?;
+        reader.position = Position::Record(0); // Zeroed header has no file name.
+        assert_eq!(
+            reader.next().unwrap().unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(reader.buffer.capacity(), 0);
+        assert!(reader.next().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn missing_path_fails_at_open() -> io::Result<()> {
+        let dir = tempdir()?;
+        let path = dir.path().join("missing");
+        let expected = fs::read_dir(&path).unwrap_err();
+        assert_eq!(
+            BulkDirReader::open(&path).err().unwrap().kind(),
+            expected.kind()
+        );
+        Ok(())
+    }
+}
