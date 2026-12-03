@@ -80,6 +80,7 @@ export interface ToolbarProps {
   quickViewCommandId: string;
   findCommandId: string;
   onOpenGitChanges?: () => void;
+  onOpenSvnChanges?: () => void;
 }
 
 function Glyph(props: { name: PhosphorIconName; class?: string }) {

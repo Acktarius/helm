@@ -12,8 +12,8 @@
 
 ## 3. Frontends
 
-- [ ] 3.1 Wire the changes view, server check, refresh and jump in `helm-cli`, desktop and TUI with the same text markers.
-- [ ] 3.2 Desktop: fill the SVN slot of `VcsSection.tsx` (Settings → Version control): pass `svn={svnSettings()}` and `onSvnChange` from `SettingsOverlay.tsx`/`main.tsx`. The SVN card, copy (incl. the TortoiseSVN hint), rollback and `data-setting-id="vcs.svn"` already exist. Add the `vcs.svn` search entry (section `vcs`; keywords svn, subversion, tortoise, tortoisesvn, vcs.svn, working copy) and extend `VcsSection.dom.test.ts` and the `settingsSearch.test.ts` contract table. TUI: a Settings key beside Git's `Ctrl+G`.
+- [x] 3.1 Wire the changes view, server check, refresh and jump in `helm-cli`, desktop and TUI with the same text markers.
+- [x] 3.2 Desktop: fill the SVN slot of `VcsSection.tsx` (Settings → Version control): pass `svn={svnSettings()}` and `onSvnChange` from `SettingsOverlay.tsx`/`main.tsx`. The SVN card, copy (incl. the TortoiseSVN hint), rollback and `data-setting-id="vcs.svn"` already exist. Add the `vcs.svn` search entry (section `vcs`; keywords svn, subversion, tortoise, tortoisesvn, vcs.svn, working copy) and extend `VcsSection.dom.test.ts` and the `settingsSearch.test.ts` contract table. TUI: a Settings key beside Git's `Ctrl+G`.
 
 ## 4. Product loop
 

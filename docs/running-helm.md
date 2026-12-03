@@ -4267,3 +4267,19 @@ command "RefreshGitChanges"
 A ready page reports its generation. Jump with
 `command {"JumpGitChange":{"generation":1,"index":0}}`, using the actual
 generation and absolute row index from your page.
+
+## SVN Changes
+
+Enable SVN integration in desktop Settings under General or press `Alt+G`
+in TUI Settings. The setting is available when the SVN client is installed
+and starts off. It is independent of the Git setting.
+
+With SVN integration enabled, choose **SVN Changes** in the desktop toolbar
+or press `Alt+G` in the terminal workspace. The view covers the entire working
+copy and shows separate content and property markers. `X` marks an external
+boundary and `K` marks a local lock token.
+
+Opening the view and refreshing it (`R` in the TUI) scan the working copy
+offline. Choose **Check server** (`C` in the TUI) for out-of-date markers
+(`*`) and server lock owners. The view shows when the check ran. Activate a
+path to reveal it in the pane that opened the view.
