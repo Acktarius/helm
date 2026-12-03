@@ -1,0 +1,33 @@
+{
+  "change": "indexed-name-search",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "indexed-name-search: system name-index port and native backends answering Find name searches",
+      "library": "crates/helm-platform/src/name_index (NameIndex, NativeNameIndex, Everything/Spotlight/locate backends, translation)",
+      "runtimeOwner": "helm-core FindEngine index source started by find.start (workspace command) — wired in tasks 4.2/4.3 (forge defer on 2.1)",
+      "writes": "find session hit table rows + per-root FindSource in FindStatus/FindQueryInfo",
+      "reads": "OS indexer (Everything IPC / mdfind / plocate) candidates, Local provider metadata_no_follow",
+      "uiConsumer": "helm-cli find --index, desktop Find dialog footer/chrome, TUI search workspace status",
+      "evidence": "pending: task 6.3 helm-cli e2e (index-answered search with stale entry dropped) + task 4.3 FakeNameIndex walk-equivalence test"
+    },
+    {
+      "capability": "find-files/frontend-api: index availability status query",
+      "library": "helm-core Query::FindIndexStatus with 30 s probe cache",
+      "runtimeOwner": "Query::FindIndexStatus via helm-api; helm-cli find index-status --json — wired in tasks 4.2/5.1/6.1",
+      "writes": "N/A (read-only status answer)",
+      "reads": "NameIndex::probe / coverage",
+      "uiConsumer": "desktop Search method control availability, TUI Search method field, helm-cli find index-status",
+      "evidence": "pending: task 6.3 e2e index-status --json step"
+    },
+    {
+      "capability": "settings-store: find.use_system_index (off|auto)",
+      "library": "helm-core settings (task 4.1)",
+      "runtimeOwner": "settings update command; helm-cli settings set --dry-run/--json (task 6.2); find.start default resolution (task 4.2)",
+      "writes": "settings.toml [find] use_system_index",
+      "reads": "find.start when no explicit index criterion",
+      "uiConsumer": "desktop Settings, TUI Settings, helm-cli settings show --json",
+      "evidence": "pending: task 6.2 CLI tests + task 6.3 e2e"
+    }
+  ]
+}

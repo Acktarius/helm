@@ -1,0 +1,93 @@
+<!-- forge-brief-specs-hash:d0c237f2c2408525 -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Brief: fast name search with the system index</title>
+<style>
+  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; max-width: 48rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.55; color: #1b1b1b; background: #fff; }
+  h1 { font-size: 1.6rem; margin-bottom: .2rem; }
+  h2 { font-size: 1.15rem; margin-top: 2rem; border-bottom: 1px solid #ddd; padding-bottom: .2rem; }
+  code { background: #f3f3f3; padding: 0 .25rem; border-radius: 3px; }
+  table { border-collapse: collapse; width: 100%; }
+  td, th { border: 1px solid #ddd; padding: .35rem .5rem; text-align: left; vertical-align: top; }
+  .muted { color: #555; }
+</style>
+</head>
+<body>
+<h1>Fast name search with the system index</h1>
+<p class="muted">Change: indexed-name-search · Helm Find (Alt+F7)</p>
+
+<h2>TL;DR</h2>
+<p>Find can answer "find files named X on this drive" in about a second by asking an index the computer already keeps: Everything on Windows, Spotlight on macOS, plocate/locate on Linux. Today Find walks every folder, which takes minutes on a big drive. Helm does not build or run an index of its own. The option is off by default.</p>
+
+<h2>What you'll get</h2>
+<ul>
+  <li>A <strong>Search method</strong> choice in Find: search folders (today's behaviour) or use the system index when available.</li>
+  <li>Name searches over a whole local drive that finish in about the index's own speed.</li>
+  <li>No phantom results: every file the index suggests is checked on disk and against all Find criteria before it is shown. A deleted file never appears.</li>
+  <li>Honest labels: each searched folder says whether it came from the index or a folder search, how fresh the index is, what it is known to skip, and why Helm fell back to a folder search.</li>
+  <li>One action, <strong>Search folders instead</strong>, re-runs the same search the slow, complete way.</li>
+  <li>A setting, "Fast name search with the system index" (off / auto), in desktop Settings, TUI Settings and <code>helm-cli settings</code>.</li>
+  <li>Scripts can ask for <code>helm-cli find --index require</code>: fast, or a clear error.</li>
+</ul>
+
+<h2>How it works</h2>
+<p>When Find starts, each search root is checked: is it a local folder, does an index cover it, and can the search criteria be expressed safely to that index? If yes, Helm asks the index for candidate paths and checks each one on disk. If not, that root is searched by walking folders as today. Content searches, regular expressions and archive searches always walk.</p>
+<pre class="mermaid">
+flowchart TD
+  A[Find starts] --> B{Index mode}
+  B -- off --> W[Walk folders as today]
+  B -- auto / require --> C{Local root, covered by an available index, criteria translatable?}
+  C -- no, auto --> W
+  C -- no, require --> E[Clear error, previous results kept]
+  C -- yes --> Q[Ask index for candidates]
+  Q --> V[Check each candidate on disk + full Find criteria]
+  V --> H[Show hits, labelled 'from index, updated N ago']
+  V -- missing on disk --> S[Dropped, counted as stale]
+</pre>
+
+<h2>What changes for you</h2>
+<ul>
+  <li>Nothing, until you turn the option on or pick the index in the Find dialog.</li>
+  <li>With it on, results show their source and freshness, and a footer button offers a full folder search.</li>
+  <li>Go to (folder jumping) and quick search inside a pane do <em>not</em> use the index; they stay instant and local.</li>
+  <li>New CLI: <code>helm-cli find --index off|auto|require</code>, <code>helm-cli find index-status --json</code>, and <code>helm-cli settings</code> gains <code>--json</code> and <code>--dry-run</code>.</li>
+</ul>
+
+<h2>Risks and open questions</h2>
+<ul>
+  <li>An index can be out of date or skip folders, so index results can miss files. They are clearly labelled, and a full search is one action away.</li>
+  <li>Spotlight skips hidden files while Find includes them by default; the proposal uses Spotlight anyway and labels the omission.</li>
+  <li>Only the Windows (Everything) backend can be tried for real on this machine. macOS and Linux backends are built and unit-tested from recorded output only; the evidence will say so.</li>
+  <li>Talking to Everything re-implements its published message protocol; the decision record includes a licence check of that.</li>
+  <li><code>helm-cli settings --json/--dry-run</code> may conflict textually with the parallel SVN settings work; whichever lands second rebases.</li>
+</ul>
+
+<h2>Out of scope</h2>
+<ul>
+  <li>Any index owned or run by Helm, any background crawler or watcher.</li>
+  <li>Installing, starting or re-indexing Everything, Spotlight or updatedb.</li>
+  <li>Windows Search, GNOME/KDE indexers, Everything 1.5.</li>
+  <li>Index use for content, regex, archive or remote searches, and in Go to.</li>
+</ul>
+
+<h2>Work overview</h2>
+<table>
+  <tr><th>Group</th><th>What</th><th>Tasks</th></tr>
+  <tr><td>1</td><td>Decision record and tech-stack note</td><td>2</td></tr>
+  <tr><td>2</td><td>Index port and the three OS backends</td><td>5</td></tr>
+  <tr><td>3</td><td>Fake index for tests</td><td>1</td></tr>
+  <tr><td>4</td><td>Find engine integration, setting, "never on other paths" guard</td><td>4</td></tr>
+  <tr><td>5</td><td>API types and schema bump</td><td>1</td></tr>
+  <tr><td>6</td><td>CLI flags, settings --json/--dry-run, end-to-end proof</td><td>3</td></tr>
+  <tr><td>7</td><td>Desktop Find and Settings UI, runtime check</td><td>2</td></tr>
+  <tr><td>8</td><td>TUI search workspace</td><td>1</td></tr>
+  <tr><td>9</td><td>User guide, TC migration, settings guide</td><td>1</td></tr>
+  <tr><td>10</td><td>Final verification</td><td>1</td></tr>
+</table>
+
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<script>mermaid.initialize({ startOnLoad: true });</script>
+</body>
+</html>
