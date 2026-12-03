@@ -5,8 +5,8 @@
 
 ## 2. Local provider wiring (helm-vfs)
 
-- [ ] 2.1 Map `RawDirEntry` to `DirEntry` in `crates/helm-vfs/src/local.rs` with the design D4 rules and wire it into `list_with_liveness` on Windows (eager open, same `parallel_map`, same staging/internal filter, `max_workers == Some(0)` inline), falling back to `std::fs::read_dir` when the classifier says so. Verify with a new Windows parity test that lists one fixture through both paths (files, dirs, hidden, file symlink, dir symlink, broken symlink, junction, Unicode/long names, enough entries for several 4 KiB-buffer queries) and asserts identical name/type/target/hidden/size/mtime sets, plus a not-found test, via `cargo test -p helm-vfs --lib local`.
-- [ ] 2.2 Keep existing provider contracts green: `cargo test -p helm-vfs` (liveness/cancellation, long paths, hostile names, staging filter) and `cargo test -p helm-core --lib listing` pass; `cargo clippy -p helm-platform -p helm-vfs --all-targets -- -D warnings` is clean.
+- [x] 2.1 Map `RawDirEntry` to `DirEntry` in `crates/helm-vfs/src/local.rs` with the design D4 rules and wire it into `list_with_liveness` on Windows (eager open, same `parallel_map`, same staging/internal filter, `max_workers == Some(0)` inline), falling back to `std::fs::read_dir` when the classifier says so. Verify with a new Windows parity test that lists one fixture through both paths (files, dirs, hidden, file symlink, dir symlink, broken symlink, junction, Unicode/long names, enough entries for several 4 KiB-buffer queries) and asserts identical name/type/target/hidden/size/mtime sets, plus a not-found test, via `cargo test -p helm-vfs --lib local`.
+- [x] 2.2 Keep existing provider contracts green: `cargo test -p helm-vfs` (liveness/cancellation, long paths, hostile names, staging filter) and `cargo test -p helm-core --lib listing` pass; `cargo clippy -p helm-platform -p helm-vfs --all-targets -- -D warnings` is clean.
 
 ## 3. Product evidence
 
