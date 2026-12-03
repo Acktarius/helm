@@ -26,3 +26,7 @@ None.
 - `crates/helm-vfs/src/local.rs`: Windows `list` path maps bulk records to `DirEntry`; fallback to `std::fs::read_dir`.
 - All frontends (desktop, TUI, CLI) benefit through `LocalProvider::list`; no `helm-api` shape, keymap or frontend change.
 - Evidence: cold/warm benchmark of `S:\archive` before and after, `helm-cli ls` product loop.
+
+## Decision record
+
+This change is recorded as ADR-0163 (docs/adr/0163-read-windows-directories-with-bulk-by-handle-queries.md).

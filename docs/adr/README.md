@@ -165,3 +165,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | [0159](0159-multi-rename-reads-image-metadata-lazily-from-a-bounded-header.md) | Multi-rename reads image metadata lazily from a bounded header | Accepted | 2026-12-02 |
 | [0160](0160-let-windows-request-consent-for-recycling.md) | Let Windows request consent for recycling | Accepted | 2026-12-02 |
 | 0161 | Own command runs in the workspace | Accepted | 2026-12-03 |
+| [0163](0163-read-windows-directories-with-bulk-by-handle-queries.md) | Read Windows directories with bulk by-handle queries | Accepted | 2026-12-03 |
