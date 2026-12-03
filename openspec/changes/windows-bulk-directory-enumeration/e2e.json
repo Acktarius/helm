@@ -1,0 +1,16 @@
+{
+  "change": "windows-bulk-directory-enumeration",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "boot: branch release helm-cli exists",
+      "cmd": "test -x target/release/helm-cli.exe && echo cli-ready",
+      "expect": "cli-ready"
+    },
+    {
+      "name": "produce+assert: helm-cli ls S:/archive equals an independent scandir manifest, folders first",
+      "cmd": "python -I docs/reports/windows-bulk-enumeration-2026-12-03/check-listing.py --exe target/release/helm-cli.exe --dir S:/archive",
+      "expect": "PASS entries=135318 folders_first=7"
+    }
+  ]
+}
