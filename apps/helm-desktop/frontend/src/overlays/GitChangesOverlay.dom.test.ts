@@ -147,7 +147,7 @@ it("explains the empty, disabled and unavailable states", async () => {
 
   query.mockResolvedValueOnce({ GitChanges: "Disabled" });
   mount();
-  await vi.waitFor(() => expect(byId("git-changes-disabled")!.textContent).toMatch(/Settings → General → Version control/));
+  await vi.waitFor(() => expect(byId("git-changes-disabled")!.textContent).toMatch(/Settings → Version control/));
   dispose?.();
 
   query.mockResolvedValueOnce({ GitChanges: { Unavailable: "git exited with status 128" } });

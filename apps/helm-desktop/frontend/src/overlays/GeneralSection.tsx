@@ -29,7 +29,6 @@
  */
 import { createSignal, For, onMount, Show } from "solid-js";
 import { SuggestionSettingsGroup } from "./SuggestionSettingsGroup";
-import { VcsSettingsGroup, type VcsSettingsProps } from "./VcsSettingsGroup";
 
 import type { SortDirection, SortKey } from "../generated/api";
 import { configProblems, loadConfigDiagnostics, type ConfigProblem } from "./diagnostics";
@@ -76,7 +75,7 @@ function segmentedKeyDownFor<T extends string>(
   };
 }
 
-export function GeneralSection(props: { vcs?: VcsSettingsProps }) {
+export function GeneralSection() {
   const [showHidden, setShowHidden] = createSignal(false);
   const [confirmDelete, setConfirmDelete] = createSignal(true);
   const [confirmTrash, setConfirmTrash] = createSignal(true);
@@ -366,7 +365,6 @@ export function GeneralSection(props: { vcs?: VcsSettingsProps }) {
             onChange={(event) => void fnBar.set(event.currentTarget.checked)}
           />
         </div>
-        <VcsSettingsGroup git={props.vcs?.git} onGitChange={props.vcs?.onGitChange} />
       </Show>
 
       <Show when={problems().length > 0}>

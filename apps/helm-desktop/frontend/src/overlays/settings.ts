@@ -2,25 +2,26 @@
  * Pure helpers for the Config UI overlay's section list.
  *
  * This module is the section list and its arithmetic only — it queries and
- * dispatches nothing, by design. The four sections it names (Appearance,
- * Keymap, Tools, General) are each implemented in their own `.ts`/`.tsx`
+ * dispatches nothing, by design. The five sections it names (Appearance,
+ * Keymap, Tools, Version control, General) are each implemented in their own `.ts`/`.tsx`
  * pair and own their reads and writes; keeping the nav ignorant of them is
  * what lets the section arithmetic be unit-tested without a DOM or a bridge.
  */
 
-export type SettingsSectionId = "appearance" | "keymap" | "tools" | "general";
+export type SettingsSectionId = "appearance" | "keymap" | "tools" | "vcs" | "general";
 
 export interface SettingsSection {
   id: SettingsSectionId;
   label: string;
 }
 
-/** The four sections this shell reserves, in the order they render in the
- *  left nav (brief: "Appearance, Keymap, Tools, General"). */
+/** The five sections this shell reserves, in the order they render in the
+ *  left nav. Version control sits beside Tools, where its views open. */
 export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
   { id: "appearance", label: "Appearance" },
   { id: "keymap", label: "Keymap" },
   { id: "tools", label: "Tools" },
+  { id: "vcs", label: "Version control" },
   { id: "general", label: "General" },
 ];
 

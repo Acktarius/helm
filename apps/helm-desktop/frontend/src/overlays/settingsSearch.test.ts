@@ -78,7 +78,7 @@ const CONTRACT_CONTROLS: readonly {
     label: "Ask before a permanent (non-trash) delete",
   },
   { id: "general.confirm-trash", section: "general", label: "Ask before sending to the trash" },
-  { id: "general.vcs-git", section: "general", label: "Git integration" },
+  { id: "vcs.git", section: "vcs", label: "Git integration" },
   { id: "general.fn-bar-hidden", section: "general", label: "Hide the bottom function-key bar" },
   { id: "general.sort-key", section: "general", label: "Sort by" },
   { id: "general.sort-direction", section: "general", label: "Sort direction" },

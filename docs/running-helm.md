@@ -811,12 +811,12 @@ seconds; the new menu/chord proof does not establish whole-TUI nonblocking behav
 The desktop **Config UI is now shipped too** (slice 7-ii) and projects this same core state rather
 than owning any of it: `Ctrl+,` (keymap spelling `Ctrl+Comma`, bound to `ui.settings_open`) or
 `Ctrl+P` → *Open Settings*
-opens a four-section overlay with sidebar search — **Appearance** (principal Daylight /
+opens a five-section overlay with sidebar search — **Appearance** (principal Daylight /
 Night Helm / System tiles plus **More themes** for Dark, a live sample, applies live and
 persists; **Done** closes),
 **Keymap** (the command list with every live chord, filter, chord capture, rebind/unbind/
 reset-one/reset-all/preset, with what a rebind displaced reported inline), **Tools** (`[tools]
-editor`, `[viewer] default_mode`) and **General** (`[panel] show_hidden`/`sort_key`/
+editor`, `[viewer] default_mode`), **Version control** (`[vcs] git`, one card per installed tool) and **General** (`[panel] show_hidden`/`sort_key`/
 `sort_direction`, `[safety] confirm_permanent_delete`, plus any config-load failure reasons).
 Every control re-reads the store after its write, so a value the store refused is never shown as
 saved. It is operable from the keyboard alone. Its own product loop is
@@ -4192,10 +4192,11 @@ ended `AwaitingDecision` because the destination name was taken — see
 
 ## Git Changes
 
-Turn on **Git integration** in desktop Settings → General → Version control (or
+Turn on **Git integration** in desktop Settings → **Version control** (or
 search Settings for *git*). In TUI Settings, press `Ctrl+G` to toggle it. The
-switch appears when Git is on `PATH`; otherwise the row reads **Not installed**
-and says to install Git and restart Helm. It starts off.
+switch appears when Git is on `PATH`; otherwise its card reads **Not installed**
+and says to install Git and restart Helm. It starts off. While on, the card names
+where the view opens.
 
 ### For agents: enable and read Git Changes
 
@@ -4207,7 +4208,7 @@ Every surface writes the same `[vcs] git` key through the same guarded command
 | Check the current value | `helm-cli settings` → `vcs.git=true\|false` |
 | Enable or disable | `helm-cli settings set vcs.git true` (refused with `Git is unavailable` when Git is missing) |
 | Check installed and enabled together | workspace directive `query-api "GitSettings"` → `{"installed":…,"enabled":…}` |
-| Drive the desktop switch over CDP | `[data-setting-id="general.vcs-git"]` row; the switch is `[data-testid="general-vcs-git"]`, the missing-Git chip `[data-testid="general-vcs-git-missing"]` |
+| Drive the desktop switch over CDP | `[data-setting-id="vcs.git"]` card (`[data-testid="vcs-git-card"]`); the switch is `[data-testid="vcs-git"]`, the missing-Git chip `[data-testid="vcs-git-missing"]`, a failed write `[data-testid="vcs-git-error"]`. The sidebar item is `[data-testid="settings-section-tab-vcs"]` |
 
 Do not hand-edit `settings.toml` while Helm runs; the command path holds the
 settings gate and discards in-flight scans when Git is turned off.

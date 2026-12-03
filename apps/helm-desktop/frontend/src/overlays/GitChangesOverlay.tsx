@@ -228,7 +228,7 @@ export function GitChangesOverlay(props: { onClose: () => void; onJump: () => vo
           </Match>
           <Match when={page() === "Disabled"}>
             <p class="shell-overlay__loading" data-testid="git-changes-disabled">
-              Git integration is off. Turn it on in Settings → General → Version control.
+              Git integration is off. Turn it on in Settings → Version control.
             </p>
           </Match>
           <Match when={page() === "Closed"}>

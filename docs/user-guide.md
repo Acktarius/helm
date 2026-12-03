@@ -980,7 +980,7 @@ In **Settings → Appearance**, the principal theme tiles show **Daylight** for
 the `light` theme and **Night Helm** for `night-helm`, with **System**
 following the OS preference. **Dark** is under **More themes** and opens
 automatically when it is already selected. Sidebar search finds settings
-across the four sections. A live sample shows the current theme, density, and
+across the five sections. A live sample shows the current theme, density, and
 icon size; **Done** closes the overlay. **Density** offers **Compact**,
 **Default**, and **Comfortable**, which set row height to 22px, 27px, and
 33px; all three stored density values are unchanged. Density and icon size
@@ -2047,8 +2047,8 @@ reconnect/status chrome remains later work.
 run from it, with its live chords). With an empty search, commands you ran from
 the palette this session come first, then commands with a shortcut. Internal
 plumbing and commands that need arguments the palette cannot ask for are left
-out; typing a command id still finds a command by id. From the palette, open **Settings** — a four-section overlay
-(Appearance, Keymap, Tools, General) with sidebar search — for theme, keymap
+out; typing a command id still finds a command by id. From the palette, open **Settings** — a five-section overlay
+(Appearance, Keymap, Tools, Version control, General) with sidebar search — for theme, keymap
 rebinding, editor/viewer defaults, panel defaults, and trash/delete
 confirmation.
 
@@ -2103,9 +2103,9 @@ scriptable as `tools.open_created_file_in_editor`), **F3 Wrap**, and **Quick
 View Wrap** separately. The wrap values are scriptable as `viewer.wrap_f3` and
 `viewer.wrap_quick_view` through `helm-cli settings set`.
 
-Settings → General → **Version control** holds **Git integration**. Turn it on to
+Settings → **Version control** holds **Git integration**. Turn it on to
 get **Git Changes** under **Tools → Version control** for local worktrees; Helm runs Git only while
-it is on. If Git is not installed, the row says **Not installed**: install Git,
+it is on. If Git is not installed, its card says **Not installed**: install Git,
 then restart Helm. Scripts and agents use `helm-cli settings set vcs.git true`.
 
 ## Managed folders

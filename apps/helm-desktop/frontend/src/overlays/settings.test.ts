@@ -9,19 +9,21 @@ import {
 } from "./settings";
 
 describe("SETTINGS_SECTIONS", () => {
-  it("lists the four sections in the brief's order: Appearance, Keymap, Tools, General", () => {
+  it("lists the five sections in nav order, Version control beside Tools", () => {
     // Discriminating: order matters here (rendered top-to-bottom as a left
     // nav) so this asserts the exact sequence, not just set membership.
     expect(SETTINGS_SECTIONS.map((section) => section.id)).toEqual([
       "appearance",
       "keymap",
       "tools",
+      "vcs",
       "general",
     ]);
     expect(SETTINGS_SECTIONS.map((section) => section.label)).toEqual([
       "Appearance",
       "Keymap",
       "Tools",
+      "Version control",
       "General",
     ]);
   });

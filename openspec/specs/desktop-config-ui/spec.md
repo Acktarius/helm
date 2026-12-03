@@ -1,7 +1,7 @@
 # desktop-config-ui Specification
 
 ## Purpose
-Desktop Config UI: a modal four-section overlay (Appearance, Keymap, Tools, General)
+Desktop Config UI: a modal five-section overlay (Appearance, Keymap, Tools, Version control, General)
 with sidebar search, visual theme tiles, independent density/icon-size controls, a
 bounded live sample, and existing keymap/tools/general editing contracts. Product
 logic stays in core settings and keymap commands.
@@ -11,7 +11,7 @@ logic stays in core settings and keymap commands.
 ### Requirement: A Config UI overlay presents settings in named sections
 
 The desktop shell SHALL provide a modal Config UI overlay presenting the user-configurable
-surface in named sections — appearance, keymap, tools, and general behavior. It SHALL follow the
+surface in named sections — appearance, keymap, tools, version control, and general behavior. It SHALL follow the
 shell's established overlay contract: a native modal dialog, dismissable by the same path every
 other overlay uses, and it SHALL suppress workspace chords while open so a keystroke aimed at the
 dialog cannot also drive the panes.
@@ -341,7 +341,7 @@ its effect SHALL be visible in the panes without restarting the application.
   value, rather than displaying the rejected choice as if it had been saved
 
 ### Requirement: Settings composition matches the approved Appearance reference
-The Config UI SHALL reproduce appearance-settings.png under the visual contract: modal dialog, left section navigation/search, content area, visual theme tiles, compact independent choices, sample listing and Done footer. It SHALL retain Appearance, Keymap, Tools and General, focus trapping, Escape dismissal, workspace-chord suppression and focus return. Small windows SHALL scroll content without hiding focused controls or the close action.
+The Config UI SHALL reproduce appearance-settings.png under the visual contract: modal dialog, left section navigation/search, content area, visual theme tiles, compact independent choices, sample listing and Done footer. It SHALL retain Appearance, Keymap, Tools, Version control and General, focus trapping, Escape dismissal, workspace-chord suppression and focus return. Small windows SHALL scroll content without hiding focused controls or the close action.
 
 #### Scenario: Canonical Appearance view
 - **WHEN** Settings opens in Daylight at the canonical measured viewport
@@ -378,7 +378,7 @@ Appearance SHALL render a small labeled synthetic sample listing using the same 
 - **THEN** the sample updates without directory enumeration or file operations.
 
 ### Requirement: Settings search navigates to existing controls
-The sidebar search SHALL match existing setting labels and descriptive keywords case-insensitively across the four sections. Results SHALL name their setting and section, support keyboard navigation, and select/mount/focus the destination control on activation. Search MUST NOT read or index stored private values, execute a workspace command, arm key capture or replace the Keymap command filter. Empty queries SHALL restore normal section navigation; no matches SHALL show a clear no-results message.
+The sidebar search SHALL match existing setting labels and descriptive keywords case-insensitively across the five sections. Results SHALL name their setting and section, support keyboard navigation, and select/mount/focus the destination control on activation. Search MUST NOT read or index stored private values, execute a workspace command, arm key capture or replace the Keymap command filter. Empty queries SHALL restore normal section navigation; no matches SHALL show a clear no-results message.
 
 #### Scenario: Search reaches a setting by keyboard
 - **WHEN** a user searches for icon size and activates its result

@@ -8946,7 +8946,8 @@ img.row__icon {
 }
 
 /* Busy or unavailable: still visible, plainly not clickable. */
-.settings-switch:disabled {
+.settings-switch:disabled,
+.settings-switch[aria-disabled="true"] {
   opacity: 0.5;
   cursor: default;
 }
@@ -8961,6 +8962,90 @@ img.row__icon {
   color: var(--text-secondary);
   font-size: var(--text-sm);
   white-space: nowrap;
+}
+
+/* ---- Settings → Version control ----
+   One quiet bordered card per provider (Git, SVN). An enabled provider tints
+   its border and head toward --action; a missing one sinks to --surface-sunken
+   with a "Not installed" chip in place of the switch. */
+.vcs-cards {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.vcs-card {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-base);
+  overflow: hidden;
+}
+
+.vcs-card:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.vcs-card--on {
+  border-color: color-mix(in oklab, var(--action) 38%, var(--border-subtle));
+}
+
+.vcs-card--missing {
+  background: var(--surface-sunken);
+}
+
+.vcs-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: var(--space-3);
+}
+
+.vcs-card--on .vcs-card__head {
+  background: color-mix(in oklab, var(--action) 5%, var(--surface-base));
+}
+
+.vcs-card__where,
+.vcs-card__error {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border-top: 1px solid var(--border-subtle);
+  font-size: var(--text-xs);
+}
+
+.vcs-card__where {
+  background: var(--surface-sunken);
+  color: var(--text-secondary);
+}
+
+.vcs-card__where strong {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.vcs-card__error {
+  border-left: 3px solid var(--danger);
+  background: color-mix(in oklab, var(--danger) 8%, var(--surface-sunken));
+  color: var(--text-primary);
+}
+
+.vcs-card__where-icon,
+.vcs-card__error-icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+
+.vcs-card__where-icon {
+  color: var(--action);
+}
+
+.vcs-card__error-icon {
+  color: var(--danger);
 }
 
 /* A single bordered card — not one card per problem — with a danger accent

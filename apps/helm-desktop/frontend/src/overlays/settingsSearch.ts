@@ -223,11 +223,11 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     keywords: ["ascending", "descending"],
   },
   {
-    id: "general.vcs-git",
-    section: "general",
+    id: "vcs.git",
+    section: "vcs",
     label: "Git integration",
     description: "Adds Git Changes to the Tools menu for local worktrees.",
-    keywords: ["git", "vcs", "version control", "source control", "changes", "worktree", "repository"],
+    keywords: ["git", "vcs", "vcs.git", "source control", "changes", "changed files", "worktree", "repository"],
   },
 ];
 

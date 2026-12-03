@@ -1,8 +1,8 @@
 /**
  * Config UI overlay: a left sidebar (heading, search chrome, section nav,
  * "Helm" brand) beside a scrolling content panel and a sticky footer with
- * status + Done. Four sections (Appearance, Keymap, Tools, General) still
- * mount through Switch/Match. Esc and Done both call `.close()`; the parent
+ * status + Done. Five sections (Appearance, Keymap, Tools, Version control,
+ * General) mount through Switch/Match. Esc and Done both call `.close()`; the parent
  * reacts to `onClose`. Done is additive on the existing Close control: same
  * `.shell-overlay__actions` > `.shell-overlay__btn` path two e2e specs click.
  *
@@ -21,6 +21,7 @@ import { closeShellDialog } from "./dialog";
 import { GeneralSection } from "./GeneralSection";
 import { KeymapSection } from "./KeymapSection";
 import { ToolsSection } from "./ToolsSection";
+import { VcsSection } from "./VcsSection";
 import {
   clampSettingsIndex,
   defaultSettingsIndex,
@@ -41,6 +42,7 @@ const SECTION_ICONS: Record<SettingsSectionId, PhosphorIconName> = {
   appearance: "monitor",
   keymap: "keyboard",
   tools: "wrench",
+  vcs: "gitBranch",
   general: "gear",
 };
 
@@ -345,7 +347,7 @@ export function SettingsOverlay(props: SettingsOverlayProps) {
           aria-label={settingsSectionLabel(activeSection())}
         >
           {/* One live component per section id. `Switch`/`Match` rather than
-              nested `Show`s now that all four are real: each `Match` names
+              nested `Show`s now that all five are real: each `Match` names
               exactly one section, so adding a fifth cannot accidentally fall
               through to another section's controls. Only the active section
               is mounted, so only it queries — a section nobody opened does
@@ -364,10 +366,15 @@ export function SettingsOverlay(props: SettingsOverlayProps) {
             <Match when={activeSection() === "tools"}>
               <ToolsSection />
             </Match>
-            <Match when={activeSection() === "general"}>
-              <GeneralSection
-                vcs={{ git: props.gitSettings, onGitChange: props.onGitSettingChange }}
+            <Match when={activeSection() === "vcs"}>
+              <VcsSection
+                git={props.gitSettings}
+                onGitChange={props.onGitSettingChange}
+                trackWrite={(write) => saveTracker.track(write)}
               />
+            </Match>
+            <Match when={activeSection() === "general"}>
+              <GeneralSection />
             </Match>
           </Switch>
         </div>
