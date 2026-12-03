@@ -225,7 +225,7 @@ use `managed new`, one agent per worktree, tests use the session temp folder.
 
 | # | Increment | Size | Change |
 | - | --------- | ---- | ------ |
-| 1 | Config loaders, lease schema, `report`, `new`, `pin`, `adopt`. Read-only otherwise | M | [managed-folders-report](../openspec/changes/managed-folders-report/proposal.md) |
+| 1 | Config loaders, lease schema, `report`, `new`, `pin`, `adopt`. Read-only otherwise | M | Shipped 2026-12-03 ([archive](../openspec/changes/archive/2026-12-03-managed-folders-report/proposal.md), ADR-0164) |
 | 2 | Profiles, session folders, `env`, `close`. Concurrent sessions get distinct folders | M | [managed-folder-sessions](../openspec/changes/managed-folder-sessions/proposal.md) |
 | 3 | Safety checks and `plan`. Still changes nothing | M | [managed-cleanup-plan](../openspec/changes/managed-cleanup-plan/proposal.md) |
 | 4 | `apply`, quarantine, restore, purge through the operation queue, with crash recovery | L | [managed-folder-quarantine](../openspec/changes/managed-folder-quarantine/proposal.md) |
