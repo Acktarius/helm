@@ -56,8 +56,11 @@ const TOOL_GROUPS: ReadonlyArray<{ heading: string; items: readonly ToolSpec[] }
   },
 ];
 
+/** Desktop-only Tools entry that opens Git Changes; not a registry command. */
+export const GIT_CHANGES_TOOL_ID = "vcs.git_changes";
+
 export interface ToolbarToolsAction {
-  id: ToolbarToolsActionId;
+  id: ToolbarToolsActionId | typeof GIT_CHANGES_TOOL_ID;
   title: string;
   binding: string | null;
   icon: PhosphorIconName;
@@ -97,6 +100,21 @@ export function toolbarToolsGroups(commands: readonly CommandInfo[]): ToolbarToo
     }
   }
   return groups;
+}
+
+/**
+ * Append the Version control group while Git integration is on. Git Changes
+ * lives here, not on the toolbar row, which is already at its width budget.
+ */
+export function withGitChanges(
+  groups: readonly ToolbarToolsGroup[],
+  gitEnabled: boolean,
+): readonly ToolbarToolsGroup[] {
+  if (!gitEnabled) return groups;
+  return [...groups, {
+    heading: "Version control",
+    actions: [{ id: GIT_CHANGES_TOOL_ID, title: "Git Changes", binding: null, icon: "gitBranch" }],
+  }];
 }
 
 function clamp(value: number, min: number, max: number): number {

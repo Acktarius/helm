@@ -2104,7 +2104,7 @@ View Wrap** separately. The wrap values are scriptable as `viewer.wrap_f3` and
 `viewer.wrap_quick_view` through `helm-cli settings set`.
 
 Settings → General → **Version control** holds **Git integration**. Turn it on to
-get **Git Changes** in the toolbar for local worktrees; Helm runs Git only while
+get **Git Changes** under **Tools → Version control** for local worktrees; Helm runs Git only while
 it is on. If Git is not installed, the row says **Not installed**: install Git,
 then restart Helm. Scripts and agents use `helm-cli settings set vcs.git true`.
 

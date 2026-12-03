@@ -59,7 +59,7 @@ export function VcsSettingsGroup(props: VcsSettingsProps) {
                   when={git().installed}
                   fallback="Git was not found on this computer. Install Git, then restart Helm."
                 >
-                  Adds Git Changes to the toolbar for local worktrees. Helm runs Git only while this is on.
+                  Adds Git Changes to the Tools menu for local worktrees. Helm runs Git only while this is on.
                 </Show>
               </p>
             </div>

@@ -226,7 +226,7 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     id: "general.vcs-git",
     section: "general",
     label: "Git integration",
-    description: "Adds Git Changes to the toolbar for local worktrees.",
+    description: "Adds Git Changes to the Tools menu for local worktrees.",
     keywords: ["git", "vcs", "version control", "source control", "changes", "worktree", "repository"],
   },
 ];

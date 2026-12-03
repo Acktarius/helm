@@ -6,6 +6,8 @@ import {
   toolbarToolsGroups,
   toolbarToolsItemTestId,
   TOOLS_POPOVER_WIDTH_PX,
+  GIT_CHANGES_TOOL_ID,
+  withGitChanges,
 } from "./toolsMenu";
 
 function cmd(id: string, title: string, bindings: string[] = []): CommandInfo {
@@ -47,6 +49,17 @@ describe("toolbarToolsGroups", () => {
     expect(groups).toHaveLength(1);
     expect(groups[0]?.heading).toBe("Space usage");
     expect(groups[0]?.actions.map((a) => a.id)).toEqual(["select.calculate_all_dir_sizes"]);
+  });
+
+  it("lists Git Changes under Version control only while Git integration is on", () => {
+    const base = toolbarToolsGroups([cmd("panel.compare_dirs", "Compare Directories", ["Shift+F2"])]);
+    expect(withGitChanges(base, false)).toEqual(base);
+    const groups = withGitChanges(base, true);
+    expect(groups.map((g) => g.heading)).toEqual(["Compare & batch", "Version control"]);
+    expect(groups[1]?.actions).toEqual([
+      { id: GIT_CHANGES_TOOL_ID, title: "Git Changes", binding: null, icon: "gitBranch" },
+    ]);
+    expect(toolbarToolsItemTestId(GIT_CHANGES_TOOL_ID)).toBe("toolbar-tools-menu-vcs-git-changes");
   });
 
   it("clamps the left-aligned Tools popover inside the viewport", () => {

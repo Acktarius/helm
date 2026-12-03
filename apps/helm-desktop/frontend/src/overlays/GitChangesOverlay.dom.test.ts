@@ -2,7 +2,7 @@
 import { createComponent } from "solid-js";
 import { render } from "solid-js/web";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { GitChangesOverlay } from "./GitChangesOverlay";
+import { GitChangesOverlay, markerLabel, rowLabel } from "./GitChangesOverlay";
 
 const { query, dispatch } = vi.hoisted(() => ({ query: vi.fn(), dispatch: vi.fn() }));
 vi.mock("../api", () => ({ query }));
@@ -14,6 +14,8 @@ beforeEach(() => {
   query.mockReset();
   dispatch.mockReset().mockResolvedValue(null);
   Object.defineProperty(HTMLDialogElement.prototype, "showModal", { configurable: true, value: () => {} });
+  Object.defineProperty(HTMLDialogElement.prototype, "close", { configurable: true, value: () => {} });
+  Element.prototype.scrollIntoView = () => {};
 });
 
 afterEach(() => {
@@ -21,39 +23,52 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-function ready(path: string, generation: number, refreshing = false, error: string | null = null, canJump = true) {
+type Row = { path: string; original?: string | null; staged?: string; unstaged?: string; conflict?: boolean; can_jump?: boolean };
+function page(rows: Row[], generation: number, { total = 26, refreshing = false, error = null as string | null } = {}) {
   return { GitChanges: { Ready: {
-    branch: "main", total: 26, generation, refreshing, error,
-    rows: [{ path, original: null, staged: "M", unstaged: ".", conflict: false, can_jump: canJump }],
+    branch: "main", total, generation, refreshing, error,
+    rows: rows.map(row => ({ original: null, staged: "M", unstaged: ".", conflict: false, can_jump: true, ...row })),
   } } };
+}
+function ready(path: string, generation: number, refreshing = false, error: string | null = null, canJump = true) {
+  return page([{ path, can_jump: canJump }], generation, { refreshing, error });
 }
 
 function mount() {
   dispose = render(() => createComponent(GitChangesOverlay, { onClose: () => {}, onJump: () => {} }), document.body);
 }
 
-function button(label: string) {
-  const match = [...document.querySelectorAll("button")].find(node => node.textContent === label);
+const byId = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+function row(path: string) {
+  const match = [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+    .find(node => node.getAttribute("aria-label")?.startsWith(`${path}.`) || node.getAttribute("aria-label")?.startsWith(`${path},`));
   expect(match).toBeDefined();
   return match!;
 }
+const blocked = (element: HTMLElement) => element.getAttribute("aria-disabled") === "true";
+function key(key: string, init: KeyboardEventInit = {}) {
+  const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init });
+  byId("git-changes")!.dispatchEvent(event);
+  return event;
+}
 
-it("keeps the painted page and disables its actions until a delayed page arrives", async () => {
+it("keeps the painted page and blocks its rows until a delayed page arrives", async () => {
   let deliver!: (answer: ReturnType<typeof ready>) => void;
   query.mockResolvedValueOnce(ready("first", 1))
     .mockImplementationOnce(() => new Promise(resolve => { deliver = resolve; }));
   dispatch.mockImplementation(() => new Promise(() => {}));
   mount();
-  await vi.waitFor(() => button("first"));
-  button("Next").click();
-  expect(button("first").disabled).toBe(true);
-  expect(button("Previous").disabled).toBe(true);
-  button("first").click();
+  await vi.waitFor(() => row("first"));
+  byId("git-changes-next")!.click();
+  expect(blocked(row("first"))).toBe(true);
+  expect((byId("git-changes-previous") as HTMLButtonElement).disabled).toBe(true);
+  row("first").click();
   expect(dispatch).not.toHaveBeenCalled();
 
   deliver(ready("second", 2));
-  await vi.waitFor(() => button("second").click());
+  await vi.waitFor(() => row("second").click());
   expect(dispatch).toHaveBeenCalledWith({ JumpGitChange: { generation: 2, index: 25 } });
+  expect(byId("git-changes-range")!.textContent).toBe("26–26 of 26");
 });
 
 it("announces refresh and failure with nonempty stale rows and clears errors on retry", async () => {
@@ -63,16 +78,79 @@ it("announces refresh and failure with nonempty stale rows and clears errors on 
     .mockResolvedValueOnce(ready("old", 2, false, "Git timed out"))
     .mockResolvedValueOnce(ready("unrepresentable", 3, false, null, false));
   mount();
-  await vi.waitFor(() => button("old"));
-  button("Refresh").click();
+  await vi.waitFor(() => row("old"));
+  byId("git-changes-refresh")!.click();
   await vi.waitFor(() => expect(document.querySelector('[role="status"]')?.textContent).toMatch(/Refreshing/));
-  expect(button("old").disabled).toBe(true);
+  expect(blocked(row("old"))).toBe(true);
   await vi.waitFor(() => expect(document.querySelector('[role="alert"]')?.textContent).toMatch(/query interrupted/));
-  button("Refresh").click();
+  byId("git-changes-refresh")!.click();
   await vi.waitFor(() => expect(document.querySelector('[role="alert"]')?.textContent).toMatch(/Git timed out/));
-  expect(button("old").disabled).toBe(true);
-  button("Refresh").click();
+  expect(blocked(row("old"))).toBe(true);
+  byId("git-changes-refresh")!.click();
   expect(document.querySelector('[role="alert"]')).toBeNull();
-  await vi.waitFor(() => expect(button("unrepresentable").disabled).toBe(true));
+  await vi.waitFor(() => expect(blocked(row("unrepresentable"))).toBe(true));
+  expect(row("unrepresentable").title).toBe("This name cannot be opened on this system.");
   expect(document.querySelector('[role="alert"]')).toBeNull();
+});
+
+it("moves with the arrow keys and opens the highlighted file with Enter", async () => {
+  query.mockResolvedValue(page([{ path: "a.txt" }, { path: "src/b.rs" }, { path: "c.md" }], 4, { total: 3 }));
+  mount();
+  await vi.waitFor(() => row("c.md"));
+  key("ArrowDown");
+  key("ArrowDown");
+  key("ArrowDown");
+  expect(row("c.md").getAttribute("aria-selected")).toBe("true");
+  key("ArrowUp");
+  expect(byId("git-changes-list")!.getAttribute("aria-activedescendant")).toBe("git-change-row-1");
+  key("Enter");
+  expect(dispatch).toHaveBeenCalledWith({ JumpGitChange: { generation: 4, index: 1 } });
+});
+
+it("pages with PageDown and refreshes with Ctrl+R instead of reloading the window", async () => {
+  query.mockResolvedValueOnce(ready("first", 1)).mockResolvedValue(ready("second", 1));
+  mount();
+  await vi.waitFor(() => row("first"));
+  key("PageDown");
+  await vi.waitFor(() => row("second"));
+  expect(query).toHaveBeenLastCalledWith({ GitChanges: { offset: 25, limit: 25 } });
+  const reload = key("r", { ctrlKey: true });
+  expect(reload.defaultPrevented).toBe(true);
+  expect(dispatch).toHaveBeenCalledWith("RefreshGitChanges");
+});
+
+it("says each status in words and splits the name from its folder", async () => {
+  query.mockResolvedValue(page([
+    { path: "src/app/main.rs", staged: "R", unstaged: "M", original: "src/main.rs" },
+    { path: "notes.txt", staged: "?", unstaged: "?" },
+    { path: "lib.rs", staged: "U", unstaged: "U", conflict: true },
+  ], 1, { total: 3 }));
+  mount();
+  await vi.waitFor(() => row("lib.rs"));
+  expect(row("src/app/main.rs").getAttribute("aria-label"))
+    .toBe("src/app/main.rs, renamed from src/main.rs. Staged: Renamed, Unstaged: Modified");
+  expect(row("src/app/main.rs").querySelector(".git-changes__name")!.textContent).toBe("main.rs");
+  expect(row("src/app/main.rs").querySelector(".git-changes__folder")!.textContent).toBe("src/app/");
+  expect(row("lib.rs").textContent).toContain("Conflict");
+  expect(rowLabel({ path: "x", staged: ".", unstaged: "D", conflict: false, can_jump: true }))
+    .toBe("x. Staged: no change, Unstaged: Deleted");
+  expect(markerLabel("Unstaged", "?")).toBe("Unstaged: Untracked");
+  expect(byId("git-changes-branch")!.textContent).toBe("main");
+});
+
+it("explains the empty, disabled and unavailable states", async () => {
+  query.mockResolvedValueOnce(page([], 1, { total: 0 }));
+  mount();
+  await vi.waitFor(() => expect(byId("git-changes-clean")!.textContent).toBe("Working tree is clean."));
+  expect(byId("git-changes-range")).toBeNull();
+  dispose?.();
+
+  query.mockResolvedValueOnce({ GitChanges: "Disabled" });
+  mount();
+  await vi.waitFor(() => expect(byId("git-changes-disabled")!.textContent).toMatch(/Settings → General → Version control/));
+  dispose?.();
+
+  query.mockResolvedValueOnce({ GitChanges: { Unavailable: "git exited with status 128" } });
+  mount();
+  await vi.waitFor(() => expect(byId("git-changes-unavailable")!.textContent).toMatch(/status 128/));
 });

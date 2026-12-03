@@ -62,6 +62,7 @@ Every store command accepts `--store PATH` (or `--settings-store`, `--keymap-sto
 | "Undo my key changes" | `helm-cli keymap reset` (all) or `keymap reset --chord <CHORD>` |
 | "Stop asking before deleting" | Explain the risk first. Only on an explicit yes: `settings set safety.confirm_permanent_delete false` |
 | "Don't remember my searches" | `helm-cli settings set find.record_recent_searches false` (clears the history) |
+| "Show my Git changes" | `helm-cli settings set vcs.git true`, then the person opens **Git Changes** from the toolbar **Tools** menu (Version control). Refused with `Git is unavailable` when Git is not installed: say so and suggest installing Git and restarting Helm. Undo with `vcs.git false` |
 
 The full list of fields, values and defaults is in [running-helm.md](running-helm.md)
 § Settings fields.

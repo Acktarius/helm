@@ -4176,11 +4176,20 @@ Every surface writes the same `[vcs] git` key through the same guarded command
 Do not hand-edit `settings.toml` while Helm runs; the command path holds the
 settings gate and discards in-flight scans when Git is turned off.
 
-From a local worktree, choose **Git Changes** in the desktop toolbar or press
+From a local worktree, choose **Tools → Version control → Git Changes** in the desktop toolbar or press
 `Ctrl+G` in the terminal workspace. The view covers the entire worktree, including
 changes outside the open folder. The first marker is the index status and the
 second is the working-tree status. Refresh after changing the index externally.
 Select a path to jump to it in the pane that opened the view.
+
+In the desktop view, `↑`/`↓`, `Home` and `End` move the highlight, `Enter` opens
+the file, `PageUp`/`PageDown` change page, `Ctrl+R` refreshes and `Esc` closes.
+Each row shows the file name with its folder beside it; hover a status letter to
+read it in words. For CDP drivers: the dialog is `[data-testid="git-changes"]`,
+rows are `git-change-row-<n>` (page-relative, `aria-disabled="true"` while they
+cannot be opened), and the controls are `git-changes-previous`, `-next`,
+`-refresh`, `-close` and `-range`. The Tools menu is `toolbar-tools-menu`; its entry is
+`toolbar-tools-menu-vcs-git-changes`, present only while Git integration is on.
 
 The workspace CLI accepts the same operations through its JSON directives.
 

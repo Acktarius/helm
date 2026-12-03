@@ -33,6 +33,8 @@ import {
   clampToolsPopoverBounds,
   TOOLBAR_TOOLS_TEST_ID,
   toolbarToolsGroups,
+  GIT_CHANGES_TOOL_ID,
+  withGitChanges,
   type ToolbarToolsGroup,
 } from "./toolsMenu";
 
@@ -188,7 +190,8 @@ export function Toolbar(props: ToolbarProps) {
   const [themeSnap, setThemeSnap] = createSignal(emptyThemeSnapshot());
   const [bounds, setBounds] = createSignal(initialPopoverBounds());
   const [toolsBounds, setToolsBounds] = createSignal(initialToolsBounds());
-  const resolvedToolsItems = () => props.toolsItems ?? toolbarToolsGroups(props.commands);
+  const resolvedToolsItems = () =>
+    withGitChanges(props.toolsItems ?? toolbarToolsGroups(props.commands), !!props.onOpenGitChanges);
   const keyCapFor = (id: string) => {
     const command = props.commands.find(c => c.id === id);
     return (id === "hotlist.go" ? pickerBindings(command)[0] : command?.bindings[0]) ?? "";
@@ -454,11 +457,6 @@ export function Toolbar(props: ToolbarProps) {
         testId={TOOLBAR_FIND_TEST_ID}
         onClick={() => activate(props.findCommandId)}
       />
-      <Show when={props.onOpenGitChanges}>
-        <button type="button" class="toolbar__group-button" onClick={() => props.onOpenGitChanges?.()}>
-          Git Changes
-        </button>
-      </Show>
       <div class="toolbar__menu" ref={toolsMenuRef} onFocusOut={onToolsMenuFocusOut}>
         <button
           type="button"
@@ -486,7 +484,11 @@ export function Toolbar(props: ToolbarProps) {
           <ToolsPopover
             groups={resolvedToolsItems()}
             bounds={toolsBounds()}
-            onActivate={activate}
+            onActivate={(id) => {
+              if (id !== GIT_CHANGES_TOOL_ID) return activate(id);
+              closeToolsMenu(true);
+              props.onOpenGitChanges?.();
+            }}
             popoverRef={(el) => {
               toolsPopoverEl = el;
             }}
