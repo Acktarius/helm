@@ -140,6 +140,7 @@ mod terminal;
 mod transfer;
 mod view;
 
+pub mod cmdline;
 pub mod commands;
 
 pub use activate::{merge_pending_executable_launch, PendingExecutableLaunch};
@@ -586,6 +587,7 @@ pub struct Workspace {
     /// inject [`helm_platform::terminal::FakeTerminal`] via
     /// [`Self::set_terminal_launcher`].
     terminal_launcher: Arc<dyn helm_platform::terminal::TerminalLauncher>,
+    cmdline: cmdline::workspace::CmdlineRuns,
     /// Injectable "open with OS default handler" opener (`file.open_system`).
     /// Production uses [`helm_platform::opener::OsSystemOpener`]; tests
     /// inject [`helm_platform::opener::FakeOpener`] via
@@ -895,6 +897,7 @@ impl Workspace {
             bus.global_sender(),
         );
 
+        let cmdline = cmdline::workspace::CmdlineRuns::new(initial_settings.as_ref());
         let mut workspace = Self {
             environment: Arc::new(crate::SystemEnvLookup),
             known_folders: Arc::new(crate::OsKnownFolders),
@@ -979,6 +982,7 @@ impl Workspace {
             last_create_editor_notice: None,
             next_editor_notice_seq: 1,
             terminal_launcher: terminal::default_terminal_launcher(),
+            cmdline,
             system_opener: open_system::default_system_opener(),
             executable_launcher: activate::default_executable_launcher(),
             pending_executable_launch: None,
@@ -1093,6 +1097,7 @@ impl Workspace {
             self.favorite_health.settings_publications.publish(settings);
             self.apply_published_settings();
         }
+        self.cmdline.attach_history(&store);
         self.settings_store = Some(store);
     }
 

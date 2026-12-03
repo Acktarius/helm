@@ -30,3 +30,9 @@ command = "select.pattern_deselect"
 [[binding]]
 chord = "*"
 command = "select.invert"
+
+# Command Dock
+
+[[binding]]
+chord = "Ctrl+O"
+command = "cmdline.focus"

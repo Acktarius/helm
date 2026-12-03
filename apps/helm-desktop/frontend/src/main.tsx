@@ -29,7 +29,7 @@ import type { DropTargetFeedback } from "./panel/dropTargetFeedback";
  */
 import { render } from "solid-js/web";
 import { createStore } from "solid-js/store";
-import { createEffect, createResource, createSignal, ErrorBoundary, For, Match, onCleanup, onMount, Show, Switch } from "solid-js";
+import { createEffect, createMemo, createResource, createSignal, ErrorBoundary, For, Match, onCleanup, onMount, Show, Switch } from "solid-js";
 
 import { hydratePaneCapacity, query, queueStatus, refreshPaneCapacity, CoreError } from "./api";
 import { coreCommands, dispatch, execute } from "./coreCommandGateway";
@@ -279,6 +279,7 @@ import {
   pointerBackgroundPlan,
   pointerCheckboxPlan,
   pointerCommandPlan,
+  type PointerCommandStep,
   type PointerModifiers,
 } from "./panel/pointerRoute";
 import {
@@ -296,6 +297,12 @@ import { QueueConflictCard } from "./queue/QueueConflictCard";
 import { conflictQuestionOpen } from "./queue/conflict";
 import { suppressUnavailableUndo } from "./queue/activityRow";
 import { JobPanel } from "./queue/JobPanel";
+import { CommandDock, commandDockBindings, isCommandDockChord } from "./CommandDock";
+import { createCommandDock, errorText, isDockEntry } from "./commandDockState";
+import { createCommandDockRuns } from "./commandDockRuns";
+import { dockScope, sameDockScope, type DockScope } from "./commandDockScope";
+import { onCmdlineRunUpdated } from "./events";
+import "./styles/commandDock.css";
 import { ActivityRow } from "./queue/ActivityRow.tsx";
 import { TransferDetails } from "./queue/TransferDetails.tsx";
 import { createQueueStore } from "./queue/store";
@@ -858,6 +865,7 @@ interface AppProps {
   initialPaneSplitPercent: number;
   /** Whether that snapshot says the function-key bar starts hidden. */
   initialFnBarHidden: boolean;
+  initialCommandDock: boolean;
   /** Listing column widths from that snapshot; `null` keeps the stylesheet defaults (UX-23). */
   initialColumnWidths: ColumnWidths | null;
 }
@@ -904,9 +912,12 @@ function App(props: AppProps) {
   // when the Settings toggle writes it; its buttons are a projection of the
   // command registry, loaded once and refreshed after in-app keymap editing.
   const [fnBarHidden, setFnBarHidden] = createSignal(props.initialFnBarHidden);
+  const [dockEnabled, setDockEnabled] = createSignal(props.initialCommandDock);
   const [fnBarCommands, { refetch: refetchCommands }] = createResource(() =>
     loadPaletteCommands(""),
   );
+  const dockBindings = createMemo(() => commandDockBindings(fnBarCommands() ?? []));
+  const dockBindingHint = (id: string) => fnBarCommands()?.find(command => command.id === id)?.bindings[0];
   const [contextMenuIntent, setContextMenuIntent] = createSignal<ContextMenuIntent | null>(null);
   // The pane background's folder menu (pane-mouse-actions). Never open at the
   // same time as the row menu; each open closes the other.
@@ -915,9 +926,12 @@ function App(props: AppProps) {
   // this captured scope first, so a moved pane refuses instead of creating
   // somewhere else. Null for prompts opened any other way.
   let folderNamePrompt: { id: string; token: number } | null = null;
-  const refreshFnBarHidden = async () => {
+  const refreshShellSettings = async () => {
     try {
-      setFnBarHidden(fnBarHiddenFromSettings(await loadSettingsSnapshot()));
+      const settings = await loadSettingsSnapshot();
+      setFnBarHidden(fnBarHiddenFromSettings(settings));
+      setDockEnabled(settings.ui.command_dock ?? true);
+      dock.refreshState(value => value + 1);
     } catch {
       // A settings read failure leaves the last-known visibility in place —
       // the statusbar config-diagnostics line already reports the store fault.
@@ -1124,6 +1138,42 @@ function App(props: AppProps) {
   // exclusive with each other and with the name prompt / intro for chord
   // feeding (`shouldSuppressChords`).
   const [paletteOpen, setPaletteOpen] = createSignal(false);
+  const [paletteQuery, setPaletteQuery] = createSignal("");
+  const dock = createCommandDock({
+    scope: () => {
+      const current = workspace.error == null ? workspace() : undefined;
+      return current ? dockScope(current) : undefined;
+    },
+    visible: dockEnabled, query, dispatch,
+    dispatchInScope: (scope, command, current) => coreCommands.dispatchDock(scope, command, current),
+    openPalette: text => {
+      setPaletteQuery(text);
+      setPaletteOpen(true);
+    },
+    focusPane: () => focusPaneRows(resolveActiveSide()),
+    refreshWorkspace: () => void refetch(),
+    onRunStarted: () => void dockRuns.refresh(),
+  });
+  const dockRuns = createCommandDockRuns({
+    query, dispatch, scope: dock.scope, canAutoOpen: () => dock.hasFocus() && !dock.popover(),
+    onError: dock.setMessage, onNotice: dock.setNotice,
+    openTerminal: scope => coreCommands.dispatchDock(scope,
+      { Execute: { id: "shell.open_terminal" } }, () => dock.scope() === scope),
+  });
+  onMount(() => {
+    const listener = onCmdlineRunUpdated(dockRuns.onRunUpdated);
+    void listener.then(() => dockRuns.refresh()).catch(error => dock.setMessage(errorText(error)));
+    onCleanup(() => { void listener.then(unlisten => unlisten()).catch(() => undefined); });
+  });
+
+  async function activateDockEntry(id: string) {
+    const current = dock.entryGuard();
+    try {
+      const result = await execute(id);
+      if (!current() || shouldSuppressChords(overlayChordState())) return;
+      dock.handleEntry(id, result && "CmdlineInsertText" in result ? result.CmdlineInsertText : undefined);
+    } catch (error) { setMessage(errorText(error)); }
+  }
   const [helpOpen, setHelpOpen] = createSignal(false);
   const [hotlistOpen, setHotlistOpen] = createSignal(false);
   const [hotlistCapture, setHotlistCapture] = createSignal<Promise<FolderOpenContext>>();
@@ -4487,7 +4537,7 @@ function App(props: AppProps) {
 
   function openShellOverlayFor(id: string, pane?: ExecutedPane, pickerArgs?: HotlistGoArgs, comparisonArgs?: Record<string, unknown>) {
     routeExecutedShellOverlay(id, (target) => {
-      if (target === "palette") setPaletteOpen(true);
+      if (target === "palette") { setPaletteQuery(""); setPaletteOpen(true); }
       else if (target === "history") setHistoryOpen(true);
       else if (target === "favorites-quick-menu") openFavoritesQuickMenu(undefined, "first", pane);
       else if (target === "hotlist") {
@@ -4655,7 +4705,7 @@ function App(props: AppProps) {
       setSettingsOpen(false);
       setSettingsEntrySection(undefined);
       setKeymapTargetCommandId(null);
-      void refreshFnBarHidden();
+      void refreshShellSettings();
     },
     restoreOrigin: () => {
       setHelpHandoffOpen(false);
@@ -4844,6 +4894,7 @@ function App(props: AppProps) {
 
   async function activateShellCommand(id: string) {
     setMessage(null);
+    if (isDockEntry(id)) { await activateDockEntry(id); return; }
     if (await captureShellAction()(id)) return;
     await activateAtResolvedPane(id);
   }
@@ -4958,96 +5009,74 @@ function App(props: AppProps) {
     }
   }
 
-  /**
-   * Execute the pure pointer plan in order. An inactive-pane switch must land
-   * in the Workspace snapshot before the index command's light refresh, or
-   * that refresh would target the tab which was active before the click.
-   */
+  let pointerRevision = 0;
+  let pointerPaneAction: { scope: DockScope; ready: Promise<boolean> } | undefined;
+
+  function runPointerPlan(side: PaneSide, plan: PointerCommandStep[]): Promise<boolean> {
+    const revision = ++pointerRevision;
+    const snapshot = workspace.error == null ? workspace() : undefined;
+    const scope = snapshot ? dockScope(snapshot, side) : undefined;
+    const ready = apply();
+    pointerPaneAction = scope ? { scope, ready } : undefined;
+    void ready.then(() => {
+      if (pointerRevision === revision) pointerPaneAction = undefined;
+    });
+    return ready;
+
+    async function apply(): Promise<boolean> {
+      try {
+        for (const step of plan) {
+          await execute(step.id, step.args);
+          if (step.refresh === "workspace") {
+            handleExecutedCommand(step.id, undefined, { refresh: false });
+            // Publish the new active pane before refreshing its cursor window.
+            await refetch();
+            if (pointerRevision !== revision || resolveActiveSide() !== side ||
+                (scope && !sameDockScope(dock.scope(), scope))) return false;
+          } else {
+            handleExecutedCommand(step.id);
+          }
+        }
+        return true;
+      } catch (error) {
+        setMessage(errorText(error));
+        return false;
+      }
+    }
+  }
+
   async function routePointerFromMouse(
     side: PaneSide,
     index: number,
     modifiers: PointerModifiers,
   ): Promise<boolean> {
     setMessage(null);
-    // Clicking a row is leaving the edited row: the draft parks with its text
-    // instead of following the pointer. The editor's own clicks never reach
-    // here (`FilePanel` stops their propagation).
+    // Clicking a row parks an inline rename before changing the cursor.
     suspendRename("left-the-row");
-    const plan = pointerCommandPlan({
+    return runPointerPlan(side, pointerCommandPlan({
       activePane: resolveActiveSide(),
       targetPane: side,
       index,
       ...modifiers,
-    });
-    try {
-      for (const step of plan) {
-        await execute(step.id, step.args);
-        if (step.refresh === "workspace") {
-          // Preserve the other shared shell effects, but own this refetch so
-          // it can be awaited before the active-pane index command runs.
-          handleExecutedCommand(step.id, undefined, { refresh: false });
-          await refetch();
-        } else {
-          handleExecutedCommand(step.id);
-        }
-      }
-      return true;
-    } catch (err) {
-      setMessage(err instanceof Error ? err.message : String(err));
-      return false;
-    }
+    }));
   }
 
-  async function routeCheckboxFromMouse(side: PaneSide, index: number): Promise<boolean> {
+  function routeCheckboxFromMouse(side: PaneSide, index: number): Promise<boolean> {
     setMessage(null);
-    const plan = pointerCheckboxPlan({
+    return runPointerPlan(side, pointerCheckboxPlan({
       activePane: resolveActiveSide(),
       targetPane: side,
       index,
       ctrl: false,
       shift: false,
-    });
-    try {
-      for (const step of plan) {
-        await execute(step.id, step.args);
-        if (step.refresh === "workspace") {
-          handleExecutedCommand(step.id, undefined, { refresh: false });
-          await refetch();
-        } else {
-          handleExecutedCommand(step.id);
-        }
-      }
-      return true;
-    } catch (err) {
-      setMessage(err instanceof Error ? err.message : String(err));
-      return false;
-    }
+    }));
   }
 
-  /**
-   * A plain click on pane background: activate that pane, then clear its marks
-   * through core. Core keeps the cursor. A pending inline rename is suspended
-   * with its text, never committed.
-   */
-  async function routeBackgroundClickFromMouse(side: PaneSide): Promise<boolean> {
+  /** A background click activates the pane and clears its marks, keeping its cursor. */
+  function routeBackgroundClickFromMouse(side: PaneSide): Promise<boolean> {
     setMessage(null);
     suspendRename("left-the-row");
-    const plan = pointerBackgroundPlan({ activePane: resolveActiveSide(), targetPane: side });
-    try {
-      for (const step of plan) {
-        await execute(step.id, step.args);
-        if (step.refresh === "workspace") {
-          handleExecutedCommand(step.id, undefined, { refresh: false });
-          await refetch();
-        } else {
-          handleExecutedCommand(step.id);
-        }
-      }
-      return true;
-    } catch (err) {
-      setMessage(err instanceof Error ? err.message : String(err));
-      return false;
-    }
+    return runPointerPlan(side, pointerBackgroundPlan({ activePane: resolveActiveSide(), targetPane: side }));
   }
 
   /**
@@ -5396,6 +5425,7 @@ function App(props: AppProps) {
     // to core and answered "this action requires a file route" (NW3). A key
     // pressed on a button or field keeps its own meaning.
     const keyTarget = event.target;
+    const dockEntryCurrent = dock.entryGuard();
     if (
       activeCatalogueRouteKind() != null &&
       !shouldSuppressChords(overlayChordState()) &&
@@ -5405,7 +5435,13 @@ function App(props: AppProps) {
       event.preventDefault();
       return;
     }
-    const list =event.target instanceof HTMLElement && event.target.matches(".panel__scroller[data-source-id]") ? event.target : null;
+    const list = event.target instanceof HTMLElement && event.target.matches(".panel__scroller[data-source-id]") ? event.target : null;
+    const activation = pointerPaneAction;
+    const clickRevision = pointerRevision;
+    const clickedPane = activation && list?.dataset.pane === activation.scope.pane &&
+      list.dataset.tab === String(activation.scope.tab) ? activation : undefined;
+    const dockEntryAllowed = () => clickRevision === pointerRevision &&
+      dockEntryCurrent(clickedPane?.scope) && !shouldSuppressChords(overlayChordState());
     const candidate = list ? filenameSearchInput(event, filenameSearchMode(), list.dataset.searchActive === "true") : null;
     const searchTarget = list && candidate ? { pane: list.dataset.pane as PaneSide, tab: Number(list.dataset.tab), source_id: Number(list.dataset.sourceId) } : null;
     if (candidate) event.preventDefault();
@@ -5423,22 +5459,33 @@ function App(props: AppProps) {
       overlays: overlayChordState,
       activeTab: activeTabId,
       gate: confirmDeleteGate,
-      feed: (keyEvent) => routeFilenameSearch(candidate, searchTarget, {
-        feed: () => resolver.feed(keyEvent),
-        executed: pane => ({ kind: "executed", id: "cursor.quick_search", pane }),
-        current: () => list === document.activeElement && list?.dataset.sourceId === String(searchTarget?.source_id) && list?.dataset.tab === String(searchTarget?.tab) && !shouldSuppressChords(overlayChordState()),
-        execute: args => execute("cursor.quick_search", args),
-      }),
+      feed: (keyEvent) => {
+        if (document.activeElement?.id === "command-dock-input" && keyEvent.target !== document.activeElement) {
+          return Promise.resolve({ kind: "ignored" });
+        }
+        return routeFilenameSearch(candidate, searchTarget, {
+          feed: () => resolver.feed(keyEvent, clickedPane
+            ? async () => await clickedPane.ready && dockEntryAllowed()
+            : dockEntryAllowed, isCommandDockChord(keyEvent, dockBindings())),
+          executed: pane => ({ kind: "executed", id: "cursor.quick_search", pane }),
+          current: () => list === document.activeElement && list?.dataset.sourceId === String(searchTarget?.source_id) && list?.dataset.tab === String(searchTarget?.tab) && !shouldSuppressChords(overlayChordState()),
+          execute: args => execute("cursor.quick_search", args),
+        });
+      },
       confirmationReason: () => resolver.lastConfirmationReason,
       allowEditableTarget: (keyEvent) =>
-        quickViewEnabled() && isQuickViewEditableShortcut(keyEvent),
+        quickViewEnabled() && isQuickViewEditableShortcut(keyEvent) || isCommandDockChord(keyEvent, dockBindings()),
       routeLocalShortcut: (keyEvent) => quickViewEnabled() && quickViewController != null &&
         routeQuickViewLocalShortcut(keyEvent, () => quickViewController?.openGoto(), () =>
           document.querySelector<HTMLButtonElement>('[data-testid="quick-view-expand"]')?.click()),
       isQuickViewPreviewFocused: (keyEvent) => isQuickViewPreviewFocusTarget(keyEvent.target),
       restoreQuickViewFocus: () => focusPaneRows(resolveActiveSide()),
       setPending,
-      onExecuted: (id, pane, _rows, folderOpen, comparisonArgs) => {
+      onExecuted: (id, pane, _rows, folderOpen, comparisonArgs, dockInsert) => {
+        if (isDockEntry(id)) {
+          if (dockEntryAllowed()) dock.handleEntry(id, dockInsert);
+          return;
+        }
         if (!folderOpen) { handleExecutedCommand(id, pane, { comparisonArgs }); return; }
         setFavoriteChordFailure(undefined);
         handleExecutedCommand(id, pane, { refresh: false });
@@ -6157,6 +6204,7 @@ function App(props: AppProps) {
       </Show>
       <Show when={paletteOpen()}>
         <PaletteOverlay
+          initialQuery={paletteQuery()}
           onConfirm={(id) => {
             setPaletteOpen(false);
             void activateShellCommand(id);
@@ -6295,7 +6343,7 @@ function App(props: AppProps) {
             setSettingsEntrySection(undefined);
             setKeymapTargetCommandId(null);
             // The General section may have toggled fn_bar_hidden — reflect it live.
-            void refreshFnBarHidden();
+            void refreshShellSettings();
             void loadAndApplyTheme();
             // Done ends a contextual visit: the workspace, not Help, is what
             // the user asked to get back to.
@@ -6523,6 +6571,8 @@ function App(props: AppProps) {
           void queue.openDetails(jobId);
         }}
       />
+      <CommandDock dock={dock} runs={dockRuns} bindings={dockBindings()} focusHint={dockBindingHint("cmdline.focus")}
+        historyHint={dockBindingHint("cmdline.history_open")} openHistory={() => void activateDockEntry("cmdline.history_open")} />
       {/* UX-20: the status line is part of the activity area, not a band of
           its own. It sits directly under the activity row and collapses
           entirely while it has nothing to say (`.statusbar` in base.css), so
@@ -6727,6 +6777,7 @@ void Promise.all([loadAndApplyTheme(), enableInstrumentationForAutorun()]).then(
           initialShowIntro={settings != null && shouldShowIntro(settings)}
           initialPaneSplitPercent={paneSplitFromSettings(settings)}
           initialFnBarHidden={fnBarHiddenFromSettings(settings)}
+          initialCommandDock={settings?.ui.command_dock ?? true}
           initialColumnWidths={columnWidthsFromSettings(settings)}
         />
       </ErrorBoundary>

@@ -74,6 +74,11 @@ pub enum TaggedEvent {
         tab: TabId,
         event: WorkspaceEvent,
     },
+    /// A captured command's state or bounded output changed.
+    CmdlineRunUpdated {
+        run: helm_api::CmdlineRunId,
+        generation: u64,
+    },
     /// The operation queue reported a job change.
     ///
     /// Invalidation-shaped like everything else here: identity and a monotonic
@@ -142,6 +147,7 @@ impl TaggedEvent {
         match self {
             Self::Listing { side, .. } => Some(*side),
             Self::Job { .. }
+            | Self::CmdlineRunUpdated { .. }
             | Self::LocationsChanged { .. }
             | Self::ConnectionAttemptsChanged { .. }
             | Self::RecoveryChanged { .. }
@@ -157,6 +163,7 @@ impl TaggedEvent {
         match self {
             Self::Listing { tab, .. } => Some(*tab),
             Self::Job { .. }
+            | Self::CmdlineRunUpdated { .. }
             | Self::LocationsChanged { .. }
             | Self::ConnectionAttemptsChanged { .. }
             | Self::RecoveryChanged { .. }
@@ -485,6 +492,7 @@ mod tests {
                 revision: generation,
                 ..
             }
+            | TaggedEvent::CmdlineRunUpdated { generation, .. }
             | TaggedEvent::SpaceUsageChanged { generation } => *generation,
         });
 

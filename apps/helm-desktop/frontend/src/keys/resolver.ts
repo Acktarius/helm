@@ -7,6 +7,7 @@
  * and not yet resolved. That is not a keymap, it is a cursor into one, and
  * core tells it on every feed whether to keep going.
  */
+import { isDockEntry } from "../commandDockState";
 import { query } from "../api";
 import { execute, executeFavoriteActivation } from "../coreCommandGateway";
 import type { FavoriteRelocationHandoff } from "../overlays/favoriteRelocation";
@@ -89,7 +90,7 @@ interface HeldResolution {
 export type FeedOutcome =
   | { kind: "ignored" }
   | { kind: "pending"; sequence: readonly string[] }
-  | { kind: "executed"; id: string; pane?: ExecutedPane; rows?: number; folderOpen?: FolderOpenResult; comparisonArgs?: Record<string, unknown> }
+  | { kind: "executed"; id: string; pane?: ExecutedPane; rows?: number; folderOpen?: FolderOpenResult; comparisonArgs?: Record<string, unknown>; dockInsert?: string }
   /** mkdir / create — collect a name in the UI dialog before Execute. */
   | { kind: "needsName"; id: string }
   /**
@@ -211,7 +212,7 @@ export class ChordResolver {
    * then something unrelated has abandoned the sequence, and keeping it would
    * make the *next* unrelated key resolve strangely.
    */
-  async feed(event: KeyEventLike): Promise<FeedOutcome> {
+  async feed(event: KeyEventLike, beforeDockEntry?: () => boolean | Promise<boolean>, dockOnly = false): Promise<FeedOutcome> {
     const shellAction = this.#captureShellAction?.();
     const generation = ++this.#holdGeneration;
     const chord = chordFromEvent(event);
@@ -222,7 +223,7 @@ export class ChordResolver {
     }
 
     const holdKey =
-      this.#sequence.length === 0 && isBareKey(event) ? physicalHoldKey(event) : undefined;
+      !dockOnly && this.#sequence.length === 0 && isBareKey(event) ? physicalHoldKey(event) : undefined;
     if (holdKey === undefined) {
       this.#heldMovement.clear();
       this.#drainAfterDeliveredInputs();
@@ -231,7 +232,7 @@ export class ChordResolver {
     const delivery = holdKey === undefined
       ? undefined
       : this.#reserveMovementDelivery(event.repeat === true);
-    return await this.#resolveAndExecute(chord, generation, holdKey, delivery, shellAction);
+    return await this.#resolveAndExecute(chord, generation, holdKey, delivery, shellAction, beforeDockEntry, dockOnly);
   }
 
   async #resolveAndExecute(
@@ -240,6 +241,8 @@ export class ChordResolver {
     holdKey?: string,
     delivery?: MovementDelivery,
     shellAction?: (id: string) => Promise<boolean>,
+    beforeDockEntry?: () => boolean | Promise<boolean>,
+    dockOnly = false,
   ): Promise<FeedOutcome> {
     this.#lastConfirmationReason = null;
     let candidate: string[] | undefined;
@@ -255,7 +258,7 @@ export class ChordResolver {
           // then resolve again from that state rather than consuming the same
           // answer twice.
           await delivery?.before;
-          return await this.#resolveAndExecute(chord, generation, undefined, delivery, shellAction);
+          return await this.#resolveAndExecute(chord, generation, undefined, delivery, shellAction, beforeDockEntry);
         }
       } else {
         // A new physical key cannot build its candidate ahead of an earlier
@@ -264,7 +267,7 @@ export class ChordResolver {
         if (delivery?.blocked) {
           await delivery.before;
         }
-        candidate = [...this.#sequence, chord];
+        candidate = dockOnly ? [chord] : [...this.#sequence, chord];
         const request = this.#resolve(candidate);
         if (holdKey !== undefined) {
           held = { generation, request };
@@ -302,6 +305,10 @@ export class ChordResolver {
 
     if (resolution === "Pending") {
       delivery?.release();
+      if (dockOnly) {
+        this.#sequence = [];
+        return { kind: "ignored" };
+      }
       const pending = candidate ?? [...this.#sequence, chord];
       this.#sequence = pending;
       return { kind: "pending", sequence: pending };
@@ -316,6 +323,7 @@ export class ChordResolver {
     const bindingChord = (candidate ?? [...this.#sequence, chord]).join(", ");
     this.#sequence = [];
     const { id, args } = resolution.Command;
+    if (dockOnly && !isDockEntry(id)) return { kind: "ignored" };
     if (isComparisonControl(id)) {
       delivery?.release();
       return { kind: "failed", message: "Use the controls on the comparison screen." };
@@ -364,13 +372,15 @@ export class ChordResolver {
         // meeting this same condition, an endless chain of resolved awaits
         // that starved the page until the renderer died (UX audit R1).
         if (this.#heldMovement.get(holdKey) === held) this.#heldMovement.delete(holdKey);
-        return await this.#resolveAndExecute(chord, generation, holdKey, delivery, shellAction);
+        return await this.#resolveAndExecute(chord, generation, holdKey, delivery, shellAction, beforeDockEntry);
       }
       const outcome = this.#queueOrExecuteMovement({ ...movement, bindingChord }, delivery?.repeat === true);
       delivery?.release();
       return await outcome;
     }
     delivery?.release();
+    // Core computes inserts during Execute, using the active pane and cursor.
+    if (isDockEntry(id) && beforeDockEntry && !await beforeDockEntry()) return { kind: "ignored" };
     return await this.#executeResolved(id, args, undefined, true, bindingChord);
   }
 
@@ -567,6 +577,7 @@ export class ChordResolver {
         ...(pane === undefined ? {} : { pane }),
         ...(rows === undefined ? {} : { rows }),
         ...(folderOpen ? { folderOpen } : {}),
+        ...(response && "CmdlineInsertText" in response ? { dockInsert: response.CmdlineInsertText } : {}),
         ...((id === "compare.files" || id === "sync.start") && isRecord(args) ? { comparisonArgs: args } : {}),
       };
     } catch (err) {

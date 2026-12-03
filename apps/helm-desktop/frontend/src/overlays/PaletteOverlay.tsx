@@ -17,6 +17,7 @@ import {
 } from "./palette";
 
 export interface PaletteOverlayProps {
+  initialQuery?: string;
   /** After a successful confirm — parent closes + may refetch / route overlays. */
   onConfirm: (id: string) => void;
   /** Esc / Cancel — no execute. */
@@ -24,7 +25,7 @@ export interface PaletteOverlayProps {
 }
 
 export function PaletteOverlay(props: PaletteOverlayProps) {
-  const [filter, setFilter] = createSignal("");
+  const [filter, setFilter] = createSignal(props.initialQuery ?? "");
   const [selected, setSelected] = createSignal(0);
   const [commands] = createResource(filter, loadPaletteCommands);
   let dialogRef: HTMLDialogElement | undefined;

@@ -166,6 +166,7 @@ pub mod paths;
 pub mod pdf_process;
 pub mod quick_access;
 mod rename_no_replace;
+pub mod shell;
 pub mod smb_mount;
 pub mod smb_network;
 pub mod terminal;

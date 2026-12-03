@@ -50,6 +50,8 @@ import {
   clampChoiceIndex,
   loadSettingsSnapshot,
   segmentedKeyAction,
+  SettingToggleController,
+  updateSettings,
   type SettingChoiceController,
 } from "./setting-controls";
 
@@ -78,6 +80,7 @@ export function GeneralSection() {
   const [confirmDelete, setConfirmDelete] = createSignal(true);
   const [confirmTrash, setConfirmTrash] = createSignal(true);
   const [fnBarHidden, setFnBarHidden] = createSignal(false);
+  const [showDock, setShowDock] = createSignal(true);
   const [recordRecentFolders, setRecordRecentFolders] = createSignal(true);
   const [projectPlaces, setProjectPlaces] = createSignal(true);
   const [sortKeyHighlight, setSortKeyHighlight] = createSignal(0);
@@ -96,6 +99,10 @@ export function GeneralSection() {
     onError: setError,
   });
   const fnBar = createFnBarHiddenController({ onValueChange: setFnBarHidden, onError: setError });
+  const commandDock = new SettingToggleController(
+    async value => (await updateSettings({ command_dock: value })).ui.command_dock ?? true,
+    { onValueChange: setShowDock, onError: setError },
+  );
   const recentFolders = createRecordRecentFoldersController({ onValueChange: setRecordRecentFolders, onError: setError });
   const places = createProjectPlacesController({ onValueChange: setProjectPlaces, onError: setError });
   const sortKey = createSortKeyController({
@@ -117,6 +124,7 @@ export function GeneralSection() {
         confirm.initialize(settings.confirmPermanentDelete);
         confirmTrashCtrl.initialize(settings.confirmTrash);
         fnBar.initialize(settings.fnBarHidden);
+        commandDock.initialize(snapshot.ui.command_dock ?? true);
         recentFolders.initialize(settings.recordRecentFolders);
         places.initialize(projectPlacesFrom(snapshot));
         sortKey.initialize(settings.sortKey);
@@ -325,6 +333,17 @@ export function GeneralSection() {
 
         <div class="appearance-group__head">
           <p class="appearance-group__label">Window</p>
+        </div>
+        <div class="appearance-choice settings-row">
+          <div class="appearance-choice__copy">
+            <label class="appearance-choice__label" for="general-command-dock">Show command dock</label>
+            <p class="appearance-choice__help" id="general-command-dock-help">
+              You can still focus the dock with its shortcut when this is off.
+            </p>
+          </div>
+          <input id="general-command-dock" class="settings-switch" type="checkbox"
+            data-testid="general-command-dock" aria-describedby="general-command-dock-help"
+            checked={showDock()} onChange={event => void commandDock.set(event.currentTarget.checked)} />
         </div>
         <div class="appearance-choice settings-row">
           <div class="appearance-choice__copy">

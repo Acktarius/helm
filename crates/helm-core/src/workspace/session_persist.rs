@@ -457,6 +457,7 @@ impl Workspace {
             last_create_editor_notice: None,
             next_editor_notice_seq: 1,
             terminal_launcher: super::terminal::default_terminal_launcher(),
+            cmdline: super::cmdline::workspace::CmdlineRuns::new(None),
             system_opener: super::open_system::default_system_opener(),
             executable_launcher: super::activate::default_executable_launcher(),
             pending_executable_launch: None,

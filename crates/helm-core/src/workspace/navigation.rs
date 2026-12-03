@@ -887,7 +887,10 @@ impl Workspace {
     /// `nav.history_back`: navigate the active tab to the previous entry on
     /// its back stack. A no-op if the back stack is empty.
     pub fn history_back(&mut self) -> Result<()> {
-        let side = self.active_side;
+        self.history_back_on(self.active_side)
+    }
+
+    pub(super) fn history_back_on(&mut self, side: PaneSide) -> Result<()> {
         let index = self.column(side).active_index();
         let Some(target) = self.column(side).active().peek_history_back().cloned() else {
             return Ok(());

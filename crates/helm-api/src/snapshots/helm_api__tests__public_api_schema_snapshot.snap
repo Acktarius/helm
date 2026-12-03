@@ -988,6 +988,105 @@ expression: rendered
           ]
         },
         {
+          "description": "Requires explicit confirmation to run outside Helm Undo.",
+          "type": "object",
+          "required": [
+            "CmdlineConfirmationRequired"
+          ],
+          "properties": {
+            "CmdlineConfirmationRequired": {
+              "type": "object",
+              "required": [
+                "pattern"
+              ],
+              "properties": {
+                "pattern": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "The addressed folder has no local path. Use a local Location.",
+          "type": "string",
+          "enum": [
+            "CmdlineNoLocalFolder"
+          ]
+        },
+        {
+          "description": "No usable shell resolved. Check [tools] shell or HELM_SHELL.",
+          "type": "string",
+          "enum": [
+            "CmdlineShellNotFound"
+          ]
+        },
+        {
+          "description": "A resolved shell could not be started. Check [tools] shell or HELM_SHELL.",
+          "type": "string",
+          "enum": [
+            "CmdlineShellStartFailed"
+          ]
+        },
+        {
+          "description": "All five retained runs are still active.",
+          "type": "string",
+          "enum": [
+            "CmdlineTooManyRuns"
+          ]
+        },
+        {
+          "description": "The navigation target in the error's target field does not exist.",
+          "type": "string",
+          "enum": [
+            "CmdlineNotFound"
+          ]
+        },
+        {
+          "description": "No retained run has this id.",
+          "type": "object",
+          "required": [
+            "CmdlineRunNotFound"
+          ],
+          "properties": {
+            "CmdlineRunNotFound": {
+              "type": "object",
+              "required": [
+                "run"
+              ],
+              "properties": {
+                "run": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "CmdlineInsertUnavailable"
+          ],
+          "properties": {
+            "CmdlineInsertUnavailable": {
+              "type": "object",
+              "required": [
+                "cause"
+              ],
+              "properties": {
+                "cause": {
+                  "$ref": "#/definitions/CmdlineInsertProblem"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "type": "object",
           "required": [
             "FavoritesInterchange"
@@ -3224,6 +3323,576 @@ expression: rendered
       },
       "additionalProperties": false
     },
+    "CmdlineCompletionCandidate": {
+      "type": "object",
+      "required": [
+        "is_directory",
+        "label",
+        "text"
+      ],
+      "properties": {
+        "is_directory": {
+          "type": "boolean"
+        },
+        "label": {
+          "description": "Display text before quoting.",
+          "type": "string"
+        },
+        "text": {
+          "description": "Replacement text, shell-quoted for pane entries.",
+          "type": "string"
+        }
+      }
+    },
+    "CmdlineCompletionWindow": {
+      "type": "object",
+      "required": [
+        "candidates",
+        "replace_end",
+        "replace_start"
+      ],
+      "properties": {
+        "candidates": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/CmdlineCompletionCandidate"
+          },
+          "maxItems": 20
+        },
+        "replace_end": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "replace_start": {
+          "description": "Half-open UTF-8 byte range in the queried draft that a candidate replaces.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        }
+      }
+    },
+    "CmdlineDockState": {
+      "description": "State for the addressed pane's active tab.",
+      "type": "object",
+      "required": [
+        "folder_display",
+        "is_local",
+        "shell",
+        "tab"
+      ],
+      "properties": {
+        "current_run": {
+          "description": "The most recent retained run from this tab.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CmdlineRunSummary"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "folder_display": {
+          "type": "string"
+        },
+        "is_local": {
+          "type": "boolean"
+        },
+        "mode": {
+          "description": "Classification of the supplied draft, when available.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CmdlineLineMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "shell": {
+          "$ref": "#/definitions/CmdlineShellState"
+        },
+        "tab": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
+    "CmdlineHistoryEntry": {
+      "type": "object",
+      "required": [
+        "cwd",
+        "last_run_at_unix_ms",
+        "line",
+        "use_count"
+      ],
+      "properties": {
+        "cwd": {
+          "type": "string"
+        },
+        "last_exit_code": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int32"
+        },
+        "last_run_at_unix_ms": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "line": {
+          "type": "string"
+        },
+        "use_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
+    "CmdlineHistoryWarning": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "malformed_store"
+          ]
+        },
+        {
+          "description": "History storage failed. Recent changes may be available only in this session.",
+          "type": "string",
+          "enum": [
+            "store_unavailable"
+          ]
+        }
+      ]
+    },
+    "CmdlineHistoryWindow": {
+      "type": "object",
+      "required": [
+        "entries"
+      ],
+      "properties": {
+        "entries": {
+          "description": "Ranked by whether the entry ran in the pane's folder, then by recency.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/CmdlineHistoryEntry"
+          },
+          "maxItems": 500
+        },
+        "warning": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CmdlineHistoryWarning"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "CmdlineInsertProblem": {
+      "type": "string",
+      "enum": [
+        "no_cursor",
+        "parent_row",
+        "non_unicode_path",
+        "cmd_line_break"
+      ]
+    },
+    "CmdlineInsertSource": {
+      "type": "string",
+      "enum": [
+        "name",
+        "path",
+        "directory"
+      ]
+    },
+    "CmdlineLineMode": {
+      "type": "string",
+      "enum": [
+        "empty",
+        "navigate",
+        "palette",
+        "shell"
+      ]
+    },
+    "CmdlineOutputLine": {
+      "type": "object",
+      "required": [
+        "stream",
+        "text"
+      ],
+      "properties": {
+        "stream": {
+          "$ref": "#/definitions/CmdlineOutputStream"
+        },
+        "text": {
+          "type": "string"
+        }
+      }
+    },
+    "CmdlineOutputStream": {
+      "type": "string",
+      "enum": [
+        "stdout",
+        "stderr"
+      ]
+    },
+    "CmdlineOutputWindow": {
+      "type": "object",
+      "required": [
+        "completed_until",
+        "dropped_earlier",
+        "first_retained_offset",
+        "generation",
+        "lines",
+        "offset",
+        "run",
+        "total"
+      ],
+      "properties": {
+        "completed_until": {
+          "description": "Exclusive absolute end of completed output. At or after this index, lines can change or move until the process completes them.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "dropped_earlier": {
+          "description": "Earlier lines or a prefix of a retained line have been discarded.",
+          "type": "boolean"
+        },
+        "first_retained_offset": {
+          "description": "Absolute index of the first retained line. This advances as completed lines are evicted.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "generation": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "lines": {
+          "description": "At most 1,000 lines and 64 KiB of UTF-8 text.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/CmdlineOutputLine"
+          },
+          "maxItems": 1000
+        },
+        "offset": {
+          "description": "Absolute zero-based index of the first returned line, or the end of the retained output for a request beyond it.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "run": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "total": {
+          "description": "Number of retained lines before applying the requested window.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        }
+      }
+    },
+    "CmdlineRunState": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "running"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "code",
+            "kind"
+          ],
+          "properties": {
+            "code": {
+              "type": "integer",
+              "format": "int32"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "exited"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "error",
+            "kind"
+          ],
+          "properties": {
+            "error": {
+              "$ref": "#/definitions/ApiError"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "failed_to_start"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "stopped"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "CmdlineRunSummary": {
+      "description": "Run metadata captured independently of later pane navigation. Output is fetched through the separate output window.",
+      "type": "object",
+      "required": [
+        "cwd",
+        "generation",
+        "line",
+        "output_lines",
+        "pane",
+        "run",
+        "started_at_unix_ms",
+        "state",
+        "tab"
+      ],
+      "properties": {
+        "cwd": {
+          "type": "string"
+        },
+        "generation": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "line": {
+          "type": "string"
+        },
+        "output_lines": {
+          "description": "Number of retained lines, including any provisional lines.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "pane": {
+          "$ref": "#/definitions/PaneSide"
+        },
+        "run": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "started_at_unix_ms": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "state": {
+          "$ref": "#/definitions/CmdlineRunState"
+        },
+        "tab": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
+    "CmdlineRunsSnapshot": {
+      "type": "object",
+      "required": [
+        "runs"
+      ],
+      "properties": {
+        "runs": {
+          "description": "Newest submitted first, at most five retained runs.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/CmdlineRunSummary"
+          },
+          "maxItems": 5
+        }
+      }
+    },
+    "CmdlineShellGrammar": {
+      "description": "Wire mirror of the platform shell grammar.",
+      "type": "string",
+      "enum": [
+        "power_shell",
+        "cmd",
+        "posix"
+      ]
+    },
+    "CmdlineShellState": {
+      "oneOf": [
+        {
+          "description": "Program is display text for the resolved executable.",
+          "type": "object",
+          "required": [
+            "grammar",
+            "kind",
+            "program"
+          ],
+          "properties": {
+            "grammar": {
+              "$ref": "#/definitions/CmdlineShellGrammar"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "resolved"
+              ]
+            },
+            "program": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "description": "Shell resolution failed. The pane prompt is still available.",
+          "type": "object",
+          "required": [
+            "error",
+            "kind"
+          ],
+          "properties": {
+            "error": {
+              "$ref": "#/definitions/ApiError"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "unavailable"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "CmdlineSubmitOutcome": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "run"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "run_started"
+              ]
+            },
+            "run": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "path"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "navigated"
+              ]
+            },
+            "path": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "query"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "palette_handoff"
+              ]
+            },
+            "query": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "empty"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "CmdlineTerminalOutcome": {
+      "description": "Successful external-terminal launch. Neither outcome creates a captured run.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "command_passed"
+          ]
+        },
+        {
+          "description": "The terminal opened in the pane folder, but the launcher could not pass the line.",
+          "type": "string",
+          "enum": [
+            "opened_without_command"
+          ]
+        }
+      ]
+    },
     "CollisionFacts": {
       "description": "Facts captured for one side of a collision. None means unavailable. Size describes a regular file's payload, never a directory tree or link target. Modification time is signed Unix epoch seconds, as reported by the provider.",
       "type": "object",
@@ -3314,8 +3983,117 @@ expression: rendered
       "additionalProperties": false
     },
     "Command": {
-      "description": "Imperative frontend commands (fire-and-forget or await).\n\nEvery variant other than [`Command::Execute`] acts on the workspace's currently active pane's active tab — the same \"current context\" a keybinding acts on. A frontend that wants to act on a specific, possibly-inactive tab first switches to it (`Execute` with a tab/pane-switching command id), then dispatches.",
+      "description": "Imperative frontend commands (fire-and-forget or await).\n\nUnless a variant names its own target, it acts on the workspace's currently active pane's active tab — the same \"current context\" a keybinding acts on. A frontend that wants to act on a specific, possibly-inactive tab first switches to it (`Execute` with a tab/pane-switching command id), then dispatches.",
       "oneOf": [
+        {
+          "description": "Classify and submit the line in the addressed pane's active tab.",
+          "type": "object",
+          "required": [
+            "CmdlineSubmit"
+          ],
+          "properties": {
+            "CmdlineSubmit": {
+              "type": "object",
+              "required": [
+                "line",
+                "pane"
+              ],
+              "properties": {
+                "confirmed": {
+                  "default": false,
+                  "type": "boolean"
+                },
+                "line": {
+                  "type": "string"
+                },
+                "pane": {
+                  "$ref": "#/definitions/PaneSide"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Pass a shell line to the external terminal from the addressed pane.",
+          "type": "object",
+          "required": [
+            "CmdlineRunInTerminal"
+          ],
+          "properties": {
+            "CmdlineRunInTerminal": {
+              "type": "object",
+              "required": [
+                "line",
+                "pane"
+              ],
+              "properties": {
+                "confirmed": {
+                  "default": false,
+                  "type": "boolean"
+                },
+                "line": {
+                  "type": "string"
+                },
+                "pane": {
+                  "$ref": "#/definitions/PaneSide"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Request stop. Observe completion through run updates.",
+          "type": "object",
+          "required": [
+            "CmdlineStop"
+          ],
+          "properties": {
+            "CmdlineStop": {
+              "type": "object",
+              "required": [
+                "run"
+              ],
+              "properties": {
+                "run": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Remove the exact submitted text from the history store.",
+          "type": "object",
+          "required": [
+            "CmdlineHistoryForget"
+          ],
+          "properties": {
+            "CmdlineHistoryForget": {
+              "type": "object",
+              "required": [
+                "line"
+              ],
+              "properties": {
+                "line": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Clear the command history.",
+          "type": "string",
+          "enum": [
+            "CmdlineHistoryClear"
+          ]
+        },
         {
           "description": "Capture an addressed chosen set and start bounded, on-demand work.",
           "type": "object",
@@ -3941,6 +4719,7 @@ expression: rendered
           ],
           "properties": {
             "UpdateSettings": {
+              "description": "Optional dock settings in the existing settings update command.",
               "type": "object",
               "properties": {
                 "column_widths": {
@@ -3952,6 +4731,13 @@ expression: rendered
                     {
                       "type": "null"
                     }
+                  ]
+                },
+                "command_dock": {
+                  "description": "Show the command dock in the main view.",
+                  "type": [
+                    "boolean",
+                    "null"
                   ]
                 },
                 "confirm_permanent_delete": {
@@ -4129,6 +4915,13 @@ expression: rendered
                 "selection_style": {
                   "description": "`[ui] selection_style` — `fill | square | bar | minimal`. `String`, not [`SelectionStyleChoice`] — see `preset`'s doc comment.",
                   "default": null,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "shell": {
+                  "description": "Shell program path or name. An empty value restores automatic resolution.",
                   "type": [
                     "string",
                     "null"
@@ -7392,6 +8185,35 @@ expression: rendered
                   "minimum": 0.0
                 },
                 "job": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Run state or output changed. Re-query the run list or output window. The generation increases for that run.",
+          "type": "object",
+          "required": [
+            "CmdlineRunUpdated"
+          ],
+          "properties": {
+            "CmdlineRunUpdated": {
+              "type": "object",
+              "required": [
+                "generation",
+                "run"
+              ],
+              "properties": {
+                "generation": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "run": {
                   "type": "integer",
                   "format": "uint64",
                   "minimum": 0.0
@@ -18689,6 +19511,164 @@ expression: rendered
       "description": "Synchronous-feeling reads with bounded payloads.",
       "oneOf": [
         {
+          "description": "Read the dock prompt and optionally classify the supplied draft.",
+          "type": "object",
+          "required": [
+            "CmdlineDockState"
+          ],
+          "properties": {
+            "CmdlineDockState": {
+              "type": "object",
+              "required": [
+                "pane"
+              ],
+              "properties": {
+                "line": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "pane": {
+                  "$ref": "#/definitions/PaneSide"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Read an insertion quoted for the resolved shell.",
+          "type": "object",
+          "required": [
+            "CmdlineInsertText"
+          ],
+          "properties": {
+            "CmdlineInsertText": {
+              "type": "object",
+              "required": [
+                "pane",
+                "source"
+              ],
+              "properties": {
+                "pane": {
+                  "$ref": "#/definitions/PaneSide"
+                },
+                "source": {
+                  "$ref": "#/definitions/CmdlineInsertSource"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Read the most recent retained runs across both panes.",
+          "type": "string",
+          "enum": [
+            "CmdlineRuns"
+          ]
+        },
+        {
+          "description": "Read captured output from an absolute line offset. An evicted offset starts at the first retained line. The limit is capped at 1,000.",
+          "type": "object",
+          "required": [
+            "CmdlineOutputWindow"
+          ],
+          "properties": {
+            "CmdlineOutputWindow": {
+              "type": "object",
+              "required": [
+                "limit",
+                "offset",
+                "run"
+              ],
+              "properties": {
+                "limit": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0.0
+                },
+                "offset": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "run": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Read ranked history with an optional case-insensitive prefix. The limit is capped at 500.",
+          "type": "object",
+          "required": [
+            "CmdlineHistory"
+          ],
+          "properties": {
+            "CmdlineHistory": {
+              "type": "object",
+              "required": [
+                "limit",
+                "pane"
+              ],
+              "properties": {
+                "limit": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0.0
+                },
+                "pane": {
+                  "$ref": "#/definitions/PaneSide"
+                },
+                "prefix": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Read up to 20 completion candidates for a UTF-8 byte position in the draft.",
+          "type": "object",
+          "required": [
+            "CmdlineCompletion"
+          ],
+          "properties": {
+            "CmdlineCompletion": {
+              "type": "object",
+              "required": [
+                "caret",
+                "line",
+                "pane"
+              ],
+              "properties": {
+                "caret": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0.0
+                },
+                "line": {
+                  "type": "string"
+                },
+                "pane": {
+                  "$ref": "#/definitions/PaneSide"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "Bounded cache-only project observation; requires a live workspace.",
           "type": "object",
           "required": [
@@ -20628,6 +21608,104 @@ expression: rendered
     "QueryResult": {
       "description": "The answer to a [`Query`] — one variant per `Query` case, so a transport that carries \"the response to whatever was asked\" has a single result type to serialize.",
       "oneOf": [
+        {
+          "description": "Answers [`Command::CmdlineSubmit`].",
+          "type": "object",
+          "required": [
+            "CmdlineSubmitted"
+          ],
+          "properties": {
+            "CmdlineSubmitted": {
+              "$ref": "#/definitions/CmdlineSubmitOutcome"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answers [`Command::CmdlineRunInTerminal`].",
+          "type": "object",
+          "required": [
+            "CmdlineTerminal"
+          ],
+          "properties": {
+            "CmdlineTerminal": {
+              "$ref": "#/definitions/CmdlineTerminalOutcome"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "CmdlineDockState"
+          ],
+          "properties": {
+            "CmdlineDockState": {
+              "$ref": "#/definitions/CmdlineDockState"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "CmdlineInsertText"
+          ],
+          "properties": {
+            "CmdlineInsertText": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "CmdlineRuns"
+          ],
+          "properties": {
+            "CmdlineRuns": {
+              "$ref": "#/definitions/CmdlineRunsSnapshot"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "CmdlineOutputWindow"
+          ],
+          "properties": {
+            "CmdlineOutputWindow": {
+              "$ref": "#/definitions/CmdlineOutputWindow"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "CmdlineHistory"
+          ],
+          "properties": {
+            "CmdlineHistory": {
+              "$ref": "#/definitions/CmdlineHistoryWindow"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "CmdlineCompletion"
+          ],
+          "properties": {
+            "CmdlineCompletion": {
+              "$ref": "#/definitions/CmdlineCompletionWindow"
+            }
+          },
+          "additionalProperties": false
+        },
         {
           "type": "object",
           "required": [
@@ -24756,6 +25834,13 @@ expression: rendered
           "description": "Launch the resolved F4 external editor automatically after `file.create` publishes cleanly (default `false`).",
           "default": false,
           "type": "boolean"
+        },
+        "shell": {
+          "description": "Shell program path or name. Absent means automatic resolution.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       }
     },
@@ -24978,6 +26063,11 @@ expression: rendered
               "type": "null"
             }
           ]
+        },
+        "command_dock": {
+          "description": "Whether the command dock is shown by default.",
+          "default": true,
+          "type": "boolean"
         },
         "cursor_style": {
           "description": "Active row indicator (cursor) style; default `outline`.\n\nDefaulting this additive field keeps older serialized snapshots valid input while every newly produced snapshot still carries the value.",

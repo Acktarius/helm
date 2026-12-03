@@ -46,6 +46,8 @@ impl PaletteState {
                             | "sync.set_action"
                             | "sync.cancel"
                             | "compare.cancel"
+                            | "cmdline.history_forget"
+                            | "cmdline.stop"
                     )
             })
             .collect();

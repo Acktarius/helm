@@ -200,3 +200,20 @@ describe("a recovery event invalidates the recovery snapshots", () => {
     ).not.toThrow();
   });
 });
+
+it("routes a command dock invalidation to the addressed run", () => {
+  const runs: [number, number][] = [];
+  const unrelated: number[] = [];
+  const event: CoreEvent = { CmdlineRunUpdated: { run: 71, generation: 13 } };
+
+  routeCoreEvent(event, {
+    onCmdlineRun: (run, generation) => runs.push([run, generation]),
+    onListing: (tab) => unrelated.push(tab),
+    onJob: (job) => unrelated.push(job),
+    onLocations: (generation) => unrelated.push(generation),
+  });
+
+  expect(runs).toEqual([[71, 13]]);
+  expect(unrelated).toEqual([]);
+  expect(affectedTab(event)).toBeNull();
+});

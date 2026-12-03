@@ -15,6 +15,7 @@ pub(super) fn merge(settings: &mut Settings, command: Command) -> Result<()> {
         pane_split_percent,
         column_widths,
         fn_bar_hidden,
+        dock,
         preset,
         quick_search,
         editor,
@@ -70,6 +71,12 @@ pub(super) fn merge(settings: &mut Settings, command: Command) -> Result<()> {
     }
     if let Some(fn_bar_hidden) = fn_bar_hidden {
         settings.ui.fn_bar_hidden = fn_bar_hidden;
+    }
+    if let Some(visible) = dock.command_dock {
+        settings.ui.command_dock = visible;
+    }
+    if let Some(shell) = dock.shell {
+        settings.tools.shell = crate::settings::normalize_shell_setting(Some(shell));
     }
     if let Some(preset) = preset {
         settings.keymap.preset = crate::KeymapPreset::parse(&preset).map_err(CoreError::from)?;
@@ -402,6 +409,8 @@ impl Workspace {
                 .consumed
                 .load(Ordering::Acquire)
         {
+            self.cmdline
+                .configure_shell(published.settings.tools.shell.as_deref());
             self.set_record_recent_folders(published.settings.navigation.record_recent_folders);
             self.project_places
                 .set_enabled(published.settings.navigation.project_places);

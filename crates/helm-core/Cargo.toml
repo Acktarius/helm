@@ -44,6 +44,9 @@ tempfile = "3"
 # `helm-testkit`'s fixture loader.
 toml = "0.8"
 
+[target.'cfg(windows)'.dependencies]
+dunce = "1.0.5"
+
 [dev-dependencies]
 helm-core = { path = ".", features = ["test-support"] }
 helm-testkit = { path = "../helm-testkit" }

@@ -24,7 +24,7 @@ cargo run --release -p helm-desktop -- /path/you/want
 Omit the path to open on the current working directory. You get dual panes over
 real directories and an operation queue for file jobs.
 
-There is also a terminal UI (`helm-tui`) for ssh sessions. In it a person can use dual panes, jobs, dialogs, Find, the viewer, quick view, locations, connections, Settings, Help, and Commands. Commands is the palette: `Ctrl+P` opens it, the title is `Commands`, and the query line is `Search:`. Find keeps Escape as cancel. Desktop Escape still hides Find. Settings is `Ctrl+,` where the terminal reports that chord, and always reachable from Commands (`ui.settings_open`). Themes are System, Dark, Daylight (`light`), and Night Helm (`night-helm`). Help is F1, and Unassigned sits directly after Panel. Directory names show one trailing `/`; the size column can still say `<DIR>`. Favorites: `Ctrl+D` opens the picker, and the manager is a separate screen. Quick view paints one Close word (`Ctrl+Q Close`). This guide focuses on the desktop app.
+There is also a terminal UI (`helm-tui`) for ssh sessions. In it a person can use dual panes, jobs, dialogs, Find, the viewer, quick view, locations, connections, Settings, Help, and Commands. Commands is the palette: `Ctrl+P` opens it in the default preset, the title is `Commands`, and the query line is `Search:`. Find keeps Escape as cancel. Desktop Escape still hides Find. Settings is `Ctrl+,` where the terminal reports that chord, and always reachable from Commands (`ui.settings_open`). Themes are System, Dark, Daylight (`light`), and Night Helm (`night-helm`). Help is F1, and Unassigned sits directly after Panel. Directory names show one trailing `/`; the size column can still say `<DIR>`. Favorites: `Ctrl+D` opens the picker, and the manager is a separate screen. Quick view paints one Close word (`Ctrl+Q Close`). This guide focuses on the desktop app.
 
 ## Navigation
 
@@ -990,6 +990,142 @@ default), and Large (20px). It applies live and persists independently of row
 density; icons are clamped inside the row, so Large does not make Compact rows
 taller. The same setting is available through
 `helm-cli settings set ui.icon_size large`.
+
+## Command Dock
+
+The Command Dock shows the active pane’s folder below the desktop activity row.
+Each tab keeps its own unfinished line while Helm is open. Click the command field
+or press **Ctrl+backtick** (`` Ctrl+` ``) to focus it. Typing in the file list
+still drives filename quick search with the default settings.
+
+| Key | Desktop Command Dock |
+| --- | --- |
+| **Enter** | Submit the line. |
+| **Shift+Enter** | Send the line to the external terminal for interactive input. |
+| **Ctrl+Enter** / **Ctrl+Shift+Enter** | Insert the cursor item’s name or full local path at the caret. |
+| **Ctrl+E** | Focus the dock and recall the previous command. |
+| **Up** / **Down** or **Ctrl+E** / **Ctrl+X** in the input | Walk backward or forward through history. Going past the newest entry restores your draft. **Ctrl+X** in the pane cuts files. |
+| **Alt+F8** | Open command history. Use the arrow keys to highlight a line and **Enter** to put it in the field. Press **Enter** again to run it. |
+| **Tab** in the input | On a blank line, move to the next control. On a partial line, complete from history for the first word or from the active pane’s listing for an argument. Press again to cycle suggestions. |
+| **Esc** | Close suggestions or **Output** first. With those closed, return to the pane and keep the draft. |
+
+Insert commands quote names and paths for the selected shell. For the pane
+folder itself, choose **Insert Folder Path in Command Dock** from **Commands**.
+With the `vanilla-tc` preset, **Ctrl+P** inserts the folder. The default
+preset uses **Ctrl+P** for **Commands**, and typing `>` first in an empty
+dock opens **Commands** with whatever you type after it as the search.
+Full paths require a local folder and a real item under the cursor. In remote
+and archive panes you can still insert a name.
+
+### What Enter does
+
+- **Go to folder** appears for a standalone `cd <path>`, `cd ..`, `cd -` or a
+  drive token such as `X:`. Relative paths start from the pane folder, `cd -`
+  goes back in tab history, and a drive token opens the drive root. `cd`
+  works in remote and archive panes too. If the target is missing, the pane
+  stays where it is.
+- A blank line does nothing. A bare folder name or a compound line such as
+  `cd src && git status` is shell text.
+- For shell text the dock shows the shell name. **No local shell** means the
+  pane has no local OS folder, so use a local Location to run the line.
+  If the chip says **Shell unavailable**, check the shell setting and environment.
+
+Helm asks for confirmation when a shell line matches a fixed list of patterns,
+including recursive deletes, format commands and `git reset --hard`. The warning
+shows the matched pattern and the full command, including its target. The dock
+shows **Enter to confirm** or **Shift+Enter to confirm**.
+Repeat the same shortcut to proceed. Editing the line or leaving the dock
+cancels confirmation.
+The prompt is a usability aid that only checks those patterns. Review commands
+before running them. Shell commands run outside Helm Undo.
+
+### Output and interactive commands
+
+Each captured run gets a fresh non-interactive shell with standard input closed.
+It keeps the folder where you submitted it, even if you keep browsing. When the
+run ends, Helm refreshes the originating tab if it still shows that folder.
+
+The desktop **Output** drawer shows the run folder, exit status, standard output
+and standard error. Use **Run** to switch between retained runs, **Copy** to copy
+the displayed output, and **Stop** to end a running shell and its child
+processes. While you are in the dock, a failed run opens the drawer with its
+exit code, even when it printed nothing. If you have returned to browsing
+files, **Output** shows the result and opens the run when you choose it. A
+successful run with no output shows a brief status in the dock. New lines
+stay in view until you scroll back to read earlier output.
+
+Helm keeps up to **5 runs** per workspace. If all five are running, wait for
+one to finish or use **Stop** before starting another. Each run keeps its newest
+**1,000 lines** up to **64 KiB**. The drawer shows **Earlier output was dropped**
+when that limit is reached. Closing Helm ends capture. Running processes can
+outlive Helm, including GUI programs launched from the dock.
+
+Use **Shift+Enter** for programs that need input. It applies the same local
+folder and confirmation checks, then hands off to the terminal selected by
+`HELM_TERMINAL` or the platform default. If that terminal can open the folder
+but cannot accept a command, Helm reports **The terminal opened without the
+command.** The line stays in the dock so you can paste it into the terminal.
+The drawer’s **Open in terminal** opens a terminal in the run folder when
+that folder is active. To run the line there again, submit it from the dock.
+
+### History and privacy
+
+Use a **leading space** before a shell line to leave it out of saved history.
+Other submitted shell lines are saved locally in `cmdline_history.json` beside
+`settings.toml`. Helm keeps up to 500 distinct lines with the last folder,
+run time, use count and exit code when available.
+
+Open command history to see commands from this folder first, then
+commands from other folders by recency. Choosing a row fills the draft. Use
+**Forget** on a row or choose **Clear Command History** from **Commands**.
+
+If Helm says **Command history is unreadable**, history opens empty. The next
+successfully saved command starts a new history. If Helm says **Command history
+is available for this session**, check access to the history file.
+Reopen **History** to retry saving. Helm merges pending records and available
+exit codes into the file without rerunning anything. If **Forget** or **Clear
+Command History** fails, the entries stay visible so you can retry.
+Closing the window before recovery can lose history still held only in memory.
+
+### Settings, terminal UI and CLI
+
+Under **Window** in desktop **Settings → General**, **Show command dock** is on by default.
+Turn it off to hide the row (`[ui] command_dock = false`). The focus shortcut
+and other dock entry commands bring it back until focus leaves. While the
+editor is hidden, compact controls let you stop a running command or inspect
+its result. In
+**Settings → Tools**, enter one executable name or path in the **Shell** field and
+choose **Save shell**. An empty field shows **Automatic**.
+
+Shell resolution uses `[tools] shell` in `settings.toml`, then `HELM_SHELL`
+from the process environment. Empty values fall through. Windows checks
+`pwsh.exe`, then `powershell.exe`, then `cmd.exe`. On other platforms Helm
+uses `$SHELL` or `/bin/sh`. If the configured shell cannot start, check the
+setting and `HELM_SHELL`. See the [settings example](../crates/helm-core/settings.toml.example).
+
+In `helm-tui`, **Ctrl+O** from the pane focuses the dock above the footer.
+In a six-row terminal, the field appears on focus so the idle pane keeps its browsing space.
+Use **Tab** to cycle completions or **Alt+F8** to open command history.
+**Enter** in history recalls the highlighted line. **Enter** in the dock
+submits it and opens the full-screen output view.
+
+Use **Left** and **Right** to read a long output line, or **F8** or **Ctrl+C**
+to stop a captured run. **Esc** returns to the pane. To revisit that tab’s
+latest retained output, focus the dock and press **F3** with an empty draft.
+
+**Shift+Enter**, where the terminal reports it separately, or **Run Command
+in External Terminal** from **Commands** runs interactively in the current
+terminal. On an ordinary nonzero exit, the shell output stays visible until
+you press **Enter**. Interrupting with **Ctrl+C** returns to Helm automatically.
+Use **Commands** for insert actions if your terminal cannot send their shortcuts.
+
+For scripts, use `helm-cli run [--path DIR] [--yes] [--terminal] -- <line>`.
+Pass the line as one argument to Helm, preserving any leading space. The
+default folder is the current directory. Captured runs stream to the CLI’s
+standard output and standard error and return the command’s exit code. A
+navigation line prints the resulting path. Use `--yes` for destructive
+confirmation or `--terminal` to hand the command to the configured external
+terminal without capture.
 
 ## File operations
 

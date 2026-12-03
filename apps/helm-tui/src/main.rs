@@ -2,8 +2,10 @@
 
 use std::io::{self, stdout, Stdout};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
+use crossterm::cursor::Show;
 use crossterm::event::{self, Event, KeyEventKind};
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
@@ -13,6 +15,9 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
 
 use helm_tui::{App, ShellError, ShellState};
+
+mod attached_terminal;
+use attached_terminal::AttachedTerminal;
 
 type TuiTerminal = Terminal<CrosstermBackend<Stdout>>;
 
@@ -46,16 +51,21 @@ fn main() {
 
 fn run_tui(state: ShellState) -> io::Result<()> {
     enable_raw_mode()?;
-    stdout().execute(EnterAlternateScreen)?;
+    let result = (|| {
+        stdout().execute(EnterAlternateScreen)?;
+        let mut terminal = setup_terminal()?;
+        let attached = Arc::new(AttachedTerminal::default());
+        state.with_workspace_mut(|workspace, _| workspace.set_terminal_launcher(attached.clone()));
+        let events = state.subscribe();
+        run_loop(&mut terminal, App::new(state), events, &attached)
+    })();
 
-    let mut terminal = setup_terminal()?;
-    let events = state.subscribe();
-    let result = run_loop(&mut terminal, App::new(state), events);
-
-    disable_raw_mode()?;
-    stdout().execute(LeaveAlternateScreen)?;
-
-    result
+    let raw = disable_raw_mode();
+    let screen = stdout()
+        .execute(LeaveAlternateScreen)
+        .and_then(|output| output.execute(Show))
+        .map(|_| ());
+    result.and(raw).and(screen)
 }
 
 fn setup_terminal() -> io::Result<TuiTerminal> {
@@ -69,6 +79,7 @@ fn run_loop(
     terminal: &mut TuiTerminal,
     mut app: App,
     events: helm_core::EventSubscription,
+    attached: &AttachedTerminal,
 ) -> io::Result<()> {
     loop {
         app.handle_events(
@@ -87,6 +98,10 @@ fn run_loop(
             match event::read()? {
                 Event::Key(key) if key.kind == KeyEventKind::Press => {
                     app.handle_key(key);
+                    if let Some(status) = attached.take_status() {
+                        terminal.clear()?;
+                        app.report_attached_status(attached_terminal::describe_result(status));
+                    }
                 }
                 Event::Resize(width, height) => app.handle_resize(width, height),
                 _ => {}

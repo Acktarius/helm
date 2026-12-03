@@ -119,6 +119,7 @@ pub use keymap::{
 pub use listing::{list_window, EntryFlags, EntryId, ListingTable, RowRef, SortDirection, SortKey};
 pub use local_calendar::{LocalCalendar, LocalDate, LocalDateError, SystemLocalCalendar};
 pub use selection::{summarize_selection_entries, SelectionEntryInput};
+pub use workspace::cmdline;
 pub use workspace::{
     select_favorites_import_candidates, validate_favorites_import_bindings, DroppedFavoriteOutcome,
     FavoriteRelocationCompletion, FavoriteRelocationPreparation, FavoritesImportSelection,

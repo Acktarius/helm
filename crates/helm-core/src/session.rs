@@ -1242,32 +1242,19 @@ impl ListingSession {
     /// concurrent requests coalesce into a single follow-up pass so an older
     /// listing can never overwrite a newer mutation.
     pub(crate) fn request_rescan(&self) {
-        if self.shared.cancel.load(Ordering::SeqCst) {
-            return;
-        }
-        let Some(provider) = self.provider.upgrade() else {
-            return;
-        };
-        {
-            let mut state = lock_or_recover(&self.shared.rescan_state);
-            if state.running {
-                state.pending = true;
-                return;
-            }
-            state.running = true;
-            state.pending = false;
-        }
-        let shared = Arc::clone(&self.shared);
+        request_rescan(&self.shared, &self.provider, &self.path);
+    }
+
+    /// The caller can request a rescan from a worker without prolonging this
+    /// session's lifetime or keeping a detached provider mounted.
+    pub(crate) fn rescan_request(&self) -> impl FnOnce() -> bool + Send + 'static {
+        let shared = Arc::downgrade(&self.shared);
+        let provider = self.provider.clone();
         let path = self.path.clone();
-        let spawned = thread::Builder::new()
-            .name("helm-rescan".to_owned())
-            .spawn(move || {
-                rescan_worker_loop(&shared, provider.as_ref(), &path);
-            });
-        if spawned.is_err() {
-            let mut state = lock_or_recover(&self.shared.rescan_state);
-            state.running = false;
-            state.pending = false;
+        move || {
+            shared
+                .upgrade()
+                .is_some_and(|shared| request_rescan(&shared, &provider, &path))
         }
     }
 
@@ -1930,6 +1917,21 @@ impl ListingSession {
             epoch,
             slots,
         }
+    }
+
+    /// Collect at most `limit` matching names from the current sorted and filtered view.
+    /// The selector borrows each name without materializing a window of rows.
+    pub(crate) fn collect_visible_names<T>(
+        &self,
+        limit: usize,
+        mut select: impl FnMut(&str, bool) -> Option<T>,
+    ) -> Vec<T> {
+        let table = lock_or_recover(&self.shared.table);
+        table
+            .visible_entries()
+            .filter_map(|(_, entry)| select(entry.name.as_os_str().to_str()?, entry.flags.is_dir()))
+            .take(limit)
+            .collect()
     }
 
     pub(crate) fn find_prefix(
@@ -3583,6 +3585,42 @@ fn rescan_worker_loop(
             return;
         }
     }
+}
+
+fn request_rescan(
+    shared: &Arc<Shared>,
+    provider: &std::sync::Weak<dyn VfsProvider + Send + Sync>,
+    path: &VPath,
+) -> bool {
+    if shared.cancel.load(Ordering::SeqCst) {
+        return false;
+    }
+    let Some(provider) = provider.upgrade() else {
+        return false;
+    };
+    {
+        let mut state = lock_or_recover(&shared.rescan_state);
+        if state.running {
+            state.pending = true;
+            return true;
+        }
+        state.running = true;
+        state.pending = false;
+    }
+    let running = Arc::clone(shared);
+    let path = path.clone();
+    let spawned = thread::Builder::new()
+        .name("helm-rescan".to_owned())
+        .spawn(move || {
+            rescan_worker_loop(&running, provider.as_ref(), &path);
+        });
+    if spawned.is_err() {
+        let mut state = lock_or_recover(&shared.rescan_state);
+        state.running = false;
+        state.pending = false;
+        return false;
+    }
+    true
 }
 
 fn rescan(shared: &Arc<Shared>, provider: &(dyn VfsProvider + Send + Sync), watched_path: &VPath) {

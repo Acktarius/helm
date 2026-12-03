@@ -89,6 +89,7 @@ pub use attributes_split::{
     run_attributes, run_combine, run_split, AttributesArgs, CliSplitManifestKind, CombineArgs,
     SplitArgs,
 };
+mod cmdline;
 mod directory_sync;
 #[cfg(feature = "dev-fixtures")]
 mod dynamic_bench;
@@ -1148,6 +1149,21 @@ pub enum Commands {
         #[command(flatten)]
         at: QueueLocation,
     },
+    /// Run one shell line or navigate the headless pane.
+    Run {
+        /// Starting folder (defaults to the current directory).
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+        /// Confirm a destructive shell line.
+        #[arg(long)]
+        yes: bool,
+        /// Open the line in the external terminal.
+        #[arg(long)]
+        terminal: bool,
+        /// Pass the entire line as one argument after --.
+        #[arg(last = true, value_name = "LINE")]
+        line: String,
+    },
     /// List a bounded window of directory rows via the real core stack.
     Ls {
         /// OS path to list (real local-disk mode). Ignored for `--provider fake`.
@@ -2104,7 +2120,8 @@ pub enum SettingsAction {
     /// Set one settings field.
     Set {
         /// Field name — one of `ui.theme`, `ui.first_run_seen`,
-        /// `ui.pane_split_percent`, `keymap.preset`, `tools.editor`,
+        /// `ui.pane_split_percent`, `ui.command_dock`, `keymap.preset`,
+        /// `tools.editor`, `tools.shell`,
         /// `viewer.default_mode`, `panel.show_hidden`, `panel.sort_key`,
         /// `panel.sort_direction`, `safety.confirm_permanent_delete`,
         /// `find.record_recent_searches` (turning it off clears the
@@ -2218,8 +2235,8 @@ pub enum ConnectionsAction {
 /// CLI runs on one worker thread with this much stack on every platform.
 const DISPATCH_STACK_BYTES: usize = 8 * 1024 * 1024;
 
-/// Run the CLI with process args; write listing rows to stdout.
-pub fn run_main() -> Result<(), CliError> {
+/// Run the CLI with process args and return the process exit code.
+pub fn run_main() -> Result<i32, CliError> {
     let worker = std::thread::Builder::new()
         .name("helm-cli".to_owned())
         .stack_size(DISPATCH_STACK_BYTES)
@@ -2232,10 +2249,16 @@ pub fn run_main() -> Result<(), CliError> {
 }
 
 #[inline(never)]
-fn run_main_inner() -> Result<(), CliError> {
+fn run_main_inner() -> Result<i32, CliError> {
     let mut cli = hotlist::parse_cli()?;
     alias_paths::resolve_content_paths(&mut cli.command)?;
     match cli.command {
+        Commands::Run {
+            path,
+            yes,
+            terminal,
+            line,
+        } => return cmdline::run(&path, yes, terminal, line),
         Commands::Hotlist { action } => hotlist::run(action),
         Commands::Suggestions { action } => suggestions::run(action),
         Commands::ProjectPlaces { action } => project_places::run(action),
@@ -2745,6 +2768,7 @@ fn run_main_inner() -> Result<(), CliError> {
             Ok(())
         }
     }
+    .map(|()| 0)
 }
 
 // ------------------------------------------------------- the write side ---
@@ -5322,6 +5346,13 @@ pub fn run_watch_local(os_path: &Path, take: Option<u64>) -> Result<(), CliError
             }
             Some(Event::SyncChanged { session }) => {
                 println!("SyncChanged session={session}");
+            }
+            Some(Event::CmdlineRunUpdated { run, generation }) => {
+                println!(
+                    "CmdlineRunUpdated run={} generation={generation}",
+                    run.get()
+                );
+                io::stdout().flush()?;
             }
             Some(Event::SpaceUsageChanged { generation }) => {
                 println!("SpaceUsageChanged generation={generation}");
@@ -8517,9 +8548,9 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
     };
     Ok(format!(
         "settings: ui.theme={} ui.first_run_seen={} ui.pane_split_percent={} \
-         ui.fn_bar_hidden={} ui.density={} ui.icon_size={} ui.cursor_style={} \
+         ui.fn_bar_hidden={} ui.command_dock={} ui.density={} ui.icon_size={} ui.cursor_style={} \
          ui.selection_style={} ui.selection_opacity={} ui.column_widths={} \
-         keymap.preset={} keymap.quick_search={} tools.editor={:?} \
+         keymap.preset={} keymap.quick_search={} tools.editor={:?} tools.shell={:?} \
          tools.open_created_file_in_editor={} \
          viewer.default_mode={} viewer.wrap_f3={} viewer.wrap_quick_view={} \
          viewer.maximized_f3={} \
@@ -8533,6 +8564,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
         snapshot.ui.first_run_seen,
         snapshot.ui.pane_split_percent,
         snapshot.ui.fn_bar_hidden,
+        snapshot.ui.command_dock,
         density_choice_str(snapshot.ui.density),
         icon_size_choice_str(snapshot.ui.icon_size),
         cursor_style_choice_str(snapshot.ui.cursor_style),
@@ -8549,6 +8581,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
             helm_api::QuickSearchMode::Off => "off",
         },
         snapshot.tools.editor,
+        snapshot.tools.shell.as_deref().unwrap_or(""),
         snapshot.tools.open_created_file_in_editor,
         viewer_default_mode_str(snapshot.viewer.default_mode),
         snapshot.viewer.wrap_f3,
@@ -8572,9 +8605,9 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
 /// Valid `settings set` field names, in the order `run_settings_show` prints
 /// them — shared by the unknown-field refusal so the two never drift apart.
 const SETTINGS_FIELD_NAMES: &str =
-    "ui.theme, ui.first_run_seen, ui.pane_split_percent, ui.fn_bar_hidden, ui.density, \
+    "ui.theme, ui.first_run_seen, ui.pane_split_percent, ui.fn_bar_hidden, ui.command_dock, ui.density, \
      ui.icon_size, ui.cursor_style, ui.selection_style, ui.selection_opacity, ui.column_widths, \
-     keymap.preset, keymap.quick_search, tools.editor, tools.editor_rules, tools.open_created_file_in_editor, viewer.default_mode, viewer.wrap_f3, viewer.wrap_quick_view, \
+     keymap.preset, keymap.quick_search, tools.editor, tools.shell, tools.editor_rules, tools.open_created_file_in_editor, viewer.default_mode, viewer.wrap_f3, viewer.wrap_quick_view, \
      viewer.maximized_f3, \
      panel.show_hidden, panel.sort_key, panel.sort_direction, safety.confirm_permanent_delete, \
      find.record_recent_searches, favorites.record_health, navigation.record_recent_folders, \
@@ -8685,6 +8718,8 @@ fn run_settings_set_with_suggestions(
     let mut pane_split_percent = None;
     let mut column_widths = None;
     let mut fn_bar_hidden = None;
+    let mut command_dock = None;
+    let mut shell = None;
     let mut preset = None;
     let mut quick_search = None;
     let mut editor = None;
@@ -8754,6 +8789,7 @@ fn run_settings_set_with_suggestions(
                 modified,
             });
         }
+        "ui.command_dock" => command_dock = Some(parse_settings_bool(field, value)?),
         "ui.fn_bar_hidden" => fn_bar_hidden = Some(parse_settings_bool(field, value)?),
         "keymap.preset" => preset = Some(value.to_owned()),
         "keymap.quick_search" => {
@@ -8768,6 +8804,7 @@ fn run_settings_set_with_suggestions(
                 }
             })
         }
+        "tools.shell" => shell = Some(value.to_owned()),
         "tools.editor" => editor = Some(value.to_owned()),
         "tools.editor_rules" => {
             let parsed: Vec<helm_api::EditorRuleSnapshot> =
@@ -8855,6 +8892,10 @@ fn run_settings_set_with_suggestions(
             pane_split_percent,
             column_widths,
             fn_bar_hidden,
+            dock: Box::new(helm_api::CmdlineSettingsUpdate {
+                command_dock,
+                shell,
+            }),
             preset,
             editor,
             editor_rules,
@@ -13078,6 +13119,7 @@ mod tests {
                 pane_split_percent: None,
                 column_widths: None,
                 fn_bar_hidden: None,
+                dock: Box::default(),
                 preset: None,
                 editor: None,
                 editor_rules: None,

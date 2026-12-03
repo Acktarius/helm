@@ -1260,6 +1260,42 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
         CommandId::new("file.activate"),
         |ws, args: FileActivateArgs| ws.activate(args),
     )?;
+    for id in crate::cmdline::UI_ENTRIES {
+        registry.attach_handler::<NoArgs, _>(CommandId::new(id), |ws, NoArgs| {
+            ws.column(ws.active_side()).active().file().map(|_| ())
+        })?;
+    }
+    for (id, source) in crate::cmdline::INSERTS {
+        registry.attach_handler::<NoArgs, _>(CommandId::new(id), move |ws, NoArgs| {
+            ws.cmdline_insert_text(ws.active_side(), source).map(|_| ())
+        })?;
+    }
+    registry.attach_handler::<crate::cmdline::SubmitArgs, _>(
+        CommandId::new("cmdline.run"),
+        |ws, args| {
+            ws.submit_cmdline(args.pane, args.line, args.confirm)
+                .map(|_| ())
+        },
+    )?;
+    registry.attach_handler::<crate::cmdline::SubmitArgs, _>(
+        CommandId::new("cmdline.run_in_terminal"),
+        |ws, args| {
+            ws.terminal_cmdline(args.pane, args.line, args.confirm)
+                .map(|_| ())
+        },
+    )?;
+    registry.attach_handler::<crate::cmdline::StopArgs, _>(
+        CommandId::new("cmdline.stop"),
+        |ws, args| ws.stop_cmdline(args.run),
+    )?;
+    registry.attach_handler::<crate::cmdline::ForgetArgs, _>(
+        CommandId::new("cmdline.history_forget"),
+        |ws, args| ws.forget_cmdline(&args.line),
+    )?;
+    registry
+        .attach_handler::<NoArgs, _>(CommandId::new("cmdline.history_clear"), |ws, NoArgs| {
+            ws.clear_cmdline()
+        })?;
     registry.attach_handler::<NoArgs, _>(CommandId::new("shell.open_terminal"), |ws, NoArgs| {
         ws.open_terminal()
     })?;
@@ -2262,6 +2298,7 @@ impl Workspace {
         suggest_removable_folders: Option<bool>,
         suggestion_exclusions: Option<Vec<String>>,
         project_places: Option<bool>,
+        dock: Box<helm_api::CmdlineSettingsUpdate>,
     ) -> Result<Option<crate::suggestions::TransitionReport>> {
         let _settings_guard =
             self.favorite_health.settings_gate.try_lock().map_err(|_| {
@@ -2303,6 +2340,7 @@ impl Workspace {
             suggest_removable_folders,
             suggestion_exclusions,
             project_places,
+            dock,
         };
         super::health_settings::merge(&mut settings, command)?;
         if record_recent_searches == Some(false) {
@@ -2405,6 +2443,7 @@ impl Workspace {
             None,
             None,
             None,
+            Box::default(),
         )
         .map(|_| ())
     }

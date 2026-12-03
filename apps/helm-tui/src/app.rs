@@ -6,6 +6,12 @@ mod filename_search;
 #[path = "comparison.rs"]
 mod comparison;
 
+#[path = "command_dock.rs"]
+mod command_dock;
+#[cfg(test)]
+#[path = "command_dock_tests.rs"]
+mod command_dock_tests;
+
 use helm_api::{
     ApiError, ChordResolution, Command, ConflictDecision, EnumerationPhase, Event as ApiEvent,
     FileOutcomeWindow, JobErrorWindow, JobId, JobInfo, JobState, Observation, PaneSide, Query,
@@ -31,9 +37,9 @@ use crate::favorites::{
 };
 use crate::find_controls::{CriteriaField, FindControls, FindPage, PreviewRequest};
 use crate::layout::{
-    calculate_activity_layout, calculate_layout, calculate_pane_layout, calculate_search_layout,
-    calculate_viewer_activity_layout, calculate_viewer_layout, job_detail_areas, ShellContent,
-    ShellLayout, ShellSurface, ViewerContent, ViewerSurface,
+    calculate_activity_layout, calculate_dock_layout, calculate_layout, calculate_pane_layout,
+    calculate_search_layout, calculate_viewer_activity_layout, calculate_viewer_layout,
+    job_detail_areas, ShellContent, ShellLayout, ShellSurface, ViewerContent, ViewerSurface,
 };
 use crate::locations::LocationPickerState;
 use crate::places;
@@ -554,6 +560,8 @@ pub struct App {
     dynamic_chords: Vec<String>,
     shell: ShellState,
     mode: UiMode,
+    command_dock: command_dock::CommandDock,
+    dock_visible: std::cell::Cell<bool>,
     comparison: Option<comparison::Comparison>,
     pending_chords: Vec<String>,
     name_prompt_input: String,
@@ -744,6 +752,8 @@ impl App {
             dynamic_chords: Vec::new(),
             shell,
             mode: UiMode::default(),
+            command_dock: command_dock::CommandDock::default(),
+            dock_visible: std::cell::Cell::new(true),
             comparison: None,
             pending_chords: Vec::new(),
             name_prompt_input: String::new(),
@@ -928,6 +938,7 @@ impl App {
         let mut attempt_notice_changed = false;
         let mut project_changed = false;
         let mut comparison_changed = false;
+        let mut dock_changed = false;
         for event in events {
             match event {
                 ApiEvent::JobUpdated { job, generation } => {
@@ -983,6 +994,9 @@ impl App {
                         .as_ref()
                         .is_some_and(|picker| picker.context().source.pane == pane);
                 }
+                ApiEvent::CmdlineRunUpdated { run, generation } => {
+                    dock_changed |= self.dock_output_event(run, generation);
+                }
                 ApiEvent::SpaceUsageChanged { .. } => {
                     // Invalidation only; visible panes re-query their bounded
                     // `ListWindow` on the next draw so Size cells and footers
@@ -990,6 +1004,9 @@ impl App {
                     saw_listing = true;
                 }
             }
+        }
+        if dock_changed {
+            self.refresh_dock_output();
         }
         if comparison_changed {
             self.refresh_comparison();
@@ -1015,7 +1032,8 @@ impl App {
                 || search_changed
                 || attempt_notice_changed
                 || project_changed
-                || comparison_changed;
+                || comparison_changed
+                || dock_changed;
         }
         if !self.queue_surface_visible() {
             self.prune_job_caches();
@@ -1233,6 +1251,8 @@ impl App {
             | UiMode::Conflict { .. }
             | UiMode::ConfirmDelete { .. }
             | UiMode::QuickFilter { .. }
+            | UiMode::CommandDock
+            | UiMode::CommandOutput
             | UiMode::Jobs { .. }
             | UiMode::Search
             | UiMode::Comparison
@@ -1303,6 +1323,9 @@ impl App {
         }
         let empty_args = args.is_null() || args.as_object().is_some_and(serde_json::Map::is_empty);
         if empty_args {
+            if let Some(outcome) = self.dock_command(&id) {
+                return outcome;
+            }
             match id.as_str() {
                 "file.change_attributes" => return self.open_change_attributes_dialog(),
                 "file.split" => return self.open_split_file_dialog(),
@@ -3151,8 +3174,12 @@ impl App {
     pub fn handle_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
         use crossterm::event::{KeyCode, KeyModifiers};
 
-        if self.mode == UiMode::Comparison {
-            return self.handle_comparison_key(event);
+        self.command_dock.attached_status = None;
+        match self.mode {
+            UiMode::CommandDock => return self.handle_dock_key(event),
+            UiMode::CommandOutput => return self.handle_dock_output_key(event),
+            UiMode::Comparison => return self.handle_comparison_key(event),
+            _ => {}
         }
         self.poll_transfer();
         if self.relocation.is_some() {
@@ -3325,7 +3352,9 @@ impl App {
             UiMode::Jobs { .. } => unreachable!("jobs returned above"),
             UiMode::Viewer => return FeedOutcome::Ignored,
             UiMode::ViewerGoto => return FeedOutcome::Ignored,
-            UiMode::Search | UiMode::Comparison => return FeedOutcome::Ignored,
+            UiMode::Search | UiMode::Comparison | UiMode::CommandDock | UiMode::CommandOutput => {
+                return FeedOutcome::Ignored;
+            }
             UiMode::Palette => return FeedOutcome::Ignored,
             UiMode::Connections => return FeedOutcome::Ignored,
             UiMode::Locations => return FeedOutcome::Ignored,
@@ -4159,7 +4188,11 @@ impl App {
             if let Some(palette) = self.palette.as_mut() {
                 palette.apply_error(message.clone());
             }
-            self.mode = UiMode::Palette;
+            if self.mode != UiMode::CommandDock {
+                self.mode = UiMode::Palette;
+            } else {
+                self.palette = None;
+            }
         }
         outcome
     }
@@ -7508,6 +7541,14 @@ impl App {
         };
         frame.render_widget(Block::default().style(theme.surface), area);
 
+        if self.mode == UiMode::CommandOutput {
+            self.draw_dock_output(frame, area, &theme);
+            return;
+        }
+        if self.draw_dock_history(frame, area, &theme) {
+            return;
+        }
+
         if matches!(self.mode, UiMode::Conflict { .. }) {
             if area.width >= 24 && area.height >= 20 {
                 let queue = self.activity_bands(1).remove(0);
@@ -7647,26 +7688,38 @@ impl App {
             return;
         }
 
-        let active = match self.workspace_snapshot() {
+        let (active, tab) = match self.workspace_snapshot() {
             Ok(snapshot) => {
                 self.observe_editor_notice(snapshot.editor_notice.as_ref());
-                snapshot.active_side
+                let side = snapshot.active_side;
+                (side, Some(pane_snapshot(&snapshot, side).active_tab))
             }
             Err(err) => {
                 self.last_error = Some(format_api_error(&err));
-                PaneSide::Left
+                (PaneSide::Left, None)
             }
         };
-        if self.quick_view.is_some() {
-            self.draw_quick_view_shell(frame, area, active, &theme, settings_error.as_deref());
+        let dock_focused = self.mode == UiMode::CommandDock;
+        let room_for_dock = area.height >= 7;
+        let show_dock = dock_focused || (room_for_dock && self.dock_visible.get());
+        if self.quick_view.is_some() && (room_for_dock || !dock_focused) {
+            self.draw_quick_view_shell(
+                frame,
+                area,
+                active,
+                &theme,
+                settings_error.as_deref(),
+                tab.filter(|_| show_dock),
+            );
             self.draw_name_dialog(frame, area, &theme);
             self.draw_safety_dialog(frame, area, &theme);
             return;
         }
-        let layout = calculate_activity_layout(
+        let layout = calculate_dock_layout(
             area,
             ShellSurface::Browse(active),
             activity_rows(self.queue_summary.as_ref(), area.height),
+            show_dock,
         );
 
         if let ShellContent::Minimum { area } = layout.content {
@@ -7761,6 +7814,9 @@ impl App {
             );
         }
         self.draw_activity(frame, layout.progress, &theme);
+        if let Some(tab) = tab.filter(|_| show_dock) {
+            self.draw_command_dock(frame, layout.dock, &theme, active, tab);
+        }
         self.draw_status(frame, layout.status, &theme, settings_error.as_deref());
 
         self.left_scroll.total = left.view_len();
@@ -9758,12 +9814,21 @@ impl App {
         active: PaneSide,
         theme: &TuiTheme,
         settings_error: Option<&str>,
+        dock: Option<helm_api::TabId>,
     ) {
-        let layout = calculate_viewer_activity_layout(
+        let area = Rect::new(
+            area.x,
+            area.y,
+            area.width,
+            area.height - u16::from(dock.is_some()),
+        );
+        let mut layout = calculate_viewer_activity_layout(
             area,
             ViewerSurface::Quick { active },
             activity_rows(self.queue_summary.as_ref(), area.height),
         );
+        let dock_area = layout.status;
+        layout.status.y += u16::from(dock.is_some());
         let Some(view_area) = layout.view_area() else {
             self.draw_minimum_size(frame, area, theme);
             return;
@@ -9838,6 +9903,13 @@ impl App {
                 Paragraph::new(notice).style(theme.warning),
                 layout.quick_filter,
             );
+        }
+        if let Some(tab) = dock {
+            self.draw_command_dock(frame, dock_area, theme, active, tab);
+            if self.mode == UiMode::CommandDock {
+                frame.render_widget(Clear, layout.status);
+                self.draw_status(frame, layout.status, theme, settings_error);
+            }
         }
     }
 
@@ -11265,6 +11337,15 @@ impl App {
             UiMode::Normal => {
                 if let Some(error) = settings_error {
                     (error.to_string(), theme.failure)
+                } else if let Some((status, failed)) = &self.command_dock.attached_status {
+                    (
+                        status.clone(),
+                        if *failed {
+                            theme.failure
+                        } else {
+                            theme.primary
+                        },
+                    )
                 } else if let Some(error) = self.normal_status_text(theme) {
                     error
                 } else {
@@ -11308,6 +11389,8 @@ impl App {
                 .as_ref()
                 .map(|error| (format!("Search: {error}"), theme.failure))
                 .unwrap_or_else(|| ("Search".to_string(), theme.muted)),
+            UiMode::CommandDock => self.dock_footer(theme),
+            UiMode::CommandOutput => (String::new(), theme.muted),
             UiMode::Palette => ("Commands".to_string(), theme.muted),
             UiMode::Comparison => ("Comparison".into(), theme.muted),
             UiMode::Connections => ("Connections".to_string(), theme.muted),
@@ -11339,6 +11422,7 @@ impl App {
         };
         let mut text = String::new();
         for (id, label) in [
+            ("cmdline.focus", "Command Dock"),
             ("ui.pane_details_open", "Details"),
             ("panel.switch", "Switch"),
             ("view.open", "View"),
@@ -11351,10 +11435,21 @@ impl App {
             ("ui.quick_filter_open", "Filter"),
             ("palette.open", "Commands"),
         ] {
-            let Some(binding) = commands
-                .iter()
-                .find(|command| command.id == id)
-                .and_then(|command| command.bindings.first())
+            let Some(binding) =
+                commands
+                    .iter()
+                    .find(|command| command.id == id)
+                    .and_then(|command| {
+                        let bindings = &command.bindings;
+                        if id == "cmdline.focus" {
+                            bindings
+                                .iter()
+                                .find(|binding| binding.as_str() == "Ctrl+O")
+                                .or_else(|| bindings.first())
+                        } else {
+                            bindings.first()
+                        }
+                    })
             else {
                 continue;
             };
@@ -11465,6 +11560,7 @@ impl App {
                 self.mode,
                 UiMode::Normal
                     | UiMode::QuickFilter { .. }
+                    | UiMode::CommandDock
                     | UiMode::TransferRequest
                     | UiMode::ChangeAttributes
                     | UiMode::SplitFile
@@ -12014,6 +12110,7 @@ impl App {
             match handle_query(Some(ws), reg, km, Query::Settings)? {
                 QueryResult::Settings(settings) => {
                     self.filename_search_mode.set(settings.keymap.quick_search);
+                    self.dock_visible.set(settings.ui.command_dock);
                     Ok(settings.ui.theme)
                 }
                 other => Err(api_internal(format!("expected Settings, got {other:?}"))),
@@ -21314,7 +21411,8 @@ theme = \"dark\"
             "path retains trailing folder: {}",
             line(1)
         );
-        let footer = line(21);
+        // The pane summary sits above activity, the dock, and the status line.
+        let footer = line(buffer.area.height - 4);
         assert!(footer.contains("2 selected"), "core aggregate: {footer}");
         assert!(footer.contains("2.0 KB"), "known bytes: {footer}");
         assert!(
@@ -21840,8 +21938,9 @@ theme = \"dark\"
             app.handle_key(KeyEvent::from(KeyCode::Char(c)));
         }
         let buffer = render_buffer(&mut app, 80, 24);
+        let filter_row = buffer.area.height - 5;
         let filter = (0..40)
-            .map(|x| buffer[(x, 20)].symbol())
+            .map(|x| buffer[(x, filter_row)].symbol())
             .collect::<String>();
         assert!(filter.contains("*.txt"));
         assert!(
@@ -21849,7 +21948,7 @@ theme = \"dark\"
             "owning-pane live count: {filter}"
         );
         let other = (41..80)
-            .map(|x| buffer[(x, 20)].symbol())
+            .map(|x| buffer[(x, filter_row)].symbol())
             .collect::<String>();
         assert!(!other.contains("Filter"));
         let hints = (0..80)
@@ -22788,19 +22887,15 @@ theme = \"dark\"
         move_active_cursor_to_name(&mut app, "beta.txt");
         app.handle_chord(Chord::from_str("Tab").expect("Tab"));
         app.handle_chord(Chord::from_str("Ctrl+Q").expect("Ctrl+Q"));
-        render_buffer(&mut app, terminal.width, terminal.height);
+        let preview = buffer_text(&render_buffer(&mut app, terminal.width, terminal.height));
         let panes_before = app
             .workspace_snapshot()
             .expect("panes before preview movement");
-        let view = calculate_viewer_layout(
-            terminal,
-            ViewerSurface::Quick {
-                active: PaneSide::Left,
-            },
-        )
-        .view_area()
-        .expect("quick-view area");
-        let payload_rows = u64::from(view.height.saturating_sub(3).max(1));
+        let payload_rows = preview.matches("alpha-payload-").count() as u64;
+        assert_eq!(
+            payload_rows, 5,
+            "one row is reserved for the dock: {preview}"
+        );
 
         app.reset_query_counts();
         assert_eq!(
@@ -22859,6 +22954,8 @@ theme = \"dark\"
             panic!("right cursor must preview beta");
         };
         assert!(beta.path.as_str().ends_with("beta.txt"));
+        let tiny = buffer_text(&render_buffer(&mut app, 24, 6));
+        assert!(tiny.contains("right-pane-beta"), "{tiny}");
     }
 
     #[test]
@@ -24309,7 +24406,10 @@ theme = \"dark\"
         };
         app.reset_query_counts();
         let buffer = render_buffer(&mut app, 160, 36);
-        let row: String = (0..160).map(|x| buffer[(x, 34)].symbol()).collect();
+        let activity_row = buffer.area.height - 3;
+        let row: String = (0..160)
+            .map(|x| buffer[(x, activity_row)].symbol())
+            .collect();
         assert!(row.contains(&format!("#{}", failures[0])));
         assert!(
             row.contains("+2 unfinished"),
@@ -24374,15 +24474,14 @@ theme = \"dark\"
         };
         let tall = render_buffer(&mut app, 120, 36);
         for (index, id) in ids.iter().enumerate() {
-            let row: String = (0..120)
-                .map(|x| tall[(x, 33 + index as u16)].symbol())
-                .collect();
+            let activity_row = tall.area.height - 4 + index as u16;
+            let row: String = (0..120).map(|x| tall[(x, activity_row)].symbol()).collect();
             assert!(
                 row.contains(&format!("#{id}")),
                 "each operation gets a row: {row}"
             );
             assert_eq!(
-                tall[(0, 33 + index as u16)].style().fg,
+                tall[(0, activity_row)].style().fg,
                 TuiTheme::from_choice(ThemeChoice::System).warning.fg
             );
         }
@@ -28325,7 +28424,8 @@ theme = \"dark\"
             // Normal panes have identity, path, columns and summary. Compact
             // panes merge identity into the path and omit column headings.
             let pane_chrome = if height == 6 { 2 } else { 4 };
-            let body_rows = height - 2 - pane_chrome;
+            let shell_rows = if height == 6 { 2 } else { 3 };
+            let body_rows = height - shell_rows - pane_chrome;
             assert_eq!(
                 view_row_indices(&buffer, if width >= 80 { width / 2 } else { width }).len(),
                 usize::from(body_rows)
@@ -28354,6 +28454,25 @@ theme = \"dark\"
                 assert!(buffer_text(&buffer).contains("dest R"));
             }
         }
+        let browse = buffer_text(&render_buffer(&mut app, 24, 6));
+        assert!(browse.contains("Ctrl+O Command Dock"), "{browse}");
+        assert!(matches!(
+            app.handle_chord(Chord::from_str("Ctrl+O").expect("Ctrl+O")),
+            FeedOutcome::Executed { ref id } if id == "cmdline.focus"
+        ));
+        for ch in "probe".chars() {
+            app.handle_key(KeyEvent::from(KeyCode::Char(ch)));
+        }
+        let dock = buffer_text(&render_buffer(&mut app, 24, 6));
+        assert!(
+            dock.contains("probe") && dock.contains("Esc  Pane"),
+            "{dock}"
+        );
+        app.handle_key(KeyEvent::from(KeyCode::Esc));
+        let restored = render_buffer(&mut app, 24, 6);
+        assert_eq!(view_row_indices(&restored, 24).len(), 2);
+        assert!(!buffer_text(&restored).contains("probe"));
+
         app.reset_query_counts();
         render_buffer(&mut app, 23, 6);
         assert_eq!(app.query_counts().list_window, 0);
@@ -28365,7 +28484,7 @@ theme = \"dark\"
         app.open_quick_filter().expect("open filter");
         app.reset_query_counts();
         let filtered = render_buffer(&mut app, 80, 24);
-        let idle_body = 24 - 2 - 4;
+        let idle_body = 24 - 3 - 4;
         assert_eq!(view_row_indices(&filtered, 40).len(), idle_body - 1);
         let right: String = (0..24)
             .flat_map(|y| (41..80).map(move |x| (x, y)))

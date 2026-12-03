@@ -16,6 +16,11 @@ helm-cli keymap list
 | Shift+F2 | Compare Directories | Mark unique and newer files in both loaded pane listings |
 | Ctrl+P → Compare Files by Content | Compare by Content | Aligned text and hex comparison in desktop and terminal |
 | Ctrl+P → Compare Directory Trees | Synchronize Dirs | Recursive comparison, row overrides, and explicit plan preview and approval |
+| Ctrl+backtick (`` Ctrl+` ``) / Ctrl+O | Command line | Focus the Command Dock on desktop / in the terminal pane. In the dock, Enter submits and Esc returns to the pane with the draft kept. |
+| Ctrl+Enter | Insert cursor name | Insert the name quoted for the shell. In the Favorites picker this opens a new tab. |
+| Ctrl+Shift+Enter | Insert cursor path | Insert the full local path quoted for the shell. |
+| Ctrl+E | Recall a command | Focus the dock and recall the previous command. In the desktop dock, Ctrl+E / Ctrl+X walk back and forward. |
+| Alt+F8 | Command history | Open **History**. Choosing an entry fills the draft. |
 | F3 | View | Internal viewer |
 | F4 | Edit | External editor |
 | Shift+F4 | New file + edit | Create empty file with optional **Open in editor** toggle (`tools.open_created_file_in_editor`, off by default) |
@@ -65,6 +70,10 @@ and case. Helm stores them in `multi_rename_presets.toml` beside
 with the same number and order of lines, then reload the list to check it
 before applying. The terminal opens presets with **F2** and uses **F4** to
 edit names and **F5** to reload. [All rename tokens and CLI examples](user-guide.md#renaming-one-item-and-renaming-many)
+
+See the [Command Dock guide](user-guide.md#command-dock) for output, history,
+and interactive commands. The terminal can only use shortcuts it reports to
+Helm. Use **Commands** to reach insert actions if a chord is unavailable.
 
 ## Favorites as Copy/Move destinations
 
@@ -254,7 +263,7 @@ rebind or the vanilla-TC preset where noted.
 | ----- | ----- | ------- | --- |
 | **Ctrl+F** | FTP connect | Focus the active pane's live quick filter | Modern “find in view” expectation; type to filter, then Esc to clear and return to the rows. Connections live in the palette / connection manager / hotlist |
 | **Ctrl+L** | Calculate occupied space | **Edit path** inline in the active pane's breadcrumb bar | Browser/Explorer address-bar habit; Enter opens a typed `C:\…` path, Esc returns to the rows. Space already sizes the folder under the cursor. Kept by the vanilla-TC preset (no separate occupied-space command) |
-| **Ctrl+P** | Copy path to command line | **Commands** (the palette) | Discoverability backbone. The terminal screen title is `Commands` and the query line is `Search:`. `file.copy_path` copies exact paths from the desktop palette/context menu; no default chord |
+| **Ctrl+P** | Copy path to command line | **Commands** by default. With `vanilla-tc`, insert the active pane folder in the Command Dock. | The terminal **Commands** screen has a **Search:** field. **Copy Path to Clipboard** (`file.copy_path`) copies exact paths via the desktop palette or context menu. |
 | **Ctrl+Z** | Edit file comment | **Undo latest safe file job** | Helm does not implement TC's `descript.ion` comment editor. The familiar OS undo chord instead runs one workspace-global, pane-independent undo step; it refuses changed paths, collisions, active work, and unsupported recovery rather than guessing |
 | **Alt+Enter** | Properties (the OS shell dialog) | **Unbound** | `file.properties` reaches the same place from the right-click menu or the palette: it asks the operating system for its own Properties window, exactly as TC's `Alt+Enter` does on Windows. Where there is no OS window to open — an archive member, a remote entry, more than 32 items, or a seat with no Properties route — Helm opens its own bounded dialog and prints the reason instead. Bind `Alt+Enter` to it if you want TC's chord back |
 | **Alt+F4** | Exit (Windows) | Left to the OS | Window close is a platform convention |
@@ -270,5 +279,6 @@ both panes. It covers copy, move, rename, multi-rename, create, mkdir, pack, and
 exactly restorable trash; permanent delete remains permanent.
 
 Everything else in the daily set above matches TC closely enough that your hands
-should land correctly. When in doubt: **Ctrl+P**, type the command name, read the
-chord shown, and run it.
+should land correctly. In the default preset, open **Commands** with **Ctrl+P**
+to find an action and see its current binding. With `vanilla-tc`, type `>` first
+in the dock to reach **Commands** or assign the palette its own shortcut.

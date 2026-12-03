@@ -71,6 +71,7 @@ const APP_ROWS = [
   'class="panes"',
   "<JobPanel",
   "<ActivityRow",
+  "<CommandDock",
   // UX-20: the status line belongs to the activity area, directly under it.
   '<footer class="statusbar">',
   "<FunctionKeyBar",
@@ -199,7 +200,7 @@ describe("shell focus order follows the rows the shell draws", () => {
     const toolbar = readFileSync(new URL("./toolbar/Toolbar.tsx", import.meta.url), "utf8");
     expect(markerOrder(toolbar, ['data-testid={TOOLBAR_HOTLIST_TEST_ID}', 'data-testid="toolbar-hotlist-quick-menu"']).every(index => index >= 0)).toBe(true);
   });
-  it("keeps the six .app rows in painted order in the DOM", () => {
+  it("keeps the seven .app rows in painted order in the DOM", () => {
     const order = markerOrder(shell, APP_ROWS);
     for (const [index, marker] of APP_ROWS.entries()) {
       expect(order[index], `${marker} is missing from main.tsx or out of order`).toBeGreaterThan(
@@ -231,6 +232,7 @@ describe("shell focus order follows the rows the shell draws", () => {
         <div class="panes" />
         <JobPanel />
         <ActivityRow />
+        <CommandDock />
         <footer class="statusbar"></footer>
         <FunctionKeyBar />
       </div>
@@ -245,6 +247,9 @@ describe("shell focus order follows the rows the shell draws", () => {
     const app = declarationsOf(".app");
     expect(app["grid-template-rows"], "base.css has no .app grid").toBe(
       "auto 1fr auto auto auto",
+    );
+    expect(declarationsOf(".app:has(> .command-dock)")["grid-template-rows"]).toBe(
+      "auto 1fr auto auto auto auto",
     );
     expect(app["grid-template-columns"]).toBe("minmax(0, 1fr)");
     for (const selector of [

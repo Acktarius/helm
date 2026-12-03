@@ -233,6 +233,7 @@ fn try_update(
             pane_split_percent: None,
             column_widths: None,
             fn_bar_hidden: None,
+            dock: Box::default(),
             preset: None,
             editor: None,
             editor_rules: None,

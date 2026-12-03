@@ -392,6 +392,8 @@ pub struct UiSettings {
     pub pane_split_percent: u8,
     /// Hide the bottom function-key bar; default `false` (bar visible).
     pub fn_bar_hidden: bool,
+    /// Whether the command dock is visible by default.
+    pub command_dock: bool,
     /// Row-density selection; default `default` (the shipped 27px grid).
     pub density: DensityChoice,
     /// Row-icon size; default `medium`. Independent of [`Self::density`].
@@ -414,6 +416,7 @@ impl Default for UiSettings {
             first_run_seen: false,
             pane_split_percent: PANE_SPLIT_DEFAULT_PERCENT,
             fn_bar_hidden: false,
+            command_dock: true,
             density: DensityChoice::Default,
             icon_size: IconSizeChoice::Medium,
             cursor_style: CursorStyleChoice::Outline,
@@ -485,6 +488,8 @@ pub struct EditorRule {
 /// `[tools]` section.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ToolsSettings {
+    /// Shell executable path or name. Absent means automatic resolution.
+    pub shell: Option<String>,
     /// External editor executable path/name plus optional fixed arguments; empty
     /// means automatic resolution (`VISUAL`, `EDITOR`, then the supported
     /// platform default). Never shell-parsed.
@@ -847,6 +852,7 @@ impl SettingsStore {
                 first_run_seen: settings.ui.first_run_seen,
                 pane_split_percent: settings.ui.pane_split_percent,
                 fn_bar_hidden: settings.ui.fn_bar_hidden,
+                command_dock: settings.ui.command_dock,
                 density: settings.ui.density.as_str(),
                 icon_size: settings.ui.icon_size.as_str(),
                 cursor_style: settings.ui.cursor_style.as_str(),
@@ -860,6 +866,7 @@ impl SettingsStore {
             },
             tools: RawToolsSettingsOut {
                 editor: &settings.tools.editor,
+                shell: settings.tools.shell.as_deref().unwrap_or_default(),
                 editor_rules: &settings.tools.editor_rules,
                 open_created_file_in_editor: settings.tools.open_created_file_in_editor,
             },
@@ -963,6 +970,7 @@ struct RawUiSettings {
     pane_split_percent: Option<i64>,
     #[serde(default)]
     fn_bar_hidden: Option<bool>,
+    command_dock: Option<bool>,
     #[serde(default)]
     density: Option<String>,
     #[serde(default)]
@@ -1005,6 +1013,7 @@ struct RawEditorRule {
 
 #[derive(Debug, Default, Deserialize)]
 struct RawToolsSettings {
+    shell: Option<String>,
     #[serde(default)]
     editor: Option<String>,
     #[serde(default)]
@@ -1099,6 +1108,7 @@ struct RawUiSettingsOut<'a> {
     first_run_seen: bool,
     pane_split_percent: u8,
     fn_bar_hidden: bool,
+    command_dock: bool,
     density: &'a str,
     icon_size: &'a str,
     cursor_style: &'a str,
@@ -1117,6 +1127,7 @@ struct RawKeymapSettingsOut<'a> {
 
 #[derive(Debug, Serialize)]
 struct RawToolsSettingsOut<'a> {
+    shell: &'a str,
     editor: &'a str,
     open_created_file_in_editor: bool,
     #[serde(skip_serializing_if = "slice_is_empty")]
@@ -1301,6 +1312,7 @@ fn parse_settings_toml(path: &Path, source: &str) -> Result<Settings, SettingsEr
             first_run_seen: doc.ui.first_run_seen.unwrap_or(false),
             pane_split_percent,
             fn_bar_hidden: doc.ui.fn_bar_hidden.unwrap_or(false),
+            command_dock: doc.ui.command_dock.unwrap_or(true),
             density,
             icon_size,
             cursor_style,
@@ -1313,6 +1325,7 @@ fn parse_settings_toml(path: &Path, source: &str) -> Result<Settings, SettingsEr
             quick_search: doc.keymap.quick_search.unwrap_or_default(),
         },
         tools: ToolsSettings {
+            shell: normalize_shell_setting(doc.tools.shell),
             editor: {
                 let editor = doc.tools.editor.unwrap_or_default();
                 validate_editor_setting(&editor)?;
@@ -1359,6 +1372,10 @@ fn parse_settings_toml(path: &Path, source: &str) -> Result<Settings, SettingsEr
     };
     validate_suggestion_exclusions(&settings.navigation.suggestion_exclusions)?;
     Ok(settings)
+}
+
+pub(crate) fn normalize_shell_setting(value: Option<String>) -> Option<String> {
+    value.filter(|value| !value.trim().is_empty())
 }
 
 /// Validate a `tools.editor` value: empty means automatic fallback; non-empty
@@ -2065,6 +2082,7 @@ mod tests {
         let store = SettingsStore::at(dir.path().join("settings.toml"));
         let settings = Settings {
             tools: ToolsSettings {
+                shell: None,
                 editor: "nvim".to_owned(),
                 editor_rules: Vec::new(),
                 open_created_file_in_editor: false,
@@ -2556,6 +2574,7 @@ mod tests {
                 first_run_seen: true,
                 pane_split_percent: PANE_SPLIT_MAX_PERCENT,
                 fn_bar_hidden: false,
+                command_dock: true,
                 density: DensityChoice::Default,
                 icon_size: IconSizeChoice::Medium,
                 cursor_style: CursorStyleChoice::Outline,

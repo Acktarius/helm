@@ -2507,6 +2507,7 @@ dependencies = [
  "blake3",
  "criterion",
  "csv-core",
+ "dunce",
  "hayro",
  "helm-api",
  "helm-core",
@@ -2583,6 +2584,7 @@ dependencies = [
 name = "helm-platform"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "clipboard-win",
  "dunce",
  "gio",

@@ -316,7 +316,25 @@ fn handle_command_core(
     keymap: Option<&Keymap>,
     cmd: Command,
 ) -> Result<Option<QueryResult>> {
+    workspace.poll_cmdline_refresh();
     match cmd {
+        Command::CmdlineSubmit {
+            pane,
+            line,
+            confirmed,
+        } => workspace
+            .submit_cmdline(pane, line, confirmed)
+            .map(|outcome| Some(QueryResult::CmdlineSubmitted(outcome))),
+        Command::CmdlineRunInTerminal {
+            pane,
+            line,
+            confirmed,
+        } => workspace
+            .terminal_cmdline(pane, line, confirmed)
+            .map(|outcome| Some(QueryResult::CmdlineTerminal(outcome))),
+        Command::CmdlineStop { run } => workspace.stop_cmdline(run).map(|()| None),
+        Command::CmdlineHistoryForget { line } => workspace.forget_cmdline(&line).map(|()| None),
+        Command::CmdlineHistoryClear => workspace.clear_cmdline().map(|()| None),
         Command::PrepareFileTool { source, purpose } => {
             workspace.prepare_file_tool(source, purpose).map(Some)
         }
@@ -367,6 +385,36 @@ fn handle_command_core(
             Ok(None)
         }
         Command::Execute { id, args, .. } => {
+            if matches!(id.as_str(), "cmdline.run" | "cmdline.run_in_terminal") {
+                registry.validate_args(&id, &args)?;
+                let args: crate::cmdline::SubmitArgs =
+                    serde_json::from_value(args).map_err(|error| CoreError::InvalidArguments {
+                        id: id.clone(),
+                        message: error.to_string(),
+                    })?;
+                let outcome = if id == "cmdline.run" {
+                    QueryResult::CmdlineSubmitted(workspace.submit_cmdline(
+                        args.pane,
+                        args.line,
+                        args.confirm,
+                    )?)
+                } else {
+                    QueryResult::CmdlineTerminal(workspace.terminal_cmdline(
+                        args.pane,
+                        args.line,
+                        args.confirm,
+                    )?)
+                };
+                return Ok(Some(outcome));
+            }
+            if let Some((_, source)) = crate::cmdline::INSERTS
+                .iter()
+                .find(|(insert, _)| *insert == id)
+            {
+                registry.validate_args(&id, &args)?;
+                let text = workspace.cmdline_insert_text(workspace.active_side(), *source)?;
+                return Ok(Some(QueryResult::CmdlineInsertText(text)));
+            }
             if let Some(write) =
                 workspace.prepare_favorites_interchange_command(registry, &id, &args)?
             {
@@ -735,6 +783,7 @@ fn handle_command_core(
             pane_split_percent,
             column_widths,
             fn_bar_hidden,
+            dock,
             preset,
             editor,
             editor_rules,
@@ -793,6 +842,7 @@ fn handle_command_core(
                 suggest_removable_folders,
                 suggestion_exclusions,
                 project_places,
+                dock,
             )?;
             Ok(report.map(|report| QueryResult::SuggestionSettingsUpdated {
                 disabled: report.disabled,
@@ -1050,7 +1100,38 @@ fn handle_query_core(
     keymap: &Keymap,
     q: Query,
 ) -> Result<QueryResult> {
+    let mut workspace = workspace;
+    if let Some(workspace) = workspace.as_deref_mut() {
+        workspace.poll_cmdline_refresh();
+    }
     match q {
+        Query::CmdlineDockState { pane, line } => workspace
+            .ok_or(CoreError::NoWorkspace)?
+            .cmdline_dock_state(pane, line.as_deref())
+            .map(QueryResult::CmdlineDockState),
+        Query::CmdlineInsertText { pane, source } => workspace
+            .ok_or(CoreError::NoWorkspace)?
+            .cmdline_insert_text(pane, source)
+            .map(QueryResult::CmdlineInsertText),
+        Query::CmdlineRuns => Ok(QueryResult::CmdlineRuns(
+            workspace.ok_or(CoreError::NoWorkspace)?.cmdline_runs(),
+        )),
+        Query::CmdlineOutputWindow { run, offset, limit } => workspace
+            .ok_or(CoreError::NoWorkspace)?
+            .cmdline_output(run, offset, limit)
+            .map(QueryResult::CmdlineOutputWindow),
+        Query::CmdlineHistory {
+            pane,
+            prefix,
+            limit,
+        } => workspace
+            .ok_or(CoreError::NoWorkspace)?
+            .cmdline_history(pane, prefix.as_deref(), limit)
+            .map(QueryResult::CmdlineHistory),
+        Query::CmdlineCompletion { pane, line, caret } => workspace
+            .ok_or(CoreError::NoWorkspace)?
+            .cmdline_complete(pane, &line, caret)
+            .map(QueryResult::CmdlineCompletion),
         Query::ProjectPlaces { pane } => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
             Ok(QueryResult::ProjectPlaces(
@@ -2206,6 +2287,7 @@ fn to_api_settings_snapshot(settings: &crate::Settings) -> helm_api::SettingsSna
             first_run_seen: settings.ui.first_run_seen,
             pane_split_percent: settings.ui.pane_split_percent,
             fn_bar_hidden: settings.ui.fn_bar_hidden,
+            command_dock: settings.ui.command_dock,
             density: to_api_density(settings.ui.density),
             icon_size: to_api_icon_size(settings.ui.icon_size),
             cursor_style: to_api_cursor_style(settings.ui.cursor_style),
@@ -2219,6 +2301,7 @@ fn to_api_settings_snapshot(settings: &crate::Settings) -> helm_api::SettingsSna
         },
         tools: helm_api::ToolsSettingsSnapshot {
             editor: settings.tools.editor.clone(),
+            shell: settings.tools.shell.clone(),
             editor_rules: settings
                 .tools
                 .editor_rules
@@ -3996,6 +4079,9 @@ fn to_api_file_outcome_window(window: &helm_ops::FileOutcomeWindow) -> ApiFileOu
 /// rather than forcing one onto the wire.
 pub fn to_api_event(tagged: TaggedEvent) -> Option<Event> {
     match tagged {
+        TaggedEvent::CmdlineRunUpdated { run, generation } => {
+            Some(Event::CmdlineRunUpdated { run, generation })
+        }
         TaggedEvent::Listing {
             side,
             tab,
@@ -7892,6 +7978,7 @@ mod dispatch_tests {
             pane_split_percent: None,
             column_widths: None,
             fn_bar_hidden: None,
+            dock: Box::default(),
             preset: None,
             editor: None,
             editor_rules: None,
@@ -7975,6 +8062,7 @@ mod dispatch_tests {
                 first_run_seen,
                 pane_split_percent: crate::settings::PANE_SPLIT_DEFAULT_PERCENT,
                 fn_bar_hidden: false,
+                command_dock: true,
                 density: helm_api::DensityChoice::Default,
                 column_widths: None,
                 icon_size: helm_api::IconSizeChoice::Medium,
@@ -7988,6 +8076,7 @@ mod dispatch_tests {
             },
             tools: helm_api::ToolsSettingsSnapshot {
                 editor: editor.to_owned(),
+                shell: None,
                 editor_rules: Vec::new(),
                 open_created_file_in_editor: false,
             },
@@ -8208,6 +8297,7 @@ mod dispatch_tests {
                 pane_split_percent: Some(i64::from(fixture_percent)),
                 column_widths: None,
                 fn_bar_hidden: None,
+                dock: Box::default(),
                 preset: None,
                 editor: None,
                 editor_rules: None,
@@ -8315,6 +8405,7 @@ mod dispatch_tests {
                 pane_split_percent: None,
                 column_widths: None,
                 fn_bar_hidden: None,
+                dock: Box::default(),
                 preset: Some("vanilla-tc".into()),
                 editor: Some("nvim".into()),
                 editor_rules: None,
@@ -8415,6 +8506,7 @@ mod dispatch_tests {
                 pane_split_percent: None,
                 column_widths: None,
                 fn_bar_hidden: None,
+                dock: Box::default(),
                 preset: None,
                 editor: None,
                 editor_rules: None,
@@ -8466,6 +8558,7 @@ mod dispatch_tests {
                 pane_split_percent: None,
                 column_widths: None,
                 fn_bar_hidden: None,
+                dock: Box::default(),
                 preset: None,
                 editor: None,
                 editor_rules: None,
@@ -8539,6 +8632,7 @@ mod dispatch_tests {
                 pane_split_percent: None,
                 column_widths: None,
                 fn_bar_hidden: None,
+                dock: Box::default(),
                 preset: None,
                 editor: None,
                 editor_rules: None,
@@ -8593,6 +8687,7 @@ mod dispatch_tests {
                 pane_split_percent: None,
                 column_widths: None,
                 fn_bar_hidden: None,
+                dock: Box::default(),
                 preset: None,
                 editor: None,
                 editor_rules: None,
@@ -8668,6 +8763,7 @@ mod dispatch_tests {
                 pane_split_percent: None,
                 column_widths: None,
                 fn_bar_hidden: None,
+                dock: Box::default(),
                 preset: None,
                 editor: Some("nvim".into()),
                 editor_rules: None,
@@ -8728,6 +8824,7 @@ mod dispatch_tests {
                     pane_split_percent: None,
                     column_widths: None,
                     fn_bar_hidden: None,
+                    dock: Box::default(),
                     preset: Some("emacs".into()),
                     editor: None,
                     editor_rules: None,
@@ -8765,6 +8862,7 @@ mod dispatch_tests {
                     pane_split_percent: None,
                     column_widths: None,
                     fn_bar_hidden: None,
+                    dock: Box::default(),
                     preset: None,
                     editor: None,
                     editor_rules: None,
@@ -8802,6 +8900,7 @@ mod dispatch_tests {
                     pane_split_percent: None,
                     column_widths: None,
                     fn_bar_hidden: None,
+                    dock: Box::default(),
                     preset: None,
                     editor: None,
                     editor_rules: None,
@@ -8839,6 +8938,7 @@ mod dispatch_tests {
                     pane_split_percent: None,
                     column_widths: None,
                     fn_bar_hidden: None,
+                    dock: Box::default(),
                     preset: None,
                     editor: None,
                     editor_rules: None,

@@ -59,6 +59,7 @@ export const VIEWER_MODE_OPTIONS: readonly SettingChoiceOption<ViewerDefaultMode
 /** The Tools section's settings, as the store holds them. */
 export interface ToolsSettings {
   editor: string;
+  shell: string;
   editorRules: EditorRuleSnapshot[];
   openCreatedFileInEditor: boolean;
   viewerMode: ViewerDefaultMode;
@@ -70,6 +71,7 @@ export interface ToolsSettings {
 export function toolsSettingsFrom(snapshot: SettingsSnapshot): ToolsSettings {
   return {
     editor: snapshot.tools.editor,
+    shell: snapshot.tools.shell ?? "",
     editorRules: snapshot.tools.editor_rules ?? [],
     openCreatedFileInEditor: snapshot.tools.open_created_file_in_editor ?? false,
     viewerMode: snapshot.viewer.default_mode,

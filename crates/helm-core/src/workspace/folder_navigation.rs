@@ -2953,6 +2953,7 @@ impl Workspace {
     }
 
     pub fn poll_folder_work(&mut self) {
+        self.poll_cmdline_refresh();
         self.poll_favorite_health();
         self.poll_identity_resolution();
         self.retire_prepared_activations();
