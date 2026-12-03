@@ -39,41 +39,88 @@ fn on_scan_volume(metadata: &helm_vfs::Metadata, check: bool, volume: Option<u64
         || matches!((volume, metadata.object_identity), (Some(expected), Some(actual)) if expected == actual.0[0])
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum BoundedSizeError {
+    Incomplete,
+    UnconfirmedVolume,
+}
+
+impl BoundedSizeError {
+    pub(crate) fn reason(&self) -> &'static str {
+        match self {
+            Self::Incomplete => "Size is pending because the scan did not finish.",
+            Self::UnconfirmedVolume => {
+                "Size unavailable: could not confirm that subfolders are on the same volume"
+            }
+        }
+    }
+}
+
 /// One-shot scan for consumers that need a size without retaining a workspace
 /// tree. Every stream entry costs one unit shared across the report. An
 /// incomplete traversal cannot supply an exact size.
 pub(crate) fn bounded_folder_bytes(
     provider: &dyn VfsProvider,
-    path: &VPath,
+    root: &VPath,
     budget: &mut usize,
     check_volume: bool,
     volume: Option<u64>,
-) -> Option<u64> {
+) -> Result<u64, BoundedSizeError> {
+    use BoundedSizeError::{Incomplete, UnconfirmedVolume};
     if *budget == 0 {
-        return None;
+        return Err(Incomplete);
     }
-    let mut pending = vec![path.clone()];
+    let volume = volume.or_else(|| {
+        check_volume
+            .then(|| native_volume(provider, root))
+            .flatten()
+    });
+    let mut pending = vec![root.clone()];
     let mut bytes = 0u64;
     while let Some(path) = pending.pop() {
-        let metadata = provider.metadata_no_follow(&path).ok()?;
-        if !metadata.is_dir() || !on_scan_volume(&metadata, check_volume, volume) {
-            return None;
+        let metadata = provider.metadata_no_follow(&path).map_err(|_| Incomplete)?;
+        if !metadata.is_dir() {
+            return Err(Incomplete);
         }
-        for entry in list_for_usage(provider, &path).ok()? {
-            *budget = budget.checked_sub(1)?;
-            let entry = entry.ok()?;
+        if check_volume && &path != root {
+            let actual = metadata
+                .object_identity
+                .map(|id| id.0[0])
+                .or_else(|| native_volume(provider, &path));
+            if !matches!((volume, actual), (Some(expected), Some(actual)) if expected == actual) {
+                return Err(UnconfirmedVolume);
+            }
+        }
+        for entry in list_for_usage(provider, &path).map_err(|_| Incomplete)? {
+            *budget = budget.checked_sub(1).ok_or(Incomplete)?;
+            let entry = entry.map_err(|_| Incomplete)?;
             match entry.metadata.file_type {
-                FileType::File => bytes = bytes.checked_add(entry.metadata.size)?,
-                FileType::Dir if on_scan_volume(&entry.metadata, check_volume, volume) => {
+                FileType::File => {
+                    bytes = bytes.checked_add(entry.metadata.size).ok_or(Incomplete)?
+                }
+                FileType::Dir => {
                     let mut child = path.clone();
                     child.push(entry.name);
                     pending.push(child);
                 }
-                FileType::Dir | FileType::Symlink { .. } => {}
+                FileType::Symlink { .. } => {}
             }
         }
     }
-    Some(bytes)
+    Ok(bytes)
+}
+
+#[cfg(unix)]
+fn native_volume(provider: &dyn VfsProvider, path: &VPath) -> Option<u64> {
+    use std::os::unix::fs::MetadataExt;
+    let path = provider.to_os_path(path).ok()?;
+    let (metadata, link) = helm_platform::fs_no_follow::metadata(&path).ok()?;
+    (!link && metadata.is_dir()).then(|| metadata.dev())
+}
+
+#[cfg(not(unix))]
+fn native_volume(_provider: &dyn VfsProvider, _path: &VPath) -> Option<u64> {
+    None
 }
 
 /// Minimum interval between non-final progress flushes (at most 4 per second).
@@ -1370,6 +1417,63 @@ mod tests {
 
     fn vp(s: &str) -> VPath {
         VPath::parse(s).expect("valid path")
+    }
+
+    #[test]
+    fn bounded_scan_counts_files_without_folder_identity() {
+        let provider = NoFolderIdentity(FakeVfs::builder().file("/data", 10).build());
+        let mut budget = 10;
+        assert_eq!(
+            bounded_folder_bytes(&provider, &vp("/"), &mut budget, true, None),
+            Ok(10)
+        );
+        assert_eq!(budget, 9);
+    }
+
+    #[test]
+    fn bounded_scan_refuses_partial_total_if_child_volume_cannot_be_confirmed() {
+        let provider = NoFolderIdentity(
+            FakeVfs::builder()
+                .file("/data", 10)
+                .dir("/child")
+                .file("/child/nested", 20)
+                .build(),
+        );
+        let error = bounded_folder_bytes(&provider, &vp("/"), &mut 10, true, None).unwrap_err();
+        assert_eq!(error, BoundedSizeError::UnconfirmedVolume);
+        assert_eq!(
+            error.reason(),
+            "Size unavailable: could not confirm that subfolders are on the same volume"
+        );
+    }
+
+    struct NoFolderIdentity(FakeVfs);
+
+    impl VfsProvider for NoFolderIdentity {
+        fn capabilities(&self) -> Capabilities {
+            self.0.capabilities()
+        }
+
+        fn list(&self, path: &VPath, options: ListOptions) -> VfsResult<ListingStream> {
+            assert_eq!(
+                path,
+                &VPath::root(),
+                "unknown child volume must not be walked"
+            );
+            let entries = self.0.list(path, options)?;
+            Ok(ListingStream::from_iter(entries.map(|entry| {
+                entry.map(|mut entry| {
+                    entry.metadata.object_identity = None;
+                    entry
+                })
+            })))
+        }
+
+        fn metadata_no_follow(&self, path: &VPath) -> VfsResult<Metadata> {
+            let mut metadata = self.0.metadata_no_follow(path)?;
+            metadata.object_identity = None;
+            Ok(metadata)
+        }
     }
 
     fn naive_recursive_sum(provider: &dyn VfsProvider, path: &VPath) -> u64 {

@@ -10,6 +10,8 @@ use super::lease::{self, Lease};
 use super::report::{self, Inspection, SIZE_BUDGET};
 use super::{folder_identity, now, ConfigChange, ManagedError, ManagedStore};
 
+pub(super) const STAGING_PREFIX: &str = ".helm-new-";
+
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub enum ActionResult {
@@ -18,6 +20,8 @@ pub enum ActionResult {
     Preview {
         path: String,
         lease: Box<serde_json::value::RawValue>,
+        #[serde(rename = "replacesInvalidLease")]
+        replaces_invalid_lease: bool,
     },
 }
 
@@ -55,9 +59,12 @@ impl ManagedStore {
                         root,
                         name,
                     } => action.create(kind, why, root.as_deref(), name.as_deref()),
-                    ManagedFolderCommand::Adopt { path, kind, why } => {
-                        action.adopt(&path, kind, why)
-                    }
+                    ManagedFolderCommand::Adopt {
+                        path,
+                        kind,
+                        why,
+                        replace,
+                    } => action.adopt(&path, kind, why, replace),
                     _ => Err(invalid(
                         &action.file,
                         "command",
@@ -74,7 +81,10 @@ impl ManagedStore {
         self.change_config(dry_run, false, |documents| {
             let config = documents.validate(&self.dir)?;
             let path = child_folder(Path::new(path), &config, &file)?;
-            documents.portable.pin.retain(|entry| entry.path != path);
+            documents
+                .portable
+                .pin
+                .retain(|entry| !report::path_matches(&path, &entry.path, true));
             if pin {
                 documents.portable.pin.push(Pin {
                     identity: folder_identity(&path),
@@ -142,10 +152,10 @@ impl FolderAction<'_> {
             let path = root.join(format!("{}-{slug}-{suffix:04x}", created.format("%Y%m%d")));
             let lease = self.build_lease(&path, None, kind.clone(), Some(why.clone()), created)?;
             if self.dry_run {
-                return self.preview(&path, &lease);
+                return self.preview(&path, &lease, false);
             }
             let staging = tempfile::Builder::new()
-                .prefix(".helm-new-")
+                .prefix(STAGING_PREFIX)
                 .tempdir_in(root)
                 .map_err(|error| ManagedError::io(root, "stage new folder", error))?;
             new_lease_file(staging.path(), &lease)?;
@@ -171,15 +181,19 @@ impl FolderAction<'_> {
         path: &str,
         kind: String,
         why: Option<String>,
+        replace: bool,
     ) -> Result<ActionResult, ManagedError> {
         self.check_kind(&kind)?;
         let path = child_folder(Path::new(path), self.config, &self.file)?;
         let lease_path = path.join(lease::FILE_NAME);
-        let previous =
-            lease::read_disk(&lease_path).map_err(|error| lease_error(&lease_path, error))?;
+        let (previous, replaces_invalid_lease) = match lease::read_disk(&lease_path) {
+            Ok(previous) => (previous, false),
+            Err(error) if replace && error.can_replace() => (None, true),
+            Err(error) => return Err(lease_read_error(&lease_path, &error)),
+        };
         let lease = self.build_lease(&path, previous, kind, why, now())?;
         if self.dry_run {
-            return self.preview(&path, &lease);
+            return self.preview(&path, &lease, replaces_invalid_lease);
         }
         new_lease_file(&path, &lease)?;
         Ok(self.inspect(&path))
@@ -217,7 +231,12 @@ impl FolderAction<'_> {
         Ok(())
     }
 
-    fn preview(&self, path: &Path, lease: &Lease) -> Result<ActionResult, ManagedError> {
+    fn preview(
+        &self,
+        path: &Path,
+        lease: &Lease,
+        replaces_invalid_lease: bool,
+    ) -> Result<ActionResult, ManagedError> {
         let lease_path = path.join(lease::FILE_NAME);
         let bytes = lease
             .encode()
@@ -227,6 +246,7 @@ impl FolderAction<'_> {
         Ok(ActionResult::Preview {
             path: path.display().to_string(),
             lease: preview,
+            replaces_invalid_lease,
         })
     }
 
@@ -259,6 +279,10 @@ fn lease_error(path: &Path, error: impl std::fmt::Display) -> ManagedError {
         error.to_string(),
         "check the lease against the helm.lease/v1 schema and try again",
     )
+}
+
+pub(super) fn lease_read_error(path: &Path, error: &lease::LeaseError) -> ManagedError {
+    invalid(path, "lease", error.to_string(), error.repair())
 }
 
 fn child_folder(path: &Path, config: &Config, file: &Path) -> Result<PathBuf, ManagedError> {

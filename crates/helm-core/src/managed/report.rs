@@ -6,6 +6,7 @@ use helm_api::{
 };
 use helm_vfs::{FileType, ListOptions, TargetKind, VPath, VfsError, VfsProvider};
 
+use super::actions::{lease_read_error, STAGING_PREFIX};
 use super::config::{canonical_folder, Config, Documents, EffectiveRoot};
 use super::lease::{self, Lease};
 
@@ -78,6 +79,14 @@ pub(super) fn scan_root(
             folder.state = ManagedLeaseState::Link;
             folder.reasons.push("Folder link was skipped.".into());
         } else {
+            if path.file_name().is_some_and(|name| {
+                name.to_str()
+                    .is_some_and(|name| name.starts_with(STAGING_PREFIX))
+            }) {
+                folder
+                    .reasons
+                    .push("Unfinished folder creation by Helm; safe to delete".into());
+            }
             let inspection = Inspection {
                 provider,
                 documents,
@@ -144,29 +153,24 @@ impl Inspection<'_> {
         }
         let same_volume = cfg!(unix) && real;
         let volume = metadata.object_identity.map(|id| id.0[0]);
-        if let Some(size) = crate::usage::scanner::bounded_folder_bytes(
+        match crate::usage::scanner::bounded_folder_bytes(
             self.provider,
             relative,
             budget,
             same_volume,
             volume,
         ) {
-            folder.size = ManagedSize::Known { bytes: size };
-        } else {
-            folder
-                .reasons
-                .push("Size is pending because the scan did not finish.".into());
+            Ok(bytes) => folder.size = ManagedSize::Known { bytes },
+            Err(error) => folder.reasons.push(error.reason().into()),
         }
 
         for pin in &self.documents.portable.pin {
-            if pin.path == path {
-                if pin.identity.is_none() || super::folder_identity(path) == pin.identity {
-                    folder.pins.push(ManagedPin::User);
-                    folder.reasons.push("Pinned in user settings.".into());
-                } else {
-                    folder
-                        .reasons
-                        .push("User pin refers to a different folder identity.".into());
+            if path_matches(path, &pin.path, real) {
+                add_user_pin(folder, pin.identity.as_deref(), || {
+                    super::folder_identity(path)
+                });
+                if folder.pins.contains(&ManagedPin::User) {
+                    break;
                 }
             }
         }
@@ -191,13 +195,15 @@ impl Inspection<'_> {
                 folder.reasons.push("Folder has no lease.".into());
                 return;
             }
-            Err(error) => Err(lease::LeaseError::Read(error.to_string())),
+            Err(error) => Err(error.into()),
         };
         let lease = match result {
             Ok(lease) => lease,
             Err(error) => {
                 folder.state = ManagedLeaseState::Invalid;
-                folder.reasons.push(error.to_string());
+                folder
+                    .reasons
+                    .push(lease_read_error(&path.join(lease::FILE_NAME), &error).to_string());
                 return;
             }
         };
@@ -231,7 +237,7 @@ impl Inspection<'_> {
             folder.state = ManagedLeaseState::Invalid;
             folder
                 .reasons
-                .push(format!("Unknown type {:?}.", lease.kind));
+                .push(format!("{} names an unknown type {:?}. Fix: run helm-cli managed config show and adopt this folder with a configured type.", lease::FILE_NAME, lease.kind));
             return;
         };
         folder.kind = Some(lease.kind);
@@ -276,9 +282,71 @@ impl Inspection<'_> {
     }
 }
 
-fn path_matches(actual: &Path, recorded: &Path, real: bool) -> bool {
+fn add_user_pin(
+    folder: &mut ManagedFolderReport,
+    expected: Option<&str>,
+    capture: impl FnOnce() -> Option<String>,
+) {
+    let reason = match expected {
+        None => "Pinned in user settings.",
+        Some(expected) => match capture() {
+            Some(actual) if actual == expected => "Pinned in user settings.",
+            Some(_) => {
+                folder
+                    .reasons
+                    .push("User pin refers to a different folder identity.".into());
+                return;
+            }
+            None => "Pinned; Helm could not check the folder identity",
+        },
+    };
+    folder.pins.push(ManagedPin::User);
+    folder.reasons.push(reason.into());
+}
+
+pub(super) fn path_matches(actual: &Path, recorded: &Path, real: bool) -> bool {
     if actual == recorded {
         return true;
     }
     real && canonical_folder(recorded, actual, "path").is_ok_and(|canonical| canonical == actual)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pin_identity_read_failure_keeps_pin_but_confirmed_replacement_drops_it() {
+        let mut report = blank(Path::new("folder"));
+        add_user_pin(&mut report, Some("stored"), || None);
+        assert_eq!(report.pins, [ManagedPin::User]);
+        assert_eq!(
+            report.reasons,
+            ["Pinned; Helm could not check the folder identity"]
+        );
+
+        let mut report = blank(Path::new("folder"));
+        add_user_pin(&mut report, Some("stored"), || Some("replacement".into()));
+        assert!(report.pins.is_empty());
+        assert_eq!(
+            report.reasons,
+            ["User pin refers to a different folder identity."]
+        );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn path_matching_resolves_existing_spelling_without_assuming_case_insensitivity() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let actual = root.join("Job");
+        std::fs::create_dir(&actual).unwrap();
+        assert!(path_matches(&actual, &root.join("./Job"), true));
+        // A differently cased path to an existing, distinct directory must
+        // never match. Some macOS filesystems make it the same directory.
+        let different = root.join("JOB");
+        if std::fs::create_dir(&different).is_ok() {
+            assert!(!path_matches(&actual, &different, true));
+        }
+    }
 }

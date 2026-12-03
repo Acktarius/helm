@@ -23,6 +23,14 @@ Helm SHALL ignore and preserve unknown fields. A newer schema version, duplicate
 - **WHEN** Helm rewrites a lease that contains an unknown field
 - **THEN** the field is still present afterwards
 
+#### Scenario: Explicitly replace an invalid lease
+
+- **WHEN** a managed folder contains an invalid or unreadable regular lease file
+- **THEN** the report names the lease file, the problem and a fix
+- **AND** adoption without `--replace` leaves the note intact
+- **AND** adoption with `--replace` writes a fresh v1 note
+- **AND** a dry run identifies the replacement and writes nothing
+
 ### Requirement: A lease is bound to its location
 
 A lease SHALL be read only in a direct child of a managed root. Reading a lease SHALL NOT follow links. When present, the recorded path SHALL match the folder's canonical path, using the filesystem's case sensitivity. A lease without a path SHALL supply classification and effective retention and SHALL be reported as unbound. Helm SHALL write the canonical path on creation and explicit adoption. Explicit adoption MAY bind an unbound or mismatched lease and SHALL preserve its unknown fields.

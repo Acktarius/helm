@@ -22,6 +22,130 @@ fn json(output: Output) -> serde_json::Value {
 }
 
 #[test]
+fn adoption_requires_explicit_replacement_of_an_invalid_note() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let config = base.join("config");
+    let root = base.join("root");
+    let folder = root.join("job");
+    std::fs::create_dir_all(&folder).unwrap();
+    json(managed(
+        &config,
+        &[
+            "config",
+            "add-root",
+            "scratch",
+            "--path",
+            root.to_str().unwrap(),
+            "--mode",
+            "observe",
+            "--json",
+        ],
+    ));
+    let note = folder.join(".helm-lease.json");
+    let invalid = br#"{"schema":"helm.lease/v2","arbitrary":1}"#;
+    std::fs::write(&note, invalid).unwrap();
+    let report = json(managed(&config, &["report", "--json"]));
+    let row = &report["roots"][0]["folders"][0];
+    assert_eq!(row["state"], "invalid");
+    let reason = row["reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|value| {
+            value
+                .as_str()
+                .filter(|reason| reason.contains("helm.lease/v2"))
+        })
+        .unwrap();
+    assert!(
+        reason.contains(".helm-lease.json") && reason.contains("--replace"),
+        "{reason}"
+    );
+    let adopt = [
+        "adopt",
+        folder.to_str().unwrap(),
+        "--kind",
+        "scratch",
+        "--json",
+    ];
+    let rejected = managed(&config, &adopt);
+    assert!(!rejected.status.success());
+    let stderr = String::from_utf8_lossy(&rejected.stderr);
+    assert!(
+        stderr.contains(".helm-lease.json") && stderr.contains("--replace"),
+        "{stderr}"
+    );
+    assert_eq!(std::fs::read(&note).unwrap(), invalid);
+    let preview = json(managed(
+        &config,
+        &[adopt.as_slice(), &["--replace", "--dry-run"]].concat(),
+    ));
+    assert_eq!(preview["replacesInvalidLease"], true);
+    assert_eq!(preview["lease"]["schema"], "helm.lease/v1");
+    assert_eq!(std::fs::read(&note).unwrap(), invalid);
+    let adopted = json(managed(
+        &config,
+        &[adopt.as_slice(), &["--replace"]].concat(),
+    ));
+    assert_eq!(adopted["state"], "bound");
+    let fresh: serde_json::Value = serde_json::from_slice(&std::fs::read(&note).unwrap()).unwrap();
+    assert_eq!(fresh["schema"], "helm.lease/v1");
+    assert!(fresh.get("arbitrary").is_none());
+}
+
+#[cfg(windows)]
+#[test]
+fn user_pin_survives_windows_case_only_rename() {
+    let temp = tempfile::tempdir().unwrap();
+    let config = temp.path().join("config");
+    let root = temp.path().join("root");
+    let old = root.join("Job");
+    let renamed = root.join("job");
+    std::fs::create_dir_all(&old).unwrap();
+    json(managed(
+        &config,
+        &[
+            "config",
+            "add-root",
+            "scratch",
+            "--path",
+            root.to_str().unwrap(),
+            "--mode",
+            "observe",
+            "--json",
+        ],
+    ));
+    json(managed(
+        &config,
+        &[
+            "adopt",
+            old.to_str().unwrap(),
+            "--kind",
+            "scratch",
+            "--json",
+        ],
+    ));
+    json(managed(&config, &["pin", old.to_str().unwrap(), "--json"]));
+    std::fs::rename(&old, &renamed).unwrap();
+    let report = json(managed(&config, &["report", "--json"]));
+    let folder = &report["roots"][0]["folders"][0];
+    assert!(folder["path"].as_str().unwrap().ends_with("job"));
+    assert_eq!(folder["state"], "bound");
+    assert_eq!(folder["pins"], serde_json::json!(["user"]));
+    assert!(folder["retainUntil"].is_null());
+    json(managed(
+        &config,
+        &["unpin", renamed.to_str().unwrap(), "--json"],
+    ));
+    let report = json(managed(&config, &["report", "--json"]));
+    assert_eq!(
+        report["roots"][0]["folders"][0]["pins"],
+        serde_json::json!([])
+    );
+}
+
+#[test]
 fn empty_config_enrolls_nothing() {
     let temp = tempfile::tempdir().unwrap();
     let config = temp.path().join("config");

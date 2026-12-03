@@ -97,6 +97,10 @@ expression: "serde_json::to_string_pretty(&json).unwrap()"
           "path": {
             "type": "string"
           },
+          "replace": {
+            "default": false,
+            "type": "boolean"
+          },
           "why": {
             "type": [
               "string",

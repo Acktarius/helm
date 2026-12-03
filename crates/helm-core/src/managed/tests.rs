@@ -87,6 +87,14 @@ fn lease_rejects_invalid_json_and_preserves_extension_data() {
     assert!(std::str::from_utf8(&reencoded)
         .unwrap()
         .contains("123456789012345678901234567890"));
+    let extreme_extension = br#"{"schema":"helm.lease/v1","kind":"tmp","producer":"runner","created":"2026-12-03T08:00:00Z","extension":[1e1000]}"#;
+    let reencoded = lease::Lease::parse(extreme_extension)
+        .unwrap()
+        .encode()
+        .unwrap();
+    assert!(std::str::from_utf8(&reencoded)
+        .unwrap()
+        .contains("[1e1000]"));
     for (key, value, reason) in [
         ("schema", json!("helm.lease/v2"), "unsupported-version"),
         ("pin", json!("yes"), "pin"),
@@ -109,7 +117,7 @@ fn lease_rejects_invalid_json_and_preserves_extension_data() {
         .contains("16 KiB"));
     for input in [
         br#"{"kind":"tmp","kind":"cache"}"#.as_slice(),
-        br#"{"future":{"id":1,"id":2}}"#,
+        br#"{"future":[{"id":1e1000,"\u0069d":2}]}"#,
     ] {
         assert!(lease::Lease::parse(input)
             .unwrap_err()
@@ -120,16 +128,45 @@ fn lease_rejects_invalid_json_and_preserves_extension_data() {
 
 #[cfg(unix)]
 #[test]
-fn lease_link_is_never_followed() {
+fn adoption_with_replace_still_refuses_lease_links() {
     let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("outside.json");
+    let base = dir.path().canonicalize().unwrap();
+    let root = base.join("root");
+    let folder = root.join("child");
+    fs::create_dir_all(&folder).unwrap();
+    let store = ManagedStore::at(base.join("config"));
+    store
+        .edit_config(
+            ManagedConfigEdit::AddRoot {
+                id: "scratch".into(),
+                mode: ManagedRootMode::Observe,
+                path: Some(root.display().to_string()),
+            },
+            false,
+        )
+        .unwrap();
+    let target = base.join("outside.json");
     fs::write(&target, b"target should never be read").unwrap();
-    let link = dir.path().join(lease::FILE_NAME);
+    let link = folder.join(lease::FILE_NAME);
     std::os::unix::fs::symlink(&target, &link).unwrap();
-    assert!(lease::read_disk(&link)
+    let error = store
+        .command(
+            ManagedFolderCommand::Adopt {
+                path: folder.display().to_string(),
+                kind: "scratch".into(),
+                why: None,
+                replace: true,
+            },
+            false,
+        )
         .unwrap_err()
-        .to_string()
-        .contains("link refused"));
+        .to_string();
+    assert!(
+        error.contains("link refused") && error.contains(".helm-lease.json"),
+        "{error}"
+    );
+    assert!(fs::symlink_metadata(link).unwrap().is_symlink());
+    assert_eq!(fs::read(target).unwrap(), b"target should never be read");
 }
 
 #[test]
@@ -169,6 +206,7 @@ fn report_classifies_fake_folders_and_counts_scan_work() {
         .dir("/c")
         .file_with_content("/c/.helm-lease.json", lease(&format!(r#","pin":true,"path":{c_path}"#)))
         .dir("/d")
+        .dir("/.helm-new-abcd12")
         .dir("/e")
         .file_with_content("/e/.helm-lease.json", lease(r#","retainUntil":"2028-01-01T00:00:00Z""#))
         .dir("/f")
@@ -190,9 +228,13 @@ fn report_classifies_fake_folders_and_counts_scan_work() {
         DateTime::from_timestamp(1_800_000_000, 0).unwrap(),
         &mut budget,
     );
-    let [a, b, c, d, e, f, g, h, i] = report.folders.as_slice() else {
-        panic!("nine folders")
+    let [staging, a, b, c, d, e, f, g, h, i] = report.folders.as_slice() else {
+        panic!("ten folders")
     };
+    assert!(staging
+        .reasons
+        .iter()
+        .any(|reason| reason == "Unfinished folder creation by Helm; safe to delete"));
     assert_eq!(budget, 0);
     assert!(matches!(a.size, ManagedSize::Known { bytes } if bytes > 0));
     assert_eq!(a.state, ManagedLeaseState::Unbound);
@@ -213,9 +255,17 @@ fn report_classifies_fake_folders_and_counts_scan_work() {
     assert!(g
         .reasons
         .iter()
-        .any(|reason| reason.contains("unsupported-version")));
+        .any(|reason| reason.contains("helm.lease/v2")
+            && reason.contains(".helm-lease.json")
+            && reason.contains("--replace")));
     assert_eq!(h.kind.as_deref(), Some("cache"));
     assert!(h.retain_until.is_none());
     assert_eq!(i.state, ManagedLeaseState::Invalid);
-    assert!(i.reasons.iter().any(|reason| reason.contains("link")));
+    assert!(i
+        .reasons
+        .iter()
+        .any(|reason| reason.contains(".helm-lease.json")
+            && reason.contains("link")
+            && reason.contains("Fix")));
+    assert!(!i.reasons.iter().any(|reason| reason.contains("--replace")));
 }

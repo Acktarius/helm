@@ -39,6 +39,8 @@ pub enum ManagedFolderCommand {
         path: String,
         kind: String,
         why: Option<String>,
+        #[serde(default)]
+        replace: bool,
     },
 }
 
@@ -132,6 +134,27 @@ pub enum ManagedPin {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adopt_replacement_defaults_to_false_and_round_trips() {
+        let legacy = r#"{"action":"adopt","path":"/managed/repro","kind":"scratch"}"#;
+        let command = serde_json::from_str::<ManagedFolderCommand>(legacy).unwrap();
+        assert!(matches!(
+            command,
+            ManagedFolderCommand::Adopt { replace: false, .. }
+        ));
+        let replacement = ManagedFolderCommand::Adopt {
+            path: "/managed/repro".into(),
+            kind: "scratch".into(),
+            why: None,
+            replace: true,
+        };
+        let encoded = serde_json::to_string(&replacement).unwrap();
+        assert_eq!(
+            serde_json::from_str::<ManagedFolderCommand>(&encoded).unwrap(),
+            replacement
+        );
+    }
 
     #[test]
     fn managed_folders_contract() {

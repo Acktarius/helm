@@ -57,6 +57,9 @@ enum ManagedAction {
         kind: String,
         #[arg(long)]
         why: Option<String>,
+        /// Replace an invalid or unreadable folder note.
+        #[arg(long)]
+        replace: bool,
         #[arg(long)]
         dry_run: bool,
     },
@@ -212,18 +215,27 @@ pub fn run(args: ManagedArgs) -> Result<(), CliError> {
             path,
             kind,
             why,
+            replace,
             dry_run,
-        } => (ManagedFolderCommand::Adopt { path, kind, why }, dry_run),
+        } => (
+            ManagedFolderCommand::Adopt {
+                path,
+                kind,
+                why,
+                replace,
+            },
+            dry_run,
+        ),
     };
     let action = store.command(command, dry_run).map_err(fail)?;
-    let value = serde_json::to_value(action).map_err(fail)?;
     if !args.json && !dry_run {
-        if let Some(path) = value.get("path").and_then(serde_json::Value::as_str) {
-            println!("{path}");
+        if let managed::ActionResult::Folder(folder) = &action {
+            println!("{}", folder.path);
             return Ok(());
         }
     }
-    print_json(Ok(value))
+    println!("{}", serde_json::to_string_pretty(&action).map_err(fail)?);
+    Ok(())
 }
 
 fn config(store: &ManagedStore, action: ConfigAction, json: bool) -> Result<(), CliError> {

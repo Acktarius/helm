@@ -96,3 +96,8 @@ result. Pass `--config-dir PATH` to use an isolated configuration.
 
 Use `managed config set policy.max_retain_days DAYS` to change the upper limit.
 Each type's keep period must fit within that limit. See [running Helm](running-helm.md#managed-folders).
+
+When a report names an invalid or unreadable folder note, preview a fresh note
+with `managed adopt PATH --kind TYPE --replace --dry-run --json`. Show the person
+the new keep period and explain that the old note's fields are discarded. After
+confirmation, run the command without `--dry-run` and check the report again.

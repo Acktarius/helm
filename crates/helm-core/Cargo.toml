@@ -28,11 +28,10 @@ thiserror = { workspace = true }
 # `crates/helm-core/src/command/meta.rs`.
 schemars = { workspace = true }
 serde = { workspace = true }
-serde_json = { workspace = true, features = ["arbitrary_precision", "raw_value"] }
+serde_json = { workspace = true, features = ["raw_value"] }
 blake3 = { workspace = true }
 rand = { workspace = true }
-# RFC 3339 lease timestamps; already in the workspace lockfile.
-chrono = { version = "0.4.45", default-features = false, features = ["std"] }
+chrono = { workspace = true }
 regex = { workspace = true }
 pulldown-cmark = { version = "0.13", default-features = false }
 csv-core = "0.1.13"

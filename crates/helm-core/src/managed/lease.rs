@@ -5,7 +5,7 @@ use std::path::Path;
 
 use chrono::{DateTime, Utc};
 use helm_platform::fs_no_follow::{self, OpenError};
-use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
+use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::value::{to_raw_value, RawValue};
 
 pub const FILE_NAME: &str = ".helm-lease.json";
@@ -22,8 +22,36 @@ pub enum LeaseError {
     Json(#[from] serde_json::Error),
     #[error("invalid lease field {0:?}: {1}")]
     Field(&'static str, &'static str),
-    #[error("{0}")]
-    Read(String),
+    #[error(transparent)]
+    Open(#[from] OpenError),
+    #[error(transparent)]
+    Read(#[from] io::Error),
+    #[error(transparent)]
+    Provider(#[from] helm_vfs::VfsError),
+}
+
+impl LeaseError {
+    pub fn can_replace(&self) -> bool {
+        !matches!(
+            self,
+            Self::Open(OpenError::Link | OpenError::Directory | OpenError::SpecialFile)
+                | Self::Provider(
+                    helm_vfs::VfsError::LinkRefused { .. }
+                        | helm_vfs::VfsError::IsADirectory { .. }
+                        | helm_vfs::VfsError::NotRegularFile { .. }
+                )
+        )
+    }
+
+    pub fn repair(&self) -> &'static str {
+        if !self.can_replace() {
+            "move the link or non-file note aside before running managed adopt"
+        } else if matches!(self, Self::Version(_)) {
+            "update Helm or run helm-cli managed adopt <path> --kind <type> --replace"
+        } else {
+            "check file access or run helm-cli managed adopt <path> --kind <type> --replace"
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -45,7 +73,7 @@ impl Lease {
         }
         // Check nested objects separately so extension values can retain
         // their original JSON, including integer and decimal precision.
-        serde_json::from_slice::<Unique>(bytes)?;
+        check_unique(serde_json::from_slice(bytes)?, 0)?;
         Self::from_fields(serde_json::from_slice(bytes)?)
     }
 
@@ -120,12 +148,10 @@ pub fn read_disk(path: &Path) -> Result<Option<Lease>, LeaseError> {
     let file = match fs_no_follow::open_regular_file(path) {
         Ok(file) => file,
         Err(OpenError::Io(error)) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(LeaseError::Read(error.to_string())),
+        Err(error) => return Err(error.into()),
     };
     let mut bytes = Vec::new();
-    file.take(MAX_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| LeaseError::Read(error.to_string()))?;
+    file.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes)?;
     Lease::parse(&bytes).map(Some)
 }
 
@@ -148,57 +174,45 @@ fn field<T: serde::de::DeserializeOwned>(
         .transpose()
 }
 
-/// Decode the entire JSON object before interpreting versioned fields so
-/// duplicate keys are detected even inside an extension we do not understand.
-struct Unique;
-
-impl<'de> Deserialize<'de> for Unique {
-    fn deserialize<D: Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
-        input.deserialize_any(UniqueVisitor)
+/// Descend only into objects and arrays. Primitive values are already valid
+/// JSON, and a raw number never needs to fit Rust's integer or float types.
+fn check_unique(raw: &RawValue, depth: usize) -> Result<(), serde_json::Error> {
+    if depth >= 128 {
+        return Err(de::Error::custom("lease JSON is nested too deeply"));
+    }
+    let mut input = serde_json::Deserializer::from_str(raw.get());
+    match raw.get().as_bytes().first() {
+        Some(b'{') => input.deserialize_map(UniqueVisitor(depth)),
+        Some(b'[') => input.deserialize_seq(UniqueVisitor(depth)),
+        _ => Ok(()),
     }
 }
 
-struct UniqueVisitor;
+struct UniqueVisitor(usize);
 
 impl<'de> Visitor<'de> for UniqueVisitor {
-    type Value = Unique;
+    type Value = ();
 
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("JSON without duplicate keys")
     }
 
-    fn visit_map<A: MapAccess<'de>>(self, mut source: A) -> Result<Unique, A::Error> {
+    fn visit_map<A: MapAccess<'de>>(self, mut source: A) -> Result<(), A::Error> {
         let mut seen = BTreeSet::new();
-        while let Some((key, Unique)) = source.next_entry::<String, Unique>()? {
+        while let Some(key) = source.next_key::<String>()? {
             if seen.contains(&key) {
                 return Err(de::Error::custom(format!("duplicate key {key:?}")));
             }
             seen.insert(key);
+            check_unique(source.next_value()?, self.0 + 1).map_err(de::Error::custom)?;
         }
-        Ok(Unique)
+        Ok(())
     }
 
-    fn visit_seq<A: SeqAccess<'de>>(self, mut source: A) -> Result<Unique, A::Error> {
-        while source.next_element::<Unique>()?.is_some() {}
-        Ok(Unique)
-    }
-
-    fn visit_bool<E: de::Error>(self, _: bool) -> Result<Unique, E> {
-        Ok(Unique)
-    }
-    fn visit_i64<E: de::Error>(self, _: i64) -> Result<Unique, E> {
-        Ok(Unique)
-    }
-    fn visit_u64<E: de::Error>(self, _: u64) -> Result<Unique, E> {
-        Ok(Unique)
-    }
-    fn visit_f64<E: de::Error>(self, _: f64) -> Result<Unique, E> {
-        Ok(Unique)
-    }
-    fn visit_str<E: de::Error>(self, _: &str) -> Result<Unique, E> {
-        Ok(Unique)
-    }
-    fn visit_unit<E: de::Error>(self) -> Result<Unique, E> {
-        Ok(Unique)
+    fn visit_seq<A: SeqAccess<'de>>(self, mut source: A) -> Result<(), A::Error> {
+        while let Some(child) = source.next_element()? {
+            check_unique(child, self.0 + 1).map_err(de::Error::custom)?;
+        }
+        Ok(())
     }
 }

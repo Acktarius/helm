@@ -844,6 +844,11 @@ folders. The report lists direct child folders. A pending size means the bounded
 scan could not finish. An unclassified folder has no lease or keep date.
 
 Use `managed adopt PATH --kind scratch` to write a folder note deliberately.
+If an existing note is invalid or unreadable, use `managed adopt PATH --kind scratch
+--replace --dry-run --json` to preview a fresh note. The preview shows
+`replacesInvalidLease: true`. Drop `--dry-run` to save it. A fresh note starts
+a new keep period and discards fields from the old note. A note that is a link
+must be moved aside before adoption.
 `managed pin PATH` keeps a folder protected and `managed unpin PATH` releases
 the user pin. A `.keep` file and a producer pin are shown separately in the
 report. This feature reports folder lifetimes and leaves cleanup to the user.
