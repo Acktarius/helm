@@ -6,6 +6,33 @@ use std::time::SystemTime;
 const LOCAL: &str = include_str!("fixtures/local.xml");
 
 #[test]
+fn svn_workspace_stderr_keeps_the_prefix_and_drains_excess_warnings() {
+    let warnings = [vec![b'a'; MAX_ERROR_BYTES], vec![b'b'; MAX_ERROR_BYTES]].concat();
+    let prefix = warnings[..MAX_ERROR_BYTES].to_vec();
+    let (send, receive) = std::sync::mpsc::channel();
+    struct ObservedReader(Cursor<Vec<u8>>, std::sync::mpsc::Sender<u64>);
+    impl Read for ObservedReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.0.read(buf)
+        }
+    }
+    impl Drop for ObservedReader {
+        fn drop(&mut self) {
+            let _ = self.1.send(self.0.position());
+        }
+    }
+    let total = warnings.len() as u64;
+    let output = read_pipe(ObservedReader(Cursor::new(warnings), send), MAX_ERROR_BYTES)
+        .unwrap()
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap()
+        .unwrap();
+    assert_eq!(output.bytes, prefix);
+    assert!(output.truncated);
+    assert_eq!(receive.recv_timeout(Duration::from_secs(5)).unwrap(), total);
+}
+
+#[test]
 fn status_preserves_local_columns_boundaries_and_path_spelling() {
     let root = Path::new("working copy");
     let parsed = parse_status(LOCAL.as_bytes(), false, root, usize::MAX).unwrap();

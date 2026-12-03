@@ -867,6 +867,26 @@ fn handle_command_core(
             workspace.jump_git_change(generation, index)?;
             Ok(None)
         }
+        Command::SetSvnEnabled { enabled } => {
+            workspace.set_svn_enabled(enabled)?;
+            Ok(None)
+        }
+        Command::OpenSvnChanges { pane } => {
+            workspace.open_svn_changes(pane)?;
+            Ok(None)
+        }
+        Command::RefreshSvnChanges => {
+            workspace.refresh_svn_changes()?;
+            Ok(None)
+        }
+        Command::CheckSvnServer => {
+            workspace.check_svn_server()?;
+            Ok(None)
+        }
+        Command::JumpSvnChange { generation, index } => {
+            workspace.jump_svn_change(generation, index)?;
+            Ok(None)
+        }
         Command::SessionFlush => {
             workspace.flush_session().map_err(CoreError::from)?;
             Ok(None)
@@ -1684,6 +1704,17 @@ fn handle_query_core(
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
             Ok(QueryResult::GitChanges(
                 workspace.git_changes_page(offset, limit),
+            ))
+        }
+        Query::SvnSettings => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            let (installed, enabled) = workspace.svn_settings();
+            Ok(QueryResult::SvnSettings { installed, enabled })
+        }
+        Query::SvnChanges { offset, limit } => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            Ok(QueryResult::SvnChanges(
+                workspace.svn_changes_page(offset, limit),
             ))
         }
         Query::Settings => {

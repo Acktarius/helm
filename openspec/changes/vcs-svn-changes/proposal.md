@@ -25,6 +25,6 @@ No SVN mutations (update, commit, revert, lock, unlock) and no remote repository
 
 - `helm-vcs` gains an SVN provider beside Git. The scan cache and paging rules follow ADR-0162; status types stay SVN-specific.
 - `helm-core` settings gain `vcs.svn`; workspace dispatch checks it before any SVN process starts.
-- `helm-api` gains additive SVN changes commands, page query and invalidation event (snapshot update).
+- `helm-api` gains additive SVN changes commands and a page query that clients poll while a scan runs, matching Git Changes (snapshot update).
 - `helm-cli`, `helm-desktop` and `helm-tui` gain the view and settings toggle.
 - Docs: running-helm and user guide.

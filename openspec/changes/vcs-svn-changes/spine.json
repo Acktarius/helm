@@ -4,8 +4,8 @@
   "rows": [
     {
       "capability": "Inspect, refresh, page and navigate SVN working-copy changes",
-      "library": "crates/helm-vcs (SVN provider and scans)",
-      "runtimeOwner": "TBD by group 2 — workspace handler that opens discovery and requests working-copy scans",
+      "library": "crates/helm-vcs/src/svn.rs, svn/status.rs and the shared Scans cache in crates/helm-vcs/src/scans.rs",
+      "runtimeOwner": "helm-core dispatch handle_command_core/handle_query_core -> Workspace::{open_svn_changes, refresh_svn_changes, svn_changes_page, jump_svn_change} in crates/helm-core/src/workspace/svn_changes.rs",
       "writes": "SVN discovery and status workers send results to the workspace-owned view and page cache.",
       "reads": "SVN changes page queries; jump resolves the native path and moves the originating pane cursor.",
       "uiConsumer": "Desktop SVN Changes view, terminal SVN Changes view, helm-cli workspace",
@@ -14,7 +14,7 @@
     {
       "capability": "Explicit SVN server check for out-of-date paths and lock owners",
       "library": "crates/helm-vcs (SVN provider)",
-      "runtimeOwner": "TBD by group 2 — workspace server-check handler",
+      "runtimeOwner": "helm-core dispatch handle_command_core -> Workspace::check_svn_server in crates/helm-core/src/workspace/svn_changes.rs",
       "writes": "Server-check worker decorates the current scan's rows with out-of-date and lock-owner fields.",
       "reads": "SVN changes page queries show server fields with their check time.",
       "uiConsumer": "Desktop, terminal and helm-cli server-check actions",
@@ -22,8 +22,8 @@
     },
     {
       "capability": "Persist and enforce the SVN integration switch",
-      "library": "crates/helm-core settings (vcs.svn)",
-      "runtimeOwner": "TBD by group 2 — workspace settings handler",
+      "library": "crates/helm-core/src/settings.rs (VcsSettings.svn)",
+      "runtimeOwner": "helm-core dispatch -> Workspace::{set_svn_enabled, svn_settings} in crates/helm-core/src/workspace/svn_changes.rs",
       "writes": "Settings store saves vcs.svn; disabling cancels workers and drops the view.",
       "reads": "Workspace checks the preference before every SVN process.",
       "uiConsumer": "Desktop and terminal settings, helm-cli workspace",

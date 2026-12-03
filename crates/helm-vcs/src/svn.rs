@@ -140,10 +140,9 @@ fn run(directory: &Path, args: &[&str], cancel: &AtomicBool) -> Result<Output, E
     check()?;
     let (mut child, group) = helm_platform::shell::spawn_background_process(&mut command)?;
     let result = (|| -> io::Result<_> {
-        let stdout = read_pipe(
-            child.stdout.take().ok_or_else(missing_pipe)?,
-            MAX_OUTPUT_BYTES,
-        )?;
+        let stdout = spawn_reader(child.stdout.take().ok_or_else(missing_pipe)?, |pipe| {
+            read_bounded(pipe, MAX_OUTPUT_BYTES)
+        })?;
         let stderr = read_pipe(
             child.stderr.take().ok_or_else(missing_pipe)?,
             MAX_ERROR_BYTES,
@@ -202,11 +201,22 @@ fn read_pipe(
     pipe: impl Read + Send + 'static,
     limit: usize,
 ) -> io::Result<Receiver<io::Result<Output>>> {
+    spawn_reader(pipe, move |mut pipe| {
+        let output = read_bounded(&mut pipe, limit)?;
+        io::copy(&mut pipe, &mut io::sink())?;
+        Ok(output)
+    })
+}
+
+fn spawn_reader<R: Read + Send + 'static>(
+    pipe: R,
+    read: impl FnOnce(R) -> io::Result<Output> + Send + 'static,
+) -> io::Result<Receiver<io::Result<Output>>> {
     let (send, receive) = std::sync::mpsc::sync_channel(1);
     std::thread::Builder::new()
         .name("helm-svn-output".into())
         .spawn(move || {
-            let _ = send.send(read_bounded(pipe, limit));
+            let _ = send.send(read(pipe));
         })?;
     Ok(receive)
 }

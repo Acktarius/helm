@@ -6,9 +6,9 @@
 
 ## 2. Workspace and API
 
-- [ ] 2.1 Test shared scans per working-copy root, paging, refresh coalescing and stale-generation rejection with a fake runner; count process launches.
-- [ ] 2.2 Add `vcs.svn` settings, gate every entry point, and discard in-flight results when disabled. Mirror Git: `Query::SvnSettings { installed, enabled }` and `Command::SetSvnEnabled { enabled }` (refused with `SVN is unavailable` when `svn` is missing), `[vcs] svn = false` in `crates/helm-core/settings.toml.example`, and `helm-cli settings` / `settings set vcs.svn <bool>` routed through that command, as `vcs.git` is.
-- [ ] 2.3 Add the additive API commands, page query and event; update snapshots.
+- [x] 2.1 Test shared scans per working-copy root, paging, refresh coalescing and stale-generation rejection with a fake runner; count process launches.
+- [x] 2.2 Add `vcs.svn` settings, gate every entry point, and discard in-flight results when disabled. Mirror Git: `Query::SvnSettings { installed, enabled }` and `Command::SetSvnEnabled { enabled }` (refused with `SVN is unavailable` when `svn` is missing), `[vcs] svn = false` in `crates/helm-core/settings.toml.example`, and `helm-cli settings` / `settings set vcs.svn <bool>` routed through that command, as `vcs.git` is.
+- [x] 2.3 Add the additive API commands and page query (polled while refreshing, as Git Changes is); update snapshots.
 
 ## 3. Frontends
 
