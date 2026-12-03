@@ -1,7 +1,7 @@
 # command-registry Specification
 
 ## Purpose
-TBD - created by archiving change phase-2a-core-ui-state. Update Purpose after archive.
+Define the stable command IDs, arguments and descriptions that the keymap, palette and API use to invoke workspace actions.
 
 ## Requirements
 
@@ -749,3 +749,23 @@ cursor entry SHALL report it as absent under the same condition.
 
 - **WHEN** a `Rescan` re-enumerates the active tab's directory and the pane's cursor path is queried
 - **THEN** it names the cursor's own entry, and `file.copy_path` resolves the same entry
+
+### Requirement: Command dock commands are registered
+The registry SHALL register, under stable ids, `cmdline.focus` (UI entry: focus
+the dock), `cmdline.recall_previous` (UI entry: focus the dock with the previous
+history line), `cmdline.history_open` (UI entry: open the history popover),
+`cmdline.insert_name`, `cmdline.insert_path` and `cmdline.insert_dir` (UI entry:
+focus the dock and insert core-produced text), `cmdline.run` (args: pane, line,
+confirm), `cmdline.run_in_terminal` (args: pane, line, confirm), `cmdline.stop`
+(args: run id), `cmdline.history_forget` (args: line) and
+`cmdline.history_clear`. Commands that need a typed line SHALL be marked as not
+runnable from the palette without arguments. UI entry commands SHALL appear in
+the palette with their bindings.
+
+#### Scenario: Palette lists the dock entry points
+- **WHEN** the registry is enumerated for the palette
+- **THEN** it contains `cmdline.focus`, `cmdline.insert_name`, `cmdline.insert_path`, `cmdline.insert_dir` and `cmdline.history_clear` with their current bindings, and `cmdline.run` is marked as needing arguments
+
+#### Scenario: Run validates its arguments
+- **WHEN** `cmdline.run` is executed with a missing line argument
+- **THEN** argument validation fails with a typed error and nothing runs

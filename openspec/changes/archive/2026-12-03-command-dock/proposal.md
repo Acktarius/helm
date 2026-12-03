@@ -91,3 +91,7 @@ dock.
 - No new third-party dependency. Process-tree stop uses bindings
   `helm-platform` already has: `windows-sys` with `Win32_System_JobObjects` on
   Windows and `libc` process groups on POSIX.
+
+## Decision record
+
+[ADR-0161. Own command runs in the workspace](../../../../docs/adr/0161-own-command-runs-in-the-workspace.md)
