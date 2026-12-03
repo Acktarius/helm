@@ -1,8 +1,8 @@
 ## 1. SVN provider
 
-- [ ] 1.1 Test and implement `svn` discovery, installed check and hidden process launch, including a missing-executable result.
-- [ ] 1.2 Test and implement bounded `status --xml` parsing: content and property columns, missing versus deleted, tree conflicts, switched, externals, local locks, non-ASCII and spaced paths, partial-coverage limits.
-- [ ] 1.3 Test and implement the explicit server check with out-of-date and lock-owner fields and a typed authentication failure.
+- [x] 1.1 Test and implement `svn` discovery, installed check and hidden process launch, including a missing-executable result.
+- [x] 1.2 Test and implement bounded `status --xml` parsing: content and property columns, missing versus deleted, tree conflicts, switched, externals, local locks, non-ASCII and spaced paths, partial-coverage limits.
+- [x] 1.3 Test and implement the explicit server check with out-of-date and lock-owner fields and a typed authentication failure.
 
 ## 2. Workspace and API
 

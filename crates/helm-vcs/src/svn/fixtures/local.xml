@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Captured with SVN 1.14.5 on Windows. Commit details were removed,
+     the local token anonymized, and the switched row marked wc-locked. -->
+<status>
+<target path=".">
+<entry path="conflict.txt">
+<wc-status item="added" props="none" copied="true" tree-conflicted="true"></wc-status>
+</entry>
+<entry path="deleted.txt">
+<wc-status item="deleted" revision="3" props="none"></wc-status>
+</entry>
+<entry path="ext folder">
+<wc-status item="external" props="none"></wc-status>
+</entry>
+<entry path="locked.txt">
+<wc-status item="normal" revision="3" props="none">
+<lock>
+<token>opaquelocktoken:local-test-token</token>
+<owner>fixture-user</owner>
+</lock>
+</wc-status>
+</entry>
+<entry path="missing.txt">
+<wc-status item="missing" revision="3" props="none"></wc-status>
+</entry>
+<entry path="property.txt">
+<wc-status item="normal" revision="3" props="modified"></wc-status>
+</entry>
+<entry path="space &amp; Café.txt">
+<wc-status item="unversioned" props="none"></wc-status>
+</entry>
+<entry path="switch">
+<wc-status item="normal" revision="3" props="none" switched="true" wc-locked="true"></wc-status>
+</entry>
+<entry path="ext folder/nested file.txt">
+<wc-status item="unversioned" props="none"></wc-status>
+</entry>
+</target>
+<changelist name="selected">
+<entry path="content.txt">
+<wc-status item="modified" revision="3" props="none"></wc-status>
+</entry>
+</changelist>
+</status>

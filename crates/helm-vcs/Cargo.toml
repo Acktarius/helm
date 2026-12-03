@@ -8,3 +8,4 @@ workspace = true
 
 [dependencies]
 helm-platform = { path = "../helm-platform" }
+quick-xml = { workspace = true }

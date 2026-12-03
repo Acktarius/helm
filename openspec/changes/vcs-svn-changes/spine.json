@@ -1,0 +1,33 @@
+{
+  "change": "vcs-svn-changes",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "Inspect, refresh, page and navigate SVN working-copy changes",
+      "library": "crates/helm-vcs (SVN provider and scans)",
+      "runtimeOwner": "TBD by group 2 — workspace handler that opens discovery and requests working-copy scans",
+      "writes": "SVN discovery and status workers send results to the workspace-owned view and page cache.",
+      "reads": "SVN changes page queries; jump resolves the native path and moves the originating pane cursor.",
+      "uiConsumer": "Desktop SVN Changes view, terminal SVN Changes view, helm-cli workspace",
+      "evidence": "TBD by task 4.1 — helm-cli integration test against a file:// repository"
+    },
+    {
+      "capability": "Explicit SVN server check for out-of-date paths and lock owners",
+      "library": "crates/helm-vcs (SVN provider)",
+      "runtimeOwner": "TBD by group 2 — workspace server-check handler",
+      "writes": "Server-check worker decorates the current scan's rows with out-of-date and lock-owner fields.",
+      "reads": "SVN changes page queries show server fields with their check time.",
+      "uiConsumer": "Desktop, terminal and helm-cli server-check actions",
+      "evidence": "TBD by task 4.1"
+    },
+    {
+      "capability": "Persist and enforce the SVN integration switch",
+      "library": "crates/helm-core settings (vcs.svn)",
+      "runtimeOwner": "TBD by group 2 — workspace settings handler",
+      "writes": "Settings store saves vcs.svn; disabling cancels workers and drops the view.",
+      "reads": "Workspace checks the preference before every SVN process.",
+      "uiConsumer": "Desktop and terminal settings, helm-cli workspace",
+      "evidence": "TBD by task 4.1"
+    }
+  ]
+}
