@@ -81,7 +81,12 @@ jobs:
             & (Join-Path $svnBin $tool) --version --quiet
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-          $svnBin >> $env:GITHUB_PATH
+          # Windows PowerShell's `>>` writes UTF-16, which GITHUB_PATH ignores.
+          $svnBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Check Subversion is on PATH
+        shell: bash
+        run: svn --version --quiet && svnadmin --version --quiet
 
       # The desktop shell's frontend. `cargo build` works without Node — a
       # build script writes a placeholder page — but that placeholder is an
