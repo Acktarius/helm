@@ -66,7 +66,7 @@ export interface PropertiesRouterDeps {
    * `folder` is passed only for a folder request: the dialog must capture that
    * folder, not the pane's chosen set.
    */
-  openFallback: (reason: string | null, folder?: FolderTarget) => void;
+  openFallback: (reason: string | null, folder?: FolderTarget) => void | Promise<void>;
   /** Show why core refused a captured folder; nothing else is opened. */
   refused?: (reason: string) => void;
 }
@@ -106,9 +106,9 @@ export function createPropertiesRouter(deps: PropertiesRouterDeps): PropertiesRo
 
   async function route(): Promise<PropertiesOutcome> {
     const gen = ++generation;
-    const fallback = (reason: string | null): PropertiesOutcome => {
+    const fallback = async (reason: string | null): Promise<PropertiesOutcome> => {
       if (gen !== generation) return "superseded";
-      deps.openFallback(reason);
+      await deps.openFallback(reason);
       return "fallback";
     };
     const source = deps.source();
@@ -132,9 +132,9 @@ export function createPropertiesRouter(deps: PropertiesRouterDeps): PropertiesRo
 
   async function routeFolder(folder: FolderTarget): Promise<PropertiesOutcome> {
     const gen = ++generation;
-    const fallback = (reason: string | null): PropertiesOutcome => {
+    const fallback = async (reason: string | null): Promise<PropertiesOutcome> => {
       if (gen !== generation) return "superseded";
-      deps.openFallback(reason, folder);
+      await deps.openFallback(reason, folder);
       return "fallback";
     };
     let decided: PropertiesRoute;
@@ -157,7 +157,7 @@ export function createPropertiesRouter(deps: PropertiesRouterDeps): PropertiesRo
   async function perform(
     gen: number,
     decided: PropertiesRoute,
-    fallback: (reason: string | null) => PropertiesOutcome,
+    fallback: (reason: string | null) => Promise<PropertiesOutcome>,
   ): Promise<PropertiesOutcome> {
     if (gen !== generation) return "superseded";
     if (decided.route !== "System") {

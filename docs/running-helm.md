@@ -3181,10 +3181,15 @@ desktop opens the matching overlay (locations for Alt+F1/F2).
 ### Desktop file context menu
 
 The packaged desktop exposes the command-registry file menu from a row
-right-click or **Shift+F10** on a focused list. A right-click routes cursor
-placement through the normal shell path before publishing the menu. Activating
-an item then uses the same command-id route as the palette and function-key bar,
-including the existing viewer overlay, rename prompt, refresh, and error paths.
+right-click or **Shift+F10** on a focused list. Right-click moves the cursor
+to the pointed row and leaves all marks alone. On a marked row, the menu
+targets all marked items. On an unmarked row, it targets that row alone.
+**Shift+F10** targets the marks when there are any, or the cursor row
+otherwise. Right-clicking `..` offers navigation and leaves the marks alone.
+
+The one-row target ends when you dismiss the menu or finish its action.
+A dialog opened from the menu keeps the row it was opened for. Subsequent
+file commands use the marks again, or the cursor row if none are marked.
 The popup is portaled outside the virtual scroller, clamped to the viewport,
 and its labels and shortcut hints refresh after an in-app keymap edit.
 
@@ -3418,7 +3423,7 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `select.range_page_up` / `.range_page_down` | `Shift+PgUp` / `Shift+PgDn` | Range by the frontend-injected viewport height; additive like Shift+Up/Down |
 | `select.range_to` | — (pointer) | `{"index":N,"additive":false}`; Shift-click replace / Ctrl+Shift-click add |
 | `select.context_prepare` | — (pointer/menu) | Capture the marked batch, or the pointed row alone when unmarked; prints `context-scope: <json>` from `helm-cli workspace exec`. Pair with `select.context_validate`. `{"folder":true}` captures the current folder instead (no index, marks untouched; the scope carries `folder`), which stays valid until the tab, path or listing changes |
-| `select.context_release` | — (menu dismissed) | `{"token":N}`; the menu closed without an action: put back the marks the matching prepare replaced (cursor stays on the row). A stale or unknown token changes nothing |
+| `select.context_release` | — (menu closed) | `{"token":N}`; end the matching menu scope after dismissal or action. Marks and cursor stay in place. A stale or unknown token changes nothing |
 | `shell.open_terminal` | `F9` | Open a platform terminal with cwd = active pane path (local OS only); override with `HELM_TERMINAL` || `file.copy` / `file.move` | `F5` / `F6` | Submit the chosen paths to the other pane, as a job. Optional `{"destination":{"pane":…,"tab":N,"path":"…","source_id":N?,"row":{"index":N,"generation":N,"entry_token":"…"?}?}}` is a captured drop target (the same shape as `ImportFiles.destination`): a real child directory row targets that child; no row, or a file or symlink row, targets that pane's folder; the `..` row, a changed tab/folder/listing, a replaced row or the active pane itself refuses with no job |
 | `file.pack` | `Alt+F5` | `{"name":"…"}`; pack chosen paths into a new archive in the other pane (`.zip` / `.tar` / `.tar.gz` / `.tgz`) |
 | `file.rename` | `Shift+F6`, `F2` (desktop; the terminal variant keeps `F2` for Jobs) | `{"name":"…","index":N?,"generation":N?,"source_id":N?,"pane":…?,"tab":N?,"entry_token":"…"?,"find_capture":…?}`; Directory row identity selects the captured native row under one validation lock. Optional `find_capture` addresses a captured fed Find hit in its own parent even after cursor movement. Omitted identity keeps historical cursor-source/active-tab-destination behavior. Desktop uses inline Directory identity; TUI dialogs supply the displayed source capture. `file.multi_rename.*` keeps its preview dialog |

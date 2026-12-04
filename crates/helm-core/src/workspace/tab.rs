@@ -4,6 +4,7 @@
 //! doing (workspace-session spec).
 
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use helm_api::{Row, WindowResult};
 use helm_vfs::VPath;
@@ -153,7 +154,6 @@ pub struct FileTab {
     keyboard_range: Option<KeyboardRangeSession>,
     /// Last context-menu scope, validated by `select.context_validate`.
     context_scope: Option<CapturedContextScope>,
-    context_token: u64,
     pub(super) quick_search: super::quick_search::QuickSearchState,
 }
 
@@ -787,7 +787,6 @@ impl FileTab {
             find_view: None,
             keyboard_range: None,
             context_scope: None,
-            context_token: 0,
             quick_search: super::quick_search::QuickSearchState::default(),
         }
     }
@@ -1486,8 +1485,7 @@ impl FileTab {
         epoch: u64,
         target: Option<EntryId>,
     ) -> &CapturedContextScope {
-        self.context_token = self.context_token.wrapping_add(1);
-        let token = self.context_token;
+        let token = next_context_token();
         self.context_scope.insert(CapturedContextScope {
             token,
             generation,
@@ -1506,8 +1504,7 @@ impl FileTab {
     /// Capture `folder` (this tab's current path) for a background menu,
     /// replacing any row scope, and return the new token.
     pub(super) fn capture_folder_context_scope(&mut self, source_id: u64, folder: VPath) -> u64 {
-        self.context_token = self.context_token.wrapping_add(1);
-        let token = self.context_token;
+        let token = next_context_token();
         self.context_scope = Some(CapturedContextScope {
             token,
             generation: self.session.generation(),
@@ -1800,6 +1797,16 @@ impl FileTab {
         };
         self.rows_within_epoch(&[id])?.into_iter().next()
     }
+}
+
+/// ponytail: one process-wide counter, so a context token names exactly one
+/// tab's scope and `select.context_release` can find that tab after a tab or
+/// pane switch. Per-workspace counter if several workspaces ever share a process
+/// and need reproducible tokens.
+static NEXT_CONTEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
+
+fn next_context_token() -> u64 {
+    NEXT_CONTEXT_TOKEN.fetch_add(1, Ordering::Relaxed)
 }
 
 #[cfg(test)]

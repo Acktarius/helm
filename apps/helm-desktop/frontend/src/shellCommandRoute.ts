@@ -6,6 +6,7 @@ import {
   type ConfirmDeleteRequest,
 } from "./keys/confirmDelete";
 import { requiresInlineRename, requiresNamePrompt } from "./keys/namePrompt";
+import type { ChosenScope } from "./generated/api";
 import { captureFolderContext, requiresHotlistPicker, showProjectPlacesFile } from "./overlays/hotlist";
 import { opensFindPanelWithoutExecute, opensProjectPickerWithoutExecute, opensQuickMenuWithoutExecute } from "./overlays/routing";
 
@@ -15,10 +16,10 @@ interface ShellConfirmDeleteGate {
 }
 
 export interface ShellCommandRouteDependencies {
-  execute: (id: string) => Promise<unknown>;
+  execute: (id: string, args?: Record<string, unknown>) => Promise<unknown>;
   activeTab: () => number | null;
   confirmDelete: ShellConfirmDeleteGate;
-  onExecuted: (id: string) => void;
+  onExecuted: (id: string) => unknown;
   onNeedsName: (id: string) => void;
   /**
    * `file.rename` — open the row's inline editor through the same single
@@ -26,7 +27,7 @@ export interface ShellCommandRouteDependencies {
    * editor is anchored to a captured row and submits `RenameArgs`, not the
    * generic `NameArgs` dialog.
    */
-  onNeedsRename: (id: string) => void;
+  onNeedsRename: (id: string) => void | Promise<void>;
   onNeedsHotlist: () => void;
   onFailed: (message: string) => void;
 }
@@ -42,14 +43,15 @@ export type ShellCommandRouteOutcome =
 /** Bind shell dependencies once; palette and discoverability chrome share this caller. */
 export function createShellCommandActivator(
   dependencies: ShellCommandRouteDependencies,
-): (id: string) => Promise<ShellCommandRouteOutcome> {
-  return (id) => routeShellCommand(id, dependencies);
+): (id: string, capture?: ChosenScope) => Promise<ShellCommandRouteOutcome> {
+  return (id, capture) => routeShellCommand(id, dependencies, capture);
 }
 
 /** Route a command id chosen by shell chrome through one tested entry point. */
 export async function routeShellCommand(
   id: string,
   dependencies: ShellCommandRouteDependencies,
+  capture?: ChosenScope,
 ): Promise<ShellCommandRouteOutcome> {
   if (requiresHotlistPicker(id)) {
     dependencies.onNeedsHotlist();
@@ -58,7 +60,7 @@ export async function routeShellCommand(
   // Rename first: it is an edit on one captured row, never a dialog. The
   // context menu, the palette and the fn-bar all reach this same branch.
   if (requiresInlineRename(id)) {
-    dependencies.onNeedsRename(id);
+    await dependencies.onNeedsRename(id);
     return { kind: "needsRename" };
   }
   if (requiresNamePrompt(id)) {
@@ -77,14 +79,17 @@ export async function routeShellCommand(
     if (id === "hotlist.project_show_file") {
       const context = await captureFolderContext();
       await showProjectPlacesFile(context.source);
-    } else await dependencies.execute(id);
-    dependencies.onExecuted(id);
+    } else if (capture != null) await dependencies.execute(id, { capture });
+    else await dependencies.execute(id);
+    await dependencies.onExecuted(id);
     return { kind: "executed" };
   } catch (err) {
     const target = confirmableDeleteCommand(id) ? confirmationRequiredTarget(err) : null;
     if (target !== null) {
       const reason = confirmationRequiredReason(err) ?? undefined;
-      dependencies.confirmDelete.request({ commandId: id, target, reason }, mark);
+      dependencies.confirmDelete.request({
+        commandId: id, target, reason, ...(capture == null ? {} : { capture }),
+      }, mark);
       return { kind: "needsConfirmation" };
     }
     dependencies.onFailed(err instanceof Error ? err.message : String(err));

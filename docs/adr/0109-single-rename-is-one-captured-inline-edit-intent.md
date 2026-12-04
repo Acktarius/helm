@@ -49,9 +49,8 @@ cell its editor.
   index is never identity evidence.
 - Reattachment after refresh is answered by a **read-only** query
   (`Query::RenameTargetValidate`). Validating "is this still the same object"
-  must not place the cursor or replace the selection, which is what
-  `select.context_prepare` does; reusing it as a probe silently destroyed
-  unrelated marks.
+  must leave the workspace as it is. `select.context_prepare` places the
+  cursor for the menu, so it is unsuitable as a validation query.
 - The desktop shell owns **one** draft per workspace, with visible
   `Resume rename` / `Discard`. Click-away, row recycling and pane/tab
   navigation suspend it; nothing commits or discards it implicitly. Only a

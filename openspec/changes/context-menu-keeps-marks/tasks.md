@@ -7,14 +7,14 @@
 
 ## 2. Headless product loop and TUI
 
-- [ ] 2.1 Update helm-cli tests that encode the old rule (`selection_context.rs`, `selection_product_loop.rs`, `pane_mouse_actions_product.rs`, others found by grep for `context_prepare`/`context_release`) and add a product-loop test: mark two files, indexed `select.context_prepare` on a third, run `file.copy`, assert the job copied only the third file and the two marks remain; then `select.context_release` and `file.copy_path` export the two marked files. Verify the affected `cargo test -p helm-cli --test …` targets pass.
-- [ ] 2.2 Check helm-tui's use of `select.context_prepare` and its tests; update any assertion of replaced marks. Verify `cargo test -p helm-tui context` passes.
+- [x] 2.1 Update helm-cli tests that encode the old rule (`selection_context.rs`, `selection_product_loop.rs`, `pane_mouse_actions_product.rs`, others found by grep for `context_prepare`/`context_release`) and add a product-loop test: mark two files, indexed `select.context_prepare` on a third, run `file.copy`, assert the job copied only the third file and the two marks remain; then `select.context_release` and `file.copy_path` export the two marked files. Verify the affected `cargo test -p helm-cli --test …` targets pass.
+- [x] 2.2 Check helm-tui's use of `select.context_prepare` and its tests; update any assertion of replaced marks. Verify `cargo test -p helm-tui context` passes.
 
 ## 3. Desktop
 
-- [ ] 3.1 Release the context scope after a routed menu action settles (as well as on dismiss) in the context-menu orchestration, and remove comments describing mark restoration. Verify with a vitest unit test that pins release after the action's route promise resolves and still releases on dismiss; `npm test` for the touched specs passes.
-- [ ] 3.2 Add the Playwright scenario "Right-click on an unmarked row leaves marks alone" to the real-webview context-menu spec (mark two fixture rows, right-click a third, run a row action, assert effect on the third only and marks still rendered). Verify it type-checks and lints in `apps/helm-desktop/frontend`; record that the WebKitGTK suite runs on Linux CI.
-- [ ] 3.3 Update user docs that describe the right-click rule (`docs/running-helm.md` and any desktop doc found by grep). Verify the docs state the Total Commander rule and no doc still says right-click replaces marks.
+- [x] 3.1 Release the context scope after a routed menu action settles (as well as on dismiss) in the context-menu orchestration, and remove comments describing mark restoration. Verify with a vitest unit test that pins release after the action's route promise resolves and still releases on dismiss; `npm test` for the touched specs passes.
+- [x] 3.2 Add the Playwright scenario "Right-click on an unmarked row leaves marks alone" to the real-webview context-menu spec (mark two fixture rows, right-click a third, run a row action, assert effect on the third only and marks still rendered). Verify it type-checks and lints in `apps/helm-desktop/frontend`; record that the WebKitGTK suite runs on Linux CI.
+- [x] 3.3 Update user docs that describe the right-click rule (`docs/running-helm.md` and any desktop doc found by grep). Verify the docs state the Total Commander rule and no doc still says right-click replaces marks.
 
 ## 4. Product-loop acceptance
 

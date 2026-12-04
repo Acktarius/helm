@@ -29,7 +29,7 @@ import type { DropTargetFeedback } from "./panel/dropTargetFeedback";
  */
 import { render } from "solid-js/web";
 import { createStore } from "solid-js/store";
-import { createEffect, createMemo, createResource, createSignal, ErrorBoundary, For, Match, onCleanup, onMount, Show, Switch } from "solid-js";
+import { createEffect, createMemo, createResource, createRoot, createSignal, ErrorBoundary, For, Match, onCleanup, onMount, Show, Switch } from "solid-js";
 
 import { hydratePaneCapacity, query, queueStatus, refreshPaneCapacity, CoreError } from "./api";
 import { coreCommands, dispatch, execute } from "./coreCommandGateway";
@@ -1096,6 +1096,7 @@ function App(props: AppProps) {
   // `file.rename` never lands here — its name comes from the row's inline
   // editor (`paneRenameDraft.ts`), reached through `onNeedsRename` below.
   const [namePromptId, setNamePromptId] = createSignal<string | null>(null);
+  let contextPackPrompt: { intent: ContextMenuIntent; finish: () => void } | undefined;
   const [createOpenInEditorDefault, setCreateOpenInEditorDefault] = createSignal(false);
   let lastSeenEditorNoticeSeq = 0;
   createEffect(() => {
@@ -1538,6 +1539,17 @@ function App(props: AppProps) {
   // The folder a background menu's Properties fell back for; null means the
   // dialog captures the pane's chosen set as before.
   const [fileToolFolder, setFileToolFolder] = createSignal<FolderTarget | null>(null);
+  let fileToolCaptureQueued: (() => void) | undefined;
+
+  function openFileTool(purpose: FileToolPurpose, reason: string | null, folder?: FolderTarget) {
+    setFileToolFolder(folder ?? null);
+    setFileToolReason(reason);
+    if (fileToolPurpose() != null) return;
+    return new Promise<void>((resolve) => {
+      fileToolCaptureQueued = resolve;
+      setFileToolPurpose(purpose);
+    });
+  }
   // `file.properties` goes through the core route decision, never straight to
   // a dialog: the OS dialog when every chosen entry has an OS path and the
   // route is reachable, Helm's own with the stated reason otherwise.
@@ -1545,11 +1557,7 @@ function App(props: AppProps) {
     query,
     handOff: showSystemProperties,
     source: () => renderedFileSource(resolveActiveSide()),
-    openFallback: (reason, folder) => {
-      setFileToolFolder(folder ?? null);
-      setFileToolReason(reason);
-      setFileToolPurpose("Properties");
-    },
+    openFallback: (reason, folder) => openFileTool("Properties", reason, folder),
     refused: setMessage,
   });
   // Ctrl+Q quick-view (first-class-file-preview): enablement is CORE
@@ -3439,9 +3447,17 @@ function App(props: AppProps) {
    * active pane's rendered cursor row and folder, and shows the other pane's
    * folder — where core's `file.pack` writes the archive.
    */
-  async function openArgumentPrompt(id: string) {
+  async function openArgumentPrompt(id: string, contextIntent?: ContextMenuIntent) {
     const kind = argumentPromptKind(id);
-    if (kind === "pack") setPackPromptDefaults(await packPromptDefaultsNow());
+    if (kind === "pack") {
+      setPackPromptDefaults(await packPromptDefaultsNow());
+      if (contextIntent != null) {
+        return new Promise<void>((finish) => {
+          contextPackPrompt = { intent: contextIntent, finish };
+          setNamePromptId(id);
+        });
+      }
+    }
     if (kind === "attributes") {
       const defaults = await attributesPromptDefaultsNow();
       if (defaults == null) return;
@@ -3569,6 +3585,8 @@ function App(props: AppProps) {
       return;
     }
     if ("pattern" in args) recordPattern(args.pattern);
+    const pack = commandId === "file.pack" ? contextPackPrompt : undefined;
+    if (pack != null) contextPackPrompt = undefined;
     setNamePromptId(null);
     // A prompt opened from a folder menu creates in that captured folder only.
     const folderPrompt = folderNamePrompt;
@@ -3577,11 +3595,29 @@ function App(props: AppProps) {
       return;
     }
     try {
-      await execute(commandId, args);
+      if (pack == null) {
+        await execute(commandId, args);
+      } else {
+        const scope = pack.intent.scope;
+        if (scope == null || !contextMenuIdentityIsCurrent(pack.intent)) {
+          setMessage("The Pack target changed. Open the menu on the file again.");
+          return;
+        }
+        await coreCommands.executeContextPack(scope.token, args);
+      }
       handleExecutedCommand(commandId);
     } catch (err) {
       setMessage(err instanceof Error ? err.message : String(err));
+    } finally {
+      pack?.finish();
     }
+  }
+
+  function cancelPackPrompt() {
+    const pack = contextPackPrompt;
+    contextPackPrompt = undefined;
+    setNamePromptId(null);
+    pack?.finish();
   }
 
   async function submitStructuredCommand(commandId: string, args: object) {
@@ -4575,6 +4611,7 @@ function App(props: AppProps) {
   }
 
   function openShellOverlayFor(id: string, pane?: ExecutedPane, pickerArgs?: HotlistGoArgs, comparisonArgs?: Record<string, unknown>) {
+    let fileToolOpening: Promise<unknown> | undefined;
     routeExecutedShellOverlay(id, (target) => {
       if (target === "palette") { setPaletteQuery(""); setPaletteOpen(true); }
       else if (target === "history") setHistoryOpen(true);
@@ -4599,12 +4636,10 @@ function App(props: AppProps) {
       else if (target === "find") setFindOpen(true);
       else if (target === "multi-rename") setMultiRenameOpen(true);
       else if (target === "connections") setConnectionsOpen(true);
-      else if (target === "file-properties") void propertiesRouter.route();
-      else if (target === "open-with") {
-        setFileToolReason(null);
-        setFileToolPurpose("OpenWith");
-      }
+      else if (target === "file-properties") fileToolOpening = propertiesRouter.route();
+      else if (target === "open-with") fileToolOpening = openFileTool("OpenWith", null);
     });
+    return fileToolOpening;
   }
 
   function adoptFavoriteRelocation(handoff: FavoriteRelocationHandoff) {
@@ -4888,7 +4923,7 @@ function App(props: AppProps) {
     }
     // Picker-only Go invocations were intercepted before Execute. A completed
     // targeted Go is navigation and must not reopen the picker afterward.
-    if (id !== "hotlist.go") openShellOverlayFor(id, pane);
+    if (id !== "hotlist.go") return openShellOverlayFor(id, pane);
   }
 
   /**
@@ -4900,7 +4935,7 @@ function App(props: AppProps) {
    */
   const routeShellActivation = createShellCommandActivator({
     // A palette or chrome pick of a place command shows its outcome like the picker does.
-    execute: async id => { const result = await execute(id); void placeFeedback.fromResult(result); return result; },
+    execute: async (id, args) => { const result = await execute(id, args); void placeFeedback.fromResult(result); return result; },
     activeTab: activeTabId,
     confirmDelete: confirmDeleteGate,
     onExecuted: handleExecutedCommand,
@@ -4931,10 +4966,21 @@ function App(props: AppProps) {
     onDriveMenuFailed: setMessage,
   });
 
-  async function activateShellCommand(id: string) {
+  async function activateShellCommand(id: string, contextIntent?: ContextMenuIntent) {
     setMessage(null);
     if (isDockEntry(id)) { await activateDockEntry(id); return; }
     if (await captureShellAction()(id)) return;
+    if (contextIntent != null && id === "file.pack") {
+      // Pack resolves its inputs at submission. Keep the scope while the prompt owns it.
+      await openArgumentPrompt(id, contextIntent);
+      return;
+    }
+    if (contextIntent != null && id === "file.trash") {
+      const result = await coreCommands.capture(() => query("ChosenScope"));
+      if (!("ChosenScope" in result)) throw new Error("Unable to capture the delete target.");
+      await routeShellActivation(id, result.ChosenScope);
+      return;
+    }
     await activateAtResolvedPane(id);
   }
 
@@ -4974,7 +5020,7 @@ function App(props: AppProps) {
     origin: HTMLElement;
   } | null>(null);
   function openTabContextMenu(tab: TabSnapshot, anchor: { x: number; y: number }, origin: HTMLElement) {
-    setContextMenuIntent(null);
+    dismissOpenContextMenu();
     setFolderMenuIntent(null);
     const ws = workspace();
     const pane = ws == null ? undefined : [ws.left, ws.right].find((column) => column.tabs.some((t) => t.tab === tab.tab));
@@ -5146,12 +5192,17 @@ function App(props: AppProps) {
   // native contextmenu event), and two concurrent inactive-pane opens each
   // toggled `panel.switch` (UX-15b).
   const openContextMenu = serializeContextMenuOpens(openContextMenuNow);
-  // Esc / click-away releases the captured scope so core restores the marks
-  // prepare replaced with the right-clicked row (UX-15c).
+  // Ending the row target changes neither the rendered marks nor the cursor.
   const contextMenuDismissal = createContextMenuDismissal(async (token) => {
     await execute("select.context_release", { token });
-    handleExecutedCommand("select.context_release");
   });
+
+  function dismissOpenContextMenu() {
+    const intent = contextMenuIntent();
+    if (intent == null) return;
+    setContextMenuIntent(null);
+    contextMenuDismissal.dismissed(intent);
+  }
 
   async function openContextMenuNow(intent: ContextMenuIntent) {
     setFolderMenuIntent(null);
@@ -5185,7 +5236,8 @@ function App(props: AppProps) {
   createEffect(() => {
     const intent = contextMenuIntent();
     if (intent != null && !contextMenuIdentityIsCurrent(intent)) {
-      setContextMenuIntent(null);
+      // Unmount skips onDismiss; release here so the row target cannot stay behind.
+      dismissOpenContextMenu();
     }
   });
 
@@ -5206,7 +5258,7 @@ function App(props: AppProps) {
     // A background right-click leaves the edited row: park a pending inline
     // rename with its text before anything else runs. Never commit it.
     suspendRename("left-the-row");
-    setContextMenuIntent(null);
+    dismissOpenContextMenu();
     setFolderMenuIntent(null);
     try {
       if (intent.side !== resolveActiveSide()) {
@@ -5301,23 +5353,32 @@ function App(props: AppProps) {
   async function activateOpenContextMenu(id: string): Promise<boolean> {
     const intent = contextMenuIntent();
     if (intent == null) return false;
-    // Resolve the invoked row BEFORE routing. The menu-open path already
-    // places the cursor on the pointed row (the `desktop-shell` requirement:
-    // publish cursor placement before the menu), so this is defence in depth —
-    // it pins the editor to the exact row the menu was invoked on rather than
-    // to whatever the cursor resolves to by the time the command routes.
-    if (requiresInlineRename(id)) {
-      renameTargetToOpen = resolveRenameTarget(intent.side, intent.tab, intent.index);
-    }
-    return activateContextMenuCommand(intent, id, {
-      close: () => setContextMenuIntent(null),
+    return contextMenuDismissal.activate(intent, () => activateContextMenuCommand(intent, id, {
+      close: () => {
+        if (contextMenuIntent() === intent) setContextMenuIntent(null);
+      },
       isCurrent: contextMenuIdentityIsCurrent,
       validate: validateContextMenuScope,
       route: async (id) => {
+        if (requiresInlineRename(id)) {
+          renameTargetToOpen = resolveRenameTarget(intent.side, intent.tab, intent.index);
+        }
         if (await captureClipboardAction(intent.source ?? null)(id)) return;
-        await activateShellCommand(id);
+        await activateShellCommand(id, intent);
+        if (id === "file.copy" || id === "file.move") {
+          // Transfer validation still compares the live choice with its draft.
+          const owner = coreCommands.transfers.state()?.owner;
+          if (owner == null) return;
+          await new Promise<void>((resolve) => createRoot((dispose) => {
+            createEffect(() => {
+              if (coreCommands.transfers.state()?.owner === owner) return;
+              dispose();
+              resolve();
+            });
+          }));
+        }
       },
-    });
+    }));
   }
 
   async function runContextMenuAutorun(): Promise<void> {
@@ -6198,7 +6259,7 @@ function App(props: AppProps) {
                 initialName={packPromptDefaults().name}
                 destination={packPromptDefaults().destination}
                 onConfirm={(name) => void submitNamedCommand(id(), name)}
-                onCancel={() => setNamePromptId(null)}
+                onCancel={cancelPackPrompt}
               />
             </Match>
             <Match when={argumentPromptKind(id()) === "pattern"}>
@@ -6470,6 +6531,11 @@ function App(props: AppProps) {
             reason={fileToolReason()}
             source={() => renderedFileSource(resolveActiveSide())}
             folder={() => fileToolFolder()}
+            onCaptureQueued={() => {
+              const finish = fileToolCaptureQueued;
+              fileToolCaptureQueued = undefined;
+              finish?.();
+            }}
             onClose={() => closeFileToolOverlay()}
           />
         )}
@@ -6751,11 +6817,9 @@ function App(props: AppProps) {
                   : projectContextMenu(fnBarCommands() ?? [])
             }
             onActivate={(id) => {
-              // The former close-only wiring was
-              // onActivate={() => setContextMenuIntent(null)}; keep close first,
-              // then route the selected id through the shared command entry.
-              contextMenuDismissal.activated(intent);
-              void activateOpenContextMenu(id);
+              void activateOpenContextMenu(id).catch((err) => {
+                setMessage(err instanceof Error ? err.message : String(err));
+              });
             }}
             onDismiss={() => {
               setContextMenuIntent(null);

@@ -20,14 +20,9 @@
  *
  * # Why acceptance re-issues the same command id
  *
- * `DeletePermanentArgs` carries `confirmed` and nothing else, and denies
- * unknown fields — confirmation is deliberately not a target list, so a
- * confirmed re-dispatch deletes whatever core resolves *at that moment*
- * (`chosen_paths()`: the selection, or the cursor when nothing is selected).
- * The shell cannot pin the targets on the wire, and it cannot honestly
- * re-derive them either — a selection can extend past any listing window the
- * shell has read, so a shell-side comparison could agree while the real chosen
- * set differed.
+ * The row menu attaches a core capture to both attempts. Chords still pass
+ * only `confirmed` on acceptance and rely on the witnesses below to refuse
+ * when the chosen set may have changed.
  *
  * # What is actually guarded, and what is not
  *
@@ -85,7 +80,7 @@
  * set — a subset of what was named, never a substitute.
  */
 import { displayPathText } from "../nativePath";
-import type { ApiError } from "../generated/api";
+import type { ApiError, ChosenScope } from "../generated/api";
 
 /** An open prompt: the command core refused, and what it named. */
 export interface ConfirmDeleteRequest {
@@ -107,6 +102,7 @@ export interface ConfirmDeleteRequest {
    * rather than a placeholder that would be a false claim of its own.
    */
   reason?: string;
+  capture?: ChosenScope;
 }
 
 /**
@@ -493,7 +489,8 @@ export class ConfirmDeleteGate {
     this.#close();
     this.callbacks.onError(null);
     try {
-      await this.execute(commandId, confirmedDeleteArgs());
+      const args = confirmedDeleteArgs();
+      await this.execute(commandId, request.capture == null ? args : { ...args, capture: request.capture });
       this.callbacks.onDeleted(commandId);
     } catch (err) {
       this.callbacks.onError(err instanceof Error ? err.message : String(err));

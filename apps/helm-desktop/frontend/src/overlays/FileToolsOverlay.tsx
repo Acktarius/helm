@@ -41,6 +41,8 @@ export interface FileToolsOverlayProps {
   source: () => FileSource | null;
   /** A background menu's captured folder; Properties then targets only it. */
   folder?: () => FolderTarget | null;
+  /** Called after the controller queues its core capture. */
+  onCaptureQueued?: () => void;
   onClose: () => void;
   /** Injected controller (tests / parent). When omitted, builds via factory. */
   controller?: FileToolController;
@@ -93,6 +95,7 @@ export function FileToolsOverlay(props: FileToolsOverlayProps) {
   onMount(() => {
     dialogRef?.showModal();
     void run(() => controller.open(props.purpose));
+    props.onCaptureQueued?.();
     if (props.purpose === "OpenWith") {
       void loadEditorDiagnostics()
         .then((diag) => setDetectedEditors(diag.detected))

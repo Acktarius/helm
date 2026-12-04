@@ -1,0 +1,15 @@
+{
+  "change": "context-menu-keeps-marks",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "selection-model: Context selection matches the pointed target; frontend-api: Row context / Context release",
+      "library": "crates/helm-core/src/workspace/selection.rs (prepare/release), tab.rs (CapturedContextScope + action selection), commands.rs (chosen_paths, capture_chosen_scope, chosen_paths_captured), interchange.rs (export)",
+      "runtimeOwner": "Registry handlers select.context_prepare / select.context_release (workspace/commands.rs) dispatched by helm-cli exec, helm-desktop context-menu orchestration and helm-tui",
+      "writes": "Tab context scope (row target); file jobs and clipboard exports aimed at the chosen set; marks left unchanged",
+      "reads": "Tab selection, cursor, listing session identity",
+      "uiConsumer": "helm-desktop context menu (apps/helm-desktop/frontend/src/context-menu, main.tsx openContextMenuNow/activateOpenContextMenu)",
+      "evidence": "apps/helm-cli/tests/selection_context.rs product-loop test via forge e2e run; Windows CDP drive openspec/changes/context-menu-keeps-marks/acceptance/right-click-keeps-marks.mjs"
+    }
+  ]
+}

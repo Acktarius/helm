@@ -146,6 +146,14 @@ export class CoreCommandGateway {
     } }));
   }
 
+  /** Pack resolves its inputs at submission. Validate and submit in one queue turn. */
+  executeContextPack(token: number, args: Record<string, unknown>): Promise<QueryResult | null> {
+    return trackStarting("file.pack", this.#enqueue(async raw => {
+      await raw({ Execute: { id: "select.context_validate", args: { token } } });
+      return raw({ Execute: { id: "file.pack", args } });
+    }));
+  }
+
   /** Observe the invoking pane and dispatch the original binding in one queue turn.
    * Core still captures omitted context itself. This observation is UI-only;
    * it never rewrites binding arguments or reconstructs a relocation offer. */

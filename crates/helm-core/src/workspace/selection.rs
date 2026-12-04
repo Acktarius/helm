@@ -504,17 +504,26 @@ impl Workspace {
         Ok(identity)
     }
 
-    /// `select.context_release`: end the current menu scope if its token
-    /// still validates. The marks and cursor stay in place.
+    /// `select.context_release`: end the menu scope that holds `token`, on
+    /// whichever tab holds it — a pane or tab switch while a dialog held the
+    /// scope must not leave its row target behind. The active tab, marks and
+    /// cursor stay in place. An unknown token changes nothing.
     pub fn release_context_scope(&mut self, token: u64) -> Result<()> {
-        if self.validate_context_scope(token).is_err() {
-            return Ok(());
+        for side in [helm_api::PaneSide::Left, helm_api::PaneSide::Right] {
+            let column = self.column_mut(side);
+            for index in 0..column.tabs().len() {
+                let Some(Ok(file)) = column.tab_mut(index).map(|tab| tab.file_mut()) else {
+                    continue;
+                };
+                if file
+                    .context_scope()
+                    .is_some_and(|scope| scope.token == token)
+                {
+                    file.clear_context_scope();
+                    return Ok(());
+                }
+            }
         }
-        let side = self.active_side();
-        self.column_mut(side)
-            .active_mut()
-            .file_mut()?
-            .clear_context_scope();
         Ok(())
     }
 
@@ -1329,6 +1338,21 @@ mod tests {
             ws.chosen_paths().expect("chosen paths"),
             [vp("/a/hidden.log"), vp("/a/marked.txt")]
         );
+    }
+
+    #[test]
+    fn context_release_after_a_pane_switch_ends_the_row_target_on_its_own_tab() {
+        let mut ws = context_workspace();
+        let index = context_index(&ws, "target.txt");
+        let scope = prepare_context(&mut ws, Some(index));
+        ws.set_active_side(PaneSide::Right);
+
+        ws.release_context_scope(scope.token).expect("release");
+
+        assert_eq!(ws.active_side(), PaneSide::Right);
+        let left = ws.column(PaneSide::Left).active().file().expect("file tab");
+        assert!(left.context_scope().is_none());
+        assert!(left.live_context_target().is_none());
     }
 
     #[test]

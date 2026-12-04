@@ -156,22 +156,25 @@ export function serializeContextMenuOpens(
   };
 }
 
-/**
- * Tell a dismissal from an action (UX-15c). A menu that closes without an
- * action releases its captured scope, so core puts back the marks the
- * prepare replaced with the right-clicked row; an activated menu keeps them,
- * because its action ran on that scope.
- */
+/** Keep the row target live until its action settles, or release it on dismissal. */
 export function createContextMenuDismissal(release: (token: number) => Promise<unknown>) {
-  const activated = new WeakSet<ContextMenuIntent>();
+  const handled = new WeakSet<ContextMenuIntent>();
   return {
-    activated(intent: ContextMenuIntent): void {
-      activated.add(intent);
+    async activate(intent: ContextMenuIntent, action: () => Promise<boolean>): Promise<boolean> {
+      if (handled.has(intent)) return false;
+      handled.add(intent);
+      try {
+        return await action();
+      } finally {
+        if (intent.scope != null) {
+          await release(intent.scope.token).catch(() => undefined);
+        }
+      }
     },
     /** True when a release was sent. */
     dismissed(intent: ContextMenuIntent): boolean {
-      if (activated.has(intent) || intent.scope == null) return false;
-      activated.add(intent);
+      if (handled.has(intent) || intent.scope == null) return false;
+      handled.add(intent);
       void release(intent.scope.token).catch(() => undefined);
       return true;
     },

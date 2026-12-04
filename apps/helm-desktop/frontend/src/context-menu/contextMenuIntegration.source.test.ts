@@ -29,7 +29,14 @@ describe("context menu integration source contract", () => {
     expect(component).toContain("CONTEXT_MENU_TEST_ID");
     expect(component).toContain("entry.testId");
     expect(component).not.toMatch(/from "\.\.\/(?:api|coreCommandGateway|coreCommandBridge)"/);
-    expect(shell).toContain("onActivate={() => setContextMenuIntent(null)}");
+    expect(shell).toContain("void activateOpenContextMenu(id)");
+  });
+
+  it("releases the row scope when a pane or tab change closes the menu", () => {
+    const effect = shell.slice(
+      shell.indexOf("if (intent != null && !contextMenuIdentityIsCurrent(intent))"),
+    );
+    expect(effect.slice(0, effect.indexOf("}"))).toContain("dismissOpenContextMenu()");
   });
 
   it("styles the portal with existing tokens and no row motion", () => {
