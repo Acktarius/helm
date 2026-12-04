@@ -82,6 +82,7 @@ it("adds an SVN card with the TortoiseSVN hint only when the SVN slot is filled"
   dispose?.();
   const host = mount({ git: { installed: true, enabled: false }, svn: { installed: false, enabled: false } });
   expect(q(host, "vcs-svn-missing")?.textContent).toBe("Not installed");
+  expect(q(host, "vcs-svn")).toBeNull();
   expect(host.textContent).toContain("TortoiseSVN");
   expect(host.textContent).not.toContain("No version control tools were found");
 });
@@ -93,4 +94,42 @@ it("search finds Git by its common names, and the card hands focus to the switch
   const host = mount({ git: { installed: true, enabled: true } });
   host.querySelector<HTMLElement>('[data-setting-id="vcs.git"]')!.focus();
   expect(document.activeElement).toBe(q(host, "vcs-git"));
+});
+
+it.each([false, true])("writes a change from SVN enabled=%s through the save tracker", async enabled => {
+  const onSvnChange = vi.fn(async () => {});
+  const tracked = vi.fn();
+  const host = mount({
+    svn: { installed: true, enabled },
+    onSvnChange,
+    trackWrite: write => { tracked(); return write; },
+  });
+  const input = q(host, "vcs-svn") as HTMLInputElement;
+  expect(input.checked).toBe(enabled);
+  input.click();
+  await settle();
+  expect(onSvnChange).toHaveBeenCalledWith(!enabled);
+  expect(tracked).toHaveBeenCalledTimes(1);
+});
+
+it("rolls back SVN when the write fails and points to the command-line tools", async () => {
+  const host = mount({
+    svn: { installed: true, enabled: false },
+    onSvnChange: async () => { throw new Error("SVN is unavailable"); },
+  });
+  const input = q(host, "vcs-svn") as HTMLInputElement;
+  input.click();
+  await settle();
+  expect(input.checked).toBe(false);
+  expect(input.getAttribute("aria-disabled")).toBeNull();
+  expect(q(host, "vcs-svn-error")?.textContent).toMatch(/SVN is unavailable.*TortoiseSVN/);
+});
+
+it("finds SVN by name and working-copy terms and focuses its switch", () => {
+  for (const text of ["svn", "subversion", "tortoise", "tortoisesvn", "vcs.svn", "working copy"]) {
+    expect(searchSettings(text).map(entry => entry.id)).toContain("vcs.svn");
+  }
+  const host = mount({ svn: { installed: true, enabled: true } });
+  host.querySelector<HTMLElement>('[data-setting-id="vcs.svn"]')!.focus();
+  expect(document.activeElement).toBe(q(host, "vcs-svn"));
 });

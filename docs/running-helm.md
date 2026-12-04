@@ -609,6 +609,7 @@ executable path/name and is not shell-parsed,
 | `navigation.suggest_removable_folders` | `true` \| `false` | `false` | Offer suggestions for folders on removable volumes. Read from memory on each visit |
 | `navigation.suggestion_exclusions` | JSON array of patterns, at most 64, each at most 512 UTF-8 bytes | `[]` | Skip and purge matching learned folders and their descendants. `helm-cli settings set` takes the list as a JSON array, for example `["/secret/**","**/tmp"]`; see [pattern syntax](user-guide.md#suggested-folders) |
 | `vcs.git` | `true` \| `false` | `false` | Allow Helm to run Git for [Git Changes](#git-changes). `true` is refused with `Git is unavailable` when no `git` executable is on `PATH`; `false` always succeeds and discards in-flight scans |
+| `vcs.svn` | `true` \| `false` | `false` | Allow Helm to run SVN for [SVN Changes](#svn-changes). Enabling requires `svn` on `PATH`. Disabling cancels in-flight scans and server checks and discards their results |
 
 ```bash
 helm-cli settings --store /tmp/demo-settings.toml set ui.pane_split_percent 63
@@ -4267,3 +4268,79 @@ command "RefreshGitChanges"
 A ready page reports its generation. Jump with
 `command {"JumpGitChange":{"generation":1,"index":0}}`, using the actual
 generation and absolute row index from your page.
+
+## SVN Changes
+
+Turn on **SVN integration** in desktop Settings → **Version control**, or press
+`Alt+G` in TUI Settings. The switch starts off and is independent of Git. If Helm
+cannot find `svn` on `PATH`, the card shows **Not installed** and explains how
+to install the command-line tools.
+
+With SVN integration enabled, choose **Tools → Version control → SVN Changes**
+from the desktop toolbar or press `Alt+G` in the terminal workspace. The view
+covers the entire working copy, even when you open it from a nested folder.
+It shows the working-copy root, repository URL, and revision range.
+
+| Marker | Meaning |
+| --- | --- |
+| Content | File or directory status. `M` modified, `A` added, `D` scheduled for deletion, `R` replaced, `C` conflicted, `!` missing or incomplete, `?` unversioned, `~` obstructed, `I` ignored. A blank means no change. |
+| Properties | SVN property status. `M` here with no content marker means only the properties changed. |
+| `X` | External boundary. A change inside an external shows that external's working-copy root. |
+| `K` | The working copy has a local lock token. |
+| `tree conflict` | A conflict involving a file or directory addition, deletion, or move. |
+| `switched` | The path uses a different repository URL from the one inherited from its parent. |
+| `*` | The path is out of date at the time of the server check. |
+| **Lock owner** | The lock owner SVN reported at the time of the server check. |
+
+Opening the view and choosing **Refresh** (`R` in the TUI) scan the working
+copy offline. Choose **Check server** (`C` in the TUI) to fetch current lock
+owners and out-of-date status. Paths with no local change also appear if they
+are out of date or locked on the server. Their Content and Properties columns
+are blank, with a `*` marker for out-of-date paths and a **Lock owner** label
+for locked paths. If a later check fails, the view keeps the last successful
+result and its time until you refresh locally or check successfully again. Helm reports
+authentication failures without prompting and never stores SVN credentials.
+Activate an existing file to reveal it in the pane that opened the view
+(`Enter` in either view). On desktop, `↑`/`↓`, `Home` and `End` move the
+highlight, `PageUp`/`PageDown` change page, `Ctrl+R` refreshes and `Esc` closes.
+Hover a status marker to read its meaning.
+
+**Partial coverage** means SVN Changes could report only part of the scan or
+check. **Unavailable** can mean that the selected folder is outside an SVN
+working copy, or that Helm cannot find `svn` on PATH. On Windows, select
+**command line client tools** in TortoiseSVN setup to install it.
+
+### For agents: enable and read SVN Changes
+
+The CLI, desktop and TUI write `[vcs] svn` through the guarded
+`SetSvnEnabled` command.
+
+| Goal | Command or control |
+| --- | --- |
+| Check the current value | `helm-cli settings` → `vcs.svn=true\|false` |
+| Enable or disable | `helm-cli settings set vcs.svn true` or `helm-cli settings set vcs.svn false`. Enabling is refused with `SVN is unavailable` when `svn` is missing |
+| Check installed and enabled together | Workspace directive `query-api "SvnSettings"` → `{"installed":…,"enabled":…}` |
+| Include server-only paths | Run `command "CheckSvnServer"` after the local scan. Ready pages include paths with no local change and set `out_of_date` or `server_lock_owner` on those rows. Use the generation from the checked page for jumps |
+| Drive the desktop switch over CDP | The card is `[data-setting-id="vcs.svn"]`. Its test IDs are `vcs-svn-card`, `vcs-svn` (switch), `vcs-svn-missing`, and `vcs-svn-error`. The sidebar item is `settings-section-tab-vcs` |
+| Drive the desktop view over CDP | Open `toolbar-tools-menu` and choose `toolbar-tools-menu-vcs-svn-changes`. The dialog is `svn-changes` and each row is `svn-change-row-<n>`, with a page-relative index and `aria-disabled="true"` while it cannot be opened. The controls are `svn-changes-previous`, `svn-changes-next`, `svn-changes-refresh`, `svn-changes-check`, `svn-changes-close` and `svn-changes-range` |
+
+Use the command path while Helm is running so turning SVN off cancels in-flight
+work. The workspace CLI accepts the same operations through its JSON directives.
+
+```text
+command {"SetSvnEnabled":{"enabled":true}}
+command {"OpenSvnChanges":{"pane":"left"}}
+query-api {"SvnChanges":{"offset":0,"limit":25}}
+```
+
+Repeat the page query until it returns a ready page. Run
+`command "RefreshSvnChanges"` to rescan. Once the local scan has finished,
+run `command "CheckSvnServer"` and repeat the page query to read the result.
+
+To jump, pass the ready page's generation and the absolute row index
+(the page offset plus the zero-based position within that page). If the
+generation is `1` and the target is the first row, run the following directive.
+
+```text
+command {"JumpSvnChange":{"generation":1,"index":0}}
+```

@@ -44,25 +44,14 @@ impl App {
         }
     }
 
-    pub(super) fn draw_git_setting(&self, frame: &mut Frame, area: Rect, theme: &TuiTheme) {
-        if let Some(enabled) = self.git_setting {
-            if area.height > 4 && area.width >= 4 {
-                let text = if enabled {
-                    "Ctrl+G Disable Git · Ctrl+G opens changes in workspace"
-                } else {
-                    "Ctrl+G Enable Git integration"
-                };
-                frame.render_widget(
-                    Paragraph::new(text).style(theme.surface),
-                    Rect::new(
-                        area.x.saturating_add(2),
-                        area.bottom().saturating_sub(1),
-                        area.width.saturating_sub(4),
-                        1,
-                    ),
-                );
+    pub(super) fn git_setting_shortcut(&self) -> Option<&'static str> {
+        self.git_setting.map(|enabled| {
+            if enabled {
+                "Ctrl+G Disable Git · Ctrl+G opens changes in workspace"
+            } else {
+                "Ctrl+G Enable Git integration"
             }
-        }
+        })
     }
 
     fn git_command(&self, command: Command) -> Result<(), String> {

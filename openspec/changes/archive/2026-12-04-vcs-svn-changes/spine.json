@@ -1,0 +1,33 @@
+{
+  "change": "vcs-svn-changes",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "Inspect, refresh, page and navigate SVN working-copy changes",
+      "library": "crates/helm-vcs/src/svn.rs, svn/status.rs and the shared Scans cache in crates/helm-vcs/src/scans.rs",
+      "runtimeOwner": "helm-core dispatch handle_command_core/handle_query_core -> Workspace::{open_svn_changes, refresh_svn_changes, svn_changes_page, jump_svn_change} in crates/helm-core/src/workspace/svn_changes.rs",
+      "writes": "SVN discovery and status workers send results to the workspace-owned view and page cache.",
+      "reads": "SVN changes page queries; jump resolves the native path and moves the originating pane cursor.",
+      "uiConsumer": "Desktop SVN Changes view, terminal SVN Changes view, helm-cli workspace",
+      "evidence": "apps/helm-cli/tests/svn_changes.rs::workspace_svn_changes_page_jump_server_check_and_toggle (e2e.json; forge e2e run GREEN) \u2014 open from a nested folder, 2-row pages, content/property fields, scheduled delete vs missing, unversioned with spaces, external, refresh, jump moves only the owning pane"
+    },
+    {
+      "capability": "Explicit SVN server check for out-of-date paths and lock owners",
+      "library": "crates/helm-vcs (SVN provider)",
+      "runtimeOwner": "helm-core dispatch handle_command_core -> Workspace::check_svn_server in crates/helm-core/src/workspace/svn_changes.rs",
+      "writes": "Server-check worker merges the -u result with the current scan's rows by path and working-copy root: local rows gain out-of-date and lock-owner fields, server-only paths are added, and the view gets a new generation.",
+      "reads": "SVN changes page queries show server fields with their check time.",
+      "uiConsumer": "Desktop, terminal and helm-cli server-check actions",
+      "evidence": "apps/helm-cli/tests/svn_changes.rs::workspace_svn_changes_page_jump_server_check_and_toggle (e2e.json, HELM_REQUIRE_SVN_TESTS=1; forge e2e run GREEN) \u2014 CheckSvnServer reports the check time, the lock owner, out-of-date paths from a second working copy, and exactly two server-only rows (unmodified out-of-date file, file locked by another user); core tests svn_failed_server_rechecks_keep_the_previous_rows and svn_can_jump_only_to_existing_regular_files"
+    },
+    {
+      "capability": "Persist and enforce the SVN integration switch",
+      "library": "crates/helm-core/src/settings.rs (VcsSettings.svn)",
+      "runtimeOwner": "helm-core dispatch -> Workspace::{set_svn_enabled, svn_settings} in crates/helm-core/src/workspace/svn_changes.rs",
+      "writes": "Settings store saves vcs.svn; disabling cancels workers and drops the view.",
+      "reads": "Workspace checks the preference before every SVN process.",
+      "uiConsumer": "Desktop and terminal settings, helm-cli workspace",
+      "evidence": "apps/helm-cli/tests/svn_changes.rs::workspace_svn_changes_page_jump_server_check_and_toggle (e2e.json; forge e2e run GREEN) \u2014 SetSvnEnabled false refuses every SVN command and the launch log shows no further svn process"
+    }
+  ]
+}

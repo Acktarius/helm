@@ -1,0 +1,76 @@
+<!-- forge-brief-specs-hash:dc4bdddfad3079d3 -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>SVN Changes — operator brief</title>
+<style>
+body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; max-width: 48rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.55; color: #1d1d1f; background: #fff; }
+h1 { font-size: 1.6rem; } h2 { font-size: 1.2rem; margin-top: 2rem; }
+code { background: #f2f2f2; padding: 0 .25rem; border-radius: 3px; }
+</style>
+</head>
+<body>
+<h1>SVN Changes</h1>
+
+<h2>TL;DR</h2>
+<p>Helm gets an SVN view like the Git Changes view that shipped in 2.4.0. From any folder inside an SVN working copy you can see every change in the working copy, including conflicts, locks and externals, and jump to a file. You use SVN daily, so this saves a trip to TortoiseSVN or the command line just to see what changed.</p>
+
+<h2>What you'll get</h2>
+<ul>
+<li>One command opens a paged list of everything changed in the working copy, wherever you are inside it.</li>
+<li>Content changes and property-only changes are shown separately, so a property edit never looks like a content edit.</li>
+<li>A file you deleted with <code>svn delete</code> and a file that is simply missing from disk are shown differently, because they need different actions.</li>
+<li>Conflicts, tree conflicts, switched folders and external boundaries are marked. Files you hold a lock on are marked as locked locally.</li>
+<li>A separate "check server" action asks the repository which files are out of date and who currently holds each lock. The normal view never contacts the server.</li>
+<li>Refresh, page through results and jump to a file in the pane you came from, without touching the other pane.</li>
+<li>An SVN on/off switch in settings, separate from Git and off by default, shown only when the <code>svn</code> command is installed.</li>
+<li>All of it works the same in the desktop app, the terminal UI and <code>helm-cli</code>.</li>
+</ul>
+
+<h2>How it works</h2>
+<p>Helm runs the installed <code>svn</code> program in the background, without a console window or a shell, and reads its XML output. It finds the working-copy root first, so every folder inside the same working copy shares one scan. Scans are numbered so an old, slow scan can never overwrite a newer result. Folder listing never waits for SVN.</p>
+<pre class="mermaid">
+flowchart LR
+  A[Pane folder] --> B[Find working-copy root]
+  B --> C[svn status --xml, local only]
+  C --> D[Shared scan per root]
+  D --> E[Paged Changes view]
+  E -->|Jump| A
+  E -->|Check server| F[svn status --xml -u]
+  F --> E
+</pre>
+
+<h2>What changes for you</h2>
+<ul>
+<li>Enable SVN in settings (next to the Git switch).</li>
+<li>Open "SVN Changes" from a working copy, the same way you open Git Changes.</li>
+<li>Use "Check server" when you want lock owners and out-of-date files; it may ask the server for credentials stored by SVN, and Helm reports an authentication failure instead of prompting.</li>
+</ul>
+
+<h2>Risks and open questions</h2>
+<ul>
+<li>TortoiseSVN installs without command-line tools by default. If <code>svn</code> is missing, Helm says so and points to that installer option.</li>
+<li>Very large working copies: results are capped and the view says when a cap was hit, rather than showing a silently incomplete list.</li>
+<li>The server check depends on your network and SVN's stored credentials. Helm never stores SVN passwords.</li>
+</ul>
+
+<h2>Out of scope</h2>
+<ul>
+<li>Any SVN action that changes something: update, commit, revert, add, lock, unlock.</li>
+<li>Browsing a remote repository URL without a checkout.</li>
+<li>A shared Git/SVN engine. SVN gets its own code; only paging and settings rules are shared.</li>
+</ul>
+
+<h2>Work overview</h2>
+<ul>
+<li>SVN provider: find the working copy, read local status, run the server check (3 tasks).</li>
+<li>Workspace and API: shared scans, the settings switch, and the client commands (3 tasks).</li>
+<li>Frontends: the view and the settings switch in desktop, terminal UI and CLI (2 tasks).</li>
+<li>Product test with a real local SVN repository, plus user docs (2 tasks).</li>
+</ul>
+
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<script>mermaid.initialize({ startOnLoad: true });</script>
+</body>
+</html>

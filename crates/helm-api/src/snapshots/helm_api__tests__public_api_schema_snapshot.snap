@@ -3988,7 +3988,9 @@ expression: rendered
         {
           "type": "string",
           "enum": [
-            "RefreshGitChanges"
+            "RefreshGitChanges",
+            "RefreshSvnChanges",
+            "CheckSvnServer"
           ]
         },
         {
@@ -4038,6 +4040,74 @@ expression: rendered
           ],
           "properties": {
             "JumpGitChange": {
+              "type": "object",
+              "required": [
+                "generation",
+                "index"
+              ],
+              "properties": {
+                "generation": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "index": {
+                  "type": "integer",
+                  "format": "uint",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "SetSvnEnabled"
+          ],
+          "properties": {
+            "SetSvnEnabled": {
+              "type": "object",
+              "required": [
+                "enabled"
+              ],
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "OpenSvnChanges"
+          ],
+          "properties": {
+            "OpenSvnChanges": {
+              "type": "object",
+              "required": [
+                "pane"
+              ],
+              "properties": {
+                "pane": {
+                  "$ref": "#/definitions/PaneSide"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "JumpSvnChange"
+          ],
+          "properties": {
+            "JumpSvnChange": {
               "type": "object",
               "required": [
                 "generation",
@@ -19706,7 +19776,8 @@ expression: rendered
         {
           "type": "string",
           "enum": [
-            "GitSettings"
+            "GitSettings",
+            "SvnSettings"
           ]
         },
         {
@@ -19716,6 +19787,34 @@ expression: rendered
           ],
           "properties": {
             "GitChanges": {
+              "type": "object",
+              "required": [
+                "limit",
+                "offset"
+              ],
+              "properties": {
+                "limit": {
+                  "type": "integer",
+                  "format": "uint",
+                  "minimum": 0.0
+                },
+                "offset": {
+                  "type": "integer",
+                  "format": "uint",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "SvnChanges"
+          ],
+          "properties": {
+            "SvnChanges": {
               "type": "object",
               "required": [
                 "limit",
@@ -21867,6 +21966,42 @@ expression: rendered
           "properties": {
             "GitChanges": {
               "$ref": "#/definitions/GitChangesPage"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "SvnSettings"
+          ],
+          "properties": {
+            "SvnSettings": {
+              "type": "object",
+              "required": [
+                "enabled",
+                "installed"
+              ],
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "installed": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "SvnChanges"
+          ],
+          "properties": {
+            "SvnChanges": {
+              "$ref": "#/definitions/SvnChangesPage"
             }
           },
           "additionalProperties": false
@@ -25356,6 +25491,242 @@ expression: rendered
               "items": {
                 "type": "string"
               }
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "SvnChangeRow": {
+      "type": "object",
+      "required": [
+        "can_jump",
+        "content",
+        "external",
+        "local_lock",
+        "path",
+        "properties",
+        "switched",
+        "tree_conflicted"
+      ],
+      "properties": {
+        "can_jump": {
+          "type": "boolean"
+        },
+        "content": {
+          "type": "string"
+        },
+        "external": {
+          "type": "boolean"
+        },
+        "external_root": {
+          "description": "The external's working-copy root if the row belongs to an external.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "local_lock": {
+          "type": "boolean"
+        },
+        "out_of_date": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "Path relative to the scanned working-copy root.",
+          "type": "string"
+        },
+        "properties": {
+          "type": "string"
+        },
+        "server_lock_owner": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "switched": {
+          "type": "boolean"
+        },
+        "tree_conflicted": {
+          "type": "boolean"
+        }
+      }
+    },
+    "SvnChangesPage": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "Disabled",
+            "Closed",
+            "Pending"
+          ]
+        },
+        {
+          "type": "object",
+          "required": [
+            "Unavailable"
+          ],
+          "properties": {
+            "Unavailable": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "Ready"
+          ],
+          "properties": {
+            "Ready": {
+              "type": "object",
+              "required": [
+                "generation",
+                "partial",
+                "refreshing",
+                "repository_url",
+                "revision_range",
+                "rows",
+                "server_check",
+                "total",
+                "working_copy_root"
+              ],
+              "properties": {
+                "error": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "generation": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "partial": {
+                  "type": "boolean"
+                },
+                "previous_server_check_at": {
+                  "description": "Timestamp of the data still shown while a later server check runs or after it fails.",
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "refreshing": {
+                  "description": "Poll while either the local scan or server check is running.",
+                  "type": "boolean"
+                },
+                "repository_url": {
+                  "type": "string"
+                },
+                "revision_range": {
+                  "description": "Lowest and highest revisions observed in the working copy.",
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "uint64",
+                    "minimum": 0.0
+                  },
+                  "maxItems": 2,
+                  "minItems": 2
+                },
+                "rows": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/definitions/SvnChangeRow"
+                  }
+                },
+                "server_check": {
+                  "$ref": "#/definitions/SvnServerCheckState"
+                },
+                "total": {
+                  "type": "integer",
+                  "format": "uint",
+                  "minimum": 0.0
+                },
+                "working_copy_root": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "SvnServerCheckState": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "NotRun",
+            "Running"
+          ]
+        },
+        {
+          "type": "object",
+          "required": [
+            "Done"
+          ],
+          "properties": {
+            "Done": {
+              "type": "object",
+              "required": [
+                "checked_at"
+              ],
+              "properties": {
+                "checked_at": {
+                  "description": "Unix epoch seconds.",
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "AuthenticationFailed"
+          ],
+          "properties": {
+            "AuthenticationFailed": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "MissingExecutable"
+          ],
+          "properties": {
+            "MissingExecutable": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "Failed"
+          ],
+          "properties": {
+            "Failed": {
+              "type": "string"
             }
           },
           "additionalProperties": false

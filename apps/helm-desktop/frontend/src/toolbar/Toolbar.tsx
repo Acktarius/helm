@@ -34,7 +34,8 @@ import {
   TOOLBAR_TOOLS_TEST_ID,
   toolbarToolsGroups,
   GIT_CHANGES_TOOL_ID,
-  withGitChanges,
+  SVN_CHANGES_TOOL_ID,
+  withVcsChanges,
   type ToolbarToolsGroup,
 } from "./toolsMenu";
 
@@ -80,6 +81,7 @@ export interface ToolbarProps {
   quickViewCommandId: string;
   findCommandId: string;
   onOpenGitChanges?: () => void;
+  onOpenSvnChanges?: () => void;
 }
 
 function Glyph(props: { name: PhosphorIconName; class?: string }) {
@@ -191,7 +193,9 @@ export function Toolbar(props: ToolbarProps) {
   const [bounds, setBounds] = createSignal(initialPopoverBounds());
   const [toolsBounds, setToolsBounds] = createSignal(initialToolsBounds());
   const resolvedToolsItems = () =>
-    withGitChanges(props.toolsItems ?? toolbarToolsGroups(props.commands), !!props.onOpenGitChanges);
+    withVcsChanges(
+      props.toolsItems ?? toolbarToolsGroups(props.commands), !!props.onOpenGitChanges, !!props.onOpenSvnChanges,
+    );
   const keyCapFor = (id: string) => {
     const command = props.commands.find(c => c.id === id);
     return (id === "hotlist.go" ? pickerBindings(command)[0] : command?.bindings[0]) ?? "";
@@ -485,9 +489,13 @@ export function Toolbar(props: ToolbarProps) {
             groups={resolvedToolsItems()}
             bounds={toolsBounds()}
             onActivate={(id) => {
-              if (id !== GIT_CHANGES_TOOL_ID) return activate(id);
-              closeToolsMenu(true);
-              props.onOpenGitChanges?.();
+              if (id === GIT_CHANGES_TOOL_ID || id === SVN_CHANGES_TOOL_ID) {
+                closeToolsMenu(true);
+                const open = id === GIT_CHANGES_TOOL_ID ? props.onOpenGitChanges : props.onOpenSvnChanges;
+                open?.();
+              } else {
+                activate(id);
+              }
             }}
             popoverRef={(el) => {
               toolsPopoverEl = el;

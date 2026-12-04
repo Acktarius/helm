@@ -296,6 +296,35 @@ fn settings_7_1_keys_move_sections_and_search_owns_typing() {
 }
 
 #[test]
+fn settings_vcs_shortcuts_yield_to_actions_and_fields_on_resize() {
+    let root = fixture();
+    let mut app = crate::test_support::open_isolated_app(root.path());
+    open_settings(&mut app);
+    app.git_setting = Some(true);
+    app.svn_setting = Some(false);
+
+    let wide = render_screen(&mut app, 80, 24);
+    let git = line_index(&wide, "Ctrl+G Disable Git").expect("Git shortcut");
+    let svn = line_index(&wide, "Alt+G Enable SVN integration").expect("SVN shortcut");
+    let actions = line_index(&wide, "Close Save Retry").expect("settings actions");
+    assert_eq!(actions, 23, "{wide}");
+    assert!(git < actions && svn < actions, "{wide}");
+
+    app.handle_resize(24, 6);
+    let narrow = render_screen(&mut app, 24, 6);
+    assert_eq!(line_index(&narrow, "Close Save Retry"), Some(5), "{narrow}");
+    assert!(narrow.contains(&section_marker("Appearance")), "{narrow}");
+    assert!(
+        narrow.contains("Search:") && narrow.contains("Theme"),
+        "{narrow}"
+    );
+    assert!(
+        !narrow.contains("Ctrl+G") && !narrow.contains("Alt+G"),
+        "{narrow}"
+    );
+}
+
+#[test]
 fn settings_7_1_sample_rows_ignore_desktop_density_and_stay_reachable() {
     let root = fixture();
     let mut comfortable = open_with_source(

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Captured with SVN 1.14.5 against a file:// repository, with commit details removed. -->
+<status>
+<target path=".">
+<entry path="extfile.txt">
+<wc-status item="modified" revision="3" file-external="true" props="none"></wc-status>
+</entry>
+<entry path="extfolder">
+<wc-status item="external" props="none"></wc-status>
+</entry>
+<entry path="extfolder">
+<wc-status item="normal" revision="3" props="modified"></wc-status>
+</entry>
+</target>
+</status>

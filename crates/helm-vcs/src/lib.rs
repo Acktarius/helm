@@ -302,4 +302,5 @@ mod tests {
 }
 
 mod scans;
-pub use scans::{Page, Scans};
+pub use scans::{Page, ScanState, Scans};
+pub mod svn;

@@ -1,6 +1,6 @@
 # Developer tools plan
 
-Updated: **2026-12-03**. Status: **proposed backlog**. Git Changes has shipped. Each
+Updated: **2026-12-04**. Status: **proposed backlog**. Git Changes has shipped and SVN Changes is done. Each
 remaining item has its own OpenSpec change, and none of them is committed scope.
 
 ## Origin
@@ -53,7 +53,7 @@ Sizes are relative (S, M, L). The order is the proposed delivery order.
 | # | Item | Size | Change | Depends on |
 |---|------|------|--------|------------|
 | 0 | Git Changes view | M | Shipped in 2.4.0 ([archive](../openspec/changes/archive/2026-12-03-vcs-git-changes/proposal.md)) | — |
-| 1 | SVN Changes view with lock and externals visibility | M | [vcs-svn-changes](../openspec/changes/vcs-svn-changes/proposal.md) | — |
+| 1 | SVN Changes view with lock and externals visibility | M | Done, not yet released ([archive](../openspec/changes/archive/2026-12-04-vcs-svn-changes/proposal.md), [ADR-0167](adr/0167-run-svn-through-the-installed-client-with-an-explicit-server-check.md)) | — |
 | 2 | Ignore-aware Find and jump to the matching line | M | [find-ignore-rules-and-line-jump](../openspec/changes/find-ignore-rules-and-line-jump/proposal.md) | — |
 | 3 | Git diffs and file history in Quick View | M | [git-quick-view-diff](../openspec/changes/git-quick-view-diff/proposal.md) | 0 |
 | 4 | Git status markers in ordinary panels | M | [git-status-badges](../openspec/changes/git-status-badges/proposal.md) | 0 |
