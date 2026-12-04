@@ -2140,13 +2140,7 @@ impl ListingSession {
             .spawn(move || {
                 let identity = provider.observe_identity(&path).ok().flatten();
                 if let Some(identity) = identity {
-                    let mut table = lock_or_recover(&shared.table);
-                    if shared.enumeration_epoch.load(Ordering::SeqCst) == epoch
-                        && shared.generation.load(Ordering::SeqCst) == generation
-                        && table.bind_observed_identity(id, stamp, identity)
-                    {
-                        shared.bump_and_emit_locked(&table);
-                    }
+                    bind_identity_if_unchanged(&shared, epoch, generation, id, stamp, identity);
                 }
                 lock_or_recover(&shared.identity_probes).insert(key, false);
             })
@@ -2155,6 +2149,38 @@ impl ListingSession {
             lock_or_recover(&failed.identity_probes).insert(key, false);
         }
         true
+    }
+
+    /// [`Self::ensure_entry_identity`] for one row, observed now on the
+    /// caller's thread instead of by a background probe. True means a listing
+    /// change raced the observation and the caller should ask again later.
+    ///
+    /// For a rename's owed cursor landing only: on providers whose listing
+    /// carries no identity (Windows local), an async probe left a window in
+    /// which the tab's dead cursor id, recycled into the destination row,
+    /// already showed the renamed row while the landing still read `Waiting`
+    /// — so a key press in that window superseded a landing that had in fact
+    /// happened. One observation of one row, never a listing or copy row.
+    pub(crate) fn observe_entry_identity_now(&self, epoch: u64, id: EntryId) -> bool {
+        let (stamp, name, generation) = {
+            let table = lock_or_recover(&self.shared.table);
+            if self.enumeration_epoch() != epoch || table.object_identity(id).is_some() {
+                return false;
+            }
+            let (Some(stamp), Some(name)) = (table.slot_stamp(id), table.raw_name(id)) else {
+                return false;
+            };
+            (stamp, name.clone(), self.generation())
+        };
+        let Some(provider) = self.provider.upgrade() else {
+            return false;
+        };
+        let mut path = self.path.clone();
+        path.push(name);
+        let Some(identity) = provider.observe_identity(&path).ok().flatten() else {
+            return false;
+        };
+        !bind_identity_if_unchanged(&self.shared, epoch, generation, id, stamp, identity)
     }
 
     pub(crate) fn object_identity_within_epoch(
@@ -3429,6 +3455,26 @@ fn watch_worker_loop(
             thread::sleep(WATCH_POLL_TICK);
         }
     }
+}
+
+/// Bind an off-lock identity observation to `id`, but only while the listing
+/// is still the one it was taken from. False when anything moved meanwhile.
+fn bind_identity_if_unchanged(
+    shared: &Shared,
+    epoch: u64,
+    generation: u64,
+    id: EntryId,
+    stamp: u64,
+    identity: helm_vfs::ObjectIdentity,
+) -> bool {
+    let mut table = lock_or_recover(&shared.table);
+    let bound = shared.enumeration_epoch.load(Ordering::SeqCst) == epoch
+        && shared.generation.load(Ordering::SeqCst) == generation
+        && table.bind_observed_identity(id, stamp, identity);
+    if bound {
+        shared.bump_and_emit_locked(&table);
+    }
+    bound
 }
 
 fn notify_watch_observer(shared: &Shared, events: &[WatchEvent]) {
