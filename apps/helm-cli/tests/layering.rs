@@ -140,6 +140,9 @@ const ALLOWED: &[(&str, &str)] = &[
     // dispatch, and this is the frame that hands it over (`dev-fixtures`
     // only).
     ("lib.rs::measure_bench_sample", HANDS_ON),
+    // `dev-fixtures` `bench --check` Git-listing sample: builds the local
+    // `MountTable` and hands it to `Workspace` to time listing with Git on.
+    ("lib.rs::measure_git_listing", HANDS_ON),
     // Engine construction asks the mounted provider for its real, stable undo
     // identity. This is ownership metadata for the journal hand-off, not a
     // file operation; an unavailable identity keeps undo fail-closed.

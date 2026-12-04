@@ -853,8 +853,16 @@ fn handle_command_core(
             }))
         }
 
+        Command::AppFocused => {
+            workspace.app_focused();
+            Ok(None)
+        }
         Command::SetGitEnabled { enabled } => {
             workspace.set_git_enabled(enabled)?;
+            Ok(None)
+        }
+        Command::SetGitDimIgnored { enabled } => {
+            workspace.set_git_dim_ignored(enabled)?;
             Ok(None)
         }
         Command::OpenGitChanges { pane } => {
@@ -4185,6 +4193,9 @@ pub fn to_api_event(tagged: TaggedEvent) -> Option<Event> {
         }),
         TaggedEvent::SpaceUsageChanged { generation } => {
             Some(Event::SpaceUsageChanged { generation })
+        }
+        TaggedEvent::GitMarkersChanged { tab, generation } => {
+            Some(Event::GitMarkersChanged { tab, generation })
         }
     }
 }

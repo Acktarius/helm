@@ -2181,6 +2181,16 @@ the time of the check. Paths that are out of date or locked on the server also
 appear when you have no local changes to them. Their Content and Properties
 columns are blank.
 
+**Git markers** appear beside names in local worktree panes when
+**Settings → Version control → Git integration** is on. The first position is
+staged and the second is unstaged. A blank position means no change on that side.
+`M` means modified, `T` type changed, `A` added, `D` deleted, `R` renamed,
+`C` copied, and `U` unmerged. `??` means untracked, `!!` means ignored, and
+`*` after the letters marks a conflict. `+N` counts changed descendants under
+a folder. The pane header shows the branch and scan state. Stale markers may
+be out of date. Turn on **Dim ignored files** in the Git settings to mute
+ignored entries, or run `helm-cli settings set vcs.git_dim_ignored true`.
+
 ## Managed folders
 
 Use `helm-cli managed` to track temporary folders, scratch work, worktrees,

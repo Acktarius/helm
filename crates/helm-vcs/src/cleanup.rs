@@ -25,7 +25,7 @@ pub fn cleanup_state(tree: &Path, cancel: &AtomicBool) -> io::Result<CleanupStat
             "core.fsmonitor=false",
         ];
         args.extend_from_slice(arguments);
-        git_with_input(tree, &args, input, cancel)
+        git_with_input(tree, &args, cancel, input, None)
     };
     let run = |arguments: &[&str]| run_with_input(arguments, None);
     // Git status can run a clean or process filter for tracked paths.

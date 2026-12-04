@@ -11,6 +11,10 @@ use crate::{Change, Status};
 #[path = "scans/svn_tests.rs"]
 mod svn_tests;
 
+#[cfg(test)]
+#[path = "scans/git_rescan_tests.rs"]
+mod git_rescan_tests;
+
 type Completion<T> = (PathBuf, u64, io::Result<T>);
 const MAX_CACHED_WORKTREES: usize = 4;
 
@@ -29,6 +33,7 @@ pub enum Page<'a> {
 
 struct Entry<T> {
     generation: u64,
+    successful_generation: u64,
     status: Option<T>,
     error: Option<String>,
 }
@@ -37,6 +42,7 @@ impl<T> Default for Entry<T> {
     fn default() -> Self {
         Self {
             generation: 0,
+            successful_generation: 0,
             status: None,
             error: None,
         }
@@ -63,6 +69,7 @@ pub struct Scans<T = Status> {
     send: Sender<Completion<T>>,
     receive: Receiver<Completion<T>>,
     scan: fn(&Path, &AtomicBool) -> io::Result<T>,
+    wake: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl Default for Scans {
@@ -90,7 +97,15 @@ impl<T: Send + 'static> Scans<T> {
             send,
             receive,
             scan,
+            wake: None,
         }
+    }
+
+    /// Drive completions from a worker wakeup instead of a view poll.
+    /// The callback must arrange to call [`Self::settle`] on this cache.
+    pub fn with_waker(mut self, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
+        self.wake = Some(wake);
+        self
     }
 
     pub fn request(&mut self, root: &Path, refresh: bool) {
@@ -120,42 +135,75 @@ impl<T: Send + 'static> Scans<T> {
     }
 
     pub fn reset(&mut self) {
+        let wake = self.wake.take();
         *self = Self::new(self.scan);
+        self.wake = wake;
     }
 
     fn poll(&mut self) {
-        while let Ok(completion) = self.receive.try_recv() {
-            self.complete(completion);
-        }
-        if self.running.is_none() {
-            if let Some(root) = self.queued.pop_front() {
-                self.start(root);
-            }
+        if self.wake.is_none() {
+            self.settle();
+        } else {
+            self.start_next();
         }
     }
 
-    fn start(&mut self, root: PathBuf) {
-        let Some(entry) = self.entries.get_mut(&root) else {
-            return;
-        };
+    /// Apply completed scans and return the worktrees whose current result
+    /// changed. Superseded completions only release the worker slot.
+    pub fn settle(&mut self) -> Vec<PathBuf> {
+        let mut changed = Vec::new();
+        while let Ok(completion) = self.receive.try_recv() {
+            changed.extend(self.complete(completion));
+        }
+        changed.extend(self.start_next());
+        changed
+    }
+
+    pub fn successful_generation(&self, root: &Path) -> u64 {
+        self.entries
+            .get(root)
+            .map_or(0, |entry| entry.successful_generation)
+    }
+
+    fn start_next(&mut self) -> Vec<PathBuf> {
+        let mut failed = Vec::new();
+        while self.running.is_none() {
+            let Some(root) = self.queued.pop_front() else {
+                break;
+            };
+            failed.extend(self.start(root));
+        }
+        failed
+    }
+
+    fn start(&mut self, root: PathBuf) -> Option<PathBuf> {
+        let entry = self.entries.get_mut(&root)?;
         let generation = entry.generation;
         let send = self.send.clone();
         let scan = self.scan;
         let cancel = Arc::clone(&self.cancel);
+        let wake = self.wake.clone();
         self.running = Some((root.clone(), generation));
+        let worker_root = root.clone();
         if let Err(error) = std::thread::Builder::new()
             .name("helm-vcs-status".into())
             .spawn(move || {
-                let result = scan(&root, &cancel);
-                let _ = send.send((root, generation, result));
+                let result = scan(&worker_root, &cancel);
+                if send.send((worker_root, generation, result)).is_ok() {
+                    if let Some(wake) = wake {
+                        wake();
+                    }
+                }
             })
         {
             self.running = None;
             entry.error = Some(error.to_string());
+            return Some(root);
         }
+        None
     }
 
-    fn complete(&mut self, (root, generation, result): Completion<T>) {
+    fn complete(&mut self, (root, generation, result): Completion<T>) -> Option<PathBuf> {
         if self
             .running
             .as_ref()
@@ -168,12 +216,15 @@ impl<T: Send + 'static> Scans<T> {
                 match result {
                     Ok(status) => {
                         entry.status = Some(status);
+                        entry.successful_generation = generation;
                         entry.error = None;
                     }
                     Err(error) => entry.error = Some(error.to_string()),
                 }
+                return Some(root);
             }
         }
+        None
     }
 
     pub fn state(&mut self, root: &Path) -> ScanState<'_, T> {
@@ -275,7 +326,7 @@ mod tests {
         fn scan(root: &Path, _: &AtomicBool) -> io::Result<Status> {
             Ok(Status {
                 branch: Some(root.display().to_string()),
-                changes: Vec::new(),
+                ..Status::default()
             })
         }
         let mut scans = Scans::new(scan);

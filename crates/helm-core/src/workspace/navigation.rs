@@ -432,6 +432,9 @@ impl Workspace {
             return Ok(());
         }
         let tab_id = tab.id();
+        if !matches!(mode, HistoryMode::Refresh) {
+            self.git_changes.markers.forget_tab(tab_id);
+        }
         self.before_favorite_health_route_change(tab_id);
         self.unregister_tab_usage(tab_id);
         if self.usage.is_some() {
@@ -481,7 +484,7 @@ impl Workspace {
             let history = matches!(mode, HistoryMode::Back | HistoryMode::Forward);
             let origin = self.consume_visit_origin(history);
             self.note_folder_navigation_with_origin(side, index, origin);
-        } else if self.usage.is_some() {
+        } else {
             self.arm_project_watches();
         }
         Ok(())
@@ -579,6 +582,7 @@ impl Workspace {
                             count,
                         })?;
                 tab.apply_unavailable(target, remote, cause, mode, cursor_name, selected_names);
+                self.git_changes.markers.forget_tab(id);
                 self.size_jobs.remove(&id);
                 self.previous_selections.remove(&id);
                 self.cancel_pending_cursor_continuity(id);
@@ -615,6 +619,7 @@ impl Workspace {
                         })?;
                 let id = tab.id();
                 tab.apply_catalogue(route, mode)?;
+                self.git_changes.markers.forget_tab(id);
                 self.size_jobs.remove(&id);
                 self.previous_selections.remove(&id);
                 self.cancel_pending_cursor_continuity(id);
@@ -828,8 +833,11 @@ impl Workspace {
     pub fn refresh(&mut self) -> Result<()> {
         let side = self.active_side;
         let index = self.column(side).active_index();
-        let target = self.column(side).active().file()?.path().clone();
-        self.navigate_tab(side, index, target, HistoryMode::Refresh)
+        let file = self.column(side).active().file()?;
+        let (tab, target) = (file.id(), file.path().clone());
+        self.navigate_tab(side, index, target, HistoryMode::Refresh)?;
+        self.git_changes.markers.rescan_tabs([tab]);
+        Ok(())
     }
 
     /// `panel.swap`: swap the two columns' active tabs' paths — left

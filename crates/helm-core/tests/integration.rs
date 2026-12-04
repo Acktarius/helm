@@ -111,6 +111,8 @@ mod folder_suggestions_settings;
 mod folder_suggestions_store;
 mod folder_suggestions_visits;
 mod folder_suggestions_writes;
+mod git_rescan_triggers;
+mod git_window_markers;
 mod help_command;
 mod hotlist_destination_window;
 mod hotlist_store;

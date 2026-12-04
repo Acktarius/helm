@@ -4019,12 +4019,39 @@ expression: rendered
           ]
         },
         {
+          "description": "Refresh Git status for worktrees visible when the app regains focus.",
+          "type": "string",
+          "enum": [
+            "AppFocused"
+          ]
+        },
+        {
           "type": "object",
           "required": [
             "SetGitEnabled"
           ],
           "properties": {
             "SetGitEnabled": {
+              "type": "object",
+              "required": [
+                "enabled"
+              ],
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "SetGitDimIgnored"
+          ],
+          "properties": {
+            "SetGitDimIgnored": {
               "type": "object",
               "required": [
                 "enabled"
@@ -8535,6 +8562,35 @@ expression: rendered
               ],
               "properties": {
                 "generation": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Git decoration changed. Re-query this tab's listing window.",
+          "type": "object",
+          "required": [
+            "GitMarkersChanged"
+          ],
+          "properties": {
+            "GitMarkersChanged": {
+              "type": "object",
+              "required": [
+                "generation",
+                "tab"
+              ],
+              "properties": {
+                "generation": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "tab": {
                   "type": "integer",
                   "format": "uint64",
                   "minimum": 0.0
@@ -16211,6 +16267,25 @@ expression: rendered
         }
       ]
     },
+    "GitAheadBehind": {
+      "type": "object",
+      "required": [
+        "ahead",
+        "behind"
+      ],
+      "properties": {
+        "ahead": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "behind": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
     "GitChangeRow": {
       "type": "object",
       "required": [
@@ -16322,6 +16397,137 @@ expression: rendered
           "additionalProperties": false
         }
       ]
+    },
+    "GitMarker": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "ignored"
+          ]
+        },
+        {
+          "type": "object",
+          "required": [
+            "change"
+          ],
+          "properties": {
+            "change": {
+              "type": "object",
+              "required": [
+                "conflicted",
+                "index",
+                "worktree"
+              ],
+              "properties": {
+                "conflicted": {
+                  "type": "boolean"
+                },
+                "index": {
+                  "description": "Git porcelain index state.",
+                  "type": "string",
+                  "maxLength": 1,
+                  "minLength": 1
+                },
+                "worktree": {
+                  "description": "Git porcelain worktree state.",
+                  "type": "string",
+                  "maxLength": 1,
+                  "minLength": 1
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "folder"
+          ],
+          "properties": {
+            "folder": {
+              "type": "object",
+              "required": [
+                "changed_descendants"
+              ],
+              "properties": {
+                "changed_descendants": {
+                  "type": "integer",
+                  "format": "uint",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "GitScanState": {
+      "type": "string",
+      "enum": [
+        "pending",
+        "current",
+        "refreshing",
+        "stale",
+        "unavailable"
+      ]
+    },
+    "GitWindow": {
+      "description": "Git data for an ordinary directory window.",
+      "type": "object",
+      "required": [
+        "markers",
+        "state"
+      ],
+      "properties": {
+        "ahead_behind": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/GitAheadBehind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "branch": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "detached_commit": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "markers": {
+          "description": "Aligned with [`WindowResult::rows`]. Pending scans and synthetic parent rows have no markers.",
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/GitMarker"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/definitions/GitScanState"
+        }
+      }
     },
     "GroupEntryOutcome": {
       "type": "object",
@@ -22527,6 +22733,10 @@ expression: rendered
                 "installed"
               ],
               "properties": {
+                "dim_ignored": {
+                  "default": false,
+                  "type": "boolean"
+                },
                 "enabled": {
                   "type": "boolean"
                 },
@@ -28570,6 +28780,17 @@ expression: rendered
           "type": "integer",
           "format": "uint64",
           "minimum": 0.0
+        },
+        "git": {
+          "description": "Git decoration for a local worktree when Git integration is enabled.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/GitWindow"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "has_parent_entry": {
           "description": "True exactly when view index 0 is the pinned parent entry.\n\n`total` counts content entries only, so the view length is `total + has_parent_entry as u64`. Every other index on the wire (window offset, `cursor_index`, range endpoints, reveal targets) is a view index counting the parent entry. Find-results windows always report false.",

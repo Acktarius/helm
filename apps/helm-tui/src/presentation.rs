@@ -106,6 +106,7 @@ pub(crate) struct Columns {
     pub size: bool,
     pub size_width: usize,
     pub usage_bar: bool,
+    pub git_width: usize,
 }
 
 impl Columns {
@@ -129,11 +130,24 @@ impl Columns {
             size,
             size_width,
             usage_bar,
+            git_width: 0,
         }
+    }
+
+    pub fn with_git(mut self) -> Self {
+        // Keep enough room for names when metadata columns are present.
+        if self.name >= 24 {
+            self.git_width = 5;
+            self.name -= self.git_width + 1;
+        }
+        self
     }
 
     pub fn header(&self) -> String {
         let mut text = format!("   {}", padded("Name", self.name, false));
+        if self.git_width > 0 {
+            text.push_str(&format!(" {}", padded("Git", self.git_width, false)));
+        }
         if self.extended {
             text.push_str(&format!(" {}", padded("Ext", 7, false)));
         }

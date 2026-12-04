@@ -2,6 +2,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -16,19 +17,49 @@ pub struct Change {
 #[derive(Debug, Default)]
 pub struct Status {
     pub branch: Option<String>,
+    pub oid: Option<String>,
+    pub ahead_behind: Option<(u64, u64)>,
     pub changes: Vec<Change>,
+    pub marker_index: Option<MarkerIndex>,
 }
 
 pub fn discover(directory: &Path, cancel: &AtomicBool) -> io::Result<PathBuf> {
-    let output = git(directory, &["rev-parse", "--show-toplevel"], cancel)?;
+    rev_parse_path(directory, "--show-toplevel", cancel)
+}
+
+/// Per-worktree metadata, including a linked worktree's own HEAD and index.
+pub fn git_dir(root: &Path, cancel: &AtomicBool) -> io::Result<PathBuf> {
+    rev_parse_path(root, "--absolute-git-dir", cancel)
+}
+
+fn rev_parse_path(directory: &Path, arg: &str, cancel: &AtomicBool) -> io::Result<PathBuf> {
+    let output = git(directory, &["rev-parse", arg], cancel)?;
     let root = output.strip_suffix(b"\n").ok_or_else(invalid_record)?;
     #[cfg(windows)]
     let root = root.strip_suffix(b"\r").unwrap_or(root);
     std::fs::canonicalize(path(root)?)
 }
 
+/// Discover a worktree while distinguishing an ordinary directory from a
+/// failure that the pane needs to report.
+pub fn discover_optional(directory: &Path, cancel: &AtomicBool) -> io::Result<Option<PathBuf>> {
+    match discover(directory, cancel) {
+        Ok(root) => Ok(Some(root)),
+        Err(error)
+            if error.kind() == io::ErrorKind::Other && {
+                let reason = error.to_string();
+                reason.starts_with("fatal: not a git repository")
+                    || reason.starts_with("fatal: this operation must be run in a work tree")
+            } =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 fn scan_with_cancel(root: &Path, cancel: &AtomicBool) -> io::Result<Status> {
-    parse(&git(
+    let mut status = parse(&git(
         root,
         &[
             "--no-optional-locks",
@@ -42,7 +73,9 @@ fn scan_with_cancel(root: &Path, cancel: &AtomicBool) -> io::Result<Status> {
             "--renames",
         ],
         cancel,
-    )?)
+    )?)?;
+    status.marker_index = Some(MarkerIndex::new(root, &status));
+    Ok(status)
 }
 
 pub fn installed() -> bool {
@@ -71,14 +104,15 @@ fn executable() -> Option<PathBuf> {
 }
 
 fn git(directory: &Path, args: &[&str], cancel: &AtomicBool) -> io::Result<Vec<u8>> {
-    git_with_input(directory, args, None, cancel)
+    git_with_input(directory, args, cancel, None, None)
 }
 
 fn git_with_input(
     directory: &Path,
     args: &[&str],
-    input: Option<Vec<u8>>,
     cancel: &AtomicBool,
+    input: Option<Vec<u8>>,
+    allowed_exit: Option<i32>,
 ) -> io::Result<Vec<u8>> {
     let executable = executable()
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Git is unavailable"))?;
@@ -86,6 +120,8 @@ fn git_with_input(
     command
         .current_dir(directory)
         .args(args)
+        // Discovery classifies Git's non-repository diagnostic.
+        .env("LC_ALL", "C")
         .stdin(if input.is_some() {
             Stdio::piped()
         } else {
@@ -129,46 +165,28 @@ fn git_with_input(
     check()?;
     let (mut child, group) = helm_platform::shell::spawn_background_process(&mut command)?;
     let result = (|| {
-        let writer = if let Some(input) = input {
-            let mut pipe = child.stdin.take().ok_or_else(invalid_record)?;
-            Some(
-                std::thread::Builder::new()
-                    .name("helm-git-input".into())
-                    .spawn(move || pipe.write_all(&input))?,
-            )
-        } else {
-            None
-        };
         let stdout = read_pipe(child.stdout.take().ok_or_else(invalid_record)?)?;
         let stderr = read_pipe(child.stderr.take().ok_or_else(invalid_record)?)?;
-        let collect = |pipe: std::sync::mpsc::Receiver<io::Result<Vec<u8>>>| loop {
-            check()?;
-            match pipe.recv_timeout(Duration::from_millis(10)) {
-                Ok(result) => return result,
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                    return Err(invalid_record())
-                }
-            }
-        };
-        // Drain both pipes before reaping the child. On Unix its unreaped
+        let stdin = input
+            .map(|input| {
+                let mut pipe = child.stdin.take().ok_or_else(invalid_record)?;
+                pipe_worker("helm-git-input", move || pipe.write_all(&input))
+            })
+            .transpose()?;
+        // Service the pipes before reaping the child. On Unix its unreaped
         // PID keeps the private process group identifiable on cancellation.
-        let output = collect(stdout)?;
-        let errors = collect(stderr)?;
+        let output = collect_pipe(stdout, check)?;
+        let errors = collect_pipe(stderr, check)?;
+        let written = stdin.map(|pipe| collect_pipe(pipe, check)).transpose();
         loop {
             check()?;
             if let Some(status) = child.try_wait()? {
-                if status.success() {
-                    if let Some(writer) = writer {
-                        writer.join().map_err(|_| invalid_record())??;
-                    }
-                }
-                return Ok((status, output, errors));
+                return Ok((status, output, errors, written));
             }
             std::thread::sleep(Duration::from_millis(10));
         }
     })();
-    let (status, output, errors) = match result {
+    let (status, output, errors, written) = match result {
         Ok(completed) => completed,
         Err(error) => {
             let _ = group.terminate();
@@ -177,25 +195,46 @@ fn git_with_input(
             return Err(error);
         }
     };
-    if status.success() {
+    if status.success() || allowed_exit.is_some_and(|code| status.code() == Some(code)) {
+        written?;
         Ok(output)
     } else {
         Err(io::Error::other(String::from_utf8_lossy(&errors).trim()))
     }
 }
 
-fn read_pipe(
-    mut pipe: impl Read + Send + 'static,
-) -> io::Result<std::sync::mpsc::Receiver<io::Result<Vec<u8>>>> {
-    let (send, receive) = std::sync::mpsc::sync_channel(1);
+fn read_pipe(mut pipe: impl Read + Send + 'static) -> io::Result<Receiver<io::Result<Vec<u8>>>> {
+    pipe_worker("helm-git-output", move || {
+        let mut bytes = Vec::new();
+        pipe.read_to_end(&mut bytes).map(|_| bytes)
+    })
+}
+
+fn pipe_worker<T: Send + 'static>(
+    name: &str,
+    operation: impl FnOnce() -> io::Result<T> + Send + 'static,
+) -> io::Result<Receiver<io::Result<T>>> {
+    let (send, receive) = mpsc::sync_channel(1);
     std::thread::Builder::new()
-        .name("helm-git-output".into())
+        .name(name.into())
         .spawn(move || {
-            let mut bytes = Vec::new();
-            let result = pipe.read_to_end(&mut bytes).map(|_| bytes);
-            let _ = send.send(result);
+            let _ = send.send(operation());
         })?;
     Ok(receive)
+}
+
+fn collect_pipe<T>(
+    pipe: Receiver<io::Result<T>>,
+    check: impl Fn() -> io::Result<()>,
+) -> io::Result<T> {
+    loop {
+        check()?;
+        match pipe.recv_timeout(Duration::from_millis(10)) {
+            Ok(result) => return result,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Err(invalid_record()),
+        }
+    }
 }
 
 fn invalid_record() -> io::Error {
@@ -248,6 +287,15 @@ fn parse(output: &[u8]) -> io::Result<Status> {
             status.branch = Some(String::from_utf8_lossy(head).into_owned());
             continue;
         }
+        if let Some(oid) = record.strip_prefix(b"# branch.oid ") {
+            status.oid = (!oid.is_empty() && oid.iter().all(u8::is_ascii_hexdigit))
+                .then(|| String::from_utf8_lossy(oid).into_owned());
+            continue;
+        }
+        if let Some(counts) = record.strip_prefix(b"# branch.ab +") {
+            status.ahead_behind = parse_ahead_behind(counts);
+            continue;
+        }
         let fields = match record.first() {
             Some(b'#') => continue,
             Some(b'?') => 2,
@@ -282,6 +330,11 @@ fn parse(output: &[u8]) -> io::Result<Status> {
         });
     }
     Ok(status)
+}
+
+fn parse_ahead_behind(counts: &[u8]) -> Option<(u64, u64)> {
+    let (ahead, behind) = std::str::from_utf8(counts).ok()?.split_once(" -")?;
+    Some((ahead.parse().ok()?, behind.parse().ok()?))
 }
 
 #[cfg(test)]
@@ -330,8 +383,19 @@ mod tests {
     }
 }
 
+mod ignore;
+mod markers;
 mod scans;
+pub use ignore::IgnoreCache;
+pub use markers::{EntryMarker, MarkerIndex};
 pub use scans::{Page, ScanState, Scans};
 mod cleanup;
 pub use cleanup::{cleanup_state, CleanupState};
 pub mod svn;
+
+#[cfg(test)]
+mod git_test_repo;
+#[cfg(test)]
+mod ignore_tests;
+#[cfg(test)]
+mod marker_tests;

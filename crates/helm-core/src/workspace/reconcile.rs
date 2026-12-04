@@ -1536,7 +1536,7 @@ impl Workspace {
             return match ids.into_iter().next().flatten() {
                 Some(id) => {
                     if cursor.object_identity.is_some()
-                        && tab.session().ensure_entry_identity(epoch, id)
+                        && tab.session().observe_entry_identity_now(epoch, id)
                     {
                         return CursorReconciliation::Waiting;
                     }

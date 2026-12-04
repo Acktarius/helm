@@ -1180,6 +1180,7 @@ impl FindSession {
             selection_context: None,
             quick_search: None,
             usage: None,
+            git: None,
             initial_read_count: None,
             source_id: self.shared.source_id,
             rows,
