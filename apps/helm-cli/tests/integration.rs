@@ -65,6 +65,7 @@ mod folder_retry;
 mod folder_suggestions_gate_cli;
 mod folder_suggestions_product;
 mod folder_suggestions_regressions;
+mod folder_tree_product_loop;
 mod git_changes;
 mod help_command;
 mod hotlist_persistence;

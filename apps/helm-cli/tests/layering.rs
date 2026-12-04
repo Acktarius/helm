@@ -119,6 +119,8 @@ const ALLOWED: &[(&str, &str)] = &[
         "favorite_identity_output_tests.rs::hotlist_output_preserves_loaded_health_identity_and_absent_fields",
         HANDS_ON,
     ),
+    // The folder-tree benchmark resolves a local mount and hands it to a `Workspace`.
+    ("folder_tree_bench.rs::open_workspace", HANDS_ON),
     // `helm-cli hotlist import|export`: builds the platform mount table for
     // an isolated `Workspace`; the interchange commands decide what is read.
     ("hotlist.rs::open", HANDS_ON),

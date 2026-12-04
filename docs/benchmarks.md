@@ -171,6 +171,37 @@ compared against the pre-change baseline (`openspec/changes/space-usage/bench-ba
 | `re-sort` | 9.715 ms | **6.909 ms** | 150.000 ms (OK) |
 | `filter-keystroke` | 9.478 ms | **7.490 ms** | 90.000 ms (OK) |
 
+## Folder tree
+
+Run `helm-cli bench --folder-tree` in a release build. The scenario builds a
+temporary local directory with 100,000 files and 2,000 direct subfolders, plus
+a separate 12-level branch. It times `tree.expand` through load completion,
+the first 256-row tree query, and navigation to the deep path through tree
+reveal completion.
+
+The scenario checks that all 2,000 subfolders appear, every tree row is a folder,
+and the retained count includes only the two loaded nodes and their child folder
+rows. It checks that the shared tree cursor follows the left pane to the exact
+deep path.
+
+An untimed pane open warms the filesystem cache. Two fresh workspaces then open
+the same wide directory in the same binary, first with `ui.folder_tree` off and
+then with a shared tree following the pane. Both must land all 102,000 entries.
+The timings are measurements. `bench --check` still applies the existing budgets
+to the standalone `ListingSession` path.
+
+2026-12-04, Windows NTFS development VM. Release results are pending.
+
+| Metric | Release result |
+| --- | --- |
+| Expand time and child count | pending release run |
+| Retained nodes after expand | pending release run |
+| 256-row window query time | pending release run |
+| 12-level reveal time | pending release run |
+| Pane listing time and landed entries, tree off | pending release run |
+| Pane listing time and landed entries, shared tree | pending release run |
+| `HELM_BENCH_MULTIPLIER=3 helm-cli bench --check` | pending release run |
+
 ## Methodology
 
 Read this before adding a number to the table above.

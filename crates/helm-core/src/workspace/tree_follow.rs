@@ -1,8 +1,9 @@
 use helm_api::{FolderTreeResult, PaneRoute};
-use helm_vfs::VPath;
+use helm_vfs::{ProviderKind, VPath};
 
 use crate::folder_tree::{FolderTree, FollowTarget, TreeViewId, TreeViewStatus};
-use crate::{CoreError, Location, Result, Workspace};
+use crate::provider_identity::longest_prefix_location;
+use crate::{CoreError, Location, LocationKind, Result, Workspace};
 
 impl Workspace {
     /// Show a tree rooted in the route selected by its view identity.
@@ -117,10 +118,26 @@ impl Workspace {
         } else {
             (VPath::root(), TreeViewStatus::NoFolderTree, false)
         };
-        let (root, label) = match self.mounts.provider_kind_at(&path) {
-            Ok(kind) => Self::breadcrumb_origin(&path, &self.pane_chrome_locations(kind)),
-            Err(_) => Self::breadcrumb_origin(&path, locations),
-        };
+        // Like the breadcrumb, only a Network or Remote Location supplies the root;
+        // match the full path so archives keep their enclosing Location. Otherwise
+        // the root is the enclosing mount: `/` on Unix, the drive on Windows, where
+        // the breadcrumb's `/` is not a listable folder.
+        let (root, label) = longest_prefix_location(locations, &path, |_| true)
+            .filter(|location| {
+                matches!(location.kind, LocationKind::Network | LocationKind::Remote)
+            })
+            .and_then(|location| {
+                let root = VPath::from_os_path(&location.root).ok()?;
+                Some((root, location.label.clone()))
+            })
+            .unwrap_or_else(|| {
+                let root = self.folder_tree_mount_root(&path);
+                let label = root
+                    .segments()
+                    .last()
+                    .map_or_else(|| "/".into(), |name| name.display());
+                (root, label)
+            });
         Some(FollowTarget {
             root,
             label,
@@ -131,6 +148,27 @@ impl Workspace {
             show_hidden,
             follows_workspace: true,
         })
+    }
+
+    fn folder_tree_mount_root(&self, path: &VPath) -> VPath {
+        let mut segments = path.segments();
+        loop {
+            let probe = VPath::from_segments(segments.to_vec());
+            let Ok((provider, relative)) = self.mounts.resolve(&probe) else {
+                let Some((_, parent)) = segments.split_last() else {
+                    return VPath::root();
+                };
+                segments = parent;
+                continue;
+            };
+            let depth = segments.len() - relative.segments().len();
+            if provider.kind() != ProviderKind::Archive || depth == 0 {
+                return VPath::from_segments(segments[..depth].to_vec());
+            }
+            // An archive is a node inside the tree. Resolve its parent to
+            // find the enclosing mount, including through nested archives.
+            segments = &segments[..depth - 1];
+        }
     }
 }
 
@@ -145,6 +183,29 @@ mod tests {
     use helm_testkit::FakeVfs;
     use helm_vfs::{MountTable, ProviderKind};
     use std::sync::Arc;
+
+    #[cfg(windows)]
+    #[test]
+    fn folder_tree_mount_root_recovers_unc_share_from_an_unresolvable_suffix() {
+        let mut mounts = MountTable::from_drive_snapshot(&helm_platform::drives::DriveSnapshot {
+            entries: vec![],
+            errors: vec![],
+        });
+        let home = VPath::parse("/home").unwrap();
+        mounts.mount(
+            home.clone(),
+            Arc::new(FakeVfs::builder().build().with_kind(ProviderKind::Local)),
+        );
+        let workspace = Workspace::new(mounts, home.clone(), home).unwrap();
+        // UNC resolution validates every component. Resolving the share
+        // prefix only constructs a provider, so this needs no live share.
+        let route = VPath::parse("/:unc/server/share/bad?/child").unwrap();
+        assert!(workspace.mounts.resolve(&route).is_err());
+        assert_eq!(
+            workspace.folder_tree_mount_root(&route),
+            VPath::parse("/:unc/server/share").unwrap()
+        );
+    }
 
     fn two_tabs() -> (Workspace, VPath, VPath) {
         let first = VPath::parse("/first").unwrap();
@@ -433,5 +494,57 @@ mod tests {
         let state = workspace.folder_tree.as_ref().unwrap().view(view).unwrap();
         assert_eq!(state.tab, original);
         assert_eq!(state.followed, remaining);
+    }
+
+    /// A local mount Location below the breadcrumb start must not root the
+    /// tree: like the breadcrumb, only Network and Remote Locations do.
+    #[test]
+    fn local_mount_location_does_not_root_the_tree() {
+        use helm_platform::drives::{
+            DriveAccess, DriveCache, DriveEntry, DriveProbe, DriveSnapshot, MediaKind, VolumeKind,
+        };
+
+        struct OneMount(std::path::PathBuf);
+        impl DriveProbe for OneMount {
+            fn probe(&self) -> DriveSnapshot {
+                DriveSnapshot {
+                    entries: vec![DriveEntry {
+                        root: self.0.clone(),
+                        label: "data".into(),
+                        kind: VolumeKind::Local,
+                        media: MediaKind::Unknown,
+                        access: DriveAccess::Unknown,
+                        total_bytes: None,
+                        available_bytes: None,
+                        smb_identity: None,
+                    }],
+                    errors: vec![],
+                }
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let data = VPath::from_os_path(dir.path()).unwrap();
+        let folder = VPath::parse(&format!("{}/folder", data.display())).unwrap();
+        let mut mounts = MountTable::new();
+        mounts.mount(
+            VPath::root(),
+            Arc::new(
+                FakeVfs::builder()
+                    .dir(&folder.display())
+                    .build()
+                    .with_kind(ProviderKind::Local),
+            ),
+        );
+        let drives = DriveCache::new(Box::new(OneMount(dir.path().to_path_buf())));
+        drives.refresh();
+        let mut workspace =
+            Workspace::new_with_drives(mounts, folder.clone(), folder.clone(), drives).unwrap();
+
+        let view = TreeViewId::Shared;
+        let tree = workspace.show_following_folder_tree(view).unwrap();
+        let state = tree.view(view).unwrap();
+        assert_eq!(state.followed, folder);
+        assert_eq!(state.root, VPath::root());
     }
 }

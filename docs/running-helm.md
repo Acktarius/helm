@@ -969,6 +969,8 @@ For Open With, read the bounded installed application choices, then submit `comm
 | `navigate <JSON-encoded VPathRepr string>` | Dispatch typed `Command::Navigate`; pass a parsed breadcrumb `target` back with JSON string encoding |
 | `wait` | Wait for all open-tab listings to complete |
 | `wait-usage` | Wait for the active space-usage scan (if any) to settle |
+| `wait-tree` | Wait for queued and running folder-tree loads to settle across the workspace |
+| `query tree <shared\|left\|right\|tab:ID> [--offset N] [--len N]` | Print one `tree: <json>` window of visible nodes. The offset defaults to 0 and the length to 256, the maximum. Use `--len 0` for counts and view state only. |
 | `query window <pane>` | Print legacy `name\tsize` rows plus one `window: <json>` summary with exact `total`, `offset`, `row_count`, and `complete` fields from the same fresh result (and an optional `usage` object when a space-usage scan covers the folder). On a directory with a parent, the first line is the parent entry `..\t0\tparent` (third field `parent`). `total` counts content only; `row_count` counts the printed rows including that line. Window indices (`cursor.to`, `select.toggle_at`, …) are view indices where 0 is the parent entry |
 | `query pane-chrome <left|right>` | Print one `pane-chrome: <json>` object with side/path/provider/sort/filter, typed breadcrumbs and `saved_folder` (saved, unavailable or null; no rows or total) |
 | `query favorites-quick-menu <left|right>` | Capture the named pane/tab once and print its bounded cached `folder-quick-menu: <json>` without changing the active pane |

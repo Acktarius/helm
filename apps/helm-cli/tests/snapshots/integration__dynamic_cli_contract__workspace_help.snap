@@ -17,8 +17,10 @@ Stdin grammar:
   input-edit <JSON FavoriteMutationArgs>   # Edit only; changed targets; native_variables: convert (default) or literal
   navigate <JSON-encoded VPathRepr string>
   wait                         # listings and viewer searches
+  wait-tree                    # wait for folder-tree loads to settle
   flush-session
   query window <left|right>
+  query tree <shared|left|right|tab:ID> [--offset N] [--len N]
   query project-places <left|right>
   query pane-chrome <left|right>
   query favorites-quick-menu <left|right>

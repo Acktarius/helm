@@ -211,6 +211,14 @@ impl EventSubscription {
         self.rx.recv().ok()
     }
 
+    /// Wait up to `timeout` for the next event.
+    pub fn recv_timeout(
+        &self,
+        timeout: std::time::Duration,
+    ) -> Result<TaggedEvent, mpsc::RecvTimeoutError> {
+        self.rx.recv_timeout(timeout)
+    }
+
     /// Take the next event if one is already waiting.
     pub fn try_recv(&self) -> Option<TaggedEvent> {
         self.rx.try_recv().ok()

@@ -96,6 +96,7 @@ mod dynamic_bench;
 mod dynamic_cli;
 mod file_diff;
 mod find_index_cli;
+mod folder_tree_bench;
 mod hotlist;
 mod managed;
 mod project_places;
@@ -1478,6 +1479,10 @@ pub enum Commands {
         /// (10 000 subfolders) and a deep (1 deep branch) local tree.
         #[arg(long, conflicts_with = "check", group = "bench_measurement")]
         space_usage: bool,
+        /// Measure folder-tree expand, reveal and window queries, and compare
+        /// pane listing with the shared tree off and on.
+        #[arg(long, conflicts_with = "check", group = "bench_measurement")]
+        folder_tree: bool,
         /// Existing parent for an owned temporary small-file fixture.
         #[arg(long, requires = "small_files")]
         small_files_root: Option<PathBuf>,
@@ -1519,8 +1524,10 @@ Stdin grammar:
   input-edit <JSON FavoriteMutationArgs>   # Edit only; changed targets; native_variables: convert (default) or literal
   navigate <JSON-encoded VPathRepr string>
   wait                         # listings and viewer searches
+  wait-tree                    # wait for folder-tree loads to settle
   flush-session
   query window <left|right>
+  query tree <shared|left|right|tab:ID> [--offset N] [--len N]
   query project-places <left|right>
   query pane-chrome <left|right>
   query favorites-quick-menu <left|right>
@@ -2500,6 +2507,9 @@ fn run_main_inner() -> Result<i32, CliError> {
         Commands::Bench {
             space_usage: true, ..
         } => space_usage_bench::run(),
+        Commands::Bench {
+            folder_tree: true, ..
+        } => folder_tree_bench::run(),
         Commands::Bench {
             newest_file: true,
             entries,
@@ -5225,6 +5235,37 @@ fn api_image_format_name(format: ViewImageFormat) -> &'static str {
     }
 }
 
+fn wait_folder_tree(ws: &mut Workspace) -> Result<(), CliError> {
+    use std::sync::mpsc::RecvTimeoutError;
+
+    // Subscribe before reconciling so completions cannot slip between the read and wait.
+    let events = ws.subscribe();
+    let deadline = Instant::now() + SESSION_COMPLETE_TIMEOUT;
+    while let Some(tree) = ws.folder_tree_mut().filter(|tree| tree.pending_loads() > 0) {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(CliError::Msg(format!(
+                "timed out after {SESSION_COMPLETE_TIMEOUT:?} waiting for {} pending folder-tree load(s)",
+                tree.pending_loads()
+            )));
+        }
+        loop {
+            match events.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(helm_core::TaggedEvent::FolderTreeChanged { .. })
+                | Err(RecvTimeoutError::Timeout) => break,
+                Ok(_) if Instant::now() < deadline => {}
+                Ok(_) => break,
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(CliError::Msg(
+                        "workspace event stream closed while waiting for folder tree".into(),
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Poll the active [`helm_core::FindSession`] until complete, or
 /// [`SESSION_COMPLETE_TIMEOUT`]. No-op when no session is attached.
 ///
@@ -5519,6 +5560,8 @@ enum Directive {
     },
     /// `wait-usage`: block until the active space-usage scan settles.
     WaitUsage,
+    /// `wait-tree`: block until the folder tree has no pending loads.
+    WaitTree,
     /// `command <JSON Command>`: submit a typed API command and settle jobs.
     Command {
         command: Command,
@@ -5644,6 +5687,10 @@ enum Directive {
     /// (ids/labels/kinds/roots/availability/raw capacity). Does **not** go through
     /// `locations.list`'s command handler, which discards the `Vec`.
     QueryLocations,
+    /// `query tree`: print one bounded folder-tree window as JSON.
+    QueryTree {
+        query: Query,
+    },
     /// `query location-capabilities [path]`: print provider attribute-mutation
     /// capabilities via [`Query::LocationCapabilities`].
     QueryLocationCapabilities {
@@ -5800,6 +5847,42 @@ fn parse_pane(text: &str) -> Result<PaneSide, CliError> {
             "unknown pane `{other}` (expected `left` or `right`)"
         ))),
     }
+}
+
+fn parse_tree_query(rest: &str) -> Result<Directive, CliError> {
+    use helm_api::FolderTreeView;
+
+    let mut tokens = rest.split_whitespace();
+    let view = match tokens.next() {
+        Some("shared") => Some(FolderTreeView::Shared),
+        Some("left") => Some(FolderTreeView::Side(PaneSide::Left)),
+        Some("right") => Some(FolderTreeView::Side(PaneSide::Right)),
+        Some(tab) => tab
+            .strip_prefix("tab:")
+            .and_then(|id| id.parse().ok())
+            .map(|id| FolderTreeView::Tab(TabId::new(id))),
+        None => None,
+    }
+    .ok_or_else(|| {
+        CliError::Msg("query tree needs a view: shared, left, right or tab:ID".into())
+    })?;
+    let (mut offset, mut len) = (0, 256);
+    while let Some(flag) = tokens.next() {
+        let field = match flag {
+            "--offset" => &mut offset,
+            "--len" => &mut len,
+            _ => return Err(CliError::Msg(format!("query tree: unknown flag `{flag}`"))),
+        };
+        *field = tokens
+            .next()
+            .and_then(|value| value.parse().ok())
+            .ok_or_else(|| {
+                CliError::Msg(format!("query tree: `{flag}` needs a nonnegative integer"))
+            })?;
+    }
+    Ok(Directive::QueryTree {
+        query: Query::FolderTree { view, offset, len },
+    })
 }
 
 /// `<saved|nearby> [--filter S] [--offset N] [--len N] [--generation G]`.
@@ -6193,6 +6276,14 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
             .map(|args| Directive::EnteredFavorite { edit: keyword == "input-edit", args })
             .map_err(|error| CliError::Msg(format!("{keyword} requires typed JSON fields: {error}"))),
         "wait-file-tool" => rest.parse().map(|request_id| Directive::WaitFileTool { request_id }).map_err(|_| CliError::Msg("wait-file-tool requires a numeric request id".into())),
+        "wait-tree" => {
+            if !rest.is_empty() {
+                return Err(CliError::Msg(format!(
+                    "`wait-tree` takes no arguments (got `{rest}`)"
+                )));
+            }
+            Ok(Directive::WaitTree)
+        }
         "wait-usage" => {
             if !rest.is_empty() {
                 return Err(CliError::Msg(format!(
@@ -6373,6 +6464,7 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                     let group_id = it.next().map(str::trim).filter(|group| !group.is_empty()).map(str::to_owned);
                     Ok(Directive::QueryFolders { query: Query::PlaceAvailability { group_id } })
                 }
+                "tree" => parse_tree_query(it.next().unwrap_or("")),
                 "network-catalogue" => parse_network_catalogue(it.next().unwrap_or("").trim()),
                 "connection-record" => parse_connection_record(it.next().unwrap_or("").trim()),
                 "saved-search" => parse_saved_search(it.next().unwrap_or("").trim()),
@@ -6464,12 +6556,12 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                     })
                 }
                 other => Err(CliError::Msg(format!(
-                    "unknown query `{other}` (expected `export`, `properties-route`, `destination`, `window`, `project-places`, `pane-chrome`, `favorites-quick-menu`, `selection-summary`, `selection`, `pending-cut`, `restore-previous`, `reconciliation`, `cursor`, `path`, `listing-status`, `locations`, `network-shares`, `network-catalogue`, `discovery-status`, `discovered-locations`, `connections`, `connection-record`, `connection-attempt`, `connection-attempts`, `connection-attempt-subscribe`, `hotlist`, `saved-searches`, `saved-search`, `recent-searches`, `recent-search`, `find`, `find-status`, `find-results`, `find-preview`, `view`, `quick-view`, `tab-history`, or `session`)"
+                    "unknown query `{other}` (expected `export`, `properties-route`, `destination`, `window`, `tree`, `project-places`, `pane-chrome`, `favorites-quick-menu`, `selection-summary`, `selection`, `pending-cut`, `restore-previous`, `reconciliation`, `cursor`, `path`, `listing-status`, `locations`, `network-shares`, `network-catalogue`, `discovery-status`, `discovered-locations`, `connections`, `connection-record`, `connection-attempt`, `connection-attempts`, `connection-attempt-subscribe`, `hotlist`, `saved-searches`, `saved-search`, `recent-searches`, `recent-search`, `find`, `find-status`, `find-results`, `find-preview`, `view`, `quick-view`, `tab-history`, or `session`)"
                 ))),
             }
         }
         other => Err(CliError::Msg(format!(
-            "unknown directive `{other}` (expected `command`, `command-nowait`, `command-refused`, `query-api`, `wait-file-tool`, `wait-usage`, `exec`, `exec-nowait`, `exec-refused`, `compare-dirs`, `match-other-pane`, `select-same-extension`, `deselect-same-extension`, `navigate`, `wait`, `flush-session`, or `query`): {line:?}"
+            "unknown directive `{other}` (expected `command`, `command-nowait`, `command-refused`, `query-api`, `wait-file-tool`, `wait-usage`, `wait-tree`, `exec`, `exec-nowait`, `exec-refused`, `compare-dirs`, `match-other-pane`, `select-same-extension`, `deselect-same-extension`, `navigate`, `wait`, `flush-session`, or `query`): {line:?}"
         ))),
     }
 }
@@ -7873,6 +7965,7 @@ pub fn run_workspace_with_queue(
                     ));
                 }
             }
+            Directive::WaitTree => wait_folder_tree(&mut ws)?,
             Directive::Wait => {
                 groups.wait(&mut ws)?;
                 wait_workspace_ready(&mut ws, &ctx)?;
@@ -8017,6 +8110,14 @@ pub fn run_workspace_with_queue(
             Directive::QueryPath { pane } => {
                 let path = path_for_pane(&mut ws, &ctx, pane)?;
                 println!("path: {path}");
+            }
+            Directive::QueryTree { query } => {
+                let result = handle_query(Some(&mut ws), &ctx.registry, &ctx.keymap, query)
+                    .map_err(|error| CliError::Msg(describe_api_error(&error)))?;
+                let QueryResult::FolderTree(window) = result else {
+                    unreachable!("Query::FolderTree answers FolderTree")
+                };
+                print!("{}", json_record("tree", &window)?);
             }
             Directive::QueryListingStatus { pane } => {
                 let window = window_for_pane(&mut ws, &ctx, pane)?;
