@@ -1223,6 +1223,12 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     registry.attach_handler::<ViewOpenArgs, _>(
         CommandId::new("view.open"),
         |ws, args: ViewOpenArgs| {
+            let hit = ws.find_hit_for_open(
+                "view.open",
+                args.path.is_some(),
+                args.find_session,
+                args.find_hit,
+            )?;
             let path = match args.path {
                 Some(raw) => Some(VPath::parse(&raw)?),
                 None => None,
@@ -1233,17 +1239,23 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
             // applies) from "explicit auto" (always wins), and collapsing
             // here would erase that distinction before it gets there.
             let mode = args.mode.map(view_mode_from_arg);
-            ws.open_view(path, mode, args.line)
+            ws.open_view_at(path, mode, args.line, hit)
         },
     )?;
     registry.attach_handler::<FileEditArgs, _>(
         CommandId::new("file.edit"),
         |ws, args: FileEditArgs| {
+            let hit = ws.find_hit_for_open(
+                "file.edit",
+                args.path.is_some(),
+                args.find_session,
+                args.find_hit,
+            )?;
             let path = match args.path {
                 Some(raw) if !raw.is_empty() => Some(VPath::parse(&raw)?),
                 _ => None,
             };
-            ws.edit_file_at(path, args.editor.as_deref(), args.line, args.column)
+            ws.edit_file_at(path, args.editor.as_deref(), args.line, args.column, hit)
         },
     )?;
     registry.attach_handler::<FileOpenSystemArgs, _>(

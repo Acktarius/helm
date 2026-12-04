@@ -1688,6 +1688,12 @@ pub struct ViewOpenArgs {
     /// Optional file path (display form). Omitted → cursor entry.
     #[serde(default)]
     pub path: Option<String>,
+    /// Find session for a dialog hit, used together with `find_hit` instead of `path`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub find_session: Option<u64>,
+    /// Stable hit ID within that Find session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub find_hit: Option<u64>,
     /// Optional mode override. Omitted → the configured `[viewer]
     /// default_mode`, falling back to Auto when nothing is configured.
     #[serde(default)]
@@ -1705,6 +1711,8 @@ impl<'de> Deserialize<'de> for ViewOpenArgs {
         struct Raw {
             #[serde(default)]
             path: Option<String>,
+            find_session: Option<u64>,
+            find_hit: Option<u64>,
             #[serde(default)]
             mode: Option<ViewModeArg>,
             line: Option<u64>,
@@ -1714,6 +1722,8 @@ impl<'de> Deserialize<'de> for ViewOpenArgs {
             None => Self::default(),
             Some(r) => Self {
                 path: r.path,
+                find_session: r.find_session,
+                find_hit: r.find_hit,
                 mode: r.mode,
                 line: r.line,
             },
@@ -1732,6 +1742,12 @@ pub struct FileEditArgs {
     /// Optional file path (display form). Omitted/empty → cursor entry.
     #[serde(default)]
     pub path: Option<String>,
+    /// Find session for a dialog hit, used together with `find_hit` instead of `path`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub find_session: Option<u64>,
+    /// Stable hit ID within that Find session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub find_hit: Option<u64>,
     /// Optional external editor command override (powers "Edit with…").
     /// Omitted/empty → resolve from per-extension rules, `tools.editor`,
     /// `VISUAL`, `EDITOR`, or platform default.
@@ -1752,6 +1768,8 @@ impl<'de> Deserialize<'de> for FileEditArgs {
         struct Raw {
             #[serde(default)]
             path: Option<String>,
+            find_session: Option<u64>,
+            find_hit: Option<u64>,
             #[serde(default)]
             editor: Option<String>,
             line: Option<u64>,
@@ -1762,6 +1780,8 @@ impl<'de> Deserialize<'de> for FileEditArgs {
             None => Self::default(),
             Some(r) => Self {
                 path: r.path,
+                find_session: r.find_session,
+                find_hit: r.find_hit,
                 editor: r.editor,
                 line: r.line,
                 column: r.column,

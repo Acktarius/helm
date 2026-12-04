@@ -10,8 +10,8 @@
 
 ## 3. API and frontends
 
-- [ ] 3.1 Add additive API fields and update snapshots.
-- [ ] 3.2 Expose the criterion and line column in desktop and TUI Find, and `--skip-ignored` in `helm-cli find`.
+- [x] 3.1 Add additive API fields and update snapshots.
+- [x] 3.2 Expose the criterion and line column in desktop and TUI Find, and `--skip-ignored` in `helm-cli find`.
 
 ## 4. Product loop
 

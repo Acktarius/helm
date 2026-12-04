@@ -125,10 +125,8 @@ export interface FilePreviewSnapshot {
    */
   documentKind: string | null;
   /**
-   * True once an explicit `view.set_mode` (other than `auto`) has landed
-   * for the CURRENT session — reset to `false` by every fresh `attach()`
-   * (a new file / re-open always starts auto-resolved). Explicit hex wins
-   * over the document card even when `documentKind` is set.
+   * True when the current viewer uses an explicit mode or has just
+   * navigated to a source line. Suppresses rich previews and document cards.
    */
   modeExplicit: boolean;
   /** The held window's request (offset/len in rows) — placement anchor. */
@@ -614,10 +612,10 @@ export function createFilePreviewController(deps: {
         throw new Error(`expected a View result, got ${Object.keys(result)[0]}`);
       }
       const navigation = result.View.navigation ?? null;
-      if (
+      const newNavigation =
         navigation != null &&
-        (result.View.path !== lastNavigationPath || navigation.revision > lastNavigationRevision)
-      ) {
+        (result.View.path !== lastNavigationPath || navigation.revision > lastNavigationRevision);
+      if (newNavigation) {
         lastNavigationPath = result.View.path;
         lastNavigationRevision = navigation.revision;
         navigationLanding = navigation;
@@ -640,7 +638,8 @@ export function createFilePreviewController(deps: {
         navigationRequest = null;
       }
       erroredRequest = null;
-      commit(applyView(result.View, request, state));
+      const snapshot = applyView(result.View, request, state);
+      commit(newNavigation ? { ...snapshot, modeExplicit: true } : snapshot);
     } catch (err) {
       if (gen !== generation) return;
       if (missingSessionKind(err)) {
@@ -735,9 +734,8 @@ export function createFilePreviewController(deps: {
       error: null,
       errorKind: null,
       missing: false,
-      // A fresh load is always auto-resolved until a `view.set_mode` lands
-      // for THIS session — carrying a previous file's explicit flag
-      // forward would wrongly suppress that file's document card.
+      // Start with this attachment's mode. A source-line target can force
+      // raw text when its window arrives.
       modeExplicit: explicit,
     });
     await enqueue(FIRST_WINDOW, gen);

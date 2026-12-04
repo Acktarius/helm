@@ -11976,6 +11976,97 @@ quick_search: None,
     }
 
     #[test]
+    fn find_ignore_and_match_position_wire_contract() {
+        fn additive<T>(legacy: Value, fields: Value)
+        where
+            T: serde::de::DeserializeOwned + serde::Serialize,
+        {
+            let old = serde_json::from_value::<T>(legacy.clone()).expect("legacy payload");
+            let old = serde_json::to_value(old).expect("serialize defaults");
+            let mut extended = legacy;
+            for (key, value) in fields.as_object().expect("additive fields") {
+                assert!(old.get(key).is_none(), "{key} must default to absent");
+                extended[key] = value.clone();
+            }
+            let new = serde_json::from_value::<T>(extended).expect("extended payload");
+            let new = serde_json::to_value(new).expect("serialize additive fields");
+            for (key, value) in fields.as_object().expect("additive fields") {
+                assert_eq!(&new[key], value, "{key}");
+            }
+        }
+
+        additive::<FindCriteriaDraft>(
+            json!({"scope":"current_pane","name":"*.txt","name_mode":"text",
+                   "name_target":"name","name_match_case":false,"content_mode":"contains",
+                   "content_match_case":false,"content_whole_word":false,
+                   "target":"all","hidden":"include"}),
+            json!({"skip_git_ignored":true}),
+        );
+        additive::<FindQueryInfo>(
+            serde_json::to_value(find_query_info_example()).expect("query fixture"),
+            json!({"skip_git_ignored":true}),
+        );
+        for status in ["applied", "outside_worktree", "non_local", "unavailable"] {
+            additive::<FindRootStatus>(json!({"state":"complete"}), json!({"git_ignore":status}));
+        }
+        let legacy: FindCoverage =
+            serde_json::from_value(json!({"complete":true,"roots":[]})).expect("legacy coverage");
+        assert_eq!(legacy.skipped_git_ignored, 0);
+        let coverage = FindCoverage {
+            skipped_git_ignored: 3,
+            ..legacy
+        };
+        let wire = serde_json::to_value(&coverage).expect("serialize coverage");
+        assert_eq!(wire["skipped_git_ignored"], 3);
+        assert_eq!(
+            serde_json::from_value::<FindCoverage>(wire).expect("coverage"),
+            coverage
+        );
+
+        let row = json!({"name":"hit.txt","size":12,"is_dir":false,
+                        "is_symlink":false,"is_hidden":false,"mtime":null,"selected":false});
+        additive::<Row>(row.clone(), json!({"match_line":2,"match_column":5}));
+        let mut hit = row;
+        hit["hit"] = json!(0);
+        hit["path"] = json!("/hit.txt");
+        additive::<FindResultHit>(hit, json!({"match_line":2,"match_column":5}));
+        additive::<ToolsSettingsSnapshot>(
+            json!({"editor":"code"}),
+            json!({"editor_line_args":["--goto","{path}:{line}:{column}"]}),
+        );
+        for value in [Value::Null, json!(["--goto", "{path}:{line}"])] {
+            let command: Command = serde_json::from_value(json!({"UpdateSettings":{
+                "editor_line_args":value
+            }}))
+            .expect("settings update");
+            let wire = serde_json::to_value(command).expect("serialize update");
+            assert_eq!(wire["UpdateSettings"].get("editor_line_args"), Some(&value));
+        }
+        let legacy: Command =
+            serde_json::from_value(json!({"UpdateSettings":{}})).expect("legacy settings update");
+        let wire = serde_json::to_value(legacy).expect("serialize legacy update");
+        assert!(wire["UpdateSettings"].get("editor_line_args").is_none());
+        for (wire, problem) in [
+            ("git_disabled", FindCriteriaProblem::GitDisabled),
+            ("git_not_installed", FindCriteriaProblem::GitNotInstalled),
+        ] {
+            let serialized = serde_json::to_value(&problem).expect("serialize criteria problem");
+            assert_eq!(serialized["kind"], wire);
+            assert_eq!(
+                serde_json::from_value::<FindCriteriaProblem>(serialized).expect("problem"),
+                problem
+            );
+        }
+        let reason = FindSkipReason::GitIgnoreUnavailable;
+        let wire = serde_json::to_value(reason).expect("serialize skip reason");
+        assert_eq!(wire, "git_ignore_unavailable");
+        assert_eq!(
+            serde_json::from_value::<FindSkipReason>(wire).expect("reason"),
+            reason
+        );
+    }
+
+    #[test]
     fn public_api_schema_snapshot() {
         let schema = schemars::schema_for!(PublicApiSurface);
         let rendered =

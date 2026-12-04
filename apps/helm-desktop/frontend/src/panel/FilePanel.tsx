@@ -33,6 +33,7 @@ import { createFilePanelSortOrchestrator } from "./filePanelSortOrchestrator";
 import { closeFindResults } from "./paneChromeController";
 import { FindResultsStrip, findResultsHeading, matchCount } from "./FindResultsStrip";
 import { FedHitLocation, FedHitName } from "./FedHitName";
+import { matchPosition } from "../overlays/find";
 import { describeGitMarker, gitHeader, gitMarkerAt } from "./gitMarkers";
 import { createFindResultsExit } from "./findResultsExit";
 import {
@@ -2066,6 +2067,9 @@ export function FilePanel(props: FilePanelProps) {
                               editor always wins. */}
                           <Show when={fedHitRoots() != null && !renamingThisRow(entry().index, entry().row)}>
                             <FedHitName path={entry().row.name} />
+                            <Show when={matchPosition(entry().row.match_line, entry().row.match_column)}>
+                              {(position) => <span class="row__match-position">{`Line ${position()}`}</span>}
+                            </Show>
                           </Show>
                           <Show when={markerDescription()}>{description => (
                             <span

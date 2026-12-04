@@ -56,6 +56,10 @@ use crate::locations::LocationPickerState;
 use crate::places;
 
 #[cfg(test)]
+#[path = "find_ignore_line_jump_tests.rs"]
+mod find_ignore_line_jump_tests;
+
+#[cfg(test)]
 #[path = "favorites_interchange_tests.rs"]
 mod favorites_interchange_tests;
 
@@ -189,7 +193,7 @@ use crate::viewer::{
 };
 use crate::window::{scroll_to_show_cursor, window_for, Travel, Viewport, WindowRequest};
 
-const SEARCH_RESULT_HINT: &str = "Enter Jump  f Feed  s Sort  S Reverse";
+const SEARCH_RESULT_HINT: &str = "Enter Jump  F3 View  F4 Edit  f Feed  s Sort  S Reverse";
 const SEARCH_SORT_HINT: &str = "s Sort S Reverse";
 const SEARCH_PAGING_HINT: &str = "Alt+Left/Right pages";
 const SEARCH_FOLDER_RETRY_HINT: &str = "w Search folders instead";
@@ -3220,9 +3224,14 @@ impl App {
 
     fn enter_full_view(&mut self) {
         self.full_document.get_mut().clear();
-        self.full_raw = false;
-        let offsets = ViewerOffsets::default();
+        let offsets = ViewerOffsets {
+            domain: self.shell.with_workspace(|ws, _, _| ws.viewer_offset()),
+            ..ViewerOffsets::default()
+        };
         let query = self.query_view(offsets.domain);
+        self.full_raw = query
+            .as_ref()
+            .is_ok_and(|result| result.navigation.is_some());
         self.viewer = Some(match query {
             Ok(result) => FullViewerState {
                 offsets,
@@ -4370,6 +4379,11 @@ impl App {
                     self.cancel_find_field_target();
                     self.mode = UiMode::Normal;
                     self.record_outcome(FeedOutcome::Executed { id })
+                }
+                Ok(ChordResolution::Command { id, .. })
+                    if matches!(id.as_str(), "view.open" | "file.edit") =>
+                {
+                    self.open_search_hit(&id)
                 }
                 Ok(_)
                     if event.code == KeyCode::Enter && event.modifiers == KeyModifiers::CONTROL =>
@@ -5792,6 +5806,29 @@ impl App {
                 return;
             }
         }
+    }
+
+    fn open_search_hit(&mut self, id: &str) -> FeedOutcome {
+        let Some(search) = self.search.as_ref().filter(|search| {
+            search.lifecycle == SearchLifecycle::Live
+                && search.controls.page == FindPage::Basic
+                && search.focus == SearchFocus::Results
+                && search.stale_error.is_none()
+        }) else {
+            return FeedOutcome::Ignored;
+        };
+        let Some((session, hit)) = search.selection.highlighted().and_then(|position| {
+            let view = search.last_good.as_ref()?;
+            let index = usize::try_from(position.checked_sub(search.last_good_offset)?).ok()?;
+            let hit = view.page.hits.get(index).filter(|hit| !hit.is_dir)?;
+            Some((view.page.session, hit.hit))
+        }) else {
+            return FeedOutcome::Ignored;
+        };
+        self.execute_or_confirm(
+            id,
+            serde_json::json!({ "find_session": session, "find_hit": hit }),
+        )
     }
 
     fn execute_search_action(&mut self, action: SearchAction) -> FeedOutcome {
@@ -8953,15 +8990,23 @@ impl App {
         };
         let hide = self.search_hide_hint();
         let mut actions = if area.width >= 60 {
-            vec![
-                format!("{action}{stop}  {SEARCH_PAGING_HINT}"),
-                format!("Tab fields/results/filter  {hide}  Esc cancel"),
-            ]
+            let first = format!("{action}{stop}  {SEARCH_PAGING_HINT}");
+            if first.len() <= usize::from(layout.status.width) {
+                vec![
+                    first,
+                    format!("Tab fields/results/filter  {hide}  Esc cancel"),
+                ]
+            } else {
+                vec![
+                    format!("{action}{stop}"),
+                    format!("{SEARCH_PAGING_HINT}  {hide}  Esc cancel"),
+                ]
+            }
         } else {
             vec![
                 SEARCH_PAGING_HINT.into(),
                 if search.focus == SearchFocus::Results {
-                    "Enter Jump  f Feed".into()
+                    "Enter Jump  F3 View  F4 Edit  f Feed".into()
                 } else {
                     action.into()
                 },
@@ -9100,8 +9145,11 @@ impl App {
                                         )
                                     })
                                     .unwrap_or_default();
+                                let git_ignore =
+                                    crate::search::git_ignore_root_note(root.git_ignore)
+                                        .map_or_else(String::new, |note| format!(" · {note}"));
                                 format!(
-                                    "root {} {:?}: {path} {:?}",
+                                    "root {} {:?}: {path} {:?}{git_ignore}",
                                     i + 1,
                                     root.state,
                                     root.failure

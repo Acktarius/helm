@@ -4,6 +4,7 @@
 use helm_vfs::VPath;
 
 use crate::error::{CoreError, Result};
+use crate::find::FindHit;
 use crate::viewer::{
     DocumentPreview, HexWindow, ImageInfo, MarkdownPreview, NavigationState, ResolvedMode,
     SearchCriteria, TableWindow, TextSnapshot, TextWindow, ViewerMode, ViewerOpenOptions,
@@ -69,6 +70,16 @@ impl Workspace {
         mode: Option<ViewerMode>,
         line: Option<u64>,
     ) -> Result<()> {
+        self.open_view_at(path, mode, line, None)
+    }
+
+    pub(super) fn open_view_at(
+        &mut self,
+        path: Option<VPath>,
+        mode: Option<ViewerMode>,
+        line: Option<u64>,
+        find_hit: Option<FindHit>,
+    ) -> Result<()> {
         self.active_tab().file()?;
         let explicit_line = line.is_some();
         if explicit_line && mode == Some(ViewerMode::Hex) {
@@ -77,20 +88,20 @@ impl Workspace {
                 message: "line requires text mode and cannot be used with hex mode".into(),
             });
         }
-        let line = line.or_else(|| {
-            if path.is_none() {
-                self.active_find_cursor_hit()
-                    .flatten()
-                    .and_then(|hit| hit.match_line)
-            } else {
-                None
+        let from_find_dialog = find_hit.is_some();
+        let (path, line) = match (find_hit, path) {
+            (Some(hit), _) => (hit.path, line.or(hit.match_line)),
+            (None, Some(path)) => (path, line),
+            (None, None) => {
+                let line = line.or_else(|| {
+                    self.active_find_cursor_hit()
+                        .flatten()
+                        .and_then(|hit| hit.match_line)
+                });
+                (self.cursor_path()?, line)
             }
-        });
-        let path = match path {
-            Some(p) => p,
-            None => self.cursor_path()?,
         };
-        let mounted = if line.is_some() || self.active_tab_in_find_mode() {
+        let mounted = if from_find_dialog || line.is_some() || self.active_tab_in_find_mode() {
             self.ensure_archive_chain_mounted(&path)?
         } else {
             Vec::new()

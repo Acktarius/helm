@@ -50,6 +50,10 @@ use crate::find::{
 use super::history::HistoryMode;
 use super::{PaneSide, TabId, Workspace};
 
+#[cfg(test)]
+#[path = "find_dialog_open_tests.rs"]
+mod find_dialog_open_tests;
+
 struct ResolvedFindAlias {
     index: usize,
     path: VPath,
@@ -286,21 +290,41 @@ impl Workspace {
         Ok(session)
     }
 
+    fn resolve_find_hit(&mut self, session: u64, hit: u64) -> Result<FindHit> {
+        let session = self.checked_find_session(Some(session))?;
+        let total = session.hit_count();
+        usize::try_from(hit)
+            .ok()
+            .and_then(|index| session.hit_at(index))
+            .ok_or(CoreError::FindHitOutOfRange { index: hit, total })
+    }
+
+    pub(super) fn find_hit_for_open(
+        &mut self,
+        command: &str,
+        has_path: bool,
+        session: Option<u64>,
+        hit: Option<u64>,
+    ) -> Result<Option<FindHit>> {
+        match (session, hit) {
+            (None, None) => Ok(None),
+            (Some(session), Some(hit)) if !has_path => {
+                self.resolve_find_hit(session, hit).map(Some)
+            }
+            _ => Err(CoreError::InvalidArguments {
+                id: command.into(),
+                message: "find_session and find_hit must be used together and without path".into(),
+            }),
+        }
+    }
+
     /// `Query::FindPreview`: bounded text context for hit `hit` of
     /// `session` — a replaced session is [`CoreError::StaleFindSession`],
     /// never answered for the replacement. Temporarily mounts any containing
     /// archive chain if needed and rolls back those mounts afterwards so
     /// previewing never leaks entries into `MountTable`.
     pub fn find_preview(&mut self, session: u64, hit: u64) -> Result<helm_api::FindPreview> {
-        let hit_path = {
-            let found_session = self.checked_find_session(Some(session))?;
-            let total = found_session.hit_count();
-            usize::try_from(hit)
-                .ok()
-                .and_then(|index| found_session.hit_at(index))
-                .ok_or(CoreError::FindHitOutOfRange { index: hit, total })?
-                .path
-        };
+        let hit_path = self.resolve_find_hit(session, hit)?.path;
         let newly_mounted = self
             .ensure_archive_chain_mounted(&hit_path)
             .unwrap_or_default();

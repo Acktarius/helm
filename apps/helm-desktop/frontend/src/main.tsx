@@ -6470,6 +6470,7 @@ function App(props: AppProps) {
           })()}
           controller={findController}
           resumeOnMount
+          onViewerOpened={() => setViewerOpen(true)}
           onClose={(refreshPanes, returnFocus) => closeFindOverlay(refreshPanes, returnFocus)}
           // Core dropped every pane's fed results with the search.
           onDiscarded={() => void refetch()}

@@ -40,6 +40,7 @@ pub(crate) enum CriteriaField {
     Hidden,
     Depth,
     SearchArchives,
+    SkipGitIgnored,
     ArchiveDepth,
     ExcludeFiles,
     ExcludeFolders,
@@ -206,6 +207,7 @@ impl FindControls {
             !self.size_max.is_empty(),
             !self.depth.is_empty(),
             c.search_archives,
+            c.skip_git_ignored,
             !self.archive_depth.is_empty(),
             self.modified_mode != 0,
             !self.exclude_files.is_empty(),
@@ -240,6 +242,7 @@ impl FindControls {
             Depth,
             SearchArchives,
             ArchiveDepth,
+            SkipGitIgnored,
             ExcludeFiles,
             ExcludeFolders,
         ];
@@ -330,6 +333,7 @@ impl FindControls {
             ),
             Hidden => cycle!(c.hidden, [FindHidden::Include, FindHidden::Exclude]),
             SearchArchives => c.search_archives = !c.search_archives,
+            SkipGitIgnored => c.skip_git_ignored = !c.skip_git_ignored,
             ModifiedMode => {
                 self.modified_mode = (self.modified_mode + if backwards { 3 } else { 1 }) % 4
             }
@@ -382,6 +386,7 @@ impl FindControls {
             Hidden => format!("Hidden entries: {:?}", c.hidden),
             Depth => format!("Maximum depth (empty unlimited, 0 root): {}", self.depth),
             SearchArchives => format!("Search archives: {}", c.search_archives),
+            SkipGitIgnored => format!("Skip Git-ignored entries: {}", c.skip_git_ignored),
             ArchiveDepth => format!(
                 "Max archive depth (1..=8, empty default 2): {}",
                 self.archive_depth
@@ -544,6 +549,7 @@ impl FindControls {
                 "size_max" => CriteriaField::SizeMax,
                 "max_depth" => CriteriaField::Depth,
                 "search_archives" => CriteriaField::SearchArchives,
+                "skip_git_ignored" => CriteriaField::SkipGitIgnored,
                 "max_archive_depth" => CriteriaField::ArchiveDepth,
                 "hidden" => CriteriaField::Hidden,
                 "modified.amount" => CriteriaField::Age,

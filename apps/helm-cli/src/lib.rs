@@ -690,6 +690,12 @@ fn parse_find_age(text: &str) -> Result<CliFindAge, String> {
 /// one-shot flag: use workspace `exec find.start` with `scope`.
 #[derive(Debug, Clone, Default, Args)]
 pub struct CliFindCriteria {
+    /// Skip entries ignored by Git in local worktrees.
+    #[arg(long)]
+    pub skip_ignored: bool,
+    /// Use this settings TOML file for Find.
+    #[arg(long, env = "HELM_SETTINGS_FILE", value_name = "PATH")]
+    pub settings_file: Option<PathBuf>,
     /// How `--name` parts match.
     #[arg(long, value_enum)]
     pub name_mode: Option<CliFindNameMode>,
@@ -758,6 +764,9 @@ impl CliFindCriteria {
     /// Put every given criterion on the `find.start` wire.
     fn apply(&self, args: &mut serde_json::Value) -> Result<(), CliError> {
         use serde_json::{json, Value};
+        if self.skip_ignored {
+            args["skip_git_ignored"] = json!(true);
+        }
         if let Some(mode) = self.name_mode {
             args["name_mode"] = json!(match mode {
                 CliFindNameMode::Text => "text",
@@ -4319,7 +4328,20 @@ fn run_find_with_output(
     let Some(first) = roots.first() else {
         return Err(CliError::Msg("find needs a --root".into()));
     };
-    let settings = settings_store_from_flag(None).ok();
+    let settings = match &criteria.settings_file {
+        Some(path) => {
+            if let Err(error) = std::fs::metadata(path) {
+                return Err(CliError::Msg(format!(
+                    "settings file {}: {error}",
+                    path.display()
+                )));
+            }
+            let store = settings_store_from_flag(Some(path.clone()))?;
+            store.load().map_err(helm_core::CoreError::from)?;
+            Some(store)
+        }
+        None => settings_store_from_flag(None).ok(),
+    };
     let (mut ws, ctx, _tab_id) = open_workspace_at_with_settings(first, settings.as_ref())?;
     output.configure_workspace(&mut ws)?;
     let mut args = serde_json::json!({ "name": name });
@@ -4417,7 +4439,7 @@ fn run_find_with_output(
         // page of skipped entries with their reasons.
         QueryResult::Find(find) => Ok(format!(
             "{}total: {}\nscanned: {}\noutcome: {}\n{}{}{}{}{}",
-            format_window(&find.window),
+            format_find_window(&find.window),
             find.window.total,
             find.scanned,
             find_outcome_name(find.outcome),
@@ -10566,6 +10588,23 @@ fn find_outcome_name(outcome: helm_api::FindOutcome) -> &'static str {
     }
 }
 
+fn format_find_window(window: &WindowResult) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::new();
+    for row in window.rows.iter().filter(|row| !row.is_parent) {
+        out.push_str(&row.name);
+        if let Some(line) = row.match_line {
+            let _ = write!(out, "\t{line}");
+            if let Some(column) = row.match_column {
+                let _ = write!(out, ":{column}");
+            }
+        }
+        out.push('\n');
+    }
+    out
+}
+
 fn format_window(window: &WindowResult) -> String {
     let mut out = String::new();
     for row in &window.rows {
@@ -16053,5 +16092,7 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod find_ignore_cli_tests;
 #[cfg(test)]
 mod find_index_cli_tests;

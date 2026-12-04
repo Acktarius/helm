@@ -8,6 +8,7 @@ use helm_platform::editor::{
 use helm_vfs::{FileType, VPath, VfsError};
 
 use crate::error::{CoreError, Result};
+use crate::find::FindHit;
 
 use super::Workspace;
 
@@ -43,7 +44,7 @@ impl Workspace {
         path: Option<VPath>,
         editor_override: Option<&str>,
     ) -> Result<()> {
-        self.edit_file_at(path, editor_override, None, None)
+        self.edit_file_at(path, editor_override, None, None, None)
     }
 
     pub(super) fn edit_file_at(
@@ -52,6 +53,7 @@ impl Workspace {
         editor_override: Option<&str>,
         line: Option<u64>,
         column: Option<u64>,
+        find_hit: Option<FindHit>,
     ) -> Result<()> {
         self.active_tab().file()?;
         for (field, value) in [("line", line), ("column", column)] {
@@ -62,6 +64,14 @@ impl Workspace {
                 });
             }
         }
+        let (path, line, column) = match find_hit {
+            Some(hit) => (
+                Some(hit.path),
+                line.or(hit.match_line),
+                column.or(hit.match_column),
+            ),
+            None => (path, line, column),
+        };
         let position = if let Some(line) = line {
             Some((line, column))
         } else if path.is_none() {
@@ -500,7 +510,10 @@ mod tests {
                 json!({"path": "/a.zip/member.txt", "line": 99}),
             )
             .unwrap_err();
-        assert!(matches!(error, CoreError::ViewerLineOutOfRange { requested: 99, .. }));
+        assert!(matches!(
+            error,
+            CoreError::ViewerLineOutOfRange { requested: 99, .. }
+        ));
         assert!(ws.viewer_session().is_none());
 
         let meta = ws
