@@ -47,4 +47,4 @@
 
 ## 10. Final verification
 
-- [ ] 10.1 Run `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace --exclude helm-cli`, then `cargo test -p helm-cli --lib` plus the affected non-soak CLI targets. Use the AGENTS.md job and thread limits. Record which native backends were runtime-tested and which are compile-only. Verify: all green, and the evidence lists the per-OS runtime coverage honestly.
+- [x] 10.1 Run `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace --exclude helm-cli`, then `cargo test -p helm-cli --lib` plus the affected non-soak CLI targets. Use the AGENTS.md job and thread limits. Record which native backends were runtime-tested and which are compile-only. Verify: all green, and the evidence lists the per-OS runtime coverage honestly.
