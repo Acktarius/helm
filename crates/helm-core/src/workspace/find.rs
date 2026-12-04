@@ -41,6 +41,7 @@ use helm_api::FindScope;
 use crate::clock::{SystemWallClock, WallClock};
 use crate::command::{FindCriteria, FindJumpArgs, FindRefineArgs, FindStartArgs};
 use crate::error::{CoreError, Result};
+use crate::find::git_ignore::{require_git, GitIgnoreBackend, SystemGit};
 use crate::find::{
     resolve_modified, FindFilters, FindHit, FindQuery, FindSession, FindTarget, OsLocalZone,
     ZoneRules,
@@ -353,6 +354,14 @@ impl Workspace {
     /// Native custom roots that cannot be stored losslessly report the
     /// recording limitation through `Query::RecentSearches`.
     pub fn start_find(&mut self, args: FindStartArgs) -> Result<()> {
+        self.start_find_with_git(args, Arc::new(SystemGit))
+    }
+
+    pub(crate) fn start_find_with_git(
+        &mut self,
+        args: FindStartArgs,
+        git: Arc<dyn GitIgnoreBackend>,
+    ) -> Result<()> {
         if !self.has_prepared_picks()
             && args
                 .alias_expectations
@@ -367,11 +376,14 @@ impl Workspace {
             };
             let prepared = self.prepare_pick_command(&command)?;
             let outcome = prepared.map(|p| p.perform());
-            return self.finish_pick(outcome, |ws| ws.start_find(args))?;
+            return self.finish_pick(outcome, |ws| ws.start_find_with_git(args, git))?;
         }
         let mut args = args;
         let aliases = self.resolve_find_alias_entries(&mut args)?;
         let mut criteria = args.criteria()?;
+        if criteria.skip_git_ignored {
+            require_git(self.git_enabled(), git.as_ref())?;
+        }
         // Relative ages and calendar days resolve once, now, against the
         // workspace's wall clock and local zone; the submitted query records
         // the zone a `local` range resolved to.
@@ -414,6 +426,7 @@ impl Workspace {
             });
         };
         let filters = FindFilters {
+            skip_git_ignored: criteria.skip_git_ignored,
             case_sensitive: criteria.name_match_case,
             regex: false,
             name_mode: criteria.name_mode,
@@ -450,7 +463,7 @@ impl Workspace {
             .with_filters(filters);
         // Validates the name regex (typed error, nothing spawned) before the
         // prior session is cancelled.
-        let session = FindSession::start_with_index(self.vfs_provider(), query, choices)?
+        let session = FindSession::start_with_index(self.vfs_provider(), query, choices, git)?
             .with_submitted(submitted);
         if let Some(prev) = self.find_session.take() {
             prev.cancel();

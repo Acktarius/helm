@@ -180,6 +180,7 @@ pub(crate) fn folder_retry_criteria(query: &FindQueryInfo) -> Option<FindCriteri
         return None;
     }
     Some(FindCriteriaDraft {
+        skip_git_ignored: query.skip_git_ignored,
         scope: FindScope::Custom,
         roots: query
             .roots

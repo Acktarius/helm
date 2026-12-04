@@ -1309,6 +1309,9 @@ pub struct ConnectionsForgetArgs {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FindStartArgs {
+    /// Skip entries ignored by Git in local worktrees (default `false`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skip_git_ignored: bool,
     /// Search method override. Omitted uses the setting at submission.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub index: Option<helm_api::FindIndexMode>,
@@ -1419,6 +1422,8 @@ impl<'de> Deserialize<'de> for FindStartArgs {
             #[serde(default)]
             alias_expectations: Vec<helm_api::FindAliasExpectation>,
             #[serde(default)]
+            skip_git_ignored: bool,
+            #[serde(default)]
             name: String,
             #[serde(default)]
             content: Option<String>,
@@ -1478,6 +1483,7 @@ impl<'de> Deserialize<'de> for FindStartArgs {
             None => Self::default(),
             Some(r) => Self {
                 alias_expectations: r.alias_expectations,
+                skip_git_ignored: r.skip_git_ignored,
                 name: r.name,
                 content: r.content,
                 root: r.root,

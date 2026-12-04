@@ -1,7 +1,7 @@
 ## 1. Ignore criterion
 
-- [ ] 1.1 Test and implement the batched Git ignore query in `helm-vcs` with a fake runner: nested rules, negation, tracked-but-matching files, cancellation.
-- [ ] 1.2 Add the criterion, pruning before listing, and coverage reasons for skipped, unavailable and non-worktree roots; count listing calls to prove pruning.
+- [x] 1.1 Test and implement the batched Git ignore query in `helm-vcs` with a fake runner: nested rules, negation, tracked-but-matching files, cancellation.
+- [x] 1.2 Add the criterion, pruning before listing, and coverage reasons for skipped, unavailable and non-worktree roots; count listing calls to prove pruning.
 
 ## 2. Line positions and editor
 

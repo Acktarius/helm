@@ -104,6 +104,7 @@ impl Default for FindControls {
             field: 0,
             horizontal: 0,
             criteria: FindCriteriaDraft {
+                skip_git_ignored: false,
                 index: None,
                 scope: FindScope::CurrentPane,
                 roots: Vec::new(),

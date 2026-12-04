@@ -3698,6 +3698,9 @@ pub struct FindCoverage {
     /// `exclude_files`, or hidden under `hidden: exclude`.
     #[serde(default)]
     pub excluded_files: u64,
+    /// Entries excluded by Git ignore rules, including pruned directories.
+    #[serde(default)]
+    pub skipped_git_ignored: u64,
     /// Entries every other criterion kept but that could not be judged
     /// because the provider reported no metadata the search needs (no
     /// modified time under a date criterion): skipped — neither hits nor
@@ -3806,6 +3809,8 @@ pub const FIND_SKIPPED_RETAINED_MAX: usize = 10_000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum FindSkipReason {
+    /// Git ignore rules could not be checked for a directory.
+    GitIgnoreUnavailable,
     /// Every other criterion kept it, but a date criterion cannot judge an
     /// entry without a modified time ([`FindCoverage::skipped_unknown_metadata`]).
     UnknownMetadata,
@@ -3911,6 +3916,9 @@ pub struct FindRootStatus {
     /// Why the walk was used or the index search has partial coverage.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallback_reason: Option<FindIndexFallbackReason>,
+    /// Whether the requested Git ignore criterion could be applied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_ignore: Option<FindGitIgnoreCoverage>,
     /// Why searching the root failed, or why an index query stopped partway.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<ApiError>,
@@ -3918,6 +3926,20 @@ pub struct FindRootStatus {
     /// is searched instead.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duplicate_of: Option<u32>,
+}
+
+/// How the Git ignore criterion applied to a submitted Find root.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FindGitIgnoreCoverage {
+    /// Git ignore rules applied.
+    Applied,
+    /// This local folder is outside a Git worktree.
+    OutsideWorktree,
+    /// This provider has no local worktree path.
+    NonLocal,
+    /// Git could not evaluate ignore rules for some or all of this root.
+    Unavailable,
 }
 
 /// State of one submitted root ([`FindRootStatus`]).
@@ -4238,6 +4260,10 @@ pub struct FindQueryRoot {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum FindCriteriaProblem {
+    /// Git integration is disabled in Helm's settings.
+    GitDisabled,
+    /// Helm cannot find an installed Git executable.
+    GitNotInstalled,
     /// The value is malformed (bad date, empty pattern, path separator in a
     /// basename pattern, remote identity that does not match the path, …).
     InvalidValue,
@@ -4287,6 +4313,9 @@ pub enum FindCriteriaProblem {
 /// from an older core reads as today's defaults.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FindQueryInfo {
+    /// Whether Find skipped entries ignored by Git in local worktrees.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skip_git_ignored: bool,
     /// Walk root as a display path.
     pub root: FindQueryText,
     /// Name pattern as typed (`;`-separated alternatives, or regexes).
@@ -4620,6 +4649,9 @@ pub const SAVED_SEARCH_NAME_MAX_BYTES: usize = 120;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FindCriteriaDraft {
+    /// Whether to skip entries ignored by Git in local worktrees.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skip_git_ignored: bool,
     /// Where to search.
     pub scope: FindScope,
     /// `custom` folders (path + remote identity; never a credential).
@@ -8983,6 +9015,7 @@ mod tests {
     /// A fully populated submitted-query summary for the surface fixtures.
     fn find_query_info_example() -> FindQueryInfo {
         FindQueryInfo {
+            skip_git_ignored: false,
             root: FindQueryText::bounded("/home/me/projects"),
             name: FindQueryText::bounded("*.md"),
             content: Some(FindQueryText {
@@ -9077,6 +9110,7 @@ mod tests {
     #[test]
     fn public_api_surface_round_trips_through_json() {
         let recent_draft = FindCriteriaDraft {
+            skip_git_ignored: false,
             index: None,
             scope: FindScope::Custom,
             roots: vec![FindRoot {
@@ -10361,11 +10395,13 @@ quick_search: None,
                         state: FindRootState::Complete,
                         source: FindSource::Walk,
                         fallback_reason: None,
+                        git_ignore: None,
                         failure: None,
                         duplicate_of: None,
                     }],
                     excluded_folders: 2,
                     excluded_files: 1,
+                    skipped_git_ignored: 0,
                     skipped_unknown_metadata: 0,
                     skipped_unreadable: 1,
                     skipped_invalid_encoding: 2,
@@ -10396,11 +10432,13 @@ quick_search: None,
                         state: FindRootState::Searching,
                         source: FindSource::Walk,
                         fallback_reason: None,
+                        git_ignore: None,
                         failure: None,
                         duplicate_of: None,
                     }],
                     excluded_folders: 0,
                     excluded_files: 0,
+                    skipped_git_ignored: 0,
                     skipped_unknown_metadata: 3,
                     skipped_unreadable: 0,
                     skipped_invalid_encoding: 0,
@@ -10457,6 +10495,7 @@ quick_search: None,
             query_result_saved_search: QueryResult::SavedSearch(SavedSearchDraft {
                 name: "Rust sources".to_owned(),
                 criteria: FindCriteriaDraft {
+                    skip_git_ignored: false,
                     index: None,
                     scope: FindScope::Custom,
                     roots: vec![FindRoot {
