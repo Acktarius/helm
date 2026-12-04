@@ -139,6 +139,11 @@ pub enum TaggedEvent {
     SpaceUsageChanged {
         generation: u64,
     },
+    /// Re-query the bounded tree window for this view.
+    FolderTreeChanged {
+        view: helm_api::FolderTreeView,
+        generation: u64,
+    },
 }
 
 impl TaggedEvent {
@@ -153,7 +158,8 @@ impl TaggedEvent {
             | Self::RecoveryChanged { .. }
             | Self::DiffChanged { .. }
             | Self::SyncChanged { .. }
-            | Self::SpaceUsageChanged { .. } => None,
+            | Self::SpaceUsageChanged { .. }
+            | Self::FolderTreeChanged { .. } => None,
             Self::ProjectPlacesChanged { pane, .. } => Some(*pane),
         }
     }
@@ -170,7 +176,8 @@ impl TaggedEvent {
             | Self::DiffChanged { .. }
             | Self::SyncChanged { .. }
             | Self::ProjectPlacesChanged { .. }
-            | Self::SpaceUsageChanged { .. } => None,
+            | Self::SpaceUsageChanged { .. }
+            | Self::FolderTreeChanged { .. } => None,
         }
     }
 }
@@ -493,7 +500,8 @@ mod tests {
                 ..
             }
             | TaggedEvent::CmdlineRunUpdated { generation, .. }
-            | TaggedEvent::SpaceUsageChanged { generation } => *generation,
+            | TaggedEvent::SpaceUsageChanged { generation }
+            | TaggedEvent::FolderTreeChanged { generation, .. } => *generation,
         });
 
         assert_eq!(

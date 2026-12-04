@@ -14438,7 +14438,12 @@ expression: rendered
               ]
             },
             "target": {
-              "$ref": "#/definitions/TreeOpenTarget"
+              "allOf": [
+                {
+                  "$ref": "#/definitions/TreeOpenTarget"
+                }
+              ],
+              "default": "default"
             },
             "view": {
               "default": null,

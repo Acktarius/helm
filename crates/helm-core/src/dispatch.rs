@@ -1159,6 +1159,10 @@ fn handle_query_core(
         workspace.poll_cmdline_refresh();
     }
     match q {
+        Query::FolderTree { view, offset, len } => workspace
+            .ok_or(CoreError::NoWorkspace)?
+            .folder_tree_window(view, offset, len)
+            .map(QueryResult::FolderTree),
         Query::CmdlineDockState { pane, line } => workspace
             .ok_or(CoreError::NoWorkspace)?
             .cmdline_dock_state(pane, line.as_deref())
@@ -4214,6 +4218,9 @@ pub fn to_api_event(tagged: TaggedEvent) -> Option<Event> {
         }),
         TaggedEvent::SpaceUsageChanged { generation } => {
             Some(Event::SpaceUsageChanged { generation })
+        }
+        TaggedEvent::FolderTreeChanged { view, generation } => {
+            Some(Event::FolderTreeChanged { view, generation })
         }
     }
 }

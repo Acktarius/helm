@@ -5474,6 +5474,11 @@ pub fn run_watch_local(os_path: &Path, take: Option<u64>) -> Result<(), CliError
                 io::stdout().flush()?;
                 printed += 1;
             }
+            Some(Event::FolderTreeChanged { view, generation }) => {
+                println!("FolderTreeChanged view={view:?} generation={generation}");
+                io::stdout().flush()?;
+                printed += 1;
+            }
             Some(Event::DiffChanged { session }) => {
                 println!("DiffChanged session={session}");
                 io::stdout().flush()?;

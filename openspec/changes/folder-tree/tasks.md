@@ -15,7 +15,7 @@
 
 ## 3. API
 
-- [ ] 3.1 Add `Query::FolderTree`, its result, row, view and node-state types, tree command arguments and `Event::FolderTreeChanged` to `helm-api`; publish tree events on the workspace bus; update every exhaustive consumer and the schema snapshot deliberately with a version note; verify `cargo test -p helm-api`.
+- [x] 3.1 Add `Query::FolderTree`, its result, row, view and node-state types, tree command arguments and `Event::FolderTreeChanged` to `helm-api`; publish tree events on the workspace bus; update every exhaustive consumer and the schema snapshot deliberately with a version note; verify `cargo test -p helm-api`.
 
 ## 4. Headless CLI and product loop
 

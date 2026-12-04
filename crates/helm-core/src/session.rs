@@ -1077,7 +1077,7 @@ impl ListingSession {
         policy: ListingDeadlinePolicy,
         batch_sink: Option<EnumerationBatchSink>,
     ) -> Result<Self> {
-        Self::open_enumeration(provider, path, clock, policy, batch_sink, None)
+        Self::open_enumeration(provider, path, clock, policy, batch_sink, None, None)
     }
 
     pub(crate) fn open_tree_enumeration(
@@ -1087,6 +1087,7 @@ impl ListingSession {
         policy: ListingDeadlinePolicy,
         batch_sink: EnumerationBatchSink,
         provider_worker: Arc<()>,
+        on_finished: Option<Box<dyn FnOnce() + Send>>,
     ) -> Result<Self> {
         Self::open_enumeration(
             provider,
@@ -1095,6 +1096,7 @@ impl ListingSession {
             policy,
             Some(batch_sink),
             Some(provider_worker),
+            on_finished,
         )
     }
 
@@ -1105,6 +1107,7 @@ impl ListingSession {
         policy: ListingDeadlinePolicy,
         batch_sink: Option<EnumerationBatchSink>,
         provider_worker: Option<Arc<()>>,
+        on_finished: Option<Box<dyn FnOnce() + Send>>,
     ) -> Result<Self> {
         let provider_ref = Arc::downgrade(&provider);
         let shared = new_shared_with_sink(None, batch_sink);
@@ -1119,6 +1122,9 @@ impl ListingSession {
                 policy,
                 provider_worker,
             );
+            if let Some(on_finished) = on_finished {
+                on_finished();
+            }
         });
         Ok(Self {
             shared,

@@ -1,9 +1,9 @@
-use helm_api::{CapturedFolderPane, PaneSide, TabId};
+use helm_api::{
+    CapturedFolderPane, PaneSide, TabId, TreeCursorArgs, TreeCursorMove, TreeNodeArgs,
+    TreeOpenArgs, TreeOpenTarget,
+};
 use helm_vfs::{VPath, VfsError};
 
-use crate::command::tree::{
-    TreeCursorArgs, TreeCursorMove, TreeNodeArgs, TreeOpenArgs, TreeOpenTarget,
-};
 use crate::command::{CommandId, NoArgs, Registry};
 use crate::folder_tree::{FolderTree, TreeViewId, TreeViewStatus};
 use crate::{CoreError, Result, Workspace};
@@ -122,14 +122,20 @@ impl Workspace {
         self.show_following_folder_tree(view)
             .ok_or(CoreError::FolderTargetStale)?;
         self.folder_tree_focus = Some(view);
+        if let Some(tree) = self.folder_tree.as_ref() {
+            tree.invalidate_view(view);
+        }
         Ok(())
     }
 
     pub(crate) fn unfocus_folder_tree(&mut self) {
-        if self.folder_tree_focus.take() == Some(TreeViewId::Shared)
-            && self.folder_tree_layout == FolderTreeLayout::Off
-        {
+        let Some(view) = self.folder_tree_focus.take() else {
+            return;
+        };
+        if view == TreeViewId::Shared && self.folder_tree_layout == FolderTreeLayout::Off {
             self.hide_folder_tree_view(TreeViewId::Shared);
+        } else if let Some(tree) = self.folder_tree.as_ref() {
+            tree.invalidate_view(view);
         }
     }
 

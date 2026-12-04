@@ -747,6 +747,7 @@ impl Workspace {
             .collect();
         let tree = self.folder_tree.get_or_insert_with(|| {
             crate::folder_tree::FolderTree::new(self.mounts.share(), Arc::clone(&self.clock))
+                .with_events(self.bus.global_sender())
         });
         tree.set_locations(locations);
         tree.show_view(view, root, followed, pane, tab);

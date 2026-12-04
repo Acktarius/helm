@@ -111,6 +111,7 @@ mod folder_suggestions_settings;
 mod folder_suggestions_store;
 mod folder_suggestions_visits;
 mod folder_suggestions_writes;
+mod folder_tree_api;
 mod folder_tree_commands;
 mod folder_tree_follow;
 mod folder_tree_keys;

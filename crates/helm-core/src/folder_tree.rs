@@ -4,8 +4,14 @@ use std::cmp::Ordering;
 use std::collections::hash_map::RandomState;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::hash::BuildHasher;
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
+use helm_api::{
+    ApiError, FolderTreeLoadingPhase, FolderTreeNodeKind, FolderTreeNodeState, FolderTreeResult,
+    FolderTreeRow, FolderTreeStatus, FolderTreeUnavailableReason, VPathRepr,
+};
 use helm_vfs::{
     DirEntry, FileType, MountedProvider, ProviderKind, TargetKind, VPath, VfsError, VfsName,
     VfsProvider,
@@ -13,22 +19,21 @@ use helm_vfs::{
 
 use crate::listing::natural_cmp;
 use crate::listing_deadline::classify_listing_budget;
+use crate::workspace::TaggedEvent;
 use crate::{
     Clock, CoreError, EnumerationPhase, ListingBudgets, ListingSession, Location, PaneSide, TabId,
 };
+
+mod events;
+use events::TreeEvents;
+
+pub use helm_api::FolderTreeView as TreeViewId;
 
 const MAX_WORKSPACE_LOADS: usize = 4;
 const MAX_MOUNT_LOADS: usize = 2;
 const MAX_CHILDREN: usize = 10_000;
 const MAX_RETAINED_NODES: usize = 100_000;
 const MAX_WINDOW_ROWS: usize = 256;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum TreeViewId {
-    Shared,
-    Side(PaneSide),
-    Tab(TabId),
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NodeState {
@@ -58,6 +63,7 @@ pub struct TreeRow {
     pub depth: usize,
     pub is_hidden: bool,
     pub is_link: bool,
+    pub kind: FolderTreeNodeKind,
     pub is_expanded: bool,
     pub is_followed: bool,
     pub has_cursor: bool,
@@ -227,6 +233,7 @@ impl FolderEntries {
     }
 }
 
+#[derive(PartialEq, Eq)]
 struct FolderContents {
     children: Vec<FolderChild>,
     omitted: usize,
@@ -265,9 +272,17 @@ struct QueuedLoad {
 }
 
 struct Load {
+    reported: Arc<AtomicBool>,
     demands: Demands,
     session: ListingSession,
     entries: Arc<Mutex<FolderEntries>>,
+}
+
+impl Load {
+    fn cancel(&self) {
+        self.reported.store(true, AtomicOrdering::Relaxed);
+        self.session.cancel_enumeration();
+    }
 }
 
 struct TransportLoss {
@@ -283,6 +298,7 @@ impl TransportLoss {
 }
 
 pub struct FolderTree {
+    events: Option<Arc<TreeEvents>>,
     mounts: MountedProvider,
     clock: Arc<dyn Clock>,
     locations: Vec<Location>,
@@ -304,6 +320,7 @@ impl FolderTree {
     pub fn new(mounts: MountedProvider, clock: Arc<dyn Clock>) -> Self {
         let mount_revision = mounts.routing_revision();
         Self {
+            events: None,
             mounts,
             clock,
             locations: Vec::new(),
@@ -319,6 +336,23 @@ impl FolderTree {
             transport_losses: HashMap::new(),
             mount_revision,
             job_cursor: 0,
+        }
+    }
+
+    pub(crate) fn with_events(mut self, sender: Sender<TaggedEvent>) -> Self {
+        self.events = Some(Arc::new(TreeEvents::new(sender)));
+        self
+    }
+
+    pub(crate) fn invalidate_view(&self, view: TreeViewId) {
+        if let Some(events) = self.events.as_ref() {
+            events.update_view(view, true);
+        }
+    }
+
+    fn invalidate_all(&self) {
+        if let Some(events) = self.events.as_ref() {
+            events.invalidate_all();
         }
     }
 
@@ -452,6 +486,7 @@ impl FolderTree {
         view.root_label = label;
         view.show_hidden = show_hidden;
         view.archive_nodes = archive_nodes;
+        self.invalidate_view(id);
 
         self.withdraw(id, |path, demand| {
             status != TreeViewStatus::Folder
@@ -484,7 +519,11 @@ impl FolderTree {
 
     /// Returns true when no visible view needs this store.
     pub fn hide_view(&mut self, id: TreeViewId) -> bool {
-        self.views.remove(&id);
+        if self.views.remove(&id).is_some() {
+            if let Some(events) = self.events.as_ref() {
+                events.update_view(id, false);
+            }
+        }
         self.withdraw(id, |_, _| true);
         self.schedule();
         if self.views.is_empty() {
@@ -502,8 +541,9 @@ impl FolderTree {
     }
 
     pub fn set_cursor(&mut self, id: TreeViewId, path: VPath) {
-        if let Some(view) = self.views.get_mut(&id) {
+        if let Some(view) = self.views.get_mut(&id).filter(|view| view.cursor != path) {
             view.cursor = path;
+            self.invalidate_view(id);
         }
     }
 
@@ -513,6 +553,7 @@ impl FolderTree {
             view.collapsed_reveal.remove(path);
             self.request(id, path, RequestKind::Expand);
             self.schedule();
+            self.invalidate_all();
         }
     }
 
@@ -524,6 +565,7 @@ impl FolderTree {
             }
             self.withdraw(id, |candidate, _| candidate == path);
             self.schedule();
+            self.invalidate_all();
         }
     }
 
@@ -531,6 +573,7 @@ impl FolderTree {
         if self.views.contains_key(&id) {
             self.request(id, path, RequestKind::Reload);
             self.schedule();
+            self.invalidate_all();
         }
     }
 
@@ -604,6 +647,15 @@ impl FolderTree {
                     depth,
                     is_hidden: entry.is_some_and(|child| child.is_hidden),
                     is_link: entry.is_some_and(|child| child.is_link),
+                    kind: if entry.is_some_and(|child| child.is_link) {
+                        FolderTreeNodeKind::Link
+                    } else if self.mounts.resolve(path).is_ok_and(|(provider, relative)| {
+                        relative == VPath::root() && provider.kind() == ProviderKind::Archive
+                    }) {
+                        FolderTreeNodeKind::Archive
+                    } else {
+                        FolderTreeNodeKind::Folder
+                    },
                     is_expanded: view.is_expanded(path),
                     is_followed: *path == view.followed,
                     has_cursor,
@@ -616,6 +668,41 @@ impl FolderTree {
             rows,
             total,
             cursor_index,
+        })
+    }
+
+    pub(crate) fn api_window(
+        &mut self,
+        id: TreeViewId,
+        offset: usize,
+        len: usize,
+        focused: bool,
+    ) -> Option<FolderTreeResult> {
+        // Sample before polling. A completion arriving during the walk must
+        // remain newer than this response so clients can act on its event.
+        let generation = self
+            .events
+            .as_ref()
+            .map_or(0, |events| events.generation(id));
+        self.poll();
+        let view = self.view(id)?;
+        let window = self.window(id, offset, len)?;
+        Some(FolderTreeResult {
+            status: match view.status {
+                TreeViewStatus::Folder => FolderTreeStatus::Folder,
+                TreeViewStatus::NoFolderTree => FolderTreeStatus::NoFolderTree,
+                TreeViewStatus::Unavailable(cause) => FolderTreeStatus::Unavailable { cause },
+            },
+            root_label: view.root_label.clone(),
+            root_path: VPathRepr::new(view.root.display()),
+            followed_pane: view.pane,
+            followed_tab: view.tab,
+            generation,
+            total: window.total,
+            cursor_index: window.cursor_index,
+            focused,
+            pending_loads: self.pending_loads(),
+            rows: window.rows.into_iter().map(FolderTreeRow::from).collect(),
         })
     }
 
@@ -687,13 +774,14 @@ impl FolderTree {
         };
         self.queued.retain(|load| load.key != route.key);
         if let Some(load) = self.running.remove(&route.key) {
-            load.session.cancel_enumeration();
+            load.cancel();
         }
         self.cache(route.key.clone(), Err(error));
         if let Some(node) = self.nodes.get_mut(&route.key) {
             node.stale = true;
         }
         self.schedule();
+        self.invalidate_all();
     }
 
     fn visit_visible<'a>(
@@ -776,6 +864,9 @@ impl FolderTree {
                 Ok(entries.finish(&key.path))
             };
             self.cache(key, result);
+            if let Some(events) = self.events.as_ref() {
+                events.complete_load(&load.reported);
+            }
         }
         self.schedule();
     }
@@ -813,7 +904,7 @@ impl FolderTree {
         self.queued.retain(|load| load.key.mount != key.mount);
         self.running.retain(|other, load| {
             if other.mount == key.mount {
-                load.session.cancel_enumeration();
+                load.cancel();
                 return false;
             }
             true
@@ -932,13 +1023,20 @@ impl FolderTree {
             },
         );
         if let Some(revision) = revision {
+            let contents = entries.finish(path);
+            let mut changed = node.contents.as_ref() != Ok(&contents);
             if let Some(load) = self.running.remove(&route.key) {
-                load.session.cancel_enumeration();
+                load.cancel();
+                changed = true;
             }
+            changed |= self.queued.iter().any(|load| load.key == route.key);
             self.queued.retain(|load| load.key != route.key);
-            self.cache(route.key.clone(), Ok(entries.finish(path)));
+            self.cache(route.key.clone(), Ok(contents));
             if let Some(node) = self.nodes.get_mut(&route.key) {
                 node.pane_revision = revision;
+            }
+            if changed {
+                self.invalidate_all();
             }
         }
     }
@@ -973,7 +1071,7 @@ impl FolderTree {
                 node.stale = true;
             }
             if let Some(load) = self.running.remove(key) {
-                load.session.cancel_enumeration();
+                load.cancel();
             }
             stale.insert(&key.path);
         }
@@ -1001,7 +1099,7 @@ impl FolderTree {
         self.queued.retain(|load| !under_mount(&load.key.path));
         self.running.retain(|key, load| {
             if under_mount(&key.path) {
-                load.session.cancel_enumeration();
+                load.cancel();
                 return false;
             }
             true
@@ -1021,6 +1119,7 @@ impl FolderTree {
             view.archive_nodes
                 .retain(|_, child| !under_mount(&child.path));
         }
+        self.invalidate_all();
     }
 
     fn prune_removed_mounts(&mut self) {
@@ -1208,7 +1307,7 @@ impl FolderTree {
                 load.demands.remove(&id);
             }
             if load.demands.is_empty() {
-                load.session.cancel_enumeration();
+                load.cancel();
                 cancelled.push(key.clone());
             }
             !load.demands.is_empty()
@@ -1304,6 +1403,17 @@ impl FolderTree {
         let worker = Arc::new(());
         self.provider_workers
             .insert(key.clone(), Arc::downgrade(&worker));
+        let reported = Arc::new(AtomicBool::new(false));
+        let on_finished = self.events.as_ref().map(|events| {
+            let events = Arc::downgrade(events);
+            let reported = Arc::downgrade(&reported);
+            let notify = move || {
+                if let (Some(events), Some(reported)) = (events.upgrade(), reported.upgrade()) {
+                    events.complete_load(&reported);
+                }
+            };
+            Box::new(notify) as Box<dyn FnOnce() + Send>
+        });
         let result = ListingSession::open_tree_enumeration(
             provider,
             relative,
@@ -1311,6 +1421,7 @@ impl FolderTree {
             policy,
             sink,
             worker,
+            on_finished,
         );
         match result {
             Ok(session) => {
@@ -1319,6 +1430,7 @@ impl FolderTree {
                 self.running.insert(
                     key,
                     Load {
+                        reported,
                         demands,
                         session,
                         entries,
@@ -1328,6 +1440,47 @@ impl FolderTree {
             Err(error) => {
                 self.cache(key, Err(error));
             }
+        }
+    }
+}
+
+impl From<TreeRow> for FolderTreeRow {
+    fn from(row: TreeRow) -> Self {
+        Self {
+            node_id: row.node_id,
+            name: row.name,
+            path: VPathRepr::new(row.path.display()),
+            depth: row.depth,
+            kind: row.kind,
+            is_hidden: row.is_hidden,
+            is_expanded: row.is_expanded,
+            is_followed: row.is_followed,
+            has_cursor: row.has_cursor,
+            state: match row.state {
+                NodeState::NotLoaded => FolderTreeNodeState::NotLoaded,
+                NodeState::Loading(phase) => FolderTreeNodeState::Loading {
+                    phase: match phase {
+                        EnumerationPhase::Slow => FolderTreeLoadingPhase::Slow,
+                        EnumerationPhase::Stalled => FolderTreeLoadingPhase::Stalled,
+                        _ => FolderTreeLoadingPhase::Streaming,
+                    },
+                },
+                NodeState::Expanded => FolderTreeNodeState::Expanded,
+                NodeState::Collapsed => FolderTreeNodeState::Collapsed,
+                NodeState::NoSubfolders => FolderTreeNodeState::NoSubfolders,
+                NodeState::Truncated { omitted } => FolderTreeNodeState::Truncated { omitted },
+                NodeState::Failed(error) => FolderTreeNodeState::Failed {
+                    error: ApiError::from(error),
+                },
+                NodeState::Unavailable(error) => FolderTreeNodeState::Unavailable {
+                    reason: match error {
+                        VfsError::NoMount { .. } => FolderTreeUnavailableReason::MountRemoved,
+                        error => FolderTreeUnavailableReason::ProviderUnavailable {
+                            error: ApiError::from(CoreError::from(error)),
+                        },
+                    },
+                },
+            },
         }
     }
 }

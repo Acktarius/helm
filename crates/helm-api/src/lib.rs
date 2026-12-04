@@ -2,6 +2,10 @@
 //!
 //! Versioned Command / Query / Event contract for all frontends.
 //!
+//! Folder tree windows, command arguments and view invalidations extend API v2
+//! / crate 0.2.0. Clients handling the new variants need paired core and
+//! regenerated desktop bindings. The protocol version stays at v2.
+//!
 //! Phase 5 adds OverwriteOlder policy/decision values and optional collision
 //! availability and pane source identity. Existing values/journals remain
 //! readable; queues using the new enum value require matching updated clients.
@@ -579,6 +583,7 @@ mod project_places;
 pub use project_places::*;
 mod managed;
 pub use managed::*;
+mod folder_tree;
 mod routes;
 mod viewer_preview;
 pub use catalogue::{
@@ -634,6 +639,7 @@ pub use favorites::{
     PlaceAvailability, PlaceCommandState, PlaceOpenOutcome, PlaceSkipReason, PlaceUnavailable,
     UndoOpenResult, UndoOpenTab, UndoOpenTabOutcome, PLACE_GROUP_TAB_LIMIT,
 };
+pub use folder_tree::*;
 pub use routes::{NetworkRouteView, PaneRoute, RemoteRouteIdentity, UnavailableCause};
 
 use schemars::JsonSchema;
@@ -1694,6 +1700,11 @@ pub enum SvnChangesPage {
 /// Synchronous-feeling reads with bounded payloads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum Query {
+    FolderTree {
+        view: FolderTreeView,
+        offset: usize,
+        len: usize,
+    },
     GitSettings,
     GitChanges {
         offset: usize,
@@ -2543,6 +2554,7 @@ impl Query {
 /// type to serialize.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum QueryResult {
+    FolderTree(FolderTreeResult),
     GitSettings {
         installed: bool,
         enabled: bool,
@@ -5129,6 +5141,11 @@ pub enum ChordResolution {
 /// `helm_core::dispatch`'s event-recovery tests.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum Event {
+    /// Re-query the view's bounded folder tree window.
+    FolderTreeChanged {
+        view: FolderTreeView,
+        generation: u64,
+    },
     /// Re-query the pane's project state; never carries project entries.
     ProjectPlacesChanged { pane: PaneSide, revision: String },
     /// The listing for `pane`'s `tab` is no longer valid and should be
@@ -8007,6 +8024,7 @@ pub struct ApiError {
 /// this struct ever constructed one (independent-review fix-round finding).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct PublicApiSurface {
+    pub folder_tree_commands: FolderTreeCommandContracts,
     pub compare_files_args: CompareFilesArgs,
     pub change_attributes_args: ChangeAttributesArgs,
     pub split_file_args: SplitFileArgs,
@@ -9198,6 +9216,21 @@ mod tests {
             error: None,
         };
         let surface = PublicApiSurface {
+            folder_tree_commands: FolderTreeCommandContracts {
+                node: TreeNodeArgs::default(),
+                cursor: TreeCursorArgs {
+                    view: Some("left".into()),
+                    movement: TreeCursorMove::Down,
+                    rows: None,
+                },
+                open: TreeOpenArgs {
+                    node: TreeNodeArgs {
+                        path: Some("/work".into()),
+                        ..TreeNodeArgs::default()
+                    },
+                    target: TreeOpenTarget::Other,
+                },
+            },
             compare_files_args: CompareFilesArgs::default(),
             change_attributes_args: ChangeAttributesArgs {
                 targets: vec![VPathRepr::from("/home/me/projects/readme.md")],

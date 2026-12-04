@@ -1029,6 +1029,7 @@ impl App {
                     // reflect the latest scan state.
                     saw_listing = true;
                 }
+                ApiEvent::FolderTreeChanged { .. } => {}
             }
         }
         if dock_changed {

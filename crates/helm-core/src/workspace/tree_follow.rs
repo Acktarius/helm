@@ -1,17 +1,18 @@
-use helm_api::PaneRoute;
+use helm_api::{FolderTreeResult, PaneRoute};
 use helm_vfs::VPath;
 
 use crate::folder_tree::{FolderTree, FollowTarget, TreeViewId, TreeViewStatus};
-use crate::{Location, Workspace};
+use crate::{CoreError, Location, Result, Workspace};
 
 impl Workspace {
     /// Show a tree rooted in the route selected by its view identity.
     pub fn show_following_folder_tree(&mut self, view: TreeViewId) -> Option<&mut FolderTree> {
         let locations = self.folder_tree_locations();
         let target = self.tree_follow_target(view, &locations)?;
-        let tree = self
-            .folder_tree
-            .get_or_insert_with(|| FolderTree::new(self.mounts.share(), self.clock.clone()));
+        let tree = self.folder_tree.get_or_insert_with(|| {
+            FolderTree::new(self.mounts.share(), self.clock.clone())
+                .with_events(self.bus.global_sender())
+        });
         if tree.workspace_view_ids().next().is_none() {
             tree.set_job_cursor(
                 self.engine
@@ -22,6 +23,18 @@ impl Workspace {
         tree.set_locations(locations);
         tree.follow(view, target);
         Some(tree)
+    }
+
+    pub(crate) fn folder_tree_window(
+        &mut self,
+        view: TreeViewId,
+        offset: usize,
+        len: usize,
+    ) -> Result<FolderTreeResult> {
+        let focused = self.focused_folder_tree() == Some(view);
+        self.folder_tree_mut()
+            .and_then(|tree| tree.api_window(view, offset, len, focused))
+            .ok_or(CoreError::FolderTargetStale)
     }
 
     pub(super) fn sync_folder_tree_follow(&mut self) {
