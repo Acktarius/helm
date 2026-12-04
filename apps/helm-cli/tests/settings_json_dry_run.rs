@@ -4,6 +4,11 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
+use helm_api::FavoritePathSegment;
+use helm_core::suggestions::{
+    SuggestionDay, SuggestionDocument, SuggestionFolder, SuggestionPath, SCHEMA_VERSION,
+};
+use helm_core::{FindStartArgs, SavedSearchStore};
 use serde_json::{json, Value};
 
 fn settings(store: &Path, args: &[&str]) -> Output {
@@ -75,6 +80,99 @@ fn preview_reports_the_change_without_touching_the_store() {
     );
     assert!(String::from_utf8_lossy(&output.stdout).contains("off -> auto"));
     assert!(!missing.exists());
+}
+
+fn assert_preview_preserves_stores(
+    field: &str,
+    assert_real_effect: impl FnOnce(&SavedSearchStore, &Path),
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("settings.toml");
+    let saved = dir.path().join("saved-searches.json");
+    let suggestions = dir.path().join("folder-suggestions.toml");
+    let settings = b"version = 1\n[find]\nrecord_recent_searches = true\n\
+        [navigation]\nrecord_recent_folders = true\nfolder_suggestions = true\n";
+    fs::write(&store, settings).unwrap();
+
+    let searches = SavedSearchStore::at(&saved);
+    let args: FindStartArgs = serde_json::from_value(json!({"name": "*.log"})).unwrap();
+    let criteria = args.saved_criteria().unwrap();
+    searches.save("Logs", &criteria, false).unwrap();
+    searches.record_recent(&criteria).unwrap();
+
+    let learned = SuggestionDocument {
+        version: SCHEMA_VERSION,
+        instance: "settings-preview-test".to_owned(),
+        epoch: 1,
+        folder: vec![SuggestionFolder {
+            path: SuggestionPath::Local {
+                segments: vec![FavoritePathSegment::Text {
+                    value: "Logs".to_owned(),
+                }],
+            },
+            visits: 1.0,
+            last_visit: SuggestionDay {
+                year: 2026,
+                month: 12,
+                day: 4,
+            },
+        }],
+    };
+    fs::write(&suggestions, toml::to_string(&learned).unwrap()).unwrap();
+
+    let history = searches.recent_path();
+    let files = [&history, &suggestions, &saved, &store];
+    let originals = files.map(|path| fs::read(path).unwrap());
+    let set = |extra: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_helm-cli"))
+            .args(["settings", "--store"])
+            .arg(&store)
+            .arg("--saved-searches-store")
+            .arg(&saved)
+            .arg("--suggestions-store")
+            .arg(&suggestions)
+            .args(["set", field, "false", "--json"])
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+
+    let preview = success(set(&["--dry-run"]));
+    for (path, original) in files.into_iter().zip(&originals) {
+        assert_eq!(
+            fs::read(path).ok().as_deref(),
+            Some(original.as_slice()),
+            "dry run for {field} changed {}",
+            path.display()
+        );
+    }
+    assert_eq!(
+        preview,
+        json!({"field": field, "before": true, "value": false, "dry_run": true})
+    );
+
+    let written = success(set(&[]));
+    assert_eq!(written["value"], false);
+    assert_eq!(written["dry_run"], false);
+    assert_ne!(fs::read(&store).unwrap(), settings);
+    assert_real_effect(&searches, &suggestions);
+}
+
+#[test]
+fn preview_disabling_recent_searches_preserves_both_stores() {
+    assert_preview_preserves_stores("find.record_recent_searches", |searches, _| {
+        assert!(searches.recent().unwrap().is_empty());
+    });
+}
+
+#[test]
+fn preview_disabling_folder_suggestions_preserves_both_stores() {
+    assert_preview_preserves_stores("navigation.folder_suggestions", |_, suggestions| {
+        assert_eq!(
+            fs::read(suggestions).unwrap_err().kind(),
+            std::io::ErrorKind::NotFound
+        );
+    });
 }
 
 #[test]

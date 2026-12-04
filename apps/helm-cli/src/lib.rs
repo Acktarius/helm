@@ -4344,7 +4344,7 @@ fn run_find_with_output(
             json_record("roots", &find.coverage.roots)?,
             json_record("coverage", &find.coverage)?,
             json_record("skipped", &skipped)?,
-            find_index_cli::describe_sources(&find),
+            find_index_cli::describe_sources(&find)?,
         )),
         other => unreachable!("Query::Find always answers with QueryResult::Find, got {other:?}"),
     }

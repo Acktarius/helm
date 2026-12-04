@@ -61,7 +61,8 @@ fn reports_index_source_freshness_stale_entries_and_limit() {
         failure: None,
         duplicate_of: None,
     };
-    insta::assert_snapshot!("index_source", find_index_cli::describe_source(&source));
+    let summary = find_index_cli::describe_source(&source).expect("format index source");
+    insta::assert_snapshot!("index_source", summary);
     insta::assert_snapshot!(
         "index_source_wire",
         serde_json::to_string_pretty(&source).expect("serialize root status")

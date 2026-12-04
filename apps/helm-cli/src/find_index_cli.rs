@@ -101,7 +101,7 @@ pub(crate) fn run_status(
     Ok(text)
 }
 
-pub(crate) fn describe_sources(find: &FindResult) -> String {
+pub(crate) fn describe_sources(find: &FindResult) -> Result<String, CliError> {
     let mut summary = String::new();
     if let Some(query) = &find.query {
         for (root, status) in query.roots.iter().zip(&find.coverage.roots) {
@@ -109,14 +109,14 @@ pub(crate) fn describe_sources(find: &FindResult) -> String {
                 summary,
                 "source: {}\t{}",
                 crate::escape_cli_controls(&root.path.text),
-                describe_source(status),
+                describe_source(status)?,
             );
         }
     }
-    summary
+    Ok(summary)
 }
 
-pub(super) fn describe_source(root: &helm_api::FindRootStatus) -> String {
+pub(super) fn describe_source(root: &helm_api::FindRootStatus) -> Result<String, CliError> {
     let mut label = match &root.source {
         FindSource::Walk => "walk".to_owned(),
         FindSource::Index {
@@ -126,6 +126,7 @@ pub(super) fn describe_source(root: &helm_api::FindRootStatus) -> String {
             stale_entries,
             limited,
         } => {
+            let backend = wire_token(backend)?;
             let freshness = match freshness {
                 FindIndexFreshness::Live => "live".to_owned(),
                 FindIndexFreshness::AsOf { unix_ms } => {
@@ -138,15 +139,21 @@ pub(super) fn describe_source(root: &helm_api::FindRootStatus) -> String {
                 ""
             };
             let mut label =
-                format!("index ({backend:?}, {freshness}, stale entries: {stale_entries}{limit})");
+                format!("index ({backend}, {freshness}, stale entries: {stale_entries}{limit})");
             for omission in omissions {
                 let _ = write!(label, ". {}", crate::escape_cli_controls(omission));
             }
             label
         }
     };
-    if let Some(reason) = root.fallback_reason {
-        let _ = write!(label, " ({reason:?})");
+    if let Some(reason) = &root.fallback_reason {
+        let _ = write!(label, " ({})", wire_token(reason)?);
     }
-    label
+    Ok(label)
+}
+
+fn wire_token(value: &impl serde::Serialize) -> Result<String, CliError> {
+    serde_json::to_value(value)
+        .and_then(serde_json::from_value)
+        .map_err(|error| CliError::Msg(error.to_string()))
 }
