@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, Days, Utc};
 use helm_api::{
     ManagedPurgeCommand, ManagedPurgeFolder, ManagedPurgeMode, ManagedPurgeReport,
-    ManagedPurgeStatus,
+    ManagedPurgeStatus, ManagedRecoveryStatus,
 };
 use helm_platform::folder_identity::FolderIdentity;
 use helm_platform::trash::Trash;
@@ -49,6 +49,11 @@ impl ManagedStore {
             trashed_bytes: 0,
             folders: Vec::new(),
             issues: Vec::new(),
+            recovery: if command.mode == ManagedPurgeMode::Preview {
+                Vec::new()
+            } else {
+                super::quarantine_recovery::reconcile(&config, &config_dir, command.root.as_deref())
+            },
         };
         let mut budget = WALK_ENTRY_BUDGET;
         let time = now();
@@ -70,7 +75,7 @@ impl ManagedStore {
                 ));
                 continue;
             };
-            let receipts = match list_receipts(path, &mut budget) {
+            let receipts = match list_receipts(path, &mut budget, RECEIPT_EXTENSION) {
                 Ok(receipts) => receipts,
                 Err(error) => {
                     report.issues.push(format!(
@@ -89,6 +94,15 @@ impl ManagedStore {
                     reason: None,
                     recovery: None,
                 };
+                if report.recovery.iter().any(|entry| {
+                    entry.status == ManagedRecoveryStatus::Quarantined
+                        && entry.receipt.as_deref() == Some(path.as_path())
+                }) {
+                    row.reason =
+                        Some("This folder was just recovered. Review it before purging.".into());
+                    report.folders.push(row);
+                    continue;
+                }
                 let candidate = RecordedFolder::open(&path, &config, &config_dir)
                     .map_err(|error| error.to_string());
                 match candidate.and_then(|folder| {
@@ -149,7 +163,11 @@ fn spend_entry(budget: &mut usize) -> io::Result<()> {
     Ok(())
 }
 
-fn list_receipts(root: &Path, budget: &mut usize) -> io::Result<Vec<PathBuf>> {
+pub(super) fn list_receipts(
+    root: &Path,
+    budget: &mut usize,
+    extension: &str,
+) -> io::Result<Vec<PathBuf>> {
     let Some(base) = Location::existing_base(root)? else {
         return Ok(Vec::new());
     };
@@ -168,7 +186,7 @@ fn list_receipts(root: &Path, budget: &mut usize) -> io::Result<Vec<PathBuf>> {
             if entry
                 .file_name()
                 .to_str()
-                .is_some_and(|name| name.ends_with(RECEIPT_EXTENSION))
+                .is_some_and(|name| name.ends_with(extension))
             {
                 receipts.push(entry.path());
             }

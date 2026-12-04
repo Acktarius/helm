@@ -44,6 +44,8 @@ pub struct ManagedApplyReport {
     pub stop_reason: Option<String>,
     #[serde(default)]
     pub not_attempted: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recovery: Vec<ManagedRecoveryEntry>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
@@ -99,6 +101,8 @@ pub struct ManagedRestoreReport {
     pub restored: PathBuf,
     pub receipt_remaining: Option<PathBuf>,
     pub warning: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recovery: Vec<ManagedRecoveryEntry>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
@@ -125,6 +129,8 @@ pub struct ManagedPurgeReport {
     pub trashed_bytes: u64,
     pub folders: Vec<ManagedPurgeFolder>,
     pub issues: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recovery: Vec<ManagedRecoveryEntry>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
@@ -354,6 +360,36 @@ pub enum ManagedConfigEdit {
 #[serde(rename_all = "camelCase")]
 pub struct ManagedReport {
     pub roots: Vec<ManagedRootReport>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recovery: Vec<ManagedRecoveryEntry>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedRecoveryReport {
+    pub entries: Vec<ManagedRecoveryEntry>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ManagedRecoveryStatus {
+    Pending,
+    Returned,
+    Quarantined,
+    NeedsAttention,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedRecoveryEntry {
+    pub root: String,
+    pub receipt: Option<PathBuf>,
+    pub status: ManagedRecoveryStatus,
+    pub location: Option<PathBuf>,
+    pub original: Option<PathBuf>,
+    pub destination: Option<PathBuf>,
+    pub staging: Option<PathBuf>,
+    pub reason: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
@@ -439,6 +475,7 @@ mod tests {
     #[test]
     fn managed_folders_contract() {
         let report = ManagedReport {
+            recovery: Vec::new(),
             roots: vec![ManagedRootReport {
                 id: "scratch".into(),
                 mode: ManagedRootMode::Allocate,
@@ -532,6 +569,7 @@ mod tests {
             "restoreReportSchema": schemars::schema_for!(ManagedRestoreReport),
             "purgeCommandSchema": schemars::schema_for!(ManagedPurgeCommand),
             "purgeReportSchema": schemars::schema_for!(ManagedPurgeReport),
+            "recoveryReportSchema": schemars::schema_for!(ManagedRecoveryReport),
         });
         insta::assert_snapshot!(
             "managed_folders_contract",

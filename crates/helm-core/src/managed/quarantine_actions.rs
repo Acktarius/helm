@@ -15,6 +15,7 @@ use super::quarantine_store::{
 use super::{ManagedError, ManagedStore};
 
 pub(super) const RECEIPT_EXTENSION: &str = ".receipt.json";
+pub(super) const PENDING_EXTENSION: &str = ".pending.json";
 const RECEIPT_LIMIT: usize = 1024 * 1024;
 
 impl ManagedStore {
@@ -29,63 +30,76 @@ impl ManagedStore {
         let config_dir = canonicalize(&self.dir).map_err(|error| {
             ManagedError::io(&self.dir, "resolve configuration directory", error)
         })?;
-        let candidate =
-            RecordedFolder::open(&command.receipt, &config, &config_dir).map_err(|error| {
-                ManagedError::io(&command.receipt, "verify quarantine receipt", error)
-            })?;
-        let original = &candidate.receipt.original;
-        let source = candidate.actionable_path().map_err(|error| {
-            ManagedError::io(&candidate.path, "locate quarantined folder", error)
-        })?;
-        if source.is_none()
-            && plain_identity(original)
-                .is_ok_and(|identity| plan_identity(&identity) == candidate.receipt.identity)
-        {
-            return Ok(candidate.finish_restore());
+        let recovery = super::quarantine_recovery::reconcile(&config, &config_dir, None);
+        match restore_folder(&command.receipt, &config, &config_dir) {
+            Ok(mut report) => {
+                report.recovery = recovery;
+                Ok(report)
+            }
+            Err(error) => Err(error.after_recovery(recovery)),
         }
-        let source = source.ok_or_else(|| {
-            ManagedError::Quarantine(format!(
-                "There is no quarantined folder for receipt {}.",
-                candidate.path.display()
-            ))
-        })?;
-        if exists(original)
-            .map_err(|error| ManagedError::io(original, "check restore destination", error))?
-        {
+    }
+}
+
+fn restore_folder(
+    path: &Path,
+    config: &Config,
+    config_dir: &Path,
+) -> Result<ManagedRestoreReport, ManagedError> {
+    let candidate = RecordedFolder::open(path, config, config_dir)
+        .map_err(|error| ManagedError::io(path, "verify quarantine receipt", error))?;
+    let original = &candidate.receipt.original;
+    let source = candidate
+        .actionable_path()
+        .map_err(|error| ManagedError::io(&candidate.path, "locate quarantined folder", error))?;
+    if source.is_none()
+        && plain_identity(original)
+            .is_ok_and(|identity| plan_identity(&identity) == candidate.receipt.identity)
+    {
+        return Ok(candidate.finish_restore());
+    }
+    let source = source.ok_or_else(|| {
+        ManagedError::Quarantine(format!(
+            "There is no quarantined folder for receipt {}.",
+            candidate.path.display()
+        ))
+    })?;
+    if exists(original)
+        .map_err(|error| ManagedError::io(original, "check restore destination", error))?
+    {
+        return Err(occupied(original));
+    }
+    let (identity, _) = candidate
+        .check_folder(&source)
+        .map_err(ManagedError::Quarantine)?;
+    candidate.location.revalidate().map_err(|error| {
+        ManagedError::io(
+            &candidate.location.date,
+            "verify quarantine location",
+            error,
+        )
+    })?;
+    let tag = format!("restore-{}", candidate.id);
+    if let Err(error) = move_verified_folder(
+        &source,
+        original,
+        &identity,
+        &candidate.location.root_identity,
+        &tag,
+    ) {
+        if error.kind() == io::ErrorKind::AlreadyExists {
             return Err(occupied(original));
         }
-        let (identity, _) = candidate
-            .check_folder(&source)
-            .map_err(ManagedError::Quarantine)?;
-        candidate.location.revalidate().map_err(|error| {
-            ManagedError::io(
-                &candidate.location.date,
-                "verify quarantine location",
-                error,
-            )
-        })?;
-        let tag = format!("restore-{}", candidate.id);
-        if let Err(error) = move_verified_folder(
-            &source,
-            original,
-            &identity,
-            &candidate.location.root_identity,
-            &tag,
-        ) {
-            if error.kind() == io::ErrorKind::AlreadyExists {
-                return Err(occupied(original));
-            }
-            return Err(ManagedError::Quarantine(format!(
+        return Err(ManagedError::Quarantine(format!(
                 "Could not restore {}. Check the original path, {}, and recovery folder {}. The receipt remains at {}. {error}",
                 original.display(),
                 source.display(),
                 candidate.location.date.join(format!(".helm-staging.relocation.{tag}")).display(),
                 candidate.path.display(),
             )));
-        }
-
-        Ok(candidate.finish_restore())
     }
+
+    Ok(candidate.finish_restore())
 }
 
 fn occupied(path: &Path) -> ManagedError {
@@ -106,6 +120,19 @@ pub(super) struct RecordedFolder {
 
 impl RecordedFolder {
     pub fn open(path: &Path, config: &Config, config_dir: &Path) -> io::Result<Self> {
+        Self::open_receipt(path, config, config_dir, RECEIPT_EXTENSION)
+    }
+
+    pub fn open_pending(path: &Path, config: &Config, config_dir: &Path) -> io::Result<Self> {
+        Self::open_receipt(path, config, config_dir, PENDING_EXTENSION)
+    }
+
+    fn open_receipt(
+        path: &Path,
+        config: &Config,
+        config_dir: &Path,
+        extension: &str,
+    ) -> io::Result<Self> {
         if path
             .components()
             .any(|part| matches!(part, Component::ParentDir))
@@ -117,7 +144,7 @@ impl RecordedFolder {
         let absolute = dunce::simplified(&absolute).to_path_buf();
         let path = absolute;
         let invalid_layout =
-            || invalid_receipt("Choose a completed receipt inside a configured quarantine folder.");
+            || invalid_receipt("The receipt is outside the expected quarantine layout.");
         let day = path.parent().ok_or_else(invalid_layout)?;
         let date = day
             .file_name()
@@ -126,7 +153,7 @@ impl RecordedFolder {
         let name = path
             .file_name()
             .and_then(|p| p.to_str())
-            .and_then(|p| p.strip_suffix(RECEIPT_EXTENSION))
+            .and_then(|p| p.strip_suffix(extension))
             .ok_or_else(invalid_layout)?;
         let (id, suffix) = name.split_once('-').ok_or_else(invalid_layout)?;
         if !lower_hex(id, 16) || suffix.is_empty() || !valid_date(date) {
@@ -141,7 +168,7 @@ impl RecordedFolder {
                         == root
                             .join(QUARANTINE_DIRECTORY)
                             .join(date)
-                            .join(format!("{name}{RECEIPT_EXTENSION}"))
+                            .join(format!("{name}{extension}"))
                             .as_os_str()
                 })
             })
@@ -190,13 +217,14 @@ impl RecordedFolder {
                 "The original path contains a configured managed location or Helm's configuration.",
             ));
         }
-        if exists(&day.join(format!("{name}.pending.json")))?
-            || receipt
-                .staging
-                .as_ref()
-                .map(|path| exists(path))
-                .transpose()?
-                .unwrap_or(false)
+        if extension == RECEIPT_EXTENSION
+            && (exists(&day.join(format!("{name}{PENDING_EXTENSION}")))?
+                || receipt
+                    .staging
+                    .as_ref()
+                    .map(|path| exists(path))
+                    .transpose()?
+                    .unwrap_or(false))
         {
             return Err(invalid_receipt(
                 "A quarantine move is still pending. Keep the receipt and recovery folder.",
@@ -210,6 +238,41 @@ impl RecordedFolder {
             receipt,
             receipt_contents,
         })
+    }
+
+    pub fn final_receipt(&self) -> PathBuf {
+        let name = self
+            .folder
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy();
+        self.location
+            .date
+            .join(format!("{name}{RECEIPT_EXTENSION}"))
+    }
+
+    pub fn publish_receipt(&self) -> io::Result<()> {
+        self.location.revalidate()?;
+        sync_directory(&self.location.date)?;
+        helm_platform::quarantine_fs::finish_receipt(
+            &self.path,
+            &self.final_receipt(),
+            &self.location.date_identity,
+            &self.receipt_contents,
+        )?;
+        sync_directory(&self.location.date)
+    }
+
+    pub fn published_receipt(&self) -> Option<PathBuf> {
+        let destination = self.final_receipt();
+        if exists(&self.path).is_ok_and(|present| !present)
+            && read_receipt(&destination, &self.location)
+                .is_ok_and(|data| data == self.receipt_contents)
+        {
+            Some(destination)
+        } else {
+            None
+        }
     }
 
     pub fn check_folder(&self, path: &Path) -> Result<(FolderIdentity, u64), String> {
@@ -279,6 +342,7 @@ impl RecordedFolder {
             warning: cleanup.err().map(|error| {
                 format!("The folder was restored. Could not finish receipt cleanup. {error}")
             }),
+            recovery: Vec::new(),
         }
     }
 

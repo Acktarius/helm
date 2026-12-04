@@ -16,6 +16,42 @@ pub(super) fn remove_receipt(
     parent: &FolderIdentity,
     contents: &[u8],
 ) -> io::Result<()> {
+    mutate_receipt(path, parent, contents, |parent, name, _, _| {
+        unlink(parent, name, false)
+    })
+}
+
+pub(super) fn finish_receipt(
+    path: &Path,
+    name: &OsStr,
+    parent: &FolderIdentity,
+    contents: &[u8],
+) -> io::Result<()> {
+    let destination = component(name)?;
+    mutate_receipt(
+        path,
+        parent,
+        contents,
+        |directory, source, metadata, mount| {
+            rename_reviewed(
+                path,
+                parent,
+                directory,
+                source,
+                &destination,
+                metadata,
+                mount,
+            )
+        },
+    )
+}
+
+fn mutate_receipt(
+    path: &Path,
+    parent: &FolderIdentity,
+    contents: &[u8],
+    mutation: impl FnOnce(&File, &CStr, &std::fs::Metadata, u64) -> io::Result<()>,
+) -> io::Result<()> {
     let (parent, name) = open_parent(path, parent)?;
     let receipt = open_at(&parent, &name, false)?;
     if !receipt.metadata()?.is_file() || mount(&receipt)? != mount(&parent)? {
@@ -32,8 +68,103 @@ pub(super) fn remove_receipt(
             "The receipt changed during the operation.",
         ));
     }
-    verify_entry(&parent, &name, &receipt.metadata()?, mount(&parent)?)?;
-    unlink(&parent, &name, false)
+    let metadata = receipt.metadata()?;
+    let device = mount(&parent)?;
+    verify_entry(&parent, &name, &metadata, device)?;
+    mutation(&parent, &name, &metadata, device)
+}
+
+pub(super) fn return_staged_folder(
+    path: &Path,
+    name: &OsStr,
+    parent: &FolderIdentity,
+    folder: &FolderIdentity,
+) -> io::Result<()> {
+    let (directory, source) = open_parent(path, parent)?;
+    let entry = open_at(&directory, &source, true)?;
+    verify_identity(&entry, folder)?;
+    let device = mount(&directory)?;
+    let metadata = entry.metadata()?;
+    let destination = component(name)?;
+    verify_entry(&directory, &source, &metadata, device)?;
+    rename_reviewed(
+        path,
+        parent,
+        &directory,
+        &source,
+        &destination,
+        &metadata,
+        device,
+    )
+}
+
+fn rename_reviewed(
+    path: &Path,
+    parent: &FolderIdentity,
+    directory: &File,
+    source: &CStr,
+    destination: &CStr,
+    metadata: &std::fs::Metadata,
+    device: u64,
+) -> io::Result<()> {
+    rename_sibling(directory, source, destination)?;
+    verify_entry(directory, destination, metadata, device)?;
+    let confirmed = open_parent(path, parent).and_then(|(current, _)| {
+        if mount(&current)? != device {
+            return Err(io::Error::other("The quarantine route changed mount."));
+        }
+        Ok(())
+    });
+    if let Err(error) = confirmed {
+        verify_entry(directory, destination, metadata, device)?;
+        rename_sibling(directory, destination, source).map_err(|rollback| {
+            io::Error::other(format!(
+                "Could not return the renamed entry to {}. {error} ({rollback})",
+                path.display(),
+            ))
+        })?;
+        return Err(error);
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn rename_sibling(directory: &File, source: &CStr, destination: &CStr) -> io::Result<()> {
+    // SAFETY: the live directory descriptor bounds both terminating component names.
+    let result = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            directory.as_raw_fd() as libc::c_long,
+            source.as_ptr(),
+            directory.as_raw_fd() as libc::c_long,
+            destination.as_ptr(),
+            libc::RENAME_NOREPLACE as libc::c_long,
+        )
+    };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn rename_sibling(directory: &File, source: &CStr, destination: &CStr) -> io::Result<()> {
+    // SAFETY: the live directory descriptor bounds both terminating component names.
+    let result = unsafe {
+        libc::renameatx_np(
+            directory.as_raw_fd(),
+            source.as_ptr(),
+            directory.as_raw_fd(),
+            destination.as_ptr(),
+            libc::RENAME_EXCL,
+        )
+    };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
 }
 
 pub(super) fn remove_tree(

@@ -28,6 +28,7 @@
       <li><code>helm-cli managed apply &lt;plan&gt;</code> moves eligible folders.</li>
       <li><code>helm-cli managed restore &lt;receipt&gt;</code> returns a folder to its original path.</li>
       <li><code>helm-cli managed purge</code> previews eligible folders according to the root's <code>quarantine_days</code> setting. Use <code>--yes</code> for permanent removal or <code>--trash</code> to send them to the operating system's trash.</li>
+      <li><code>helm-cli managed recover</code> settles interrupted moves on its own. <code>managed report</code> shows pending moves and where Helm finds their folders.</li>
     </ul>
     <h2>Disk space and safety</h2>
     <p>Moving folders into quarantine or into the system trash leaves their data on disk. Each root keeps quarantined folders indefinitely until you set a retention period. Permanent purge requires its own confirmation. When an apply batch stops, Helm reports the folders already moved and any recovery paths it knows.</p>

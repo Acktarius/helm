@@ -42,6 +42,57 @@ pub fn remove_receipt(path: &Path, parent: &FolderIdentity, contents: &[u8]) -> 
     }
 }
 
+/// Publish a reviewed pending receipt under its final sibling name without replacement.
+pub fn finish_receipt(
+    pending: &Path,
+    destination: &Path,
+    parent: &FolderIdentity,
+    contents: &[u8],
+) -> io::Result<()> {
+    let name = sibling_name(pending, destination)?;
+    #[cfg(any(
+        windows,
+        all(target_os = "linux", target_env = "gnu"),
+        target_os = "macos"
+    ))]
+    return native::finish_receipt(pending, name, parent, contents);
+    #[cfg(not(any(
+        windows,
+        all(target_os = "linux", target_env = "gnu"),
+        target_os = "macos"
+    )))]
+    {
+        let _ = (name, parent, contents);
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+/// Return an interrupted Unix apply's private staging folder to its original sibling name.
+pub fn return_staged_folder(
+    staging: &Path,
+    original: &Path,
+    parent: &FolderIdentity,
+    folder: &FolderIdentity,
+) -> io::Result<()> {
+    let name = sibling_name(staging, original)?;
+    #[cfg(any(all(target_os = "linux", target_env = "gnu"), target_os = "macos"))]
+    return native::return_staged_folder(staging, name, parent, folder);
+    #[cfg(not(any(all(target_os = "linux", target_env = "gnu"), target_os = "macos")))]
+    {
+        let _ = (name, parent, folder);
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+fn sibling_name<'a>(source: &Path, target: &'a Path) -> io::Result<&'a std::ffi::OsStr> {
+    if source.parent() != target.parent() || source == target {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    target
+        .file_name()
+        .ok_or_else(|| io::ErrorKind::InvalidInput.into())
+}
+
 /// Permanently remove a staged quarantine tree without traversing links or mounts.
 ///
 /// The byte count describes regular files actually unlinked, including when a

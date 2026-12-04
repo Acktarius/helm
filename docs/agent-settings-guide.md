@@ -114,6 +114,13 @@ with `--trash`. The report counts logical regular-file bytes removed, so the
 volume's free-space change may differ for sparse files and hard links. Sending
 folders to trash reports zero bytes freed.
 
+Run `helm-cli managed recover --json` to reconcile an interrupted apply and
+show where the folder ended up. Recovery can run after the saved plan expires.
+`managed report --json` shows pending locations and keeps their receipts on
+disk. Apply, restore and confirmed purge also check for interrupted applies
+before changing folders. A purge run leaves any folder it just recovered in
+quarantine for you to review before a later purge.
+
 | The person says | Do |
 | --- | --- |
 | “Watch this location” | `managed config add-root ID --path PATH --mode observe` |

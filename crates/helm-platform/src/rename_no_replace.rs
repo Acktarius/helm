@@ -180,7 +180,10 @@ pub(crate) fn final_windows_directory_path(
 }
 
 #[cfg(windows)]
-fn set_windows_rename_name(source: &std::fs::File, destination: &Path) -> io::Result<()> {
+pub(crate) fn set_windows_rename_name(
+    source: &std::fs::File,
+    destination: &Path,
+) -> io::Result<()> {
     use std::mem::{offset_of, size_of};
     use std::os::windows::{ffi::OsStrExt as _, io::AsRawHandle as _};
     use windows::Win32::Foundation::HANDLE;

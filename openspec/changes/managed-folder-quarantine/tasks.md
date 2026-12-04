@@ -11,7 +11,7 @@
 
 ## 3. Recovery
 
-- [ ] 3.1 Inject crashes before, during and after the rename with the crash-simulation harness; assert reconciliation leaves each folder in exactly one place.
+- [x] 3.1 Inject crashes before, during and after the rename with the crash-simulation harness; assert reconciliation leaves each folder in exactly one place.
 
 ## 4. Product loop
 

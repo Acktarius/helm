@@ -499,6 +499,12 @@ every assertion about orphans is trivially true of a completed copy. Progress is
 whole megabytes, so `N` lands at the same point of the same item on every machine. See
 `apps/helm-cli/tests/crash_recovery.rs`.
 
+The managed apply subprocess fixture uses `HELM_ABORT_MANAGED_APPLY_AT` in
+builds with `dev-fixtures`. Use `intent-synced`, `before-rename` or
+`after-rename` in an isolated test configuration to stop at the corresponding
+move boundary. `apps/helm-cli/tests/managed_apply.rs` checks the resulting
+folder and receipt in a fresh CLI process.
+
 ### Global undo
 
 `file.undo` is one durable, workspace-global step. The latest completed

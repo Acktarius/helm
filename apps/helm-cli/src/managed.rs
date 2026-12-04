@@ -4,8 +4,8 @@ use clap::{Args, Subcommand, ValueEnum};
 use helm_api::{
     ManagedApplyCommand, ManagedApplyOutcome, ManagedConfigEdit, ManagedFolderCommand, ManagedPlan,
     ManagedPlanQuery, ManagedPurgeCommand, ManagedPurgeMode, ManagedPurgeStatus,
-    ManagedReportQuery, ManagedRestoreCommand, ManagedRootMode, ManagedSessionShell,
-    ManagedVerdict,
+    ManagedRecoveryEntry, ManagedRecoveryStatus, ManagedReportQuery, ManagedRestoreCommand,
+    ManagedRootMode, ManagedSessionShell, ManagedVerdict,
 };
 use helm_core::managed::{self, ManagedStore, NeverTouchEdit};
 
@@ -13,6 +13,71 @@ use crate::CliError;
 
 #[cfg(test)]
 mod config_tests;
+
+fn print_recovery(entries: &[ManagedRecoveryEntry]) {
+    let path_text = |path: &Path| crate::escape_cli_controls(&path.to_string_lossy());
+    for entry in entries {
+        let label = match entry.status {
+            ManagedRecoveryStatus::Pending => "Interrupted apply",
+            ManagedRecoveryStatus::Returned => "Recovered at the original path",
+            ManagedRecoveryStatus::Quarantined => "Recovered in quarantine",
+            ManagedRecoveryStatus::NeedsAttention => "Interrupted apply needs attention",
+        };
+        let location = entry
+            .location
+            .as_deref()
+            .map(path_text)
+            .unwrap_or_else(|| crate::escape_cli_controls(&entry.root));
+        println!("{label} {location}.");
+        if let Some(reason) = &entry.reason {
+            println!("  {}", crate::escape_cli_controls(reason));
+        }
+        if entry.status != ManagedRecoveryStatus::Returned {
+            if let Some(receipt) = &entry.receipt {
+                println!("  Receipt {}.", path_text(receipt));
+            }
+        }
+        if entry.status == ManagedRecoveryStatus::NeedsAttention {
+            for path in [&entry.original, &entry.destination, &entry.staging]
+                .into_iter()
+                .flatten()
+            {
+                println!("  Check {}.", path_text(path));
+            }
+        }
+    }
+}
+
+fn mutation_result<T>(result: Result<T, managed::ManagedError>, json: bool) -> Result<T, CliError> {
+    match result {
+        Ok(report) => Ok(report),
+        Err(managed::ManagedError::AfterRecovery { source, recovery }) => {
+            let error = source.to_string();
+            if json {
+                print_json(Ok(
+                    serde_json::json!({ "error": error, "recovery": recovery }),
+                ))?;
+            } else {
+                print_recovery(&recovery);
+            }
+            Err(fail(crate::escape_cli_controls(&error)))
+        }
+        Err(error) => Err(fail(crate::escape_cli_controls(&error.to_string()))),
+    }
+}
+
+#[cfg(feature = "dev-fixtures")]
+fn abort_managed_apply(checkpoint: managed::ManagedApplyCheckpoint) {
+    use managed::ManagedApplyCheckpoint as Checkpoint;
+    let name = match checkpoint {
+        Checkpoint::IntentSynced => "intent-synced",
+        Checkpoint::BeforeRename => "before-rename",
+        Checkpoint::AfterRename => "after-rename",
+    };
+    if std::env::var("HELM_ABORT_MANAGED_APPLY_AT").is_ok_and(|value| value == name) {
+        std::process::abort();
+    }
+}
 
 /// Show and create temporary, scratch and other folders in chosen locations.
 #[derive(Args, Debug)]
@@ -45,6 +110,12 @@ enum ManagedAction {
     },
     /// Apply a saved cleanup plan.
     Apply { plan: PathBuf },
+    /// Reconcile interrupted apply jobs without applying another plan or purging.
+    Recover {
+        /// Check one managed location.
+        #[arg(long)]
+        root: Option<String>,
+    },
     /// Return a quarantined folder to its original path.
     Restore { receipt: PathBuf },
     /// Preview or clear quarantined folders after their keep period.
@@ -261,6 +332,7 @@ pub fn run(args: ManagedArgs) -> Result<(), CliError> {
             if args.json {
                 return print_json(serde_json::to_value(report));
             }
+            print_recovery(&report.recovery);
             if report.roots.is_empty() {
                 println!("No managed locations. Add one with helm-cli managed config add-root.");
             }
@@ -318,21 +390,26 @@ pub fn run(args: ManagedArgs) -> Result<(), CliError> {
             return Ok(());
         }
         ManagedAction::Apply { plan } => {
-            let report = store
-                .apply(&ManagedApplyCommand { plan }, |queue| {
-                    let session = crate::QueueSession::open(Some(queue))
-                        .map_err(|error| managed::ManagedError::Quarantine(error.to_string()))?;
-                    session.ws.engine().cloned().ok_or_else(|| {
-                        managed::ManagedError::Quarantine(
-                            "The managed queue could not be opened.".into(),
-                        )
-                    })
+            let command = ManagedApplyCommand { plan };
+            let open_queue = |queue: &Path| {
+                let session = crate::QueueSession::open(Some(queue))
+                    .map_err(|error| managed::ManagedError::Quarantine(error.to_string()))?;
+                session.ws.engine().cloned().ok_or_else(|| {
+                    managed::ManagedError::Quarantine(
+                        "The managed queue could not be opened.".into(),
+                    )
                 })
-                .map_err(|error| fail(crate::escape_cli_controls(&error.to_string())))?;
+            };
+            #[cfg(feature = "dev-fixtures")]
+            let report = store.apply_with_checkpoints(&command, open_queue, abort_managed_apply);
+            #[cfg(not(feature = "dev-fixtures"))]
+            let report = store.apply(&command, open_queue);
+            let report = mutation_result(report, args.json)?;
             let stop_reason = report.stop_reason.clone();
             if args.json {
                 print_json(serde_json::to_value(report))?;
             } else {
+                print_recovery(&report.recovery);
                 for folder in report.folders {
                     match folder.outcome {
                         ManagedApplyOutcome::Quarantined {
@@ -393,13 +470,35 @@ pub fn run(args: ManagedArgs) -> Result<(), CliError> {
             }
             return Ok(());
         }
-        ManagedAction::Restore { receipt } => {
+        ManagedAction::Recover { root } => {
             let report = store
-                .restore(&ManagedRestoreCommand { receipt })
+                .recover(root.as_deref())
                 .map_err(|error| fail(crate::escape_cli_controls(&error.to_string())))?;
+            let needs_attention = report
+                .entries
+                .iter()
+                .any(|entry| entry.status == ManagedRecoveryStatus::NeedsAttention);
+            if args.json {
+                print_json(serde_json::to_value(report))?;
+            } else if report.entries.is_empty() {
+                println!("No interrupted apply jobs to recover.");
+            } else {
+                print_recovery(&report.entries);
+            }
+            if needs_attention {
+                return Err(fail(
+                    "Some interrupted apply jobs need attention. Check the recovery report.",
+                ));
+            }
+            return Ok(());
+        }
+        ManagedAction::Restore { receipt } => {
+            let report =
+                mutation_result(store.restore(&ManagedRestoreCommand { receipt }), args.json)?;
             if args.json {
                 return print_json(serde_json::to_value(report));
             }
+            print_recovery(&report.recovery);
             println!(
                 "Restored {}.",
                 crate::escape_cli_controls(&report.restored.to_string_lossy())
@@ -436,6 +535,7 @@ pub fn run(args: ManagedArgs) -> Result<(), CliError> {
             if args.json {
                 print_json(serde_json::to_value(report))?;
             } else {
+                print_recovery(&report.recovery);
                 for issue in report.issues {
                     println!("{}", crate::escape_cli_controls(&issue));
                 }

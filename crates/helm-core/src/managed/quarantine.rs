@@ -4,7 +4,8 @@ use std::{fs, io};
 
 use helm_api::{
     ConflictPolicy, ErrorPolicy, ManagedAppliedFolder, ManagedApplyCommand, ManagedApplyFailure,
-    ManagedApplyOutcome, ManagedApplyReport, ManagedPlan, ManagedPlannedFolder, ManagedVerdict,
+    ManagedApplyOutcome, ManagedApplyReport, ManagedPlan, ManagedPlannedFolder,
+    ManagedRecoveryStatus, ManagedVerdict,
 };
 use helm_ops::{
     ControlState, Engine, Executed, ItemContext, ItemMutation, JobRequest, JobSpec, PlanItem,
@@ -30,12 +31,30 @@ use super::{now, ManagedError, ManagedStore};
 #[path = "quarantine_tests.rs"]
 mod tests;
 
+/// Boundaries used by the CLI's subprocess crash fixture.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ManagedApplyCheckpoint {
+    IntentSynced,
+    BeforeRename,
+    AfterRename,
+}
+
 impl ManagedStore {
     /// Validate the plan and move eligible folders with the operation queue.
     pub fn apply(
         &self,
         command: &ManagedApplyCommand,
         open_queue: impl FnOnce(&Path) -> Result<Arc<Engine>, ManagedError>,
+    ) -> Result<ManagedApplyReport, ManagedError> {
+        self.apply_with_checkpoints(command, open_queue, |_| {})
+    }
+
+    #[doc(hidden)]
+    pub fn apply_with_checkpoints(
+        &self,
+        command: &ManagedApplyCommand,
+        open_queue: impl FnOnce(&Path) -> Result<Arc<Engine>, ManagedError>,
+        checkpoint: fn(ManagedApplyCheckpoint),
     ) -> Result<ManagedApplyReport, ManagedError> {
         let plan = Arc::new(self.load_apply_plan(command)?);
         let _settings = self.lock_writer()?;
@@ -51,7 +70,10 @@ impl ManagedStore {
             config_dir,
             plan_path: command.plan.clone(),
             plan,
+            checkpoint,
         });
+        let recovery =
+            super::quarantine_recovery::reconcile(&checks.config, &checks.config_dir, None);
         let mut report = ManagedApplyReport {
             plan_id: checks.plan.integrity.clone().unwrap_or_default(),
             queue: None,
@@ -60,30 +82,45 @@ impl ManagedStore {
             folders: Vec::new(),
             stop_reason: None,
             not_attempted: 0,
+            recovery,
         };
         let folders: Vec<_> = checks
             .plan
             .folders
             .iter()
             .filter(|folder| folder.verdict == ManagedVerdict::Quarantine)
-            .map(|folder| (folder, checks.recheck(folder, false)))
+            .map(|folder| {
+                let blocked = report.recovery.iter().any(|entry| {
+                    entry.root == folder.root
+                        && entry.status == ManagedRecoveryStatus::NeedsAttention
+                });
+                let just_recovered = report
+                    .recovery
+                    .iter()
+                    .any(|entry| entry.original.as_deref() == Some(Path::new(&folder.path)));
+                let decision = if blocked {
+                    Err(vec![
+                        "An interrupted move in this location needs attention.".into(),
+                    ])
+                } else if just_recovered {
+                    Err(vec![
+                        "This folder was just recovered. Review it before applying another plan."
+                            .into(),
+                    ])
+                } else {
+                    checks.recheck(folder, false)
+                };
+                (folder, decision)
+            })
             .collect();
         let queue = if folders.iter().any(|(_, decision)| decision.is_ok()) {
-            let directory = checks.config_dir.join("managed-queue");
-            match fs::create_dir(&directory) {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(error) => {
-                    return Err(ManagedError::io(&directory, "create managed queue", error))
+            match open_apply_queue(&checks.config_dir, open_queue) {
+                Ok((directory, queue)) => {
+                    report.queue = Some(directory.display().to_string());
+                    Some(queue)
                 }
+                Err(error) => return Err(error.after_recovery(report.recovery)),
             }
-            canonical_folder(
-                &directory,
-                &checks.config_dir.join(PORTABLE),
-                "managed queue",
-            )?;
-            report.queue = Some(directory.display().to_string());
-            Some(open_queue(&directory)?)
         } else {
             None
         };
@@ -123,12 +160,28 @@ impl ManagedStore {
     }
 }
 
+fn open_apply_queue(
+    config_dir: &Path,
+    open_queue: impl FnOnce(&Path) -> Result<Arc<Engine>, ManagedError>,
+) -> Result<(PathBuf, Arc<Engine>), ManagedError> {
+    let directory = config_dir.join("managed-queue");
+    match fs::create_dir(&directory) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(ManagedError::io(&directory, "create managed queue", error)),
+    }
+    canonical_folder(&directory, &config_dir.join(PORTABLE), "managed queue")?;
+    let queue = open_queue(&directory)?;
+    Ok((directory, queue))
+}
+
 struct ApplyChecks {
     documents: Documents,
     config: Config,
     config_dir: PathBuf,
     plan_path: PathBuf,
     plan: Arc<ManagedPlan>,
+    checkpoint: fn(ManagedApplyCheckpoint),
 }
 
 struct CheckedFolder {
@@ -480,6 +533,7 @@ fn move_folder(
     };
     location.revalidate()?;
     write_new_json(&paths.pending, &receipt)?;
+    (checks.checkpoint)(ManagedApplyCheckpoint::IntentSynced);
     let publish = || -> Result<(), MoveFailure> {
         checks
             .verify_plan_is_current()
@@ -498,6 +552,7 @@ fn move_folder(
         if context.control.state() != ControlState::Run {
             return Err(MoveFailure::Interrupted);
         }
+        (checks.checkpoint)(ManagedApplyCheckpoint::BeforeRename);
         #[cfg(windows)]
         if let Err(error) = helm_platform::rename_checked_directory(
             &checked.path,
@@ -548,6 +603,7 @@ fn move_folder(
         }
         return Err(failure);
     }
+    (checks.checkpoint)(ManagedApplyCheckpoint::AfterRename);
     let finish = || -> io::Result<()> {
         if plain_identity(&paths.destination)? != checked.identity {
             return Err(io::Error::other(

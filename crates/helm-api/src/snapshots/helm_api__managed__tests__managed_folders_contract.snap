@@ -137,6 +137,66 @@ expression: "serde_json::to_string_pretty(&json).unwrap()"
           "path"
         ],
         "type": "object"
+      },
+      "ManagedRecoveryEntry": {
+        "properties": {
+          "destination": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "location": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "original": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "receipt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "root": {
+            "type": "string"
+          },
+          "staging": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "$ref": "#/definitions/ManagedRecoveryStatus"
+          }
+        },
+        "required": [
+          "root",
+          "status"
+        ],
+        "type": "object"
+      },
+      "ManagedRecoveryStatus": {
+        "enum": [
+          "pending",
+          "returned",
+          "quarantined",
+          "needs-attention"
+        ],
+        "type": "string"
       }
     },
     "properties": {
@@ -170,6 +230,12 @@ expression: "serde_json::to_string_pretty(&json).unwrap()"
           "string",
           "null"
         ]
+      },
+      "recovery": {
+        "items": {
+          "$ref": "#/definitions/ManagedRecoveryEntry"
+        },
+        "type": "array"
       },
       "stopReason": {
         "description": "Why the command stopped before attempting the rest of the selected folders.",
@@ -912,6 +978,66 @@ expression: "serde_json::to_string_pretty(&json).unwrap()"
           "failed"
         ],
         "type": "string"
+      },
+      "ManagedRecoveryEntry": {
+        "properties": {
+          "destination": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "location": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "original": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "receipt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "root": {
+            "type": "string"
+          },
+          "staging": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "$ref": "#/definitions/ManagedRecoveryStatus"
+          }
+        },
+        "required": [
+          "root",
+          "status"
+        ],
+        "type": "object"
+      },
+      "ManagedRecoveryStatus": {
+        "enum": [
+          "pending",
+          "returned",
+          "quarantined",
+          "needs-attention"
+        ],
+        "type": "string"
       }
     },
     "properties": {
@@ -939,6 +1065,12 @@ expression: "serde_json::to_string_pretty(&json).unwrap()"
       },
       "mode": {
         "$ref": "#/definitions/ManagedPurgeMode"
+      },
+      "recovery": {
+        "items": {
+          "$ref": "#/definitions/ManagedRecoveryEntry"
+        },
+        "type": "array"
       },
       "trashedBytes": {
         "format": "uint64",
@@ -971,6 +1103,84 @@ expression: "serde_json::to_string_pretty(&json).unwrap()"
       }
     },
     "title": "ManagedReportQuery",
+    "type": "object"
+  },
+  "recoveryReportSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "ManagedRecoveryEntry": {
+        "properties": {
+          "destination": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "location": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "original": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "receipt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "root": {
+            "type": "string"
+          },
+          "staging": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "$ref": "#/definitions/ManagedRecoveryStatus"
+          }
+        },
+        "required": [
+          "root",
+          "status"
+        ],
+        "type": "object"
+      },
+      "ManagedRecoveryStatus": {
+        "enum": [
+          "pending",
+          "returned",
+          "quarantined",
+          "needs-attention"
+        ],
+        "type": "string"
+      }
+    },
+    "properties": {
+      "entries": {
+        "items": {
+          "$ref": "#/definitions/ManagedRecoveryEntry"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "entries"
+    ],
+    "title": "ManagedRecoveryReport",
     "type": "object"
   },
   "report": {
@@ -1112,6 +1322,66 @@ expression: "serde_json::to_string_pretty(&json).unwrap()"
         ],
         "type": "string"
       },
+      "ManagedRecoveryEntry": {
+        "properties": {
+          "destination": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "location": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "original": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "receipt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "root": {
+            "type": "string"
+          },
+          "staging": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "$ref": "#/definitions/ManagedRecoveryStatus"
+          }
+        },
+        "required": [
+          "root",
+          "status"
+        ],
+        "type": "object"
+      },
+      "ManagedRecoveryStatus": {
+        "enum": [
+          "pending",
+          "returned",
+          "quarantined",
+          "needs-attention"
+        ],
+        "type": "string"
+      },
       "ManagedRootMode": {
         "enum": [
           "observe",
@@ -1198,6 +1468,12 @@ expression: "serde_json::to_string_pretty(&json).unwrap()"
       }
     },
     "properties": {
+      "recovery": {
+        "items": {
+          "$ref": "#/definitions/ManagedRecoveryEntry"
+        },
+        "type": "array"
+      },
       "roots": {
         "items": {
           "$ref": "#/definitions/ManagedRootReport"
@@ -1227,12 +1503,80 @@ expression: "serde_json::to_string_pretty(&json).unwrap()"
   },
   "restoreReportSchema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "ManagedRecoveryEntry": {
+        "properties": {
+          "destination": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "location": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "original": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "receipt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "root": {
+            "type": "string"
+          },
+          "staging": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "$ref": "#/definitions/ManagedRecoveryStatus"
+          }
+        },
+        "required": [
+          "root",
+          "status"
+        ],
+        "type": "object"
+      },
+      "ManagedRecoveryStatus": {
+        "enum": [
+          "pending",
+          "returned",
+          "quarantined",
+          "needs-attention"
+        ],
+        "type": "string"
+      }
+    },
     "properties": {
       "receiptRemaining": {
         "type": [
           "string",
           "null"
         ]
+      },
+      "recovery": {
+        "items": {
+          "$ref": "#/definitions/ManagedRecoveryEntry"
+        },
+        "type": "array"
       },
       "restored": {
         "type": "string"

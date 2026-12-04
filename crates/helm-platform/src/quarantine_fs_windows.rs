@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::fs::{self, File, ReadDir};
 use std::io::{self, Read as _};
 use std::os::windows::{fs::OpenOptionsExt as _, io::AsRawHandle as _};
@@ -14,7 +15,8 @@ use windows::Win32::Storage::FileSystem::{
 use crate::folder_identity::FolderIdentity;
 use crate::fs_no_follow::{node_info, NodeInfo};
 use crate::rename_no_replace::{
-    bind_windows_parent, final_windows_directory_path, verify_windows_identity,
+    bind_windows_parent, final_windows_directory_path, set_windows_rename_name,
+    verify_windows_identity,
 };
 
 pub(super) fn remove_receipt(
@@ -22,12 +24,32 @@ pub(super) fn remove_receipt(
     parent: &FolderIdentity,
     contents: &[u8],
 ) -> io::Result<()> {
+    mutate_receipt(path, parent, contents, |receipt, _| delete(receipt))
+}
+
+pub(super) fn finish_receipt(
+    path: &Path,
+    name: &OsStr,
+    parent: &FolderIdentity,
+    contents: &[u8],
+) -> io::Result<()> {
+    mutate_receipt(path, parent, contents, |receipt, parent| {
+        set_windows_rename_name(receipt, &parent.join(name))
+    })
+}
+
+fn mutate_receipt(
+    path: &Path,
+    parent: &FolderIdentity,
+    contents: &[u8],
+    mutation: impl FnOnce(&File, &Path) -> io::Result<()>,
+) -> io::Result<()> {
     let parents = bind_windows_parent(path, FILE_READ_DATA.0)?;
     let parent_handle = parents.last().ok_or(io::ErrorKind::InvalidInput)?;
     verify_windows_identity(parent_handle, parent)?;
-    let bound_path = final_windows_directory_path(parent_handle)?
-        .join(path.file_name().ok_or(io::ErrorKind::InvalidInput)?);
-    let (receipt, info) = open_entry(&bound_path, parent, true)?;
+    let bound_parent = final_windows_directory_path(parent_handle)?;
+    let bound_path = bound_parent.join(path.file_name().ok_or(io::ErrorKind::InvalidInput)?);
+    let (receipt, info) = open_entry(&bound_path, parent, true, FILE_SHARE_READ.0)?;
     if is_directory(&info) {
         return Err(io::ErrorKind::IsADirectory.into());
     }
@@ -40,7 +62,7 @@ pub(super) fn remove_receipt(
             "The receipt changed during the operation.",
         ));
     }
-    delete(&receipt)
+    mutation(&receipt, &bound_parent)
 }
 
 pub(super) fn remove_tree(
@@ -55,13 +77,14 @@ pub(super) fn remove_tree(
     verify_windows_identity(parent_handle, parent)?;
     let path = final_windows_directory_path(parent_handle)?
         .join(path.file_name().ok_or(io::ErrorKind::InvalidInput)?);
-    let (root, _) = open_entry(&path, parent, true)?;
+    let share = FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0;
+    let (root, _) = open_entry(&path, parent, true, share)?;
     verify_windows_identity(&root, folder)?;
     let mut stack = vec![Frame::open(root)?];
     while let Some(frame) = stack.last_mut() {
         if let Some(child) = frame.children.next() {
             entries = entries.checked_sub(1).ok_or_else(entry_limit)?;
-            let (handle, info) = open_entry(&child?.path(), parent, false)?;
+            let (handle, info) = open_entry(&child?.path(), parent, false, share)?;
             if is_directory(&info) {
                 stack.push(Frame::open(handle)?);
             } else {
@@ -92,11 +115,16 @@ impl Frame {
     }
 }
 
-fn open_entry(path: &Path, parent: &FolderIdentity, read: bool) -> io::Result<(File, NodeInfo)> {
+fn open_entry(
+    path: &Path,
+    parent: &FolderIdentity,
+    read: bool,
+    share: u32,
+) -> io::Result<(File, NodeInfo)> {
     let access = DELETE.0 | FILE_READ_ATTRIBUTES.0 | if read { FILE_READ_DATA.0 } else { 0 };
     let handle = fs::OpenOptions::new()
         .access_mode(access)
-        .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
+        .share_mode(share)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
         .open(path)?;
     let info = node_info(&handle)?;
