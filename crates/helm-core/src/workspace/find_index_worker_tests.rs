@@ -35,6 +35,63 @@ fn scripted(paths: Vec<std::path::PathBuf>) -> FakeNameIndex {
     super::find_index_tests::covered().with_candidates(native_root(), query, paths)
 }
 
+#[cfg(windows)]
+#[test]
+fn find_index_worker_windows_spellings() {
+    let plain = Path::new(r"c:\work");
+    let verbatim = Path::new(r"\\?\C:\work");
+    let live = "report.txt";
+    let stale = "deleted.txt";
+    let expected = VPath::parse(&format!("/{live}")).unwrap();
+    let query = translate(BackendId::Everything, "*.txt", NameMode::Text)
+        .unwrap()
+        .remove(0);
+    for (provider_root, script_root, mut candidates) in [
+        (verbatim, verbatim, vec![plain.join(live)]),
+        (verbatim, plain, vec![plain.join(live), verbatim.join(live)]),
+        (plain, verbatim, vec![verbatim.join(live)]),
+    ] {
+        candidates.push(plain.join(stale));
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .file(&expected.display(), 5)
+            .build()
+            .with_native_root(provider_root.to_path_buf());
+        let mut mounts = helm_vfs::MountTable::new();
+        mounts.mount(VPath::root(), Arc::new(vfs));
+        let mut ws = super::Workspace::new(mounts, VPath::root(), VPath::root()).unwrap();
+        ws.set_name_index(Arc::new(
+            FakeNameIndex::available(BackendId::Everything)
+                .with_coverage(provider_root, RootCoverage::Covered)
+                .with_candidates(script_root, query.clone(), candidates),
+        ));
+        build_registry()
+            .unwrap()
+            .dispatch(
+                &mut ws,
+                "find.start",
+                json!({"name":"*.txt", "index":"require"}),
+            )
+            .unwrap();
+        wait_for_find(&ws);
+
+        let session = ws.find_session().unwrap();
+        assert_eq!(
+            hits(&ws),
+            BTreeSet::from([expected.display()]),
+            "provider root {provider_root:?}, script root {script_root:?}"
+        );
+        assert_eq!(session.hit_count(), 1);
+        assert!(matches!(
+            session.status().coverage.roots[0].source,
+            FindSource::Index {
+                stale_entries: 1,
+                ..
+            }
+        ));
+    }
+}
+
 #[test]
 fn find_index_worker_searches_mixed_roots_and_deduplicates_alternatives() {
     let vfs = fixture();

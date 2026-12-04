@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use helm_api::{ApiError, ApiErrorKind, FindIndexFallbackReason};
-use helm_vfs::{MountTable, VPath};
+use helm_vfs::VPath;
 use serde_json::{json, Value};
 
 const PATTERN: &str = "*.log";
@@ -37,17 +37,13 @@ impl Fixture {
             fs::write(root.join(name), name).unwrap();
         }
 
-        let mounts = MountTable::platform_local();
-        let root_path = vpath(&root);
-        let (provider, relative) = mounts.resolve(&root_path).unwrap();
-        let native_root = provider.to_os_path(&relative).unwrap();
-        let (provider, relative) = mounts.resolve(&vpath(&uncovered)).unwrap();
-        let native_uncovered = provider.to_os_path(&relative).unwrap();
+        let index_root = plain_path(&root);
+        let index_uncovered = plain_path(&uncovered);
         let candidates: Vec<_> = HITS
             .iter()
             .copied()
             .chain([DELETED])
-            .map(|name| native_root.join(name))
+            .map(|name| index_root.join(name))
             .collect();
         let available = dir.path().join("index.json");
         let unavailable = dir.path().join("unavailable.json");
@@ -55,8 +51,8 @@ impl Fixture {
             &available,
             json!({
                 "backend": "everything",
-                "coverage": { (native_root.to_str().unwrap()): "covered",
-                              (native_uncovered.to_str().unwrap()): "volume_not_indexed" },
+                "coverage": { (index_root.to_str().unwrap()): "covered",
+                              (index_uncovered.to_str().unwrap()): "volume_not_indexed" },
                 "candidates": candidates
             })
             .to_string(),
@@ -145,6 +141,21 @@ fn cli() -> Command {
     Command::new(env!("CARGO_BIN_EXE_helm-cli"))
 }
 
+fn plain_path(path: &Path) -> PathBuf {
+    let canonical = fs::canonicalize(path).unwrap();
+    #[cfg(windows)]
+    {
+        let text = canonical.to_str().unwrap();
+        if let Some(share) = text.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{share}"));
+        }
+        if let Some(disk) = text.strip_prefix(r"\\?\") {
+            return PathBuf::from(disk);
+        }
+    }
+    canonical
+}
+
 fn vpath(path: &Path) -> VPath {
     VPath::from_os_path(&fs::canonicalize(path).unwrap()).unwrap()
 }
@@ -198,6 +209,20 @@ fn indexed_find_drops_stale_hit_and_retains_source() {
     assert_eq!(source["stale_entries"], stale_entries);
     assert_eq!(result["scanned"], hits.len() + stale_entries);
     assert_eq!(result["query"]["roots"][0]["source"], *source);
+}
+
+#[cfg(windows)]
+#[test]
+fn plain_candidates_match_the_verbatim_search_root() {
+    let fixture = Fixture::new();
+    let verbatim = fs::canonicalize(&fixture.root).unwrap();
+    let mut index: Value = serde_json::from_slice(&fs::read(&fixture.available).unwrap()).unwrap();
+    index["coverage"] = json!({ (verbatim.to_str().unwrap()): "covered" });
+    fs::write(&fixture.available, index.to_string()).unwrap();
+
+    let result = response(fixture.find(&fixture.available, "require"));
+    assert_eq!(result["outcome"], "complete_from_index");
+    assert_eq!(hit_paths(&result), fixture.expected_hits());
 }
 
 #[test]

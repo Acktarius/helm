@@ -39,8 +39,10 @@ impl FakeNameIndex {
     ///   `covered`, `indexing_disabled`, `volume_not_indexed`, `timeout` and
     ///   objects with one of `pruned_path`, `pruned_name` or `pruned_filesystem`
     ///   as a key and the corresponding path, name or filesystem as its value.
-    /// - All roots and candidate paths use native absolute paths. On Windows,
-    ///   use drive-qualified or UNC paths with backslashes escaped for JSON.
+    /// - All roots and candidates use native absolute paths. On Windows, use
+    ///   ordinary drive-qualified or UNC paths with backslashes escaped for
+    ///   JSON, such as `"C:\\work"`. Coverage and query scope accept the
+    ///   equivalent verbatim paths and either drive-letter case.
     ///   Generic candidates use the reference matcher. Each `queries` entry
     ///   overrides the candidate list for one exact root and translated
     ///   pattern, preserving the order and duplicates in the list. Its

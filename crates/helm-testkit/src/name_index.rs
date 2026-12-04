@@ -2,8 +2,7 @@
 
 mod fixture;
 
-use std::collections::HashMap;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Components, Path, PathBuf, Prefix};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -56,7 +55,7 @@ struct QueryScript {
 #[derive(Debug)]
 pub struct FakeNameIndex {
     probe: IndexProbe,
-    coverage: HashMap<PathBuf, RootCoverage>,
+    coverage: Vec<(PathBuf, RootCoverage)>,
     snapshot_root: Option<PathBuf>,
     indexed_paths: Vec<PathBuf>,
     scripts: Vec<QueryScript>,
@@ -74,7 +73,7 @@ impl FakeNameIndex {
     pub fn new(probe: IndexProbe) -> Self {
         Self {
             probe,
-            coverage: HashMap::new(),
+            coverage: Vec::new(),
             snapshot_root: None,
             indexed_paths: Vec::new(),
             scripts: Vec::new(),
@@ -129,7 +128,7 @@ impl FakeNameIndex {
 
     /// Override coverage for one native root.
     pub fn with_coverage(mut self, root: impl Into<PathBuf>, coverage: RootCoverage) -> Self {
-        self.coverage.insert(root.into(), coverage);
+        self.coverage.push((root.into(), coverage));
         self
     }
 
@@ -197,13 +196,18 @@ impl NameIndex for FakeNameIndex {
                 reason: CoverageReason::Timeout,
             };
         }
-        if let Some(coverage) = self.coverage.get(root) {
+        if let Some((_, coverage)) = self
+            .coverage
+            .iter()
+            .rev()
+            .find(|(configured, _)| same_scope(root, configured))
+        {
             return coverage.clone();
         }
         if self
             .snapshot_root
             .as_ref()
-            .is_some_and(|base| root.starts_with(base))
+            .is_some_and(|base| strip_scope(root, base).is_some())
         {
             return RootCoverage::Covered;
         }
@@ -232,16 +236,13 @@ impl NameIndex for FakeNameIndex {
             Some(QueryFault::FailAfter(count)) => Some(count),
             None => None,
         };
-        let scripted = self
-            .scripts
-            .iter()
-            .rev()
-            .find(|script| script.root == request.root && &script.query == request.query);
+        let scripted = self.scripts.iter().rev().find(|script| {
+            same_scope(&script.root, request.root) && &script.query == request.query
+        });
         let paths = scripted.map_or(&self.indexed_paths, |script| &script.candidates);
         let mut candidates = paths.iter().filter(|path| {
             scripted.is_some()
-                || (path.as_path() != request.root
-                    && path.starts_with(request.root)
+                || (strip_scope(path, request.root).is_some_and(|mut rest| rest.next().is_some())
                     && path
                         .file_name()
                         .is_some_and(|name| request.query.matches(&name.to_string_lossy())))
@@ -283,6 +284,31 @@ impl NameIndex for FakeNameIndex {
         } else {
             QueryEnd::Exhausted
         })
+    }
+}
+
+fn same_scope(path: &Path, root: &Path) -> bool {
+    strip_scope(path, root).is_some_and(|mut rest| rest.next().is_none())
+}
+
+fn strip_scope<'a>(path: &'a Path, root: &Path) -> Option<Components<'a>> {
+    let mut remaining = path.components();
+    for expected in root.components() {
+        match (remaining.next()?, expected) {
+            (Component::Prefix(path), Component::Prefix(root))
+                if scope_prefix(path.kind()) == scope_prefix(root.kind()) => {}
+            (actual, expected) if actual == expected => {}
+            _ => return None,
+        }
+    }
+    Some(remaining)
+}
+
+fn scope_prefix(prefix: Prefix<'_>) -> Prefix<'_> {
+    match prefix {
+        Prefix::VerbatimDisk(drive) => Prefix::Disk(drive),
+        Prefix::VerbatimUNC(server, share) => Prefix::UNC(server, share),
+        prefix => prefix,
     }
 }
 
