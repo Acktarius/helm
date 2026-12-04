@@ -2446,9 +2446,9 @@ pub enum Query {
     /// A stale `generation`/`source_id` answers `false` rather than resolving
     /// a superseded slot.
     ///
-    /// A `&self` read: it places no cursor, writes no selection and does not
-    /// reset the keyboard-range session — unlike `select.context_prepare`, the
-    /// mutating command this replaced on the refresh reconciliation path.
+    /// This read leaves the cursor, marks, and keyboard-range session in
+    /// place. Preparing a row context can move the cursor and reset the
+    /// keyboard-range session while preserving the marks.
     ///
     /// Requires a live workspace; an unknown `tab` is
     /// [`ApiErrorKind::UnknownTab`].
@@ -5809,10 +5809,19 @@ pub struct SelectionSummary {
 ///
 /// Bounded: a count, the prepared row's name, and an opaque token later
 /// given to `select.context_validate`. Never a selected-entry list.
+/// Preparing a scope preserves the pane's marks.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ContextScope {
+    /// Number of targets. An unmarked pointer row counts as one. A keyboard
+    /// scope or a marked pointer row counts the marks, or one for the cursor
+    /// row when nothing is marked. A parent-only scope counts as zero, and a
+    /// background folder scope counts as one.
     pub count: u64,
+    /// Name of the prepared row or background folder.
     pub name: String,
+    /// Opaque token for `select.context_validate` and `select.context_release`.
+    /// Release ends the current scope and its row target while preserving marks
+    /// and cursor. A stale or unknown token has no effect.
     pub token: u64,
     /// Selection revision captured with the token.
     pub revision: u64,

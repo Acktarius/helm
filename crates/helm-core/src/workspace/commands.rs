@@ -1568,8 +1568,8 @@ fn validate_quick_search_open(ws: &Workspace) -> Result<()> {
 // ------------------------------------------ turning panes into file lists ---
 
 impl Workspace {
-    /// The paths a file operation should act on: everything selected, or the
-    /// entry under the cursor when nothing is.
+    /// The paths a file operation should act on: a live context row, the
+    /// marked entries, or the entry under the cursor.
     ///
     /// Total Commander's rule, and the one users have in their hands. A
     /// command dispatched with neither is refused rather than treated as
@@ -1597,7 +1597,8 @@ impl Workspace {
             return Ok(chosen);
         }
         let tab = self.column(self.active_side()).active().file()?;
-        let selection: Vec<crate::listing::EntryId> = tab.selection().iter().copied().collect();
+        let selection: Vec<crate::listing::EntryId> =
+            tab.action_selection().iter().copied().collect();
         let mut rows = tab
             .rows_within_epoch(&selection)
             .ok_or(CoreError::NothingChosen)?;
@@ -1649,7 +1650,7 @@ impl Workspace {
             let (generation, epoch, cursor_token) = file.session().capture_chosen_identity(
                 file.enumeration_epoch(),
                 file.cursor(),
-                !file.selection().is_empty(),
+                !file.action_selection().is_empty(),
             )?;
             helm_api::ChosenSource::Directory {
                 source_id: file.session().source_id(),
@@ -1701,6 +1702,7 @@ impl Workspace {
             helm_api::ChosenSource::Directory {
                 epoch,
                 selection_revision,
+                cursor_token,
                 ..
             } => {
                 if self.active_tab_in_find_mode()
@@ -1709,7 +1711,11 @@ impl Workspace {
                 {
                     return Err(CoreError::ContextScopeStale);
                 }
-                let ids = file.selection().iter().copied().collect::<Vec<_>>();
+                let ids = if cursor_token.is_some() {
+                    Vec::new()
+                } else {
+                    file.selection().iter().copied().collect::<Vec<_>>()
+                };
                 let mut names =
                     file.session()
                         .resolve_captured_chosen(&capture.source, &ids, file.cursor())?;

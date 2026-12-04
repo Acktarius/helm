@@ -98,8 +98,9 @@ impl Workspace {
             }
         } else if tab.find_view().is_none() {
             let active = tab.file()?;
-            if active.selection().len() == 2 {
-                let ids: Vec<_> = active.selection().iter().copied().collect();
+            let selection = active.action_selection();
+            if selection.len() == 2 {
+                let ids: Vec<_> = selection.iter().copied().collect();
                 if let Some(mut names) = active
                     .session()
                     .file_names_within_epoch(active.enumeration_epoch(), &ids)

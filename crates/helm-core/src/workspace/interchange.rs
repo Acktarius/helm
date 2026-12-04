@@ -815,21 +815,19 @@ impl Workspace {
             let base = VPath::from_segments(path.segments()[..path.segments().len() - 1].to_vec());
             (base, vec![(name, (hit.is_dir, hit.is_symlink, hit.size))])
         } else {
+            let file = tab.file()?;
+            let selection = file.action_selection();
             // Bound the chosen set BEFORE collecting its ids or names.
-            let count = if tab.file()?.selection().is_empty() {
-                1
-            } else {
-                tab.file()?.selection().len()
-            };
-            capture_count(count)?;
+            capture_count(selection.len().max(1))?;
             let shape = crate::view_shape::ViewShape {
-                has_parent: tab.file()?.has_parent(),
+                has_parent: file.has_parent(),
             };
+            let fallback_index = fallback_index.filter(|_| file.live_context_target().is_none());
             // `to_content` is None for the parent slot. That is an address of
             // the parent row, not an omitted index, so it must not fall
             // through to the cursor's file. A marked set never consults the
             // fallback.
-            if tab.file()?.selection().is_empty() {
+            if selection.is_empty() {
                 if let Some(index) = fallback_index {
                     if shape.to_content(index).is_none() {
                         return Err(CoreError::NothingChosen);
@@ -837,21 +835,20 @@ impl Workspace {
                 }
             }
             let fallback_index = fallback_index.and_then(|index| shape.to_content(index));
-            let ids: Vec<_> = if !tab.file()?.selection().is_empty() {
-                tab.file()?.selection().iter().copied().collect()
+            let ids: Vec<_> = if !selection.is_empty() {
+                selection.iter().copied().collect()
             } else if fallback_index.is_none() {
-                tab.file()?.cursor().into_iter().collect()
+                file.cursor().into_iter().collect()
             } else {
                 Vec::new()
             };
-            let mut names = tab
-                .file()?
+            let mut names = file
                 .export_rows(source_id, generation, &ids, fallback_index)?
                 .into_iter()
                 .map(|(name, row)| (name, (row.is_dir, row.is_symlink, row.size)))
                 .collect::<Vec<_>>();
             names.sort_by(|(a, _), (b, _)| a.cmp(b));
-            (tab.file()?.path().clone(), names)
+            (file.path().clone(), names)
         };
         let directory = exact_path(tab.file()?.path())?;
         // Includes envelope, scalar fields and punctuation. Every repeated path

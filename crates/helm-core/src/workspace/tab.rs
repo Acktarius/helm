@@ -736,10 +736,8 @@ pub(super) struct CapturedContextScope {
     /// A background menu's captured folder. Such a scope is validated by
     /// listing identity and path only — marks are not its target.
     pub(super) folder: Option<VPath>,
-    /// The marks prepare replaced with the menu's row (UX-15c), put back by
-    /// `select.context_release`. `None` when prepare left the marks alone.
-    /// Bounded: one scope per tab, replaced by the next prepare.
-    pub(super) replaced_selection: Option<HashSet<EntryId>>,
+    /// The unmarked content row pointed at when this menu was opened.
+    pub(super) target: Option<EntryId>,
 }
 
 /// A shared recovery retry still arriving (see `FileTab::recovery_arrival`).
@@ -1092,9 +1090,7 @@ impl FileTab {
         match id {
             Some(id) => {
                 self.pending_cursor = None;
-                self.provisional_cursor = false;
-                self.cursor = Some(TabCursor::Entry(id));
-                self.cursor_basename = Some(display.to_owned());
+                self.write_cursor_with_name(Some(TabCursor::Entry(id)), Some(display.to_owned()));
                 self.touch_context();
                 true
             }
@@ -1232,12 +1228,24 @@ impl FileTab {
     /// A parent cursor has no basename: a rescan keeps it by the variant,
     /// not by rebinding a name.
     fn write_cursor(&mut self, cursor: Option<TabCursor>) {
-        self.provisional_cursor = false;
-        self.cursor = cursor;
-        self.cursor_basename = match cursor {
+        let name = match cursor {
             Some(TabCursor::Entry(id)) => self.session.entry(id).map(|row| row.name),
             Some(TabCursor::Parent) | None => None,
         };
+        self.write_cursor_with_name(cursor, name);
+    }
+
+    fn write_cursor_with_name(&mut self, cursor: Option<TabCursor>, name: Option<String>) {
+        self.provisional_cursor = false;
+        self.cursor = cursor;
+        self.cursor_basename = name;
+        if self
+            .context_scope()
+            .and_then(|scope| scope.target)
+            .is_some_and(|target| Some(target) != self.cursor())
+        {
+            self.clear_context_scope();
+        }
     }
 
     /// What an operation submitted from this tab must record about its
@@ -1291,6 +1299,29 @@ impl FileTab {
     /// pattern/invert/select-all semantics belong to group 6).
     pub fn selection(&self) -> &HashSet<EntryId> {
         &self.selection
+    }
+
+    /// Marks to use for a file action. A live row target uses the cursor fallback.
+    pub(super) fn action_selection(&self) -> &HashSet<EntryId> {
+        static EMPTY: std::sync::LazyLock<HashSet<EntryId>> =
+            std::sync::LazyLock::new(HashSet::new);
+        if self.live_context_target().is_some() {
+            &EMPTY
+        } else {
+            self.selection()
+        }
+    }
+
+    pub(super) fn live_context_target(&self) -> Option<EntryId> {
+        let scope = self.context_scope()?;
+        let target = scope.target?;
+        (self.cursor() == Some(target)
+            && self.selection_revision == scope.selection_revision
+            && self.enumeration_epoch == scope.epoch
+            && self.session.enumeration_epoch() == scope.epoch
+            && self.session.source_id() == scope.source_id
+            && self.session.generation() == scope.generation)
+            .then_some(target)
     }
 
     /// Bounded listing window for this tab (`helm_api::Query::ListWindow`),
@@ -1453,48 +1484,23 @@ impl FileTab {
         generation: u64,
         source_id: u64,
         epoch: u64,
-    ) -> u64 {
+        target: Option<EntryId>,
+    ) -> &CapturedContextScope {
         self.context_token = self.context_token.wrapping_add(1);
         let token = self.context_token;
-        self.context_scope = Some(CapturedContextScope {
+        self.context_scope.insert(CapturedContextScope {
             token,
             generation,
             source_id,
             selection_revision: self.selection_revision,
             epoch,
             folder: None,
-            replaced_selection: None,
-        });
-        token
+            target,
+        })
     }
 
-    /// Remember the marks `select.context_prepare` replaced, on the scope it
-    /// just captured, so `select.context_release` can put them back when
-    /// the menu closes without an action.
-    pub(super) fn remember_context_replaced(&mut self, previous: HashSet<EntryId>) {
-        if let Some(scope) = self.context_scope.as_mut() {
-            scope.replaced_selection = Some(previous);
-        }
-    }
-
-    /// The marks an earlier row prepare replaced, when nothing has touched
-    /// the selection since: a second right-click (or the duplicate open a
-    /// press and its native `contextmenu` event make) must still restore the
-    /// user's own marks, not the first menu's row.
-    pub(super) fn take_unchanged_context_replaced(&mut self) -> Option<HashSet<EntryId>> {
-        let revision = self.selection_revision;
-        let scope = self.context_scope.as_mut()?;
-        if scope.folder.is_some() || scope.selection_revision != revision {
-            return None;
-        }
-        scope.replaced_selection.take()
-    }
-
-    /// End the captured scope, returning the marks its prepare replaced.
-    pub(super) fn take_context_replaced(&mut self) -> Option<HashSet<EntryId>> {
-        self.context_scope
-            .take()
-            .and_then(|scope| scope.replaced_selection)
+    pub(super) fn clear_context_scope(&mut self) {
+        self.context_scope = None;
     }
 
     /// Capture `folder` (this tab's current path) for a background menu,
@@ -1509,7 +1515,7 @@ impl FileTab {
             selection_revision: self.selection_revision,
             epoch: self.session.enumeration_epoch(),
             folder: Some(folder),
-            replaced_selection: None,
+            target: None,
         });
         token
     }

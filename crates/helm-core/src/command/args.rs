@@ -237,8 +237,12 @@ pub struct SelectToggleAtArgs {
     pub index: u64,
 }
 
-/// `select.context_prepare`: optional row index (omitted = current cursor),
-/// plus optional source identity/generation so a stale menu cannot land.
+/// `select.context_prepare` captures the menu scope and preserves all marks.
+/// With a pointer `index` on an unmarked content row, file commands and
+/// captures target that row alone while the scope is current. Without an
+/// `index` (keyboard) or on a marked row, they target the marked rows, or the
+/// cursor row when nothing is marked. Optional source identity and generation
+/// checks reject stale row requests.
 ///
 /// `folder: true` captures the pane's current folder for a background menu
 /// instead of a row: it takes no index, moves no cursor and changes no marks,

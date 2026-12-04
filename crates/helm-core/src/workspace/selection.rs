@@ -269,9 +269,8 @@ impl Workspace {
         }
     }
 
-    /// `select.context_prepare`: place the cursor on the target, keep marks
-    /// when it is already marked, otherwise replace the whole set (including
-    /// hidden marks) with that item. Synthetic parent rows are never marked.
+    /// `select.context_prepare`: place the cursor and capture the menu's scope
+    /// while preserving the marks.
     pub fn prepare_context_target(
         &mut self,
         args: crate::command::SelectContextPrepareArgs,
@@ -304,7 +303,7 @@ impl Workspace {
         };
         if on_parent_slot {
             // Same generation and source checks as `resolve_context_row`,
-            // before any cursor or mark change. The parent has no id, so
+            // before moving the cursor. The parent has no id, so
             // the content resolver cannot run them for this slot.
             let file = self.active_tab().file()?;
             if let Some(expected) = args.generation {
@@ -327,37 +326,29 @@ impl Workspace {
             }
             self.clear_keyboard_range_session();
             let side = self.active_side();
-            let tab = self.column_mut(side).active_mut();
-            tab.file_mut()?.set_parent_cursor();
-            let inherited = tab.file_mut()?.take_unchanged_context_replaced();
-            // The parent is never marked. Preparing it replaces the set
-            // with nothing, the same rule as an unmarked content row.
-            let mut replaced = None;
-            if !tab.file()?.selection().is_empty() {
-                replaced = Some(std::mem::take(tab.file_mut()?.selection_mut()));
-            }
-            let replaced = inherited.or(replaced);
-            let count = tab.file()?.selection().len() as u64;
-            let revision = tab.file()?.selection_revision();
-            let generation = tab.file()?.session().generation();
-            let source_id = tab.file()?.session().source_id();
-            let epoch = tab.file()?.enumeration_epoch();
-            let token = tab
-                .file_mut()?
-                .capture_context_scope(generation, source_id, epoch);
-            if let Some(previous) = replaced {
-                tab.file_mut()?.remember_context_replaced(previous);
-            }
+            let file = self.column_mut(side).active_mut().file_mut()?;
+            file.set_parent_cursor();
+            // A keyboard menu acts on the marks even with the cursor on `..`;
+            // only a pointer on `..` (or no marks) gets the parent-only menu.
+            let keyboard_marks = args.index.is_none() && !file.selection().is_empty();
+            let mark_count = file.selection().len() as u64;
+            let captured = file.capture_context_scope(
+                file.session().generation(),
+                file.session().source_id(),
+                file.enumeration_epoch(),
+                None,
+            );
+            let scope = helm_api::ContextScope {
+                count: if keyboard_marks { mark_count } else { 0 },
+                name: "..".to_owned(),
+                token: captured.token,
+                revision: captured.selection_revision,
+                parent_only: !keyboard_marks,
+                folder: None,
+            };
             self.sync_quick_view();
             self.mark_session_dirty();
-            return Ok(helm_api::ContextScope {
-                count,
-                name: "..".to_owned(),
-                token,
-                revision,
-                parent_only: true,
-                folder: None,
-            });
+            return Ok(scope);
         }
         let (cursor, cursor_epoch) = self.active_tab().file()?.cursor_with_epoch();
         let shape = ViewShape {
@@ -375,42 +366,36 @@ impl Workspace {
             args.source_id,
             crate::session::CapturedToken::Absent,
         )?;
+        // Cursor and marks share an epoch. Adopting a different one here
+        // would clear the marks, so let normal listing reconciliation run first.
+        if row.epoch != cursor_epoch {
+            return Err(CoreError::ContextScopeStale);
+        }
         self.clear_keyboard_range_session();
-        let parent = false;
 
         let side = self.active_side();
-        let tab = self.column_mut(side).active_mut();
-        tab.file_mut()?.adopt_epoch_of(row.epoch);
-        tab.file_mut()?.set_cursor(Some(row.id));
-        let inherited = tab.file_mut()?.take_unchanged_context_replaced();
-        let mut replaced = None;
-        if parent || !tab.file()?.selection().contains(&row.id) {
-            let selection = tab.file_mut()?.selection_mut();
-            replaced = Some(std::mem::take(selection));
-            if !parent {
-                selection.insert(row.id);
-            }
-        }
-        let replaced = inherited.or(replaced);
-        let count = tab.file()?.selection().len() as u64;
-        let revision = tab.file()?.selection_revision();
-        let token = tab
-            .file_mut()?
-            .capture_context_scope(row.generation, row.source_id, row.epoch);
-        if let Some(previous) = replaced {
-            tab.file_mut()?.remember_context_replaced(previous);
-        }
-
-        self.sync_quick_view();
-        self.mark_session_dirty();
-        Ok(helm_api::ContextScope {
+        let file = self.column_mut(side).active_mut().file_mut()?;
+        file.set_cursor(Some(row.id));
+        let marks = file.selection();
+        let target = (args.index.is_some() && !marks.contains(&row.id)).then_some(row.id);
+        let mark_count = marks.len() as u64;
+        let captured = file.capture_context_scope(row.generation, row.source_id, row.epoch, target);
+        let count = if captured.target.is_some() {
+            1
+        } else {
+            mark_count.max(1)
+        };
+        let scope = helm_api::ContextScope {
             count,
             name: row.name,
-            token,
-            revision,
-            parent_only: parent,
+            token: captured.token,
+            revision: captured.selection_revision,
+            parent_only: false,
             folder: None,
-        })
+        };
+        self.sync_quick_view();
+        self.mark_session_dirty();
+        Ok(scope)
     }
 
     /// `select.context_prepare {"folder":true}`: capture the active tab's
@@ -474,8 +459,7 @@ impl Workspace {
     /// caller named something that does not exist, not a state of the world.
     ///
     /// Mutates nothing: no cursor place, no selection write, no keyboard-range
-    /// reset, no session-dirty mark. That is the whole point of the query —
-    /// see this module's `prepare_context_target`, which does all four.
+    /// reset, no session-dirty mark.
     ///
     /// `entry_token` is the token the caller captured from its listing window;
     /// this asks whether that token still identifies the row at `index` under
@@ -520,25 +504,17 @@ impl Workspace {
         Ok(identity)
     }
 
-    /// `select.context_release`: the context menu closed without an action
-    /// (UX-15c). When the scope is still current — same token, listing and
-    /// selection revision as prepare left them — put back the marks prepare
-    /// replaced with the menu's row, so a right-click then Esc leaves the
-    /// selection as it was. The cursor stays on the right-clicked row. A
-    /// stale or unknown token changes nothing: the user has moved on, and
-    /// their newer marks win.
+    /// `select.context_release`: end the current menu scope if its token
+    /// still validates. The marks and cursor stay in place.
     pub fn release_context_scope(&mut self, token: u64) -> Result<()> {
         if self.validate_context_scope(token).is_err() {
             return Ok(());
         }
         let side = self.active_side();
-        let file = self.column_mut(side).active_mut().file_mut()?;
-        let Some(previous) = file.take_context_replaced() else {
-            return Ok(());
-        };
-        *file.selection_mut() = previous;
-        self.sync_quick_view();
-        self.mark_session_dirty();
+        self.column_mut(side)
+            .active_mut()
+            .file_mut()?
+            .clear_context_scope();
         Ok(())
     }
 
@@ -1090,6 +1066,303 @@ mod tests {
                     .map(|r| r.name)
             })
             .collect()
+    }
+
+    fn context_workspace() -> Workspace {
+        let mut ws = workspace(
+            FakeVfs::builder()
+                .dir("/a")
+                .file("/a/marked.txt", 1)
+                .file("/a/hidden.log", 2)
+                .file("/a/target.txt", 3)
+                .build(),
+            "/a",
+            "/a",
+        );
+        for name in ["marked.txt", "hidden.log"] {
+            let index = context_index(&ws, name);
+            ws.toggle_selection_at(index).expect("mark fixture row");
+        }
+        ws
+    }
+
+    fn context_index(ws: &Workspace, name: &str) -> u64 {
+        ws.active_tab()
+            .file()
+            .expect("file tab")
+            .query_window(0, u32::MAX)
+            .rows
+            .iter()
+            .position(|row| row.name == name)
+            .expect("fixture row is visible") as u64
+    }
+
+    fn prepare_context(ws: &mut Workspace, index: Option<u64>) -> helm_api::ContextScope {
+        ws.prepare_context_target(crate::command::SelectContextPrepareArgs {
+            index,
+            ..Default::default()
+        })
+        .expect("prepare context")
+    }
+
+    #[test]
+    fn context_prepare_on_marked_row_keeps_and_counts_all_marks() {
+        let mut ws = context_workspace();
+        let target = "marked.txt";
+        let marks = selected_names(&ws);
+        assert!(marks.contains(target));
+        let index = context_index(&ws, target);
+
+        let scope = prepare_context(&mut ws, Some(index));
+
+        assert_eq!(scope.name, target);
+        assert_eq!(scope.count, marks.len() as u64);
+        assert_eq!(selected_names(&ws), marks);
+        assert_eq!(
+            ws.active_tab()
+                .file()
+                .unwrap()
+                .context_scope()
+                .unwrap()
+                .target,
+            None
+        );
+    }
+
+    #[test]
+    fn context_prepare_on_unmarked_row_keeps_hidden_marks_and_counts_one() {
+        let mut ws = context_workspace();
+        let target = "target.txt";
+        let marks = selected_names(&ws);
+        assert!(marks.contains("hidden.log") && !marks.contains(target));
+        ws.quick_filter("*.txt").expect("hide the marked log");
+        cursor_to_name(&mut ws, "marked.txt");
+        let file = ws.active_tab().file().expect("file tab");
+        let (rendered, ids) = file.query_window_with_ids(0, u32::MAX, None);
+        assert!(!rendered.rows.iter().any(|row| row.name == "hidden.log"));
+        let revision = file.selection_revision();
+        let index = context_index(&ws, target);
+        let target_id = ids[index as usize].expect("content row id");
+        assert_ne!(rendered.cursor_index, Some(index));
+
+        let scope = prepare_context(&mut ws, Some(index));
+
+        assert_eq!(scope.name, target);
+        assert_eq!(scope.count, [target].len() as u64);
+        assert_eq!(scope.revision, revision);
+        assert_eq!(selected_names(&ws), marks);
+        let file = ws.active_tab().file().expect("file tab");
+        assert_eq!(file.query_window(0, u32::MAX).cursor_index, Some(index));
+        assert_eq!(file.context_scope().unwrap().target, Some(target_id));
+    }
+
+    #[test]
+    fn context_file_actions_follow_the_live_target_then_the_marks() {
+        let mut ws = context_workspace();
+        let target = "target.txt";
+        let marked = "marked.txt";
+        let hidden = "hidden.log";
+        let index = context_index(&ws, target);
+        let marked_paths = [vp("/a/hidden.log"), vp("/a/marked.txt")];
+        let check = |ws: &mut Workspace, paths: &[VPath], names: &[&str]| {
+            assert_eq!(ws.chosen_paths().expect("chosen paths"), paths);
+            let export = ws
+                .capture_clipboard_files(
+                    false,
+                    crate::workspace::clipboard_offer_for("file.copy_path"),
+                    None,
+                )
+                .expect("copy path export");
+            let exported: Vec<_> = export
+                .entries
+                .iter()
+                .map(|entry| entry.name.as_str())
+                .collect();
+            assert_eq!(exported, names);
+        };
+
+        let scope = prepare_context(&mut ws, Some(index));
+        check(&mut ws, &[vp("/a/target.txt")], &[target]);
+        let export = ws
+            .capture_clipboard_files(
+                false,
+                crate::workspace::clipboard_offer_for("file.copy_path"),
+                Some(context_index(&ws, hidden)),
+            )
+            .expect("copy path export with a fallback row");
+        assert_eq!(
+            export
+                .entries
+                .iter()
+                .map(|entry| entry.name.as_str())
+                .collect::<Vec<_>>(),
+            [target]
+        );
+        ws.release_context_scope(scope.token).expect("release");
+        check(&mut ws, &marked_paths, &[hidden, marked]);
+
+        let scope = prepare_context(&mut ws, Some(index));
+        cursor_to_name(&mut ws, hidden);
+        assert!(matches!(
+            ws.validate_context_scope(scope.token),
+            Err(CoreError::ContextScopeStale)
+        ));
+        check(&mut ws, &marked_paths, &[hidden, marked]);
+
+        let marked_index = context_index(&ws, marked);
+        prepare_context(&mut ws, Some(marked_index));
+        check(&mut ws, &marked_paths, &[hidden, marked]);
+
+        cursor_to_name(&mut ws, target);
+        prepare_context(&mut ws, None);
+        check(&mut ws, &marked_paths, &[hidden, marked]);
+
+        prepare_context(&mut ws, Some(index));
+        ws.toggle_selection_at(marked_index)
+            .expect("unmark fixture row");
+        check(&mut ws, &[vp("/a/hidden.log")], &[hidden]);
+    }
+
+    #[test]
+    fn context_capture_keeps_the_row_after_release_and_refuses_changed_marks() {
+        let mut ws = context_workspace();
+        let marks = selected_names(&ws);
+        let mark_paths: Vec<_> = marks.iter().map(|name| vp(&format!("/a/{name}"))).collect();
+        let marked_capture = ws.capture_chosen_scope().expect("capture marks");
+        assert_eq!(
+            ws.chosen_paths_captured(Some(&marked_capture))
+                .expect("resolve marks"),
+            mark_paths
+        );
+
+        let target = "target.txt";
+        let index = context_index(&ws, target);
+        let scope = prepare_context(&mut ws, Some(index));
+        let row_capture = ws.capture_chosen_scope().expect("capture row target");
+        assert!(matches!(
+            &row_capture.source,
+            helm_api::ChosenSource::Directory {
+                cursor_token: Some(_),
+                ..
+            }
+        ));
+        assert_eq!(
+            ws.chosen_paths_captured(Some(&marked_capture))
+                .expect("resolve captured marks during row scope"),
+            mark_paths
+        );
+
+        ws.release_context_scope(scope.token)
+            .expect("release row scope");
+        assert_eq!(
+            ws.chosen_paths_captured(Some(&row_capture))
+                .expect("resolve captured row after release"),
+            [vp(&format!("/a/{target}"))]
+        );
+        assert_eq!(selected_names(&ws), marks);
+
+        let marked_index = context_index(&ws, "marked.txt");
+        ws.toggle_selection_at(marked_index).expect("change marks");
+        assert!(matches!(
+            ws.chosen_paths_captured(Some(&row_capture)),
+            Err(CoreError::ContextScopeStale)
+        ));
+    }
+
+    #[test]
+    fn keyboard_context_prepare_counts_the_marks_with_cursor_on_unmarked_row() {
+        let mut ws = context_workspace();
+        let target = "target.txt";
+        cursor_to_name(&mut ws, target);
+        let marks = selected_names(&ws);
+        assert!(!marks.contains(target));
+
+        let scope = prepare_context(&mut ws, None);
+
+        assert_eq!(scope.name, target);
+        assert_eq!(scope.count, marks.len() as u64);
+        assert_eq!(selected_names(&ws), marks);
+        assert_eq!(
+            ws.active_tab()
+                .file()
+                .unwrap()
+                .context_scope()
+                .unwrap()
+                .target,
+            None
+        );
+    }
+
+    #[test]
+    fn parent_context_prepare_keeps_the_marks() {
+        let mut ws = context_workspace();
+        let marks = selected_names(&ws);
+        let parent = "..";
+        let index = context_index(&ws, parent);
+
+        let scope = prepare_context(&mut ws, Some(index));
+
+        assert!(scope.parent_only);
+        assert_eq!(scope.name, parent);
+        assert_eq!(selected_names(&ws), marks);
+        let file = ws.active_tab().file().expect("file tab");
+        assert!(file.on_parent());
+        assert_eq!(file.context_scope().unwrap().target, None);
+    }
+
+    #[test]
+    fn keyboard_context_prepare_on_parent_with_marks_acts_on_the_marks() {
+        let mut ws = context_workspace();
+        let marks = selected_names(&ws);
+        ws.column_mut(PaneSide::Left)
+            .active_mut()
+            .file_mut()
+            .expect("file tab")
+            .set_parent_cursor();
+
+        let scope = prepare_context(&mut ws, None);
+
+        assert!(!scope.parent_only);
+        assert_eq!(scope.count, marks.len() as u64);
+        assert_eq!(selected_names(&ws), marks);
+        assert_eq!(
+            ws.chosen_paths().expect("chosen paths"),
+            [vp("/a/hidden.log"), vp("/a/marked.txt")]
+        );
+    }
+
+    #[test]
+    fn context_release_preserves_marks_and_cursor_and_only_ends_the_current_scope() {
+        let mut ws = context_workspace();
+        let index = context_index(&ws, "target.txt");
+        let stale = prepare_context(&mut ws, Some(index));
+        let current = prepare_context(&mut ws, Some(index));
+        let marks = selected_names(&ws);
+        let file = ws.active_tab().file().expect("file tab");
+        let cursor = file.cursor_with_epoch();
+        let revision = file.selection_revision();
+
+        ws.release_context_scope(stale.token)
+            .expect("stale release");
+        assert!(ws.validate_context_scope(current.token).is_ok());
+        assert_eq!(selected_names(&ws), marks);
+        assert_eq!(
+            ws.active_tab()
+                .file()
+                .expect("file tab")
+                .cursor_with_epoch(),
+            cursor
+        );
+
+        ws.release_context_scope(current.token).expect("release");
+        assert!(matches!(
+            ws.validate_context_scope(current.token),
+            Err(CoreError::ContextScopeStale)
+        ));
+        assert_eq!(selected_names(&ws), marks);
+        let file = ws.active_tab().file().expect("file tab");
+        assert_eq!(file.cursor_with_epoch(), cursor);
+        assert_eq!(file.selection_revision(), revision);
     }
 
     // --- select.toggle (Insert) ---------------------------------------

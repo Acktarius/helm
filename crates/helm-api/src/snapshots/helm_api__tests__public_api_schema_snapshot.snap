@@ -6176,7 +6176,7 @@ expression: rendered
       ]
     },
     "ContextScope": {
-      "description": "Captured context-menu action scope returned by `select.context_prepare`.\n\nBounded: a count, the prepared row's name, and an opaque token later given to `select.context_validate`. Never a selected-entry list.",
+      "description": "Captured context-menu action scope returned by `select.context_prepare`.\n\nBounded: a count, the prepared row's name, and an opaque token later given to `select.context_validate`. Never a selected-entry list. Preparing a scope preserves the pane's marks.",
       "type": "object",
       "required": [
         "count",
@@ -6187,6 +6187,7 @@ expression: rendered
       ],
       "properties": {
         "count": {
+          "description": "Number of targets. An unmarked pointer row counts as one. A keyboard scope or a marked pointer row counts the marks, or one for the cursor row when nothing is marked. A parent-only scope counts as zero, and a background folder scope counts as one.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0.0
@@ -6203,6 +6204,7 @@ expression: rendered
           ]
         },
         "name": {
+          "description": "Name of the prepared row or background folder.",
           "type": "string"
         },
         "parent_only": {
@@ -6216,6 +6218,7 @@ expression: rendered
           "minimum": 0.0
         },
         "token": {
+          "description": "Opaque token for `select.context_validate` and `select.context_release`. Release ends the current scope and its row target while preserving marks and cursor. A stale or unknown token has no effect.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0.0
@@ -22432,7 +22435,7 @@ expression: rendered
           "additionalProperties": false
         },
         {
-          "description": "Re-derive the object-identity token for the row at `index` in `tab` under the claimed listing `generation`/`source_id`, and answer whether it is still the SAME OBJECT the caller's `entry_token` was minted for.\n\nThis is the read-only \"is this captured row still the same object\" question. A matching basename, a matching index, or even a matching `EntryId` is never enough on its own: a freed slot is recycled by the next insert and the object that lands in it can wear the same name at the same position. The token carries the provider's `object_identity` when one exists and the slot's insert stamp otherwise, so a replacement mints a different token and this answers `same_object: false`.\n\nA stale `generation`/`source_id` answers `false` rather than resolving a superseded slot.\n\nA `&self` read: it places no cursor, writes no selection and does not reset the keyboard-range session — unlike `select.context_prepare`, the mutating command this replaced on the refresh reconciliation path.\n\nRequires a live workspace; an unknown `tab` is [`ApiErrorKind::UnknownTab`].",
+          "description": "Re-derive the object-identity token for the row at `index` in `tab` under the claimed listing `generation`/`source_id`, and answer whether it is still the SAME OBJECT the caller's `entry_token` was minted for.\n\nThis is the read-only \"is this captured row still the same object\" question. A matching basename, a matching index, or even a matching `EntryId` is never enough on its own: a freed slot is recycled by the next insert and the object that lands in it can wear the same name at the same position. The token carries the provider's `object_identity` when one exists and the slot's insert stamp otherwise, so a replacement mints a different token and this answers `same_object: false`.\n\nA stale `generation`/`source_id` answers `false` rather than resolving a superseded slot.\n\nThis read leaves the cursor, marks, and keyboard-range session in place. Preparing a row context can move the cursor and reset the keyboard-range session while preserving the marks.\n\nRequires a live workspace; an unknown `tab` is [`ApiErrorKind::UnknownTab`].",
           "type": "object",
           "required": [
             "RenameTargetValidate"

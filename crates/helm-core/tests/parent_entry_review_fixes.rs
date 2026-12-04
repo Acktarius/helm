@@ -416,7 +416,7 @@ fn refuse_kind(result: Result<Option<QueryResult>, ApiError>) -> ApiErrorKind {
 
 /// A stale generation or source on the parent slot refuses with the same
 /// kind a content row gets, and does not move the cursor or clear marks.
-/// A fresh prepare still lands on `..` and clears marks.
+/// A fresh prepare places the cursor on `..` and preserves marks.
 #[test]
 fn parent_slot_stale_context_prepare_matches_a_content_row() {
     let mut panel = Panel::open();
@@ -510,7 +510,7 @@ fn parent_slot_stale_context_prepare_matches_a_content_row() {
     };
     let after = panel.window();
     assert_eq!(cursor_name(&after), "..");
-    assert!(selected_names(&after).is_empty());
+    assert_eq!(selected_names(&after), marked_before);
     assert_eq!(scope.name, "..");
     assert!(scope.parent_only);
     assert_eq!(scope.count, 0);
