@@ -109,10 +109,18 @@ after `--` and are not Clippy arguments.
 ```toml
 [build]
 jobs = 2
+rustc-wrapper = "sccache" # optional; install sccache to share deps across worktrees
 
 [env]
 RUST_TEST_THREADS = "2"
+SCCACHE_CACHE_SIZE = "8G"
 ```
+
+When using `sccache` alongside multiple coding agents on Windows, run the `sccache`
+server from a persistent user logon task (`SCCACHE_IDLE_TIMEOUT=0`,
+`SCCACHE_NO_DAEMON=1`) rather than letting an agent command spawn it: agent shells wrap
+each command in a Windows Job Object, so a server started by one agent is terminated when
+that command finishes and will abort concurrent builds with `os error 10054`.
 
 For the 20 GB / 12-CPU Windows VM, [wslconfig.example](wslconfig.example) limits
 the shared WSL 2 VM to four CPUs, 6 GB RAM, and 1 GB swap, with gradual cache
