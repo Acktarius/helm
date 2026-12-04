@@ -167,7 +167,7 @@ does not add a separate native copy/view capability.
 
 | Command | What it does |
 | --- | --- |
-| `helm-cli ls [PATH]` | List a bounded window of rows. Defaults to `.` |
+| `helm-cli ls [PATH]` | List a bounded window of rows. Defaults to `.`. With `vcs.git = true` in Helm's settings, a local Git worktree adds a status header and tab-separated marker column after a bounded wait. |
 | `helm-cli sort [PATH] --key <name\|ext\|size\|mtime> [--desc]` | Re-sort and print |
 | `helm-cli filter <PATH> <PATTERN>` | Filter and print |
 | `helm-cli watch [PATH] [--take N]` | Print live `ListingUpdated` events as the directory changes |

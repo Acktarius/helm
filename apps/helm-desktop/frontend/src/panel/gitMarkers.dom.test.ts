@@ -1,0 +1,143 @@
+/** @vitest-environment jsdom */
+import { readFileSync } from "node:fs";
+import { createComponent, createSignal } from "solid-js";
+import { render } from "solid-js/web";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { Event, GitWindow, Query, Row, WindowResult } from "../generated/api";
+import { CoreCommandGateway } from "../coreCommandGateway";
+import { onListingInvalidated, routeCoreEvent } from "../events";
+import { FilePanel } from "./FilePanel";
+
+const boundary = vi.hoisted(() => ({ query: vi.fn(), listen: vi.fn() }));
+vi.mock("../api", () => ({ query: boundary.query }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: boundary.listen }));
+
+const names = ["changed", "conflict", "folder", "ignored"];
+const rows: Row[] = names.map(name => ({
+  name, is_dir: name === "folder", is_hidden: false, is_symlink: false, selected: false, size: 0,
+}));
+const ahead = names.length;
+const behind = rows.filter(row => row.is_dir).length;
+const git: GitWindow = {
+  state: "current", branch: "marker-fixture", ahead_behind: { ahead, behind },
+  markers: [
+    { change: { index: "M", worktree: ".", conflicted: false } },
+    { change: { index: "U", worktree: "U", conflicted: true } },
+    { folder: { changed_descendants: ahead } },
+    "ignored",
+  ],
+};
+let current: GitWindow;
+const cleanups: (() => void)[] = [];
+const settle = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); };
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  boundary.listen.mockReset().mockResolvedValue(() => {});
+  boundary.query.mockReset().mockImplementation(async (q: Query) => {
+    if (typeof q !== "string" && "PaneChrome" in q) {
+      return { PaneChrome: { path: "/fixture", provider_kind: "Local", provider_label: "Local", breadcrumbs: [], sort_key: "Name", sort_direction: "Asc", filter: null } };
+    }
+    const window: WindowResult = {
+      source_id: 1, generation: 1, complete: true, enumeration_phase: "Complete",
+      total: rows.length, rows, git: current,
+    };
+    return { Window: window };
+  });
+  current = git;
+});
+
+afterEach(() => {
+  cleanups.splice(0).forEach(dispose => dispose());
+  document.body.replaceChildren();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+function mount(tab = 3) {
+  const [revision, setRevision] = createSignal(0);
+  const [dim, setDim] = createSignal(false);
+  const host = document.body.appendChild(document.createElement("div"));
+  cleanups.push(render(() => createComponent(FilePanel, {
+    tab, total: rows.length, side: tab === 3 ? "left" : "right", chromeIdentity: "fixture",
+    get revision() { return revision(); },
+    get gitDimIgnored() { return dim(); },
+    commandGateway: new CoreCommandGateway(async () => null),
+    refreshWorkspace: vi.fn(), onDriveMenu: vi.fn(), onFavorites: vi.fn(), onRowClick: vi.fn(),
+    onRowToggle: vi.fn(), onRowActivate: vi.fn(), onContextMenu: vi.fn(), onBackgroundClick: vi.fn(),
+    onBackgroundContextMenu: vi.fn(), onPointerDragDown: vi.fn(), onCursorRow: vi.fn(),
+  }), host));
+  return { host, setDim, refresh: () => setRevision(n => n + 1) };
+}
+
+it("renders each marker as text and describes it from the file option", async () => {
+  const panel = mount();
+  await settle();
+  const labels = ["Staged: Modified, Unstaged: no change", "Staged: Unmerged, Unstaged: Unmerged, conflict", `${ahead} changed descendants`, "Ignored"];
+  const options = [...panel.host.querySelectorAll('[role="option"]')];
+  expect(options.map(row => row.querySelector(".row__git-marker")?.textContent)).toEqual(["M ", "UU*", `+${ahead}`, "!!"]);
+  expect(options.map(row => {
+    const description = row.getAttribute("aria-describedby");
+    const marker = row.querySelector(".row__git-marker");
+    return description?.split(" ").includes(marker?.id ?? "") ? marker?.getAttribute("aria-label") : null;
+  })).toEqual(labels);
+  panel.setDim(true);
+  expect(panel.host.querySelector(".row--git-ignored")?.getAttribute("aria-label")).toBe(names.at(-1));
+  const styles = readFileSync("src/styles/base.css", "utf8");
+  const dimStyle = styles.match(/\.row--git-ignored \.row__name\s*\{([^}]+)\}/)?.[1];
+  expect(dimStyle?.trim()).toBe("color: var(--text-secondary);");
+  panel.setDim(false);
+  expect(panel.host.querySelector(".row--git-ignored")).toBeNull();
+  expect(panel.host.textContent).toContain("!!");
+});
+
+it("shows scan state, branch or detached commit, and suppresses pending and unavailable markers", async () => {
+  current = { ...git, state: "pending" };
+  const panel = mount();
+  await settle();
+  const header = () => panel.host.querySelector(".panel__git-status")?.textContent;
+  const markers = () => panel.host.querySelectorAll(".row__git-marker");
+  expect(header()).toContain("pending");
+  expect(markers()).toHaveLength(0);
+  current = { ...git, state: "refreshing" };
+  panel.refresh();
+  await settle();
+  expect(header()).toContain(git.branch);
+  expect(header()).toContain(`↑${ahead} ↓${behind}`);
+  expect(header()).toContain("refreshing");
+  const commit = "abd1234567890";
+  current = { ...git, state: "stale", branch: null, detached_commit: commit };
+  panel.refresh();
+  await settle();
+  expect(header()).toContain(`detached ${commit.slice(0, 7)}`);
+  expect(header()).toContain("stale");
+  expect(markers()).toHaveLength(rows.length);
+  const reason = "Git not installed";
+  current = { ...git, state: "unavailable", reason };
+  panel.refresh();
+  await settle();
+  expect(header()).toContain(`unavailable (${reason})`);
+  expect(markers()).toHaveLength(0);
+});
+
+it("re-queries only the tab named by the Git invalidation", async () => {
+  const left = mount(3);
+  const right = mount(4);
+  const onListingInvalidatedNormally = vi.fn();
+  await onListingInvalidated(onListingInvalidatedNormally, tab => ({ 3: left, 4: right })[tab]?.refresh());
+  await settle();
+  boundary.query.mockClear();
+  const listener = boundary.listen.mock.calls.find(([channel]) => channel === "helm://listing")?.[1];
+  const event: Event = { GitMarkersChanged: { tab: 3, generation: 1 } };
+  listener({ payload: event });
+  await settle();
+  const queriedTabs = boundary.query.mock.calls.flatMap(([query]) =>
+    typeof query === "object" && "ListWindow" in query ? [query.ListWindow.tab] : []
+  );
+  expect(new Set(queriedTabs)).toEqual(new Set([event.GitMarkersChanged.tab]));
+  expect(onListingInvalidatedNormally).not.toHaveBeenCalled();
+  const onListing = vi.fn();
+  routeCoreEvent(event, { onListing, onJob: vi.fn(), onLocations: vi.fn() });
+  expect(onListing).toHaveBeenCalledExactlyOnceWith(event.GitMarkersChanged.tab);
+});

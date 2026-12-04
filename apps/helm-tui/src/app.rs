@@ -156,6 +156,10 @@ mod settings_screen_tests;
 #[cfg(test)]
 #[path = "space_usage_tui_tests.rs"]
 mod space_usage_tui_tests;
+
+#[cfg(test)]
+#[path = "git_markers_tui_tests.rs"]
+mod git_markers_tui_tests;
 #[cfg(test)]
 #[path = "visual_8_4.rs"]
 mod visual_8_4;
@@ -973,7 +977,9 @@ impl App {
                         saw_offscreen_job = true;
                     }
                 }
-                ApiEvent::ListingInvalidated { .. } | ApiEvent::ListingUpdated { .. } => {
+                ApiEvent::ListingInvalidated { .. }
+                | ApiEvent::ListingUpdated { .. }
+                | ApiEvent::GitMarkersChanged { .. } => {
                     saw_listing = true;
                 }
                 ApiEvent::LocationsChanged { .. } => {
@@ -1025,7 +1031,6 @@ impl App {
                     // reflect the latest scan state.
                     saw_listing = true;
                 }
-                ApiEvent::GitMarkersChanged { .. } => {}
             }
         }
         if dock_changed {
@@ -10448,14 +10453,15 @@ impl App {
                 layout.identity,
             );
             frame.render_widget(
-                Paragraph::new(pane_path(pane, usize::from(area.width))).style(theme.primary),
+                Paragraph::new(pane_path_with_git(pane, usize::from(area.width)))
+                    .style(theme.primary),
                 layout.path,
             );
         } else {
             frame.render_widget(
                 Paragraph::new(format!(
                     "{side_label}{destination} {}",
-                    pane_path(
+                    pane_path_with_git(
                         pane,
                         usize::from(area.width)
                             .saturating_sub(side_label.len() + destination.len() + 1)
@@ -10465,14 +10471,10 @@ impl App {
                 layout.path,
             );
         }
-        let usage_active = pane
-            .window
-            .as_ref()
-            .is_some_and(|window| window.usage.is_some());
+        let columns = pane_columns(pane, area.width);
         if layout.columns.height > 0 {
             frame.render_widget(
-                Paragraph::new(Columns::for_usage(area.width, usage_active).header())
-                    .style(theme.muted),
+                Paragraph::new(columns.header()).style(theme.muted),
                 layout.columns,
             );
         }
@@ -10481,7 +10483,10 @@ impl App {
             layout.footer,
         );
 
-        let items = pane_rows_at_width(pane, theme, area.width);
+        let dim_ignored = visible_pane_git(pane).is_some_and(|git| {
+            git.markers.contains(&Some(helm_api::GitMarker::Ignored)) && self.dim_git_ignored()
+        });
+        let items = pane_rows_with_details(pane, theme, &columns, dim_ignored);
         let list = List::new(items).style(theme.primary);
 
         frame.render_widget(list, layout.body);
@@ -12830,6 +12835,27 @@ fn pane_tab_strip(pane: &PaneRender, cells: usize) -> String {
     )
 }
 
+fn pane_path_with_git(pane: &PaneRender, cells: usize) -> String {
+    let Some(git) = pane
+        .window
+        .as_ref()
+        .and_then(|window| window.git.as_deref())
+    else {
+        return pane_path(pane, cells);
+    };
+    let path_reserve = (cells / 4).clamp(4, 16);
+    let summary = presentation::clip(
+        &git_changes::pane_git_summary(git),
+        cells.saturating_sub(path_reserve + 3),
+        "",
+    );
+    if summary.is_empty() {
+        return pane_path(pane, cells);
+    }
+    let path_cells = cells.saturating_sub(presentation::width(&summary) + 3);
+    format!("{summary} | {}", pane_path(pane, path_cells))
+}
+
 fn pane_path(pane: &PaneRender, cells: usize) -> String {
     let badge = if pane
         .chrome
@@ -12994,7 +13020,39 @@ fn pane_rows(pane: &PaneRender, theme: &TuiTheme) -> Vec<ListItem<'static>> {
     pane_rows_at_width(pane, theme, 80)
 }
 
+#[cfg(test)]
 fn pane_rows_at_width(pane: &PaneRender, theme: &TuiTheme, width: u16) -> Vec<ListItem<'static>> {
+    pane_rows_with_details(pane, theme, &pane_columns(pane, width), false)
+}
+
+fn visible_pane_git(pane: &PaneRender) -> Option<&helm_api::GitWindow> {
+    pane.window.as_ref()?.git.as_deref().filter(|git| {
+        !matches!(
+            git.state,
+            helm_api::GitScanState::Pending | helm_api::GitScanState::Unavailable
+        )
+    })
+}
+
+fn pane_columns(pane: &PaneRender, width: u16) -> Columns {
+    let usage_active = pane
+        .window
+        .as_ref()
+        .is_some_and(|window| window.usage.is_some());
+    let columns = Columns::for_usage(width, usage_active);
+    if width >= 32 && visible_pane_git(pane).is_some() {
+        columns.with_git()
+    } else {
+        columns
+    }
+}
+
+fn pane_rows_with_details(
+    pane: &PaneRender,
+    theme: &TuiTheme,
+    columns: &Columns,
+    dim_ignored: bool,
+) -> Vec<ListItem<'static>> {
     if pane.catalogue.is_some() || pane.window.is_none() {
         // Task 4.2, closing a filed finding: an Unavailable route is
         // neither a Network nor a Server catalogue — the path line above
@@ -13053,6 +13111,7 @@ fn pane_rows_at_width(pane: &PaneRender, theme: &TuiTheme, width: u16) -> Vec<Li
     let cursor = window.cursor_index;
     let usage = window.usage.as_deref();
     let usage_active = usage.is_some();
+    let git = visible_pane_git(pane);
     let mut items = window
         .rows
         .iter()
@@ -13067,14 +13126,19 @@ fn pane_rows_at_width(pane: &PaneRender, theme: &TuiTheme, width: u16) -> Vec<Li
             let usage_entry = usage
                 .and_then(|u| u.rows.get(row_idx))
                 .and_then(|entry| entry.as_ref());
-            let item = ListItem::new(format_row_with_usage(
+            let marker = git.and_then(|git| git.markers.get(row_idx).copied().flatten());
+            let item = ListItem::new(format_row_with_details(
                 row,
-                usage_entry,
-                usage_active,
+                RowDetails {
+                    usage_entry,
+                    usage_active,
+                    marker,
+                    dim_ignored,
+                },
                 is_cursor,
                 pane.active,
                 theme,
-                width,
+                columns,
             ));
             if row.selected {
                 item.style(theme.selection)
@@ -13132,17 +13196,31 @@ fn format_row_at_width(
     theme: &TuiTheme,
     width: u16,
 ) -> Line<'static> {
-    format_row_with_usage(row, None, false, is_cursor, active, theme, width)
+    format_row_with_details(
+        row,
+        RowDetails::default(),
+        is_cursor,
+        active,
+        theme,
+        &Columns::for_usage(width, false),
+    )
 }
 
-fn format_row_with_usage(
-    row: &Row,
-    usage_entry: Option<&helm_api::UsageEntry>,
+#[derive(Default)]
+struct RowDetails<'a> {
+    usage_entry: Option<&'a helm_api::UsageEntry>,
     usage_active: bool,
+    marker: Option<helm_api::GitMarker>,
+    dim_ignored: bool,
+}
+
+fn format_row_with_details(
+    row: &Row,
+    details: RowDetails<'_>,
     is_cursor: bool,
     active: bool,
     theme: &TuiTheme,
-    width: u16,
+    columns: &Columns,
 ) -> Line<'static> {
     // Cursor, selection and pending Cut each own a cell and retain meaning
     // even when a terminal strips color and modifiers.
@@ -13163,8 +13241,14 @@ fn format_row_with_usage(
         },
     );
     let cut = Span::styled(if row.pending_cut { "~" } else { " " }, theme.warning);
-    let name_style = row_style(row, theme);
-    let columns = Columns::for_usage(width, usage_active);
+    let name_style = if details.dim_ignored
+        && details.marker == Some(helm_api::GitMarker::Ignored)
+        && !row.selected
+    {
+        theme.muted
+    } else {
+        row_style(row, theme)
+    };
     if row.is_parent {
         // The parent entry is navigation, identified by the wire flag: an
         // up-arrow and `..`, no mark, and empty Ext/Size/Modified cells.
@@ -13177,6 +13261,9 @@ fn format_row_with_usage(
                 theme.directory,
             ),
         ];
+        if columns.git_width > 0 {
+            spans.push(Span::raw(" ".repeat(columns.git_width + 1)));
+        }
         if columns.extended {
             spans.push(Span::raw(format!(
                 " {}",
@@ -13221,6 +13308,15 @@ fn format_row_with_usage(
         theme.muted
     };
     let mut spans = vec![cursor, mark, cut, name];
+    if columns.git_width > 0 {
+        let text = details
+            .marker
+            .map_or_else(String::new, git_changes::pane_git_marker);
+        spans.push(Span::styled(
+            format!(" {}", presentation::padded(&text, columns.git_width, false)),
+            metadata_style,
+        ));
+    }
     if columns.extended {
         spans.push(Span::styled(
             format!(" {}", presentation::padded(extension, 7, false)),
@@ -13228,14 +13324,14 @@ fn format_row_with_usage(
         ));
     }
     if columns.size {
-        let (size_text, size_style) = if usage_active {
+        let (size_text, size_style) = if details.usage_active {
             let style = if row.selected {
                 theme.selection
             } else {
-                usage_size_style(usage_entry, theme)
+                usage_size_style(details.usage_entry, theme)
             };
             (
-                format_usage_size(row, usage_entry, columns.usage_bar),
+                format_usage_size(row, details.usage_entry, columns.usage_bar),
                 style,
             )
         } else {

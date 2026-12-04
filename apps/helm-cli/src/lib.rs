@@ -4100,24 +4100,109 @@ fn query_window_output(
     offset: u64,
     len: u32,
 ) -> Result<String, CliError> {
+    Ok(format_window(&query_content_window(
+        ws, ctx, tab, offset, len,
+    )?))
+}
+
+fn query_content_window(
+    ws: &mut Workspace,
+    ctx: &DispatchContext,
+    tab: TabId,
+    offset: u64,
+    len: u32,
+) -> Result<WindowResult, CliError> {
     let window = query_list_window(ws, ctx, tab, offset, len)?;
     // Callers pass a content offset. The wire offset is a view index, so
     // the same content slice starts one row later when the view leads with
     // the parent entry. This is the only conversion.
-    let window = if window.has_parent_entry {
-        query_list_window(ws, ctx, tab, offset + 1, len)?
+    if window.has_parent_entry {
+        query_list_window(ws, ctx, tab, offset + 1, len)
     } else {
-        window
-    };
-    Ok(format_window(&window))
+        Ok(window)
+    }
 }
 
 /// List a real local directory: open a [`Workspace`] on it
 /// ([`open_workspace_at`]), then query its bounded window through
-/// `handle_query` and format the rows exactly like fixture mode.
+/// `handle_query` and include Git markers when enabled for the worktree.
 pub fn run_ls_local(os_path: &Path, offset: u64, len: u32) -> Result<String, CliError> {
     let (mut ws, ctx, tab_id) = open_workspace_at(os_path)?;
-    query_window_output(&mut ws, &ctx, tab_id, offset, len)
+    if let Some(settings) = helm_core::SettingsStore::open_default()
+        .ok()
+        .filter(|store| store.load().is_ok_and(|settings| settings.vcs.git))
+    {
+        // Attach after opening so the one-shot listing keeps its existing
+        // visibility and sort defaults.
+        ws.set_settings_store(settings);
+    }
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let window = query_content_window(&mut ws, &ctx, tab_id, offset, len)?;
+        let Some(git) = window.git.as_deref() else {
+            return Ok(format_window(&window));
+        };
+        if git.state != helm_api::GitScanState::Pending || Instant::now() >= deadline {
+            return Ok(format_git_window(&window, git));
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+fn format_git_window(window: &WindowResult, git: &helm_api::GitWindow) -> String {
+    use helm_api::{GitMarker, GitScanState};
+    use std::fmt::Write as _;
+
+    let mut out = match git.state {
+        GitScanState::Pending => "Git pending".into(),
+        GitScanState::Current => "Git current".into(),
+        GitScanState::Refreshing => "Git refreshing".into(),
+        GitScanState::Stale => "Git stale (markers may be out of date)".into(),
+        GitScanState::Unavailable => match &git.reason {
+            Some(reason) => format!("Git unavailable ({})", escape_cli_controls(reason)),
+            None => "Git unavailable".into(),
+        },
+    };
+    if let Some(branch) = &git.branch {
+        let _ = write!(out, " · {}", escape_cli_controls(branch));
+    } else if let Some(commit) = &git.detached_commit {
+        let short: String = commit.chars().take(7).collect();
+        let _ = write!(out, " · detached {}", escape_cli_controls(&short));
+    }
+    if let Some(divergence) = git.ahead_behind {
+        let _ = write!(
+            out,
+            " · ahead {} behind {}",
+            divergence.ahead, divergence.behind
+        );
+    }
+    out.push('\n');
+
+    for (index, row) in window
+        .rows
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| !row.is_parent)
+    {
+        let marker = match git.markers.get(index).copied().flatten() {
+            Some(GitMarker::Change {
+                index,
+                worktree,
+                conflicted,
+            }) => {
+                let letter = |value| if value == '.' { ' ' } else { value };
+                let conflict = if conflicted { "*" } else { "" };
+                format!("{}{}{conflict}", letter(index), letter(worktree))
+            }
+            Some(GitMarker::Folder {
+                changed_descendants,
+            }) => format!("+{changed_descendants}"),
+            Some(GitMarker::Ignored) => "!!".into(),
+            None => String::new(),
+        };
+        let _ = writeln!(out, "{marker}\t{}", row.name);
+    }
+    out
 }
 
 /// Re-sort a real local directory: open a [`Workspace`] on it, dispatch

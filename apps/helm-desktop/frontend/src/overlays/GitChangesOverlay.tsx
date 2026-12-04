@@ -10,19 +10,12 @@ import { createSignal, For, Match, onCleanup, onMount, Show, Switch } from "soli
 import { query } from "../api";
 import { coreCommands } from "../coreCommandGateway";
 import type { GitChangeRow, GitChangesPage } from "../generated/api";
+import { markerLabel } from "../panel/gitMarkers";
 import { Glyph } from "./Glyph";
 
+export { markerLabel } from "../panel/gitMarkers";
+
 const PAGE_SIZE = 25;
-
-/** Git porcelain v2 status letters, in words. `.` means no change on that side. */
-const MARKER_WORDS: Record<string, string> = {
-  M: "Modified", T: "Type changed", A: "Added", D: "Deleted", R: "Renamed",
-  C: "Copied", U: "Unmerged", "?": "Untracked", "!": "Ignored",
-};
-
-export function markerLabel(side: "Staged" | "Unstaged", marker: string): string {
-  return marker === "." ? `${side}: no change` : `${side}: ${MARKER_WORDS[marker] ?? marker}`;
-}
 
 /** What a screen reader says for a row: path, both sides in words, conflict. */
 export function rowLabel(row: GitChangeRow): string {

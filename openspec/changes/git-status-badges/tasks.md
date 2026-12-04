@@ -11,7 +11,7 @@
 
 ## 3. Frontends
 
-- [ ] 3.1 Render markers and header state in desktop and TUI, and in `helm-cli ls`.
+- [x] 3.1 Render markers and header state in desktop and TUI, and in `helm-cli ls`.
 
 ## 4. Product loop
 

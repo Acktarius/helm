@@ -1,5 +1,5 @@
 use crossterm::event::{KeyCode, KeyEvent};
-use helm_api::{Command, GitChangesPage, Query, QueryResult};
+use helm_api::{Command, GitChangesPage, GitMarker, GitScanState, GitWindow, Query, QueryResult};
 use ratatui::{
     layout::Rect,
     widgets::{Block, Borders, Paragraph},
@@ -16,20 +16,27 @@ pub(super) struct GitView {
 }
 
 impl App {
-    fn git_settings(&self) -> Option<(bool, bool)> {
+    fn git_settings(&self) -> Option<(bool, bool, bool)> {
         self.shell.with_workspace(|ws, registry, keymap| {
             match handle_query(Some(ws), registry, keymap, Query::GitSettings).ok()? {
                 QueryResult::GitSettings {
-                    installed, enabled, ..
-                } => Some((installed, enabled)),
+                    installed,
+                    enabled,
+                    dim_ignored,
+                } => Some((installed, enabled, dim_ignored)),
                 _ => None,
             }
         })
     }
 
     pub(super) fn installed_git_setting(&self) -> Option<bool> {
-        let (installed, enabled) = self.git_settings()?;
+        let (installed, enabled, _) = self.git_settings()?;
         installed.then_some(enabled)
+    }
+
+    pub(super) fn dim_git_ignored(&self) -> bool {
+        self.git_settings()
+            .is_some_and(|(_, enabled, dim)| enabled && dim)
     }
 
     pub(super) fn toggle_git_setting(&mut self) {
@@ -64,7 +71,7 @@ impl App {
     }
 
     pub(super) fn open_git_view(&mut self) -> bool {
-        if !self.git_settings().is_some_and(|(_, enabled)| enabled) {
+        if !self.git_settings().is_some_and(|(_, enabled, _)| enabled) {
             return false;
         }
         match self.git_command(Command::OpenGitChanges {
@@ -240,6 +247,53 @@ impl App {
                 .block(Block::default().borders(Borders::ALL).title("Git Changes")),
             area,
         );
+    }
+}
+
+pub(super) fn pane_git_summary(git: &GitWindow) -> String {
+    let mut parts = vec![match git.state {
+        GitScanState::Pending => "Git pending".into(),
+        GitScanState::Current => "Git current".into(),
+        GitScanState::Refreshing => "Git refreshing".into(),
+        GitScanState::Stale => "Git stale".into(),
+        GitScanState::Unavailable => match &git.reason {
+            Some(reason) => format!("Git unavailable ({reason})"),
+            None => "Git unavailable".into(),
+        },
+    }];
+    if let Some(branch) = &git.branch {
+        parts.push(branch.clone());
+    } else if let Some(commit) = &git.detached_commit {
+        let short: String = commit.chars().take(7).collect();
+        parts.push(format!("detached {short}"));
+    }
+    if let Some(divergence) = git.ahead_behind {
+        parts.push(format!(
+            "ahead {} behind {}",
+            divergence.ahead, divergence.behind
+        ));
+    }
+    if git.state == GitScanState::Stale {
+        parts.push("markers may be out of date".into());
+    }
+    parts.join(" · ")
+}
+
+pub(super) fn pane_git_marker(marker: GitMarker) -> String {
+    match marker {
+        GitMarker::Change {
+            index,
+            worktree,
+            conflicted,
+        } => {
+            let letter = |value| if value == '.' { ' ' } else { value };
+            let conflict = if conflicted { "*" } else { "" };
+            format!("{}{}{conflict}", letter(index), letter(worktree))
+        }
+        GitMarker::Folder {
+            changed_descendants,
+        } => format!("+{changed_descendants}"),
+        GitMarker::Ignored => "!!".into(),
     }
 }
 
