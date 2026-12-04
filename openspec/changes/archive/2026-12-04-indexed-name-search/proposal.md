@@ -36,3 +36,7 @@ Find (`Alt+F7`, `find-files`) walks every folder under its roots through `VfsPro
 - `apps/helm-cli`, `apps/helm-desktop`, `apps/helm-tui`: the controls and labels described above, and `helm-cli settings --json`/`--dry-run` for this key, which rule 12 requires (D10).
 - Docs: new ADR (system indexers as an optional Find source; no Helm-owned index), `docs/tech-stack.md` (helm-platform row), `docs/user-guide.md`, `docs/tc-migration.md` (Everything integration), `docs/agent-settings-guide.md`, settings example, `docs/roadmap.md` (§8 status).
 - **Platform limits:** Everything must be installed and running, Spotlight indexing must be enabled for the volume, and `plocate`/`mlocate` must be installed with a readable database. Without these, `auto` walks and `require` fails. Native backends can be checked at runtime only on platforms available to the implementer; the others are compile- and unit-tested only, and the change reports that honestly.
+
+## Decision record
+
+This change is recorded as ADR-0166 (docs/adr/0166-use-os-name-indexers-as-an-optional-find-source.md).

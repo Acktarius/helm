@@ -257,9 +257,10 @@ competitor gaps are proposed as separate OpenSpec changes:
 [file-color-rules](../openspec/changes/file-color-rules/proposal.md) and
 [cloud-storage-access](../openspec/changes/cloud-storage-access/proposal.md).
 
-[Indexed name search](../openspec/changes/indexed-name-search/proposal.md) is
-implemented and in verification. The CLI search passed end to end with a
-fixture index. The Everything, Spotlight and locate tests use fixtures and fakes.
+[Indexed name search](../openspec/changes/archive/2026-12-04-indexed-name-search/proposal.md) is
+done (ADR-0166). The CLI search and the Windows desktop app passed end to end
+with a fixture index. The Everything, Spotlight and locate backends are tested
+against recorded output only; none has been run against a live indexer yet.
 
 The candidates below had no equivalent in the reviewed file managers' documentation.
 That is a documentation review, not a claim that no product offers them. Each

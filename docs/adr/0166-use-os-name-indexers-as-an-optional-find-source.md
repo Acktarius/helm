@@ -3,7 +3,7 @@
 - **Status**: Accepted
 - **Date**: 2026-12-03
 - **Area**: Find, workspace and OS integration
-- **Related**: [Indexed name search design](../../openspec/changes/indexed-name-search/design.md)
+- **Related**: [Indexed name search design](../../openspec/changes/archive/2026-12-04-indexed-name-search/design.md)
 
 ## Context
 
@@ -44,6 +44,6 @@ In the official SDK archive, `include/Everything.h` and `src/Everything.c` carry
 
 ## References
 
-- [Indexed name search proposal](../../openspec/changes/indexed-name-search/proposal.md)
-- [Indexed name search specification](../../openspec/changes/indexed-name-search/specs/indexed-name-search/spec.md)
+- [Indexed name search proposal](../../openspec/changes/archive/2026-12-04-indexed-name-search/proposal.md)
+- [Indexed name search specification](../../openspec/specs/indexed-name-search/spec.md)
 - [voidtools IPC documentation](https://www.voidtools.com/support/everything/sdk/ipc/)
