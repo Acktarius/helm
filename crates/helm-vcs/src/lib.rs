@@ -331,6 +331,7 @@ mod tests {
 }
 
 mod scans;
-pub use scans::{Page, Scans};
+pub use scans::{Page, ScanState, Scans};
 mod cleanup;
 pub use cleanup::{cleanup_state, CleanupState};
+pub mod svn;

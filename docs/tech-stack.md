@@ -30,7 +30,7 @@
 | Layer | Choice | Notes |
 | ----- | ------ | ----- |
 | Product logic | `helm-core` | Session, commands, listing, keymaps, config |
-| Favorites XML import | `quick-xml` 0.41 | Shared workspace pin for core's bounded Double Commander parser and platform WS-Discovery; no DTD/external entity resolution |
+| Favorites XML import | `quick-xml` 0.41 | Shared workspace pin for core's bounded Double Commander parser, platform WS-Discovery, and `helm-vcs` SVN `--xml` status parsing; no DTD/external entity resolution |
 | VFS | `helm-vfs` | `VfsProvider` trait + providers |
 | Operations | `helm-ops` | Queue, progress, conflicts |
 | OS integration | `helm-platform` | Only crate allowed `#[cfg(target_os)]`; Windows Recycle Bin via the shell, Linux and macOS trash via [`trash`](https://crates.io/crates/trash) crate; LAN discovery stays behind `DiscoveryProbe` / `FakeDiscovery`: DNS-SD via [`mdns-sd`](https://crates.io/crates/mdns-sd) `=0.19.1`, plus bounded WS-Discovery parsed by direct [`quick-xml`](https://crates.io/crates/quick-xml) `0.41` with workspace `rand` request identifiers; no metadata fetch |

@@ -763,6 +763,7 @@ pub struct Settings {
 #[serde(default, deny_unknown_fields)]
 pub struct VcsSettings {
     pub git: bool,
+    pub svn: bool,
 }
 
 /// Favorite health preference; identity capture is independent.

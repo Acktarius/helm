@@ -7,6 +7,14 @@ mod filename_search;
 mod comparison;
 #[path = "git_changes.rs"]
 mod git_changes;
+#[path = "svn_changes.rs"]
+mod svn_changes;
+#[cfg(test)]
+#[path = "svn_changes_view_tests.rs"]
+mod svn_changes_view_tests;
+#[cfg(test)]
+#[path = "svn_settings_tests.rs"]
+mod svn_settings_tests;
 
 #[path = "command_dock.rs"]
 mod command_dock;
@@ -614,7 +622,9 @@ pub struct App {
     palette_needs_initial_refresh: bool,
     settings: Option<SettingsScreen>,
     git_view: Option<git_changes::GitView>,
+    svn_view: Option<svn_changes::SvnView>,
     git_setting: Option<bool>,
+    svn_setting: Option<bool>,
     help: Option<HelpScreen>,
     help_return: bool,
     connections: Option<ConnectionManagerState>,
@@ -793,7 +803,9 @@ impl App {
             palette_needs_initial_refresh: false,
             settings: None,
             git_view: None,
+            svn_view: None,
             git_setting: None,
+            svn_setting: None,
             help: None,
             help_return: false,
             connections: None,
@@ -2621,6 +2633,7 @@ impl App {
         };
         let keymap_note = self.current_keymap_note();
         self.git_setting = self.installed_git_setting();
+        self.svn_setting = self.installed_svn_setting();
         self.settings = Some(SettingsScreen::from_loaded(loaded, path, keymap_note));
         if let Some(screen) = self.settings.as_mut() {
             screen.suggestions_diagnostic(self.shell.suggestions_error().map(ToString::to_string));
@@ -2720,6 +2733,10 @@ impl App {
         use crossterm::event::{KeyCode, KeyModifiers};
         if event.code == KeyCode::Char('g') && event.modifiers == KeyModifiers::CONTROL {
             self.toggle_git_setting();
+            return FeedOutcome::Ignored;
+        }
+        if svn_changes::is_svn_shortcut(event) {
+            self.toggle_svn_setting();
             return FeedOutcome::Ignored;
         }
         let action = self
@@ -3190,6 +3207,9 @@ impl App {
         if self.git_view.is_some() {
             return self.handle_git_key(event);
         }
+        if self.svn_view.is_some() {
+            return self.handle_svn_key(event);
+        }
         match self.mode {
             UiMode::CommandDock => return self.handle_dock_key(event),
             UiMode::CommandOutput => return self.handle_dock_output_key(event),
@@ -3407,6 +3427,12 @@ impl App {
             && event.code == KeyCode::Char('g')
             && event.modifiers == KeyModifiers::CONTROL
             && self.open_git_view()
+        {
+            return FeedOutcome::Ignored;
+        }
+        if matches!(outcome, FeedOutcome::Unbound)
+            && svn_changes::is_svn_shortcut(event)
+            && self.open_svn_view()
         {
             return FeedOutcome::Ignored;
         }
@@ -7567,6 +7593,10 @@ impl App {
             self.draw_git_view(frame, area, &theme);
             return;
         }
+        if self.svn_view.is_some() {
+            self.draw_svn_view(frame, area, &theme);
+            return;
+        }
 
         if self.mode == UiMode::CommandOutput {
             self.draw_dock_output(frame, area, &theme);
@@ -7663,12 +7693,13 @@ impl App {
         }
         if matches!(self.mode, UiMode::Settings) {
             if let Some(screen) = &self.settings {
-                let mut settings_area = area;
-                if self.git_setting.is_some() && area.height > 4 {
-                    settings_area.height -= 1;
-                }
-                crate::settings::draw_settings(frame, settings_area, &theme, screen);
-                self.draw_git_setting(frame, area, &theme);
+                crate::settings::draw_settings(
+                    frame,
+                    area,
+                    &theme,
+                    screen,
+                    [self.git_setting_shortcut(), self.svn_setting_shortcut()],
+                );
             }
             return;
         }

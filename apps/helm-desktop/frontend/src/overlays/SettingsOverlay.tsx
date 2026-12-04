@@ -49,6 +49,8 @@ const SECTION_ICONS: Record<SettingsSectionId, PhosphorIconName> = {
 export interface SettingsOverlayProps {
   gitSettings?: { installed: boolean; enabled: boolean };
   onGitSettingChange?: (enabled: boolean) => Promise<void>;
+  svnSettings?: { installed: boolean; enabled: boolean };
+  onSvnSettingChange?: (enabled: boolean) => Promise<void>;
   /** Dialog closed (Esc or the Done button) — parent clears its open signal. */
   onDismissed: () => void;
   /** A keymap edit changed live command labels or bindings. */
@@ -370,6 +372,8 @@ export function SettingsOverlay(props: SettingsOverlayProps) {
               <VcsSection
                 git={props.gitSettings}
                 onGitChange={props.onGitSettingChange}
+                svn={props.svnSettings}
+                onSvnChange={props.onSvnSettingChange}
                 trackWrite={(write) => saveTracker.track(write)}
               />
             </Match>

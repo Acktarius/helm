@@ -1270,6 +1270,7 @@ pub(crate) fn draw_settings(
     area: Rect,
     theme: &TuiTheme,
     screen: &SettingsScreen,
+    vcs_shortcuts: [Option<&str>; 2],
 ) {
     if area.height == 0 || area.width == 0 {
         return;
@@ -1303,14 +1304,19 @@ pub(crate) fn draw_settings(
         .iter()
         .take(pinned)
         .chain(body.iter().skip(start).take(field_rows));
-    for (offset, row) in shown.enumerate() {
-        paint(
-            frame,
-            area,
-            2 + u16::try_from(offset).unwrap_or(u16::MAX),
-            &row.text,
-            role_style(row.role, theme),
-        );
+    let mut next_y = 2;
+    for row in shown {
+        paint(frame, area, next_y, &row.text, role_style(row.role, theme));
+        next_y += 1;
+    }
+    if area.width > 4 {
+        let shortcut_area = Rect::new(area.x + 2, area.y, area.width - 4, area.height);
+        for (y, shortcut) in (next_y..action_y)
+            .rev()
+            .zip(vcs_shortcuts.into_iter().flatten())
+        {
+            paint(frame, shortcut_area, y, shortcut, theme.surface);
+        }
     }
     paint(frame, area, action_y, "Close Save Retry", theme.primary);
 }
