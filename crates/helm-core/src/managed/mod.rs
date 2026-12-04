@@ -2,7 +2,9 @@ mod actions;
 mod config;
 mod describe;
 mod lease;
+mod profiles;
 mod report;
+mod sessions;
 #[cfg(test)]
 mod tests;
 
@@ -145,8 +147,8 @@ impl ManagedStore {
         dry_run: bool,
     ) -> Result<ConfigChange, ManagedError> {
         let remove_root = matches!(edit, ManagedConfigEdit::RemoveRoot { .. });
-        self.change_config(dry_run, remove_root, |documents| {
-            documents.edit(&self.dir, edit)
+        self.change_config(dry_run, remove_root, |documents, config| {
+            documents.edit(&self.dir, config, edit)
         })
     }
 
@@ -154,7 +156,7 @@ impl ManagedStore {
         &self,
         dry_run: bool,
         remove_root: bool,
-        change: impl FnOnce(&mut Documents) -> Result<(), ManagedError>,
+        change: impl FnOnce(&mut Documents, &Config) -> Result<(), ManagedError>,
     ) -> Result<ConfigChange, ManagedError> {
         let _guard = if dry_run {
             None
@@ -166,9 +168,9 @@ impl ManagedStore {
         } else {
             Documents::read(&self.dir)?
         };
-        before.validate(&self.dir)?;
+        let config = before.validate(&self.dir)?;
         let mut after = before.clone();
-        change(&mut after)?;
+        change(&mut after, &config)?;
         after.validate(&self.dir)?;
         let portable =
             self.prepare_file(PORTABLE, &before.portable, &after.portable, raw_portable)?;

@@ -8661,7 +8661,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
          find.record_recent_searches={} find.use_system_index={} favorites.record_health={} navigation.record_recent_folders={} \
          navigation.folder_suggestions={} navigation.suggest_network_folders={} \
          navigation.suggest_removable_folders={} navigation.suggestion_exclusions={:?} \
-         navigation.project_places={} vcs.git={}\n",
+         navigation.project_places={} vcs.git={} vcs.svn={}\n",
         theme_choice_str(snapshot.ui.theme),
         snapshot.ui.first_run_seen,
         snapshot.ui.pane_split_percent,
@@ -8708,6 +8708,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
         snapshot.navigation.suggestion_exclusions,
         snapshot.navigation.project_places,
         git_enabled(&mut ws, &ctx)?,
+        svn_enabled(&mut ws, &ctx)?,
     ))
 }
 
@@ -8718,6 +8719,16 @@ fn git_enabled(ws: &mut Workspace, ctx: &DispatchContext) -> Result<bool, CliErr
     {
         QueryResult::GitSettings { enabled, .. } => Ok(enabled),
         other => unreachable!("Query::GitSettings answers with GitSettings, got {other:?}"),
+    }
+}
+
+/// `[vcs] svn` as core reports it (`Query::SvnSettings`).
+fn svn_enabled(ws: &mut Workspace, ctx: &DispatchContext) -> Result<bool, CliError> {
+    match handle_query(Some(ws), &ctx.registry, &ctx.keymap, Query::SvnSettings)
+        .map_err(|e| CliError::Msg(describe_api_error(&e)))?
+    {
+        QueryResult::SvnSettings { enabled, .. } => Ok(enabled),
+        other => unreachable!("Query::SvnSettings answers with SvnSettings, got {other:?}"),
     }
 }
 
@@ -8732,7 +8743,7 @@ const SETTINGS_FIELD_NAMES: &str =
      find.record_recent_searches, find.use_system_index, favorites.record_health, navigation.record_recent_folders, \
      navigation.folder_suggestions, navigation.suggest_network_folders, \
      navigation.suggest_removable_folders, navigation.suggestion_exclusions, \
-     navigation.project_places, vcs.git";
+     navigation.project_places, vcs.git, vcs.svn";
 
 /// Parse a settings boolean value strictly (`true`/`false`), naming `field`
 /// on refusal. Shared by every boolean settings field rather than repeating
@@ -8843,9 +8854,13 @@ fn run_settings_set_with_suggestions(
 }
 
 fn settings_update_command(field: &str, value: &str) -> Result<Command, CliError> {
-    if field == "vcs.git" {
-        return Ok(Command::SetGitEnabled {
-            enabled: parse_settings_bool(field, value)?,
+    if matches!(field, "vcs.git" | "vcs.svn") {
+        // Use the same guarded commands as the desktop and TUI switches.
+        let enabled = parse_settings_bool(field, value)?;
+        return Ok(if field == "vcs.git" {
+            Command::SetGitEnabled { enabled }
+        } else {
+            Command::SetSvnEnabled { enabled }
         });
     }
     let mut theme = None;
@@ -14341,6 +14356,36 @@ mod tests {
         run_settings_set("vcs.git", "false", Some(settings_path.clone())).expect("disable");
         let shown = run_settings_show(Some(settings_path)).expect("show after disable");
         assert!(shown.contains("vcs.git=false"), "got: {shown}");
+    }
+
+    #[test]
+    fn vcs_svn_setting_round_trips_through_the_guarded_command() {
+        let store_dir = tempfile::tempdir().expect("store dir");
+        let settings_path = store_dir.path().join("settings.toml");
+        let field = "vcs.svn";
+
+        let shown = run_settings_show(Some(settings_path.clone())).expect("show defaults");
+        assert!(
+            shown.contains("vcs.svn=false"),
+            "SVN starts off, got: {shown}"
+        );
+
+        let err = run_settings_set(field, "yes", Some(settings_path.clone()))
+            .expect_err("non-boolean must be refused");
+        assert!(err.to_string().contains(field));
+
+        match run_settings_set(field, "true", Some(settings_path.clone())) {
+            Ok(out) => {
+                assert_eq!(out, "set: vcs.svn=true\n");
+                let shown = run_settings_show(Some(settings_path.clone())).expect("show");
+                assert!(shown.contains("vcs.svn=true"), "got: {shown}");
+            }
+            Err(err) => assert!(err.to_string().contains("SVN is unavailable"), "got: {err}"),
+        }
+
+        run_settings_set(field, "false", Some(settings_path.clone())).expect("disable");
+        let shown = run_settings_show(Some(settings_path)).expect("show after disable");
+        assert!(shown.contains("vcs.svn=false"), "got: {shown}");
     }
 
     #[test]

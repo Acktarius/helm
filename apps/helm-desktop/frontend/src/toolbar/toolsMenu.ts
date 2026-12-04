@@ -56,11 +56,12 @@ const TOOL_GROUPS: ReadonlyArray<{ heading: string; items: readonly ToolSpec[] }
   },
 ];
 
-/** Desktop-only Tools entry that opens Git Changes; not a registry command. */
+/** Desktop-only Tools entries for the changes overlays. */
 export const GIT_CHANGES_TOOL_ID = "vcs.git_changes";
+export const SVN_CHANGES_TOOL_ID = "vcs.svn_changes";
 
 export interface ToolbarToolsAction {
-  id: ToolbarToolsActionId | typeof GIT_CHANGES_TOOL_ID;
+  id: ToolbarToolsActionId | typeof GIT_CHANGES_TOOL_ID | typeof SVN_CHANGES_TOOL_ID;
   title: string;
   binding: string | null;
   icon: PhosphorIconName;
@@ -102,19 +103,20 @@ export function toolbarToolsGroups(commands: readonly CommandInfo[]): ToolbarToo
   return groups;
 }
 
-/**
- * Append the Version control group while Git integration is on. Git Changes
- * lives here, not on the toolbar row, which is already at its width budget.
- */
-export function withGitChanges(
+/** Add a Version control group for the enabled providers. */
+export function withVcsChanges(
   groups: readonly ToolbarToolsGroup[],
   gitEnabled: boolean,
+  svnEnabled: boolean,
 ): readonly ToolbarToolsGroup[] {
-  if (!gitEnabled) return groups;
-  return [...groups, {
-    heading: "Version control",
-    actions: [{ id: GIT_CHANGES_TOOL_ID, title: "Git Changes", binding: null, icon: "gitBranch" }],
-  }];
+  const actions: ToolbarToolsAction[] = [];
+  if (gitEnabled) {
+    actions.push({ id: GIT_CHANGES_TOOL_ID, title: "Git Changes", binding: null, icon: "gitBranch" });
+  }
+  if (svnEnabled) {
+    actions.push({ id: SVN_CHANGES_TOOL_ID, title: "SVN Changes", binding: null, icon: "gitBranch" });
+  }
+  return actions.length ? [...groups, { heading: "Version control", actions }] : groups;
 }
 
 function clamp(value: number, min: number, max: number): number {

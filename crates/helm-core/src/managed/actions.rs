@@ -1,13 +1,14 @@
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
-use helm_api::{ManagedFolderCommand, ManagedFolderReport, ManagedRootMode};
+use helm_api::{ManagedFolderCommand, ManagedFolderReport, ManagedRootMode, ManagedSessionEnv};
 use helm_vfs::{LocalProvider, VPath};
 use serde::Serialize;
 
 use super::config::{canonical_folder, invalid, Config, Documents, Pin, PORTABLE};
 use super::lease::{self, Lease};
 use super::report::{self, Inspection, SIZE_BUDGET};
+use super::sessions::{self, NewSession};
 use super::{folder_identity, now, ConfigChange, ManagedError, ManagedStore};
 
 pub(super) const STAGING_PREFIX: &str = ".helm-new-";
@@ -22,6 +23,12 @@ pub enum ActionResult {
         lease: Box<serde_json::value::RawValue>,
         #[serde(rename = "replacesInvalidLease")]
         replaces_invalid_lease: bool,
+    },
+    Session {
+        #[serde(flatten)]
+        output: ManagedSessionEnv,
+        #[serde(skip)]
+        script: Option<String>,
     },
 }
 
@@ -65,6 +72,23 @@ impl ManagedStore {
                         why,
                         replace,
                     } => action.adopt(&path, kind, why, replace),
+                    ManagedFolderCommand::Env {
+                        shell,
+                        repo,
+                        producer,
+                        pid,
+                    } => sessions::start(
+                        &config,
+                        &action.file,
+                        NewSession {
+                            shell,
+                            repo: repo.as_deref(),
+                            producer: producer.as_deref(),
+                            pid,
+                        },
+                        dry_run,
+                    ),
+                    ManagedFolderCommand::Close { session } => action.close(&session),
                     _ => Err(invalid(
                         &action.file,
                         "command",
@@ -78,9 +102,8 @@ impl ManagedStore {
 
     fn set_pin(&self, path: &str, pin: bool, dry_run: bool) -> Result<ActionResult, ManagedError> {
         let file = self.dir.join(PORTABLE);
-        self.change_config(dry_run, false, |documents| {
-            let config = documents.validate(&self.dir)?;
-            let path = child_folder(Path::new(path), &config, &file)?;
+        self.change_config(dry_run, false, |documents, config| {
+            let path = child_folder(Path::new(path), config, &file)?;
             documents
                 .portable
                 .pin
@@ -154,18 +177,8 @@ impl FolderAction<'_> {
             if self.dry_run {
                 return self.preview(&path, &lease, false);
             }
-            let staging = tempfile::Builder::new()
-                .prefix(STAGING_PREFIX)
-                .tempdir_in(root)
-                .map_err(|error| ManagedError::io(root, "stage new folder", error))?;
-            new_lease_file(staging.path(), &lease)?;
-            match helm_platform::rename_no_replace(staging.path(), &path) {
-                Ok(()) => {
-                    let _ = staging.keep();
-                    return Ok(self.inspect(&path));
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(ManagedError::io(&path, "publish new folder", error)),
+            if publish_folder(root, &path, &lease)? {
+                return Ok(self.inspect(&path));
             }
         }
         Err(invalid(
@@ -194,6 +207,21 @@ impl FolderAction<'_> {
         let lease = self.build_lease(&path, previous, kind, why, now())?;
         if self.dry_run {
             return self.preview(&path, &lease, replaces_invalid_lease);
+        }
+        new_lease_file(&path, &lease)?;
+        Ok(self.inspect(&path))
+    }
+
+    fn close(&self, session: &str) -> Result<ActionResult, ManagedError> {
+        let (path, mut lease) = sessions::target(self.config, &self.file, session)?;
+        if lease.ended.is_some() {
+            return Ok(self.inspect(&path));
+        }
+        lease
+            .end(now())
+            .map_err(|error| lease_error(&path.join(lease::FILE_NAME), error))?;
+        if self.dry_run {
+            return self.preview(&path, &lease, false);
         }
         new_lease_file(&path, &lease)?;
         Ok(self.inspect(&path))
@@ -265,6 +293,26 @@ impl FolderAction<'_> {
     }
 }
 
+pub(super) fn publish_folder(
+    root: &Path,
+    path: &Path,
+    lease: &Lease,
+) -> Result<bool, ManagedError> {
+    let staging = tempfile::Builder::new()
+        .prefix(STAGING_PREFIX)
+        .tempdir_in(root)
+        .map_err(|error| ManagedError::io(root, "stage new folder", error))?;
+    new_lease_file(staging.path(), lease)?;
+    match helm_platform::rename_no_replace(staging.path(), path) {
+        Ok(()) => {
+            let _ = staging.keep();
+            Ok(true)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(error) => Err(ManagedError::io(path, "publish new folder", error)),
+    }
+}
+
 fn new_lease_file(folder: &Path, lease: &Lease) -> Result<(), ManagedError> {
     let path = folder.join(lease::FILE_NAME);
     let bytes = lease.encode().map_err(|error| lease_error(&path, error))?;
@@ -272,7 +320,7 @@ fn new_lease_file(folder: &Path, lease: &Lease) -> Result<(), ManagedError> {
         .map_err(|error| ManagedError::io(&path, "save lease", error))
 }
 
-fn lease_error(path: &Path, error: impl std::fmt::Display) -> ManagedError {
+pub(super) fn lease_error(path: &Path, error: impl std::fmt::Display) -> ManagedError {
     invalid(
         path,
         "lease",
@@ -285,7 +333,11 @@ pub(super) fn lease_read_error(path: &Path, error: &lease::LeaseError) -> Manage
     invalid(path, "lease", error.to_string(), error.repair())
 }
 
-fn child_folder(path: &Path, config: &Config, file: &Path) -> Result<PathBuf, ManagedError> {
+pub(super) fn child_folder(
+    path: &Path,
+    config: &Config,
+    file: &Path,
+) -> Result<PathBuf, ManagedError> {
     let path = canonical_folder(path, file, "path")?;
     if !config.roots.iter().any(|root| {
         root.path
@@ -305,7 +357,7 @@ fn child_folder(path: &Path, config: &Config, file: &Path) -> Result<PathBuf, Ma
     Ok(path)
 }
 
-fn slug(value: &str) -> String {
+pub(super) fn slug(value: &str) -> String {
     let mut result = String::new();
     for piece in value
         .split(|ch: char| !ch.is_ascii_alphanumeric())

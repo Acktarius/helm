@@ -846,6 +846,18 @@ pub enum Command {
         generation: u64,
         index: usize,
     },
+    SetSvnEnabled {
+        enabled: bool,
+    },
+    OpenSvnChanges {
+        pane: PaneSide,
+    },
+    RefreshSvnChanges,
+    CheckSvnServer,
+    JumpSvnChange {
+        generation: u64,
+        index: usize,
+    },
     /// Classify and submit the line in the addressed pane's active tab.
     CmdlineSubmit {
         pane: PaneSide,
@@ -1620,11 +1632,71 @@ pub enum GitChangesPage {
     },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SvnChangeRow {
+    /// Path relative to the scanned working-copy root.
+    pub path: String,
+    pub content: String,
+    pub properties: String,
+    pub tree_conflicted: bool,
+    pub switched: bool,
+    pub external: bool,
+    /// The external's working-copy root if the row belongs to an external.
+    pub external_root: Option<String>,
+    pub local_lock: bool,
+    pub out_of_date: Option<bool>,
+    pub server_lock_owner: Option<String>,
+    pub can_jump: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum SvnServerCheckState {
+    NotRun,
+    Running,
+    Done {
+        /// Unix epoch seconds.
+        checked_at: u64,
+    },
+    AuthenticationFailed(String),
+    MissingExecutable(String),
+    Failed(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum SvnChangesPage {
+    Disabled,
+    Closed,
+    Pending,
+    Unavailable(String),
+    Ready {
+        working_copy_root: String,
+        repository_url: String,
+        /// Lowest and highest revisions observed in the working copy.
+        revision_range: [u64; 2],
+        generation: u64,
+        total: usize,
+        rows: Vec<SvnChangeRow>,
+        /// Poll while either the local scan or server check is running.
+        refreshing: bool,
+        error: Option<String>,
+        partial: bool,
+        server_check: SvnServerCheckState,
+        /// Timestamp of the data still shown while a later server check runs or after it fails.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        previous_server_check_at: Option<u64>,
+    },
+}
+
 /// Synchronous-feeling reads with bounded payloads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum Query {
     GitSettings,
     GitChanges {
+        offset: usize,
+        limit: usize,
+    },
+    SvnSettings,
+    SvnChanges {
         offset: usize,
         limit: usize,
     },
@@ -2472,6 +2544,11 @@ pub enum QueryResult {
         enabled: bool,
     },
     GitChanges(GitChangesPage),
+    SvnSettings {
+        installed: bool,
+        enabled: bool,
+    },
+    SvnChanges(SvnChangesPage),
     /// Answers [`Command::CmdlineSubmit`].
     CmdlineSubmitted(CmdlineSubmitOutcome),
     /// Answers [`Command::CmdlineRunInTerminal`].

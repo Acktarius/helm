@@ -1,0 +1,8 @@
+# https://pip.pypa.io/en/stable/cli/pip/#cmdoption-cache-dir
+version = 1
+id = "pip"
+description = "pip package download cache"
+detect = ["requirements.txt"]
+
+[env]
+PIP_CACHE_DIR = "{caches}/pip"

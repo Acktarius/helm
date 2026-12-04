@@ -11889,6 +11889,23 @@ td.catalogue__name-cell {
   opacity: 0.6;
 }
 
+.svn-changes .git-changes__columns,
+.svn-changes .git-changes__row {
+  grid-template-columns: 4rem 5rem minmax(0, 1fr) auto;
+}
+
+.svn-changes__metadata,
+.svn-changes__details {
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+}
+
+.svn-changes__details {
+  grid-column: 3 / -1;
+  white-space: normal;
+}
+
 .git-changes__marker {
   justify-self: center;
   min-width: 1.5rem;

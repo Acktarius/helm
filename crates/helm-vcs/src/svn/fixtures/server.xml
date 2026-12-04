@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Captured with SVN 1.14.5 against a file:// repository. Commit details
+     were removed and the two opaque lock tokens anonymized. -->
+<status>
+<target path=".">
+<entry path="props.txt">
+<wc-status props="none" item="normal" revision="1"></wc-status>
+<repos-status item="none" props="modified"></repos-status>
+</entry>
+<entry path="stolen.txt">
+<wc-status props="none" item="normal" revision="1">
+<lock>
+<token>opaquelocktoken:cached-test-token</token>
+<owner>fixture-local-user</owner>
+</lock>
+</wc-status>
+</entry>
+<entry path="outdated.txt">
+<wc-status props="none" item="normal" revision="1"></wc-status>
+<repos-status item="modified" props="none"></repos-status>
+</entry>
+<entry path="locked.txt">
+<wc-status props="none" item="normal" revision="1"></wc-status>
+<repos-status item="none" props="none">
+<lock>
+<token>opaquelocktoken:server-test-token</token>
+<owner>Fixture &amp; Owner</owner>
+</lock>
+</repos-status>
+</entry>
+<against revision="2"/>
+</target>
+</status>

@@ -32,8 +32,8 @@ enum Root {
     Unavailable(String),
 }
 
-struct Worktree {
-    canonical_root: PathBuf,
+pub(super) struct Worktree {
+    pub(super) canonical_root: PathBuf,
     canonical_anchor: PathBuf,
     visible_anchor: PathBuf,
 }
@@ -41,6 +41,10 @@ struct Worktree {
 impl Worktree {
     fn discover(directory: &Path, cancel: &AtomicBool) -> std::io::Result<Self> {
         let canonical_root = helm_vcs::discover(directory, cancel)?;
+        Self::from_root(directory, canonical_root)
+    }
+
+    pub(super) fn from_root(directory: &Path, canonical_root: PathBuf) -> std::io::Result<Self> {
         let mut canonical_anchor = std::fs::canonicalize(directory)?;
         let mut visible_anchor = directory.to_owned();
         while canonical_anchor != canonical_root {
@@ -66,12 +70,21 @@ impl Worktree {
         })
     }
 
-    fn visible_path(&self, relative: &Path) -> PathBuf {
-        let canonical = self.canonical_root.join(relative);
+    pub(super) fn visible_path(&self, relative: &Path) -> PathBuf {
+        let canonical = if relative.as_os_str().is_empty() {
+            self.canonical_root.clone()
+        } else {
+            self.canonical_root.join(relative)
+        };
         match canonical.strip_prefix(&self.canonical_anchor) {
+            Ok(suffix) if suffix.as_os_str().is_empty() => self.visible_anchor.clone(),
             Ok(suffix) => self.visible_anchor.join(suffix),
             Err(_) => canonical,
         }
+    }
+
+    pub(super) fn anchor_unchanged(&self) -> bool {
+        std::fs::canonicalize(&self.visible_anchor).ok().as_ref() == Some(&self.canonical_anchor)
     }
 }
 
@@ -308,8 +321,7 @@ impl Workspace {
         };
         // Recheck the alias captured at discovery. Git may also list files
         // inside directory junctions below that anchor.
-        if std::fs::canonicalize(&root.visible_anchor).ok().as_ref() != Some(&root.canonical_anchor)
-        {
+        if !root.anchor_unchanged() {
             return Err(refused("The worktree path has moved"));
         }
         let relative_file = provider.native_path_to_relative(&path)?;
@@ -328,10 +340,21 @@ impl Workspace {
         let leaf = path
             .file_name()
             .ok_or_else(|| refused("The changed path has no name"))?;
+        self.reveal_vcs_path(side, target, leaf, metadata.is_hidden, refused)
+    }
+
+    pub(super) fn reveal_vcs_path(
+        &mut self,
+        side: PaneSide,
+        target: VPath,
+        leaf: &std::ffi::OsStr,
+        hidden: bool,
+        refused: impl Fn(&'static str) -> CoreError,
+    ) -> Result<()> {
         let tab_index = self.column(side).active_index();
         self.navigate_tab(side, tab_index, target, HistoryMode::Push)?;
         let tab_index = self.column(side).active_index();
-        if metadata.is_hidden {
+        if hidden {
             self.column(side)
                 .active()
                 .file()?

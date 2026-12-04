@@ -7,8 +7,11 @@ use std::sync::Arc;
 
 use crate::{Change, Status};
 
-type Scan = fn(&Path, &AtomicBool) -> io::Result<Status>;
-type Completion = (PathBuf, u64, io::Result<Status>);
+#[cfg(test)]
+#[path = "scans/svn_tests.rs"]
+mod svn_tests;
+
+type Completion<T> = (PathBuf, u64, io::Result<T>);
 const MAX_CACHED_WORKTREES: usize = 4;
 
 #[derive(Debug)]
@@ -24,23 +27,42 @@ pub enum Page<'a> {
     },
 }
 
-#[derive(Default)]
-struct Entry {
+struct Entry<T> {
     generation: u64,
-    status: Option<Status>,
+    status: Option<T>,
     error: Option<String>,
 }
 
-pub struct Scans {
-    entries: HashMap<PathBuf, Entry>,
+impl<T> Default for Entry<T> {
+    fn default() -> Self {
+        Self {
+            generation: 0,
+            status: None,
+            error: None,
+        }
+    }
+}
+
+pub enum ScanState<'a, T> {
+    Pending,
+    Unavailable(&'a str),
+    Ready {
+        status: &'a T,
+        refreshing: bool,
+        error: Option<&'a str>,
+    },
+}
+
+pub struct Scans<T = Status> {
+    entries: HashMap<PathBuf, Entry<T>>,
     recent: VecDeque<PathBuf>,
     running: Option<(PathBuf, u64)>,
     queued: VecDeque<PathBuf>,
     next_generation: u64,
     cancel: Arc<AtomicBool>,
-    send: Sender<Completion>,
-    receive: Receiver<Completion>,
-    scan: Scan,
+    send: Sender<Completion<T>>,
+    receive: Receiver<Completion<T>>,
+    scan: fn(&Path, &AtomicBool) -> io::Result<T>,
 }
 
 impl Default for Scans {
@@ -49,14 +71,14 @@ impl Default for Scans {
     }
 }
 
-impl Drop for Scans {
+impl<T> Drop for Scans<T> {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Release);
     }
 }
 
-impl Scans {
-    fn new(scan: Scan) -> Self {
+impl<T: Send + 'static> Scans<T> {
+    pub fn new(scan: fn(&Path, &AtomicBool) -> io::Result<T>) -> Self {
         let (send, receive) = mpsc::channel();
         Self {
             entries: HashMap::new(),
@@ -97,6 +119,10 @@ impl Scans {
         self.poll();
     }
 
+    pub fn reset(&mut self) {
+        *self = Self::new(self.scan);
+    }
+
     fn poll(&mut self) {
         while let Ok(completion) = self.receive.try_recv() {
             self.complete(completion);
@@ -118,7 +144,7 @@ impl Scans {
         let cancel = Arc::clone(&self.cancel);
         self.running = Some((root.clone(), generation));
         if let Err(error) = std::thread::Builder::new()
-            .name("helm-git-status".into())
+            .name("helm-vcs-status".into())
             .spawn(move || {
                 let result = scan(&root, &cancel);
                 let _ = send.send((root, generation, result));
@@ -129,7 +155,7 @@ impl Scans {
         }
     }
 
-    fn complete(&mut self, (root, generation, result): Completion) {
+    fn complete(&mut self, (root, generation, result): Completion<T>) {
         if self
             .running
             .as_ref()
@@ -150,10 +176,10 @@ impl Scans {
         }
     }
 
-    pub fn page(&mut self, root: &Path, offset: usize, limit: usize) -> Page<'_> {
+    pub fn state(&mut self, root: &Path) -> ScanState<'_, T> {
         self.poll();
         let Some(entry) = self.entries.get(root) else {
-            return Page::Pending;
+            return ScanState::Pending;
         };
         let refreshing = self.queued.iter().any(|queued| queued == root)
             || self.running.as_ref().is_some_and(|(path, _)| path == root);
@@ -161,7 +187,26 @@ impl Scans {
             return entry
                 .error
                 .as_deref()
-                .map_or(Page::Pending, Page::Unavailable);
+                .map_or(ScanState::Pending, ScanState::Unavailable);
+        };
+        ScanState::Ready {
+            status,
+            refreshing,
+            error: entry.error.as_deref(),
+        }
+    }
+}
+
+impl Scans {
+    pub fn page(&mut self, root: &Path, offset: usize, limit: usize) -> Page<'_> {
+        let (status, refreshing, error) = match self.state(root) {
+            ScanState::Pending => return Page::Pending,
+            ScanState::Unavailable(error) => return Page::Unavailable(error),
+            ScanState::Ready {
+                status,
+                refreshing,
+                error,
+            } => (status, refreshing, error),
         };
         let total = status.changes.len();
         let start = offset.min(total);
@@ -171,7 +216,7 @@ impl Scans {
             total,
             rows: &status.changes[start..end],
             refreshing,
-            error: entry.error.as_deref(),
+            error,
         }
     }
 }

@@ -1,5 +1,7 @@
 //! Shared request and report shapes for managed folders.
 
+use std::collections::BTreeMap;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -42,6 +44,65 @@ pub enum ManagedFolderCommand {
         #[serde(default)]
         replace: bool,
     },
+    Env {
+        shell: ManagedSessionShell,
+        repo: Option<String>,
+        producer: Option<String>,
+        pid: Option<u32>,
+    },
+    Close {
+        session: String,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ManagedSessionShell {
+    Pwsh,
+    Bash,
+    Zsh,
+    Fish,
+    Cmd,
+    Json,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+pub struct ManagedSessionEnv {
+    pub session: String,
+    pub path: String,
+    pub env: BTreeMap<String, String>,
+    pub skipped: Vec<SkippedManagedProfile>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+pub struct SkippedManagedProfile {
+    pub profile: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedProfileInfo {
+    pub id: String,
+    pub description: String,
+    pub source: ManagedProfileSource,
+    pub active: bool,
+    pub detected: bool,
+    pub advisory_folders: Vec<ManagedProfileFolderLabel>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ManagedProfileSource {
+    Bundled,
+    User,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
+pub struct ManagedProfileFolderLabel {
+    pub path: String,
+    pub kind: String,
+    pub exists: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
@@ -69,6 +130,10 @@ pub enum ManagedConfigEdit {
     },
     RemoveKind {
         id: String,
+    },
+    SetProfile {
+        id: String,
+        active: bool,
     },
 }
 
@@ -99,6 +164,8 @@ pub struct ManagedFolderReport {
     pub created: Option<String>,
     pub retain_until: Option<String>,
     pub producer: Option<String>,
+    pub session: Option<String>,
+    pub ended: Option<String>,
     pub reason: Option<String>,
     pub state: ManagedLeaseState,
     pub pins: Vec<ManagedPin>,
@@ -173,6 +240,8 @@ mod tests {
                     created: Some("2026-12-03T08:00:00+00:00".into()),
                     retain_until: None,
                     producer: Some("runner".into()),
+                    session: Some("abcd1234".into()),
+                    ended: Some("2026-12-03T08:30:00Z".into()),
                     reason: Some("Parser repro".into()),
                     pins: vec![ManagedPin::Producer],
                     state: ManagedLeaseState::Unbound,
@@ -193,6 +262,15 @@ mod tests {
             "report": report,
             "query": request,
             "command": command,
+            "sessionEnvCommand": ManagedFolderCommand::Env {
+                shell: ManagedSessionShell::Json,
+                repo: Some("/work/first".into()),
+                producer: Some("runner".into()),
+                pid: Some(84),
+            },
+            "sessionCloseCommand": ManagedFolderCommand::Close { session: "abcd1234".into() },
+            "sessionEnvSchema": schemars::schema_for!(ManagedSessionEnv),
+            "profileInfoSchema": schemars::schema_for!(ManagedProfileInfo),
             "reportSchema": schemars::schema_for!(ManagedReport),
             "querySchema": schemars::schema_for!(ManagedReportQuery),
             "commandSchema": schemars::schema_for!(ManagedFolderCommand),

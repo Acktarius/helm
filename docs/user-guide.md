@@ -2153,10 +2153,33 @@ scriptable as `tools.open_created_file_in_editor`), **F3 Wrap**, and **Quick
 View Wrap** separately. The wrap values are scriptable as `viewer.wrap_f3` and
 `viewer.wrap_quick_view` through `helm-cli settings set`.
 
-Settings → **Version control** holds **Git integration**. Turn it on to
-get **Git Changes** under **Tools → Version control** for local worktrees; Helm runs Git only while
-it is on. If Git is not installed, its card says **Not installed**: install Git,
-then restart Helm. Scripts and agents use `helm-cli settings set vcs.git true`.
+### Version control
+
+Turn on **Git integration** or **SVN integration** in **Settings → Version control**.
+In terminal Settings, press **Ctrl+G** for Git or **Alt+G** for SVN. If Helm
+shows **Not installed**, install the provider's command-line client and restart Helm.
+For TortoiseSVN, select **command line client tools** in its installer.
+Scripts and agents can use `helm-cli settings set vcs.git true` or
+`helm-cli settings set vcs.svn true`.
+
+From a project folder, choose **Git Changes** or **SVN Changes** under
+**Tools → Version control**. In the terminal workspace, press **Ctrl+G** for Git
+or **Alt+G** for SVN. The view covers the whole worktree or working copy,
+including changes outside the open folder.
+
+- **Git.** The columns show staged and unstaged changes independently.
+- **SVN.** The columns show file or directory status and property status
+  independently. `D` means scheduled for deletion, `!` means missing or
+  incomplete, `X` marks an external, and `K` marks a local lock token. The
+  view labels tree conflicts and switched paths.
+
+Press **Enter** on a file to reveal it in the pane that opened the view.
+Use **Refresh** (**Ctrl+R** on desktop or **R** in the terminal) to rescan.
+SVN opens and refreshes offline. Choose **Check server** (**C** in the
+terminal) to see out-of-date paths marked with `*`, current lock owners, and
+the time of the check. Paths that are out of date or locked on the server also
+appear when you have no local changes to them. Their Content and Properties
+columns are blank.
 
 ## Managed folders
 
@@ -2173,6 +2196,12 @@ folders have no keep date until a tool writes a note or you explicitly adopt
 them with `managed adopt PATH --kind scratch`. Use `managed pin PATH` to keep a
 folder forever, and `managed unpin PATH` to release the user pin. The report
 does not move or delete files. See [running Helm](running-helm.md#managed-folders).
+
+Use a [managed tool session](running-helm.md#start-a-tool-session) to give
+each shell or agent its own temporary folder. Enable profiles for tools
+whose cache paths you want Helm to supply. For Cargo, each worktree gets
+its own build folder. When the session ends, use `managed close` to record
+the end time in its folder note.
 
 ## Honest limits (MVP)
 

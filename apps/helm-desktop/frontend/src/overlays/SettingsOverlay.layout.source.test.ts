@@ -43,6 +43,11 @@ describe("SettingsOverlay.tsx layout hooks", () => {
     expect(overlay).toMatch(/focusSettingWhenPresent\(/);
   });
 
+  it("passes the SVN setting and write handler to Version control", () => {
+    expect(overlay.match(/<VcsSection\b[^>]+/)?.[0]).toContain("svn={props.svnSettings}");
+    expect(overlay.match(/<VcsSection\b[^>]+/)?.[0]).toContain("onSvnChange={props.onSvnSettingChange}");
+  });
+
   it("shows each result's description under the label", () => {
     expect(overlay).toContain("{entry.description}");
   });

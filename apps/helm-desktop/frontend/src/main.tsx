@@ -159,6 +159,7 @@ import { showSystemProperties } from "./overlays/systemProperties";
 import { hotlistPickerSource, routeExecutedShellOverlay } from "./overlays/routing";
 import { createShellCommandActivator } from "./shellCommandRoute";
 import { GitChangesOverlay } from "./overlays/GitChangesOverlay";
+import { SvnChangesOverlay } from "./overlays/SvnChangesOverlay";
 import { SettingsOverlay } from "./overlays/SettingsOverlay";
 import { loadSettingsSnapshot, updateSettings } from "./overlays/setting-controls";
 import { findSourceLabels } from "./overlays/findIndex";
@@ -882,11 +883,25 @@ function App(props: AppProps) {
       ? result.GitSettings : undefined;
   });
   const [gitChangesOpen, setGitChangesOpen] = createSignal(false);
+  const [svnSettings, { refetch: refetchSvnSettings }] = createResource(async () => {
+    const result = await query("SvnSettings").catch(() => undefined);
+    return result && typeof result === "object" && "SvnSettings" in result
+      ? result.SvnSettings : undefined;
+  });
+  const [svnChangesOpen, setSvnChangesOpen] = createSignal(false);
 
   async function openGitChanges() {
     try {
       await coreCommands.dispatch({ OpenGitChanges: { pane: resolveActiveSide() } });
       setGitChangesOpen(true);
+    } catch (error) {
+      setMessage(String(error));
+    }
+  }
+  async function openSvnChanges() {
+    try {
+      await coreCommands.dispatch({ OpenSvnChanges: { pane: resolveActiveSide() } });
+      setSvnChangesOpen(true);
     } catch (error) {
       setMessage(String(error));
     }
@@ -5416,7 +5431,7 @@ function App(props: AppProps) {
     historyOpen: historyOpen(),
     locationsOpen: locationsOpen(),
     addNetworkLocationOpen: networkLocationDraft() != null,
-    settingsOpen: settingsOpen() || gitChangesOpen(),
+    settingsOpen: settingsOpen() || gitChangesOpen() || svnChangesOpen(),
     settingsMenuOpen: settingsMenuOpen(),
     helpHandoffActive: helpHandoffOpen(),
     viewerOpen: viewerOpen() || (quickViewEnabled() && document.querySelector(".quick-view-window[open]") != null),
@@ -5941,6 +5956,7 @@ function App(props: AppProps) {
         quickViewCommandId="view.quick_toggle"
         findCommandId="find.start"
         onOpenGitChanges={gitSettings()?.enabled ? () => void openGitChanges() : undefined}
+        onOpenSvnChanges={svnSettings()?.enabled ? () => void openSvnChanges() : undefined}
       />
       <FavoriteDropMenu snapshot={favoriteDropSnapshot()} controller={favoriteDropMenu} />
       <Show when={favoritesQuickMenu()}>{request => <FavoritesQuickMenu
@@ -6362,12 +6378,23 @@ function App(props: AppProps) {
           onJump={() => void refetch()}
         />
       </Show>
+      <Show when={svnChangesOpen()}>
+        <SvnChangesOverlay
+          onClose={() => setSvnChangesOpen(false)}
+          onJump={() => void refetch()}
+        />
+      </Show>
       <Show when={settingsOpen()}>
         <SettingsOverlay
           gitSettings={gitSettings()}
           onGitSettingChange={async (enabled) => {
             await coreCommands.dispatch({ SetGitEnabled: { enabled } });
             await refetchGitSettings();
+          }}
+          svnSettings={svnSettings()}
+          onSvnSettingChange={async (enabled) => {
+            await coreCommands.dispatch({ SetSvnEnabled: { enabled } });
+            await refetchSvnSettings();
           }}
           initialSection={settingsEntrySection()}
           keymapTargetCommandId={keymapTargetCommandId()}

@@ -63,6 +63,7 @@ Every store command accepts `--store PATH` (or `--settings-store`, `--keymap-sto
 | "Stop asking before deleting" | Explain the risk first. Only on an explicit yes: `settings set safety.confirm_permanent_delete false` |
 | "Don't remember my searches" | `helm-cli settings set find.record_recent_searches false` (clears the history) |
 | "Show my Git changes" | `helm-cli settings set vcs.git true`, then the person opens **Git Changes** from the toolbar **Tools** menu (Version control). Refused with `Git is unavailable` when Git is not installed: say so and suggest installing Git and restarting Helm. Undo with `vcs.git false` |
+| "Show my SVN changes" | `helm-cli settings set vcs.svn true`, then have the person open **Tools → Version control → SVN Changes**. If the command reports `SVN is unavailable`, install the SVN command-line client and restart Helm. Turn it off with `helm-cli settings set vcs.svn false` |
 
 The full list of fields, values and defaults is in [running-helm.md](running-helm.md)
 § Settings fields.
@@ -95,9 +96,10 @@ setting descriptions with `helm-cli managed describe --json`. Helm keeps
 portable settings in `managed.toml` and paths for this machine in
 `managed.local.toml`. A location without a path is inactive on this machine.
 
-Preview a write with `--dry-run --json`, then confirm and apply it. Run
-`managed config validate --json` and `managed report --json` to verify the
-result. Pass `--config-dir PATH` to use an isolated configuration.
+Preview settings changes, allocation, adoption and pins with `--dry-run --json`,
+then confirm and apply them. Run `managed config validate --json` and
+`managed report --json` to verify the result. Pass `--config-dir PATH` to use
+an isolated configuration.
 
 | The person says | Do |
 | --- | --- |
@@ -108,6 +110,9 @@ result. Pass `--config-dir PATH` to use an isolated configuration.
 | “Keep benchmark folders for three days” | `managed config add-kind bench --retain-days 3` |
 | “Reset the Scratch lifetime” | `managed config remove-kind scratch` removes its override |
 | “Keep this folder forever” | `managed pin PATH`, reversed with `managed unpin PATH` |
+| “Put new session folders here” | `managed config set sessions.root ID` with an allocate location |
+| “Use these locations for tool output” | `managed config set sessions.caches ID` or `managed config set sessions.scratch ID` |
+| “Use this tool's managed paths” | `managed profiles enable ID`, reversed with `managed profiles disable ID` |
 
 Use `managed config set policy.max_retain_days DAYS` to change the upper limit.
 Each type's keep period must fit within that limit. See [running Helm](running-helm.md#managed-folders).
@@ -116,3 +121,15 @@ When a report names an invalid or unreadable folder note, preview a fresh note
 with `managed adopt PATH --kind TYPE --replace --dry-run --json`. Show the person
 the new keep period and explain that the old note's fields are discarded. After
 confirmation, run the command without `--dry-run` and check the report again.
+
+Use `unset` in place of a location ID to clear any session setting. Read
+`managed profiles list --repo PATH --json` to see which tools are detected
+and which you enabled. Detection and folder labels are advisory. A profile
+takes effect only when enabled.
+
+Preview a session with `managed env --shell json --repo PATH --dry-run`.
+When starting one in a shell, apply the successful command's output with
+`eval` in Bash or Zsh or `Invoke-Expression` in PowerShell. For a hook that
+launches child processes, use `--shell json` and pass the `env` object into
+those processes. Keep the session ID and close it when the session ends.
+See [shell and agent examples](managed-session-setup.md) for complete snippets.

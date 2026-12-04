@@ -104,6 +104,9 @@ mod folder_identity_work;
 mod folder_identity_work_tests;
 mod folder_navigation;
 mod git_changes;
+mod svn_changes;
+#[cfg(test)]
+mod svn_workspace_tests;
 pub use folder_navigation::{project_folder_open_args, ProjectPlaceActivation, ProjectPlaceProbe};
 mod folder_remotes;
 mod folders;
@@ -382,6 +385,7 @@ fn side_label(side: PaneSide) -> &'static str {
 /// filter commands run against (see [`commands::build_registry`]).
 pub struct Workspace {
     git_changes: git_changes::GitChanges,
+    svn_changes: svn_changes::SvnChanges,
     /// Lazy resolution inputs. Configuration and cached queries never read them;
     /// explicit resolution workers clone the handles before releasing the lock.
     environment: Arc<dyn crate::EnvLookup>,
@@ -912,6 +916,7 @@ impl Workspace {
         let cmdline = cmdline::workspace::CmdlineRuns::new(initial_settings.as_ref());
         let mut workspace = Self {
             git_changes: git_changes::GitChanges::default(),
+            svn_changes: svn_changes::SvnChanges::default(),
             environment: Arc::new(crate::SystemEnvLookup),
             known_folders: Arc::new(crate::OsKnownFolders),
             local_calendar: Arc::new(crate::SystemLocalCalendar::default()),

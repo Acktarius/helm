@@ -379,6 +379,7 @@ impl Workspace {
         );
         let mut ws = Self {
             git_changes: super::git_changes::GitChanges::default(),
+            svn_changes: super::svn_changes::SvnChanges::default(),
             environment: Arc::new(crate::SystemEnvLookup),
             known_folders: Arc::new(crate::OsKnownFolders),
             local_calendar: Arc::new(crate::SystemLocalCalendar::default()),

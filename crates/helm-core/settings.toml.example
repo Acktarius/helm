@@ -91,3 +91,5 @@ use_system_index = "off"
 [vcs]
 # Enable the Git Changes view when Git is installed.
 git = false
+# Enable the SVN Changes view when the SVN command-line tools are installed.
+svn = false

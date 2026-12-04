@@ -1,0 +1,7 @@
+# https://github.com/mozilla/sccache/blob/main/docs/Local.md
+version = 1
+id = "sccache"
+description = "Shared compiler cache for sccache"
+
+[env]
+SCCACHE_DIR = "{caches}/sccache"
