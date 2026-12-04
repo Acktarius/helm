@@ -114,7 +114,12 @@ pub(super) fn resolve_content_paths(command: &mut Commands) -> Result<(), CliErr
             *path = paths.resolve(path)?;
             Ok(())
         }
-        Commands::Find { root, .. } => paths.resolve_all(root),
+        Commands::Find { root, action, .. } => match action {
+            Some(super::find_index_cli::FindAction::IndexStatus { root, .. }) => {
+                paths.resolve_all(root)
+            }
+            None => paths.resolve_all(root),
+        },
         Commands::Copy { paths: args, .. }
         | Commands::MoveCmd { paths: args, .. }
         | Commands::MultiRename { paths: args, .. } => paths.resolve_all(args),

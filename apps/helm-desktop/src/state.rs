@@ -272,6 +272,17 @@ impl ShellState {
         )
         .map_err(|err| ShellError::Startup(err.to_string()))?;
 
+        workspace.set_name_index(helm_platform::name_index::NativeNameIndex::shared());
+        // e2e / native harness: replace the OS index with a JSON fixture
+        // (schema: `FakeNameIndex::from_json`), like `--name-index-fixture`.
+        #[cfg(feature = "e2e-testing")]
+        if let Some(path) = std::env::var_os("HELM_NAME_INDEX_FIXTURE") {
+            let fixture = std::fs::read_to_string(&path)
+                .map_err(|err| ShellError::Startup(format!("HELM_NAME_INDEX_FIXTURE: {err}")))?;
+            let index = helm_testkit::FakeNameIndex::from_json(&fixture)
+                .map_err(|err| ShellError::Startup(format!("HELM_NAME_INDEX_FIXTURE: {err}")))?;
+            workspace.set_name_index(std::sync::Arc::new(index));
+        }
         let settings_resolve_error = resolved_settings.as_ref().err().cloned();
         if let Some(store) = settings_store.clone() {
             workspace.set_settings_store(store);
@@ -1186,6 +1197,7 @@ mod tests {
                 selection_style: None,
                 selection_opacity: None,
                 record_recent_searches: None,
+                use_system_index: None,
                 record_health: None,
                 record_recent_folders: None,
                 folder_suggestions: None,

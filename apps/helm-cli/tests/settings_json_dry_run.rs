@@ -1,0 +1,208 @@
+#![allow(clippy::unwrap_used)]
+
+use std::fs;
+use std::path::Path;
+use std::process::{Command, Output};
+
+use helm_api::FavoritePathSegment;
+use helm_core::suggestions::{
+    SuggestionDay, SuggestionDocument, SuggestionFolder, SuggestionPath, SCHEMA_VERSION,
+};
+use helm_core::{FindStartArgs, SavedSearchStore};
+use serde_json::{json, Value};
+
+fn settings(store: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_helm-cli"))
+        .args(["settings", "--store"])
+        .arg(store)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn success(output: Output) -> Value {
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+fn preview_reports_the_change_without_touching_the_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("settings.toml");
+    let original = b"version = 1\n# Keep this exact file during a dry run.\n";
+    fs::write(&store, original).unwrap();
+    let modified = fs::metadata(&store).unwrap().modified().unwrap();
+
+    let shown = success(settings(&store, &["show", "--json", "--dry-run"]));
+    assert_eq!(shown["find"]["use_system_index"], "off");
+    assert_eq!(shown["safety"]["confirm_trash"], true);
+    assert_eq!(shown["vcs"]["git"], false);
+    assert_eq!(shown["vcs"]["svn"], false);
+    for (field, input, before, value) in [
+        ("find.use_system_index", "auto", json!("off"), json!("auto")),
+        ("ui.pane_split_percent", "65", json!(50), json!(65)),
+        ("safety.confirm_trash", "false", json!(true), json!(false)),
+        ("vcs.git", "false", json!(false), json!(false)),
+        // Merge with SVN Changes: the SVN switch previews like the Git one.
+        ("vcs.svn", "false", json!(false), json!(false)),
+    ] {
+        let preview = success(settings(
+            &store,
+            &["set", field, input, "--dry-run", "--json"],
+        ));
+        assert_eq!(
+            preview,
+            json!({"field": field, "before": before, "value": value, "dry_run": true})
+        );
+    }
+    assert_eq!(fs::read(&store).unwrap(), original);
+    assert_eq!(fs::metadata(&store).unwrap().modified().unwrap(), modified);
+
+    let written = success(settings(
+        &store,
+        &["set", "find.use_system_index", "auto", "--json"],
+    ));
+    assert_eq!(written["value"], "auto");
+    assert_eq!(written["dry_run"], false);
+    let shown = success(settings(&store, &["show", "--json"]));
+    assert_eq!(shown["find"]["use_system_index"], "auto");
+
+    let missing = dir.path().join("missing.toml");
+    let output = settings(
+        &missing,
+        &["set", "find.use_system_index", "auto", "--dry-run"],
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("off -> auto"));
+    assert!(!missing.exists());
+}
+
+fn assert_preview_preserves_stores(
+    field: &str,
+    assert_real_effect: impl FnOnce(&SavedSearchStore, &Path),
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("settings.toml");
+    let saved = dir.path().join("saved-searches.json");
+    let suggestions = dir.path().join("folder-suggestions.toml");
+    let settings = b"version = 1\n[find]\nrecord_recent_searches = true\n\
+        [navigation]\nrecord_recent_folders = true\nfolder_suggestions = true\n";
+    fs::write(&store, settings).unwrap();
+
+    let searches = SavedSearchStore::at(&saved);
+    let args: FindStartArgs = serde_json::from_value(json!({"name": "*.log"})).unwrap();
+    let criteria = args.saved_criteria().unwrap();
+    searches.save("Logs", &criteria, false).unwrap();
+    searches.record_recent(&criteria).unwrap();
+
+    let learned = SuggestionDocument {
+        version: SCHEMA_VERSION,
+        instance: "settings-preview-test".to_owned(),
+        epoch: 1,
+        folder: vec![SuggestionFolder {
+            path: SuggestionPath::Local {
+                segments: vec![FavoritePathSegment::Text {
+                    value: "Logs".to_owned(),
+                }],
+            },
+            visits: 1.0,
+            last_visit: SuggestionDay {
+                year: 2026,
+                month: 12,
+                day: 4,
+            },
+        }],
+    };
+    fs::write(&suggestions, toml::to_string(&learned).unwrap()).unwrap();
+
+    let history = searches.recent_path();
+    let files = [&history, &suggestions, &saved, &store];
+    let originals = files.map(|path| fs::read(path).unwrap());
+    let set = |extra: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_helm-cli"))
+            .args(["settings", "--store"])
+            .arg(&store)
+            .arg("--saved-searches-store")
+            .arg(&saved)
+            .arg("--suggestions-store")
+            .arg(&suggestions)
+            .args(["set", field, "false", "--json"])
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+
+    let preview = success(set(&["--dry-run"]));
+    for (path, original) in files.into_iter().zip(&originals) {
+        assert_eq!(
+            fs::read(path).ok().as_deref(),
+            Some(original.as_slice()),
+            "dry run for {field} changed {}",
+            path.display()
+        );
+    }
+    assert_eq!(
+        preview,
+        json!({"field": field, "before": true, "value": false, "dry_run": true})
+    );
+
+    let written = success(set(&[]));
+    assert_eq!(written["value"], false);
+    assert_eq!(written["dry_run"], false);
+    assert_ne!(fs::read(&store).unwrap(), settings);
+    assert_real_effect(&searches, &suggestions);
+}
+
+#[test]
+fn preview_disabling_recent_searches_preserves_both_stores() {
+    assert_preview_preserves_stores("find.record_recent_searches", |searches, _| {
+        assert!(searches.recent().unwrap().is_empty());
+    });
+}
+
+#[test]
+fn preview_disabling_folder_suggestions_preserves_both_stores() {
+    assert_preview_preserves_stores("navigation.folder_suggestions", |_, suggestions| {
+        assert_eq!(
+            fs::read(suggestions).unwrap_err().kind(),
+            std::io::ErrorKind::NotFound
+        );
+    });
+}
+
+#[test]
+fn rejected_index_defaults_return_a_typed_error_and_fix() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("settings.toml");
+    let key = "find.use_system_index";
+    for (input, dry_run) in [("require", true), ("garbage", false)] {
+        let mut args = vec!["set", key, input];
+        if dry_run {
+            args.push("--dry-run");
+        }
+        let human = settings(&store, &args);
+        assert_eq!(human.status.code(), Some(1));
+        let human = String::from_utf8_lossy(&human.stderr);
+        assert!(
+            human.contains("SettingsInvalidChoice") && human.contains(key),
+            "{human}"
+        );
+        assert!(human.contains("off or auto"), "{human}");
+        args.push("--json");
+        let error = settings(&store, &args);
+        assert_eq!(error.status.code(), Some(1));
+        let error: Value = serde_json::from_slice(&error.stderr).unwrap();
+        assert_eq!(error["kind"], "SettingsInvalidChoice");
+        assert_eq!(error["target"], key);
+        assert!(error["action"].as_str().unwrap().contains("off or auto"));
+        assert!(!store.exists());
+    }
+}

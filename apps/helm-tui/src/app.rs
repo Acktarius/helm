@@ -49,7 +49,8 @@ use crate::find_controls::{CriteriaField, FindControls, FindPage, PreviewRequest
 use crate::layout::{
     calculate_activity_layout, calculate_dock_layout, calculate_layout, calculate_pane_layout,
     calculate_search_layout, calculate_viewer_activity_layout, calculate_viewer_layout,
-    job_detail_areas, ShellContent, ShellLayout, ShellSurface, ViewerContent, ViewerSurface,
+    job_detail_areas, SearchLayout, ShellContent, ShellLayout, ShellSurface, ViewerContent,
+    ViewerSurface,
 };
 use crate::locations::LocationPickerState;
 use crate::places;
@@ -171,8 +172,9 @@ use crate::queue::{
     with_undo_status, QueueKind, QueueSummary,
 };
 use crate::search::{
-    next_sort, project_search, sort_label, SearchDrafts, SearchFocus, SearchProjectionState,
-    SearchSelection, SearchView,
+    can_retry_as_folders, folder_retry_criteria, index_availability_label, index_refusal_label,
+    next_sort, project_search, search_method_label, sort_label, SearchDrafts, SearchFocus,
+    SearchProjectionState, SearchSelection, SearchView,
 };
 use crate::settings::SettingsScreen;
 use crate::state::ShellState;
@@ -182,6 +184,11 @@ use crate::viewer::{
     ViewerInput, ViewerInputKind, ViewerOffsets,
 };
 use crate::window::{scroll_to_show_cursor, window_for, Travel, Viewport, WindowRequest};
+
+const SEARCH_RESULT_HINT: &str = "Enter Jump  f Feed  s Sort  S Reverse";
+const SEARCH_SORT_HINT: &str = "s Sort S Reverse";
+const SEARCH_PAGING_HINT: &str = "Alt+Left/Right pages";
+const SEARCH_FOLDER_RETRY_HINT: &str = "w Search folders instead";
 
 struct PaneDetails {
     lines: Vec<String>,
@@ -924,7 +931,8 @@ impl App {
                 }
             }
         }
-        let rows = calculate_search_layout(Rect::new(0, 0, width, height))
+        let rows = self
+            .search_layout(Rect::new(0, 0, width, height))
             .result_area()
             .map_or(0, |results| u32::from(results.height.saturating_sub(2)));
         self.search_rows.set(rows);
@@ -2634,7 +2642,10 @@ impl App {
         let keymap_note = self.current_keymap_note();
         self.git_setting = self.installed_git_setting();
         self.svn_setting = self.installed_svn_setting();
-        self.settings = Some(SettingsScreen::from_loaded(loaded, path, keymap_note));
+        let probe = self.read_find_index_probe();
+        let mut screen = SettingsScreen::from_loaded(loaded, path, keymap_note);
+        screen.set_index_availability(probe.as_ref().map(index_availability_label));
+        self.settings = Some(screen);
         if let Some(screen) = self.settings.as_mut() {
             screen.suggestions_diagnostic(self.shell.suggestions_error().map(ToString::to_string));
         }
@@ -2918,6 +2929,23 @@ impl App {
         })
     }
 
+    fn read_find_index_probe(&self) -> Option<helm_api::FindIndexProbe> {
+        self.shell.with_workspace(|ws, registry, keymap| {
+            match handle_query(
+                Some(ws),
+                registry,
+                keymap,
+                Query::FindIndexStatus {
+                    roots: Vec::new(),
+                    refresh: false,
+                },
+            ) {
+                Ok(QueryResult::FindIndexStatus(status)) => Some(status.probe),
+                _ => None,
+            }
+        })
+    }
+
     fn open_search_form(&mut self) -> Result<(), ApiError> {
         let snapshot = self.workspace_snapshot()?;
         let pane = pane_snapshot(&snapshot, snapshot.active_side);
@@ -2925,6 +2953,11 @@ impl App {
             .ok_or_else(|| api_internal("active search tab missing from snapshot".to_string()))?;
         let root = display_path(tab.path.as_ref().ok_or_else(not_file_route)?);
         let mut controls = FindControls {
+            index_default: self.query_settings().map_or_else(
+                |_| helm_api::FindIndexSetting::default(),
+                |settings| settings.find.use_system_index,
+            ),
+            index_probe: self.read_find_index_probe(),
             initial_root: root.clone(),
             ..FindControls::default()
         };
@@ -4400,6 +4433,8 @@ impl App {
                             search.controls = FindControls {
                                 initial_root: root.clone(),
                                 groups,
+                                index_default: search.controls.index_default,
+                                index_probe: search.controls.index_probe.take(),
                                 ..FindControls::default()
                             };
                             search.drafts.name.clear();
@@ -4499,6 +4534,19 @@ impl App {
             {
                 return self.execute_search_action(SearchAction::Jump);
             }
+            KeyCode::Char(' ') | KeyCode::Left | KeyCode::Right
+                if event.modifiers.is_empty() && search.focus == SearchFocus::Method =>
+            {
+                search
+                    .controls
+                    .cycle_index_mode(event.code == KeyCode::Left);
+                return FeedOutcome::Ignored;
+            }
+            KeyCode::Char('w')
+                if event.modifiers.is_empty() && search.focus == SearchFocus::Results =>
+            {
+                return self.repeat_search_as_folders();
+            }
             KeyCode::Char('f')
                 if event.modifiers.is_empty() && search.focus == SearchFocus::Results =>
             {
@@ -4579,7 +4627,10 @@ impl App {
         }
 
         let criteria = match search.controls.submitted(&search.drafts) {
-            Ok(criteria) => criteria,
+            Ok(mut criteria) => {
+                criteria.index = Some(search.controls.index_mode());
+                criteria
+            }
             Err(error) => {
                 search.controls.reveal_error(error.clone());
                 return self.search_refused(error);
@@ -4626,6 +4677,31 @@ impl App {
             self.folder_intent = self.folder_intent.saturating_add(1);
             return self.start_dynamic_command("find.start", args);
         }
+        self.dispatch_find_start(args)
+    }
+
+    fn repeat_search_as_folders(&mut self) -> FeedOutcome {
+        let Some(status) = self
+            .search
+            .as_ref()
+            .and_then(|search| search.last_good.as_ref())
+            .map(|view| &view.status)
+            .filter(|status| can_retry_as_folders(status))
+        else {
+            return FeedOutcome::Ignored;
+        };
+        let Some(criteria) = status.query.as_ref().and_then(folder_retry_criteria) else {
+            return self.search_refused(api_internal(
+                "Submitted criteria are incomplete. Search again from the form.".into(),
+            ));
+        };
+        match serde_json::to_value(criteria) {
+            Ok(args) => self.dispatch_find_start(args),
+            Err(error) => self.search_refused(api_internal(error.to_string())),
+        }
+    }
+
+    fn dispatch_find_start(&mut self, args: serde_json::Value) -> FeedOutcome {
         let started = self
             .shell
             .dispatch_command(Command::Execute {
@@ -4690,10 +4766,15 @@ impl App {
                 }
                 if let Some(search) = self.search.as_mut() {
                     reveal_find_error(search, err.clone());
-                    search.stale_error = Some(err.clone());
+                    if matches!(err.kind, helm_api::ApiErrorKind::IndexUnavailable { .. }) {
+                        search.focus = SearchFocus::Method;
+                    } else {
+                        search.stale_error = Some(err.clone());
+                    }
                 }
                 self.record_outcome(FeedOutcome::Failed {
-                    message: format_typed_api_error(&err),
+                    message: index_refusal_label(&err)
+                        .unwrap_or_else(|| format_typed_api_error(&err)),
                 })
             }
         }
@@ -7659,7 +7740,7 @@ impl App {
         }
 
         if matches!(self.mode, UiMode::Search) {
-            let search_layout = calculate_search_layout(area);
+            let search_layout = self.search_layout(area);
             self.search_rows.set(
                 search_layout
                     .result_area()
@@ -8593,8 +8674,34 @@ impl App {
         frame.render_widget(Paragraph::new(hints).style(theme.muted), actions);
     }
 
-    fn draw_search_shell(&self, frame: &mut Frame, area: Rect, theme: &TuiTheme) {
+    fn shows_search_folder_retry(&self) -> bool {
+        self.search.as_ref().is_some_and(|search| {
+            search.focus == SearchFocus::Results
+                && search
+                    .last_good
+                    .as_ref()
+                    .is_some_and(|view| can_retry_as_folders(&view.status))
+        })
+    }
+
+    fn search_layout(&self, area: Rect) -> SearchLayout {
         let layout = calculate_search_layout(area);
+        let existing_hint_width = if area.width >= 60 {
+            SEARCH_RESULT_HINT.len() + 2 + SEARCH_PAGING_HINT.len()
+        } else {
+            SEARCH_SORT_HINT.len()
+        };
+        if self.shows_search_folder_retry()
+            && existing_hint_width + 2 + SEARCH_FOLDER_RETRY_HINT.len() > usize::from(area.width)
+        {
+            layout.with_extra_action_row()
+        } else {
+            layout
+        }
+    }
+
+    fn draw_search_shell(&self, frame: &mut Frame, area: Rect, theme: &TuiTheme) {
+        let layout = self.search_layout(area);
         let crate::layout::SearchContent::Workspace {
             mut form,
             mut results,
@@ -8660,6 +8767,29 @@ impl App {
                 ),
             ),
         ];
+        let availability = search.controls.index_probe.as_ref().map_or_else(
+            || "Index availability could not be checked".into(),
+            index_availability_label,
+        );
+        let explanation = search
+            .controls
+            .error
+            .as_ref()
+            .and_then(index_refusal_label)
+            .unwrap_or(availability);
+        let method = form_line(
+            SearchFocus::Method,
+            "Search method",
+            &format!(
+                "{} · {explanation}",
+                search_method_label(search.controls.index_mode())
+            ),
+        );
+        if form.height > 3 + preview_rows as u16 {
+            form_lines.push(method);
+        } else if search.focus == SearchFocus::Method {
+            form_lines[0] = method;
+        }
         form_lines.extend(
             alias_lines
                 .into_iter()
@@ -8805,28 +8935,39 @@ impl App {
             ""
         };
         let action = if search.focus == SearchFocus::Results {
-            "Enter Jump  f Feed  s Sort  S Reverse"
+            SEARCH_RESULT_HINT
+        } else if search.focus == SearchFocus::Method {
+            "Space Change method  Enter Start"
         } else {
             "Enter Start"
         };
         let hide = self.search_hide_hint();
-        let actions = if area.width >= 60 {
+        let mut actions = if area.width >= 60 {
             vec![
-                format!("{action}{stop}  Alt+Left/Right pages"),
+                format!("{action}{stop}  {SEARCH_PAGING_HINT}"),
                 format!("Tab fields/results/filter  {hide}  Esc cancel"),
             ]
         } else {
             vec![
-                "Alt+Left/Right pages".into(),
+                SEARCH_PAGING_HINT.into(),
                 if search.focus == SearchFocus::Results {
                     "Enter Jump  f Feed".into()
                 } else {
                     action.into()
                 },
-                format!("s Sort S Reverse{stop}"),
+                format!("{SEARCH_SORT_HINT}{stop}"),
                 format!("{hide}  Esc cancel"),
             ]
         };
+        if self.shows_search_folder_retry() {
+            if actions.len() < usize::from(layout.status.height) {
+                actions.push(SEARCH_FOLDER_RETRY_HINT.into());
+            } else {
+                let row = if area.width >= 60 { 0 } else { 2 };
+                actions[row].push_str("  ");
+                actions[row].push_str(SEARCH_FOLDER_RETRY_HINT);
+            }
+        }
         frame.render_widget(
             Paragraph::new(
                 actions
@@ -31518,3 +31659,7 @@ mod network_route_render_tests;
 #[cfg(test)]
 #[path = "tc_daily_ergonomics_tests.rs"]
 mod tc_daily_ergonomics_tests;
+
+#[cfg(test)]
+#[path = "find_index_tui_tests.rs"]
+mod find_index_tui_tests;

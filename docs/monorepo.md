@@ -153,7 +153,8 @@ verification concurrency, but did not establish the cause of the earlier freeze.
 - **Cross-cutting changes are one change.** When `helm-api` or VFS/listing semantics
   change, update core, CLI (and later desktop/TUI), tests, and snapshots together — see
   [../AGENTS.md](../AGENTS.md) § Ecosystem impact.
-- **Agents commit their work; they do not push** unless the user explicitly asks. See
+- **Agents commit their work; they do not push** unless the user explicitly asks, or a
+  Forge task has finished (then they merge into master, push and clean up). See
   [../AGENTS.md](../AGENTS.md) § Git commits and pull requests.
 - **Substantial work goes through OpenSpec** before implementation — see AGENTS.md §
   OpenSpec / Forge.

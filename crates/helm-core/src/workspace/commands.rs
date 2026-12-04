@@ -2265,6 +2265,10 @@ impl Workspace {
     /// Freeform strings and booleans have no invalid values to refuse once
     /// they cross the typed command boundary.
     #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::box_collection,
+        reason = "The boxed index setting passes through to the size-bounded UpdateSettings command"
+    )]
     pub(crate) fn update_settings(
         &self,
         quick_search: Option<helm_api::QuickSearchMode>,
@@ -2292,11 +2296,12 @@ impl Workspace {
         selection_opacity: Option<i64>,
         confirm_trash: Option<bool>,
         record_recent_searches: Option<bool>,
+        use_system_index: Option<Box<String>>,
         record_recent_folders: Option<bool>,
         folder_suggestions: Option<bool>,
         suggest_network_folders: Option<bool>,
         suggest_removable_folders: Option<bool>,
-        suggestion_exclusions: Option<Vec<String>>,
+        suggestion_exclusions: Option<Box<[String]>>,
         project_places: Option<bool>,
         dock: Box<helm_api::CmdlineSettingsUpdate>,
     ) -> Result<Option<crate::suggestions::TransitionReport>> {
@@ -2334,6 +2339,7 @@ impl Workspace {
             selection_opacity,
             confirm_trash,
             record_recent_searches,
+            use_system_index,
             record_recent_folders,
             folder_suggestions,
             suggest_network_folders,
@@ -2414,6 +2420,7 @@ impl Workspace {
         self.update_settings(
             None,
             Some(current.next().as_str().to_owned()),
+            None,
             None,
             None,
             None,

@@ -70,6 +70,7 @@ fn find_criteria_draft_and_query_info_default_and_round_trip_archive_fields() {
     assert_eq!(parsed_draft.max_archive_depth, FIND_ARCHIVE_DEPTH_DEFAULT);
 
     let mut enabled_draft = FindCriteriaDraft {
+        index: None,
         scope: FindScope::CurrentPane,
         roots: Vec::new(),
         name: "*.toml".into(),
@@ -100,6 +101,7 @@ fn find_criteria_draft_and_query_info_default_and_round_trip_archive_fields() {
     assert_ne!(decoded, enabled_draft);
 
     let info = FindQueryInfo {
+        index: helm_api::FindIndexMode::Off,
         root: FindQueryText::bounded("/"),
         name: FindQueryText::bounded("*.toml"),
         content: None,

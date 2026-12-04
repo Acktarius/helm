@@ -8,6 +8,9 @@ Stdin grammar:
   exec <command-id>
   exec <command-id> <JSON argument object>
   compare-dirs [JSON argument object]   # mark unique and newer files in both loaded panes
+  match-other-pane                      # open active pane route in inactive pane (Ctrl+Equal)
+  select-same-extension                 # add regular files matching cursor extension (Alt+Num +)
+  deselect-same-extension               # remove regular files matching cursor extension (Alt+Num -)
   exec-nowait <command-id> [<JSON argument object>]
   exec-refused <command-id> [<JSON argument object>]   # must be refused; prints a refused: record and continues
   input-add <JSON HotlistAddArgs>   # entered template text: core canonical target + undefined warnings BEFORE Save
@@ -22,6 +25,7 @@ Stdin grammar:
   query selection-summary <left|right>
   query selection|cursor|path|listing-status <left|right>
   query locations
+  query location-capabilities [VPath]
   query network-shares
   query network-catalogue <saved|nearby> [--filter S] [--offset N] [--len N] [--generation G]
   query discovery-status [--subscriber N]
@@ -86,6 +90,9 @@ Options:
 
       --fixed-local-date <YYYY-MM-DD>
           Inject the client's local calendar date for dynamic targets, independently of --today (UTC suggestions)
+
+      --name-index-fixture <FILE>
+          JSON system name-index fixture for scripted Find searches
 
       --smb-fixture <FILE>
           JSON SMB browse fixture (`{"host": ["Share", …]}`) injected as the workspace SMB service, so `locations.browse_shares` can be proven without a real server. Omitted → the native OS service. See [`load_smb_fixture`]

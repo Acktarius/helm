@@ -1,5 +1,5 @@
 import { displayPath } from "../nativePath";
-import type { JSX } from "solid-js";
+import { For, Show, type JSX } from "solid-js";
 
 import type { PaneSide } from "../generated/api";
 import { PHOSPHOR_VIEWBOX, phosphorPaths } from "../icons/phosphor";
@@ -9,6 +9,7 @@ export interface FindResultsStripProps {
   side: PaneSide;
   /** Where the search looked (core's display string for the submitted root). */
   location: string;
+  sources?: readonly string[];
   /** A Close results for this pane is waiting on core. */
   closing: boolean;
   /** Close results: return this exact tab to its own folder listing. */
@@ -96,6 +97,13 @@ export function FindResultsStrip(props: FindResultsStripProps) {
       <p class="panel__find-location" data-testid={`pane-${props.side}-find-location`} title={displayPath(props.location)}>
         Searched in {displayPath(props.location)}
       </p>
+      <Show when={(props.sources?.length ?? 0) > 0}>
+        <div class="panel__find-sources" tabIndex={0} role="region" aria-label="Search sources">
+          <For each={props.sources}>{source =>
+            <p class="panel__find-source" data-testid={`pane-${props.side}-find-source`}>{source}</p>
+          }</For>
+        </div>
+      </Show>
       <p class="panel__find-restrictions" data-testid={`pane-${props.side}-find-restrictions`}>
         {FED_PANE_NOTE}
       </p>

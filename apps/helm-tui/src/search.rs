@@ -1,7 +1,11 @@
 use std::num::NonZeroU16;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use helm_api::{
-    ApiError, EnumerationPhase, FindOutcome, FindResultSort, FindResultsPage, FindStatus,
+    ApiError, ApiErrorKind, EnumerationPhase, FindCriteriaDraft, FindIndexAvailability,
+    FindIndexBackend, FindIndexFallbackReason, FindIndexFreshness, FindIndexMode, FindIndexProbe,
+    FindIndexUnavailableReason, FindModified, FindOutcome, FindQueryInfo, FindResultSort,
+    FindResultsPage, FindRoot, FindScope, FindSource, FindStatus,
 };
 use ratatui::{style::Style, text::Line};
 
@@ -14,6 +18,7 @@ pub(crate) enum SearchFocus {
     Root,
     Results,
     Filter,
+    Method,
 }
 
 impl SearchFocus {
@@ -23,13 +28,15 @@ impl SearchFocus {
             Self::Content => Self::Root,
             Self::Root => Self::Results,
             Self::Results => Self::Filter,
-            Self::Filter => Self::Name,
+            Self::Filter => Self::Method,
+            Self::Method => Self::Name,
         }
     }
 
     pub(crate) fn previous(self) -> Self {
         match self {
-            Self::Name => Self::Filter,
+            Self::Name => Self::Method,
+            Self::Method => Self::Filter,
             Self::Content => Self::Name,
             Self::Root => Self::Content,
             Self::Results => Self::Root,
@@ -66,9 +73,154 @@ impl SearchDrafts {
             SearchFocus::Content => Some(&mut self.content),
             SearchFocus::Root => Some(&mut self.root),
             SearchFocus::Filter => Some(&mut self.filter),
-            SearchFocus::Results => None,
+            SearchFocus::Results | SearchFocus::Method => None,
         }
     }
+}
+
+pub(crate) fn search_method_label(mode: FindIndexMode) -> &'static str {
+    match mode {
+        FindIndexMode::Off => "Folders",
+        FindIndexMode::Auto => "Index when possible",
+        FindIndexMode::Require => "Index only",
+    }
+}
+
+fn backend_label(backend: Option<FindIndexBackend>) -> &'static str {
+    match backend {
+        Some(FindIndexBackend::Everything) => "Everything",
+        Some(FindIndexBackend::Spotlight) => "Spotlight",
+        Some(FindIndexBackend::Plocate | FindIndexBackend::Mlocate) => "locate",
+        None => "System index",
+    }
+}
+
+fn freshness_label(freshness: &FindIndexFreshness) -> String {
+    match *freshness {
+        FindIndexFreshness::Live => "live".into(),
+        FindIndexFreshness::AsOf { unix_ms } => {
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default();
+            let minutes = (now.as_millis() as i128 - i128::from(unix_ms)).max(0) / 60_000;
+            match minutes {
+                0 => "updated just now".into(),
+                1..=59 => format!("updated {minutes} min ago"),
+                _ => format!("updated {} h ago", minutes / 60),
+            }
+        }
+    }
+}
+
+pub(crate) fn index_availability_label(probe: &FindIndexProbe) -> String {
+    let backend = backend_label(probe.backend);
+    match &probe.availability {
+        FindIndexAvailability::Available { freshness, .. } => {
+            format!("{backend} available · {}", freshness_label(freshness))
+        }
+        FindIndexAvailability::Unavailable { reason, fix } => {
+            use FindIndexUnavailableReason::*;
+            let problem = match reason {
+                NoBackend => "This platform has no system index".into(),
+                NotInstalled => format!("{backend} is not installed"),
+                NotRunning => format!("{backend} is not running"),
+                DatabaseMissing => format!("The {backend} database is missing"),
+                DatabaseUnreadable => format!("The {backend} database cannot be read"),
+                IpcRefused => format!("Could not connect to {backend}"),
+                UnsupportedVersion => format!("This version of {backend} is unsupported"),
+                Timeout => format!("{backend} did not respond in time"),
+            };
+            format!("{problem}. {fix}")
+        }
+    }
+}
+
+fn fallback_label(reason: FindIndexFallbackReason) -> &'static str {
+    use FindIndexFallbackReason::*;
+    match reason {
+        SettingOff => "Folder search selected",
+        NoBackend => "This platform has no system index",
+        BackendUnavailable => "The system index was unavailable",
+        RootNotLocal => "The folder is not local",
+        RootNotCovered => "The index does not cover this folder",
+        CoverageUnknown => "Index coverage could not be checked",
+        CriteriaNotSupported => "The index cannot answer these criteria",
+        ProbeTimeout => "The system index did not respond in time",
+        IndexQueryFailed => "The system index could not finish the search",
+        IndexLimitReached => "The index candidate limit was reached",
+    }
+}
+
+pub(crate) fn index_refusal_label(error: &ApiError) -> Option<String> {
+    let ApiErrorKind::IndexUnavailable { reason, .. } = error.kind else {
+        return None;
+    };
+    Some(format!(
+        "{}. Choose Folders or check index availability.",
+        fallback_label(reason)
+    ))
+}
+
+pub(crate) fn has_index_results(status: &FindStatus) -> bool {
+    status
+        .coverage
+        .roots
+        .iter()
+        .any(|root| matches!(root.source, FindSource::Index { .. }))
+}
+
+/// Reuse the resolved folders and submitted criteria. The current draft and pane
+/// selection may have changed since core accepted this search.
+pub(crate) fn folder_retry_criteria(query: &FindQueryInfo) -> Option<FindCriteriaDraft> {
+    if query.name.truncated
+        || query.content.as_ref().is_some_and(|text| text.truncated)
+        || query.roots.is_empty()
+        || query.roots.iter().any(|root| root.path.truncated)
+    {
+        return None;
+    }
+    Some(FindCriteriaDraft {
+        scope: FindScope::Custom,
+        roots: query
+            .roots
+            .iter()
+            .map(|root| FindRoot {
+                path: root.path.text.clone(),
+                remote: root.remote.clone(),
+            })
+            .collect(),
+        name: query.name.text.clone(),
+        name_mode: query.name_mode,
+        name_target: query.name_target,
+        name_match_case: query.name_match_case,
+        content: query.content.as_ref().map(|text| text.text.clone()),
+        content_mode: query.content_mode,
+        content_match_case: query.content_match_case,
+        content_whole_word: query.content_whole_word,
+        target: query.target,
+        index: Some(FindIndexMode::Off),
+        extension_groups: query.extension_groups.clone(),
+        size_min: query.size_min,
+        size_max: query.size_max,
+        modified: query.modified.clone().or_else(|| {
+            query
+                .modified_within_days
+                .map(|amount| FindModified::Within {
+                    amount,
+                    unit: helm_api::FindAgeUnit::Days,
+                })
+        }),
+        hidden: query.hidden,
+        max_depth: query.max_depth,
+        exclude_files: query.exclude_files.clone(),
+        exclude_folders: query.exclude_folders.clone(),
+        search_archives: query.search_archives,
+        max_archive_depth: query.max_archive_depth,
+    })
+}
+
+pub(crate) fn can_retry_as_folders(status: &FindStatus) -> bool {
+    status.complete && has_index_results(status)
 }
 
 /// The next sort key `s` selects in the result list. Only picks the key to
@@ -240,6 +392,9 @@ fn fresh_status(result: &SearchView) -> String {
             None => "Failed".into(),
         },
         (FindOutcome::Stopped, _) => format!("Stopped · {total} hits (partial)"),
+        (FindOutcome::Exhausted, _) if has_index_results(status) => {
+            format!("Index results · {total} hits")
+        }
         (FindOutcome::Exhausted, _) if !status.coverage.complete => {
             let coverage = &status.coverage;
             let mut reasons = Vec::new();
@@ -281,6 +436,7 @@ fn fresh_status(result: &SearchView) -> String {
         }
         (FindOutcome::Exhausted, _) if page.collected == 0 => "Complete · No matches".into(),
         (FindOutcome::Exhausted, _) => format!("Complete · {total} hits"),
+        (FindOutcome::CompleteFromIndex, _) => format!("Index results · {total} hits"),
         (_, EnumerationPhase::Streaming) => format!("Searching · {total} hits"),
         (_, EnumerationPhase::Slow) => format!("Slow · {total} hits"),
         (_, EnumerationPhase::Stalled) => format!("Stalled · {total} hits"),
@@ -289,7 +445,46 @@ fn fresh_status(result: &SearchView) -> String {
             format!("Ended · {total} hits")
         }
     };
+    let mut parts = vec![state];
     let coverage = &status.coverage;
+    for root in &coverage.roots {
+        match &root.source {
+            FindSource::Index {
+                backend,
+                freshness,
+                omissions,
+                stale_entries,
+                limited,
+            } => {
+                let name = backend_label(Some(*backend));
+                parts.push(format!(
+                    "From the {name} index · {}",
+                    freshness_label(freshness)
+                ));
+                if *stale_entries > 0 {
+                    let unit = if *stale_entries == 1 {
+                        "entry"
+                    } else {
+                        "entries"
+                    };
+                    parts.push(format!("{stale_entries} stale {unit}"));
+                }
+                if *limited {
+                    parts.push("Partial coverage (index candidate limit reached)".into());
+                }
+                parts.extend(omissions.iter().cloned());
+            }
+            FindSource::Walk => {
+                if let Some(reason) = root
+                    .fallback_reason
+                    .filter(|reason| *reason != FindIndexFallbackReason::SettingOff)
+                {
+                    parts.push(format!("Searched folders: {}", fallback_label(reason)));
+                }
+            }
+        }
+    }
+    let state = parts.join(" · ");
     if coverage.excluded_files != 0 || coverage.excluded_folders != 0 {
         format!(
             "{state} · excluded {} files/{} folders",
@@ -347,6 +542,7 @@ mod tests {
             SearchFocus::Root,
             SearchFocus::Results,
             SearchFocus::Filter,
+            SearchFocus::Method,
         ];
         let mut focus = order[0];
 

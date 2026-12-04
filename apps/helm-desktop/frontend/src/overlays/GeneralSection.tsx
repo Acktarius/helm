@@ -28,9 +28,10 @@
  * nothing.
  */
 import { createSignal, For, onMount, Show } from "solid-js";
+import { FindIndexSettingRow } from "./FindIndexSettingRow";
 import { SuggestionSettingsGroup } from "./SuggestionSettingsGroup";
 
-import type { SortDirection, SortKey } from "../generated/api";
+import type { FindIndexSetting, SortDirection, SortKey } from "../generated/api";
 import { configProblems, loadConfigDiagnostics, type ConfigProblem } from "./diagnostics";
 import {
   createConfirmDeleteController,
@@ -88,6 +89,7 @@ export function GeneralSection() {
   const [error, setError] = createSignal<string | null>(null);
   const [problems, setProblems] = createSignal<ConfigProblem[]>([]);
   const [loaded, setLoaded] = createSignal(false);
+  const [indexDefault, setIndexDefault] = createSignal<FindIndexSetting>("off");
 
   const hidden = createShowHiddenController({ onValueChange: setShowHidden, onError: setError });
   const confirm = createConfirmDeleteController({
@@ -129,6 +131,7 @@ export function GeneralSection() {
         places.initialize(projectPlacesFrom(snapshot));
         sortKey.initialize(settings.sortKey);
         sortDirection.initialize(settings.sortDirection);
+        setIndexDefault(snapshot.find?.use_system_index ?? "off");
         setLoaded(true);
       })
       .catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)));
@@ -153,6 +156,10 @@ export function GeneralSection() {
       <h3 class="settings-overlay__panel-title">General</h3>
       <p class="settings-overlay__panel-copy">Listing, navigation, safety prompts, and the function-key bar.</p>
       <Show when={loaded()} fallback={<p class="shell-overlay__loading">Loading…</p>}>
+        <div class="appearance-group__head">
+          <p class="appearance-group__label">Search</p>
+        </div>
+        <FindIndexSettingRow initial={indexDefault()} />
         <div class="appearance-group__head">
           <p class="appearance-group__label">Listing</p>
         </div>

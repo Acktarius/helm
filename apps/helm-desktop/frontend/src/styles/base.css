@@ -6508,7 +6508,7 @@ img.row__icon {
 
 /* Header, main tabs and the footer bar have fixed block sizes (in rem, so
    they grow with enlarged text): the page area's height — and so the fit of
-   the six everyday fields, `FindOverlay.fit.source.test.ts` — is whatever
+   the seven everyday fields, `FindOverlay.fit.source.test.ts` — is whatever
    the dialog leaves after them. */
 .find-overlay__header {
   flex: none;
@@ -6878,6 +6878,11 @@ img.row__icon {
   margin: 0;
   color: var(--text-secondary);
   font-size: var(--text-xs);
+}
+
+.find-overlay__index-availability {
+  line-height: var(--line-tight);
+  overflow-wrap: anywhere;
 }
 
 /* Enter submits a criteria form through this hidden submit button; the
@@ -7730,6 +7735,34 @@ img.row__icon {
   flex: 1;
   min-width: 0;
   white-space: nowrap;
+}
+
+.find-overlay__footer-bar:has(.find-overlay__footer-source) {
+  height: auto;
+  min-height: 3.5rem;
+  flex-wrap: wrap;
+}
+
+.find-overlay__footer:has(.find-overlay__footer-source) {
+  flex-wrap: wrap;
+  max-height: 7rem;
+  overflow: auto;
+  white-space: normal;
+}
+
+.find-overlay__footer-source {
+  flex-basis: 100%;
+  overflow-wrap: anywhere;
+}
+
+.panel__find-sources {
+  max-height: 5rem;
+  overflow: auto;
+}
+
+.panel__find-source {
+  margin: 0;
+  overflow-wrap: anywhere;
 }
 
 .find-overlay__footer-label {

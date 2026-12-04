@@ -9,6 +9,7 @@ helm-core = { path = "../helm-core" }
 helm-platform = { path = "../helm-platform" }
 helm-vfs = { path = "../helm-vfs" }
 serde = { workspace = true }
+serde_json = { workspace = true }
 toml = "0.8"
 thiserror = { workspace = true }
 tempfile = "3"

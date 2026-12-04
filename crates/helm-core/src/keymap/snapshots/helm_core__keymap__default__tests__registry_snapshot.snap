@@ -3638,6 +3638,15 @@ expression: rendered
             }
           ]
         },
+        "FindIndexMode": {
+          "description": "Search method requested for one Find. An omitted override uses the setting.",
+          "enum": [
+            "off",
+            "auto",
+            "require"
+          ],
+          "type": "string"
+        },
         "FindModified": {
           "description": "A modified-date criterion. Relative ages are resolved once at submission.",
           "oneOf": [
@@ -3934,6 +3943,17 @@ expression: rendered
               ],
               "default": null,
               "description": "Hidden-entry handling. Omitted → `include` (today's behavior)."
+            },
+            "index": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/FindIndexMode"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Search method override. Omitted uses the setting at submission."
             },
             "match_case": {
               "default": false,
@@ -4592,6 +4612,15 @@ expression: rendered
             }
           ]
         },
+        "FindIndexMode": {
+          "description": "Search method requested for one Find. An omitted override uses the setting.",
+          "enum": [
+            "off",
+            "auto",
+            "require"
+          ],
+          "type": "string"
+        },
         "FindModified": {
           "description": "A modified-date criterion. Relative ages are resolved once at submission.",
           "oneOf": [
@@ -4984,6 +5013,17 @@ expression: rendered
           ],
           "default": null,
           "description": "Hidden-entry handling. Omitted → `include` (today's behavior)."
+        },
+        "index": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FindIndexMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Search method override. Omitted uses the setting at submission."
         },
         "match_case": {
           "default": false,

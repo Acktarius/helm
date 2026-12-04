@@ -248,7 +248,6 @@ A December 2026 review compared Helm's specs, in-flight changes and this roadmap
 with competitor documentation (Total Commander, Directory Opus, XYplorer, Finder,
 Explorer, Dolphin, yazi, Beyond Compare, WizTree, OffShoot and others). Its
 competitor gaps are proposed as separate OpenSpec changes:
-[indexed-name-search](../openspec/changes/indexed-name-search/proposal.md),
 [folder-tree](../openspec/changes/folder-tree/proposal.md),
 [transfer-filters-verify-and-throttle](../openspec/changes/transfer-filters-verify-and-throttle/proposal.md),
 [link-creation](../openspec/changes/link-creation/proposal.md),
@@ -257,6 +256,11 @@ competitor gaps are proposed as separate OpenSpec changes:
 [elevated-operation-retry](../openspec/changes/elevated-operation-retry/proposal.md),
 [file-color-rules](../openspec/changes/file-color-rules/proposal.md) and
 [cloud-storage-access](../openspec/changes/cloud-storage-access/proposal.md).
+
+[Indexed name search](../openspec/changes/archive/2026-12-04-indexed-name-search/proposal.md) is
+done (ADR-0166). The CLI search and the Windows desktop app passed end to end
+with a fixture index. The Everything, Spotlight and locate backends are tested
+against recorded output only; none has been run against a live indexer yet.
 
 The candidates below had no equivalent in the reviewed file managers' documentation.
 That is a documentation review, not a claim that no product offers them. Each

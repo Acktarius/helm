@@ -4,8 +4,8 @@ use std::path::Path;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use helm_api::{
-    CmdlineSettingsUpdate, Command, DensityChoice, IconSizeChoice, KeymapPreset, SettingsSnapshot,
-    SortDirection, SortKey, ThemeChoice, ViewerDefaultMode,
+    CmdlineSettingsUpdate, Command, DensityChoice, FindIndexSetting, IconSizeChoice, KeymapPreset,
+    SettingsSnapshot, SortDirection, SortKey, ThemeChoice, ViewerDefaultMode,
 };
 use ratatui::layout::Rect;
 use ratatui::widgets::Paragraph;
@@ -100,11 +100,13 @@ enum FieldId {
     Exclusions,
     Exclusion(usize),
     ClearSuggestions,
+    IndexDefault,
 }
 
 #[derive(Debug, Clone, Default)]
 struct Edits {
     theme: Option<ThemeChoice>,
+    index_default: Option<FindIndexSetting>,
     preset: Option<KeymapPreset>,
     quick_search: Option<helm_api::QuickSearchMode>,
     editor: Option<String>,
@@ -143,6 +145,7 @@ pub(crate) struct SettingsScreen {
     clear_count: Option<u64>,
     suggestion_status: Option<String>,
     suggestions_diagnostic: Option<String>,
+    index_availability: Option<String>,
 }
 
 impl SettingsScreen {
@@ -174,7 +177,12 @@ impl SettingsScreen {
             clear_count: None,
             suggestion_status: None,
             suggestions_diagnostic: None,
+            index_availability: None,
         }
+    }
+
+    pub(crate) fn set_index_availability(&mut self, availability: Option<String>) {
+        self.index_availability = availability;
     }
 
     pub(crate) fn handle_key(&mut self, event: KeyEvent) -> SettingsAction {
@@ -246,6 +254,10 @@ impl SettingsScreen {
             KeyCode::Up => self.move_focus(-1),
             KeyCode::Down => self.move_focus(1),
             KeyCode::Enter => return self.activate_field(),
+            KeyCode::Char('0') if self.focused_id() == Some(FieldId::IndexDefault) => {
+                self.edits.index_default = Some(FindIndexSetting::Off);
+                return SettingsAction::Save;
+            }
             KeyCode::Char('x') if matches!(self.focused_id(), Some(FieldId::Exclusion(_))) => {
                 if let Some(FieldId::Exclusion(index)) = self.focused_id() {
                     if self.suggestions_on() {
@@ -335,7 +347,28 @@ impl SettingsScreen {
                 self.edits.open_created_file_in_editor,
                 self.edits.terminal.as_deref(),
             ),
-            Section::General => general_fields(snapshot),
+            Section::General => {
+                let mut fields = general_fields(snapshot);
+                let value = match self
+                    .edits
+                    .index_default
+                    .unwrap_or(snapshot.find.use_system_index)
+                {
+                    FindIndexSetting::Off => "Search folders",
+                    FindIndexSetting::Auto => "Use index when possible",
+                };
+                let availability = self
+                    .index_availability
+                    .as_deref()
+                    .unwrap_or("Index availability could not be checked");
+                fields.push(Field {
+                    id: FieldId::IndexDefault,
+                    label: "Fast name search with the system index",
+                    value: format!("[{value}] · {availability}"),
+                    note: "Name searches on this computer's drives use the system index when it covers them, and results may miss files changed since the index last updated.",
+                });
+                fields
+            }
         }
     }
 
@@ -364,6 +397,19 @@ impl SettingsScreen {
             Some(FieldId::Theme) => self.cycle_theme(),
             Some(FieldId::Preset) => self.cycle_preset(),
             Some(FieldId::QuickSearch) => self.cycle_quick_search(),
+            Some(FieldId::IndexDefault) => {
+                if let Some(snapshot) = &self.loaded {
+                    let current = self
+                        .edits
+                        .index_default
+                        .unwrap_or(snapshot.find.use_system_index);
+                    self.edits.index_default = Some(match current {
+                        FindIndexSetting::Off => FindIndexSetting::Auto,
+                        FindIndexSetting::Auto => FindIndexSetting::Off,
+                    });
+                    return SettingsAction::Save;
+                }
+            }
             Some(FieldId::OpenCreatedFileInEditor) => {
                 let current = self
                     .edits
@@ -553,6 +599,16 @@ fn matches_query(field: &Field, query: &str) -> bool {
     let haystack = format!("{} {} {}", field.label, field.value, field.note).to_lowercase();
     let query = query.to_lowercase();
     haystack.contains(&query)
+        || (field.id == FieldId::IndexDefault
+            && [
+                "everything",
+                "spotlight",
+                "locate",
+                "index",
+                "find.use_system_index",
+            ]
+            .iter()
+            .any(|word| word.contains(&query)))
         || (is_suggestion_field(field.id)
             && ["suggestions", "frequent", "history", "exclude"]
                 .iter()
@@ -915,7 +971,7 @@ fn sort_direction_id(direction: SortDirection) -> &'static str {
 
 fn field_line(field: &Field, selected: bool) -> String {
     let marker = if selected { '>' } else { ' ' };
-    let note = if field.note.is_empty() {
+    let note = if field.note.is_empty() || field.id == FieldId::IndexDefault {
         String::new()
     } else {
         format!("  {}", field.note)
@@ -952,7 +1008,7 @@ impl SettingsScreen {
 
     /// Body rows, and how many leading rows are notices (outcomes, prompts,
     /// errors). Notices stay pinned while the fields below them scroll.
-    fn body(&self) -> (Vec<Row>, usize) {
+    fn body(&self, width: u16) -> (Vec<Row>, usize) {
         let mut rows = Vec::new();
         if let Some(message) = &self.suggestion_status {
             rows.push(Row {
@@ -1038,6 +1094,20 @@ impl SettingsScreen {
                     Role::Normal
                 },
             });
+            if field.id == FieldId::IndexDefault {
+                rows.extend(
+                    presentation::wrap(field.note, usize::from(width))
+                        .into_iter()
+                        .map(|text| Row {
+                            text,
+                            role: Role::Muted,
+                        }),
+                );
+                rows.push(Row {
+                    text: "0 Reset to default".into(),
+                    role: Role::Muted,
+                });
+            }
         }
         if self.section == Section::Appearance {
             rows.push(Row {
@@ -1135,12 +1205,22 @@ impl SettingsScreen {
             selection_style: None,
             selection_opacity: None,
             record_recent_searches: None,
+            use_system_index: self.edits.index_default.map(|setting| {
+                Box::new(match setting {
+                    FindIndexSetting::Off => "off".to_owned(),
+                    FindIndexSetting::Auto => "auto".to_owned(),
+                })
+            }),
             record_health: None,
             record_recent_folders: None,
             folder_suggestions: self.edits.folder_suggestions,
             suggest_network_folders: self.edits.suggest_network_folders,
             suggest_removable_folders: self.edits.suggest_removable_folders,
-            suggestion_exclusions: self.edits.suggestion_exclusions.clone(),
+            suggestion_exclusions: self
+                .edits
+                .suggestion_exclusions
+                .clone()
+                .map(Vec::into_boxed_slice),
             project_places: None,
         })
     }
@@ -1194,6 +1274,7 @@ impl SettingsScreen {
 
     fn has_edits(&self) -> bool {
         self.edits.theme.is_some()
+            || self.edits.index_default.is_some()
             || self.edits.preset.is_some()
             || self.edits.quick_search.is_some()
             || self.edits.editor.is_some()
@@ -1206,6 +1287,13 @@ impl SettingsScreen {
     }
 
     fn edits_match(&self, snapshot: &SettingsSnapshot) -> bool {
+        if self
+            .edits
+            .index_default
+            .is_some_and(|value| value != snapshot.find.use_system_index)
+        {
+            return false;
+        }
         if self
             .edits
             .folder_suggestions
@@ -1291,7 +1379,7 @@ pub(crate) fn draw_settings(
     }
     let action_y = area.height - 1;
     let body_rows = usize::from(area.height.saturating_sub(3));
-    let (body, notices) = screen.body();
+    let (body, notices) = screen.body(area.width);
     let pinned = notices.min(body_rows);
     let field_rows = body_rows - pinned;
     let selected = body

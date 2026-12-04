@@ -1891,6 +1891,31 @@ expression: rendered
           "additionalProperties": false
         },
         {
+          "description": "An index-only Find could not use the index for this root.",
+          "type": "object",
+          "required": [
+            "IndexUnavailable"
+          ],
+          "properties": {
+            "IndexUnavailable": {
+              "type": "object",
+              "required": [
+                "reason",
+                "root"
+              ],
+              "properties": {
+                "reason": {
+                  "$ref": "#/definitions/FindIndexFallbackReason"
+                },
+                "root": {
+                  "$ref": "#/definitions/FindRoot"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "A saved-search name was refused (`find.saved.save` / `find.saved.rename`); nothing was written.",
           "type": "object",
           "required": [
@@ -5131,6 +5156,13 @@ expression: rendered
                 },
                 "theme": {
                   "default": null,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "use_system_index": {
+                  "description": "`[find] use_system_index` — `off | auto`. A string so an invalid choice can earn [`ApiErrorKind::SettingsInvalidChoice`].",
                   "type": [
                     "string",
                     "null"
@@ -11840,6 +11872,17 @@ expression: rendered
             }
           ]
         },
+        "index": {
+          "description": "Search method override. Omitted uses the setting at submission.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FindIndexMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "max_archive_depth": {
           "description": "Maximum archive nesting depth (`1` = top-level archives, `2` = default).",
           "default": 2,
@@ -12126,6 +12169,387 @@ expression: rendered
         }
       ]
     },
+    "FindIndexAvailability": {
+      "description": "Whether the discovered backend is ready to answer Find.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "freshness",
+            "kind"
+          ],
+          "properties": {
+            "freshness": {
+              "$ref": "#/definitions/FindIndexFreshness"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "available"
+              ]
+            },
+            "omissions": {
+              "default": [],
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 16
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "fix",
+            "kind",
+            "reason"
+          ],
+          "properties": {
+            "fix": {
+              "description": "One sentence explaining how to proceed.",
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "unavailable"
+              ]
+            },
+            "reason": {
+              "$ref": "#/definitions/FindIndexUnavailableReason"
+            }
+          }
+        }
+      ]
+    },
+    "FindIndexBackend": {
+      "description": "Native name index used by Find.",
+      "type": "string",
+      "enum": [
+        "everything",
+        "spotlight",
+        "plocate",
+        "mlocate"
+      ]
+    },
+    "FindIndexCoverage": {
+      "description": "Whether the index includes a requested Find root.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "covered"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "reason"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "not_covered"
+              ]
+            },
+            "reason": {
+              "$ref": "#/definitions/FindIndexCoverageReason"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "unknown"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "FindIndexCoverageReason": {
+      "description": "Why an index excludes a root or could not check its coverage.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "root_not_local"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "path"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "pruned_path"
+              ]
+            },
+            "path": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "name"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "pruned_name"
+              ]
+            },
+            "name": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "filesystem",
+            "kind"
+          ],
+          "properties": {
+            "filesystem": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "pruned_filesystem"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "indexing_disabled"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "volume_not_indexed"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "timeout"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "FindIndexFallbackReason": {
+      "description": "Why a root used the walk or why an index search has partial coverage.",
+      "type": "string",
+      "enum": [
+        "setting_off",
+        "no_backend",
+        "backend_unavailable",
+        "root_not_local",
+        "root_not_covered",
+        "coverage_unknown",
+        "criteria_not_supported",
+        "probe_timeout",
+        "index_query_failed",
+        "index_limit_reached"
+      ]
+    },
+    "FindIndexFreshness": {
+      "description": "How current the index reports its contents are.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "live"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "unix_ms"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "as_of"
+              ]
+            },
+            "unix_ms": {
+              "description": "Database timestamp in milliseconds since the Unix epoch.",
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        }
+      ]
+    },
+    "FindIndexMode": {
+      "description": "Search method requested for one Find. An omitted override uses the setting.",
+      "type": "string",
+      "enum": [
+        "off",
+        "auto",
+        "require"
+      ]
+    },
+    "FindIndexProbe": {
+      "description": "Index discovery result. The backend and version can be unknown.",
+      "type": "object",
+      "required": [
+        "availability"
+      ],
+      "properties": {
+        "availability": {
+          "$ref": "#/definitions/FindIndexAvailability"
+        },
+        "backend": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FindIndexBackend"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "FindIndexRootStatus": {
+      "description": "Coverage of one requested folder, including its provider identity.",
+      "type": "object",
+      "required": [
+        "coverage",
+        "root"
+      ],
+      "properties": {
+        "coverage": {
+          "$ref": "#/definitions/FindIndexCoverage"
+        },
+        "root": {
+          "$ref": "#/definitions/FindRoot"
+        }
+      }
+    },
+    "FindIndexSetting": {
+      "description": "Persisted default search method.",
+      "type": "string",
+      "enum": [
+        "off",
+        "auto"
+      ]
+    },
+    "FindIndexStatus": {
+      "description": "Probe and coverage returned by `Query::FindIndexStatus`.",
+      "type": "object",
+      "required": [
+        "probe"
+      ],
+      "properties": {
+        "probe": {
+          "$ref": "#/definitions/FindIndexProbe"
+        },
+        "roots": {
+          "description": "Coverage in request order, with at most `FIND_MAX_ROOTS` entries.",
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FindIndexRootStatus"
+          },
+          "maxItems": 16
+        }
+      }
+    },
+    "FindIndexUnavailableReason": {
+      "description": "Why the backend could not answer a probe.",
+      "type": "string",
+      "enum": [
+        "no_backend",
+        "not_installed",
+        "not_running",
+        "database_missing",
+        "database_unreadable",
+        "ipc_refused",
+        "unsupported_version",
+        "timeout"
+      ]
+    },
     "FindModified": {
       "description": "A modified-date criterion. Relative ages are resolved once at submission.",
       "oneOf": [
@@ -12283,7 +12707,7 @@ expression: rendered
       ]
     },
     "FindOutcome": {
-      "description": "How a find session's walk ended — authoritative, set by core when the walk settles, never inferred by a frontend.\n\nMapping onto the legacy window fields, which keep their meaning for old consumers (`complete` = \"a poller may stop\"):\n\n| outcome     | `complete` | `enumeration_phase` | cause | | ----------- | ---------- | ------------------- | ----- | | `running`   | false      | Streaming / Slow    | — | | `exhausted` | true       | Complete            | — | | `stopped`   | true       | Complete            | — (`find.stop`; results are partial) | | `failed`    | true       | Failed              | `window.listing_error` / [`FindStatus::failure`] |\n\nA stop therefore still reads Complete on the legacy fields, exactly as before this field existed; only `outcome` tells it from exhaustion. `complete: true` implies a terminal outcome (`stopped`, `exhausted` or `failed`, never `running`); an observation from a peer that predates this field reports `unknown` whatever `complete` says. The first way the walk settled wins (a `find.stop` after exhaustion stays `exhausted`).",
+      "description": "How a find session ended — authoritative, set by core when the search settles, never inferred by a frontend.\n\nMapping onto the legacy window fields, which keep their meaning for old consumers (`complete` = \"a poller may stop\"):\n\n| outcome     | `complete` | `enumeration_phase` | cause | | ----------- | ---------- | ------------------- | ----- | | `running`   | false      | Streaming / Slow    | — | | `exhausted` | true       | Complete            | — | | `complete_from_index` | true | Complete       | One or more roots used an index | | `stopped`   | true       | Complete            | — (`find.stop`; results are partial) | | `failed`    | true       | Failed              | `window.listing_error` / [`FindStatus::failure`] |\n\nA stop therefore still reads Complete on the legacy fields, exactly as before this field existed; only `outcome` tells it from exhaustion. `complete: true` implies a terminal outcome. A peer that predates this field reports `unknown` whatever `complete` says. The first way the search settled wins (a `find.stop` after exhaustion stays `exhausted`).",
       "oneOf": [
         {
           "description": "Not reported — an observation from a peer that predates this field. Treat as unknown, never as successful exhaustion.",
@@ -12311,6 +12735,13 @@ expression: rendered
           "type": "string",
           "enum": [
             "exhausted"
+          ]
+        },
+        {
+          "description": "Finished with results from an index for at least one root.",
+          "type": "string",
+          "enum": [
+            "complete_from_index"
           ]
         },
         {
@@ -12624,6 +13055,15 @@ expression: rendered
             }
           ]
         },
+        "index": {
+          "description": "Search method resolved at submission.",
+          "default": "off",
+          "allOf": [
+            {
+              "$ref": "#/definitions/FindIndexMode"
+            }
+          ]
+        },
         "match_case": {
           "description": "Case-sensitive name and content matching.",
           "type": "boolean"
@@ -12769,6 +13209,17 @@ expression: rendered
         "path"
       ],
       "properties": {
+        "fallback_reason": {
+          "description": "Why the walk was used or the index search has partial coverage.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FindIndexFallbackReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "path": {
           "description": "Folder path (display form).",
           "allOf": [
@@ -12785,6 +13236,17 @@ expression: rendered
             },
             {
               "type": "null"
+            }
+          ]
+        },
+        "source": {
+          "description": "How this root was searched.",
+          "default": {
+            "kind": "walk"
+          },
+          "allOf": [
+            {
+              "$ref": "#/definitions/FindSource"
             }
           ]
         }
@@ -13199,14 +13661,14 @@ expression: rendered
           ]
         },
         {
-          "description": "Searched completely.",
+          "description": "The chosen source finished searching this root.",
           "type": "string",
           "enum": [
             "complete"
           ]
         },
         {
-          "description": "Searched, but some folder under it could not be listed.",
+          "description": "Some folders could not be listed, or the index search was cut short.",
           "type": "string",
           "enum": [
             "partial"
@@ -13252,13 +13714,35 @@ expression: rendered
           "minimum": 0.0
         },
         "failure": {
-          "description": "Why the root could not be listed, when `state` is `failed`.",
+          "description": "Why searching the root failed, or why an index query stopped partway.",
           "anyOf": [
             {
               "$ref": "#/definitions/ApiError"
             },
             {
               "type": "null"
+            }
+          ]
+        },
+        "fallback_reason": {
+          "description": "Why the walk was used or the index search has partial coverage.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FindIndexFallbackReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source": {
+          "description": "How this root was searched.",
+          "default": {
+            "kind": "walk"
+          },
+          "allOf": [
+            {
+              "$ref": "#/definitions/FindSource"
             }
           ]
         },
@@ -13315,6 +13799,15 @@ expression: rendered
         "record_recent_searches": {
           "description": "Record successfully submitted find criteria in the recent-searches history ([`Query::RecentSearches`]). Default `false`: criteria can hold private content text, so history is opt-in. Turning it off through [`Command::UpdateSettings`] also clears the history.",
           "type": "boolean"
+        },
+        "use_system_index": {
+          "description": "Default method for Find submissions without an index override.",
+          "default": "off",
+          "allOf": [
+            {
+              "$ref": "#/definitions/FindIndexSetting"
+            }
+          ]
         }
       }
     },
@@ -13478,6 +13971,65 @@ expression: rendered
           "minimum": 0.0
         }
       }
+    },
+    "FindSource": {
+      "description": "Where one Find root was searched.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "walk"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "backend",
+            "freshness",
+            "kind"
+          ],
+          "properties": {
+            "backend": {
+              "$ref": "#/definitions/FindIndexBackend"
+            },
+            "freshness": {
+              "$ref": "#/definitions/FindIndexFreshness"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "index"
+              ]
+            },
+            "limited": {
+              "default": false,
+              "type": "boolean"
+            },
+            "omissions": {
+              "default": [],
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 16
+            },
+            "stale_entries": {
+              "default": 0,
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            }
+          }
+        }
+      ]
     },
     "FindStatus": {
       "description": "Wire answer for [`Query::FindStatus`]: the active find session's status and counts without any hit row — what a hidden dialog's background-search control polls.",
@@ -21502,6 +22054,34 @@ expression: rendered
           ]
         },
         {
+          "description": "Probe the system name index and check coverage for up to [`FIND_MAX_ROOTS`] folders.",
+          "type": "object",
+          "required": [
+            "FindIndexStatus"
+          ],
+          "properties": {
+            "FindIndexStatus": {
+              "type": "object",
+              "properties": {
+                "refresh": {
+                  "description": "Bypass the cached probe.",
+                  "default": false,
+                  "type": "boolean"
+                },
+                "roots": {
+                  "default": [],
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/definitions/FindRoot"
+                  },
+                  "maxItems": 16
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "One page of the active find session's skipped entries, each with its typed reason ([`FindSkippedPage`]) — why coverage is incomplete, apart from intentional exclusions (counted, never listed). `len` is clamped to [`FIND_SKIPPED_PAGE_MAX`]; at most [`FIND_SKIPPED_RETAINED_MAX`] entries are retained per session.\n\n`session` works as for [`Self::FindStatus`] (a replaced session is refused with [`ApiErrorKind::StaleFindSession`]). Refused with [`ApiErrorKind::NoWorkspace`] / [`ApiErrorKind::NoFindSession`] like [`Self::Find`].",
           "type": "object",
           "required": [
@@ -23234,6 +23814,19 @@ expression: rendered
           "properties": {
             "FindStatus": {
               "$ref": "#/definitions/FindStatus"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answers [`Query::FindIndexStatus`].",
+          "type": "object",
+          "required": [
+            "FindIndexStatus"
+          ],
+          "properties": {
+            "FindIndexStatus": {
+              "$ref": "#/definitions/FindIndexStatus"
             }
           },
           "additionalProperties": false
@@ -25182,7 +25775,8 @@ expression: rendered
         "find": {
           "description": "`[find]` section. Defaulting this additive field keeps older serialized snapshots valid input while every newly produced snapshot still carries it.",
           "default": {
-            "record_recent_searches": false
+            "record_recent_searches": false,
+            "use_system_index": "off"
           },
           "allOf": [
             {

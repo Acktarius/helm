@@ -115,6 +115,7 @@ impl MediumSnapshot {
 pub struct FakeVfs {
     /// Logical provider identity for route-policy tests. Still an in-memory VFS.
     provider_kind: helm_vfs::ProviderKind,
+    native_root: Option<std::path::PathBuf>,
     /// The medium. Shared with every live write handle, which is why it is an
     /// `Arc<Mutex<_>>` rather than plain ownership: `VfsProvider::write` takes
     /// `&self`, and the handle it returns outlives the call.
@@ -142,6 +143,13 @@ impl Default for FakeVfs {
 }
 
 impl FakeVfs {
+    pub(crate) fn snapshot_paths(&self) -> Vec<VPath> {
+        lock_or_recover(&self.tree)
+            .paths()
+            .map(|segments| VPath::from_segments(segments.clone()))
+            .collect()
+    }
+
     pub fn empty() -> Self {
         FakeVfsBuilder::new().build()
     }
@@ -154,6 +162,7 @@ impl FakeVfs {
         let clock = TestClock::new(Duration::ZERO);
         Self {
             provider_kind: helm_vfs::ProviderKind::Virtual,
+            native_root: None,
             tree: Arc::new(Mutex::new(Tree::new(nodes))),
             faults: Arc::new(Mutex::new(FaultSchedule::new(clock.clone()))),
             clock,
@@ -201,6 +210,14 @@ impl FakeVfs {
     /// Defaults to Virtual; changing identity never adds native capabilities.
     pub fn with_kind(mut self, kind: helm_vfs::ProviderKind) -> Self {
         self.provider_kind = kind;
+        self
+    }
+
+    /// Give this in-memory fixture a Local provider identity and a lexical OS path.
+    /// No files are read or written at this path.
+    pub fn with_native_root(mut self, root: std::path::PathBuf) -> Self {
+        self.provider_kind = helm_vfs::ProviderKind::Local;
+        self.native_root = Some(root);
         self
     }
 
@@ -501,6 +518,26 @@ impl VfsProvider for FakeVfs {
     fn check_sync_boundary(&self, _root: &VPath, _path: &VPath) -> VfsResult<()> {
         // This provider has one in-memory tree and no native mount points.
         Ok(())
+    }
+
+    fn to_os_path(&self, path: &VPath) -> VfsResult<std::path::PathBuf> {
+        let Some(mut native) = self.native_root.clone() else {
+            return Err(helm_vfs::VfsError::Unsupported { op: "to_os_path" });
+        };
+        for segment in path.segments() {
+            let name = segment.as_os_str();
+            let mut components = std::path::Path::new(name).components();
+            if components.next() != Some(std::path::Component::Normal(name))
+                || components.next().is_some()
+                || name.as_encoded_bytes().contains(&0)
+            {
+                return Err(helm_vfs::VfsError::InvalidInput {
+                    message: "invalid native fixture path component".into(),
+                });
+            }
+            native.push(name);
+        }
+        Ok(native)
     }
 
     fn kind(&self) -> helm_vfs::ProviderKind {

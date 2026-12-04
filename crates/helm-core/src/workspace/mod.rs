@@ -98,6 +98,7 @@ pub use favorites_import::{
 };
 mod fed_view;
 mod find;
+mod find_index;
 mod folder_identity_work;
 #[cfg(test)]
 mod folder_identity_work_tests;
@@ -567,6 +568,7 @@ pub struct Workspace {
     /// Wall clock and local zone `find.start` resolves date criteria with
     /// ([`Self::set_find_time`]).
     find_time: find::FindTime,
+    find_index: find_index::FindIndex,
     /// Active internal viewer session (`view.*`), if any.
     viewer_session: Option<ViewerSession>,
     diff: Option<crate::diff::DiffSession>,
@@ -983,6 +985,7 @@ impl Workspace {
             session_load_error: None,
             find_session: None,
             find_time: find::FindTime::system(),
+            find_index: find_index::FindIndex::default(),
             viewer_session: None,
             diff: None,
             diff_session_id: 0,
@@ -1750,3 +1753,8 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod find_index_tests;
+#[cfg(test)]
+mod find_index_worker_tests;

@@ -1697,9 +1697,10 @@ to cancel active comparison work.
   items** lists them a page at a time), **Stopped** (you stopped it; the
   matches so far stay), or **Failed** with the cause and **Retry**. If
   refreshing the rows fails, the dialog says the results may be out of date
-  and offers a retry. A folder
-  in the list that cannot be read fails alone; the other folders are still
-  searched and the note names it.
+  and offers a retry. Searches that use the index show **Index results** and
+  the [source and coverage notes](#search-names-with-the-system-index). If a
+  folder cannot be read, Find names it in the notes and searches the other
+  folders.
 
   **Leaving the dialog never ends the search.** **Close**, the **×** in the
   header, **Esc** and **Alt+F7** again all hide the dialog: the search keeps
@@ -1819,6 +1820,55 @@ to cancel active comparison work.
   the reason in the viewer status.
 - **Ctrl+M** — multi-rename with live preview; a completed apply can own the
   same global **Ctrl+Z** undo step as every other file job.
+
+### Search names with the system index
+
+A system index is a list of file and folder names kept by your computer or a
+separate tool. Find (**Alt+F7**) can use that list for supported name searches
+in covered local folders.
+
+On the desktop **Search** page, open **Search method**. **Search folders** is
+the default. Choose **Use Everything when possible**, for example, to use the
+index for covered folders and search the others directly. **Only use
+Everything** requires the index to cover every folder and handle the criteria
+before Find starts. Find shows the index name, availability and coverage for
+your selected folders. To change the default, open **Settings** > **General** >
+**Search** and set **Fast name search with the system index**.
+
+- On **Windows**, run Everything 1.4.1 or a later 1.4 release and wait for its
+  database to load. Helm can confirm coverage for indexed NTFS drives.
+  Everything can omit excluded files and folders, and its **Match Diacritics**
+  setting can affect matches for accented names.
+- On **macOS**, Spotlight uses the built-in `mdfind` tool and needs indexing
+  enabled for the volume. It can omit hidden files, system locations and
+  folders excluded in Spotlight Privacy.
+- On **Linux**, install `plocate` or `mlocate` and have a readable database
+  built by `updatedb`. Helm looks for `plocate` first. The `PRUNE*` settings
+  in `/etc/updatedb.conf` can exclude paths, folder names and file systems.
+
+Find shows the source, how fresh it is and what it may have missed. Everything
+and Spotlight show **live**. Locate shows when its database was last updated.
+Helm checks each hit against the current files and search criteria. The index
+can still miss new, renamed or excluded entries. Choose **Search folders
+instead** to run the same search directly. In the terminal, focus **Search
+method** and press **Space** to cycle **Folders**, **Index when possible** and
+**Index only**. Press **w** with the finished index results focused to search
+folders instead.
+
+For content, regex, path matching or archive searches, use folder search.
+**Go to** and filename quick search never query the system index.
+
+Scripts can check availability and coverage for a folder and require the index
+for a single search.
+
+```sh
+helm-cli find index-status --root . --json
+helm-cli find --root . --name "*.log" --index require --json
+```
+
+With `--index require`, Find returns an error if it cannot start an index
+search for every requested folder. Check the result's coverage even when
+the search starts successfully. Use `--index off` to search folders directly.
 
 ### Renaming one item, and renaming many
 

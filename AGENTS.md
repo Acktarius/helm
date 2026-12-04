@@ -327,10 +327,37 @@ the diff. Match the conventions already visible in `git log`.
 
 Never commit secrets, credentials, or local env overlays.
 
-**Pushing and opening PRs still require an explicit request.** Do **not** run `git push`,
-`gh pr create`, or equivalent unless the user asks in the current message (e.g. "push
-this", "open a PR"). Branch hygiene and the rest of the git workflow are in
-[`docs/monorepo.md`](docs/monorepo.md) § Working in this repo.
+**Pushing and opening PRs still require an explicit request,** except for the Forge
+finish below. Do **not** run `git push`, `gh pr create`, or equivalent unless the user
+asks in the current message (e.g. "push this", "open a PR"). Branch hygiene and the rest
+of the git workflow are in [`docs/monorepo.md`](docs/monorepo.md) § Working in this repo.
+
+### After a Forge task: merge, push, clean up
+
+When a Forge session reaches `done` (final review approved, change archived and
+committed), finish the delivery without waiting to be asked. This is a standing user
+request and counts as the explicit push request above. Skip it only when the user said
+not to merge or push this task.
+
+1. **Merge master into the task branch, in the worktree.** `git fetch`, then merge
+   `origin/master` and resolve conflicts there (index files such as
+   `docs/adr/README.md`: keep both rows).
+2. **Check the merged tree.** Workspace clippy, plus the tests of every crate both sides
+   changed. Fix breaks on the task branch, never on master.
+3. **Fast-forward master** in the main checkout with `git merge --ff-only <branch>`. If
+   that checkout is not on `master`, or its uncommitted work blocks the merge, stop and
+   ask. Never stash, reset or overwrite another session's work.
+4. **Push** `master` to `origin`. Never force-push. If the push is rejected because
+   master moved, go back to step 1.
+5. **Clean up what this task created:** remove the worktree (`git worktree remove`),
+   delete the task branch locally and on `origin` if it was pushed, delete its Cargo
+   target directory (e.g. `S:/cargo-tgt/<slug>`), and stop any build, test or app
+   processes it started. Its Forge session folder goes with the worktree; the archived
+   change, ADR and commits are the durable record. Never remove another session's
+   worktree, branch, target directory or processes.
+
+If a step fails in a way you cannot fix safely, stop and report where it stopped and
+what is left.
 
 ## OpenSpec workflow
 

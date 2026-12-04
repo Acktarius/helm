@@ -372,6 +372,8 @@ impl Workspace {
             criteria.modified = Some(dates.recorded.clone());
         }
         let roots = self.resolve_find_roots(&criteria, &aliases)?;
+        let mode = self.resolve_find_index_mode(criteria.index);
+        let choices = self.resolve_find_index_roots(mode, &criteria, &roots)?;
         let resolved_remotes: Vec<_> = roots.iter().map(|(_, remote)| remote.clone()).collect();
         // The persisted custom-root contract is text-only. Do not record a
         // lossy spelling of an exact native alias destination.
@@ -423,13 +425,15 @@ impl Workspace {
             search_archives: criteria.search_archives,
             max_archive_depth: criteria.max_archive_depth,
         };
-        let submitted = criteria.submitted_summary(&roots);
+        let mut submitted = criteria.submitted_summary(&roots);
+        submitted.index = mode;
         let query = FindQuery::new(root, criteria.name, criteria.content)
             .with_roots(roots.into_iter().map(|(path, _)| path).collect())
             .with_filters(filters);
         // Validates the name regex (typed error, nothing spawned) before the
         // prior session is cancelled.
-        let session = FindSession::start(self.vfs_provider(), query)?.with_submitted(submitted);
+        let session = FindSession::start_with_index(self.vfs_provider(), query, choices)?
+            .with_submitted(submitted);
         if let Some(prev) = self.find_session.take() {
             prev.cancel();
         }

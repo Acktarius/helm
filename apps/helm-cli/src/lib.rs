@@ -95,9 +95,11 @@ mod directory_sync;
 mod dynamic_bench;
 mod dynamic_cli;
 mod file_diff;
+mod find_index_cli;
 mod hotlist;
 mod managed;
 mod project_places;
+mod settings_cli;
 #[cfg(feature = "dev-fixtures")]
 mod small_file_bench;
 mod space_usage_bench;
@@ -163,6 +165,8 @@ pub enum CliError {
     /// A typed refusal returned by the shared frontend API.
     #[error("{0}")]
     Api(#[from] CliApiError),
+    #[error("{0}")]
+    Json(String),
     #[error(transparent)]
     FavoritesInterchange(#[from] hotlist::Failure),
     /// A soak scenario (or `soak all`) reported SKIPPED: an unmet
@@ -238,6 +242,16 @@ impl From<ApiError> for CliApiError {
 pub const EXIT_SOAK_SKIPPED: i32 = 3;
 
 impl CliError {
+    fn api_output(error: ApiError, json: bool) -> Self {
+        if json {
+            return match serde_json::to_string(&error) {
+                Ok(payload) => Self::Json(payload),
+                Err(error) => Self::Msg(error.to_string()),
+            };
+        }
+        Self::Api(error.into())
+    }
+
     /// The process exit code `main.rs` should use for this error. Every
     /// existing error path keeps the historical exit code (1); only
     /// [`CliError::Skipped`] differs, so a soak scenario's SKIPPED outcome
@@ -592,6 +606,15 @@ pub struct FindFilterFlags {
     pub max_size: Option<u64>,
     pub modified_within_days: Option<u32>,
     pub max_depth: Option<u32>,
+    pub index: Option<CliFindIndexMode>,
+}
+
+/// Search method for this Find. Omit it to use the configured default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum CliFindIndexMode {
+    Off,
+    Auto,
+    Require,
 }
 
 /// `helm-cli find --name-mode` (wire: `find.start` `name_mode`).
@@ -1241,7 +1264,7 @@ pub enum Commands {
     /// all regular files for the UTF-8 substring; binary files (a NUL byte
     /// in the first 8 KiB) never match content.
     Find {
-        /// Walk root (OS path). Defaults to `.`. Repeat for several folders
+        /// Search root (OS path). Defaults to `.`. Repeat for several folders
         /// (at most 16; the first is also where the workspace opens).
         #[arg(long, default_value = ".")]
         root: Vec<PathBuf>,
@@ -1275,6 +1298,13 @@ pub enum Commands {
         /// Walk depth cap: `0` = root entries only. Omitted = unlimited.
         #[arg(long)]
         max_depth: Option<u32>,
+        /// Search folders, prefer the system index, or require the index.
+        #[arg(long, value_enum)]
+        index: Option<CliFindIndexMode>,
+        #[command(flatten)]
+        output: find_index_cli::FindOutput,
+        #[command(subcommand)]
+        action: Option<find_index_cli::FindAction>,
         #[command(flatten)]
         criteria: CliFindCriteria,
         /// Window offset into find hits.
@@ -1652,6 +1682,8 @@ poll query group-status or cancel with folders.cancel using that same intent."
         /// HELM_FOLDER_SUGGESTIONS_FILE or data_dir()/folder-suggestions.toml.
         #[arg(long, global = true, value_name = "PATH")]
         suggestions_store: Option<PathBuf>,
+        #[command(flatten)]
+        output: settings_cli::SettingsOutput,
         #[command(subcommand)]
         action: Option<SettingsAction>,
     },
@@ -2126,6 +2158,8 @@ pub enum CommandsAction {
 /// `helm-cli settings` (no subcommand) shows the current settings.
 #[derive(Debug, Subcommand)]
 pub enum SettingsAction {
+    /// Show the current settings.
+    Show,
     /// Set one settings field.
     Set {
         /// Field name — one of `ui.theme`, `ui.first_run_seen`,
@@ -2134,7 +2168,7 @@ pub enum SettingsAction {
         /// `viewer.default_mode`, `panel.show_hidden`, `panel.sort_key`,
         /// `panel.sort_direction`, `safety.confirm_permanent_delete`,
         /// `find.record_recent_searches` (turning it off clears the
-        /// recent-searches history).
+        /// recent-searches history), or `find.use_system_index` (off or auto).
         field: String,
         /// New value: for the enumerated fields (`ui.theme`,
         /// `keymap.preset`, `viewer.default_mode`, `panel.sort_key`,
@@ -2317,11 +2351,18 @@ fn run_main_inner() -> Result<i32, CliError> {
             max_size,
             modified_within_days,
             max_depth,
+            index,
+            output,
+            action,
             criteria,
             offset,
             len,
         } => {
-            let out = run_find(
+            if let Some(find_index_cli::FindAction::IndexStatus { root, refresh }) = action {
+                print!("{}", find_index_cli::run_status(&root, refresh, &output)?);
+                return Ok(0);
+            }
+            let out = run_find_with_output(
                 &root,
                 &name,
                 content,
@@ -2334,10 +2375,11 @@ fn run_main_inner() -> Result<i32, CliError> {
                     max_size,
                     modified_within_days,
                     max_depth,
+                    index,
                 },
                 &criteria,
-                offset,
-                len,
+                (offset, len),
+                &output,
             )?;
             print!("{out}");
             Ok(())
@@ -2526,8 +2568,15 @@ fn run_main_inner() -> Result<i32, CliError> {
             store,
             saved_searches_store,
             suggestions_store,
+            output,
             action,
-        } => run_settings_with_suggestions(store, saved_searches_store, suggestions_store, action),
+        } => settings_cli::run(
+            store,
+            saved_searches_store,
+            suggestions_store,
+            action,
+            output,
+        ),
         Commands::SftpFixture => run_sftp_fixture(),
         Commands::Keymap { action } => match action {
             KeymapAction::Resolve {
@@ -3238,6 +3287,7 @@ fn open_workspace_pair_with_drives(
         drives,
         settings.cloned(),
     )?;
+    ws.set_name_index(helm_platform::name_index::NativeNameIndex::shared());
     let ctx = workspace_dispatch_context(&mut ws, settings)?;
     Ok((ws, ctx))
 }
@@ -4162,10 +4212,32 @@ pub fn run_find(
     offset: u64,
     len: u32,
 ) -> Result<String, CliError> {
+    run_find_with_output(
+        roots,
+        name,
+        content,
+        filters,
+        criteria,
+        (offset, len),
+        &find_index_cli::FindOutput::default(),
+    )
+}
+
+fn run_find_with_output(
+    roots: &[PathBuf],
+    name: &str,
+    content: Option<String>,
+    filters: FindFilterFlags,
+    criteria: &CliFindCriteria,
+    (offset, len): (u64, u32),
+    output: &find_index_cli::FindOutput,
+) -> Result<String, CliError> {
     let Some(first) = roots.first() else {
         return Err(CliError::Msg("find needs a --root".into()));
     };
-    let (mut ws, ctx, _tab_id) = open_workspace_at(first)?;
+    let settings = settings_store_from_flag(None).ok();
+    let (mut ws, ctx, _tab_id) = open_workspace_at_with_settings(first, settings.as_ref())?;
+    output.configure_workspace(&mut ws)?;
     let mut args = serde_json::json!({ "name": name });
     // One root keeps the legacy wire (the workspace opens there and the
     // search is its current pane); several go as `roots`, and core decides
@@ -4205,6 +4277,14 @@ pub fn run_find(
     if let Some(depth) = filters.max_depth {
         args["max_depth"] = serde_json::Value::Number(depth.into());
     }
+    if let Some(index) = filters.index {
+        let mode = match index {
+            CliFindIndexMode::Off => helm_api::FindIndexMode::Off,
+            CliFindIndexMode::Auto => helm_api::FindIndexMode::Auto,
+            CliFindIndexMode::Require => helm_api::FindIndexMode::Require,
+        };
+        args["index"] = serde_json::json!(mode);
+    }
     handle_command(
         &mut ws,
         &ctx.registry,
@@ -4214,7 +4294,7 @@ pub fn run_find(
             args,
         },
     )
-    .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
+    .map_err(|error| CliError::api_output(error, output.json))?;
     wait_find_ready(&ws)?;
     let skipped = match handle_query(
         Some(&mut ws),
@@ -4239,6 +4319,12 @@ pub fn run_find(
     )
     .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
     match result {
+        QueryResult::Find(find) if output.json => {
+            let mut result =
+                serde_json::to_value(find).map_err(|error| CliError::Msg(error.to_string()))?;
+            result["skipped"] = serde_json::json!(skipped);
+            Ok(format!("{result}\n"))
+        }
         // `outcome:` / `query:` / `roots:` / `coverage:` follow the original
         // summary lines, which keep their place for existing scripts.
         // `roots:` is the per-root status, aligned with the query's `roots`;
@@ -4246,7 +4332,7 @@ pub fn run_find(
         // skip counters, `content_reads`, `complete`); `skipped:` the first
         // page of skipped entries with their reasons.
         QueryResult::Find(find) => Ok(format!(
-            "{}total: {}\nscanned: {}\noutcome: {}\n{}{}{}{}",
+            "{}total: {}\nscanned: {}\noutcome: {}\n{}{}{}{}{}",
             format_window(&find.window),
             find.window.total,
             find.scanned,
@@ -4258,6 +4344,7 @@ pub fn run_find(
             json_record("roots", &find.coverage.roots)?,
             json_record("coverage", &find.coverage)?,
             json_record("skipped", &skipped)?,
+            find_index_cli::describe_sources(&find)?,
         )),
         other => unreachable!("Query::Find always answers with QueryResult::Find, got {other:?}"),
     }
@@ -7221,6 +7308,10 @@ pub struct WorkspaceFixtures {
     #[cfg(feature = "dev-fixtures")]
     #[arg(long, value_name = "YYYY-MM-DD", value_parser = dynamic_cli::parse_local_date)]
     pub fixed_local_date: Option<helm_core::LocalDate>,
+    /// JSON system name-index fixture for scripted Find searches.
+    #[cfg(feature = "dev-fixtures")]
+    #[arg(long = "name-index-fixture", value_name = "FILE")]
+    pub name_index: Option<PathBuf>,
     /// JSON SMB browse fixture (`{"host": ["Share", …]}`) injected as the
     /// workspace SMB service, so `locations.browse_shares` can be proven
     /// without a real server. Omitted → the native OS service. See
@@ -7352,6 +7443,10 @@ pub fn run_workspace_with_queue(
     #[cfg(feature = "dev-fixtures")]
     if let Some(date) = fixtures.fixed_local_date {
         ws.set_local_calendar(Arc::new(dynamic_cli::FixedCalendar(date)));
+    }
+    #[cfg(feature = "dev-fixtures")]
+    if let Some(path) = fixtures.name_index.as_deref() {
+        find_index_cli::inject_fixture(&mut ws, path)?;
     }
     // Fixture seams, injected before any directive runs so the very first
     // browse/discover a script dispatches already reaches them.
@@ -8528,27 +8623,13 @@ pub fn run_settings(
     saved_searches_store: Option<PathBuf>,
     action: Option<SettingsAction>,
 ) -> Result<(), CliError> {
-    run_settings_with_suggestions(store, saved_searches_store, None, action)
-}
-
-fn run_settings_with_suggestions(
-    store: Option<PathBuf>,
-    saved_searches_store: Option<PathBuf>,
-    suggestions_store: Option<PathBuf>,
-    action: Option<SettingsAction>,
-) -> Result<(), CliError> {
-    let out = match action {
-        None => run_settings_show(store)?,
-        Some(SettingsAction::Set { field, value }) => run_settings_set_with_suggestions(
-            &field,
-            &value,
-            store,
-            saved_searches_store,
-            suggestions_store,
-        )?,
-    };
-    print!("{out}");
-    Ok(())
+    settings_cli::run(
+        store,
+        saved_searches_store,
+        None,
+        action,
+        settings_cli::SettingsOutput::default(),
+    )
 }
 
 /// Show the current settings via `Query::Settings`.
@@ -8576,8 +8657,8 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
          viewer.default_mode={} viewer.wrap_f3={} viewer.wrap_quick_view={} \
          viewer.maximized_f3={} \
          panel.show_hidden={} panel.sort_key={} \
-         panel.sort_direction={} safety.confirm_permanent_delete={} \
-         find.record_recent_searches={} favorites.record_health={} navigation.record_recent_folders={} \
+         panel.sort_direction={} safety.confirm_permanent_delete={} safety.confirm_trash={} \
+         find.record_recent_searches={} find.use_system_index={} favorites.record_health={} navigation.record_recent_folders={} \
          navigation.folder_suggestions={} navigation.suggest_network_folders={} \
          navigation.suggest_removable_folders={} navigation.suggestion_exclusions={:?} \
          navigation.project_places={} vcs.git={} vcs.svn={}\n",
@@ -8613,7 +8694,12 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
         sort_key_str(snapshot.panel.sort_key),
         sort_direction_str(snapshot.panel.sort_direction),
         snapshot.safety.confirm_permanent_delete,
+        snapshot.safety.confirm_trash,
         snapshot.find.record_recent_searches,
+        match snapshot.find.use_system_index {
+            helm_api::FindIndexSetting::Off => "off",
+            helm_api::FindIndexSetting::Auto => "auto",
+        },
         snapshot.favorites.record_health,
         snapshot.navigation.record_recent_folders,
         snapshot.navigation.folder_suggestions,
@@ -8653,8 +8739,8 @@ const SETTINGS_FIELD_NAMES: &str =
      ui.icon_size, ui.cursor_style, ui.selection_style, ui.selection_opacity, ui.column_widths, \
      keymap.preset, keymap.quick_search, tools.editor, tools.shell, tools.terminal, tools.editor_rules, tools.open_created_file_in_editor, viewer.default_mode, viewer.wrap_f3, viewer.wrap_quick_view, \
      viewer.maximized_f3, \
-     panel.show_hidden, panel.sort_key, panel.sort_direction, safety.confirm_permanent_delete, \
-     find.record_recent_searches, favorites.record_health, navigation.record_recent_folders, \
+     panel.show_hidden, panel.sort_key, panel.sort_direction, safety.confirm_permanent_delete, safety.confirm_trash, \
+     find.record_recent_searches, find.use_system_index, favorites.record_health, navigation.record_recent_folders, \
      navigation.folder_suggestions, navigation.suggest_network_folders, \
      navigation.suggest_removable_folders, navigation.suggestion_exclusions, \
      navigation.project_places, vcs.git, vcs.svn";
@@ -8757,18 +8843,25 @@ fn run_settings_set_with_suggestions(
     saved_searches_store: Option<PathBuf>,
     suggestions_store: Option<PathBuf>,
 ) -> Result<String, CliError> {
+    settings_cli::set(
+        field,
+        value,
+        store,
+        saved_searches_store,
+        suggestions_store,
+        settings_cli::SettingsOutput::default(),
+    )
+}
+
+fn settings_update_command(field: &str, value: &str) -> Result<Command, CliError> {
     if matches!(field, "vcs.git" | "vcs.svn") {
         // Use the same guarded commands as the desktop and TUI switches.
         let enabled = parse_settings_bool(field, value)?;
-        let command = if field == "vcs.git" {
+        return Ok(if field == "vcs.git" {
             Command::SetGitEnabled { enabled }
         } else {
             Command::SetSvnEnabled { enabled }
-        };
-        let (mut ws, ctx, _root) = open_settings_workspace(store)?;
-        handle_command(&mut ws, &ctx.registry, command)
-            .map_err(|e| CliError::Msg(describe_api_error(&e)))?;
-        return Ok(format!("set: {field}={value}\n"));
+        });
     }
     let mut theme = None;
     let mut first_run_seen = None;
@@ -8791,13 +8884,14 @@ fn run_settings_set_with_suggestions(
     let mut sort_key = None;
     let mut sort_direction = None;
     let mut confirm_permanent_delete = None;
-    let confirm_trash = None;
+    let mut confirm_trash = None;
     let mut density = None;
     let mut icon_size = None;
     let mut cursor_style = None;
     let mut selection_style = None;
     let mut selection_opacity = None;
     let mut record_recent_searches = None;
+    let mut use_system_index = None;
     let mut record_health = None;
     let mut record_recent_folders = None;
     let mut folder_suggestions = None;
@@ -8887,9 +8981,11 @@ fn run_settings_set_with_suggestions(
         "safety.confirm_permanent_delete" => {
             confirm_permanent_delete = Some(parse_settings_bool(field, value)?)
         }
+        "safety.confirm_trash" => confirm_trash = Some(parse_settings_bool(field, value)?),
         "find.record_recent_searches" => {
             record_recent_searches = Some(parse_settings_bool(field, value)?)
         }
+        "find.use_system_index" => use_system_index = Some(Box::new(value.to_owned())),
         "favorites.record_health" => record_health = Some(parse_settings_bool(field, value)?),
         "navigation.record_recent_folders" => {
             record_recent_folders = Some(parse_settings_bool(field, value)?)
@@ -8914,90 +9010,46 @@ fn run_settings_set_with_suggestions(
         }
     };
 
-    let (mut ws, ctx, _root) = open_settings_workspace(store)?;
-    if record_health.is_some() {
-        let favorites =
-            match std::env::var_os("HELM_HOTLIST_FILE").filter(|value| !value.is_empty()) {
-                Some(path) => helm_core::FavoriteStore::at(PathBuf::from(path)),
-                None => helm_core::FavoriteStore::open_default()
-                    .map_err(|e| CliError::Msg(e.to_string()))?,
-            };
-        ws.attach_hotlist_store(favorites)
-            .map_err(|e| CliError::Msg(e.to_string()))?;
-    }
-    // Only the recent-searches history is ever written through this store
-    // here (turning recording off clears it); attaching reads nothing.
-    if let Some(saved_searches) = saved_searches_store {
-        ws.attach_saved_search_store(SavedSearchStore::at(saved_searches));
-    } else if let Ok(saved_searches) = SavedSearchStore::open_default() {
-        ws.attach_saved_search_store(saved_searches);
-    }
-    let transition = suggestions::SettingsChange::prepare(
-        &ws,
-        suggestions_store,
+    Ok(Command::UpdateSettings {
+        quick_search,
+        theme,
+        first_run_seen,
+        pane_split_percent,
+        column_widths,
+        fn_bar_hidden,
+        dock: Box::new(helm_api::CmdlineSettingsUpdate {
+            command_dock,
+            shell,
+            terminal,
+        }),
+        preset,
+        editor,
+        editor_rules,
+        open_created_file_in_editor,
+        default_mode,
+        wrap_f3,
+        wrap_quick_view,
+        maximized_f3,
+        show_hidden,
+        sort_key,
+        sort_direction,
+        confirm_permanent_delete,
+        confirm_trash,
+        density,
+        icon_size,
+        cursor_style,
+        selection_style,
+        selection_opacity,
+        record_recent_searches,
+        use_system_index,
+        record_health,
         record_recent_folders,
         folder_suggestions,
         suggest_network_folders,
         suggest_removable_folders,
-        suggestion_exclusions.as_deref(),
-    )?;
-    let result = handle_command(
-        &mut ws,
-        &ctx.registry,
-        Command::UpdateSettings {
-            quick_search,
-            theme,
-            first_run_seen,
-            pane_split_percent,
-            column_widths,
-            fn_bar_hidden,
-            dock: Box::new(helm_api::CmdlineSettingsUpdate {
-                command_dock,
-                shell,
-                terminal,
-            }),
-            preset,
-            editor,
-            editor_rules,
-            open_created_file_in_editor,
-            default_mode,
-            wrap_f3,
-            wrap_quick_view,
-            maximized_f3,
-            show_hidden,
-            sort_key,
-            sort_direction,
-            confirm_permanent_delete,
-            // No `safety.confirm_trash` field name is exposed by
-            // `settings set` yet (compile-fallout fix only, task 2.1 scope);
-            // this always stays `None`, matching `confirm_permanent_delete`
-            // before this same field list grew a match arm for it.
-            confirm_trash,
-            density,
-            icon_size,
-            cursor_style,
-            selection_style,
-            selection_opacity,
-            record_recent_searches,
-            record_health,
-            record_recent_folders,
-            folder_suggestions,
-            suggest_network_folders,
-            suggest_removable_folders,
-            suggestion_exclusions,
-            project_places,
-        },
-    )
-    .map_err(|e| CliError::Msg(describe_api_error(&e)));
-    let transition = transition.finish(result)?;
-    let mut out = format!("set: {field}={value}\n");
-    if let Some(transition) = transition {
-        out.push_str(&json_record("suggestions", &transition)?);
-    }
-    if record_recent_searches == Some(false) {
-        out.push_str("note: recent searches cleared\n");
-    }
-    Ok(out)
+        suggestion_exclusions: suggestion_exclusions.map(Vec::into_boxed_slice),
+        project_places,
+    })
 }
 
 /// A short-lived workspace on a temp root with the connections store attached
@@ -10227,6 +10279,7 @@ fn find_outcome_name(outcome: helm_api::FindOutcome) -> &'static str {
         helm_api::FindOutcome::Running => "running",
         helm_api::FindOutcome::Stopped => "stopped",
         helm_api::FindOutcome::Exhausted => "exhausted",
+        helm_api::FindOutcome::CompleteFromIndex => "complete_from_index",
         helm_api::FindOutcome::Failed => "failed",
     }
 }
@@ -13199,6 +13252,7 @@ mod tests {
                 selection_style: None,
                 selection_opacity: None,
                 record_recent_searches: None,
+                use_system_index: None,
                 record_health: None,
                 record_recent_folders: None,
                 folder_suggestions: None,
@@ -15712,3 +15766,6 @@ mod tests {
         assert!(report.deep.detail_retained);
     }
 }
+
+#[cfg(test)]
+mod find_index_cli_tests;

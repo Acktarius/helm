@@ -124,6 +124,8 @@ use crate::error::{CoreError, Result};
 /// [`crate::find::FindQuery::roots`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FindCriteria {
+    /// Search method override supplied with the criteria.
+    pub index: Option<helm_api::FindIndexMode>,
     /// Where to search.
     pub scope: FindScope,
     /// `custom` folders as submitted (empty for pane scopes).
@@ -342,6 +344,7 @@ impl FindStartArgs {
         };
 
         Ok(FindCriteria {
+            index: self.index,
             scope,
             roots,
             legacy_root,
@@ -557,6 +560,7 @@ impl FindCriteria {
     pub fn draft(&self) -> helm_api::FindCriteriaDraft {
         let has_content = self.content.is_some();
         helm_api::FindCriteriaDraft {
+            index: self.index,
             scope: self.scope,
             roots: if self.scope == FindScope::Custom {
                 self.roots.clone()
@@ -601,6 +605,7 @@ impl FindCriteria {
             .map(|(path, _)| path.display())
             .unwrap_or_default();
         FindQueryInfo {
+            index: helm_api::FindIndexMode::Off,
             root: FindQueryText::bounded(&first),
             name: FindQueryText::bounded(&self.name),
             content: self.content.as_deref().map(FindQueryText::bounded),
@@ -622,6 +627,8 @@ impl FindCriteria {
             roots: roots
                 .iter()
                 .map(|(path, remote)| FindQueryRoot {
+                    source: helm_api::FindSource::Walk,
+                    fallback_reason: None,
                     path: FindQueryText::bounded(&path.display()),
                     remote: remote.clone(),
                 })

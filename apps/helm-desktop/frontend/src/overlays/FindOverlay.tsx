@@ -111,7 +111,7 @@
  * otherwise (no hits, or on Advanced / Saved) the footer's Search / Stop
  * search — the action the dialog is currently about.
  */
-import { displayPath, displayPathText } from "../nativePath";
+import { displayPath, displayPathText, logicalPath } from "../nativePath";
 import { isTextEntryKey } from "../keys/textInput";
 import { DynamicTargetDetail } from "./DynamicTargetDetail";
 import {
@@ -138,6 +138,8 @@ import type {
   FindNameTarget,
   FindPreviewContent,
   FindPreviewLine,
+  FindIndexMode,
+  FindRoot,
   FindQueryInfo,
   FindResultHit,
   FindScope,
@@ -145,6 +147,7 @@ import type {
 import { PHOSPHOR_VIEWBOX, phosphorPaths } from "../icons/phosphor";
 import { formatBytes, formatModified } from "../panel/format";
 import { copyDisplayedPath } from "../queue/transferDetails";
+import { findSourceLabels, hasIndexResults, indexAvailabilityLabel, indexBackendName } from "./findIndex";
 import { closeShellDialog } from "./dialog";
 import {
   advancedOptionCount,
@@ -177,6 +180,7 @@ import {
   splitNameMatch,
   submittedLocations,
   submittedSummary,
+  validateRootPath,
   withCommonProjectExclusions,
   type FindController,
   type FindField,
@@ -355,6 +359,7 @@ const ACTION_FAILURE: Record<NonNullable<FindSnapshot["actionError"]>["action"],
 
 /** The control each validated field focuses when its error is revealed. */
 const FIELD_CONTROL: Record<FindField, string> = {
+  index: "find-search-method",
   name: "find-name-input",
   content: "find-content-input",
   maxDepth: "find-max-depth",
@@ -496,6 +501,7 @@ export function FindOverlay(props: FindOverlayProps) {
         nameInputRef?.focus();
       }
     };
+    void controller.loadIndexDefault().catch(() => undefined);
     // File type choices come from core's versioned extension-group table.
     void controller.loadExtensionGroups().catch((err) => {
       setTypesError(err instanceof Error ? err.message : String(err));
@@ -667,7 +673,7 @@ export function FindOverlay(props: FindOverlayProps) {
    * focus it; the results on screen stay.
    */
   async function startSearch() {
-    await run(() => controller.start());
+    await run(() => controller.start(noIndexBackend() ? "off" : undefined));
     const after = controller.snapshot();
     if (after.errorField != null) {
       const owner = findFieldPage(after.errorField);
@@ -774,6 +780,44 @@ export function FindOverlay(props: FindOverlayProps) {
         ? { path: props.activePanePath }
         : null;
   const otherFolder = (): FindPaneFolder | null => props.panes?.other ?? null;
+
+  const indexRoots = createMemo(() => {
+    const draft = snap().form;
+    let roots: Pick<FindRoot, "path" | "remote">[];
+    if (draft.scope === "selected_folders") roots = [];
+    else if (draft.scope === "both_panes") {
+      roots = [activeFolder(), otherFolder()].filter((root): root is FindPaneFolder => root != null);
+    } else {
+      roots = draft.scope === "custom" && draft.roots.length > 0 ? draft.roots : [{ path: draft.root }];
+    }
+    return JSON.stringify(roots.flatMap(({ path, remote }) => {
+      const preview = controller.rootPathPreview(path);
+      const logical = preview?.destination?.display ?? logicalPath(path.trim());
+      return validateRootPath(logical) == null ? [{ path: logical, ...(remote != null ? { remote } : {}) }] : [];
+    }));
+  });
+  const [indexStatus, setIndexStatus] = createSignal<Awaited<ReturnType<FindController["indexStatus"]>> | null>(null);
+  const [indexStatusFailed, setIndexStatusFailed] = createSignal(false);
+  createEffect(on(indexRoots, (roots, previous) => {
+    let current = true;
+    setIndexStatus(previous => previous == null ? null : { ...previous, roots: [] });
+    setIndexStatusFailed(false);
+    const read = () => {
+      void controller.indexStatus(JSON.parse(roots)).then(
+        status => { if (current) setIndexStatus(status); },
+        () => { if (current) setIndexStatusFailed(true); },
+      );
+    };
+    const timer = setTimeout(read, previous == null ? 0 : 180);
+    onCleanup(() => { current = false; clearTimeout(timer); });
+  }));
+  const backendName = () => indexBackendName(indexStatus()?.probe.backend);
+  const noIndexBackend = () => {
+    const availability = indexStatus()?.probe.availability;
+    return availability?.kind === "unavailable" && availability.reason === "no_backend";
+  };
+  const searchMethod = () => noIndexBackend() ? "off" : form().index ?? controller.indexDefault();
+  const sources = createMemo(() => findSourceLabels(snap().coverage, snap().query));
 
   /** Add a folder to the list; refusals appear on the Search in field. */
   function addFolder(entry: FindPaneFolder | null) {
@@ -1093,6 +1137,17 @@ export function FindOverlay(props: FindOverlayProps) {
     } catch (err) {
       console.error("find retry failed", err);
     }
+  }
+
+  async function searchFolders() {
+    const previous = snap().session;
+    await run(() => controller.searchFolders());
+    const after = controller.snapshot();
+    if (after.session !== previous && after.session != null) {
+      showSearchState("search", "results");
+      props.onPanesChanged?.();
+    }
+    keepFocusInside();
   }
 
   async function loadSkipped(offset: number) {
@@ -1758,6 +1813,39 @@ export function FindOverlay(props: FindOverlayProps) {
                       {message()}
                     </p>
                   )}
+                </Show>
+              </div>
+
+              <div class="find-overlay__field">
+                <label class="find-overlay__label" for="find-search-method">Search method</label>
+                <select
+                  id="find-search-method"
+                  class="find-overlay__select"
+                  data-testid="find-search-method"
+                  disabled={busy() || noIndexBackend()}
+                  aria-invalid={fieldError("index") != null}
+                  aria-describedby={fieldError("index") ? "find-index-availability find-index-error" : "find-index-availability"}
+                  onChange={event => edit({ index: event.currentTarget.value as FindIndexMode })}
+                >
+                  <option value="off" selected={searchMethod() === "off"}>Search folders</option>
+                  <option value="auto" selected={searchMethod() === "auto"}>Use {backendName()} when possible</option>
+                  <option value="require" selected={searchMethod() === "require"}>Only use {backendName()}</option>
+                </select>
+                <div class="find-overlay__hint find-overlay__index-availability" id="find-index-availability" data-testid="find-index-availability" role="status">
+                  <Show when={indexStatus()} fallback={indexStatusFailed() ? "Index availability could not be checked." : "Checking index availability…"}>
+                    {status => <>
+                      <span>{indexAvailabilityLabel(status().probe)}</span>
+                      <For each={status().roots ?? []}>{({ root, coverage }) =>
+                        <div>{rootLabel(root)} · {coverage.kind === "covered" ? "Covered" : coverage.kind === "not_covered" ? "Not covered" : "Coverage unknown"}</div>
+                      }</For>
+                      <Show when={form().scope === "selected_folders"}>
+                        <div>Coverage for selected folders is checked when you search.</div>
+                      </Show>
+                    </>}
+                  </Show>
+                </div>
+                <Show when={fieldError("index")}>
+                  {message => <p class="find-overlay__field-error" id="find-index-error" data-testid="find-index-error" role="alert">{message()}</p>}
                 </Show>
               </div>
 
@@ -3282,6 +3370,7 @@ export function FindOverlay(props: FindOverlayProps) {
           data-testid="find-footer"
           role="status"
           title={findFooterLabel(snap())}
+          tabIndex={sources().length > 0 ? 0 : undefined}
         >
           <span class="find-overlay__footer-label">
             {findFooterLabel({ ...snap(), currentDir: null })}
@@ -3295,6 +3384,9 @@ export function FindOverlay(props: FindOverlayProps) {
               </span>
             )}
           </Show>
+          <For each={sources()}>{source =>
+            <span class="find-overlay__footer-source" data-testid="find-result-source">{source}</span>
+          }</For>
           {/* Intentional exclusions: counted, never a coverage gap. */}
           <Show when={snap().failed ? null : exclusionSummary(snap().coverage)}>
             {(text) => (
@@ -3307,6 +3399,10 @@ export function FindOverlay(props: FindOverlayProps) {
           </Show>
         </p>
         <div class="find-overlay__footer-actions">
+          <Show when={hasIndexResults(snap().coverage) && snap().complete && canRetry()}>
+            <button type="button" class="find-overlay__quiet-btn" data-testid="find-search-folders"
+              disabled={busy()} onClick={() => void searchFolders()}>Search folders instead</button>
+          </Show>
           <button
             type="button"
             class="find-overlay__quiet-btn"
