@@ -1,0 +1,12 @@
+{
+  "change": "managed-cleanup-plan",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "Run the managed cleanup CLI product loop",
+      "cmd": "\"C:/Program Files/Git/bin/bash.exe\" -c \"set -e -o pipefail; df -Pk C:/ S:/ | awk 'NR == 2 && $4 >= 10485760 { c = 1 } NR == 3 && $4 >= 6291456 { s = 1 } END { exit !(c && s) }' || { echo 'Cargo needs at least 10 GiB free on C: and 6 GiB free on S:' >&2; exit 1; }; export CARGO_TARGET_DIR=C:/cargo-tgt/managed-cleanup-plan AWS_LC_SYS_PREBUILT_NASM=1 CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS='-C link-arg=/DEBUG:NONE'; cargo test -p helm-cli --test managed_cleanup_loop --jobs 2 -- --test-threads=2\"",
+      "expect": "test result: ok\\. 1 passed",
+      "timeoutMs": 600000
+    }
+  ]
+}

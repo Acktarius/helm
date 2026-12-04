@@ -19,4 +19,7 @@
 
 ## 4. Product loop
 
-- [ ] 4.1 Through `helm-cli`, build a root with an expired session, a pinned folder, a folder holding a running child process, a folder containing a junction or symlink, a dirty Git worktree and a copied lease; assert only the expired session gets `quarantine` and every other folder carries the expected reason; assert nothing on disk changed.
+- [x] 4.1 Through `helm-cli`, build a root with an expired session, a pinned folder, a folder holding a running child process, a folder containing a junction or symlink, a dirty Git worktree and a copied lease; assert only the expired session gets `quarantine` and every other folder carries the expected reason; assert nothing on disk changed.
+  - The `managed_cleanup_loop` test passed on Windows and through Forge e2e.
+    All six verdicts matched, the saved plan matched JSON output, and the root,
+    config and external link target hashes matched before and after planning.
