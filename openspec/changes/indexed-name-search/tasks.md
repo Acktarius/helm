@@ -28,9 +28,9 @@
 
 ## 6. Headless CLI and e2e (`helm-cli`)
 
-- [ ] 6.1 Add `find --index off|auto|require`, `find index-status --json`, per-root source in the summary and JSON, and `--name-index-fixture` (dev-fixtures). Verify: CLI unit tests and output snapshots.
-- [ ] 6.2 Add `--json` and `--dry-run` to `helm-cli settings show/set` for every key, unless another change has already landed them (D10), and cover `find.use_system_index`. Verify: CLI tests for dry run without writing, JSON shape and refused values.
-- [ ] 6.3 Product-loop e2e through the real binary with a fixture tree and name-index fixture. It covers an index-answered search with a stale entry dropped, `auto` falling back with `backend_unavailable`, a `require` failure keeping the prior session, feed-to-listbox of index hits, and `index-status --json`. Verify: `cargo test -p helm-cli --test <find e2e target>` (non-soak). Record the e2e outcome in the change.
+- [x] 6.1 Add `find --index off|auto|require`, `find index-status --json`, per-root source in the summary and JSON, and `--name-index-fixture` (dev-fixtures). Verify: CLI unit tests and output snapshots.
+- [x] 6.2 Add `--json` and `--dry-run` to `helm-cli settings show/set` for every key, unless another change has already landed them (D10), and cover `find.use_system_index`. Verify: CLI tests for dry run without writing, JSON shape and refused values.
+- [x] 6.3 Product-loop e2e through the real binary with a fixture tree and name-index fixture. It covers an index-answered search with a stale entry dropped, `auto` falling back with `backend_unavailable`, a `require` failure keeping the prior session, feed-to-listbox of index hits, and `index-status --json`. Verify: `cargo test -p helm-cli --test <find e2e target>` (non-soak). Record the e2e outcome in the change.
 
 ## 7. Desktop (`apps/helm-desktop`)
 

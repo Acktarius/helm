@@ -9,7 +9,7 @@
       "writes": "find session hit table rows + per-root FindSource in FindStatus/FindQueryInfo",
       "reads": "OS indexer (Everything IPC / mdfind / plocate) candidates, Local provider metadata_no_follow",
       "uiConsumer": "helm-cli find --index, desktop Find dialog footer/chrome, TUI search workspace status",
-      "evidence": "pending: task 6.3 helm-cli e2e (index-answered search with stale entry dropped) + task 4.3 FakeNameIndex walk-equivalence test"
+      "evidence": "helm-cli find_index_product_loop: indexed_find_drops_stale_hit_and_retains_source, auto_fallback_matches_the_folder_walk, require_refusal_preserves_index_session_and_feed. helm-core: find_index_worker_matches_walk."
     },
     {
       "capability": "find-files/frontend-api: index availability status query",
@@ -18,7 +18,7 @@
       "writes": "N/A (read-only status answer)",
       "reads": "NameIndex::probe / coverage",
       "uiConsumer": "desktop Search method control availability, TUI Search method field, helm-cli find index-status",
-      "evidence": "pending: task 6.3 e2e index-status --json step"
+      "evidence": "helm-cli find_index_product_loop: index_status_reports_availability_coverage_and_fix."
     },
     {
       "capability": "settings-store: find.use_system_index (off|auto)",
@@ -27,7 +27,7 @@
       "writes": "settings.toml [find] use_system_index",
       "reads": "find.start when no explicit index criterion",
       "uiConsumer": "desktop Settings, TUI Settings, helm-cli settings show --json",
-      "evidence": "pending: task 6.2 CLI tests + task 6.3 e2e"
+      "evidence": "helm-cli settings_json_dry_run: preview_reports_the_change_without_touching_the_store, rejected_index_defaults_return_a_typed_error_and_fix. helm-cli find_index_product_loop: require_refusal_preserves_index_session_and_feed verifies the saved default drives Find."
     }
   ]
 }

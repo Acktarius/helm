@@ -7,6 +7,10 @@ fn main() {
     match helm_cli::run_main() {
         Ok(0) => {}
         Ok(code) => std::process::exit(code),
+        Err(helm_cli::CliError::Json(payload)) => {
+            eprintln!("{payload}");
+            std::process::exit(1);
+        }
         Err(err) => {
             eprintln!(
                 "{}",

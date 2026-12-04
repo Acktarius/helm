@@ -119,14 +119,19 @@ impl Workspace {
             })?;
             let store = crate::dispatch::settings_store(self)?;
             let mut settings = store.load()?;
-            if enabled && !helm_vcs::installed() {
-                return Err(refused("Git is unavailable"));
-            }
+            Self::validate_git_enabled(enabled)?;
             settings.vcs.git = enabled;
             store.save(&settings)?;
         }
         if !enabled {
             self.git_enabled();
+        }
+        Ok(())
+    }
+
+    pub(super) fn validate_git_enabled(enabled: bool) -> Result<()> {
+        if enabled && !helm_vcs::installed() {
+            return Err(refused("Git is unavailable"));
         }
         Ok(())
     }

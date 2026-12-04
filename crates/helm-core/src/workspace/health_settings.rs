@@ -7,6 +7,29 @@ use std::sync::{
 };
 use std::time::Duration;
 
+impl crate::SettingsStore {
+    /// Validate a settings command and return the before and after values.
+    /// This does not save settings or run the command's store side effects.
+    pub fn preview_update(&self, command: Command) -> Result<(Settings, Settings)> {
+        let before = self.load()?;
+        let mut after = before.clone();
+        match command {
+            Command::UpdateSettings { .. } => merge(&mut after, command)?,
+            Command::SetGitEnabled { enabled } => {
+                Workspace::validate_git_enabled(enabled)?;
+                after.vcs.git = enabled;
+            }
+            _ => {
+                return Err(CoreError::InvalidArguments {
+                    id: "settings.set".to_owned(),
+                    message: "expected a settings update command".to_owned(),
+                });
+            }
+        }
+        Ok((before, after))
+    }
+}
+
 pub(super) fn merge(settings: &mut Settings, command: Command) -> Result<()> {
     let Command::UpdateSettings {
         record_health,

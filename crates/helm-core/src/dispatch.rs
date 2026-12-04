@@ -1691,7 +1691,7 @@ fn handle_query_core(
         Query::Settings => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
             let settings = settings_store(workspace)?.load().map_err(CoreError::from)?;
-            Ok(QueryResult::Settings(to_api_settings_snapshot(&settings)))
+            Ok(QueryResult::Settings(settings.snapshot()))
         }
         Query::EditorDiagnostics { command } => {
             let tools = workspace
@@ -2300,6 +2300,13 @@ fn to_api_multi_rename_preview_status(
         crate::PreviewStatus::Unchanged => helm_api::MultiRenamePreviewStatus::Unchanged,
         crate::PreviewStatus::Collision => helm_api::MultiRenamePreviewStatus::Collision,
         crate::PreviewStatus::Invalid => helm_api::MultiRenamePreviewStatus::Invalid,
+    }
+}
+
+impl crate::Settings {
+    /// Project these settings onto the frontend API representation.
+    pub fn snapshot(&self) -> helm_api::SettingsSnapshot {
+        to_api_settings_snapshot(self)
     }
 }
 
