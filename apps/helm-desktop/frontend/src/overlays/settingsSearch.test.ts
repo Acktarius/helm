@@ -64,6 +64,7 @@ const CONTRACT_CONTROLS: readonly {
   { id: "tools.viewer-mode", section: "tools", label: "Viewer default mode" },
   { id: "tools.wrap-f3", section: "tools", label: "F3 Wrap" },
   { id: "tools.wrap-quick-view", section: "tools", label: "Quick View Wrap" },
+  { id: "find.use_system_index", section: "general", label: "Default search method" },
   { id: "general.show-hidden", section: "general", label: "Show hidden entries in the panel" },
   { id: "general.record-recent-folders", section: "general", label: "Keep recent folders for this session" },
   { id: "general.project-places", section: "general", label: "Project places" },
@@ -146,6 +147,9 @@ describe("SETTINGS_SEARCH_INDEX", () => {
       expect(matches).toHaveLength(1);
       expect(matches[0]!.section).toBe(expected.section);
       expect(matches[0]!.label).toBe(expected.label);
+    }
+    for (const term of ["Everything", "locate", "Spotlight", "index", "find.use_system_index"]) {
+      expect(searchSettings(term).map((entry) => entry.id)).toContain("find.use_system_index");
     }
   });
 

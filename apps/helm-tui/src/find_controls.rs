@@ -1,9 +1,9 @@
 //! Editable criteria and page state. Matching, calendars and persistence stay in core.
 use helm_api::{
     ApiError, ApiErrorKind, FindAgeUnit, FindContentMode, FindCriteriaDraft, FindCriteriaProblem,
-    FindExtensionGroupTable, FindHidden, FindModified, FindNameMode, FindNameTarget, FindPreview,
-    FindQueryTarget, FindRoot, FindScope, FindSkippedPage, RecentSearchList, SavedSearchInfo,
-    SavedSearchRootState,
+    FindExtensionGroupTable, FindHidden, FindIndexMode, FindIndexProbe, FindIndexSetting,
+    FindModified, FindNameMode, FindNameTarget, FindPreview, FindQueryTarget, FindRoot, FindScope,
+    FindSkippedPage, RecentSearchList, SavedSearchInfo, SavedSearchRootState,
 };
 
 use crate::search::SearchDrafts;
@@ -61,6 +61,8 @@ pub(crate) struct FindControls {
     pub field: usize,
     pub horizontal: usize,
     pub criteria: FindCriteriaDraft,
+    pub index_default: FindIndexSetting,
+    pub index_probe: Option<FindIndexProbe>,
     pub initial_root: String,
     pub scope_chosen: bool,
     pub size_min: String,
@@ -125,6 +127,8 @@ impl Default for FindControls {
                 search_archives: false,
                 max_archive_depth: helm_api::FIND_ARCHIVE_DEPTH_DEFAULT,
             },
+            index_default: FindIndexSetting::default(),
+            index_probe: None,
             initial_root: String::new(),
             scope_chosen: false,
             size_min: String::new(),
@@ -162,6 +166,29 @@ impl Default for FindControls {
 }
 
 impl FindControls {
+    pub fn index_mode(&self) -> FindIndexMode {
+        self.criteria.index.unwrap_or(match self.index_default {
+            FindIndexSetting::Off => FindIndexMode::Off,
+            FindIndexSetting::Auto => FindIndexMode::Auto,
+        })
+    }
+
+    pub fn cycle_index_mode(&mut self, backward: bool) {
+        use FindIndexMode::*;
+        self.criteria.index = Some(match (self.index_mode(), backward) {
+            (Off, false) | (Require, true) => Auto,
+            (Auto, false) | (Off, true) => Require,
+            (Require, false) | (Auto, true) => Off,
+        });
+        if self
+            .error
+            .as_ref()
+            .is_some_and(|error| matches!(error.kind, ApiErrorKind::IndexUnavailable { .. }))
+        {
+            self.error = None;
+        }
+    }
+
     pub fn draft_option_count(&self) -> usize {
         let c = &self.criteria;
         [

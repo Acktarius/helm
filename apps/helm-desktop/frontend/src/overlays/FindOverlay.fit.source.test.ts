@@ -1,11 +1,11 @@
 /**
- * workspace-find-redesign task 3.5 — "at the standard desktop size the six
+ * workspace-find-redesign task 3.5 — "at the standard desktop size the seven
  * everyday fields fit without scrolling" (FIND.md "Criteria that earn their
  * place"), measured from the declared stylesheet the way the other
  * `*.source.test.ts` geometry checks are: no DOM harness can lay out CSS, so
  * the vertical budget is summed from the declarations and tokens that set
- * it, and the criteria column is read from the component itself so a
- * seventh field (or a taller control) is counted, not assumed away.
+ * it, and the criteria column is read from the component itself so an
+ * eighth field (or a taller control) is counted, not assumed away.
  *
  * Budget at a W×H client: dialog height (its `min(…, calc(100vh - …))`),
  * minus the header, main tabs and footer bar block sizes, minus the
@@ -138,10 +138,15 @@ function budget(viewport: { width: number; height: number }) {
   const labelGap = px(decl("find-overlay__field", "gap"), viewport);
   const fieldGap = px(decl("find-overlay__criteria", "gap"), viewport);
   const fields = criteriaFields();
+  // One availability line and one coverage line for the default folder.
+  byTestId("find-index-availability");
+  expect(decl("find-overlay__index-availability", "line-height")).toBe("var(--line-tight)");
+  const availability = labelGap + 2 * px(decl("find-overlay__hint", "font-size"), viewport) * Number(token("line-tight"));
   const needed =
     fields.reduce((sum, field) => sum + labelLine + labelGap + controlHeight(field, viewport), 0) +
     fieldGap * (fields.length - 1) +
     fieldGap +
+    availability +
     summaryHeight(viewport);
   return { dialog, available, needed, fields: fields.length };
 }
@@ -160,17 +165,17 @@ function summaryHeight(viewport: { width: number; height: number }): number {
   return lines * font * Number(token("line-tight")) + blockPadding(cls, viewport);
 }
 
-describe("the six everyday fields fit without scrolling", () => {
+describe("the seven everyday fields fit without scrolling", () => {
   it("at the standard 1280×800 desktop size", () => {
     const at = budget({ width: 1280, height: 800 });
-    expect(at.fields).toBe(6);
+    expect(at.fields).toBe(7);
     expect(at.dialog).toBeLessThanOrEqual(800);
     expect(at.needed, `needs ${at.needed}px of ${at.available}px`).toBeLessThanOrEqual(at.available);
   });
 
   it("at 1024×768 as well", () => {
     const at = budget({ width: 1024, height: 768 });
-    expect(at.fields).toBe(6);
+    expect(at.fields).toBe(7);
     expect(at.dialog).toBeLessThanOrEqual(768);
     expect(at.needed, `needs ${at.needed}px of ${at.available}px`).toBeLessThanOrEqual(at.available);
   });

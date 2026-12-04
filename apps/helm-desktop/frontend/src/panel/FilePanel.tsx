@@ -333,6 +333,7 @@ export interface FilePanelProps {
    * again, on the Search page, with the search it already holds.
    */
   onEditSearch?: () => void;
+  findSources?: readonly string[];
   /**
    * Core accepted this pane's Close results for `tab` (the gateway already
    * refreshed the workspace and this pane); the shell refreshes what else
@@ -1547,6 +1548,7 @@ export function FilePanel(props: FilePanelProps) {
                 closing={findResultsExit.closing()}
                 onClose={() => void closeResults()}
                 onEditSearch={() => props.onEditSearch?.()}
+                sources={props.findSources}
               >
                 <span
                   class="panel__find-badge"

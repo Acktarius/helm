@@ -34,6 +34,7 @@ const EVERYDAY = [
   ["find-scope", "Search scope"],
   ["find-max-depth", "Maximum depth"],
   ["find-root-input", "Search in"],
+  ["find-search-method", "Search method"],
   ["find-file-type", "File type"],
 ] as const;
 
@@ -56,7 +57,7 @@ async function change(id: string, value: string): Promise<void> {
 }
 
 describe("everyday criteria", () => {
-  it("are the six Search fields, in order, with depth directly after scope", async () => {
+  it("are the seven Search fields, in order, with depth directly after scope", async () => {
     mountFind({ hits: [], groups: GROUPS, activePanePath: "/search" });
     await settle();
     const criteria = byTestId("find-form");

@@ -34,12 +34,12 @@
 
 ## 7. Desktop (`apps/helm-desktop`)
 
-- [ ] 7.1 Regenerate API types. Add the Search method control with availability and fix text, the inline `IndexUnavailable` error, and footer and fed-pane chrome source/freshness/omission/fallback labels. Add Search folders instead, and the Settings entry (label, explanation, availability, reset, search synonyms). Verify: Vitest for mapping, labels and the re-run dispatch, plus `vite build`.
+- [x] 7.1 Regenerate API types. Add the Search method control with availability and fix text, the inline `IndexUnavailable` error, and footer and fed-pane chrome source/freshness/omission/fallback labels. Add Search folders instead, and the Settings entry (label, explanation, availability, reset, search synonyms). Verify: Vitest for mapping, labels and the re-run dispatch, plus `vite build`.
 - [ ] 7.2 Runtime check through the existing native harness: method control, unavailable state, index-labelled results (with a fixture-backed or real index), Search folders instead, and keyboard focus in Daylight/Night. Verify: harness evidence recorded; a mockup does not count.
 
 ## 8. TUI (`apps/helm-tui`)
 
-- [ ] 8.1 Add the Search method field with availability, status-line source/freshness/fallback/stale count, the re-run-as-folders action, the `IndexUnavailable` rejection handling and the Settings screen entry. Verify: `cargo test -p helm-tui` with `FakeNameIndex`-backed core tests.
+- [x] 8.1 Add the Search method field with availability, status-line source/freshness/fallback/stale count, the re-run-as-folders action, the `IndexUnavailable` rejection handling and the Settings screen entry. Verify: `cargo test -p helm-tui` with `FakeNameIndex`-backed core tests.
 
 ## 9. Documentation
 
