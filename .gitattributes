@@ -7,3 +7,6 @@
 # CRLF checkouts under Windows autocrlf break them.
 apps/helm-desktop/frontend/** text=auto eol=lf
 docs/** text=auto eol=lf
+
+# Shell scripts run under bash on every CI OS, Windows included; CRLF breaks them.
+*.sh text eol=lf

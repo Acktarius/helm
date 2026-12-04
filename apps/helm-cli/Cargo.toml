@@ -3,6 +3,7 @@ name = "helm-cli"
 version = "2.4.0"
 edition = "2021"
 description = "Helm headless CLI client"
+autotests = false  # tests/*.rs are modules of tests/integration.rs (see AGENTS.md, "Tests")
 
 [[bin]]
 name = "helm-cli"
@@ -56,3 +57,11 @@ helm-ops = { path = "../../crates/helm-ops", features = ["test-support"] }
 
 [lints]
 workspace = true
+
+[[test]]
+name = "integration"
+path = "tests/integration.rs"
+
+[[test]]
+name = "soak"
+path = "tests/soak.rs"

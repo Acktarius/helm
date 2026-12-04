@@ -1360,7 +1360,7 @@ targets, missing creation/refusal, alias destinations, remote no-connect picks
 and older-reader refusal:
 
 ```powershell
-cargo test -p helm-cli --features dev-fixtures --test dynamic_product_loop --jobs 2 -- --test-threads=2
+cargo test -p helm-cli --features dev-fixtures --test integration dynamic_product_loop:: --jobs 2 -- --test-threads=2
 ```
 
 Historical Linux evidence does not verify the final Windows source on Linux;

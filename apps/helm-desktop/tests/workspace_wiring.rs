@@ -21,7 +21,7 @@ use helm_api::{Command, PaneSide, Query, QueryResult, TabId, WindowResult, Works
 use helm_desktop::ShellState;
 use tempfile::TempDir;
 
-mod support;
+use crate::support;
 
 /// A workspace over a temp tree with a few directories to navigate into.
 fn shell() -> (support::IsolatedShell, TempDir) {

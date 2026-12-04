@@ -1,8 +1,7 @@
 //! Actual CLI missing/no-identity, OS Trash and disabled-health persistence.
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
-#[path = "support/favorite_identity.rs"]
-mod support;
+use crate::support;
 
 use helm_api::{FavoriteRecord, FavoriteRelocationObservation, FolderWorkStatus};
 use helm_core::favorite_state_store::FavoriteRecordedOutcome;

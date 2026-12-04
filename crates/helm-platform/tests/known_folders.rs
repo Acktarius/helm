@@ -30,7 +30,7 @@ fn known_folders_native_environment_is_read_only_on_resolve() {
     )
     .unwrap();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "known_folders_native_child"])
+        .args(["--exact", "known_folders::known_folders_native_child"])
         .env("HELM_KNOWN_FOLDER_CHILD", "1")
         .env("HOME", config.path())
         .env("XDG_CONFIG_HOME", config.path())

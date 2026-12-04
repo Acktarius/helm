@@ -113,7 +113,7 @@ fn discovery_reports_a_missing_executable() {
 
     checked(
         Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "discovery_reports_a_missing_executable"])
+            .args(["--exact", "svn::discovery_reports_a_missing_executable"])
             .env(CHILD, "1")
             .env_remove("PATH"),
     );

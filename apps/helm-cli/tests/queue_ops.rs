@@ -34,8 +34,7 @@ use helm_cli::{
 };
 use tempfile::TempDir;
 
-#[path = "support/queued_recovery.rs"]
-mod queued_recovery;
+use crate::queued_recovery;
 
 // ------------------------------------------------------------- fixtures ---
 

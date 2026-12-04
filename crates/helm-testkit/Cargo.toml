@@ -3,6 +3,7 @@ name = "helm-testkit"
 version = "0.1.0"
 edition = "2021"
 description = "Helm test harness: fake VFS, fault injection, fixtures"
+autotests = false  # tests/*.rs are modules of tests/integration.rs (see AGENTS.md, "Tests")
 
 [dependencies]
 helm-core = { path = "../helm-core" }
@@ -19,3 +20,7 @@ proptest = "1.6"
 
 [lints]
 workspace = true
+
+[[test]]
+name = "integration"
+path = "tests/integration.rs"

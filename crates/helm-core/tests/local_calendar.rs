@@ -138,7 +138,7 @@ fn injected_dates_are_checked_gregorian_dates() {
 #[test]
 fn unix_tz_local_day_differs_from_utc_in_an_isolated_child() {
     let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "unix_tz_child"])
+        .args(["--exact", "local_calendar::unix_tz_child"])
         .env("HELM_LOCAL_CALENDAR_CHILD", "1")
         .env("TZ", "XXX-10")
         .output()

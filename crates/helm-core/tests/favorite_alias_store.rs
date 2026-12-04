@@ -40,7 +40,12 @@ fn fixture(
 
 fn assert_fresh_process(store: &FavoriteStore, expected: &FavoriteSnapshot) {
     let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "store_reload_child", "--ignored", "--nocapture"])
+        .args([
+            "--exact",
+            "favorite_alias_store::store_reload_child",
+            "--ignored",
+            "--nocapture",
+        ])
         .env("HELM_ALIAS_TEST_STORE", store.path())
         .env(
             "HELM_ALIAS_TEST_EXPECTED",

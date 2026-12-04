@@ -188,6 +188,39 @@ requests Linux verification; report missing Linux evidence otherwise.
   budget and activation checks. Do not shut down other tasks' WSL/Docker workloads
   without user approval.
 
+### One integration-test binary per crate
+
+Every `.rs` file directly in a crate's `tests/` folder is a **module of one test
+binary**, `tests/integration.rs` (`autotests = false` in the crate's `Cargo.toml`).
+Cargo would otherwise link each file into its own ~25 MB executable; with ~490 test
+files that filled the disk and spent most build time linking.
+
+- **Add a test file:** create `tests/<name>.rs` and add `mod <name>;` to
+  `tests/integration.rs` (keep the list sorted). An unregistered file is not compiled;
+  the `every_test_file_is_registered` test fails until you add it. Do not add
+  `[[test]]` entries for ordinary tests.
+- **Run tests:** one file — `cargo test -p <crate> --test integration <name>::`; all of
+  a crate's integration tests — `cargo test -p <crate> --test integration`; one test —
+  `cargo test -p <crate> --test integration <name>::<test_fn>`. Add the usual
+  `--jobs 2` and `-- --test-threads=2`.
+- **Shared helpers** are declared once in `tests/integration.rs` (`mod support;` or
+  `#[path = "support/x.rs"] mod x;`) and used from test files with `use crate::support;`.
+  Never write `mod support;` inside a test file: it would look for
+  `tests/<file>/support.rs`.
+- **All of a crate's integration tests share one process** and run on parallel threads.
+  Do not change process-wide state (environment variables, current directory, global
+  hooks) from a test. If a test truly must, give that file its own `[[test]]` target
+  with a comment saying why, like `helm-desktop`'s `queue_dir`.
+- **Re-running the test binary as a child process** (`current_exe()` with `--exact`):
+  the test name includes the module path, e.g. `--exact crash::crash_child`.
+- **helm-cli soak tests** (`tests/soak_*.rs`) are a separate `soak` binary, registered in
+  `tests/soak.rs`: `cargo test -p helm-cli --test soak`. They are not part of
+  `--test integration`.
+- **insta snapshots** are named after the module path:
+  `tests/snapshots/integration__<file>__<snapshot>.snap`.
+- **CI steps that run one suite** use `scripts/ci/test-module.sh <crate> <module>`,
+  which fails when the filter matched no test (`cargo test <filter>` alone exits 0).
+
 When you **add** behavior or **materially change** existing logic (not typo-only,
 comment-only, or purely cosmetic edits), **add or update tests** in the same change.
 Refactors should keep tests green; update tests when behavior or contracts change.
@@ -240,9 +273,9 @@ is fine; silence is not).
 **Keeping runs honest:**
 
 - Prefer package-scoped `cargo test -p …` while iterating. For routine cross-cutting
-  Forge verification, cover the workspace without the long-running CLI soak targets
+  Forge verification, cover the workspace without the long-running CLI soak tests
   (for example, `cargo test --workspace --exclude helm-cli`, then `cargo test -p
-  helm-cli --lib` plus the affected non-soak CLI integration targets). Run soak tests
+  helm-cli --lib --bins --test integration`; never `--test soak`). Run soak tests
   only when the user explicitly asks for them; they are an on-demand
   reliability/performance exercise, not a per-session completion gate.
 - Don’t “fix” a red product-loop assertion by relaxing it to match broken behavior.

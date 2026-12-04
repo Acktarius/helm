@@ -1,8 +1,7 @@
 //! Real `helm-cli workspace` offer/confirmation, navigation and persistence.
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
-#[path = "support/favorite_identity.rs"]
-mod support;
+use crate::support;
 
 use helm_api::{
     FavoriteRecord, FavoriteRelocationObservation, FolderWorkStatus, HotlistRelocateResult,

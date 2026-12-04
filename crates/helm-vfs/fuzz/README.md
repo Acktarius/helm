@@ -28,5 +28,5 @@ Corpus-only replay (no mutation budget) uses `-runs=0` after the seed corpus loa
 ## CI
 
 PR CI on Linux replays the checked-in corpus via
-`cargo test -p helm-vfs --test archive_fuzz_corpus` (stable toolchain — no
+`cargo test -p helm-vfs --test integration archive_fuzz_corpus::` (stable toolchain — no
 libFuzzer). Full `cargo fuzz` runs remain optional / local / nightly.

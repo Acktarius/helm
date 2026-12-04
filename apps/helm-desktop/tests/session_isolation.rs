@@ -19,7 +19,7 @@
 
 use helm_api::{PaneSide, Query, QueryResult, WorkspaceSnapshot};
 
-mod support;
+use crate::support;
 
 fn fixture() -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("tempdir");

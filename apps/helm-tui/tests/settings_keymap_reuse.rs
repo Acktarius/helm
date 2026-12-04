@@ -23,7 +23,7 @@ use helm_core::Chord;
 use helm_tui::ShellState;
 use tempfile::TempDir;
 
-mod support;
+use crate::support;
 
 fn workspace_fixture() -> TempDir {
     let dir = tempfile::tempdir().expect("tempdir");

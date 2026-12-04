@@ -9,12 +9,16 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
-mod support;
+use crate::support;
 
 use helm_testkit::env::scoped_var;
 
 #[test]
 fn opening_a_shell_never_deletes_the_ambient_suggestions_store() {
+    // Hold the process-wide env lock across our own variables AND the open:
+    // without it another test's shell, mid-open, reads our ambient store path
+    // and deletes it (`scoped_var` is only safe under the lock).
+    let _env = support::env_lock();
     let ambient = tempfile::tempdir().expect("ambient dir");
     let store = ambient.path().join("folder-suggestions.toml");
     let backup = ambient.path().join("folder-suggestions.corrupt.toml");
