@@ -153,6 +153,33 @@ fn find_index_admission_auto_content_skips_the_index_for_every_root() {
     assert_eq!(backend.calls(), NameIndexCalls::default());
 }
 
+// Final review finding 2: an empty name must be ineligible before the probe,
+// like the other unsupported criteria.
+#[test]
+fn find_index_admission_empty_name_skips_the_index_without_probing() {
+    let (mut ws, _) = indexed_workspace(fixture());
+    let registry = build_registry().unwrap();
+    for name in ["", " ; "] {
+        let backend = Arc::new(covered());
+        ws.set_name_index(backend.clone());
+        registry
+            .dispatch(
+                &mut ws,
+                "find.start",
+                json!({"name":name, "index":"auto", "root":"/"}),
+            )
+            .unwrap();
+        wait_for_find(&ws);
+        let status = ws.find_session().unwrap().status();
+        assert_eq!(
+            status.coverage.roots[0].fallback_reason,
+            Some(FindIndexFallbackReason::CriteriaNotSupported),
+            "{name:?}"
+        );
+        assert_eq!(backend.calls(), NameIndexCalls::default(), "{name:?}");
+    }
+}
+
 #[test]
 fn find_index_admission_require_content_preserves_the_prior_results() {
     let (mut ws, _) = indexed_workspace(fixture());

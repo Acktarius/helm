@@ -285,6 +285,7 @@ fn index_name_mode(criteria: &FindCriteria) -> std::result::Result<NameMode, Rea
     if criteria.content.is_some()
         || criteria.search_archives
         || criteria.name_target != FindNameTarget::Name
+        || criteria.name.split(';').all(|part| part.trim().is_empty())
     {
         return Err(Reason::CriteriaNotSupported);
     }

@@ -60,6 +60,11 @@ pub(super) fn search(
         if context.shared.cancelled() {
             break;
         }
+        // The cap is spent but alternatives remain: they may hold more hits.
+        if remaining == 0 {
+            verifier.partial(Reason::IndexLimitReached, None);
+            break;
+        }
         let request = QueryRequest {
             root: &plan.native,
             query,

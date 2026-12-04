@@ -179,10 +179,13 @@ fn find_index_worker_limits_across_alternatives() {
     let second = translate(BackendId::Plocate, "report*", NameMode::Text)
         .unwrap()
         .remove(0);
-    let backend =
-        scripted(candidates).with_candidates(root.clone(), second, vec![root.join("later.txt")]);
+    let backend = Arc::new(scripted(candidates).with_candidates(
+        root.clone(),
+        second,
+        vec![root.join("later.txt")],
+    ));
     let (mut ws, _) = indexed_workspace(fixture());
-    ws.set_name_index(Arc::new(backend));
+    ws.set_name_index(backend.clone());
     build_registry()
         .unwrap()
         .dispatch(
@@ -192,6 +195,8 @@ fn find_index_worker_limits_across_alternatives() {
         )
         .unwrap();
     wait_for_find(&ws);
+    // Final review finding 1: a full cap stops before the next alternative.
+    assert_eq!(backend.calls().query, 1);
     let status = ws.find_session().unwrap().status();
     assert_eq!(status.total, 1);
     assert_eq!(status.scanned, 1);
