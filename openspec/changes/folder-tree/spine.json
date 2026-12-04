@@ -1,0 +1,33 @@
+{
+  "change": "folder-tree",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "folder-tree: core store, views, on-demand bounded node loading, provider states, following the pane, reconciliation",
+      "library": "crates/helm-core/src/folder_tree (store, views, load scheduler on ListingSession)",
+      "runtimeOwner": "Workspace tree views created when ui.folder_tree is shared/per_pane, an in-pane tree is toggled (tree.pane_toggle) or tree.focus shows a temporary tree; pane navigation drives reveal",
+      "writes": "workspace tree store nodes and view state; FolderTreeChanged events on the workspace bus",
+      "reads": "ListingSession enumerations through the workspace mount table; pane listing completions and watch patches; job completions",
+      "uiConsumer": "Query::FolderTree windows read by helm-cli workspace (query tree, wait-tree), helm-tui tree panel/in-pane tree, desktop tree component",
+      "evidence": "planned: helm-core folder_tree tests (FakeVfs counting, stepped clock); helm-cli tests/folder_tree_product_loop.rs"
+    },
+    {
+      "capability": "folder-tree: tree commands, opening nodes in either pane, keymap bindings",
+      "library": "crates/helm-core command registry (tree.* commands), keymap default.toml tree scope",
+      "runtimeOwner": "exec tree.* through the core command registry from every frontend; Ctrl+F8 / Ctrl+Shift+F8 / Alt+F10 resolved in core keymap",
+      "writes": "tree view state; pane navigation through shared folder activation; ui.folder_tree via the typed settings command",
+      "reads": "tree store nodes, pane/tab routes",
+      "uiConsumer": "helm-cli workspace exec tree.*, desktop and TUI key routing and Commands palette",
+      "evidence": "planned: helm-core command and keymap snapshot tests; helm-cli product loop opens a node in the other pane"
+    },
+    {
+      "capability": "settings-store: ui.folder_tree (off|shared|per_pane)",
+      "library": "crates/helm-core settings",
+      "runtimeOwner": "settings update command; tree.panel_cycle; helm-cli settings set ui.folder_tree [--json] [--dry-run]",
+      "writes": "settings.toml [ui] folder_tree",
+      "reads": "workspace startup and settings changes create or drop tree views",
+      "uiConsumer": "desktop Settings row, TUI Settings, helm-cli settings show --json",
+      "evidence": "planned: helm-core settings tests; helm-cli settings_json_dry_run"
+    }
+  ]
+}

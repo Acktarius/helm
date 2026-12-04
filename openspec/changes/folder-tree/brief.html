@@ -1,0 +1,88 @@
+<!-- forge-brief-specs-hash:763f5528223da70d -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Brief: folder tree</title>
+<style>
+  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; max-width: 48rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.55; color: #1b1b1b; background: #fff; }
+  h1 { font-size: 1.6rem; margin-bottom: .2rem; }
+  h2 { font-size: 1.15rem; margin-top: 2rem; border-bottom: 1px solid #ddd; padding-bottom: .2rem; }
+  code { background: #f3f3f3; padding: 0 .25rem; border-radius: 3px; }
+  table { border-collapse: collapse; width: 100%; }
+  td, th { border: 1px solid #ddd; padding: .35rem .5rem; text-align: left; vertical-align: top; }
+  .muted { color: #555; }
+</style>
+</head>
+<body>
+<h1>Folder tree</h1>
+<p class="muted">Change: folder-tree · Total Commander's Ctrl+F8, Ctrl+Shift+F8 and Alt+F10</p>
+
+<h2>TL;DR</h2>
+<p>Helm gets a folder tree: a column of folders you open one branch at a time, beside the panes or in place of one pane's file list. It is the most visible thing a Total Commander user misses on day one, and the only way to explore an unfamiliar drive, share or project without already knowing where to go. It is off by default and costs nothing while off.</p>
+
+<h2>What you'll get</h2>
+<ul>
+  <li><strong>A tree panel</strong> with three layouts: off, one tree for both panes, or one tree per pane. <code>Ctrl+Shift+F8</code> cycles them, and the choice is saved.</li>
+  <li><strong>An in-pane tree</strong>: <code>Ctrl+F8</code> shows the tree in place of the active pane's file list; opening a folder there shows it in the other pane, as in TC. Press it again and the pane comes back with its cursor and selection.</li>
+  <li><strong>Jump to the tree</strong>: <code>Alt+F10</code> moves the keyboard into the tree, showing a temporary one if the tree is off (TC's tree dialog).</li>
+  <li><strong>Keyboard first</strong>: arrows move, Right opens a branch, Left closes it, Enter opens the folder in the pane, Shift+Enter in the other pane, Ctrl+R reloads, Esc or Tab goes back to the pane.</li>
+  <li><strong>It follows you</strong>: the tree shows where the pane is, opening the branches down to the current folder. Moving through the tree does not change the pane until you press Enter or click.</li>
+  <li><strong>Works everywhere the pane works</strong>: local drives, network shares, SFTP and other remote locations, and archives you have already opened. Slow or broken locations show a clear state on that branch instead of blocking.</li>
+  <li>The same tree in the desktop app, the terminal app, and <code>helm-cli</code> for scripts and tests.</li>
+</ul>
+
+<h2>How it works</h2>
+<p>Helm keeps one shared record of the folders loaded so far; each visible tree is just a view of it (which branches are open, where its cursor is, which pane it follows). A folder's subfolders are read only when you open that branch, or when it lies on the path to the pane's current folder. Nothing is read ahead, so a tree on a huge or slow drive stays cheap. Reads happen in the background, a few at a time, and never slow the panes.</p>
+<pre class="mermaid">
+flowchart TD
+  P[Pane changes folder] --> R[Tree shows the path: reads only the missing parent folders]
+  U[You press Right on a branch] --> L[Read that one folder, keep its subfolders]
+  L --> S{Result}
+  S -- ok --> T[Branch shows subfolders]
+  S -- slow / failed / unavailable --> X[Branch shows that state; panes unaffected]
+  T --> E[Enter: open the folder in the pane]
+  F[Pane listings and Helm's own copy/move/delete] --> Y[Update loaded branches without extra reads]
+</pre>
+
+<h2>What changes for you</h2>
+<ul>
+  <li>Nothing until you turn the tree on: <code>Ctrl+Shift+F8</code>, <code>Ctrl+F8</code>, <code>Alt+F10</code>, or Settings → "Folder tree".</li>
+  <li>New setting <code>ui.folder_tree</code> (off / shared / per pane), also in <code>helm-cli settings</code> with <code>--json</code> and <code>--dry-run</code>.</li>
+  <li>New CLI: <code>helm-cli workspace</code> gains <code>query tree …</code> and <code>wait-tree</code>; every tree action is an <code>exec tree.*</code> command.</li>
+  <li>Before the desktop tree is built, you will be asked to approve a mockup of the tree column.</li>
+</ul>
+
+<h2>Risks and open questions</h2>
+<ul>
+  <li>Branches for folders no pane is showing can be out of date until reloaded (Ctrl+R). Helm's own file operations and pane listings keep the branches they touch current. File watchers on every open branch would run out of OS resources, so they are deliberately not used.</li>
+  <li>Opening a branch with hundreds of thousands of files reads all of them to find the folders. That costs the same as opening it in a pane, and only happens when you ask.</li>
+  <li>There is no "has subfolders" arrow before you open a branch; knowing that would mean reading every folder in advance.</li>
+  <li>Some terminals may not pass <code>Ctrl+Shift+F8</code> or <code>Alt+F10</code>; every tree action is also in the Commands palette.</li>
+  <li>Hard limits keep memory bounded: 10,000 subfolders shown per folder (the rest counted, with "open in pane"), 100,000 loaded folders in total, older closed branches dropped first.</li>
+  <li>Open: should <code>Tab</code> include the tree, should the tree follow its cursor automatically after a pause, and should tree width be remembered? This change keeps all three off.</li>
+</ul>
+
+<h2>Out of scope</h2>
+<ul>
+  <li>File operations on tree folders (copy, move, delete, rename, drag and drop). Open the folder in a pane to act on it.</li>
+  <li>An Explorer-style tree of all drives and connections at once; the tree shows the location the pane is on.</li>
+  <li>Opening archives or connecting to servers from the tree, remembering open branches across restarts, type-to-jump in the tree.</li>
+</ul>
+
+<h2>Work overview</h2>
+<table>
+  <tr><th>Group</th><th>What</th><th>Size</th></tr>
+  <tr><td>1. Core tree</td><td>Shared folder record, on-demand reading, limits, following the pane, keeping branches current</td><td>5 tasks</td></tr>
+  <tr><td>2. Commands, keys, setting</td><td>Tree commands, opening in either pane, TC key bindings, the layout setting</td><td>4 tasks</td></tr>
+  <tr><td>3. API</td><td>Tree query and change event for all frontends</td><td>1 task</td></tr>
+  <tr><td>4. CLI and proof</td><td><code>query tree</code>, <code>wait-tree</code>, an end-to-end run on real folders and an archive, a speed check</td><td>3 tasks</td></tr>
+  <tr><td>5. Terminal app</td><td>Tree panel and in-pane tree, with a fallback on narrow terminals</td><td>1 task</td></tr>
+  <tr><td>6. Desktop app</td><td>Your mockup approval, tree component, Settings row, a real-app check</td><td>4 tasks</td></tr>
+  <tr><td>7. Docs and final checks</td><td>User guide, TC migration notes, full test run, decision record</td><td>2 tasks</td></tr>
+</table>
+
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<script>mermaid.initialize({ startOnLoad: true });</script>
+</body>
+</html>

@@ -1,0 +1,10 @@
+{
+  "change": "folder-tree",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "Drive the folder tree through helm-cli workspace on a real temporary tree and an archive, plus the ui.folder_tree setting dry run",
+      "cmd": "\"C:/Program Files/Git/bin/bash.exe\" -c \"set -e -o pipefail; df -h /s; df -Pk /s | awk 'NR == 2 {exit !($4 >= 4194304)}'; CARGO_TARGET_DIR=S:/cargo-tgt/folder-tree CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS='-C link-arg=/DEBUG:NONE' AWS_LC_SYS_PREBUILT_NASM=1 cargo test -p helm-cli --test folder_tree_product_loop --test settings_json_dry_run --jobs 2 -- --test-threads=2\""
+    }
+  ]
+}
