@@ -42,6 +42,7 @@ pub use extension_groups::{extension_group_table, EXTENSION_GROUPS_SCHEMA_VERSIO
 pub use engine::{
     FindFilters, FindHit, FindOptions, FindQuery, FindSession, FindSummary, FindTarget,
 };
+pub(crate) use engine::{IndexRoot, RootChoice};
 
 #[cfg(test)]
 mod tests {

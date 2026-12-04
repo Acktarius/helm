@@ -3,6 +3,7 @@ name = "helm-cli"
 version = "2.4.0"
 edition = "2021"
 description = "Helm headless CLI client"
+autotests = false  # tests/*.rs are modules of tests/integration.rs (see AGENTS.md, "Tests")
 
 [[bin]]
 name = "helm-cli"
@@ -10,7 +11,7 @@ path = "src/main.rs"
 
 [features]
 default = ["dev-fixtures"]
-dev-fixtures = ["dep:helm-testkit", "dep:serde", "dep:sha2"]
+dev-fixtures = ["dep:helm-testkit", "dep:sha2"]
 # R5: enable rar enter via helm-vfs/helm-core `unrar` (default off).
 unrar = ["helm-core/unrar", "helm-vfs/unrar"]
 
@@ -22,17 +23,13 @@ helm-platform = { path = "../../crates/helm-platform" }
 helm-vfs = { path = "../../crates/helm-vfs" }
 helm-ops = { path = "../../crates/helm-ops" }
 helm-testkit = { path = "../../crates/helm-testkit", optional = true }
-# `soak`'s only (`src/soak.rs`/`src/soak/report.rs` `#[derive(Serialize,
-# Deserialize)]`) — optional and dev-fixtures-gated like `helm-testkit`
-# above, per this crate's `--no-default-features` dependency-graph policy
-# (see `tests/ls_fixture.rs`'s `cargo_toml_gates_dev_only_deps_behind_
-# dev_fixtures`). `serde_json` below is unrelated: it is already used
-# unconditionally in production code (e.g. `merge_locations_connect_args`)
-# and needs no `serde` derive to do so.
-serde = { workspace = true, optional = true }
+# Not optional: production code takes and derives `Serialize` (wire records in
+# `lib.rs`, `hotlist.rs`, `project_places.rs`, `directory_sync.rs`), so a
+# `--no-default-features` build needs it too.
+serde = { workspace = true }
 serde_json = { workspace = true }
 # `soak::copy_tree`'s only (content-hash verification of the sampled
-# entries) — optional and dev-fixtures-gated like `helm-testkit`/`serde`
+# entries) — optional and dev-fixtures-gated like `helm-testkit`
 # above.
 sha2 = { version = "0.10", optional = true }
 # Not optional, and not a dev-dependency: a one-shot job subcommand run with no
@@ -56,3 +53,11 @@ helm-ops = { path = "../../crates/helm-ops", features = ["test-support"] }
 
 [lints]
 workspace = true
+
+[[test]]
+name = "integration"
+path = "tests/integration.rs"
+
+[[test]]
+name = "soak"
+path = "tests/soak.rs"

@@ -44,6 +44,7 @@
 //! record_health = true          # off clears health, retains identity
 //! [find]
 //! record_recent_searches = false  # opt-in recent find criteria history
+//! use_system_index = "off"       # off | auto
 //! ```
 //!
 //! Default path: [`default_path`] (`data_dir()/settings.toml` — the same
@@ -721,6 +722,43 @@ impl NavigationSettings {
     }
 }
 
+/// Default method for Find name searches on local drives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum UseSystemIndex {
+    /// Search folders by default.
+    #[default]
+    Off,
+    /// Use the system index for eligible searches where it covers the root.
+    Auto,
+}
+
+impl UseSystemIndex {
+    /// TOML form of this choice.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Auto => "auto",
+        }
+    }
+
+    /// Validate the stored default. Requiring an index is a per-search choice.
+    pub fn parse(raw: &str) -> Result<Self, SettingsError> {
+        match raw {
+            "off" => Ok(Self::Off),
+            "auto" => Ok(Self::Auto),
+            other => Err(Self::invalid_choice(other.to_owned())),
+        }
+    }
+
+    fn invalid_choice(value: String) -> SettingsError {
+        SettingsError::InvalidChoice {
+            key: "find.use_system_index".to_owned(),
+            value,
+            expected: "off | auto".to_owned(),
+        }
+    }
+}
+
 /// `[find]` section.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct FindSettings {
@@ -730,6 +768,8 @@ pub struct FindSettings {
     /// opt-in. Turning it off through `Command::UpdateSettings` clears the
     /// history.
     pub record_recent_searches: bool,
+    /// Whether eligible name searches use the system index by default.
+    pub use_system_index: UseSystemIndex,
 }
 
 /// Typed user settings (schema v1). `version` is a schema constant
@@ -903,6 +943,7 @@ impl SettingsStore {
             },
             find: RawFindSettingsOut {
                 record_recent_searches: settings.find.record_recent_searches,
+                use_system_index: settings.find.use_system_index.as_str(),
             },
             navigation: RawNavigationSettingsOut {
                 record_recent_folders: settings.navigation.record_recent_folders,
@@ -1075,6 +1116,7 @@ struct RawSafetySettings {
 struct RawFindSettings {
     #[serde(default)]
     record_recent_searches: Option<bool>,
+    use_system_index: Option<toml::Value>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -1183,6 +1225,7 @@ struct RawSafetySettingsOut {
 #[derive(Debug, Serialize)]
 struct RawFindSettingsOut {
     record_recent_searches: bool,
+    use_system_index: &'static str,
 }
 
 pub(crate) fn validate_pane_split_percent(value: i64) -> Result<u8, SettingsError> {
@@ -1382,6 +1425,11 @@ fn parse_settings_toml(path: &Path, source: &str) -> Result<Settings, SettingsEr
         },
         find: FindSettings {
             record_recent_searches: doc.find.record_recent_searches.unwrap_or(false),
+            use_system_index: match doc.find.use_system_index {
+                Some(toml::Value::String(raw)) => UseSystemIndex::parse(&raw)?,
+                Some(raw) => return Err(UseSystemIndex::invalid_choice(raw.to_string())),
+                None => UseSystemIndex::default(),
+            },
         },
         vcs: doc.vcs,
         navigation: NavigationSettings {

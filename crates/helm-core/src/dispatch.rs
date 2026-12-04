@@ -803,6 +803,7 @@ fn handle_command_core(
             selection_style,
             selection_opacity,
             record_recent_searches,
+            use_system_index,
             record_recent_folders,
             folder_suggestions,
             suggest_network_folders,
@@ -836,6 +837,7 @@ fn handle_command_core(
                 selection_opacity,
                 confirm_trash,
                 record_recent_searches,
+                use_system_index,
                 record_recent_folders,
                 folder_suggestions,
                 suggest_network_folders,
@@ -1728,7 +1730,7 @@ fn handle_query_core(
         Query::Settings => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
             let settings = settings_store(workspace)?.load().map_err(CoreError::from)?;
-            Ok(QueryResult::Settings(to_api_settings_snapshot(&settings)))
+            Ok(QueryResult::Settings(settings.snapshot()))
         }
         Query::EditorDiagnostics { command } => {
             let tools = workspace
@@ -1870,7 +1872,7 @@ fn handle_query_core(
                 scanned: session.scanned(),
                 current_dir: session.current_dir(),
                 outcome: session.outcome(),
-                query: session.submitted().cloned(),
+                query: session.submitted_snapshot(),
                 coverage: session.coverage(),
             }))
         }
@@ -1926,6 +1928,12 @@ fn handle_query_core(
         Query::FindExtensionGroups => Ok(QueryResult::FindExtensionGroups(
             crate::find::extension_group_table()?.clone(),
         )),
+        Query::FindIndexStatus { roots, refresh } => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            Ok(QueryResult::FindIndexStatus(
+                workspace.find_index_status(roots, refresh)?,
+            ))
+        }
         // Saved searches read the attached store only — never the find
         // session (workspace-find-redesign 7.1).
         Query::SavedSearches => {
@@ -2334,6 +2342,13 @@ fn to_api_multi_rename_preview_status(
     }
 }
 
+impl crate::Settings {
+    /// Project these settings onto the frontend API representation.
+    pub fn snapshot(&self) -> helm_api::SettingsSnapshot {
+        to_api_settings_snapshot(self)
+    }
+}
+
 /// Map core's [`crate::Settings`] onto the wire's
 /// [`helm_api::SettingsSnapshot`] — the answer to `Query::Settings`.
 ///
@@ -2396,6 +2411,10 @@ fn to_api_settings_snapshot(settings: &crate::Settings) -> helm_api::SettingsSna
         },
         find: helm_api::FindSettingsSnapshot {
             record_recent_searches: settings.find.record_recent_searches,
+            use_system_index: match settings.find.use_system_index {
+                crate::UseSystemIndex::Off => helm_api::FindIndexSetting::Off,
+                crate::UseSystemIndex::Auto => helm_api::FindIndexSetting::Auto,
+            },
         },
     }
 }
@@ -8067,6 +8086,7 @@ mod dispatch_tests {
             selection_style: None,
             selection_opacity: None,
             record_recent_searches: None,
+            use_system_index: None,
             record_health: None,
             record_recent_folders: None,
             folder_suggestions: None,
@@ -8387,6 +8407,7 @@ mod dispatch_tests {
                 selection_style: None,
                 selection_opacity: None,
                 record_recent_searches: None,
+                use_system_index: None,
                 record_health: None,
                 record_recent_folders: None,
                 folder_suggestions: None,
@@ -8495,6 +8516,7 @@ mod dispatch_tests {
                 selection_style: None,
                 selection_opacity: None,
                 record_recent_searches: None,
+                use_system_index: None,
                 record_health: None,
                 record_recent_folders: None,
                 folder_suggestions: None,
@@ -8596,6 +8618,7 @@ mod dispatch_tests {
                 selection_style: None,
                 selection_opacity: None,
                 record_recent_searches: None,
+                use_system_index: None,
                 record_health: None,
                 record_recent_folders: None,
                 folder_suggestions: None,
@@ -8648,6 +8671,7 @@ mod dispatch_tests {
                 selection_style: None,
                 selection_opacity: None,
                 record_recent_searches: None,
+                use_system_index: None,
                 record_health: None,
                 record_recent_folders: None,
                 folder_suggestions: None,
@@ -8722,6 +8746,7 @@ mod dispatch_tests {
                 selection_style: None,
                 selection_opacity: None,
                 record_recent_searches: None,
+                use_system_index: None,
                 record_health: None,
                 record_recent_folders: None,
                 folder_suggestions: None,
@@ -8777,6 +8802,7 @@ mod dispatch_tests {
                 selection_style: None,
                 selection_opacity: None,
                 record_recent_searches: None,
+                use_system_index: None,
                 record_health: None,
                 record_recent_folders: None,
                 folder_suggestions: None,
@@ -8853,6 +8879,7 @@ mod dispatch_tests {
                 selection_style: None,
                 selection_opacity: None,
                 record_recent_searches: None,
+                use_system_index: None,
                 record_health: None,
                 record_recent_folders: None,
                 folder_suggestions: None,
@@ -8914,6 +8941,7 @@ mod dispatch_tests {
                     selection_style: None,
                     selection_opacity: None,
                     record_recent_searches: None,
+                    use_system_index: None,
                     record_health: None,
                     record_recent_folders: None,
                     folder_suggestions: None,
@@ -8952,6 +8980,7 @@ mod dispatch_tests {
                     selection_style: None,
                     selection_opacity: None,
                     record_recent_searches: None,
+                    use_system_index: None,
                     record_health: None,
                     record_recent_folders: None,
                     folder_suggestions: None,
@@ -8990,6 +9019,7 @@ mod dispatch_tests {
                     selection_style: None,
                     selection_opacity: None,
                     record_recent_searches: None,
+                    use_system_index: None,
                     record_health: None,
                     record_recent_folders: None,
                     folder_suggestions: None,
@@ -9028,6 +9058,7 @@ mod dispatch_tests {
                     selection_style: None,
                     selection_opacity: None,
                     record_recent_searches: None,
+                    use_system_index: None,
                     record_health: None,
                     record_recent_folders: None,
                     folder_suggestions: None,

@@ -22,7 +22,7 @@ use std::time::Instant;
 use helm_api::{ChordResolution, Query, QueryResult};
 use helm_desktop::ShellState;
 
-mod support;
+use crate::support;
 
 fn shell() -> (support::IsolatedShell, tempfile::TempDir) {
     let dir = tempfile::tempdir().expect("tempdir");

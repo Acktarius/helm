@@ -69,12 +69,26 @@ Every store command accepts `--store PATH` (or `--settings-store`, `--keymap-sto
 The full list of fields, values and defaults is in [running-helm.md](running-helm.md)
 § Settings fields.
 
-## Known gaps
+## Reading and previewing settings
 
-- `helm-cli settings` prints text, not JSON, and has no dry run yet; read values back
-  after each change.
-- `safety.confirm_trash` cannot be set from the CLI yet; ask the person to use
-  Settings → General.
+- `helm-cli settings show --json` prints the settings snapshot (plus `vcs`).
+- Preview a change first: `helm-cli settings set <field> <value> --dry-run --json`
+  prints `{"field", "before", "value", "dry_run": true}` and writes nothing.
+- A real `settings set <field> <value> --json` prints `{"field", "value", "dry_run": false}`,
+  plus `"recent_searches_cleared": true` when turning off `find.record_recent_searches`
+  and `"suggestions"` when the change removed folder-suggestion files.
+- A refused value exits with code 1 and prints the typed API error on stderr; its
+  `action` holds the fix to show the person.
+- `safety.confirm_trash` takes `true` or `false`, like `safety.confirm_permanent_delete`:
+  explain the risk before turning it off.
+- `find.use_system_index` takes `off` (default) or `auto`. `auto` uses the
+  system index for supported name searches in covered local folders and searches
+  other folders directly. Results can lag behind the disk. Helm checks every
+  hit and reports the source. Run `helm-cli find index-status --root . --json`
+  to check availability and coverage for the current folder. Run
+  `helm-cli settings set find.use_system_index auto --dry-run --json`
+  to preview the setting without writing it. For one search that must use the
+  index, pass `--index require` to `helm-cli find`.
 
 ## Managed folders
 
@@ -88,6 +102,13 @@ then confirm and apply them. Run `managed config validate --json` and
 `managed report --json` to verify the result. Pass `--config-dir PATH` to use
 an isolated configuration.
 
+Run `helm-cli managed plan --json` without asking to preview cleanup. The
+command is read-only unless you pass `--out FILE` to save a copy. Nothing is
+moved or deleted. **Set aside** (`quarantine`) means the folder passed the
+planning checks. **Keep** (`keep`) means it should stay in place.
+**Report only** (`report-only`) means Helm lacks a valid folder note tied to
+that path. Review the reasons before suggesting any cleanup.
+
 | The person says | Do |
 | --- | --- |
 | “Watch this location” | `managed config add-root ID --path PATH --mode observe` |
@@ -97,12 +118,17 @@ an isolated configuration.
 | “Keep benchmark folders for three days” | `managed config add-kind bench --retain-days 3` |
 | “Reset the Scratch lifetime” | `managed config remove-kind scratch` removes its override |
 | “Keep this folder forever” | `managed pin PATH`, reversed with `managed unpin PATH` |
+| “Always keep folders with these names” | `managed config add-never-touch PATTERN`, reversed with `managed config remove-never-touch PATTERN`. Both accept `--local`, `--dry-run`, and `--json`. |
 | “Put new session folders here” | `managed config set sessions.root ID` with an allocate location |
 | “Use these locations for tool output” | `managed config set sessions.caches ID` or `managed config set sessions.scratch ID` |
 | “Use this tool's managed paths” | `managed profiles enable ID`, reversed with `managed profiles disable ID` |
 
 Use `managed config set policy.max_retain_days DAYS` to change the upper limit.
 Each type's keep period must fit within that limit. See [running Helm](running-helm.md#managed-folders).
+
+Always-keep patterns match whole folder names, ignoring case. Use `*` for any
+number of characters or `?` for one character. Patterns in both settings files
+apply together. Use `--local` to edit the patterns for this machine.
 
 When a report names an invalid or unreadable folder note, preview a fresh note
 with `managed adopt PATH --kind TYPE --replace --dry-run --json`. Show the person

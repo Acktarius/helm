@@ -166,9 +166,7 @@ impl Workspace {
             })?;
             let store = crate::dispatch::settings_store(self)?;
             let mut settings = store.load()?;
-            if enabled && !helm_vcs::installed() {
-                return Err(refused("Git is unavailable"));
-            }
+            Self::validate_git_enabled(enabled)?;
             settings.vcs.git = enabled;
             store.save(&settings)?;
         }
@@ -183,14 +181,26 @@ impl Workspace {
             })?;
         let store = crate::dispatch::settings_store(self)?;
         let mut settings = store.load()?;
-        if !settings.vcs.git {
+        Self::validate_git_dim_ignored(settings.vcs.git)?;
+        settings.vcs.git_dim_ignored = enabled;
+        store.save(&settings)?;
+        Ok(())
+    }
+
+    pub(super) fn validate_git_dim_ignored(git_enabled: bool) -> Result<()> {
+        if !git_enabled {
             return Err(CoreError::InvalidArguments {
                 id: "vcs.git_dim_ignored".into(),
                 message: "Needs Git integration. Turn it on and try again.".into(),
             });
         }
-        settings.vcs.git_dim_ignored = enabled;
-        store.save(&settings)?;
+        Ok(())
+    }
+
+    pub(super) fn validate_git_enabled(enabled: bool) -> Result<()> {
+        if enabled && !helm_vcs::installed() {
+            return Err(refused("Git is unavailable"));
+        }
         Ok(())
     }
 

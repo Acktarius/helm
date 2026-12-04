@@ -869,6 +869,11 @@ impl Workspace {
                 .ok_or_else(|| refused("This filename cannot be represented exactly as UTF-8"))?;
             let repr = exact_path(&path)?;
             let native = match self.mounts.project_os_path(&path) {
+                // Plain `C:\…` for outside tools; dunce keeps `\\?\` only
+                // where the plain form would not reach the same file.
+                #[cfg(windows)]
+                Ok(native) if native.is_absolute() => Some(dunce::simplified(&native).to_path_buf()),
+                #[cfg(not(windows))]
                 Ok(native) if native.is_absolute() => Some(native),
                 Ok(_) | Err(_) if !require_native => None,
                 Ok(_) | Err(_) => return Err(refused("This provider has no native file path; copy the files to a local directory first")),

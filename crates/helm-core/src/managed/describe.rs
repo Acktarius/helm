@@ -30,6 +30,14 @@ pub fn settings() -> Vec<SettingDescription> {
             None,
         ),
         (
+            "policy.never_touch",
+            "Always keep matching folders",
+            "Protects folders with matching names when Helm plans cleanup.",
+            "Whole folder names or patterns using * and ?, ignoring case",
+            "No patterns",
+            Some("Patterns in either settings file protect matching folders."),
+        ),
+        (
             "profiles",
             "Enabled tools",
             "Applies the selected tools' folder settings to new sessions in the listed order.",

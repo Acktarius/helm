@@ -1,4 +1,5 @@
 //! Produce genuinely interrupted native work, before any item or question runs.
+#![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 use helm_api::{JobId, JobState};
 use helm_ops::{Engine, JobRequest, JobSpec, Journal, ProviderIdentity};
 use helm_vfs::{MountedProvider, VPath, VfsProvider};

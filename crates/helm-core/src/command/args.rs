@@ -1309,6 +1309,9 @@ pub struct ConnectionsForgetArgs {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FindStartArgs {
+    /// Search method override. Omitted uses the setting at submission.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index: Option<helm_api::FindIndexMode>,
     /// Transient preview fences, indexed by the submitted custom roots.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub alias_expectations: Vec<helm_api::FindAliasExpectation>,
@@ -1467,6 +1470,8 @@ impl<'de> Deserialize<'de> for FindStartArgs {
             search_archives: bool,
             #[serde(default)]
             max_archive_depth: Option<u8>,
+            #[serde(default)]
+            index: Option<helm_api::FindIndexMode>,
         }
         let raw = Option::<Raw>::deserialize(deserializer)?;
         Ok(match raw {
@@ -1499,6 +1504,7 @@ impl<'de> Deserialize<'de> for FindStartArgs {
                 exclude_folders: r.exclude_folders,
                 search_archives: r.search_archives,
                 max_archive_depth: r.max_archive_depth,
+                index: r.index,
             },
         })
     }

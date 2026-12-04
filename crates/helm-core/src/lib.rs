@@ -169,8 +169,8 @@ pub use settings::{
     default_path as settings_default_path, resolve_folder_suggestions, CursorStyleChoice,
     EditorRule, FavoritesSettings, FindSettings, KeymapPreset, KeymapSettings, NavigationSettings,
     PanelSettings, SafetySettings, SelectionStyleChoice, Settings, SettingsError, SettingsStore,
-    ThemeChoice, ToolsSettings, UiSettings, ViewerDefaultMode, ViewerSettings, SCHEMA_VERSION,
-    SELECTION_OPACITY_DEFAULT, SELECTION_OPACITY_MAX, SELECTION_OPACITY_MIN,
+    ThemeChoice, ToolsSettings, UiSettings, UseSystemIndex, ViewerDefaultMode, ViewerSettings,
+    SCHEMA_VERSION, SELECTION_OPACITY_DEFAULT, SELECTION_OPACITY_MAX, SELECTION_OPACITY_MIN,
 };
 pub use viewer::{
     run_pdf_worker_if_requested, PdfCancellation, PdfPreviewPort, ProcessPdfPreviewPort,

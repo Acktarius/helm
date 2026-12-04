@@ -12,6 +12,8 @@ import {
   type SettingsSectionId,
 } from "./settings";
 
+import { INDEX_SETTING_HELP, INDEX_SETTING_LABEL } from "./findIndex";
+
 export interface SettingsSearchEntry {
   /** Stable control target id. The destination control carries data-setting-id={id}. */
   id: string;
@@ -130,6 +132,13 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     label: "Quick View Wrap",
     description: "Wrap long lines in the side preview.",
     keywords: ["wrapping", "preview"],
+  },
+  {
+    id: "find.use_system_index",
+    section: "general",
+    label: INDEX_SETTING_LABEL,
+    description: INDEX_SETTING_HELP,
+    keywords: ["Everything", "locate", "Spotlight", "index", "folder search", "Find", "find.use_system_index"],
   },
   {
     id: "general.show-hidden",

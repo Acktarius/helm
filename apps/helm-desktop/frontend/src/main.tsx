@@ -162,6 +162,7 @@ import { GitChangesOverlay } from "./overlays/GitChangesOverlay";
 import { SvnChangesOverlay } from "./overlays/SvnChangesOverlay";
 import { SettingsOverlay } from "./overlays/SettingsOverlay";
 import { loadSettingsSnapshot, updateSettings } from "./overlays/setting-controls";
+import { findSourceLabels } from "./overlays/findIndex";
 import type { SettingsSectionId } from "./overlays/settings";
 import { FindBackgroundStatus } from "./overlays/FindBackgroundStatus";
 import { createWorkspaceFindController, FindOverlay } from "./overlays/FindOverlay";
@@ -533,6 +534,7 @@ function Pane(props: {
   refreshWorkspace: () => Promise<WorkspaceSnapshot>;
   /** Edit search in a fed pane's strip: reopen the Find dialog on its Search page. */
   onEditSearch: () => void;
+  findSources: readonly string[];
   /** Core accepted a fed pane's Close results for this tab. */
   onFindResultsClosed: (tab: number) => void;
   /** Tab label — activates the named tab by opaque id. */
@@ -842,6 +844,7 @@ function Pane(props: {
                 dropTarget={props.dropTarget}
                 onCursorRow={props.onCursorRow}
                 onEditSearch={props.onEditSearch}
+                findSources={props.findSources}
                 onFindResultsClosed={props.onFindResultsClosed}
               />
             }
@@ -1521,6 +1524,11 @@ function App(props: AppProps) {
   // (`FindBackgroundStatus`, rows-free `Query::FindStatus` reads).
   const [findOpen, setFindOpen] = createSignal(false);
   const findController = createWorkspaceFindController();
+  const [findSources, setFindSources] = createSignal<readonly string[]>([]);
+  onCleanup(findController.subscribe(() => {
+    const { coverage, query } = findController.snapshot();
+    setFindSources(findSourceLabels(coverage, query));
+  }));
   // Ctrl+M multi-rename dialog (phase-7-iii). Opened after
   // `file.multi_rename.preview` executes; Close releases preview and editor state.
   const [multiRenameOpen, setMultiRenameOpen] = createSignal(false);
@@ -6024,6 +6032,7 @@ function App(props: AppProps) {
                   onQuickViewControllerReady={(controller) => (quickViewController = controller)}
                   onQuickViewBarClosed={() => focusPaneRows(resolveActiveSide())}
                   onEditSearch={editFindSearch}
+                  findSources={findSources()}
                   onFindResultsClosed={findResultsClosed}
                   onActivateTab={(tab) => void activateTab(tab)}
                   onCloseTab={(tab) => void closeTab(tab)}
@@ -6083,6 +6092,7 @@ function App(props: AppProps) {
                   onQuickViewControllerReady={(controller) => (quickViewController = controller)}
                   onQuickViewBarClosed={() => focusPaneRows(resolveActiveSide())}
                   onEditSearch={editFindSearch}
+                  findSources={findSources()}
                   onFindResultsClosed={findResultsClosed}
                   onActivateTab={(tab) => void activateTab(tab)}
                   onCloseTab={(tab) => void closeTab(tab)}

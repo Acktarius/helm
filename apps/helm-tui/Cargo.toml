@@ -3,6 +3,7 @@ name = "helm-tui"
 version = "2.4.0"
 edition = "2021"
 description = "Helm TUI shell: ratatui over the headless core"
+autotests = false  # tests/*.rs are modules of tests/integration.rs (see AGENTS.md, "Tests")
 
 [[bin]]
 name = "helm-tui"
@@ -30,3 +31,7 @@ tempfile = "3"
 
 [lints]
 workspace = true
+
+[[test]]
+name = "integration"
+path = "tests/integration.rs"

@@ -40,7 +40,10 @@ unwrap_used = "deny"
 expect_used = "deny"
 panic = "deny"
 
-# Keep debug builds small: line tables are enough for backtraces, full debug
-# info grew target/debug to 60+ GB on Windows (PDBs per test binary).
+# No debug info in dev/test builds: it dominated target/ size (PDBs per test
+# binary on Windows). Panic messages still show file:line; only backtraces lose
+# line numbers. Set CARGO_PROFILE_DEV_DEBUG=line-tables-only for a debugging
+# session. Lives here (not in an agent's settings) so every tool and harness
+# gets it; see also .cargo/config.toml.
 [profile.dev]
-debug = "line-tables-only"
+debug = false

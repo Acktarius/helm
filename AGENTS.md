@@ -168,11 +168,15 @@ requests Linux verification; report missing Linux evidence otherwise.
 - Run one Cargo build/test/lint command at a time per checkout, including across
   agents. A build-directory lock wait is a reason to inspect the existing command,
   not to start another retry or create another target directory.
-- Build without debug symbols: set `CARGO_PROFILE_DEV_DEBUG=0` and, on Windows,
-  `CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C link-arg=/DEBUG:NONE"` (the MSVC
-  linker writes a PDB even at debug 0) for every Cargo command. Claude Code sets both
-  via `.claude/settings.json`. Keep them for the whole session: switching rebuilds
-  everything.
+- Builds carry no debug symbols, for every agent and terminal alike: the repo sets
+  `[profile.dev] debug = false` in `Cargo.toml` and, on Windows, `/DEBUG:NONE` in
+  `.cargo/config.toml` (the MSVC linker writes a PDB otherwise). Nothing to set per
+  tool. Do not override them with `RUSTFLAGS`, `CARGO_PROFILE_*` or a different
+  `debug` level unless the user asks for a debugging session: any change rebuilds
+  everything and multiplies disk use.
+- Put build output on `S:` when the system drive is short of space
+  (`CARGO_TARGET_DIR=S:/cargo-tgt/<slug>`), and delete that directory when the task ends
+  (see § After a Forge task).
 - On a shared development VM, use at most two Cargo build workers (`--jobs 2`) and
   two test threads (`-- --test-threads=2`, for test binaries). Explicitly requested
   stress/parallelism checks may override these limits.
@@ -183,6 +187,39 @@ requests Linux verification; report missing Linux evidence otherwise.
   [local VM safeguards](docs/monorepo.md#local-vm-safeguards) for the shared WSL
   budget and activation checks. Do not shut down other tasks' WSL/Docker workloads
   without user approval.
+
+### One integration-test binary per crate
+
+Every `.rs` file directly in a crate's `tests/` folder is a **module of one test
+binary**, `tests/integration.rs` (`autotests = false` in the crate's `Cargo.toml`).
+Cargo would otherwise link each file into its own ~25 MB executable; with ~490 test
+files that filled the disk and spent most build time linking.
+
+- **Add a test file:** create `tests/<name>.rs` and add `mod <name>;` to
+  `tests/integration.rs` (keep the list sorted). An unregistered file is not compiled;
+  the `every_test_file_is_registered` test fails until you add it. Do not add
+  `[[test]]` entries for ordinary tests.
+- **Run tests:** one file — `cargo test -p <crate> --test integration <name>::`; all of
+  a crate's integration tests — `cargo test -p <crate> --test integration`; one test —
+  `cargo test -p <crate> --test integration <name>::<test_fn>`. Add the usual
+  `--jobs 2` and `-- --test-threads=2`.
+- **Shared helpers** are declared once in `tests/integration.rs` (`mod support;` or
+  `#[path = "support/x.rs"] mod x;`) and used from test files with `use crate::support;`.
+  Never write `mod support;` inside a test file: it would look for
+  `tests/<file>/support.rs`.
+- **All of a crate's integration tests share one process** and run on parallel threads.
+  Do not change process-wide state (environment variables, current directory, global
+  hooks) from a test. If a test truly must, give that file its own `[[test]]` target
+  with a comment saying why, like `helm-desktop`'s `queue_dir`.
+- **Re-running the test binary as a child process** (`current_exe()` with `--exact`):
+  the test name includes the module path, e.g. `--exact crash::crash_child`.
+- **helm-cli soak tests** (`tests/soak_*.rs`) are a separate `soak` binary, registered in
+  `tests/soak.rs`: `cargo test -p helm-cli --test soak`. They are not part of
+  `--test integration`.
+- **insta snapshots** are named after the module path:
+  `tests/snapshots/integration__<file>__<snapshot>.snap`.
+- **CI steps that run one suite** use `scripts/ci/test-module.sh <crate> <module>`,
+  which fails when the filter matched no test (`cargo test <filter>` alone exits 0).
 
 When you **add** behavior or **materially change** existing logic (not typo-only,
 comment-only, or purely cosmetic edits), **add or update tests** in the same change.
@@ -236,9 +273,9 @@ is fine; silence is not).
 **Keeping runs honest:**
 
 - Prefer package-scoped `cargo test -p …` while iterating. For routine cross-cutting
-  Forge verification, cover the workspace without the long-running CLI soak targets
+  Forge verification, cover the workspace without the long-running CLI soak tests
   (for example, `cargo test --workspace --exclude helm-cli`, then `cargo test -p
-  helm-cli --lib` plus the affected non-soak CLI integration targets). Run soak tests
+  helm-cli --lib --bins --test integration`; never `--test soak`). Run soak tests
   only when the user explicitly asks for them; they are an on-demand
   reliability/performance exercise, not a per-session completion gate.
 - Don’t “fix” a red product-loop assertion by relaxing it to match broken behavior.
@@ -327,10 +364,37 @@ the diff. Match the conventions already visible in `git log`.
 
 Never commit secrets, credentials, or local env overlays.
 
-**Pushing and opening PRs still require an explicit request.** Do **not** run `git push`,
-`gh pr create`, or equivalent unless the user asks in the current message (e.g. "push
-this", "open a PR"). Branch hygiene and the rest of the git workflow are in
-[`docs/monorepo.md`](docs/monorepo.md) § Working in this repo.
+**Pushing and opening PRs still require an explicit request,** except for the Forge
+finish below. Do **not** run `git push`, `gh pr create`, or equivalent unless the user
+asks in the current message (e.g. "push this", "open a PR"). Branch hygiene and the rest
+of the git workflow are in [`docs/monorepo.md`](docs/monorepo.md) § Working in this repo.
+
+### After a Forge task: merge, push, clean up
+
+When a Forge session reaches `done` (final review approved, change archived and
+committed), finish the delivery without waiting to be asked. This is a standing user
+request and counts as the explicit push request above. Skip it only when the user said
+not to merge or push this task.
+
+1. **Merge master into the task branch, in the worktree.** `git fetch`, then merge
+   `origin/master` and resolve conflicts there (index files such as
+   `docs/adr/README.md`: keep both rows).
+2. **Check the merged tree.** Workspace clippy, plus the tests of every crate both sides
+   changed. Fix breaks on the task branch, never on master.
+3. **Fast-forward master** in the main checkout with `git merge --ff-only <branch>`. If
+   that checkout is not on `master`, or its uncommitted work blocks the merge, stop and
+   ask. Never stash, reset or overwrite another session's work.
+4. **Push** `master` to `origin`. Never force-push. If the push is rejected because
+   master moved, go back to step 1.
+5. **Clean up what this task created:** remove the worktree (`git worktree remove`),
+   delete the task branch locally and on `origin` if it was pushed, delete its Cargo
+   target directory (e.g. `S:/cargo-tgt/<slug>`), and stop any build, test or app
+   processes it started. Its Forge session folder goes with the worktree; the archived
+   change, ADR and commits are the durable record. Never remove another session's
+   worktree, branch, target directory or processes.
+
+If a step fails in a way you cannot fix safely, stop and report where it stopped and
+what is left.
 
 ## OpenSpec workflow
 

@@ -140,6 +140,7 @@ fn git_with_input(
         "GIT_NAMESPACE",
         "GIT_QUARANTINE_PATH",
         "GIT_IMPLICIT_WORK_TREE",
+        "GIT_CONFIG",
         "GIT_CONFIG_PARAMETERS",
         "GIT_CONFIG_COUNT",
     ] {
@@ -388,6 +389,8 @@ mod scans;
 pub use ignore::IgnoreCache;
 pub use markers::{EntryMarker, MarkerIndex};
 pub use scans::{Page, ScanState, Scans};
+mod cleanup;
+pub use cleanup::{cleanup_state, CleanupState};
 pub mod svn;
 
 #[cfg(test)]

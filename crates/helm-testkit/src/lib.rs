@@ -7,7 +7,9 @@ pub mod env;
 mod fake_vfs;
 mod hostile;
 mod memory;
+mod name_index;
 mod path_taken;
+pub mod process_probe;
 mod stress;
 pub mod suggestions_corpus;
 
@@ -21,5 +23,6 @@ pub use hostile::{
     apply_to_fake, fixtures, materialize, Applicability, AppliedFixture, HostileFixture, Os,
 };
 pub use memory::{current_rss_bytes, MemoryProbeError};
+pub use name_index::{FakeNameIndex, FakeNameIndexError, NameIndexCalls, QueryFault};
 pub use path_taken::{CopyPathTaken, PathTakenLog};
 pub use stress::{materialize_stress_forest, materialize_stress_tree, ForestSpec, ForestSummary};

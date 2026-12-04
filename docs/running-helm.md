@@ -600,8 +600,9 @@ executable path/name and is not shell-parsed,
 | `panel.sort_key` | `name` \| `ext` \| `size` \| `mtime` | `name` | Initial sort key for a newly created tab and for each folder a tab navigates into |
 | `panel.sort_direction` | `asc` \| `desc` | `asc` | Initial sort direction for a newly created tab and for each folder a tab navigates into |
 | `safety.confirm_permanent_delete` | `true` \| `false` | `true` | Whether `file.delete_permanent` (`Shift+Delete`) requires confirmation before it proceeds (§2's "`delete` requires `--yes`" note; §4's `file.delete_permanent` row) |
-| `safety.confirm_trash` | `true` \| `false` | `true` | Whether `file.trash` (`F8` / `Delete`) requires confirmation before it proceeds, governed independently of `confirm_permanent_delete` (§2's "`trash` asks too" note; §4's `file.trash` row). **Not yet exposed by `helm-cli settings set`/`settings`** — set it through the desktop Config UI's General section, or by editing `settings.toml` directly |
+| `safety.confirm_trash` | `true` \| `false` | `true` | Whether `file.trash` (`F8` / `Delete`) requires confirmation before it proceeds, governed independently of `confirm_permanent_delete` (§2's "`trash` asks too" note; §4's `file.trash` row). |
 | `find.record_recent_searches` | `true` \| `false` | `false` | Record each successful `find.start` in the recent-searches history (≤ 10, newest first — "Recent searches" under Find files). Off by default because criteria can hold private content text; setting it to `false` clears the history first (pass `settings --saved-searches-store PATH` when the saved searches are not at the default path) |
+| `find.use_system_index` | `off` \| `auto` | `off` | Default search method for Find when a search does not pass `--index`. `auto` answers name searches from the OS file index (Everything 1.4 on Windows, Spotlight on macOS, plocate/mlocate on Linux) for covered local folders and searches folders otherwise; every hit is checked on disk. `require` is a per-search choice only (`find --index require`) and is refused here |
 | `navigation.record_recent_folders` | `true` \| `false` | `true` | Record at most 200 successful explicit folder visits in this workspace session. Disabling clears recents; favorites and per-tab navigation history are unchanged. Also turns folder suggestions off and deletes their file |
 | `navigation.project_places` | `true` \| `false` | `true` | Discover `.helm/places.toml` in local folders. Changes apply immediately and persist; off clears the cache, stops automatic discovery and hides Project results. Explicit `project-places list` / `check` remain available |
 | `navigation.folder_suggestions` | `true` \| `false`, or omit the key | compiled default `false` (measurement gate failed; opt-in) | Learn folders into `folder-suggestions.toml`. Omitted means the compiled default; an explicit `false` stays false if the default ever changes. Effective only when `record_recent_folders` is also true; turning either off deletes the suggestions file, its backup and temporary siblings |
@@ -854,7 +855,18 @@ a new keep period and discards fields from the old note. A note that is a link
 must be moved aside before adoption.
 `managed pin PATH` keeps a folder protected and `managed unpin PATH` releases
 the user pin. A `.keep` file and a producer pin are shown separately in the
-report. This feature reports folder lifetimes and leaves cleanup to the user.
+report.
+
+Use `managed plan` to preview cleanup. It shows which folders Helm could set
+aside, which it would keep, and which it can only report on. Each folder comes
+with reasons. Pass `--root ID` to check one managed location, or omit it to
+check all active locations. `--out FILE` saves a plan outside the managed
+folders. The plan expires after an hour. `--json` prints the plan as JSON.
+The preview leaves your managed folders untouched.
+
+```powershell
+helm-cli managed plan --root scratch --out .\cleanup-plan.json --json
+```
 
 All commands accept `--config-dir PATH` and `--json`. Settings changes, folder
 creation, adoption and pins accept `--dry-run`. The two settings files are
@@ -1360,7 +1372,7 @@ targets, missing creation/refusal, alias destinations, remote no-connect picks
 and older-reader refusal:
 
 ```powershell
-cargo test -p helm-cli --features dev-fixtures --test dynamic_product_loop --jobs 2 -- --test-threads=2
+cargo test -p helm-cli --features dev-fixtures --test integration dynamic_product_loop:: --jobs 2 -- --test-threads=2
 ```
 
 Historical Linux evidence does not verify the final Windows source on Linux;

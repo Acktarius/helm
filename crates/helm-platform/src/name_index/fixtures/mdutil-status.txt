@@ -1,0 +1,7 @@
+/:
+	Indexing enabled.
+/Volumes/Archive Files:
+	Indexing and searching disabled.
+/Volumes/Pending:
+	Error: unknown indexing state.
+

@@ -606,7 +606,8 @@ impl Workspace {
             None,
             None,
             None,
-            Some(exclusions.clone()),
+            None,
+            Some(exclusions.clone().into_boxed_slice()),
             None,
             Box::default(),
         )?;

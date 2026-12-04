@@ -446,7 +446,7 @@ fn spawn_holding_child(root: &Path) -> Child {
 fn spawn_undo_checkpoint_child(root: &Path, checkpoint: &str) -> Child {
     let mut command = Command::new(std::env::current_exe().expect("test binary"));
     command
-        .args(["--exact", "crash_child", "--ignored", "--nocapture"])
+        .args(["--exact", "crash::crash_child", "--ignored", "--nocapture"])
         .env(ROLE, root)
         .env(UNDO_CHECKPOINT, checkpoint)
         .stdout(std::process::Stdio::null())
@@ -461,7 +461,7 @@ fn spawn_child_inner(root: &Path, hold: bool) -> Child {
         command.env(HOLD, "1");
     }
     command
-        .args(["--exact", "crash_child", "--ignored", "--nocapture"])
+        .args(["--exact", "crash::crash_child", "--ignored", "--nocapture"])
         .env(ROLE, root)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())

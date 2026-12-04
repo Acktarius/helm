@@ -133,6 +133,16 @@ fn assert_exact_keys(value: &Value, expected: &[&str]) {
     assert_eq!(actual, expected, "unexpected DTO fields in {value}");
 }
 
+/// Location DTO keys; `capabilities` (attribute-mutation flags, never a secret) is
+/// present only when the provider reports them.
+fn assert_location_keys(value: &Value) {
+    let mut keys = vec!["id", "label", "kind", "root", "availability"];
+    if value.get("capabilities").is_some() {
+        keys.push("capabilities");
+    }
+    assert_exact_keys(value, &keys);
+}
+
 fn window_row_groups(output: &str) -> Vec<Vec<String>> {
     let mut rows = Vec::new();
     let mut groups = Vec::new();
@@ -598,7 +608,7 @@ fn locations_and_disconnected_connections_report_exact_safe_dtos() {
             .iter()
             .find(|value| value["label"] == label)
             .unwrap_or_else(|| panic!("missing {label:?}: {out}"));
-        assert_exact_keys(location, &["id", "label", "kind", "root", "availability"]);
+        assert_location_keys(location);
         assert_eq!(location["id"], format!("loc:{}", vfs(path)));
         assert_eq!(location["label"], label);
         assert_eq!(location["kind"], kind);
@@ -710,7 +720,7 @@ fn connected_connection_and_mounted_location_share_identity_without_secret() {
         .into_iter()
         .find(|value| value["id"] == expected_id)
         .expect("mounted location sharing id");
-    assert_exact_keys(&location, &["id", "label", "kind", "root", "availability"]);
+    assert_location_keys(&location);
     assert_eq!(location["id"], expected_id);
     assert_eq!(location["label"], "lab");
     assert_eq!(location["kind"], "Remote");

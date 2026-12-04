@@ -9,8 +9,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-#[path = "support/queued_recovery.rs"]
-mod queued_recovery;
+use crate::queued_recovery;
 
 #[test]
 fn native_paused_submissions_recover_as_queued_without_questions_or_effects() {

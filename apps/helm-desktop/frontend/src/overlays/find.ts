@@ -14,6 +14,7 @@
  * fields onto the wire and refuses malformed size/depth input before any
  * dispatch leaves the shell.
  */
+import { CoreError } from "../coreError";
 import { displayPath, logicalPath, pathHost } from "../nativePath";
 import type {
   AliasPathError,
@@ -34,6 +35,10 @@ import type {
   FindPreview,
   FindPreviewContent,
   FindPreviewUnsupported,
+  FindIndexMode,
+  FindIndexSetting,
+  FindIndexStatus,
+  FindRoot,
   FindQueryInfo,
   FindResultHit,
   FindResultSort,
@@ -51,6 +56,7 @@ import type {
 } from "../generated/api";
 import { formatBytes } from "../panel/format";
 import { remoteEndpointLabel, remoteProtocolLabel } from "../panel/recoveryPane";
+import { hasIndexResults, indexFallbackLabel, isIndexUnavailable, readFindIndexStatus } from "./findIndex";
 import { aliasError, aliasErrorText, aliasExpectation } from "./aliasPath";
 import { DynamicTargetPreview, resolvedDestination, type DynamicDetail } from "./dynamicTarget";
 
@@ -130,6 +136,7 @@ export const COMMON_PROJECT_EXCLUDED_FOLDERS: readonly string[] = [".git", "node
  * draft-vs-stored split the settings text control documents.
  */
 export interface FindFormState {
+  index?: FindIndexMode;
   name: string;
   content: string;
   /**
@@ -215,6 +222,7 @@ export interface FindFormRoot {
 
 /** A criterion a validation error can be attributed to. */
 export type FindField =
+  | "index"
   | "name"
   | "content"
   | "root"
@@ -232,6 +240,7 @@ export type FindField =
   | "excludeFolders";
 
 const SEARCH_PAGE_FIELDS: ReadonlySet<FindField> = new Set<FindField>([
+  "index",
   "name",
   "content",
   "root",
@@ -514,6 +523,10 @@ export interface FindController {
    */
   subscribe: (listener: () => void) => () => void;
   setForm: (partial: Partial<FindFormState>) => void;
+  loadIndexDefault: () => Promise<void>;
+  indexDefault: () => FindIndexSetting;
+  indexStatus: (roots: FindRoot[]) => Promise<FindIndexStatus>;
+  searchFolders: () => Promise<void>;
   /** Load the File type choices from core's extension-group table. */
   loadExtensionGroups: () => Promise<void>;
   /** Read how many entries the active tab has selected (Selected folders scope). */
@@ -530,7 +543,7 @@ export interface FindController {
   setAdvancedOpen: (open: boolean) => void;
   setOpen: (open: boolean) => void;
   /** Dispatch `find.start` from the form, fetch the first window, then poll. */
-  start: () => Promise<void>;
+  start: (indexOverride?: FindIndexMode) => Promise<void>;
   /**
    * Dispatch `find.stop` — halt the walk, keep results queryable — then
    * observe it: the result window while the dialog is open, the rows-free
@@ -1224,6 +1237,7 @@ export function buildFindStartArgs(
     return { error: invalid.message };
   }
   const args: Record<string, unknown> = { name: form.name };
+  if (form.index != null) args.index = form.index;
   const hasContent = form.content !== "";
   if (hasContent) {
     args.content = form.content;
@@ -1374,7 +1388,7 @@ export function findViewState(
   }
   if (snap.outcome === "running" || !snap.complete) return "searching";
   if (snap.outcome === "stopped") return "stopped";
-  if (snap.outcome !== "exhausted") return "finished";
+  if (snap.outcome !== "exhausted" || hasIndexResults(snap.coverage)) return "finished";
   if (snap.total === 0) return "empty";
   if (snap.coverage == null) return "finished";
   return snap.coverage.complete === true ? "complete" : "incomplete";
@@ -1442,6 +1456,9 @@ export function findFooterLabel(
       ? ` · ${snap.currentDir}`
       : "";
   if (snap.complete) {
+    if (snap.outcome === "complete_from_index" || (hasIndexResults(snap.coverage) && snap.outcome !== "stopped")) {
+      return `Index results · ${hits}`;
+    }
     if (snap.outcome === undefined) return `Complete · ${hits}${scanned}`;
     if (snap.outcome === "stopped") return `Stopped · ${hits}${scanned}`;
     if (snap.outcome !== "exhausted") return `Finished · ${hits}${scanned}`;
@@ -1536,6 +1553,7 @@ export function argsFromQuery(query: FindQueryInfo): Record<string, unknown> | n
       return remote != null ? { path: root.path.text, remote } : { path: root.path.text };
     }),
   };
+  if (query.index != null) args.index = query.index;
   const nameMode = query.name_mode ?? (query.regex ? "regex" : "text");
   if (nameMode !== "text") args.name_mode = nameMode;
   if (query.name_target != null && query.name_target !== "name") args.name_target = query.name_target;
@@ -1613,6 +1631,7 @@ function formOfCriteria(
   }
   form.nameMode = criteria.name_mode;
   form.regex = criteria.name_mode === "regex";
+  form.index = criteria.index ?? undefined;
   form.nameTarget = criteria.name_target;
   form.matchCase = criteria.name_match_case;
   form.contentMatchCase = criteria.content_match_case;
@@ -2025,6 +2044,7 @@ function errorMessage(err: unknown): string {
  * `size_min`, …). Null for anything else, so the error stays a general one.
  */
 export function refusedFindField(err: unknown): FindField | null {
+  if (err instanceof CoreError && isIndexUnavailable(err.api.kind)) return "index";
   const field = refusedFieldName(err);
   if (field == null) return null;
   const head = field.split(/[.[]/)[0];
@@ -2100,6 +2120,10 @@ function criteriaRefusal(
  * Anything else keeps its full message.
  */
 export function findRefusalMessage(err: unknown): string {
+  if (err instanceof CoreError && isIndexUnavailable(err.api.kind)) {
+    const { reason, root } = err.api.kind.IndexUnavailable;
+    return `${displayPath(root.path)} · ${indexFallbackLabel(reason)}. Choose “Search folders” or check index availability.`;
+  }
   const refusal = criteriaRefusal(err);
   if (refusal == null) return errorMessage(err);
   // A listed remote folder whose path no longer reaches that location: the
@@ -2327,6 +2351,7 @@ export function createFindController(deps: {
   const unschedule = deps.clearInterval ?? clearInterval;
 
   let state = emptySnapshot();
+  let indexDefault: FindIndexSetting | undefined;
   let timer: ReturnType<typeof setInterval> | null = null;
   /** The hidden dialog's status watch (see {@link FindController.hide}). */
   let backgroundTimer: ReturnType<typeof setInterval> | null = null;
@@ -2707,7 +2732,7 @@ export function createFindController(deps: {
     }
   }
 
-  async function start(): Promise<void> {
+  async function start(indexOverride?: FindIndexMode): Promise<void> {
     const form = state.form;
     await Promise.all(rootTexts(form).map(text => rootReads.get(text)));
     if (state.form !== form) return;
@@ -2730,7 +2755,7 @@ export function createFindController(deps: {
     const draft = { ...state.form };
     const paths = aliasPaths();
     const invalid = validateFindForm(draft, { selectedCount: state.selectedCount, aliasPaths: paths });
-    const built = buildFindStartArgs(draft, paths);
+    const built = buildFindStartArgs({ ...draft, index: indexOverride ?? draft.index ?? indexDefault }, paths);
     if (invalid != null || "error" in built) {
       // Malformed criteria: refuse before anything is dispatched. The
       // previous search's results stay exactly as they were.
@@ -2890,6 +2915,17 @@ export function createFindController(deps: {
       throw new Error("the submitted search cannot be repeated exactly — search again from the form");
     }
     if (await dispatchStart(args)) await fetchWindow(0);
+  }
+
+  async function searchFolders(): Promise<void> {
+    const args = retryArgs(state);
+    if (args == null) return;
+    // Pane scopes and aliases must keep the actual folders the submitted search used.
+    const resolved = args.scope === "both_panes" || args.scope === "selected_folders" || args.alias_expectations != null;
+    const criteria = resolved && state.query != null ? argsFromQuery(state.query) : args;
+    if (criteria != null && await dispatchStart({ ...criteria, index: "off" })) {
+      await fetchWindow(0);
+    }
   }
 
   async function refresh(): Promise<void> {
@@ -3434,7 +3470,12 @@ export function createFindController(deps: {
       };
     },
     setForm: (partial) => {
-      commit({ ...state, form: { ...state.form, ...partial } });
+      const clearIndexError = partial.index != null && state.errorField === "index";
+      commit({
+        ...state,
+        form: { ...state.form, ...partial },
+        ...(clearIndexError ? { error: null, errorField: null } : {}),
+      });
     },
     loadExtensionGroups,
     loadSelection,
@@ -3444,6 +3485,16 @@ export function createFindController(deps: {
     prefillRoot: (root) => {
       commit({ ...state, form: { ...state.form, root } });
     },
+    loadIndexDefault: async () => {
+      const result = await deps.query("Settings");
+      if ("Settings" in result) {
+        indexDefault = result.Settings.find?.use_system_index ?? "off";
+        notify();
+      }
+    },
+    indexDefault: () => indexDefault ?? "off",
+    indexStatus: (roots) => readFindIndexStatus(deps.query, roots),
+    searchFolders,
     addRoot,
     removeRoot,
     setAdvancedOpen: (open) => {

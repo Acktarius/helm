@@ -7,6 +7,37 @@ use std::sync::{
 };
 use std::time::Duration;
 
+impl crate::SettingsStore {
+    /// Validate a settings command and return the before and after values.
+    /// This does not save settings or run the command's store side effects.
+    pub fn preview_update(&self, command: Command) -> Result<(Settings, Settings)> {
+        let before = self.load()?;
+        let mut after = before.clone();
+        match command {
+            Command::UpdateSettings { .. } => merge(&mut after, command)?,
+            Command::SetGitEnabled { enabled } => {
+                Workspace::validate_git_enabled(enabled)?;
+                after.vcs.git = enabled;
+            }
+            Command::SetGitDimIgnored { enabled } => {
+                Workspace::validate_git_dim_ignored(after.vcs.git)?;
+                after.vcs.git_dim_ignored = enabled;
+            }
+            Command::SetSvnEnabled { enabled } => {
+                Workspace::validate_svn_enabled(enabled)?;
+                after.vcs.svn = enabled;
+            }
+            _ => {
+                return Err(CoreError::InvalidArguments {
+                    id: "settings.set".to_owned(),
+                    message: "expected a settings update command".to_owned(),
+                });
+            }
+        }
+        Ok((before, after))
+    }
+}
+
 pub(super) fn merge(settings: &mut Settings, command: Command) -> Result<()> {
     let Command::UpdateSettings {
         record_health,
@@ -36,6 +67,7 @@ pub(super) fn merge(settings: &mut Settings, command: Command) -> Result<()> {
         selection_opacity,
         confirm_trash,
         record_recent_searches,
+        use_system_index,
         record_recent_folders,
         folder_suggestions,
         suggest_network_folders,
@@ -153,6 +185,10 @@ pub(super) fn merge(settings: &mut Settings, command: Command) -> Result<()> {
     if let Some(record_recent_searches) = record_recent_searches {
         settings.find.record_recent_searches = record_recent_searches;
     }
+    if let Some(use_system_index) = use_system_index {
+        settings.find.use_system_index =
+            crate::UseSystemIndex::parse(&use_system_index).map_err(CoreError::from)?;
+    }
     if let Some(enabled) = record_recent_folders {
         settings.navigation.record_recent_folders = enabled;
     }
@@ -167,7 +203,7 @@ pub(super) fn merge(settings: &mut Settings, command: Command) -> Result<()> {
     }
     if let Some(patterns) = suggestion_exclusions {
         crate::settings::validate_suggestion_exclusions(&patterns).map_err(CoreError::from)?;
-        settings.navigation.suggestion_exclusions = patterns;
+        settings.navigation.suggestion_exclusions = patterns.into_vec();
     }
     if let Some(enabled) = project_places {
         settings.navigation.project_places = enabled;
@@ -200,7 +236,7 @@ impl SettingsPublications {
         });
         sequence
     }
-    fn latest(&self) -> Option<PublishedSettings> {
+    pub(super) fn latest(&self) -> Option<PublishedSettings> {
         self.current
             .lock()
             .unwrap_or_else(|p| p.into_inner())

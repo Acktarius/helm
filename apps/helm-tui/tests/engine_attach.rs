@@ -13,7 +13,7 @@ use helm_api::{Query, QueryResult};
 use helm_vfs::{LocalProvider, VPath, VfsName, VfsProvider};
 use tempfile::TempDir;
 
-mod support;
+use crate::support;
 
 fn workspace_fixture() -> TempDir {
     let dir = tempfile::tempdir().expect("tempdir");

@@ -137,6 +137,19 @@ impl SearchLayout {
             SearchContent::Minimum { .. } => None,
         }
     }
+
+    pub(crate) fn with_extra_action_row(mut self) -> Self {
+        if let SearchContent::Workspace { results, .. } = &mut self.content {
+            // Keep at least one result row inside the bordered list.
+            if results.height > 3 {
+                results.height -= 1;
+                self.progress.y -= 1;
+                self.status.y -= 1;
+                self.status.height += 1;
+            }
+        }
+        self
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -292,7 +305,9 @@ pub(crate) fn calculate_dock_layout(
 #[allow(dead_code)]
 pub(crate) fn calculate_search_layout(area: Rect) -> SearchLayout {
     let action_rows = if area.width >= 60 { 2 } else { 4 };
-    let reserved_height = SEARCH_FORM_ROWS + 1 + action_rows;
+    // Keep a useful result row at the smallest supported height.
+    let form_rows = SEARCH_FORM_ROWS + u16::from(area.height > SEARCH_FORM_ROWS + 4 + action_rows);
+    let reserved_height = form_rows + 1 + action_rows;
     let results_height = area.height.saturating_sub(reserved_height);
     if area.width < USEFUL_PANE_MIN_WIDTH || results_height <= 2 {
         return SearchLayout {
@@ -302,7 +317,7 @@ pub(crate) fn calculate_search_layout(area: Rect) -> SearchLayout {
         };
     }
 
-    let form = Rect::new(area.x, area.y, area.width, SEARCH_FORM_ROWS);
+    let form = Rect::new(area.x, area.y, area.width, form_rows);
     let results = Rect::new(area.x, form.bottom(), area.width, results_height);
     let progress = Rect::new(area.x, results.bottom(), area.width, 1);
     let status = Rect::new(area.x, progress.bottom(), area.width, action_rows);
