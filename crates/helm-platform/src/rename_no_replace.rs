@@ -3,6 +3,10 @@
 use std::io;
 use std::path::Path;
 
+#[cfg(all(test, windows))]
+#[path = "rename_checked_directory_tests.rs"]
+mod checked_directory_tests;
+
 /// Whether this build has a native no-replace rename primitive.
 pub const fn supported() -> bool {
     cfg!(any(target_os = "linux", target_os = "macos", windows))
@@ -19,6 +23,195 @@ pub const fn supported() -> bool {
 /// limited to one filesystem, like an ordinary rename.
 pub fn rename(source: &Path, destination: &Path) -> io::Result<()> {
     platform_rename(source, destination)
+}
+
+/// Rename the identified NTFS directory into the identified destination parent.
+/// A stale name can never redirect this rename to a replacement directory.
+#[cfg(windows)]
+pub fn rename_checked_directory(
+    source: &Path,
+    destination: &Path,
+    expected_source: &crate::folder_identity::FolderIdentity,
+    expected_parent: &crate::folder_identity::FolderIdentity,
+    expected_source_birth: u64,
+) -> io::Result<()> {
+    use std::os::windows::fs::MetadataExt as _;
+    use windows::Win32::Storage::FileSystem::{DELETE, FILE_READ_DATA};
+
+    let source_chain = bind_windows_parent(source, FILE_READ_DATA.0)?;
+    let destination_chain = bind_windows_parent(destination, FILE_READ_DATA.0)?;
+    let to_parent = destination_chain
+        .last()
+        .ok_or(io::ErrorKind::InvalidInput)?;
+    verify_windows_identity(to_parent, expected_parent)?;
+    let source_name = source.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    let destination_name = destination.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    // Both complete routes stay pinned while Win32 resolves the absolute
+    // destination. The relative-handle form rejects this invocation on NTFS.
+    let bound_source_path =
+        final_windows_directory_path(source_chain.last().ok_or(io::ErrorKind::InvalidInput)?)?
+            .join(source_name);
+    let bound_destination_path = final_windows_directory_path(to_parent)?.join(destination_name);
+    let from = open_windows_directory(&bound_source_path, DELETE.0)?;
+    verify_windows_identity(&from, expected_source)?;
+    if from.metadata()?.creation_time() != expected_source_birth {
+        return Err(io::Error::other(
+            "The source folder's creation time changed.",
+        ));
+    }
+    set_windows_rename_name(&from, &bound_destination_path)?;
+    let verify = || -> io::Result<()> {
+        let moved = crate::fs_no_follow::open_node(&bound_destination_path, false)?;
+        verify_windows_identity(&moved, expected_source)?;
+        if moved.metadata()?.creation_time() != expected_source_birth {
+            return Err(io::Error::other("The published folder changed identity."));
+        }
+        Ok(())
+    };
+    if let Err(error) = verify() {
+        set_windows_rename_name(&from, &bound_source_path).map_err(|rollback| {
+            io::Error::other(format!(
+                "Could not verify or put back {}. Check {}. {error} ({rollback})",
+                source.display(),
+                destination.display()
+            ))
+        })?;
+        return Err(error);
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn open_windows_directory(path: &Path, access: u32) -> io::Result<std::fs::File> {
+    use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt as _};
+    use windows::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+    let directory = std::fs::OpenOptions::new()
+        .access_mode(access | FILE_READ_ATTRIBUTES.0)
+        .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .open(path)?;
+    let attributes = directory.metadata()?.file_attributes();
+    if attributes & FILE_ATTRIBUTE_DIRECTORY.0 == 0
+        || attributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
+    {
+        return Err(io::Error::other(format!(
+            "{} is a link or is not a directory.",
+            path.display()
+        )));
+    }
+    Ok(directory)
+}
+
+#[cfg(windows)]
+fn bind_windows_parent(path: &Path, access: u32) -> io::Result<Vec<std::fs::File>> {
+    use std::path::Component;
+    let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    if !parent.is_absolute()
+        || parent
+            .components()
+            .any(|part| matches!(part, Component::ParentDir))
+    {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut ancestors: Vec<_> = parent.ancestors().collect();
+    ancestors.reverse();
+    let mut handles = Vec::with_capacity(ancestors.len());
+    for ancestor in ancestors {
+        // Keep every already-checked ancestor pinned before opening its child.
+        handles.push(open_windows_directory(ancestor, access)?);
+    }
+    Ok(handles)
+}
+
+#[cfg(windows)]
+fn verify_windows_identity(
+    directory: &std::fs::File,
+    expected: &crate::folder_identity::FolderIdentity,
+) -> io::Result<()> {
+    use windows::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+    };
+    let actual = crate::fs_no_follow::node_info(directory)?;
+    if actual.attributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0
+        && actual.attributes & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0
+        && expected.volume() == actual.volume_serial.to_le_bytes()
+        && expected.object() == actual.file_id.to_le_bytes()
+    {
+        Ok(())
+    } else {
+        Err(io::Error::other("The directory changed identity."))
+    }
+}
+
+#[cfg(windows)]
+fn final_windows_directory_path(directory: &std::fs::File) -> io::Result<std::path::PathBuf> {
+    use std::os::windows::{ffi::OsStringExt as _, io::AsRawHandle as _};
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{
+        GetFinalPathNameByHandleW, FILE_NAME_NORMALIZED, GETFINALPATHNAMEBYHANDLE_FLAGS,
+        VOLUME_NAME_DOS,
+    };
+    let mut buffer = vec![0; 512];
+    loop {
+        // SAFETY: the owned file handle and UTF-16 output buffer stay live.
+        let count = unsafe {
+            GetFinalPathNameByHandleW(
+                HANDLE(directory.as_raw_handle()),
+                &mut buffer,
+                GETFINALPATHNAMEBYHANDLE_FLAGS(FILE_NAME_NORMALIZED.0 | VOLUME_NAME_DOS.0),
+            )
+        } as usize;
+        if count == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if count < buffer.len() {
+            return Ok(std::ffi::OsString::from_wide(&buffer[..count]).into());
+        }
+        if count >= 32767 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        buffer.resize(count + 1, 0);
+    }
+}
+
+#[cfg(windows)]
+fn set_windows_rename_name(source: &std::fs::File, destination: &Path) -> io::Result<()> {
+    use std::mem::{offset_of, size_of};
+    use std::os::windows::{ffi::OsStrExt as _, io::AsRawHandle as _};
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{
+        FileRenameInfo, SetFileInformationByHandle, FILE_RENAME_INFO,
+    };
+
+    let mut name: Vec<u16> = destination.as_os_str().encode_wide().collect();
+    let name_bytes = name.len() * size_of::<u16>();
+    name.push(0);
+    let buffer_bytes = (offset_of!(FILE_RENAME_INFO, FileName) + name.len() * size_of::<u16>())
+        .max(size_of::<FILE_RENAME_INFO>());
+    let mut buffer = vec![0_u64; buffer_bytes.div_ceil(size_of::<u64>())];
+    let rename = buffer.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+    // SAFETY: the aligned, zeroed backing storage holds the entire rename
+    // record and its UTF-16 name. The source handle stays live through the call.
+    unsafe {
+        (*rename).FileNameLength =
+            u32::try_from(name_bytes).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+        std::ptr::copy_nonoverlapping(
+            name.as_ptr(),
+            std::ptr::addr_of_mut!((*rename).FileName).cast::<u16>(),
+            name.len(),
+        );
+        SetFileInformationByHandle(
+            HANDLE(source.as_raw_handle()),
+            FileRenameInfo,
+            rename.cast(),
+            u32::try_from(buffer_bytes)
+                .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?,
+        )
+    }
+    .map_err(|error| io::Error::from_raw_os_error(error.code().0 & 0xffff))
 }
 
 /// The filesystem has no primitive that refuses replacement atomically.

@@ -3,6 +3,191 @@ source: crates/helm-api/src/managed.rs
 expression: "serde_json::to_string_pretty(&json).unwrap()"
 ---
 {
+  "applyCommandSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "properties": {
+      "plan": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "plan"
+    ],
+    "title": "ManagedApplyCommand",
+    "type": "object"
+  },
+  "applyReportSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "ManagedAppliedFolder": {
+        "oneOf": [
+          {
+            "properties": {
+              "bytes": {
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "destination": {
+                "type": "string"
+              },
+              "job": {
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "receipt": {
+                "type": "string"
+              },
+              "status": {
+                "enum": [
+                  "quarantined"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "bytes",
+              "destination",
+              "job",
+              "receipt",
+              "status"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "reasons": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "status": {
+                "enum": [
+                  "skipped"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "reasons",
+              "status"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "destination": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "job": {
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "pendingReceipt": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "reason": {
+                "type": "string"
+              },
+              "receipt": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "staging": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "status": {
+                "enum": [
+                  "failed"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason",
+              "status"
+            ],
+            "type": "object"
+          }
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "folders": {
+        "items": {
+          "$ref": "#/definitions/ManagedAppliedFolder"
+        },
+        "type": "array"
+      },
+      "freedBytes": {
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "notAttempted": {
+        "default": 0,
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "planId": {
+        "type": "string"
+      },
+      "quarantinedBytes": {
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "queue": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "stopReason": {
+        "description": "Why the command stopped before attempting the rest of the selected folders.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "folders",
+      "freedBytes",
+      "planId",
+      "quarantinedBytes"
+    ],
+    "title": "ManagedApplyReport",
+    "type": "object"
+  },
   "command": {
     "action": "new",
     "kind": "scratch",
@@ -368,6 +553,7 @@ expression: "serde_json::to_string_pretty(&json).unwrap()"
         "verdict": "quarantine"
       }
     ],
+    "integrity": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
     "platform": "linux",
     "schema": "helm.plan/v1"
   },
@@ -547,6 +733,13 @@ expression: "serde_json::to_string_pretty(&json).unwrap()"
           "$ref": "#/definitions/ManagedPlannedFolder"
         },
         "type": "array"
+      },
+      "integrity": {
+        "description": "Digest of the plan contents. Older read-only plans lack this field.",
+        "type": [
+          "string",
+          "null"
+        ]
       },
       "platform": {
         "type": "string"

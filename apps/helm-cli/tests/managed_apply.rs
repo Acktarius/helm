@@ -1,0 +1,373 @@
+#![allow(clippy::unwrap_used)] // Test fixture setup and assertions.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+
+struct Fixture {
+    _temp: tempfile::TempDir,
+    config: PathBuf,
+    root: PathBuf,
+    plan: PathBuf,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        #[cfg(target_os = "macos")]
+        let base = temp.path().canonicalize().unwrap();
+        #[cfg(not(target_os = "macos"))]
+        let base = temp.path().to_path_buf();
+        let config = base.join("config");
+        let root = base.join("managed");
+        let plan = base.join("plan.json");
+        fs::create_dir(&root).unwrap();
+        let fixture = Self {
+            _temp: temp,
+            config,
+            root,
+            plan,
+        };
+        fixture.success(&[
+            "config",
+            "add-root",
+            "fixture",
+            "--mode",
+            "observe",
+            "--path",
+            fixture.root.to_str().unwrap(),
+        ]);
+        fixture
+    }
+
+    fn command(&self) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_helm-cli"));
+        command.args(["managed", "--config-dir"]).arg(&self.config);
+        command
+    }
+
+    fn success(&self, args: &[&str]) -> Output {
+        let output = self.command().args(args).output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output
+    }
+
+    fn save_plan(&self) {
+        self.success(&["plan", "--out", self.plan.to_str().unwrap()]);
+    }
+
+    fn apply_json(&self) -> serde_json::Value {
+        serde_json::from_slice(
+            &self
+                .success(&["apply", self.plan.to_str().unwrap(), "--json"])
+                .stdout,
+        )
+        .unwrap()
+    }
+
+    fn expired_folder(&self, name: &str) -> PathBuf {
+        let folder = self.root.join(name);
+        fs::create_dir(&folder).unwrap();
+        let note = folder.join(".helm-lease.json");
+        fs::write(
+            &note,
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "helm.lease/v1",
+                "kind": "tmp",
+                "producer": "managed-apply-test",
+                "created": "2000-01-01T00:00:00Z",
+                "path": folder.canonicalize().unwrap(),
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let data = folder.join("data.txt");
+        fs::write(&data, b"preserve me").unwrap();
+        #[cfg(unix)]
+        for path in [&note, &data, &folder] {
+            let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(946_684_800);
+            fs::File::open(path)
+                .unwrap()
+                .set_times(fs::FileTimes::new().set_modified(old))
+                .unwrap();
+        }
+        folder
+    }
+
+    fn edit_plan(&self, change: impl FnOnce(&mut serde_json::Value)) {
+        let mut plan = serde_json::from_slice(&fs::read(&self.plan).unwrap()).unwrap();
+        change(&mut plan);
+        fs::write(&self.plan, serde_json::to_vec(&plan).unwrap()).unwrap();
+    }
+
+    fn assert_refused(&self, reason: &str) {
+        let output = self
+            .command()
+            .arg("apply")
+            .arg(&self.plan)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(error.contains(reason), "{error}");
+        assert!(!self.root.join(".helm-quarantine").exists());
+    }
+}
+
+#[cfg(any(windows, unix))]
+struct RunningProcess(Child);
+
+#[cfg(any(windows, unix))]
+impl RunningProcess {
+    fn in_folder(path: &Path) -> Self {
+        #[cfg(windows)]
+        let mut command = {
+            let mut command = Command::new("ping.exe");
+            command.args(["-n", "120", "127.0.0.1"]);
+            command
+        };
+        #[cfg(unix)]
+        let mut command = {
+            let mut command = Command::new("sleep");
+            command.arg("120");
+            command
+        };
+        Self(
+            command
+                .current_dir(path)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        )
+    }
+}
+
+#[cfg(any(windows, unix))]
+impl Drop for RunningProcess {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[cfg(any(windows, unix))]
+fn directory_link(target: &Path, link: &Path) {
+    #[cfg(windows)]
+    {
+        let output = Command::new("cmd.exe")
+            .args(["/d", "/c", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+}
+
+#[test]
+fn refuses_altered_expired_and_stale_config_plans() {
+    let fixture = Fixture::new();
+    let folder = fixture.root.join("keep-me");
+    fs::create_dir(&folder).unwrap();
+    let data = folder.join("data.txt");
+    fs::write(&data, b"preserve me").unwrap();
+
+    fixture.save_plan();
+    fixture.edit_plan(|plan| plan["folders"][0]["verdict"] = "quarantine".into());
+    fixture.assert_refused("altered");
+
+    fixture.save_plan();
+    fixture.edit_plan(|plan| {
+        plan["created"] = "2001-02-03T03:05:06Z".into();
+        plan["expires"] = "2001-02-03T04:05:06Z".into();
+        plan.as_object_mut().unwrap().remove("integrity");
+        plan.sort_all_objects();
+        let body = serde_json::to_vec(plan).unwrap();
+        plan["integrity"] = blake3::hash(&body).to_hex().to_string().into();
+    });
+    fixture.assert_refused("expired");
+
+    fixture.save_plan();
+    fixture.success(&["config", "add-never-touch", "another-folder"]);
+    fixture.assert_refused("configuration changed");
+    assert_eq!(fs::read(data).unwrap(), b"preserve me");
+}
+
+#[cfg(any(
+    windows,
+    all(target_os = "linux", target_env = "gnu"),
+    target_os = "macos"
+))]
+#[test]
+fn rechecks_link_pin_process_and_identity_before_moving() {
+    let fixture = Fixture::new();
+    let linked = fixture.expired_folder("became-link");
+    let pinned = fixture.expired_folder("became-pinned");
+    let active = fixture.expired_folder("became-active");
+    let replaced = fixture.expired_folder("became-replaced");
+    fixture.save_plan();
+    let plan: helm_api::ManagedPlan =
+        serde_json::from_slice(&fs::read(&fixture.plan).unwrap()).unwrap();
+    assert_eq!(
+        plan.folders.len(),
+        fs::read_dir(&fixture.root).unwrap().count()
+    );
+    assert!(
+        plan.folders
+            .iter()
+            .all(|folder| folder.verdict == helm_api::ManagedVerdict::Quarantine),
+        "{plan:#?}"
+    );
+
+    let base = fixture.root.parent().unwrap();
+    let outside = base.join("outside-link-target");
+    let prior = base.join("original-replaced-folder");
+    fs::rename(&linked, &outside).unwrap();
+    directory_link(&outside, &linked);
+    fs::write(pinned.join(".keep"), b"keep for future work").unwrap();
+    let _process = RunningProcess::in_folder(&active);
+    fs::rename(&replaced, &prior).unwrap();
+    fixture.expired_folder("became-replaced");
+
+    let report = fixture.apply_json();
+    let rows = report["folders"].as_array().unwrap();
+    assert_eq!(rows.len(), plan.folders.len());
+    for (folder, reason) in [
+        (&linked, "link"),
+        (&pinned, "Pinned"),
+        (&active, "Running process"),
+        (&replaced, "identity changed"),
+    ] {
+        let row = rows
+            .iter()
+            .find(|row| Path::new(row["path"].as_str().unwrap()).file_name() == folder.file_name())
+            .unwrap();
+        assert_eq!(row["status"], "skipped");
+        assert!(
+            row["reasons"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|message| { message.as_str().unwrap().contains(reason) }),
+            "{row:#}"
+        );
+        assert_eq!(fs::read(folder.join("data.txt")).unwrap(), b"preserve me");
+    }
+    assert_eq!(fs::read(prior.join("data.txt")).unwrap(), b"preserve me");
+    assert!(!fixture.root.join(".helm-quarantine").exists());
+}
+
+#[cfg(any(
+    windows,
+    all(target_os = "linux", target_env = "gnu"),
+    target_os = "macos"
+))]
+#[test]
+fn queue_quarantines_then_undoes_in_a_fresh_process() {
+    let fixture = Fixture::new();
+    let folder = fixture.expired_folder("completed-session");
+    let expected_note = fs::read(folder.join(".helm-lease.json")).unwrap();
+    let expected_data = fs::read(folder.join("data.txt")).unwrap();
+    let expected_bytes = (expected_note.len() + expected_data.len()) as u64;
+    fixture.save_plan();
+
+    let report = fixture.apply_json();
+    assert_eq!(report["quarantinedBytes"], expected_bytes, "{report:#}");
+    assert_eq!(report["freedBytes"], 0);
+    let row = &report["folders"][0];
+    assert_eq!(row["status"], "quarantined");
+    let destination = PathBuf::from(row["destination"].as_str().unwrap());
+    let receipt = PathBuf::from(row["receipt"].as_str().unwrap());
+    let queue = report["queue"].as_str().unwrap();
+    assert_eq!(destination.parent(), receipt.parent());
+    assert!(destination.starts_with(fixture.root.join(".helm-quarantine")));
+    assert!(receipt.is_file());
+    assert!(!folder.exists());
+    assert_eq!(
+        fs::read(destination.join("data.txt")).unwrap(),
+        expected_data
+    );
+    assert_eq!(
+        fs::read(destination.join(".helm-lease.json")).unwrap(),
+        expected_note
+    );
+
+    fixture.save_plan();
+    let after_plan: helm_api::ManagedPlan =
+        serde_json::from_slice(&fs::read(&fixture.plan).unwrap()).unwrap();
+    assert!(after_plan.folders.is_empty(), "{after_plan:#?}");
+
+    let job = row["job"].as_u64().unwrap().to_string();
+    let status = Command::new(env!("CARGO_BIN_EXE_helm-cli"))
+        .args(["queue", "show", &job, "--queue", queue])
+        .output()
+        .unwrap();
+    assert!(
+        status.status.success(),
+        "{}",
+        String::from_utf8_lossy(&status.stderr)
+    );
+    assert!(String::from_utf8_lossy(&status.stdout).contains("state=Completed"));
+    let undo = Command::new(env!("CARGO_BIN_EXE_helm-cli"))
+        .args(["undo", "--queue", queue])
+        .output()
+        .unwrap();
+    assert!(
+        undo.status.success(),
+        "{}",
+        String::from_utf8_lossy(&undo.stderr)
+    );
+    assert!(!destination.exists());
+    assert_eq!(fs::read(folder.join("data.txt")).unwrap(), expected_data);
+    assert_eq!(
+        fs::read(folder.join(".helm-lease.json")).unwrap(),
+        expected_note
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn queue_skips_a_new_open_file_even_with_delete_sharing() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+
+    let fixture = Fixture::new();
+    let folder = fixture.expired_folder("now-open");
+    let other = fixture.expired_folder("can-move");
+    fixture.save_plan();
+    let _reader = fs::OpenOptions::new()
+        .read(true)
+        // FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
+        .share_mode(0x7)
+        .open(folder.join("data.txt"))
+        .unwrap();
+
+    let report = fixture.apply_json();
+    let opened = report["folders"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["path"].as_str().unwrap().ends_with("now-open"))
+        .unwrap();
+    assert_eq!(opened["status"], "skipped", "{report:#}");
+    assert!(
+        opened["reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|message| { message.as_str().unwrap().contains("in use") }),
+        "{opened:#}"
+    );
+    assert_eq!(fs::read(folder.join("data.txt")).unwrap(), b"preserve me");
+    assert!(!other.exists());
+}

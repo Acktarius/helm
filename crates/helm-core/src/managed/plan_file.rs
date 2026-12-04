@@ -2,24 +2,24 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
-use chrono::{SecondsFormat, TimeDelta};
+use chrono::{DateTime, SecondsFormat, TimeDelta};
 #[cfg(windows)]
 pub(super) use dunce::canonicalize;
 use helm_api::{
-    ManagedLeaseState, ManagedPlan, ManagedPlanIdentity, ManagedPlanIdentityPlatform,
-    ManagedPlanQuery, ManagedPlannedFolder,
+    ManagedApplyCommand, ManagedFolderReport, ManagedLeaseState, ManagedPlan, ManagedPlanIdentity,
+    ManagedPlanIdentityPlatform, ManagedPlanQuery, ManagedPlannedFolder,
 };
 use helm_platform::cleanup_walk::{self, CleanupWalk};
 use helm_platform::folder_identity::{FolderIdentity, IdentityBirthTime, IdentityPlatform};
-use helm_platform::process_probe::{OsProcessProbe, ProcessProbe};
+use helm_platform::process_probe::{OsProcessProbe, ProcessProbe, ProcessSnapshot};
 use helm_vfs::{LocalProvider, VPath};
 #[cfg(not(windows))]
 pub(super) use std::fs::canonicalize;
 
 use super::config::{invalid, Config, PORTABLE};
 use super::plan::{
-    allows_quarantine, contains_path, decide, FolderFacts, GitIssue, Platform, ProbeFacts,
-    WalkFacts,
+    allows_quarantine, contains_path, decide, Decision, FolderFacts, GitIssue, Platform,
+    ProbeFacts, WalkFacts,
 };
 use super::report::{self, Inspection, NoteFacts};
 use super::{capture_folder_identity, now, ManagedError, ManagedStore};
@@ -32,6 +32,46 @@ const WALK_BYTE_BUDGET: u64 = 1 << 40;
 type WalkResult = Result<CleanupWalk, String>;
 
 impl ManagedStore {
+    /// Read and validate a reviewed plan before opening an operation queue.
+    pub fn load_apply_plan(
+        &self,
+        command: &ManagedApplyCommand,
+    ) -> Result<ManagedPlan, ManagedError> {
+        let path = &command.plan;
+        let invalid = |reason: &str| ManagedError::InvalidPlan {
+            path: path.clone(),
+            reason: reason.into(),
+        };
+        let file = helm_platform::fs_no_follow::open_regular_file(path)
+            .map_err(|error| invalid(&format!("Could not open the plan ({error})")))?;
+        let plan: ManagedPlan = serde_json::from_reader(std::io::BufReader::new(file))
+            .map_err(|error| invalid(&format!("The plan is invalid or altered ({error})")))?;
+        if plan.schema != SCHEMA || plan.platform != std::env::consts::OS {
+            return Err(invalid("The plan format or platform is unsupported"));
+        }
+        let Some(integrity) = plan.integrity.as_deref() else {
+            return Err(invalid("The plan has no integrity digest"));
+        };
+        if integrity != plan_digest(&plan)? {
+            return Err(invalid("The plan was altered"));
+        }
+        let dates = |value: &str| {
+            DateTime::parse_from_rfc3339(value).map_err(|_| invalid("The plan dates are invalid"))
+        };
+        let created = dates(&plan.created)?;
+        let expires = dates(&plan.expires)?;
+        let current = now();
+        if expires <= current {
+            return Err(invalid("The plan expired"));
+        }
+        if created > current || expires - created != PLAN_LIFETIME {
+            return Err(invalid("The plan dates are invalid"));
+        }
+        let (_, portable, local) = self.read_snapshot()?;
+        check_plan_revision(&plan, path, portable.as_deref(), local.as_deref())?;
+        Ok(plan)
+    }
+
     /// Answer a cleanup plan query and optionally save the generated plan locally.
     pub fn query_plan(
         &self,
@@ -56,27 +96,7 @@ impl ManagedStore {
         output: Option<&Path>,
         process_probe: &impl ProcessProbe,
     ) -> Result<ManagedPlan, ManagedError> {
-        self.plan_with_checks(
-            root,
-            output,
-            process_probe,
-            |folder| {
-                cleanup_walk::walk(folder, WALK_ENTRY_BUDGET, WALK_BYTE_BUDGET)
-                    .map_err(|error| error.to_string())
-            },
-            |folder, walk| match walk {
-                Ok(walk) if walk.git_repository_without_worktree => {
-                    Ok(vec![GitIssue::RepositoryWithoutWorktree])
-                }
-                Ok(walk) if walk.confinement_issues.is_empty() => {
-                    git_issues(folder, &walk.git_trees)
-                }
-                Ok(_) => {
-                    Err("The folder contains a link, reparse point or volume boundary.".into())
-                }
-                Err(_) => Err("The folder walk did not finish.".into()),
-            },
-        )
+        self.plan_with_checks(root, output, process_probe, walk_candidate, check_git)
     }
 
     pub(super) fn plan_with_checks(
@@ -99,15 +119,7 @@ impl ManagedStore {
                 .clone();
             let walk = walk_probe(folder);
             let git = git_probe(folder, &walk);
-            ProbeFacts {
-                walk: walk.map(|walk| WalkFacts {
-                    bytes: walk.bytes,
-                    newest_modified: walk.newest_modified.map(Into::into),
-                    confinement_issues: walk.confinement_issues,
-                }),
-                processes,
-                git,
-            }
+            probe_facts(walk, processes, git)
         })
     }
 
@@ -129,7 +141,6 @@ impl ManagedStore {
         let expires = created
             .checked_add_signed(PLAN_LIFETIME)
             .ok_or(ManagedError::PlanExpiry)?;
-        let platform = current_platform();
         let mut folders = Vec::new();
         for root_config in config
             .roots
@@ -159,28 +170,11 @@ impl ManagedStore {
                 let path = root_path.join(entry.name.as_os_str());
                 let mut relative = base.clone();
                 relative.push(entry.name);
-                let mut report = report::blank(&path);
-                let (identity, notes) = if entry.metadata.is_symlink() {
-                    report.state = ManagedLeaseState::Link;
-                    report.reasons.push("Folder link was skipped.".into());
-                    (None, NoteFacts::default())
-                } else {
-                    let identity = capture_folder_identity(&path);
-                    let notes = inspection.inspect_notes(&relative, &path, &mut report);
-                    (identity, notes)
-                };
-                let decision = decide(
-                    FolderFacts {
-                        path: &path,
-                        report: &report,
-                        lease_process: notes.lease_process,
-                        pin_error: notes.pin_error.as_deref(),
-                        identity_available: identity.is_some(),
-                        allow_quarantine: allows_quarantine(&config, report.kind.as_deref()),
-                    },
-                    platform,
-                    created,
-                    &config.never_touch,
+                let (report, identity, decision) = assess_folder(
+                    &inspection,
+                    &relative,
+                    &path,
+                    entry.metadata.is_symlink(),
                     || probe(&provider, root_path, &relative, &path),
                 );
                 folders.push(ManagedPlannedFolder {
@@ -196,7 +190,7 @@ impl ManagedStore {
                 });
             }
         }
-        let plan = ManagedPlan {
+        let mut plan = ManagedPlan {
             schema: SCHEMA.into(),
             created: created.to_rfc3339_opts(SecondsFormat::AutoSi, true),
             expires: expires.to_rfc3339_opts(SecondsFormat::AutoSi, true),
@@ -206,7 +200,9 @@ impl ManagedStore {
                 local.as_deref().unwrap_or_default(),
             ),
             folders,
+            integrity: None,
         };
+        plan.integrity = Some(plan_digest(&plan)?);
         if let Some(path) = output {
             let bytes = serde_json::to_vec_pretty(&plan).map_err(ManagedError::PlanEncoding)?;
             crate::atomic_file::write(path, &bytes)
@@ -216,7 +212,106 @@ impl ManagedStore {
     }
 }
 
-fn plan_identity(identity: &FolderIdentity) -> ManagedPlanIdentity {
+pub(super) fn check_plan_revision(
+    plan: &ManagedPlan,
+    path: &Path,
+    portable: Option<&[u8]>,
+    local: Option<&[u8]>,
+) -> Result<(), ManagedError> {
+    if plan.config_revision
+        != config_revision(portable.unwrap_or_default(), local.unwrap_or_default())
+    {
+        return Err(ManagedError::InvalidPlan {
+            path: path.into(),
+            reason: "The configuration changed after planning".into(),
+        });
+    }
+    Ok(())
+}
+
+pub(super) fn assess_folder(
+    inspection: &Inspection<'_>,
+    relative: &VPath,
+    path: &Path,
+    link: bool,
+    probe: impl FnOnce() -> ProbeFacts,
+) -> (ManagedFolderReport, Option<FolderIdentity>, Decision) {
+    let mut report = report::blank(path);
+    let (identity, notes) = if link {
+        report.state = ManagedLeaseState::Link;
+        report.reasons.push("Folder link was skipped.".into());
+        (None, NoteFacts::default())
+    } else {
+        (
+            capture_folder_identity(path),
+            inspection.inspect_notes(relative, path, &mut report),
+        )
+    };
+    let decision = decide(
+        FolderFacts {
+            path,
+            report: &report,
+            lease_process: notes.lease_process,
+            pin_error: notes.pin_error.as_deref(),
+            identity_available: identity.is_some(),
+            allow_quarantine: allows_quarantine(inspection.config, report.kind.as_deref()),
+        },
+        current_platform(),
+        inspection.now,
+        &inspection.config.never_touch,
+        probe,
+    );
+    (report, identity, decision)
+}
+
+pub(super) fn walk_candidate(path: &Path) -> WalkResult {
+    cleanup_walk::walk(path, WALK_ENTRY_BUDGET, WALK_BYTE_BUDGET).map_err(|error| error.to_string())
+}
+
+pub(super) fn walk_before_move(path: &Path) -> WalkResult {
+    cleanup_walk::walk_for_move(path, WALK_ENTRY_BUDGET, WALK_BYTE_BUDGET)
+        .map_err(|error| error.to_string())
+}
+
+pub(super) fn check_git(path: &Path, walk: &WalkResult) -> Result<Vec<GitIssue>, String> {
+    match walk {
+        Ok(walk) if walk.git_repository_without_worktree => {
+            Ok(vec![GitIssue::RepositoryWithoutWorktree])
+        }
+        Ok(walk) if walk.confinement_issues.is_empty() => git_issues(path, &walk.git_trees),
+        Ok(_) => Err("The folder contains a link, reparse point or volume boundary.".into()),
+        Err(_) => Err("The folder walk did not finish.".into()),
+    }
+}
+
+pub(super) fn probe_facts(
+    walk: WalkResult,
+    processes: Result<Arc<ProcessSnapshot>, String>,
+    git: Result<Vec<GitIssue>, String>,
+) -> ProbeFacts {
+    ProbeFacts {
+        walk: walk.map(|walk| WalkFacts {
+            bytes: walk.bytes,
+            newest_modified: walk.newest_modified.map(Into::into),
+            confinement_issues: walk.confinement_issues,
+        }),
+        processes,
+        git,
+    }
+}
+
+fn plan_digest(plan: &ManagedPlan) -> Result<String, ManagedError> {
+    let mut body = serde_json::to_value(plan).map_err(ManagedError::PlanEncoding)?;
+    if let Some(fields) = body.as_object_mut() {
+        fields.remove("integrity");
+    }
+    body.sort_all_objects();
+    let mut digest = blake3::Hasher::new();
+    serde_json::to_writer(&mut digest, &body).map_err(ManagedError::PlanEncoding)?;
+    Ok(digest.finalize().to_hex().to_string())
+}
+
+pub(super) fn plan_identity(identity: &FolderIdentity) -> ManagedPlanIdentity {
     let platform = match identity.platform() {
         IdentityPlatform::Windows => ManagedPlanIdentityPlatform::Windows,
         IdentityPlatform::MacOs => ManagedPlanIdentityPlatform::MacOs,
@@ -232,7 +327,7 @@ fn plan_identity(identity: &FolderIdentity) -> ManagedPlanIdentity {
     }
 }
 
-fn current_platform() -> Platform {
+pub(super) fn current_platform() -> Platform {
     match std::env::consts::OS {
         "windows" => Platform::Windows,
         "linux" => Platform::Linux,

@@ -514,34 +514,51 @@ fn resolve_native(
     Ok(IdentityResolution::Found { path: candidate })
 }
 
+/// Capture the native folder identity using an already bound directory handle.
+pub fn capture_open_directory(
+    file: &std::fs::File,
+    cancel: &IdentityCancelToken,
+) -> Result<IdentityCapture, IdentityError> {
+    capture_with(cancel, |control| {
+        control.call(|| file.try_clone().map(Into::into))
+    })
+}
+
+fn capture_with(
+    cancel: &IdentityCancelToken,
+    open: impl FnOnce(&Control<'_>) -> Result<OwnedFd, Failure>,
+) -> Result<IdentityCapture, IdentityError> {
+    let budget = IdentityBudget::for_platform(IdentityPlatform::MacOs);
+    let control = Control {
+        cancel,
+        budget: &budget,
+    };
+    let result = (|| {
+        control.check()?;
+        let fd = open(&control)?;
+        let (identity, _) = inspect(&fd, &control)?;
+        control.check()?;
+        Ok(identity)
+    })();
+    match control.check().and(result) {
+        Ok(identity) => Ok(IdentityCapture::Captured(identity)),
+        Err(Failure::Unsupported(reason)) => Ok(IdentityCapture::Unsupported(reason)),
+        Err(Failure::Io(error)) => Err(IdentityError::Io(error.kind())),
+        Err(Failure::Stop(IdentityResolution::Cancelled)) => Err(IdentityError::Cancelled),
+        Err(Failure::Stop(IdentityResolution::TimedOut)) => {
+            Err(IdentityError::Io(ErrorKind::TimedOut))
+        }
+        Err(Failure::Stop(_)) => Err(IdentityError::Io(ErrorKind::InvalidData)),
+    }
+}
+
 impl FolderIdentityPort for OsFolderIdentity {
     fn capture(
         &self,
         path: &Path,
         cancel: &IdentityCancelToken,
     ) -> Result<IdentityCapture, IdentityError> {
-        let budget = IdentityBudget::for_platform(IdentityPlatform::MacOs);
-        let control = Control {
-            cancel,
-            budget: &budget,
-        };
-        let result = (|| {
-            control.check()?;
-            let fd = open_path(path, &control)?;
-            let (identity, _) = inspect(&fd, &control)?;
-            control.check()?;
-            Ok(identity)
-        })();
-        match control.check().and(result) {
-            Ok(identity) => Ok(IdentityCapture::Captured(identity)),
-            Err(Failure::Unsupported(reason)) => Ok(IdentityCapture::Unsupported(reason)),
-            Err(Failure::Io(error)) => Err(IdentityError::Io(error.kind())),
-            Err(Failure::Stop(IdentityResolution::Cancelled)) => Err(IdentityError::Cancelled),
-            Err(Failure::Stop(IdentityResolution::TimedOut)) => {
-                Err(IdentityError::Io(ErrorKind::TimedOut))
-            }
-            Err(Failure::Stop(_)) => Err(IdentityError::Io(ErrorKind::InvalidData)),
-        }
+        capture_with(cancel, |control| open_path(path, control))
     }
 
     fn resolve(

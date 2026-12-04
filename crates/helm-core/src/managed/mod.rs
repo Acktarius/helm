@@ -9,6 +9,8 @@ mod plan_file_tests;
 #[cfg(test)]
 mod plan_tests;
 mod profiles;
+mod quarantine;
+mod quarantine_store;
 mod report;
 mod sessions;
 #[cfg(test)]
@@ -60,6 +62,10 @@ pub enum ManagedError {
     PlanExpiry,
     #[error("Could not encode the cleanup plan. {0}")]
     PlanEncoding(#[source] serde_json::Error),
+    #[error("{}: {reason}. Prepare a new plan with helm-cli managed plan --out.", path.display())]
+    InvalidPlan { path: PathBuf, reason: String },
+    #[error("{0}")]
+    Quarantine(String),
 }
 
 impl ManagedError {

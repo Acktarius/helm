@@ -1,0 +1,15 @@
+{
+  "change": "managed-folder-quarantine",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "Apply a reviewed cleanup plan and undo its quarantine jobs",
+      "library": "crates/helm-core/src/managed/quarantine.rs",
+      "runtimeOwner": "helm-cli managed apply submits a reviewed rename job to helm-ops; helm-cli undo opens the same durable queue",
+      "writes": "Same-volume quarantine folder, receipt and durable queue entries",
+      "reads": "Saved plan, current configuration, folder identity and live safety observations",
+      "uiConsumer": "helm-cli --json and the human-readable apply and undo reports",
+      "evidence": "apps/helm-cli/tests/managed_apply.rs and e2e.json"
+    }
+  ]
+}

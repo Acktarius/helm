@@ -39,6 +39,14 @@ use crate::vpath::VPath;
 #[path = "local_sync.rs"]
 mod sync;
 
+#[cfg(any(all(target_os = "linux", target_env = "gnu"), target_os = "macos"))]
+#[path = "local_unix_relocation.rs"]
+mod unix_folder_relocation;
+
+#[cfg(all(test, debug_assertions, target_os = "linux", target_env = "gnu"))]
+#[path = "local_linux_relocation_tests.rs"]
+mod linux_folder_relocation_tests;
+
 /// Pure Win32 component checks, before any native path projection. Keep this
 /// provider-local: virtual and Unix namespaces have different naming rules.
 /// https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file
@@ -111,11 +119,11 @@ pub struct LocalProvider {
     mutation_lock: MutationLock,
 }
 
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 const RELOCATE_BEFORE_QUARANTINE: u8 = 0;
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 const RELOCATE_AFTER_QUARANTINE: u8 = 1;
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 const RELOCATE_BEFORE_PUBLISH: u8 = 2;
 
 pub(crate) struct RootMutationLock {
@@ -521,6 +529,41 @@ fn relocation_identity_text(token: [u8; 16]) -> String {
 #[cfg(target_os = "linux")]
 fn current_relocation_identity(path: &Path, vpath: &VPath) -> Result<Option<String>> {
     Ok(read_relocation_identity(path, vpath)?.map(relocation_identity_text))
+}
+
+#[cfg(windows)]
+const WINDOWS_DIRECTORY_RELOCATION: &str = "local-windows-directory-v1:";
+
+#[cfg(windows)]
+fn windows_directory_key(path: &Path, vpath: &VPath) -> Result<[u64; 4]> {
+    let (metadata, link) =
+        helm_platform::fs_no_follow::metadata(path).map_err(|error| map_io_error(&error, vpath))?;
+    if link || !metadata.is_dir() {
+        return crate::unsupported("capture_directory_relocation_identity");
+    }
+    helm_platform::fs_no_follow::entry_identity(path).map_err(|error| map_io_error(&error, vpath))
+}
+
+#[cfg(windows)]
+fn windows_directory_token([volume, low, high, birth]: [u64; 4]) -> String {
+    format!("{WINDOWS_DIRECTORY_RELOCATION}{volume:016x}:{high:016x}{low:016x}:{birth:016x}")
+}
+
+#[cfg(windows)]
+fn windows_directory_identity(
+    [volume, low, high, _]: [u64; 4],
+) -> Result<helm_platform::folder_identity::FolderIdentity> {
+    use helm_platform::folder_identity::{FolderIdentity, IdentityPlatform};
+    let file = (u128::from(high) << 64 | u128::from(low)).to_le_bytes();
+    FolderIdentity::new(
+        IdentityPlatform::Windows,
+        &volume.to_le_bytes(),
+        &file,
+        None,
+    )
+    .map_err(|error| VfsError::InvalidInput {
+        message: error.to_string(),
+    })
 }
 
 /// NTFS keeps a file ID across a same-volume rename and never reuses it with
@@ -1168,6 +1211,18 @@ impl LocalProvider {
         guard_tag: &UndoBackupTag,
         hook: &mut (impl FnMut(u8) -> Result<()> + ?Sized),
     ) -> Result<GuardedRelocationOutcome> {
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        if identity.starts_with(unix_folder_relocation::NATIVE_DIRECTORY_PREFIX) {
+            let _guard = self.lock_mutations()?;
+            return unix_folder_relocation::relocate(
+                &self.resolve(from)?,
+                &self.resolve(to)?,
+                identity,
+                guard_tag,
+                None,
+                hook,
+            );
+        }
         let bound_root =
             self.bind_strong_path(from, "relocate_if_identity_matches", false, false)?;
         bound_root.require_strong_path(to, "relocate_if_identity_matches", false)?;
@@ -2330,7 +2385,11 @@ impl VfsProvider for LocalProvider {
                 identity.device, identity.inode, identity.mode
             ))
         }
-        #[cfg(not(any(target_os = "linux", windows)))]
+        #[cfg(target_os = "macos")]
+        {
+            unix_folder_relocation::identity(&self.root).ok()
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         {
             None
         }
@@ -2752,6 +2811,51 @@ impl VfsProvider for LocalProvider {
         Ok(matches)
     }
 
+    fn inspect_relocation_identity(&self, path: &VPath, recorded: &str) -> Result<String> {
+        #[cfg(windows)]
+        if recorded.starts_with(WINDOWS_DIRECTORY_RELOCATION) {
+            return self.capture_directory_relocation_identity(path);
+        }
+        #[cfg(any(all(target_os = "linux", target_env = "gnu"), target_os = "macos"))]
+        if recorded.starts_with(unix_folder_relocation::NATIVE_DIRECTORY_PREFIX) {
+            return self.capture_directory_relocation_identity(path);
+        }
+        let _ = recorded;
+        self.capture_relocation_identity(path)
+    }
+
+    #[cfg(any(all(target_os = "linux", target_env = "gnu"), target_os = "macos"))]
+    fn capture_directory_relocation_identity(&self, path: &VPath) -> Result<String> {
+        unix_folder_relocation::identity(&self.resolve(path)?)
+    }
+
+    #[cfg(windows)]
+    fn capture_directory_relocation_identity(&self, path: &VPath) -> Result<String> {
+        let bound_root =
+            self.bind_strong_path(path, "capture_directory_relocation_identity", false, false)?;
+        windows_directory_key(&bound_root.resolve(path)?, path).map(windows_directory_token)
+    }
+
+    #[cfg(any(all(target_os = "linux", target_env = "gnu"), target_os = "macos"))]
+    fn relocate_checked_directory(
+        &self,
+        from: &VPath,
+        to: &VPath,
+        identity: &str,
+        parent: &helm_platform::folder_identity::FolderIdentity,
+        guard_tag: &UndoBackupTag,
+    ) -> Result<GuardedRelocationOutcome> {
+        let _guard = self.lock_mutations()?;
+        unix_folder_relocation::relocate(
+            &self.resolve(from)?,
+            &self.resolve(to)?,
+            identity,
+            guard_tag,
+            Some(parent),
+            &mut |_| Ok(()),
+        )
+    }
+
     fn delete_if_proof_matches(
         &self,
         path: &VPath,
@@ -2781,12 +2885,47 @@ impl VfsProvider for LocalProvider {
         identity: &str,
         guard_tag: &UndoBackupTag,
     ) -> Result<GuardedRelocationOutcome> {
+        #[cfg(windows)]
+        if identity.starts_with(WINDOWS_DIRECTORY_RELOCATION) {
+            let _guard = self.lock_mutations()?;
+            let source = self.resolve(from)?;
+            let destination = self.resolve(to)?;
+            let current = windows_directory_key(&source, from)?;
+            if windows_directory_token(current) != identity {
+                return Ok(GuardedRelocationOutcome::Stale);
+            }
+            let parent = destination.parent().ok_or(VfsError::Unsupported {
+                op: "guarded directory relocation",
+            })?;
+            let parent = windows_directory_key(parent, to).and_then(windows_directory_identity)?;
+            helm_platform::rename_checked_directory(
+                &source,
+                &destination,
+                &windows_directory_identity(current)?,
+                &parent,
+                current[3],
+            )
+            .map_err(|error| map_io_error(&error, to))?;
+            return Ok(GuardedRelocationOutcome::Relocated);
+        }
         #[cfg(any(target_os = "linux", windows))]
         {
             let mut no_hook = |_| Ok(());
             self.relocate_if_identity_matches_impl(from, to, identity, guard_tag, &mut no_hook)
         }
-        #[cfg(not(any(target_os = "linux", windows)))]
+        #[cfg(target_os = "macos")]
+        {
+            let _guard = self.lock_mutations()?;
+            unix_folder_relocation::relocate(
+                &self.resolve(from)?,
+                &self.resolve(to)?,
+                identity,
+                guard_tag,
+                None,
+                &mut |_| Ok(()),
+            )
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         {
             let _ = (from, to, identity, guard_tag);
             Err(VfsError::Unsupported {
@@ -2801,14 +2940,22 @@ impl VfsProvider for LocalProvider {
             let Ok(bound_root) = self.bind_root() else {
                 return false;
             };
-            helm_platform::rename_no_replace_supported()
+            let generic = helm_platform::rename_no_replace_supported()
                 && bound_root.strong_path_supported(from)
                 && bound_root.strong_path_supported(to)
-                && bound_root
-                    .resolve(from)
-                    .ok()
-                    .and_then(|path| read_relocation_identity(&path, from).ok().flatten())
-                    .is_some()
+                && bound_root.resolve(from).is_ok_and(|path| {
+                    read_relocation_identity(&path, from).is_ok_and(|identity| identity.is_some())
+                });
+            #[cfg(target_env = "gnu")]
+            {
+                generic
+                    || self
+                        .resolve(from)
+                        .and_then(|from| self.resolve(to).map(|to| (from, to)))
+                        .is_ok_and(|(from, to)| unix_folder_relocation::supported(&from, &to))
+            }
+            #[cfg(not(target_env = "gnu"))]
+            generic
         }
         #[cfg(windows)]
         {
@@ -2824,7 +2971,13 @@ impl VfsProvider for LocalProvider {
                     .and_then(|path| current_relocation_identity(&path, from).ok().flatten())
                     .is_some()
         }
-        #[cfg(not(any(target_os = "linux", windows)))]
+        #[cfg(target_os = "macos")]
+        {
+            self.resolve(from)
+                .and_then(|from| self.resolve(to).map(|to| (from, to)))
+                .is_ok_and(|(from, to)| unix_folder_relocation::supported(&from, &to))
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         {
             let _ = (from, to);
             false

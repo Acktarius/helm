@@ -1,8 +1,8 @@
 ## 1. Apply
 
-- [ ] 1.1 Test refusal of expired, altered and stale-config plans.
-- [ ] 1.2 Test recheck at apply: folder replaced by a link, new pin, newly live process, identity change; each skipped with its reason.
-- [ ] 1.3 Implement apply as queue jobs with journal and undo.
+- [x] 1.1 Test refusal of expired, altered and stale-config plans.
+- [x] 1.2 Test recheck at apply: folder replaced by a link, new pin, newly live process, identity change; each skipped with its reason.
+- [x] 1.3 Implement apply as queue jobs with journal and undo.
 
 ## 2. Restore and purge
 

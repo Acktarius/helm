@@ -1,6 +1,7 @@
 //! Shared requests, reports and cleanup plans for managed folders.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -26,6 +27,68 @@ pub struct ManagedPlanQuery {
 
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ManagedApplyCommand {
+    pub plan: PathBuf,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedApplyReport {
+    pub plan_id: String,
+    pub queue: Option<String>,
+    pub quarantined_bytes: u64,
+    pub freed_bytes: u64,
+    pub folders: Vec<ManagedAppliedFolder>,
+    /// Why the command stopped before attempting the rest of the selected folders.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_reason: Option<String>,
+    #[serde(default)]
+    pub not_attempted: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedAppliedFolder {
+    pub path: String,
+    #[serde(flatten)]
+    pub outcome: ManagedApplyOutcome,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(
+    tag = "status",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
+pub enum ManagedApplyOutcome {
+    Quarantined {
+        destination: String,
+        receipt: String,
+        job: crate::JobId,
+        bytes: u64,
+    },
+    Skipped {
+        reasons: Vec<String>,
+    },
+    Failed {
+        #[serde(flatten)]
+        failure: ManagedApplyFailure,
+    },
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedApplyFailure {
+    pub reason: String,
+    pub job: Option<crate::JobId>,
+    pub destination: Option<String>,
+    pub staging: Option<String>,
+    pub pending_receipt: Option<String>,
+    pub receipt: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ManagedPlan {
     pub schema: String,
     pub created: String,
@@ -33,6 +96,9 @@ pub struct ManagedPlan {
     pub platform: String,
     pub config_revision: String,
     pub folders: Vec<ManagedPlannedFolder>,
+    /// Digest of the plan contents. Older read-only plans lack this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub integrity: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
@@ -350,6 +416,7 @@ mod tests {
             expires: "2026-12-03T09:30:00Z".into(),
             platform: "linux".into(),
             config_revision: "a".repeat(64),
+            integrity: Some("b".repeat(64)),
             folders: vec![ManagedPlannedFolder {
                 path: "/managed/repro".into(),
                 identity: Some(ManagedPlanIdentity {
@@ -398,6 +465,8 @@ mod tests {
             "planQuery": ManagedPlanQuery { root: Some("scratch".into()) },
             "planQuerySchema": schemars::schema_for!(ManagedPlanQuery),
             "planSchema": schemars::schema_for!(ManagedPlan),
+            "applyCommandSchema": schemars::schema_for!(ManagedApplyCommand),
+            "applyReportSchema": schemars::schema_for!(ManagedApplyReport),
         });
         insta::assert_snapshot!(
             "managed_folders_contract",

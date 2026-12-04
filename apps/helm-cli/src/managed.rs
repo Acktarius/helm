@@ -2,8 +2,8 @@ use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand, ValueEnum};
 use helm_api::{
-    ManagedConfigEdit, ManagedFolderCommand, ManagedPlan, ManagedPlanQuery, ManagedReportQuery,
-    ManagedRootMode, ManagedSessionShell, ManagedVerdict,
+    ManagedApplyCommand, ManagedApplyOutcome, ManagedConfigEdit, ManagedFolderCommand, ManagedPlan,
+    ManagedPlanQuery, ManagedReportQuery, ManagedRootMode, ManagedSessionShell, ManagedVerdict,
 };
 use helm_core::managed::{self, ManagedStore, NeverTouchEdit};
 
@@ -41,6 +41,8 @@ enum ManagedAction {
         #[arg(long, value_name = "FILE")]
         out: Option<PathBuf>,
     },
+    /// Apply a saved cleanup plan.
+    Apply { plan: PathBuf },
     /// Create a folder and write its folder note.
     New {
         kind: String,
@@ -296,6 +298,82 @@ pub fn run(args: ManagedArgs) -> Result<(), CliError> {
                         println!("    {}", crate::escape_cli_controls(&reason));
                     }
                 }
+            }
+            return Ok(());
+        }
+        ManagedAction::Apply { plan } => {
+            let report = store
+                .apply(&ManagedApplyCommand { plan }, |queue| {
+                    let session = crate::QueueSession::open(Some(queue))
+                        .map_err(|error| managed::ManagedError::Quarantine(error.to_string()))?;
+                    session.ws.engine().cloned().ok_or_else(|| {
+                        managed::ManagedError::Quarantine(
+                            "The managed queue could not be opened.".into(),
+                        )
+                    })
+                })
+                .map_err(|error| fail(crate::escape_cli_controls(&error.to_string())))?;
+            let stop_reason = report.stop_reason.clone();
+            if args.json {
+                print_json(serde_json::to_value(report))?;
+            } else {
+                for folder in report.folders {
+                    match folder.outcome {
+                        ManagedApplyOutcome::Quarantined {
+                            destination,
+                            receipt,
+                            ..
+                        } => {
+                            println!(
+                                "Set aside {} at {destination}. Receipt: {receipt}",
+                                crate::escape_cli_controls(&folder.path),
+                                destination = crate::escape_cli_controls(&destination),
+                                receipt = crate::escape_cli_controls(&receipt),
+                            );
+                        }
+                        ManagedApplyOutcome::Skipped { reasons } => {
+                            println!(
+                                "Skipped {}. {}",
+                                crate::escape_cli_controls(&folder.path),
+                                crate::escape_cli_controls(&reasons.join(" "))
+                            );
+                        }
+                        ManagedApplyOutcome::Failed { failure } => {
+                            println!("Stopped at {}.", crate::escape_cli_controls(&folder.path));
+                            if let Some(job) = failure.job {
+                                println!("Queue job {job}");
+                            }
+                            for (label, path) in [
+                                ("Destination", failure.destination),
+                                ("Staging folder", failure.staging),
+                                ("Pending receipt", failure.pending_receipt),
+                                ("Receipt", failure.receipt),
+                            ] {
+                                if let Some(path) = path {
+                                    println!("{label} {}", crate::escape_cli_controls(&path));
+                                }
+                            }
+                        }
+                    }
+                }
+                println!(
+                    "{} B set aside, {} B freed.",
+                    report.quarantined_bytes, report.freed_bytes
+                );
+                if let Some(queue) = report.queue {
+                    if stop_reason.is_none() {
+                        println!("Pass this queue folder to helm-cli undo --queue.");
+                    } else {
+                        println!("Managed queue");
+                    }
+                    println!("{}", crate::escape_cli_controls(&queue));
+                }
+                if report.not_attempted > 0 {
+                    println!("{} folders still to process.", report.not_attempted);
+                }
+            }
+            if let Some(reason) = stop_reason {
+                return Err(fail(crate::escape_cli_controls(&reason)));
             }
             return Ok(());
         }
