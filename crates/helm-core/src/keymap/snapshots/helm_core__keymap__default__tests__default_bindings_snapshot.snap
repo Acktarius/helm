@@ -79,6 +79,9 @@ tab.new -> Ctrl+T
 tab.next -> Ctrl+Tab
 tab.prev -> Ctrl+Shift+Tab
 tab.reopen_closed -> Ctrl+Shift+T
+tree.focus -> Alt+F10
+tree.pane_toggle -> Ctrl+F8
+tree.panel_cycle -> Ctrl+Shift+F8
 ui.help_open -> F1
 ui.path_edit_open -> Ctrl+L
 ui.quick_filter_open -> Ctrl+F

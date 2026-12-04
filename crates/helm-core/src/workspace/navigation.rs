@@ -332,38 +332,40 @@ impl Workspace {
     ) -> Result<()> {
         self.record_successful_folder_visits();
         self.poll_favorite_health();
-        self.column(side)
+        let tab = self
+            .column(side)
             .tab(index)
             .ok_or_else(|| CoreError::TabIndexOutOfRange {
                 side: side_label(side),
                 index,
                 count: self.column(side).tabs().len(),
             })?;
+        let new_session = self.prepare_folder_navigation(tab, &target, mode)?;
+        self.install_folder_session((side, index), target, new_session, mode, remote, None)
+    }
 
-        // The synchronous fallible step: resolve + open (plus Local metadata
-        // preflight). Nothing about the tab has been touched yet, and nothing
-        // below can fail. A Network list failure belongs to the new session's
-        // asynchronous state and does not return through this call.
+    /// Resolve and open before publishing to a tab. Local metadata is checked
+    /// here, while network listing failures belong to the new session.
+    pub(super) fn prepare_folder_navigation(
+        &self,
+        tab: &Tab,
+        target: &VPath,
+        mode: HistoryMode,
+    ) -> Result<crate::ListingSession> {
         let locations: Vec<_> = self
             .cached_locations_with_access()
             .into_iter()
             .map(|(location, _)| location)
             .collect();
         let previous = if matches!(mode, HistoryMode::Refresh) {
-            Some(
-                self.column(side)
-                    .tab(index)
-                    .ok_or(CoreError::FolderTargetStale)?
-                    .file()?
-                    .session(),
-            )
+            Some(tab.file()?.session())
         } else {
             None
         };
-        let known_dir_size = self.known_dir_size_for(&target);
+        let known_dir_size = self.known_dir_size_for(target);
         let new_session = super::open_session_with_refresh_cache(
             &self.mounts,
-            &target,
+            target,
             &self.clock,
             &locations,
             previous,
@@ -379,7 +381,7 @@ impl Workspace {
             }
         }
 
-        self.install_folder_session((side, index), target, new_session, mode, remote, None)
+        Ok(new_session)
     }
 
     /// Publish a session whose provider work already ran outside the workspace.

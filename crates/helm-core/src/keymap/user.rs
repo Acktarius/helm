@@ -94,8 +94,7 @@ impl UserOverrides {
         &self.0
     }
 
-    /// Bindings this document overrides, in unspecified order. Global and
-    /// picker rows may share a chord; their command IDs determine scope.
+    /// Pane and picker bindings this document overrides, in unspecified order.
     pub fn bindings(
         &self,
     ) -> impl Iterator<Item = (&[super::chord::Chord], &super::resolve::Binding)> {
@@ -113,8 +112,19 @@ impl UserOverrides {
     /// and [`Keymap::from_bindings`] (the only constructor) always
     /// recomputes the prefix set from what it's given (see that function's
     /// doc comment on why a stale prefix would be a correctness hazard).
-    fn rebuild(&mut self, bindings: HashMap<Vec<Chord>, Binding>, masked: HashSet<Vec<Chord>>) {
-        self.0 = Keymap::from_bindings(bindings, masked);
+    fn rebuild(
+        &mut self,
+        bindings: HashMap<Vec<Chord>, Binding>,
+        masked: HashSet<Vec<Chord>>,
+        remove_scoped: Option<&[Chord]>,
+    ) {
+        let tree = self
+            .0
+            .tree_bindings()
+            .filter(|(seq, _)| Some(*seq) != remove_scoped)
+            .map(|(seq, binding)| (seq.to_vec(), binding.clone()))
+            .collect();
+        self.0 = Keymap::from_bindings(bindings, masked).with_tree_bindings(tree);
     }
 
     /// This document's current bindings/masks, each copied into a mutable
@@ -160,7 +170,7 @@ impl UserOverrides {
         let (mut bindings, mut masked) = self.snapshot();
         masked.remove(&sequence);
         bindings.insert(sequence, binding);
-        self.rebuild(bindings, masked);
+        self.rebuild(bindings, masked, None);
         self.0 = self.0.clone().with_picker_bindings(picker);
     }
 
@@ -191,8 +201,8 @@ impl UserOverrides {
             .collect();
         let (mut bindings, mut masked) = self.snapshot();
         bindings.remove(&sequence);
-        masked.insert(sequence);
-        self.rebuild(bindings, masked);
+        masked.insert(sequence.clone());
+        self.rebuild(bindings, masked, Some(&sequence));
         self.0 = self.0.clone().with_picker_bindings(picker);
     }
 
@@ -215,7 +225,7 @@ impl UserOverrides {
         let (mut bindings, mut masked) = self.snapshot();
         bindings.remove(sequence);
         masked.remove(sequence);
-        self.rebuild(bindings, masked);
+        self.rebuild(bindings, masked, Some(sequence));
         self.0 = self.0.clone().with_picker_bindings(picker);
     }
 }
@@ -335,6 +345,8 @@ struct RawBindingOut {
     chord: String,
     command: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    scope: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     args: Option<toml::Value>,
 }
 
@@ -349,7 +361,14 @@ struct RawUnbindOut {
 /// across saves rather than reordering on HashMap iteration order.
 fn render_toml(overrides: &UserOverrides) -> Result<String> {
     let mut binding = Vec::new();
-    for (seq, b) in overrides.bindings() {
+    let pane_and_picker = overrides
+        .bindings()
+        .map(|(seq, binding)| (seq, binding, None));
+    let tree = overrides
+        .0
+        .tree_bindings()
+        .map(|(seq, binding)| (seq, binding, Some("tree")));
+    for (seq, b, scope) in pane_and_picker.chain(tree) {
         let args = if b.args.is_null() {
             None
         } else {
@@ -358,10 +377,11 @@ fn render_toml(overrides: &UserOverrides) -> Result<String> {
         binding.push(RawBindingOut {
             chord: super::chord::display_sequence(seq),
             command: b.command.clone(),
+            scope,
             args,
         });
     }
-    binding.sort_by(|a, b| a.chord.cmp(&b.chord));
+    binding.sort_by(|a, b| (&a.chord, a.scope).cmp(&(&b.chord, b.scope)));
 
     let mut unbind: Vec<RawUnbindOut> = overrides
         .masked()

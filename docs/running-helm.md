@@ -585,6 +585,7 @@ executable path/name and is not shell-parsed,
 | --- | --- | --- | --- |
 | `ui.theme` | `system` \| `dark` \| `light` \| `night-helm` | `system` | Desktop theme; `light` and `night-helm` are the measured Daylight/Night Helm targets (ADR-0099), shown in Appearance as Daylight / Night Helm |
 | `ui.density` | `compact` \| `default` \| `comfortable` | `default` | Desktop row height — 22/27/33px (workspace-pane-redesign denser defaults; the three IDs are unchanged from ADR-0072), independent of icon size |
+| `ui.folder_tree` | `off` \| `shared` \| `per_pane` | `off` | Shows one folder tree for both panes or a tree beside each pane. The tree shows the current drive or connection and reads folders as you open them. |
 | `ui.icon_size` | `small` \| `medium` \| `large` | `medium` | Desktop row icons (12/14/20px), clamped independently of density |
 | `ui.first_run_seen` | `true` \| `false` | `false` | First-run keymap intro |
 | `ui.pane_split_percent` | integer, inclusive `25`–`75` | `50` | Desktop pane geometry; persisted when a splitter interaction completes (drag, keyboard, or a double-click reset to 50) |

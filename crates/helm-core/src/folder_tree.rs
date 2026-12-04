@@ -1,7 +1,9 @@
 //! Workspace-owned folder contents and independent tree view state.
 
 use std::cmp::Ordering;
+use std::collections::hash_map::RandomState;
 use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::hash::BuildHasher;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use helm_vfs::{
@@ -50,6 +52,7 @@ pub struct FolderChild {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TreeRow {
+    pub node_id: String,
     pub path: VPath,
     pub name: String,
     pub depth: usize,
@@ -284,6 +287,7 @@ pub struct FolderTree {
     clock: Arc<dyn Clock>,
     locations: Vec<Location>,
     views: HashMap<TreeViewId, TreeView>,
+    node_ids: RandomState,
     nodes: HashMap<NodeKey, CachedNode>,
     retained: usize,
     last_use: u64,
@@ -304,6 +308,7 @@ impl FolderTree {
             clock,
             locations: Vec::new(),
             views: HashMap::new(),
+            node_ids: RandomState::new(),
             nodes: HashMap::new(),
             retained: 0,
             last_use: 0,
@@ -593,6 +598,7 @@ impl FolderTree {
                         .map_or_else(|| "/".to_owned(), VfsName::display)
                 };
                 rows.push(TreeRow {
+                    node_id: self.node_id(path),
                     path: path.clone(),
                     name,
                     depth,
@@ -611,6 +617,83 @@ impl FolderTree {
             total,
             cursor_index,
         })
+    }
+
+    // Keep native names lossless and allow an old row to identify an unavailable
+    // mount after its cached children have been removed.
+    fn node_id(&self, path: &VPath) -> String {
+        let mut id = format!("{:016x}", self.node_ids.hash_one(path));
+        for segment in path.segments() {
+            let (encoding, bytes) = helm_platform::native_names::encode(segment.as_os_str());
+            id.push('/');
+            id.push_str(encoding);
+            id.push(':');
+            id.push_str(&bytes);
+        }
+        id
+    }
+
+    pub(crate) fn path_for_node(&self, id: &str) -> Option<VPath> {
+        let mut components = id.split('/');
+        let hash = u64::from_str_radix(components.next()?, 16).ok()?;
+        let segments = components
+            .map(|part| {
+                let (encoding, value) = part.split_once(':')?;
+                helm_platform::native_names::decode(encoding, value)
+                    .ok()
+                    .map(VfsName::from)
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let path = VPath::from_segments(segments);
+        (self.node_ids.hash_one(&path) == hash).then_some(path)
+    }
+
+    pub(crate) fn contains_visible_path(&self, view: &TreeView, path: &VPath) -> bool {
+        let Some(relative) = path.segments().strip_prefix(view.root.segments()) else {
+            return false;
+        };
+        let mut parent = &view.root;
+        for name in relative {
+            let Some(child) = self
+                .visible_children(view, parent)
+                .find(|child| &child.name == name)
+            else {
+                return false;
+            };
+            parent = &child.path;
+        }
+        true
+    }
+
+    pub(crate) fn first_visible_child(&self, id: TreeViewId, path: &VPath) -> Option<VPath> {
+        self.visible_children(self.view(id)?, path)
+            .next()
+            .map(|child| child.path.clone())
+    }
+
+    pub(crate) fn check_node_route(&self, path: &VPath) -> crate::Result<()> {
+        self.resolve(path).map(|_| ()).map_err(|error| match error {
+            VfsError::NoMount { path } => CoreError::UnavailableRoute {
+                cause: helm_api::UnavailableCause::UnresolvedEndpoint,
+                target: path,
+            },
+            error => error.into(),
+        })
+    }
+
+    pub(crate) fn mark_missing(&mut self, path: &VPath, error: CoreError) {
+        let Ok(route) = self.resolve_mount(path) else {
+            return;
+        };
+        self.queued.retain(|load| load.key != route.key);
+        if let Some(load) = self.running.remove(&route.key) {
+            load.session.cancel_enumeration();
+        }
+        self.cache(route.key.clone(), Err(error));
+        if let Some(node) = self.nodes.get_mut(&route.key) {
+            node.stale = true;
+        }
+        self.schedule();
     }
 
     fn visit_visible<'a>(

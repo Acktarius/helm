@@ -835,6 +835,10 @@ pub enum Category {
 /// tab/pane-switching command id), then dispatches.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum Command {
+    /// Save the folder tree layout and apply it to the open workspace.
+    SetFolderTreeLayout {
+        layout: FolderTreeLayout,
+    },
     SetGitEnabled {
         enabled: bool,
     },
@@ -6874,6 +6878,9 @@ pub enum ThemeChoice {
 /// The `[ui]` settings section, on the wire — part of [`SettingsSnapshot`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct UiSettingsSnapshot {
+    /// Which folder tree panels are shown beside the panes.
+    #[serde(default)]
+    pub folder_tree: FolderTreeLayout,
     /// Whether the command dock is shown by default.
     #[serde(default = "default_command_dock_visibility")]
     pub command_dock: bool,
@@ -6926,6 +6933,26 @@ pub struct UiSettingsSnapshot {
     /// (frontend defaults apply). Additive and defaulted like the fields above.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub column_widths: Option<ColumnWidths>,
+}
+
+/// Placement of the persistent folder tree panels.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FolderTreeLayout {
+    #[default]
+    Off,
+    Shared,
+    PerPane,
+}
+
+impl FolderTreeLayout {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Shared => "shared",
+            Self::PerPane => "per_pane",
+        }
+    }
 }
 
 fn default_command_dock_visibility() -> bool {
@@ -10130,6 +10157,7 @@ quick_search: None,
                 favorites: FavoritesSettingsSnapshot::default(),
                 navigation: NavigationSettingsSnapshot::default(),
                 ui: UiSettingsSnapshot {
+                    folder_tree: FolderTreeLayout::Off,
                     command_dock: true,
                     theme: ThemeChoice::NightHelm,
                     first_run_seen: true,
@@ -11382,6 +11410,7 @@ quick_search: None,
         );
 
         let ui = UiSettingsSnapshot {
+            folder_tree: FolderTreeLayout::Off,
             command_dock: true,
             theme: ThemeChoice::System,
             first_run_seen: false,
@@ -11422,6 +11451,7 @@ quick_search: None,
             favorites: FavoritesSettingsSnapshot::default(),
             navigation: NavigationSettingsSnapshot::default(),
             ui: UiSettingsSnapshot {
+                folder_tree: FolderTreeLayout::Off,
                 command_dock: true,
                 theme: ThemeChoice::NightHelm,
                 first_run_seen: true,
@@ -11508,6 +11538,7 @@ quick_search: None,
             favorites: FavoritesSettingsSnapshot::default(),
             navigation: NavigationSettingsSnapshot::default(),
             ui: UiSettingsSnapshot {
+                folder_tree: FolderTreeLayout::Off,
                 command_dock: true,
                 theme: ThemeChoice::Dark,
                 first_run_seen: false,

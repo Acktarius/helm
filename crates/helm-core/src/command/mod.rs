@@ -37,6 +37,7 @@ mod find_criteria;
 mod fuzzy;
 mod meta;
 mod registry;
+pub(crate) mod tree;
 
 pub(crate) use args::CompareDirsArgs;
 

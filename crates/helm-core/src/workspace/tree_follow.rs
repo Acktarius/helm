@@ -25,6 +25,11 @@ impl Workspace {
     }
 
     pub(super) fn sync_folder_tree_follow(&mut self) {
+        if let Some(TreeViewId::Tab(tab)) = self.folder_tree_focus {
+            if self.column(self.active_side()).active().id() != tab {
+                self.unfocus_folder_tree();
+            }
+        }
         let Some(tree) = self.folder_tree.as_ref() else {
             return;
         };
@@ -255,6 +260,115 @@ mod tests {
     }
 
     #[test]
+    fn shared_tree_follows_pending_remote_pair_tab() {
+        use crate::{favorite_local_target, ConnectionKind, ConnectionStore, FavoriteStore};
+        use helm_api::{FavoriteTarget, PairOpenMode, UnavailableCause};
+        use helm_platform::drives::{DriveCache, DriveProbe, DriveSnapshot};
+        use helm_platform::opener::FakeOpener;
+
+        struct EmptyDrives;
+        impl DriveProbe for EmptyDrives {
+            fn probe(&self) -> DriveSnapshot {
+                DriveSnapshot {
+                    entries: vec![],
+                    errors: vec![],
+                }
+            }
+        }
+
+        let home = VPath::parse("/home").unwrap();
+        let mut mounts = MountTable::new();
+        mounts.mount(
+            VPath::root(),
+            Arc::new(
+                FakeVfs::builder()
+                    .dir("/home")
+                    .build()
+                    .with_kind(ProviderKind::Local),
+            ),
+        );
+        let mut workspace = Workspace::new_with_drives(
+            mounts,
+            home.clone(),
+            home.clone(),
+            DriveCache::new(Box::new(EmptyDrives)),
+        )
+        .unwrap();
+        workspace.set_system_opener(Arc::new(FakeOpener::new()));
+
+        let dir = tempfile::tempdir().unwrap();
+        let connections = ConnectionStore::at(dir.path().join("connections.toml"));
+        let connection = connections
+            .create(crate::SavedConnection {
+                id: String::new(),
+                nickname: "Team share".into(),
+                kind: ConnectionKind::Smb,
+                host: "nas.example".into(),
+                port: 445,
+                username: String::new(),
+                remote_root: None,
+                share: Some("Team".into()),
+                auto_reconnect: false,
+                auth: Default::default(),
+            })
+            .unwrap();
+        workspace.set_connection_store(connections);
+        let store = FavoriteStore::at(dir.path().join("favorites.toml"));
+        let local = favorite_local_target(&home);
+        let record = FavoriteRecord {
+            place: FavoritePlace::Pair {
+                left: FavoritePlaceTarget {
+                    target: FavoriteTarget::SavedConnection {
+                        connection_id: connection.id,
+                        relative_path: "deep".into(),
+                    },
+                    view: None,
+                },
+                right: FavoritePlaceTarget {
+                    target: local.clone(),
+                    view: None,
+                },
+            },
+            ..FavoriteRecord::folder("", "Remote pair", local)
+        };
+        let (_, added) = store
+            .mutate(None, FavoriteMutation::Add { record })
+            .unwrap();
+        workspace.attach_hotlist_store(store).unwrap();
+        let pane = PaneSide::Left;
+        let old_tab = workspace.column(pane).active().id();
+        let view = TreeViewId::Shared;
+        let tree = workspace.show_following_folder_tree(view).unwrap();
+        assert_eq!(tree.view(view).unwrap().followed, home);
+        assert_eq!(tree.view(view).unwrap().tab, old_tab);
+
+        let pair = workspace
+            .open_pair_favorite(HotlistGoArgs {
+                id: added.record_id,
+                pair_mode: Some(PairOpenMode::NewTabs),
+                ..HotlistGoArgs::default()
+            })
+            .unwrap();
+        let PlaceOpenOutcome::PendingConnection { tab: Some(tab), .. } = pair.left.outcome else {
+            panic!("expected a pending remote tab, got {:?}", pair.left.outcome);
+        };
+        assert_ne!(tab, old_tab);
+        assert_eq!(workspace.active_side(), pane);
+        let active = workspace.column(pane).active();
+        assert_eq!(active.id(), tab);
+        let PaneRoute::Unavailable { path, .. } = active.route() else {
+            panic!("expected an unavailable route while the connection is pending");
+        };
+        let state = workspace.folder_tree.as_ref().unwrap().view(view).unwrap();
+        assert_eq!(state.tab, tab);
+        assert_eq!(state.followed, VPath::parse(path.as_str()).unwrap());
+        assert_eq!(
+            state.status,
+            TreeViewStatus::Unavailable(UnavailableCause::UnreachableHost)
+        );
+    }
+
+    #[test]
     fn folder_tree_follows_place_and_new_tab_when_duplicating_a_tab() {
         let (mut workspace, _, second) = two_tabs();
         let side = PaneSide::Left;
@@ -280,5 +394,31 @@ mod tests {
         let tree = workspace.folder_tree.as_ref().unwrap();
         assert_eq!(followed(&workspace), &first);
         assert!(tree.view(view).is_none());
+    }
+
+    #[test]
+    fn folder_tree_follows_remaining_tab_after_failed_reopen() {
+        use helm_vfs::{DeleteMode, VfsError, VfsProvider};
+
+        let (mut workspace, remaining, removed) = two_tabs();
+        let side = PaneSide::Left;
+        let original = workspace.column(side).tabs()[0].id();
+        workspace.close_active_tab().unwrap();
+        workspace
+            .mounts
+            .delete(&removed, DeleteMode::Single)
+            .unwrap();
+
+        let view = TreeViewId::Shared;
+        assert!(matches!(
+            workspace.reopen_closed_tab(),
+            Err(crate::CoreError::Vfs(VfsError::NotFound { path })) if path == removed.display()
+        ));
+        let column = workspace.column(side);
+        assert_eq!(column.tabs().len(), 1);
+        assert_eq!(column.active().id(), original);
+        let state = workspace.folder_tree.as_ref().unwrap().view(view).unwrap();
+        assert_eq!(state.tab, original);
+        assert_eq!(state.followed, remaining);
     }
 }

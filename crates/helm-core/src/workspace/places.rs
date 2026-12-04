@@ -974,6 +974,7 @@ impl Workspace {
                 let tab = Tab::catalogue(id, route)?;
                 let generation = tab.route_generation();
                 self.column_mut(pane).push_tab(tab);
+                self.sync_folder_tree_follow();
                 self.mark_session_dirty();
                 receipt.created.push((pane, id, generation));
                 Placeholder {

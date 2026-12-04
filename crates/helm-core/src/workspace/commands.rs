@@ -521,6 +521,7 @@ fn attach_file_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
 }
 
 fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
+    super::tree_commands::attach(registry)?;
     attach_file_handlers(registry)?;
     registry.attach_handler::<NoArgs, _>(CommandId::new("panel.switch"), |ws, NoArgs| {
         ws.toggle_active_side();

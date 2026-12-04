@@ -70,7 +70,7 @@ use crate::workspace::{
 /// Every command this phase registers. Order here is presentation-only —
 /// [`crate::Registry::enumerate`] sorts by id regardless.
 pub fn phase2a_commands() -> Vec<CommandMeta> {
-    vec![
+    let mut commands = vec![
         // --- Panel ---------------------------------------------------
         CommandMeta::new::<NoArgs>(
             CommandId::new("panel.switch"),
@@ -1331,7 +1331,9 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Category::Ui,
             None,
         ),
-    ]
+    ];
+    commands.extend(super::tree::metadata());
+    commands
 }
 
 #[cfg(test)]

@@ -2160,10 +2160,15 @@ pub enum CommandsAction {
 pub enum SettingsAction {
     /// Show the current settings.
     Show,
+    /// Read one settings field.
+    Get {
+        /// Settings field name, such as `ui.folder_tree`.
+        field: String,
+    },
     /// Set one settings field.
     Set {
         /// Field name — one of `ui.theme`, `ui.first_run_seen`,
-        /// `ui.pane_split_percent`, `ui.command_dock`, `keymap.preset`,
+        /// `ui.pane_split_percent`, `ui.command_dock`, `ui.folder_tree`, `keymap.preset`,
         /// `tools.editor`, `tools.shell`, `tools.terminal`,
         /// `viewer.default_mode`, `panel.show_hidden`, `panel.sort_key`,
         /// `panel.sort_direction`, `safety.confirm_permanent_delete`,
@@ -8652,7 +8657,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
     };
     Ok(format!(
         "settings: ui.theme={} ui.first_run_seen={} ui.pane_split_percent={} \
-         ui.fn_bar_hidden={} ui.command_dock={} ui.density={} ui.icon_size={} ui.cursor_style={} \
+         ui.fn_bar_hidden={} ui.command_dock={} ui.folder_tree={} ui.density={} ui.icon_size={} ui.cursor_style={} \
          ui.selection_style={} ui.selection_opacity={} ui.column_widths={} \
          keymap.preset={} keymap.quick_search={} tools.editor={:?} tools.shell={:?} tools.terminal={:?} \
          tools.open_created_file_in_editor={} \
@@ -8669,6 +8674,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
         snapshot.ui.pane_split_percent,
         snapshot.ui.fn_bar_hidden,
         snapshot.ui.command_dock,
+        snapshot.ui.folder_tree.as_str(),
         density_choice_str(snapshot.ui.density),
         icon_size_choice_str(snapshot.ui.icon_size),
         cursor_style_choice_str(snapshot.ui.cursor_style),
@@ -8737,7 +8743,7 @@ fn svn_enabled(ws: &mut Workspace, ctx: &DispatchContext) -> Result<bool, CliErr
 /// Valid `settings set` field names, in the order `run_settings_show` prints
 /// them — shared by the unknown-field refusal so the two never drift apart.
 const SETTINGS_FIELD_NAMES: &str =
-    "ui.theme, ui.first_run_seen, ui.pane_split_percent, ui.fn_bar_hidden, ui.command_dock, ui.density, \
+    "ui.theme, ui.first_run_seen, ui.pane_split_percent, ui.fn_bar_hidden, ui.command_dock, ui.folder_tree, ui.density, \
      ui.icon_size, ui.cursor_style, ui.selection_style, ui.selection_opacity, ui.column_widths, \
      keymap.preset, keymap.quick_search, tools.editor, tools.shell, tools.terminal, tools.editor_rules, tools.open_created_file_in_editor, viewer.default_mode, viewer.wrap_f3, viewer.wrap_quick_view, \
      viewer.maximized_f3, \
@@ -8856,6 +8862,11 @@ fn run_settings_set_with_suggestions(
 }
 
 fn settings_update_command(field: &str, value: &str) -> Result<Command, CliError> {
+    if field == "ui.folder_tree" {
+        let layout =
+            helm_core::parse_folder_tree_layout(value).map_err(helm_core::CoreError::from)?;
+        return Ok(Command::SetFolderTreeLayout { layout });
+    }
     if matches!(field, "vcs.git" | "vcs.svn") {
         // Use the same guarded commands as the desktop and TUI switches.
         let enabled = parse_settings_bool(field, value)?;

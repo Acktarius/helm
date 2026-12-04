@@ -475,3 +475,90 @@ command = "cmdline.insert_name"
 [[binding]]
 chord = "Ctrl+Shift+Enter"
 command = "cmdline.insert_path"
+
+# Folder tree
+
+[[binding]]
+chord = "Ctrl+F8"
+command = "tree.pane_toggle"
+
+[[binding]]
+chord = "Ctrl+Shift+F8"
+command = "tree.panel_cycle"
+
+[[binding]]
+chord = "Alt+F10"
+command = "tree.focus"
+
+[[binding]]
+chord = "Up"
+command = "tree.cursor"
+scope = "tree"
+args = { move = "up" }
+
+[[binding]]
+chord = "Down"
+command = "tree.cursor"
+scope = "tree"
+args = { move = "down" }
+
+[[binding]]
+chord = "Home"
+command = "tree.cursor"
+scope = "tree"
+args = { move = "home" }
+
+[[binding]]
+chord = "End"
+command = "tree.cursor"
+scope = "tree"
+args = { move = "end" }
+
+[[binding]]
+chord = "PgUp"
+command = "tree.cursor"
+scope = "tree"
+args = { move = "page_up" }
+
+[[binding]]
+chord = "PgDn"
+command = "tree.cursor"
+scope = "tree"
+args = { move = "page_down" }
+
+[[binding]]
+chord = "Right"
+command = "tree.expand"
+scope = "tree"
+
+[[binding]]
+chord = "Left"
+command = "tree.collapse"
+scope = "tree"
+
+[[binding]]
+chord = "Enter"
+command = "tree.open"
+scope = "tree"
+args = { target = "default" }
+
+[[binding]]
+chord = "Shift+Enter"
+command = "tree.open"
+scope = "tree"
+args = { target = "other" }
+
+[[binding]]
+chord = "Ctrl+R"
+command = "tree.reload"
+scope = "tree"
+
+[[binding]]
+chord = "Escape"
+command = "tree.unfocus"
+scope = "tree"
+
+[[binding]]
+chord = "Tab"
+command = "tree.unfocus"
+scope = "tree"

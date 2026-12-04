@@ -15,6 +15,7 @@ impl crate::SettingsStore {
         let mut after = before.clone();
         match command {
             Command::UpdateSettings { .. } => merge(&mut after, command)?,
+            Command::SetFolderTreeLayout { layout } => after.ui.folder_tree = layout,
             Command::SetGitEnabled { enabled } => {
                 Workspace::validate_git_enabled(enabled)?;
                 after.vcs.git = enabled;

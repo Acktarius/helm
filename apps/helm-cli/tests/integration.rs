@@ -103,6 +103,7 @@ mod selection_commands_list;
 mod selection_context;
 mod selection_product_loop;
 mod selection_summary;
+mod settings_folder_tree;
 mod settings_json_dry_run;
 mod sftp_fixture_disconnect;
 mod sftp_key_agent_sign_in;

@@ -4019,6 +4019,27 @@ expression: rendered
           ]
         },
         {
+          "description": "Save the folder tree layout and apply it to the open workspace.",
+          "type": "object",
+          "required": [
+            "SetFolderTreeLayout"
+          ],
+          "properties": {
+            "SetFolderTreeLayout": {
+              "type": "object",
+              "required": [
+                "layout"
+              ],
+              "properties": {
+                "layout": {
+                  "$ref": "#/definitions/FolderTreeLayout"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "type": "object",
           "required": [
             "SetGitEnabled"
@@ -16157,6 +16178,15 @@ expression: rendered
       },
       "additionalProperties": false
     },
+    "FolderTreeLayout": {
+      "description": "Placement of the persistent folder tree panels.",
+      "type": "string",
+      "enum": [
+        "off",
+        "shared",
+        "per_pane"
+      ]
+    },
     "FolderWorkStatus": {
       "type": "string",
       "enum": [
@@ -27330,6 +27360,15 @@ expression: rendered
           "description": "Hide the bottom function-key bar; default `false` (bar visible).\n\nDefaulting this additive field keeps older serialized snapshots valid input while every newly produced snapshot still carries the value.",
           "default": false,
           "type": "boolean"
+        },
+        "folder_tree": {
+          "description": "Which folder tree panels are shown beside the panes.",
+          "default": "off",
+          "allOf": [
+            {
+              "$ref": "#/definitions/FolderTreeLayout"
+            }
+          ]
         },
         "icon_size": {
           "description": "Row-icon size; default `medium`. Independent of [`Self::density`].\n\nDefaulting this additive field keeps older serialized snapshots valid input while every newly produced snapshot still carries the value.",

@@ -18,6 +18,7 @@
 //! pane_split_percent = 50       # integer 25..=75
 //! fn_bar_hidden = false         # hide the bottom function-key bar
 //! density = "default"           # compact | default | comfortable
+//! folder_tree = "off"           # off | shared | per_pane
 //! icon_size = "medium"          # small | medium | large
 //! [ui.column_widths]            # optional; absent until a column is resized
 //! ext = 64                      # CSS px, each 24..=640
@@ -382,9 +383,27 @@ impl SelectionStyleChoice {
     }
 }
 
+/// Parse the stored folder tree layout and name the available choices on error.
+pub fn parse_folder_tree_layout(raw: &str) -> Result<helm_api::FolderTreeLayout, SettingsError> {
+    use helm_api::FolderTreeLayout;
+
+    match raw {
+        "off" => Ok(FolderTreeLayout::Off),
+        "shared" => Ok(FolderTreeLayout::Shared),
+        "per_pane" => Ok(FolderTreeLayout::PerPane),
+        other => Err(SettingsError::InvalidChoice {
+            key: "ui.folder_tree".to_owned(),
+            value: other.to_owned(),
+            expected: "off | shared | per_pane".to_owned(),
+        }),
+    }
+}
+
 /// `[ui]` section: presentation and first-run state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiSettings {
+    /// Persistent folder tree panels, off by default.
+    pub folder_tree: helm_api::FolderTreeLayout,
     /// Theme selection; default `system`.
     pub theme: ThemeChoice,
     /// Set once the first-run keymap intro has been dismissed.
@@ -419,6 +438,7 @@ impl Default for UiSettings {
             fn_bar_hidden: false,
             command_dock: true,
             density: DensityChoice::Default,
+            folder_tree: helm_api::FolderTreeLayout::Off,
             icon_size: IconSizeChoice::Medium,
             cursor_style: CursorStyleChoice::Outline,
             selection_style: SelectionStyleChoice::Fill,
@@ -907,6 +927,7 @@ impl SettingsStore {
                 fn_bar_hidden: settings.ui.fn_bar_hidden,
                 command_dock: settings.ui.command_dock,
                 density: settings.ui.density.as_str(),
+                folder_tree: settings.ui.folder_tree.as_str(),
                 icon_size: settings.ui.icon_size.as_str(),
                 cursor_style: settings.ui.cursor_style.as_str(),
                 selection_style: settings.ui.selection_style.as_str(),
@@ -1019,6 +1040,7 @@ fn default_version() -> u64 {
 
 #[derive(Debug, Default, Deserialize)]
 struct RawUiSettings {
+    folder_tree: Option<toml::Value>,
     #[serde(default)]
     theme: Option<String>,
     #[serde(default)]
@@ -1164,6 +1186,7 @@ struct RawNavigationSettingsOut<'a> {
 
 #[derive(Debug, Serialize)]
 struct RawUiSettingsOut<'a> {
+    folder_tree: &'a str,
     theme: &'a str,
     first_run_seen: bool,
     pane_split_percent: u8,
@@ -1337,6 +1360,17 @@ fn parse_settings_toml(path: &Path, source: &str) -> Result<Settings, SettingsEr
         None => PANE_SPLIT_DEFAULT_PERCENT,
     };
 
+    let folder_tree = doc
+        .ui
+        .folder_tree
+        .as_ref()
+        .map(|value| match value.as_str() {
+            Some(raw) => parse_folder_tree_layout(raw),
+            None => parse_folder_tree_layout(&value.to_string()),
+        })
+        .transpose()?
+        .unwrap_or_default();
+
     let density = match doc.ui.density {
         Some(raw) => DensityChoice::parse(&raw)?,
         None => DensityChoice::default(),
@@ -1375,6 +1409,7 @@ fn parse_settings_toml(path: &Path, source: &str) -> Result<Settings, SettingsEr
             pane_split_percent,
             fn_bar_hidden: doc.ui.fn_bar_hidden.unwrap_or(false),
             command_dock: doc.ui.command_dock.unwrap_or(true),
+            folder_tree,
             density,
             icon_size,
             cursor_style,
@@ -2640,6 +2675,7 @@ mod tests {
         let store = SettingsStore::at(dir.path().join("settings.toml"));
         let fixture = Settings {
             ui: UiSettings {
+                folder_tree: helm_api::FolderTreeLayout::Off,
                 theme: ThemeChoice::Light,
                 first_run_seen: true,
                 pane_split_percent: PANE_SPLIT_MAX_PERCENT,

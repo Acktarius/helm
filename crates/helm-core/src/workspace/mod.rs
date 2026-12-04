@@ -107,8 +107,10 @@ mod git_changes;
 mod svn_changes;
 #[cfg(test)]
 mod svn_workspace_tests;
+mod tree_commands;
 mod tree_follow;
 pub use folder_navigation::{project_folder_open_args, ProjectPlaceActivation, ProjectPlaceProbe};
+pub use tree_commands::FolderTreeLayout;
 mod folder_remotes;
 mod folders;
 #[cfg(feature = "test-support")]
@@ -401,6 +403,8 @@ pub struct Workspace {
     /// `Engine::open` via [`Self::mounted_provider`] / [`Self::vfs_provider`].
     mounts: MountedProvider,
     folder_tree: Option<crate::folder_tree::FolderTree>,
+    folder_tree_layout: FolderTreeLayout,
+    folder_tree_focus: Option<crate::folder_tree::TreeViewId>,
     left: PaneColumn,
     right: PaneColumn,
     active_side: PaneSide,
@@ -750,6 +754,9 @@ impl Workspace {
     }
 
     pub fn hide_folder_tree_view(&mut self, view: crate::folder_tree::TreeViewId) {
+        if self.folder_tree_focus == Some(view) {
+            self.folder_tree_focus = None;
+        }
         if self
             .folder_tree
             .as_mut()
@@ -988,6 +995,8 @@ impl Workspace {
             recent_record_error: None,
             mounts,
             folder_tree: None,
+            folder_tree_layout: FolderTreeLayout::Off,
+            folder_tree_focus: None,
             bus,
             engine: None,
             next_tab_id,
@@ -1080,6 +1089,7 @@ impl Workspace {
             workspace.project_places.set_enabled(false);
         }
         if let Some(settings) = configured_settings {
+            workspace.set_folder_tree_layout(settings.ui.folder_tree);
             workspace
                 .favorite_health
                 .settings_publications
@@ -1150,6 +1160,7 @@ impl Workspace {
     /// [`Self::set_connection_store`]: crate::Workspace::set_connection_store
     pub fn set_settings_store(&mut self, store: crate::SettingsStore) {
         if let Ok(settings) = store.load() {
+            self.set_folder_tree_layout(settings.ui.folder_tree);
             self.favorite_health.startup_recording = Some(settings.favorites.record_health);
             if !settings.favorites.record_health {
                 self.favorite_health.suppress_health();
@@ -1272,6 +1283,7 @@ impl Workspace {
 
     /// Set the active side directly.
     pub fn set_active_side(&mut self, side: PaneSide) {
+        self.unfocus_folder_tree();
         if self.active_side != side {
             self.active_side = side;
             self.sync_folder_tree_follow();

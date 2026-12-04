@@ -61,6 +61,7 @@ impl Workspace {
             let id = self.column(side).active().id();
             self.column_mut(side).close_tab(index)?;
             self.forget_tab_state(id);
+            self.sync_folder_tree_follow();
             return Err(error);
         }
         if let Some(name) = closed.cursor_name {

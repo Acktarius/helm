@@ -404,6 +404,8 @@ impl Workspace {
             recent_record_error: None,
             mounts,
             folder_tree: None,
+            folder_tree_layout: super::FolderTreeLayout::Off,
+            folder_tree_focus: None,
             bus,
             engine: None,
             next_tab_id,
