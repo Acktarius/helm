@@ -1,5 +1,5 @@
 //! Shared real-filesystem fixture for the durable-identity CLI product loops.
-#![allow(dead_code)]
+#![allow(dead_code, clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
 use helm_api::{FolderOpenResult, FolderWorkStatus, HotlistWindow, Query, QueryResult};
 use helm_core::favorite_state_store::{
