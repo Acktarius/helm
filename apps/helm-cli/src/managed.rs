@@ -260,9 +260,7 @@ pub fn run(args: ManagedArgs) -> Result<(), CliError> {
                 }
                 for folder in root.folders {
                     let size = match folder.size {
-                        helm_api::ManagedSize::Known { bytes } => {
-                            crate::format_binary_bytes(bytes, false)
-                        }
+                        helm_api::ManagedSize::Known { bytes } => format!("{bytes} bytes"),
                         helm_api::ManagedSize::Pending => "size pending".into(),
                     };
                     let pins = if folder.pins.is_empty() {
