@@ -1311,7 +1311,10 @@ pub(crate) fn draw_settings(
     }
     if area.width > 4 {
         let shortcut_area = Rect::new(area.x + 2, area.y, area.width - 4, area.height);
-        for (y, shortcut) in (next_y..action_y).rev().zip(vcs_shortcuts.into_iter().flatten()) {
+        for (y, shortcut) in (next_y..action_y)
+            .rev()
+            .zip(vcs_shortcuts.into_iter().flatten())
+        {
             paint(frame, shortcut_area, y, shortcut, theme.surface);
         }
     }

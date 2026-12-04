@@ -314,8 +314,14 @@ fn settings_vcs_shortcuts_yield_to_actions_and_fields_on_resize() {
     let narrow = render_screen(&mut app, 24, 6);
     assert_eq!(line_index(&narrow, "Close Save Retry"), Some(5), "{narrow}");
     assert!(narrow.contains(&section_marker("Appearance")), "{narrow}");
-    assert!(narrow.contains("Search:") && narrow.contains("Theme"), "{narrow}");
-    assert!(!narrow.contains("Ctrl+G") && !narrow.contains("Alt+G"), "{narrow}");
+    assert!(
+        narrow.contains("Search:") && narrow.contains("Theme"),
+        "{narrow}"
+    );
+    assert!(
+        !narrow.contains("Ctrl+G") && !narrow.contains("Alt+G"),
+        "{narrow}"
+    );
 }
 
 #[test]
