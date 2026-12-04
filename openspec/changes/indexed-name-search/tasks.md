@@ -43,7 +43,7 @@
 
 ## 9. Documentation
 
-- [ ] 9.1 Update `docs/user-guide.md` (what the system index is, per-OS requirements, freshness and omissions, Search folders instead, `require` for scripts), `docs/tc-migration.md` (Everything-based name search versus Helm's opt-in method), `docs/agent-settings-guide.md` (`find.use_system_index` with dry-run usage) and `docs/roadmap.md` §8 status. Note in the user guide that Go to does not search the index (D8). Verify: links resolve, and the docs name only behavior that the tests prove.
+- [x] 9.1 Update `docs/user-guide.md` (what the system index is, per-OS requirements, freshness and omissions, Search folders instead, `require` for scripts), `docs/tc-migration.md` (Everything-based name search versus Helm's opt-in method), `docs/agent-settings-guide.md` (`find.use_system_index` with dry-run usage) and `docs/roadmap.md` §8 status. Note in the user guide that Go to does not search the index (D8). Verify: links resolve, and the docs name only behavior that the tests prove.
 
 ## 10. Final verification
 

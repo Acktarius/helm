@@ -79,11 +79,14 @@ The full list of fields, values and defaults is in [running-helm.md](running-hel
   `action` holds the fix to show the person.
 - `safety.confirm_trash` takes `true` or `false`, like `safety.confirm_permanent_delete`:
   explain the risk before turning it off.
-- `find.use_system_index` takes `off` (default) or `auto`. `auto` lets Find answer
-  name searches from the operating system's file index (Everything, Spotlight or
-  locate) where it can, and search folders otherwise. Results can lag behind the
-  disk; Helm checks every hit and reports the source. `helm-cli find index-status --json`
-  shows whether an index is available.
+- `find.use_system_index` takes `off` (default) or `auto`. `auto` uses the
+  system index for supported name searches in covered local folders and searches
+  other folders directly. Results can lag behind the disk. Helm checks every
+  hit and reports the source. Run `helm-cli find index-status --root . --json`
+  to check availability and coverage for the current folder. Run
+  `helm-cli settings set find.use_system_index auto --dry-run --json`
+  to preview the setting without writing it. For one search that must use the
+  index, pass `--index require` to `helm-cli find`.
 
 ## Managed folders
 
