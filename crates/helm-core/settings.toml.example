@@ -88,5 +88,7 @@ record_recent_searches = false
 [vcs]
 # Enable the Git Changes view when Git is installed.
 git = false
+# Show Git-ignored files in panes with dimmed text. Needs git = true.
+git_dim_ignored = false
 # Enable the SVN Changes view when the SVN command-line tools are installed.
 svn = false
