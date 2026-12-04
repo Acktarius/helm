@@ -1,8 +1,10 @@
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::sync::Arc;
 
 use chrono::{DateTime, TimeDelta, Utc};
 use helm_api::{ManagedFolderReport, ManagedLeaseState, ManagedSize};
+pub use helm_platform::process_probe::{ProcessFact, ProcessSnapshot};
 use serde::{Deserialize, Serialize};
 
 use super::config::Config;
@@ -52,21 +54,6 @@ pub(super) struct LeaseProcess {
     pub started: DateTime<Utc>,
 }
 
-pub struct ProcessFact {
-    pub pid: u32,
-    pub started: Option<DateTime<Utc>>,
-    /// Absolute executable path, when the platform allows inspection.
-    pub executable: Option<PathBuf>,
-    /// Absolute working directory, when the platform allows inspection.
-    pub cwd: Option<PathBuf>,
-}
-
-#[derive(Default)]
-pub struct ProcessSnapshot {
-    pub processes: Vec<ProcessFact>,
-    pub uninspected: usize,
-}
-
 pub struct WalkFacts {
     pub bytes: u64,
     pub newest_modified: Option<DateTime<Utc>>,
@@ -80,6 +67,7 @@ pub enum GitIssue {
     Unpushed,
     UnreachableHead,
     ExternalWorktrees,
+    RepositoryWithoutWorktree,
 }
 
 impl GitIssue {
@@ -87,12 +75,17 @@ impl GitIssue {
         match self {
             Self::Dirty => "A Git working tree has uncommitted changes.",
             Self::Unmerged => "A Git working tree has unresolved conflicts.",
-            Self::Unpushed => "A Git working tree has unpushed commits.",
+            Self::Unpushed => {
+                "A Git working tree has commits or saved changes that are not on any remote."
+            }
             Self::UnreachableHead => {
                 "A detached Git commit is unreachable from a branch, tag or remote."
             }
             Self::ExternalWorktrees => {
                 "A Git repository has linked working trees outside this folder."
+            }
+            Self::RepositoryWithoutWorktree => {
+                "A Git repository without a working tree is inside this folder."
             }
         }
     }
@@ -102,7 +95,7 @@ impl GitIssue {
 /// An error means a check could not finish and carries the reason to show.
 pub struct ProbeFacts {
     pub walk: Result<WalkFacts, String>,
-    pub processes: Result<ProcessSnapshot, String>,
+    pub processes: Result<Arc<ProcessSnapshot>, String>,
     pub git: Result<Vec<GitIssue>, String>,
 }
 
@@ -346,7 +339,7 @@ fn check_processes(
     decision: &mut Decision,
     folder: &FolderFacts<'_>,
     platform: Platform,
-    processes: &Result<ProcessSnapshot, String>,
+    processes: &Result<Arc<ProcessSnapshot>, String>,
 ) {
     use CheckStatus::{BestEffort, CouldNotRun, Failed, Passed};
     let snapshot = match processes {
@@ -370,7 +363,9 @@ fn check_processes(
             .find(|process| process.pid == lease.pid)
         {
             match process.started {
-                Some(started) if started.timestamp() == lease.started.timestamp() => {
+                Some(started)
+                    if DateTime::<Utc>::from(started).timestamp() == lease.started.timestamp() =>
+                {
                     reasons.push(format!(
                         "Process {} from the folder note is still running.",
                         process.pid
@@ -410,12 +405,14 @@ fn check_processes(
     decision.record(CheckName::InUse, status, reasons);
 }
 
-fn contains_path(folder: &Path, path: &Path, platform: Platform) -> bool {
+pub(super) fn contains_path(folder: &Path, path: &Path, platform: Platform) -> bool {
     if !matches!(platform, Platform::Windows) {
         return path.starts_with(folder);
     }
-    let mut components = dunce::simplified(path).components();
-    dunce::simplified(folder).components().all(|parent| {
+    #[cfg(windows)]
+    let (folder, path) = (dunce::simplified(folder), dunce::simplified(path));
+    let mut components = path.components();
+    folder.components().all(|parent| {
         components.next().is_some_and(|child| {
             child == parent
                 || match (child.as_os_str().to_str(), parent.as_os_str().to_str()) {

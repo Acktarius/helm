@@ -172,7 +172,7 @@ fn safe_probes(modified: DateTime<Utc>) -> ProbeFacts {
             newest_modified: Some(modified),
             confinement_issues: Vec::new(),
         }),
-        processes: Ok(ProcessSnapshot::default()),
+        processes: Ok(ProcessSnapshot::default().into()),
         git: Ok(Vec::new()),
     }
 }
@@ -281,9 +281,9 @@ fn processes_match_the_lease_start_second_and_keep_folders_with_unavailable_chec
             || probes,
         )
     };
-    let process = |started| ProcessFact {
+    let process = |started: DateTime<Utc>| ProcessFact {
         pid: lease.pid,
-        started: Some(started),
+        started: Some(started.into()),
         executable: Some("/usr/bin/tool".into()),
         cwd: Some("/different".into()),
     };
@@ -291,7 +291,8 @@ fn processes_match_the_lease_start_second_and_keep_folders_with_unavailable_chec
     probes.processes = Ok(ProcessSnapshot {
         processes: vec![process(old + TimeDelta::milliseconds(500))],
         uninspected: 0,
-    });
+    }
+    .into());
     let active = evaluate(Platform::Windows, probes);
     assert_eq!(active.verdict, Verdict::Keep);
     assert_eq!(active.checks[&CheckName::InUse], CheckStatus::Failed);
@@ -301,7 +302,8 @@ fn processes_match_the_lease_start_second_and_keep_folders_with_unavailable_chec
     probes.processes = Ok(ProcessSnapshot {
         processes: vec![process(old + TimeDelta::seconds(1))],
         uninspected: 1,
-    });
+    }
+    .into());
     let reused = evaluate(Platform::Linux, probes);
     assert_eq!(reused.verdict, Verdict::Quarantine);
     assert_eq!(reused.checks[&CheckName::InUse], CheckStatus::BestEffort);
@@ -332,7 +334,7 @@ fn processes_match_the_lease_start_second_and_keep_folders_with_unavailable_chec
         "link",
         "recently",
         "uncommitted",
-        "unpushed",
+        "commits or saved changes that are not on any remote",
     ] {
         assert!(
             blocked.reasons.iter().any(|reason| reason.contains(word)),
@@ -360,12 +362,13 @@ fn a_process_path_blocks_only_the_folder_containing_it() {
         probes.processes = Ok(ProcessSnapshot {
             processes: vec![ProcessFact {
                 pid: 321,
-                started: Some(old),
+                started: Some(old.into()),
                 executable: Some(executable.into()),
                 cwd: Some(cwd.into()),
             }],
             uninspected: 0,
-        });
+        }
+        .into());
         assert_eq!(
             decide(
                 FolderFacts {

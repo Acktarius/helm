@@ -5,10 +5,10 @@
 
 ## 2. Probes
 
-- [ ] 2.1 Process probe (id plus start time, working directory, executable) per OS behind a trait; fakes in `helm-testkit`.
-- [ ] 2.2 Link and volume checks without following links, including descendants.
-- [ ] 2.3 Git state through `helm-vcs`: dirty, unmerged, unpushed, unreachable detached HEAD.
-- [ ] 2.4 Unsupported or failing probes block with a reason; test each.
+- [x] 2.1 Process probe (id plus start time, working directory, executable) per OS behind a trait; fakes in `helm-testkit`.
+- [x] 2.2 Link and volume checks without following links, including descendants.
+- [x] 2.3 Git state through `helm-vcs`: dirty, unmerged, unpushed, unreachable detached HEAD.
+- [x] 2.4 Unsupported or failing probes block with a reason; test each.
 
 ## 3. API and CLI
 

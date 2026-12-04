@@ -8,6 +8,7 @@ mod fake_vfs;
 mod hostile;
 mod memory;
 mod path_taken;
+pub mod process_probe;
 mod stress;
 pub mod suggestions_corpus;
 

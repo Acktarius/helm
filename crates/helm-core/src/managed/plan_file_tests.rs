@@ -1,13 +1,310 @@
 use std::fs;
 use std::path::Path;
+use std::process::Command;
 
 use chrono::{DateTime, TimeDelta};
 use helm_api::{ManagedConfigEdit, ManagedRootMode};
+use helm_platform::cleanup_walk::CleanupWalk;
+use helm_platform::process_probe::{ProcessFact, ProcessProbeError, ProcessSnapshot};
+use helm_testkit::process_probe::FakeProcessProbe;
 use serde_json::{json, Value};
 
 use super::config::{LOCAL, PORTABLE};
 use super::plan::{CheckName, CheckStatus, ProbeFacts, Verdict};
+use super::plan_file::canonicalize;
 use super::{now, settings, CleanupPlan, ManagedStore, NeverTouchEdit};
+
+fn expired_candidate(
+    root: &Path,
+    folder: &Path,
+) -> Result<ManagedStore, Box<dyn std::error::Error>> {
+    fs::create_dir_all(folder)?;
+    fs::write(
+        folder.join(".helm-lease.json"),
+        serde_json::to_vec(&json!({
+            "schema": "helm.lease/v1",
+            "kind": "tmp",
+            "producer": "plan-file-test",
+            "created": (now() - TimeDelta::days(7)).to_rfc3339(),
+            "path": canonicalize(folder)?,
+        }))?,
+    )?;
+    let store = ManagedStore::at(root.with_file_name("config"));
+    store.edit_config(
+        ManagedConfigEdit::AddRoot {
+            id: "fixture".into(),
+            mode: ManagedRootMode::Observe,
+            path: Some(root.display().to_string()),
+        },
+        false,
+    )?;
+    Ok(store)
+}
+
+fn fixture_git(directory: &Path, args: &[&str]) -> std::io::Result<()> {
+    let result = Command::new("git")
+        .current_dir(directory)
+        .args([
+            "-c",
+            "user.name=Helm test",
+            "-c",
+            "user.email=helm@example.test",
+            "-c",
+            "commit.gpgSign=false",
+            "-c",
+            "core.hooksPath=.git/disabled-hooks",
+        ])
+        .args(args)
+        .output()?;
+    assert!(result.status.success(), "{args:?} {result:?}");
+    Ok(())
+}
+
+fn assert_git_database_kept(store: &ManagedStore) -> Result<(), super::ManagedError> {
+    let plan = store.plan(None, None)?;
+    assert_eq!(plan.folders.len(), 1);
+    let folder = &plan.folders[0];
+    assert_eq!(
+        folder.checks[&CheckName::Git],
+        CheckStatus::Failed,
+        "{:?}",
+        folder.reasons
+    );
+    assert_eq!(folder.verdict, Verdict::Keep);
+    assert!(folder.reasons.iter().any(|reason| {
+        reason == "A Git repository without a working tree is inside this folder."
+    }));
+    Ok(())
+}
+
+#[test]
+fn plan_keeps_a_candidate_named_dot_git() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = canonicalize(fixture.path()).unwrap().join("managed");
+    fs::create_dir(&root).unwrap();
+    fixture_git(&root, &["init"]).unwrap();
+    fixture_git(&root, &["commit", "--allow-empty", "-m", "Unpushed work"]).unwrap();
+    let store = expired_candidate(&root, &root.join(".git")).unwrap();
+    assert_git_database_kept(&store).unwrap();
+}
+
+#[test]
+fn plan_keeps_a_bare_repository_at_the_candidate_root() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = canonicalize(fixture.path()).unwrap().join("managed");
+    let folder = root.join("backup.git");
+    fs::create_dir_all(&folder).unwrap();
+    fixture_git(&folder, &["init", "--bare"]).unwrap();
+    let store = expired_candidate(&root, &folder).unwrap();
+    assert_git_database_kept(&store).unwrap();
+}
+
+#[test]
+fn plan_keeps_a_bare_repository_nested_in_a_candidate() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = canonicalize(fixture.path()).unwrap().join("managed");
+    let folder = root.join("candidate");
+    let bare = folder.join("nested").join("mirror");
+    fs::create_dir_all(&bare).unwrap();
+    fixture_git(&bare, &["init", "--bare"]).unwrap();
+    let store = expired_candidate(&root, &folder).unwrap();
+    assert_git_database_kept(&store).unwrap();
+}
+
+#[test]
+fn plan_checks_a_working_tree_inside_a_candidate() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = canonicalize(fixture.path()).unwrap().join("managed");
+    let folder = root.join("candidate");
+    fs::create_dir_all(&folder).unwrap();
+    fixture_git(&folder, &["init"]).unwrap();
+    fs::write(folder.join(".git/info/exclude"), b".helm-lease.json\n").unwrap();
+    let store = expired_candidate(&root, &folder).unwrap();
+    let plan = store.plan(None, None).unwrap();
+    let folder = &plan.folders[0];
+    assert_eq!(
+        folder.checks[&CheckName::Git],
+        CheckStatus::Passed,
+        "{:?}",
+        folder.reasons
+    );
+}
+
+#[test]
+fn plan_checks_folders_beyond_the_report_entry_budget() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = canonicalize(fixture.path()).unwrap().join("managed");
+    let folder = root.join("candidate");
+    let store = expired_candidate(&root, &folder).unwrap();
+    // The lease uses one walk entry, so this exact fixture exceeds the old limit by one.
+    for entry in 0..10_000 {
+        fs::File::create(folder.join(entry.to_string())).unwrap();
+    }
+    let plan = store.plan(None, None).unwrap();
+    let folder = &plan.folders[0];
+    assert_eq!(
+        folder.checks[&CheckName::Confinement],
+        CheckStatus::Passed,
+        "{:?}",
+        folder.reasons
+    );
+    assert!(folder.bytes.is_some());
+}
+
+#[test]
+fn plan_explains_each_probe_failure_and_keeps_the_folder() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = canonicalize(fixture.path()).unwrap().join("managed");
+    let folder = root.join("expired");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(
+        folder.join(".helm-lease.json"),
+        serde_json::to_vec(&json!({
+            "schema": "helm.lease/v1",
+            "kind": "tmp",
+            "producer": "plan-file-test",
+            "created": (now() - TimeDelta::days(7)).to_rfc3339(),
+            "path": canonicalize(&folder).unwrap(),
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let store = ManagedStore::at(fixture.path().join("config"));
+    store
+        .edit_config(
+            ManagedConfigEdit::AddRoot {
+                id: "fixture".into(),
+                mode: ManagedRootMode::Observe,
+                path: Some(root.display().to_string()),
+            },
+            false,
+        )
+        .unwrap();
+
+    for (check, reason, process_error) in [
+        (
+            CheckName::Confinement,
+            "Access was denied inside the folder.",
+            None,
+        ),
+        (CheckName::Git, "Git is not installed.", None),
+        (
+            CheckName::InUse,
+            "The running-process check is unavailable on this system.",
+            Some(ProcessProbeError::Unsupported),
+        ),
+        (
+            CheckName::InUse,
+            "Could not list running processes",
+            Some(ProcessProbeError::Enumeration(
+                std::io::ErrorKind::PermissionDenied,
+            )),
+        ),
+    ] {
+        let process = FakeProcessProbe::new(
+            process_error.map_or_else(|| Ok(ProcessSnapshot::default()), Err),
+        );
+        let plan = store
+            .plan_with_checks(
+                None,
+                None,
+                &process,
+                |_| {
+                    if check == CheckName::Confinement {
+                        Err(reason.into())
+                    } else {
+                        Ok(CleanupWalk {
+                            newest_modified: Some((now() - TimeDelta::hours(1)).into()),
+                            ..Default::default()
+                        })
+                    }
+                },
+                |_, _| {
+                    if check == CheckName::Git {
+                        Err(reason.into())
+                    } else {
+                        Ok(Vec::new())
+                    }
+                },
+            )
+            .unwrap();
+        let folder = &plan.folders[0];
+        assert_eq!(folder.verdict, Verdict::Keep);
+        assert_eq!(folder.checks[&check], CheckStatus::CouldNotRun);
+        assert!(
+            folder
+                .reasons
+                .iter()
+                .any(|message| message.contains(reason)),
+            "{:?}",
+            folder.reasons
+        );
+        for safe in [CheckName::Confinement, CheckName::Git, CheckName::InUse]
+            .into_iter()
+            .filter(|safe| *safe != check)
+        {
+            assert_eq!(folder.checks[&safe], CheckStatus::Passed);
+        }
+    }
+}
+
+#[test]
+fn plan_requests_one_snapshot_for_two_eligible_folders_and_none_without_candidates() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = canonicalize(fixture.path()).unwrap().join("managed");
+    fs::create_dir(&root).unwrap();
+    let store = ManagedStore::at(fixture.path().join("config"));
+    store
+        .edit_config(
+            ManagedConfigEdit::AddRoot {
+                id: "fixture".into(),
+                mode: ManagedRootMode::Observe,
+                path: Some(root.display().to_string()),
+            },
+            false,
+        )
+        .unwrap();
+    let probe = FakeProcessProbe::new(Ok(ProcessSnapshot {
+        processes: vec![ProcessFact {
+            pid: 123,
+            started: Some(now().into()),
+            executable: None,
+            cwd: Some(root.join("first")),
+        }],
+        uninspected: 1,
+    }));
+    store.plan_with_process_probe(None, None, &probe).unwrap();
+    assert_eq!(probe.calls(), 0);
+
+    for name in ["first", "second"] {
+        let folder = root.join(name);
+        fs::create_dir(&folder).unwrap();
+        fs::write(
+            folder.join(".helm-lease.json"),
+            serde_json::to_vec(&json!({
+                "schema": "helm.lease/v1",
+                "kind": "tmp",
+                "producer": "plan-file-test",
+                "created": (now() - TimeDelta::days(7)).to_rfc3339(),
+                "path": canonicalize(&folder).unwrap(),
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    }
+
+    let plan = store.plan_with_process_probe(None, None, &probe).unwrap();
+    assert_eq!(probe.calls(), 1);
+    assert_eq!(plan.folders.len(), 2);
+    for folder in plan.folders {
+        let expected = if Path::new(&folder.path).ends_with("first") {
+            CheckStatus::Failed
+        } else {
+            CheckStatus::BestEffort
+        };
+        assert_eq!(folder.checks[&CheckName::InUse], expected);
+    }
+}
 
 #[test]
 fn saved_plan_round_trips_records_revisions_and_changes_only_the_output() {
@@ -25,7 +322,7 @@ fn saved_plan_round_trips_records_revisions_and_changes_only_the_output() {
             "kind": "tmp",
             "producer": "plan-file-test",
             "created": (now() - TimeDelta::days(7)).to_rfc3339(),
-            "path": dunce::canonicalize(&expired).unwrap(),
+            "path": canonicalize(&expired).unwrap(),
         }))
         .unwrap(),
     )
@@ -124,6 +421,7 @@ fn saved_plan_round_trips_records_revisions_and_changes_only_the_output() {
     }
 }
 
+#[allow(clippy::unwrap_used)]
 fn assert_fields(shape: &Value, instance: &Value) {
     for required in shape["required"].as_array().unwrap() {
         assert!(
@@ -136,6 +434,7 @@ fn assert_fields(shape: &Value, instance: &Value) {
     }
 }
 
+#[allow(clippy::unwrap_used)]
 fn tree_digest(root: &Path) -> blake3::Hash {
     fn hash_tree(root: &Path, path: &Path, hash: &mut blake3::Hasher) {
         let mut entries: Vec<_> = fs::read_dir(path)

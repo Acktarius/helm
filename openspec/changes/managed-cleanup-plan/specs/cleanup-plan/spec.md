@@ -37,6 +37,11 @@ The planner SHALL block a folder that is pinned, reached through or contains a l
 - **WHEN** an expired folder holds a Git worktree with uncommitted changes
 - **THEN** its verdict is `keep` with a Git reason
 
+#### Scenario: Repository without a working tree inside the candidate
+
+- **WHEN** an expired folder contains or is a Git repository whose working tree is absent or outside that folder
+- **THEN** its verdict is `keep` with a Git reason
+
 #### Scenario: Probe unavailable
 
 - **WHEN** the process probe is unsupported on the current platform

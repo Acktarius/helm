@@ -1,21 +1,34 @@
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
 use chrono::{SecondsFormat, TimeDelta};
+#[cfg(windows)]
+pub(super) use dunce::canonicalize;
 use helm_api::ManagedLeaseState;
+use helm_platform::cleanup_walk::{self, CleanupWalk};
 use helm_platform::folder_identity::FolderIdentity;
+use helm_platform::process_probe::{OsProcessProbe, ProcessProbe};
 use helm_vfs::{LocalProvider, VPath};
 use serde::{Deserialize, Serialize};
+#[cfg(not(windows))]
+pub(super) use std::fs::canonicalize;
 
 use super::config::{invalid, Config, PORTABLE};
 use super::plan::{
-    allows_quarantine, decide, CheckName, CheckStatus, FolderFacts, Platform, ProbeFacts, Verdict,
+    allows_quarantine, contains_path, decide, CheckName, CheckStatus, FolderFacts, GitIssue,
+    Platform, ProbeFacts, Verdict, WalkFacts,
 };
 use super::report::{self, Inspection, NoteFacts};
 use super::{capture_folder_identity, now, ManagedError, ManagedStore};
 
 const SCHEMA: &str = "helm.plan/v1";
 const PLAN_LIFETIME: TimeDelta = TimeDelta::hours(1);
+// ponytail: Cap each candidate at 200,000 entries. Make it a policy setting if users need more.
+const WALK_ENTRY_BUDGET: usize = 200_000;
+const WALK_BYTE_BUDGET: u64 = 1 << 40;
+type WalkResult = Result<CleanupWalk, String>;
 
 #[derive(Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -50,10 +63,67 @@ impl ManagedStore {
         root: Option<&str>,
         output: Option<&Path>,
     ) -> Result<CleanupPlan, ManagedError> {
-        self.plan_with_probes(root, output, |_, _, _, _| ProbeFacts {
-            walk: Err("The folder walk is unavailable.".into()),
-            processes: Err("The process snapshot is unavailable.".into()),
-            git: Err("The Git check is unavailable.".into()),
+        self.plan_with_process_probe(root, output, &OsProcessProbe)
+    }
+
+    pub(super) fn plan_with_process_probe(
+        &self,
+        root: Option<&str>,
+        output: Option<&Path>,
+        process_probe: &impl ProcessProbe,
+    ) -> Result<CleanupPlan, ManagedError> {
+        self.plan_with_checks(
+            root,
+            output,
+            process_probe,
+            |folder| {
+                cleanup_walk::walk(folder, WALK_ENTRY_BUDGET, WALK_BYTE_BUDGET)
+                    .map_err(|error| error.to_string())
+            },
+            |folder, walk| match walk {
+                Ok(walk) if walk.git_repository_without_worktree => {
+                    Ok(vec![GitIssue::RepositoryWithoutWorktree])
+                }
+                Ok(walk) if walk.confinement_issues.is_empty() => {
+                    git_issues(folder, &walk.git_trees)
+                }
+                Ok(_) => {
+                    Err("The folder contains a link, reparse point or volume boundary.".into())
+                }
+                Err(_) => Err("The folder walk did not finish.".into()),
+            },
+        )
+    }
+
+    pub(super) fn plan_with_checks(
+        &self,
+        root: Option<&str>,
+        output: Option<&Path>,
+        process_probe: &impl ProcessProbe,
+        mut walk_probe: impl FnMut(&Path) -> WalkResult,
+        mut git_probe: impl FnMut(&Path, &WalkResult) -> Result<Vec<GitIssue>, String>,
+    ) -> Result<CleanupPlan, ManagedError> {
+        let mut processes = None;
+        self.plan_with_probes(root, output, |_, _, _, folder| {
+            let processes = processes
+                .get_or_insert_with(|| {
+                    process_probe
+                        .snapshot()
+                        .map(Arc::new)
+                        .map_err(|error| error.to_string())
+                })
+                .clone();
+            let walk = walk_probe(folder);
+            let git = git_probe(folder, &walk);
+            ProbeFacts {
+                walk: walk.map(|walk| WalkFacts {
+                    bytes: walk.bytes,
+                    newest_modified: walk.newest_modified.map(Into::into),
+                    confinement_issues: walk.confinement_issues,
+                }),
+                processes,
+                git,
+            }
         })
     }
 
@@ -75,12 +145,7 @@ impl ManagedStore {
         let expires = created
             .checked_add_signed(PLAN_LIFETIME)
             .ok_or(ManagedError::PlanExpiry)?;
-        let platform = match std::env::consts::OS {
-            "windows" => Platform::Windows,
-            "linux" => Platform::Linux,
-            "macos" => Platform::Macos,
-            _ => Platform::Other,
-        };
+        let platform = current_platform();
         let mut folders = Vec::new();
         for root_config in config
             .roots
@@ -167,6 +232,51 @@ impl ManagedStore {
     }
 }
 
+fn current_platform() -> Platform {
+    match std::env::consts::OS {
+        "windows" => Platform::Windows,
+        "linux" => Platform::Linux,
+        "macos" => Platform::Macos,
+        _ => Platform::Other,
+    }
+}
+
+fn git_issues(folder: &Path, trees: &[std::path::PathBuf]) -> Result<Vec<GitIssue>, String> {
+    if trees.is_empty() {
+        return Ok(Vec::new());
+    }
+    if !helm_vcs::installed() {
+        return Err("Git is not installed.".into());
+    }
+    let cancel = AtomicBool::new(false);
+    let platform = current_platform();
+    let mut issues = Vec::new();
+    for tree in trees {
+        let state = helm_vcs::cleanup_state(tree, &cancel).map_err(|error| {
+            format!(
+                "Could not inspect the working tree at {}. {error}",
+                tree.display()
+            )
+        })?;
+        let external = state
+            .worktrees
+            .iter()
+            .any(|path| !contains_path(folder, path, platform));
+        issues.extend(
+            [
+                (state.dirty, GitIssue::Dirty),
+                (state.unmerged, GitIssue::Unmerged),
+                (state.unpushed, GitIssue::Unpushed),
+                (state.unreachable_head, GitIssue::UnreachableHead),
+                (external, GitIssue::ExternalWorktrees),
+            ]
+            .into_iter()
+            .filter_map(|(found, issue)| found.then_some(issue)),
+        );
+    }
+    Ok(issues)
+}
+
 /// Saving into a managed folder would change it, and planning must change nothing.
 /// A file directly in a managed location is not inside a managed folder.
 fn refuse_output_in_folder(
@@ -179,14 +289,14 @@ fn refuse_output_in_folder(
         _ => Path::new("."),
     };
     // A missing folder fails later with its own save error.
-    let Ok(parent) = dunce::canonicalize(parent) else {
+    let Ok(parent) = canonicalize(parent) else {
         return Ok(());
     };
     let inside = config
         .roots
         .iter()
         .filter_map(|root| root.path.as_deref())
-        .filter_map(|root| dunce::canonicalize(root).ok())
+        .filter_map(|root| canonicalize(root).ok())
         .any(|root| {
             parent
                 .strip_prefix(&root)

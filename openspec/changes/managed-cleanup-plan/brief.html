@@ -1,4 +1,4 @@
-<!-- forge-brief-specs-hash:db8d01cb97ce74c9 -->
+<!-- forge-brief-specs-hash:15d7ea3a4599abf7 -->
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -29,7 +29,7 @@
       <li>it contains or is reached through a link or junction;</li>
       <li>it sits on another drive than expected;</li>
       <li>its note was copied from somewhere else;</li>
-      <li>it holds Git work that is uncommitted, conflicted, unpushed or otherwise unreachable;</li>
+      <li>it holds Git work that is uncommitted, conflicted or unpushed (on any branch, tag or stash), or a Git repository without its working copy;</li>
       <li>it matches one of your "never touch" patterns.</li>
     </ul>
     No setting can switch these checks off.</li>
@@ -63,7 +63,7 @@ flowchart TD
   <li>Windows does not expose another program's working folder directly. Helm reads it from the program's memory, and programs it may not inspect (other users, elevated) are skipped. The in-use check is then marked "best effort" with the number skipped. On Windows, the rename in the next step is the final proof that nothing is open.</li>
   <li>On Linux and macOS, open files cannot be proven. The plan marks that check "best effort" and keeps folders changed in the last 15 minutes.</li>
   <li>Folders containing pnpm-style links or junctions (for example <code>node_modules</code>) always stay. This is the safe choice. If it keeps too much, we can revisit it in the quarantine step, where a rename does not follow links.</li>
-  <li>Very large folders that exceed the walk budget stay, with a "too large to check fully" reason.</li>
+  <li>Very large folders (more than 200,000 entries or 1 TiB) stay, with a "too large to check fully" reason.</li>
 </ul>
 
 <h2>Out of scope</h2>

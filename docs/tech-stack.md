@@ -36,6 +36,7 @@
 | OS integration | `helm-platform` | Only crate allowed `#[cfg(target_os)]`; Windows Recycle Bin via the shell, Linux and macOS trash via [`trash`](https://crates.io/crates/trash) crate; LAN discovery stays behind `DiscoveryProbe` / `FakeDiscovery`: DNS-SD via [`mdns-sd`](https://crates.io/crates/mdns-sd) `=0.19.1`, plus bounded WS-Discovery parsed by direct [`quick-xml`](https://crates.io/crates/quick-xml) `0.41` with workspace `rand` request identifiers; no metadata fetch |
 | Frontend API | `helm-api` | Commands, queries, events — no internal crate deps |
 | Managed folder timestamps | `chrono` 0.4.45 | RFC 3339 timestamps for the open lease format in `helm-core`. Default features are off, with only `std` enabled. |
+| Managed cleanup process probe | `helm-platform::process_probe` | Linux procfs, macOS libproc through existing `libc`, and Windows process enumeration and read-only working-directory lookup through existing `windows-sys` 0.61. Added Windows features are `Wdk_System_Threading`, `Win32_System_Diagnostics_Debug`, `Win32_System_Kernel` and `Win32_System_LibraryLoader`. |
 | Test harness | `helm-testkit` | FakeVfs, fixtures (`toml`), fault injection |
 | Windows Command Dock paths | `dunce` 1.0.5 | Converts ordinary drive paths to shell-friendly text when the Windows verbatim prefix can safely be removed. |
 | Property tests | `proptest` | Where present (e.g. core, vfs) |

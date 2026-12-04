@@ -140,6 +140,7 @@
 
 use thiserror::Error;
 
+pub mod cleanup_walk;
 pub mod clipboard;
 pub mod credentials;
 #[cfg(windows)]
@@ -167,6 +168,7 @@ pub mod opener;
 pub mod paths;
 pub mod pdf_process;
 pub mod process_identity;
+pub mod process_probe;
 pub mod quick_access;
 mod rename_no_replace;
 pub mod shell;

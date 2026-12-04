@@ -21,13 +21,14 @@ A plan file records folder identities, not just paths, plus the config revision 
 - **Process probe.** A `ProcessProbe` trait in `helm-platform` returns a snapshot of processes (id, start time, optional executable path, optional working directory) and a count of processes it could not inspect. Linux reads `/proc`; macOS uses `proc_pidpath` and `PROC_PIDVNODEPATHINFO`; Windows uses `QueryFullProcessImageNameW` and reads the working directory from the process environment block, including 32-bit processes on 64-bit Windows. No new crate without an overseer decision, a `tech-stack.md` row and an ADR. Processes that cannot be inspected do not block every folder: the in-use check is `best_effort` and the plan states how many were skipped. Fakes live in `helm-testkit`.
 - **Lease process.** A lease `pid` that is alive with a start time equal to `pidStarted` (to the second) keeps the folder, even after `ended`.
 - **Open files.** Windows marks the check `at_apply`, because the rename at apply time proves it. Linux and macOS mark it `best_effort`, use the process probe, and keep a folder whose newest modification is less than 15 minutes old.
-- **One bounded walk per candidate.** Only folders that are expired, leased and not `cache` are walked, without following links. The walk sums bytes; finds symlinks, junctions, mount points, other reparse points and descendants on another volume; finds `.git` entries; and records the newest modification time. Exceeding the entry or byte budget keeps the folder with a "too large to check fully" reason.
-- **Git** runs the installed Git through `helm-vcs`. The following block a folder:
-  - each working tree found is dirty (including untracked files);
-  - it has conflicts;
-  - it has commits not on any remote;
-  - it has a detached HEAD unreachable from any branch, tag or remote ref;
-  - a repository registers linked worktrees outside the folder.
+- **One bounded walk per candidate.** Only expired, leased folders of eligible kinds are walked. The walk reports links without following them and checks for other reparse points, mount points, and entries on another volume. It sums bytes, finds Git worktrees and bare repositories, and records the newest modification time. Exceeding 200,000 entries or 1 TiB keeps the folder with a "too large to check fully" reason.
+- **Git** runs the installed Git through `helm-vcs`. Any of these conditions blocks a folder.
+  - A working tree is dirty, including untracked files.
+  - A working tree has conflicts.
+  - Any local ref or HEAD reaches commits that no remote-tracking ref reaches.
+  - A detached HEAD is unreachable from any branch, tag or remote ref.
+  - A repository registers linked worktrees outside the folder.
+  - A Git repository is inside the candidate and its working tree is absent or outside it. This includes bare repositories and a candidate directory named `.git`.
 
   A `.git` entry with Git not installed means the check could not run. Helm never runs `git worktree remove` or `prune`.
 - **never_touch.** `[policy] never_touch = [...]` in `managed.toml` and `managed.local.toml`. The two lists are combined. A pattern matches the folder name: `*` and `?` work as wildcards, matching is case-insensitive, and a pattern without wildcards must match the whole name. Set through `managed config add-never-touch PATTERN [--local]` and `remove-never-touch`, with `--dry-run` and `--json`, a description record and a row in the agent settings guide.
