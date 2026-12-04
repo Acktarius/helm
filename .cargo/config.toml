@@ -2,3 +2,9 @@
 # aws-lc-sys (via russh) needs NASM on x86_64 Windows; use its shipped prebuilt objects instead.
 # No-op on other targets, and ignored when a real `nasm` is on PATH.
 AWS_LC_SYS_PREBUILT_NASM = "1"
+
+# The MSVC linker writes a PDB even with debug = false; /DEBUG:NONE stops it.
+# Applies to every cargo command on Windows, whichever tool or agent runs it.
+# (Ignored if RUSTFLAGS is set in the environment: don't set it.)
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "link-arg=/DEBUG:NONE"]
