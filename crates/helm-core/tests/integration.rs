@@ -111,6 +111,8 @@ mod folder_suggestions_settings;
 mod folder_suggestions_store;
 mod folder_suggestions_visits;
 mod folder_suggestions_writes;
+mod folder_tree_follow;
+mod folder_tree_reconcile;
 mod help_command;
 mod hotlist_destination_window;
 mod hotlist_store;
