@@ -227,7 +227,7 @@ use `managed new`, one agent per worktree, tests use the session temp folder.
 | - | --------- | ---- | ------ |
 | 1 | Config loaders, lease schema, `report`, `new`, `pin`, `adopt`. Read-only otherwise | M | Shipped 2026-12-03 ([archive](../openspec/changes/archive/2026-12-03-managed-folders-report/proposal.md), ADR-0164) |
 | 2 | Profiles, session folders, `env`, `close`. Concurrent sessions get distinct folders | M | Shipped 2026-12-03 ([archive](../openspec/changes/archive/2026-12-03-managed-folder-sessions/proposal.md), ADR-0165) |
-| 3 | Safety checks and `plan`. Still changes nothing | M | [managed-cleanup-plan](../openspec/changes/managed-cleanup-plan/proposal.md) |
+| 3 | Safety checks and `plan`. Still changes nothing | M | Shipped 2026-12-04 ([archive](../openspec/changes/archive/2026-12-04-managed-cleanup-plan/proposal.md), [ADR-0168](adr/0168-cleanup-plans-fail-closed-and-probe-git-as-untrusted.md)) |
 | 4 | `apply`, quarantine, restore, purge through the operation queue, with crash recovery | L | [managed-folder-quarantine](../openspec/changes/managed-folder-quarantine/proposal.md) |
 | 5 | Managed folders view in desktop and TUI | M | [managed-folders-view](../openspec/changes/managed-folders-view/proposal.md) |
 | 6 | `schedule` and the startup report notice | S | [managed-folders-schedule](../openspec/changes/managed-folders-schedule/proposal.md) |

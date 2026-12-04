@@ -15,5 +15,5 @@
 
 ## 4. Product loop
 
-- [ ] 4.1 Through `helm-cli`, plan and apply on a root with three expired sessions, one of which gains an open file after planning; assert two are quarantined and one skipped, restore one, purge one, and assert the final disk state and reported bytes.
-- [ ] 4.2 Update running-helm and the user guide.
+- [x] 4.1 Through `helm-cli`, plan and apply on a root with three expired sessions, one of which gains an open file after planning; assert two are quarantined and one skipped, restore one, purge one, and assert the final disk state and reported bytes.
+- [x] 4.2 Update running-helm and the user guide.

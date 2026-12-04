@@ -4,6 +4,16 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 
+#[cfg(any(
+    windows,
+    all(target_os = "linux", target_env = "gnu"),
+    target_os = "macos"
+))]
+use helm_api::{
+    ManagedApplyOutcome, ManagedApplyReport, ManagedPlan, ManagedPurgeMode, ManagedPurgeReport,
+    ManagedPurgeStatus, ManagedRestoreReport, ManagedSessionEnv, ManagedVerdict,
+};
+
 struct Fixture {
     _temp: tempfile::TempDir,
     config: PathBuf,
@@ -88,13 +98,7 @@ impl Fixture {
         let data = folder.join("data.txt");
         fs::write(&data, b"preserve me").unwrap();
         #[cfg(unix)]
-        for path in [&note, &data, &folder] {
-            let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(946_684_800);
-            fs::File::open(path)
-                .unwrap()
-                .set_times(fs::FileTimes::new().set_modified(old))
-                .unwrap();
-        }
+        backdate(&[&note, &data, &folder]);
         folder
     }
 
@@ -115,6 +119,17 @@ impl Fixture {
         let error = String::from_utf8(output.stderr).unwrap();
         assert!(error.contains(reason), "{error}");
         assert!(!self.root.join(".helm-quarantine").exists());
+    }
+}
+
+#[cfg(unix)]
+fn backdate(paths: &[&Path]) {
+    let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(946_684_800);
+    for path in paths {
+        fs::File::open(path)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(old))
+            .unwrap();
     }
 }
 
@@ -173,6 +188,229 @@ fn directory_link(target: &Path, link: &Path) {
     }
     #[cfg(unix)]
     std::os::unix::fs::symlink(target, link).unwrap();
+}
+
+#[cfg(any(
+    windows,
+    all(target_os = "linux", target_env = "gnu"),
+    target_os = "macos"
+))]
+struct ExpiredSession {
+    path: PathBuf,
+    note: Vec<u8>,
+    data: &'static [u8],
+}
+
+#[cfg(any(
+    windows,
+    all(target_os = "linux", target_env = "gnu"),
+    target_os = "macos"
+))]
+impl ExpiredSession {
+    fn allocate(fixture: &Fixture, producer: &str, pid: &str, data: &'static [u8]) -> Self {
+        let response = fixture.success(&[
+            "env",
+            "--shell",
+            "json",
+            "--producer",
+            producer,
+            "--pid",
+            pid,
+        ]);
+        let session: ManagedSessionEnv = serde_json::from_slice(&response.stdout).unwrap();
+        let closed = fixture.success(&["close", &session.session, "--json"]);
+        let closed: serde_json::Value = serde_json::from_slice(&closed.stdout).unwrap();
+        assert!(closed["ended"].as_str().is_some(), "{closed:#}");
+        let path = PathBuf::from(session.path);
+        assert_eq!(path.parent(), Some(fixture.root.as_path()));
+        let note_path = path.join(".helm-lease.json");
+        let mut note: serde_json::Value =
+            serde_json::from_slice(&fs::read(&note_path).unwrap()).unwrap();
+        assert_eq!(note["session"], session.session);
+        assert_eq!(note["pid"].to_string(), pid);
+        note["created"] = "2000-01-01T00:00:00Z".into();
+        note["ended"] = "2000-01-01T01:00:00Z".into();
+        let note = serde_json::to_vec(&note).unwrap();
+        let data_path = path.join("data.txt");
+        fs::write(&note_path, &note).unwrap();
+        fs::write(&data_path, data).unwrap();
+        #[cfg(unix)]
+        backdate(&[&note_path, &data_path, &path]);
+        Self { path, note, data }
+    }
+
+    fn bytes(&self) -> u64 {
+        (self.note.len() + self.data.len()) as u64
+    }
+
+    fn assert_contents(&self, path: &Path) {
+        assert_eq!(fs::read(path.join("data.txt")).unwrap(), self.data);
+        assert_eq!(fs::read(path.join(".helm-lease.json")).unwrap(), self.note);
+    }
+
+    #[allow(clippy::panic)] // Test-only assertion with the unexpected report row.
+    fn quarantined(&self, report: &ManagedApplyReport, root: &Path) -> (PathBuf, PathBuf) {
+        let row = report
+            .folders
+            .iter()
+            .find(|row| Path::new(&row.path) == self.path)
+            .unwrap();
+        let ManagedApplyOutcome::Quarantined {
+            destination,
+            receipt,
+            bytes,
+            ..
+        } = &row.outcome
+        else {
+            panic!("session did not quarantine: {row:#?}");
+        };
+        let destination = PathBuf::from(destination);
+        let receipt = PathBuf::from(receipt);
+        assert_eq!(destination.parent(), receipt.parent());
+        assert!(destination.starts_with(root.join(".helm-quarantine")));
+        assert_eq!(
+            receipt.file_name().unwrap().to_string_lossy(),
+            format!(
+                "{}.receipt.json",
+                destination.file_name().unwrap().to_string_lossy()
+            )
+        );
+        assert_eq!(*bytes, self.bytes());
+        assert!(!self.path.exists());
+        self.assert_contents(&destination);
+        let recorded: serde_json::Value =
+            serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
+        assert_eq!(recorded["root"], "fixture");
+        assert_eq!(recorded["planId"], report.plan_id);
+        assert_eq!(recorded["original"], self.path.to_str().unwrap());
+        assert_eq!(recorded["destination"], destination.to_str().unwrap());
+        assert_eq!(recorded["bytes"], self.bytes());
+        (destination, receipt)
+    }
+}
+
+#[cfg(any(
+    windows,
+    all(target_os = "linux", target_env = "gnu"),
+    target_os = "macos"
+))]
+#[test]
+fn plan_apply_restore_and_purge() {
+    let fixture = Fixture::new();
+    fixture.success(&["config", "set", "root.fixture.mode", "allocate"]);
+    fixture.success(&["config", "set", "sessions.root", "fixture"]);
+    fixture.success(&["config", "set", "root.fixture.quarantine_days", "0"]);
+
+    let producer = RunningProcess::in_folder(fixture.root.parent().unwrap());
+    let pid = producer.0.id().to_string();
+    let busy = ExpiredSession::allocate(&fixture, "busy-session", &pid, b"still being used");
+    let recoverable =
+        ExpiredSession::allocate(&fixture, "restore-session", &pid, b"keep this session");
+    let disposable = ExpiredSession::allocate(
+        &fixture,
+        "purge-session",
+        &pid,
+        b"remove this expired session",
+    );
+    drop(producer);
+
+    fixture.save_plan();
+    let plan: ManagedPlan = serde_json::from_slice(&fs::read(&fixture.plan).unwrap()).unwrap();
+    assert_eq!(plan.folders.len(), 3, "{plan:#?}");
+    for session in [&busy, &recoverable, &disposable] {
+        let row = plan
+            .folders
+            .iter()
+            .find(|row| Path::new(&row.path) == session.path)
+            .unwrap();
+        assert_eq!(row.verdict, ManagedVerdict::Quarantine, "{row:#?}");
+        assert_eq!(row.bytes, Some(session.bytes()));
+        session.assert_contents(&session.path);
+    }
+    assert!(!fixture.root.join(".helm-quarantine").exists());
+    #[cfg(windows)]
+    let _reader = {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0x7)
+            .open(busy.path.join("data.txt"))
+            .unwrap()
+    };
+    #[cfg(unix)]
+    let (_reader, _process) = (
+        fs::File::open(busy.path.join("data.txt")).unwrap(),
+        RunningProcess::in_folder(&busy.path),
+    );
+
+    let applied: ManagedApplyReport = serde_json::from_value(fixture.apply_json()).unwrap();
+    assert_eq!(applied.folders.len(), 3, "{applied:#?}");
+    assert!(applied
+        .queue
+        .as_deref()
+        .is_some_and(|path| Path::new(path).is_dir()));
+    assert_eq!(
+        applied.quarantined_bytes,
+        recoverable.bytes() + disposable.bytes()
+    );
+    assert_eq!(applied.freed_bytes, 0);
+    let busy_row = applied
+        .folders
+        .iter()
+        .find(|row| Path::new(&row.path) == busy.path)
+        .unwrap();
+    let ManagedApplyOutcome::Skipped { reasons } = &busy_row.outcome else {
+        panic!("busy session was not skipped: {busy_row:#?}");
+    };
+    #[cfg(windows)]
+    let in_use = "in use";
+    #[cfg(unix)]
+    let in_use = "uses this folder";
+    assert!(
+        reasons.iter().any(|reason| reason.contains(in_use)),
+        "{reasons:?}"
+    );
+    busy.assert_contents(&busy.path);
+    let (to_restore, restore_receipt) = recoverable.quarantined(&applied, &fixture.root);
+    let (to_purge, purge_receipt) = disposable.quarantined(&applied, &fixture.root);
+
+    let restored = fixture.success(&["restore", restore_receipt.to_str().unwrap(), "--json"]);
+    let restored: ManagedRestoreReport = serde_json::from_slice(&restored.stdout).unwrap();
+    assert_eq!(restored.restored, recoverable.path);
+    assert!(restored.receipt_remaining.is_none());
+    assert!(!to_restore.exists());
+    assert!(!restore_receipt.exists());
+    recoverable.assert_contents(&recoverable.path);
+
+    let purge = |flags: &[&str]| {
+        let mut args = vec!["purge", "--root", "fixture", "--json"];
+        args.extend_from_slice(flags);
+        serde_json::from_slice::<ManagedPurgeReport>(&fixture.success(&args).stdout).unwrap()
+    };
+    let preview = purge(&[]);
+    assert_eq!(preview.mode, ManagedPurgeMode::Preview);
+    assert_eq!(preview.folders.len(), 1, "{preview:#?}");
+    assert_eq!(preview.folders[0].status, ManagedPurgeStatus::Eligible);
+    assert_eq!(preview.folders[0].folder.as_ref(), Some(&to_purge));
+    assert_eq!(preview.folders[0].receipt, purge_receipt);
+    assert_eq!(preview.eligible_bytes, disposable.bytes());
+    assert_eq!(preview.freed_bytes, 0);
+    assert!(purge_receipt.is_file());
+    disposable.assert_contents(&to_purge);
+
+    let purged = purge(&["--yes"]);
+    assert_eq!(purged.mode, ManagedPurgeMode::Delete);
+    assert_eq!(purged.folders.len(), 1, "{purged:#?}");
+    assert_eq!(purged.folders[0].status, ManagedPurgeStatus::Deleted);
+    assert_eq!(purged.folders[0].receipt, purge_receipt);
+    assert_eq!(purged.freed_bytes, disposable.bytes());
+    assert_eq!(purged.trashed_bytes, 0);
+    assert!(!purge_receipt.exists());
+    assert!(!to_purge.exists());
+    assert!(!disposable.path.exists());
+    assert_eq!(fs::read_dir(to_purge.parent().unwrap()).unwrap().count(), 0);
+    recoverable.assert_contents(&recoverable.path);
+    busy.assert_contents(&busy.path);
 }
 
 #[test]
