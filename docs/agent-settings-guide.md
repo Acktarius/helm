@@ -72,7 +72,9 @@ The full list of fields, values and defaults is in [running-helm.md](running-hel
 - `helm-cli settings show --json` prints the settings snapshot (plus `vcs`).
 - Preview a change first: `helm-cli settings set <field> <value> --dry-run --json`
   prints `{"field", "before", "value", "dry_run": true}` and writes nothing.
-- A real `settings set <field> <value> --json` prints `{"field", "value", "dry_run": false}`.
+- A real `settings set <field> <value> --json` prints `{"field", "value", "dry_run": false}`,
+  plus `"recent_searches_cleared": true` when turning off `find.record_recent_searches`
+  and `"suggestions"` when the change removed folder-suggestion files.
 - A refused value exits with code 1 and prints the typed API error on stderr; its
   `action` holds the fix to show the person.
 - `safety.confirm_trash` takes `true` or `false`, like `safety.confirm_permanent_delete`:
