@@ -1,5 +1,6 @@
 //! F4 characterization and deliberately red guards, owned by tasks 2.1/2.7/3.2.
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
+#![cfg(feature = "dev-fixtures")]
 
 use helm_api::{FavoriteMutation, FavoriteRecord, FolderSearchArgs, FolderSearchMode};
 use helm_core::{favorite_local_target, FavoriteStore, Workspace};

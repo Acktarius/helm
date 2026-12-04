@@ -3330,6 +3330,8 @@ fn open_workspace_from_session(
 /// [`helm_core::SystemClock`] without a real NFS/FUSE mount. Parent `/`
 /// lists normally. Workspace `open_session`'s metadata probe still runs —
 /// FakeVfs `metadata` is not hung.
+// The early `return` is only the last statement when dev-fixtures is off.
+#[cfg_attr(not(feature = "dev-fixtures"), allow(clippy::needless_return))]
 fn open_workspace_pair_with_hang_list(
     hang_name: &str,
     drives: DriveCache,
