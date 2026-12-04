@@ -18,4 +18,4 @@
 
 ## 4. Product-loop acceptance
 
-- [ ] 4.1 Run the product loop: the helm-cli loop from 2.1 via `forge e2e run`, plus a Windows CDP drive of the release desktop build (mark two rows, right-click a third, Copy Path, check clipboard text and that the two rows still render marked and the third does not). Verify `forge e2e run` is green and record the CDP result.
+- [x] 4.1 Run the product loop: the helm-cli loop from 2.1 via `forge e2e run`, plus a Windows CDP drive of the release desktop build (mark two rows, right-click a third, Copy Path, check clipboard text and that the two rows still render marked and the third does not). Verify `forge e2e run` is green and record the CDP result.
