@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en" data-theme="day">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Helm · Folder tree reference</title>
+  <link rel="stylesheet" href="folder-tree-preview.css">
+  <script src="folder-tree-preview.js" defer></script>
+</head>
+<body>
+<svg class="svg-library" aria-hidden="true">
+  <symbol id="i-helm" viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="20" rx="2"/><path d="M12 2v20M3 11h18"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7V5h7l2 3h9v11H3Z"/></symbol>
+  <symbol id="i-new" viewBox="0 0 24 24"><path d="M12 19H3V5h7l2 3h9v3m-4 3v8m-4-4h8"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M5 3h9l5 5v13H5Zm8 0v6h6M8 13h8m-8 4h6"/></symbol>
+  <symbol id="i-archive" viewBox="0 0 24 24"><path d="M4 8h16v13H4zM3 3h18v5H3zM9 12h6"/></symbol>
+  <symbol id="i-drive" viewBox="0 0 24 24"><path d="m3 14 3-8h12l3 8v5H3Zm0 0h18m-5 2.5h2"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M20 12H4m7-7-7 7 7 7"/></symbol>
+  <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s4-6 10-6 10 6 10 6-4 6-10 6S2 12 2 12Z"/><circle cx="12" cy="12" r="2.5"/></symbol>
+  <symbol id="i-tree" viewBox="0 0 24 24"><path d="M5 4v15h5M5 11h5M5 4h5m2-2h8v4h-8zm0 7h8v4h-8zm0 8h8v4h-8z"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l4 2"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="m12 3 10 18H2Zm0 6v5m0 3v.1"/></symbol>
+  <symbol id="i-disconnect" viewBox="0 0 24 24"><path d="m4 4 16 16M5 14a10 10 0 0 1 4-2m4 0a10 10 0 0 1 6 2M2 9a15 15 0 0 1 4-2m5-1a15 15 0 0 1 11 3M8 17a6 6 0 0 1 5-1m-1 4v.1"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><path d="m9 3-.8 2.8-2.7.6-2 2 1.4 2.5v2.2l-1.4 2.5 2 2 2.7.6L9 21h6l.8-2.8 2.7-.6 2-2-1.4-2.5v-2.2l1.4-2.5-2-2-2.7-.6L15 3Z"/><circle cx="12" cy="12" r="3"/></symbol>
+</svg>
+
+<main>
+  <header class="study-header">
+    <div><h1>Folder tree</h1><p>Desktop design reference · Sample folders and settings</p></div>
+    <a href="FOLDER-TREE.md">Read the walkthrough</a>
+  </header>
+  <div class="study-controls">
+    <label for="frame">Frame</label>
+    <select id="frame">
+      <option value="F01">F01 · Shared tree</option>
+      <option value="F02">F02 · A tree beside each pane</option>
+      <option value="F03">F03 · Temporary tree</option>
+      <option value="F04">F04 · In-pane tree</option>
+      <option value="F05">F05 · Folder and location states</option>
+      <option value="F06">F06 · Shared tree in Night Helm</option>
+      <option value="F07">F07 · Narrow window · 960 × 720</option>
+      <option value="F08">F08 · Context menu and resize</option>
+      <option value="F09">F09 · Settings</option>
+    </select>
+    <button id="reset-frame" type="button">Reset frame</button>
+  </div>
+  <p id="frame-note" class="frame-note"></p>
+
+  <section class="app" id="app" aria-label="Proposed Helm workspace">
+    <div class="titlebar">
+      <strong><svg aria-hidden="true"><use href="#i-helm"/></svg>Helm</strong>
+      <span class="window-controls" aria-hidden="true">—　 □　 ×</span>
+    </div>
+    <div class="toolbar">
+      <span class="nav-chrome" aria-hidden="true">
+        <svg><use href="#i-arrow"/></svg><svg class="forward"><use href="#i-arrow"/></svg><svg class="up"><use href="#i-arrow"/></svg>
+      </span>
+      <span class="tool"><svg aria-hidden="true"><use href="#i-folder"/></svg>Locations</span>
+      <span class="tool secondary"><svg aria-hidden="true"><use href="#i-new"/></svg>New folder</span>
+      <span class="tool secondary"><svg aria-hidden="true"><use href="#i-eye"/></svg>Quick view</span>
+      <span class="tool"><svg aria-hidden="true"><use href="#i-search"/></svg>Find files</span>
+      <span class="tool overflow-tools" aria-label="More tools">···</span>
+      <button id="show-settings" class="settings-tool" type="button"><svg aria-hidden="true"><use href="#i-settings"/></svg>Settings</button>
+    </div>
+
+    <div id="workspace" class="workspace"></div>
+    <div class="activity"><span>No active operations</span><span>History　　Undo</span></div>
+    <div class="function-bar" aria-hidden="true">
+      <span><b>F3</b> View</span><span><b>F4</b> Edit</span><span><b>F5</b> Copy</span><span><b>F6</b> Move</span>
+      <span><b>F7</b> New folder</span><span><b>F8</b> Delete</span><span><b>F9</b> Terminal</span><span><b>Ctrl+P</b> Commands</span>
+    </div>
+
+    <section id="node-menu" class="node-menu" role="menu" aria-label="Folder actions" hidden>
+      <button type="button" role="menuitem" tabindex="-1" data-verb="open"><span>Open</span><kbd>Enter</kbd></button>
+      <button type="button" role="menuitem" tabindex="-1" data-verb="other"><span>Open in other pane</span><kbd>Shift+Enter</kbd></button>
+      <button type="button" role="menuitem" tabindex="-1" data-verb="reload"><span>Reload</span><kbd>Ctrl+R</kbd></button>
+    </section>
+
+    <div id="settings-layer" class="settings-layer" hidden>
+      <div class="settings-dialog" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+        <div class="settings-nav">
+          <strong id="settings-title">Settings</strong>
+          <span class="settings-current" aria-current="page">Appearance</span>
+          <span>Keymap</span><span>Tools</span><span>General</span>
+        </div>
+        <div class="settings-content">
+          <header><h2>Appearance</h2><button id="close-settings" type="button" class="icon-button" aria-label="Close Settings"><svg aria-hidden="true"><use href="#i-close"/></svg></button></header>
+          <fieldset aria-describedby="tree-explanation">
+            <legend>Folder tree</legend>
+            <p id="tree-explanation">Shows the folders of the current drive or connection beside the panes. Folders are read only when you open them.</p>
+            <div class="setting-options">
+              <div class="layout-options">
+                <label><input type="radio" name="tree-layout" value="off"> Off</label>
+                <label><input type="radio" name="tree-layout" value="shared" checked> One tree for both panes</label>
+                <label><input type="radio" name="tree-layout" value="per_pane"> A tree beside each pane</label>
+              </div>
+              <div class="layout-example">
+                <span>Layout preview</span>
+                <div id="layout-preview" class="layout-preview" data-layout="shared" aria-hidden="true">
+                  <div class="mini-tree"><i></i><i></i><i></i></div>
+                  <div class="mini-pane"><i></i><i></i><i></i><i></i></div>
+                  <div class="mini-tree second"><i></i><i></i><i></i></div>
+                  <div class="mini-pane"><i></i><i></i><i></i><i></i></div>
+                </div>
+              </div>
+            </div>
+            <button type="button" id="reset-layout" class="text-button">Reset to default</button>
+          </fieldset>
+          <footer><span>Changes apply immediately</span><button type="button" class="primary" id="done-settings">Done</button></footer>
+        </div>
+      </div>
+    </div>
+  </section>
+  <p id="feedback" class="feedback" role="status"></p>
+</main>
+
+<template id="tree-template">
+  <div class="tree" role="tree"></div>
+</template>
+<template id="treeitem-template">
+  <div role="treeitem" aria-level="1" aria-expanded="false" tabindex="-1">
+    <div class="tree-row">
+      <span class="expander" aria-hidden="true"></span>
+      <span class="node-name"></span>
+      <span class="node-status"></span>
+    </div>
+  </div>
+</template>
+</body>
+</html>

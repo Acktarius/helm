@@ -65,6 +65,10 @@ Total Commander has three tree presentations: a separate tree panel cycled by `C
 10. **Wire shape.**
     `Query::FolderTree { view, offset, len }` returns rows (node id, name, path, depth, kind folder/archive/link, hidden, state, is the followed folder, has the cursor), plus total visible rows, generation, root label and route, followed pane, cursor index and pending-load count. Node states: `not_loaded`, `loading` (`streaming`/`slow`/`stalled`), `expanded`, `collapsed`, `no_subfolders`, `truncated { omitted }`, `failed { error }`, `unavailable { reason }`. `Event::FolderTreeChanged { view, generation }` is invalidation-shaped. Node ids are opaque and stable while the node stays loaded; commands also accept a `path` so scripts need not hold ids.
 
+## Desktop reference
+
+The desktop tree follows `design/workspace-refresh/folder-tree-preview.html` (frames F01–F09) and its walkthrough `FOLDER-TREE.md`, approved by the user on 2026-12-05 with all four recommended decisions: blue row fill for the followed folder and a brass outline for the tree cursor (both kept when they coincide); the temporary `Alt+F10` tree in the shared tree's position with a tinted "Temporary tree" heading, a close button and an Esc hint; both per-pane trees kept at 960×720 (about 166 px start width, reduced indentation, file lists keep Name and Size); the "Folder tree" Settings row under Appearance with a live miniature.
+
 ## Risks / Trade-offs
 
 - [Expanding a folder with hundreds of thousands of files reads all of them] → Same cost as opening it in a pane; streaming, slow/stalled indicators, cancel by collapsing, and only on request.
