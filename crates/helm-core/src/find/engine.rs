@@ -33,7 +33,8 @@ use super::git_ignore::{require_git, GitDirectory, GitIgnoreBackend, GitIgnoreSe
 use super::results::ResultView;
 
 use super::content::{
-    content_scan, content_scan_reader, ContentMatchOptions, ContentMatcher, ContentScan,
+    content_scan, content_scan_reader, ContentMatchOptions, ContentMatcher, ContentPosition,
+    ContentScan,
 };
 use super::preview::{preview_hit, PreviewSource};
 
@@ -261,6 +262,8 @@ pub struct FindHit {
     pub is_symlink: bool,
     pub is_hidden: bool,
     pub mtime: Option<i64>,
+    pub match_line: Option<u64>,
+    pub match_column: Option<u64>,
 }
 
 impl FindHit {
@@ -273,7 +276,14 @@ impl FindHit {
             is_symlink: entry.metadata.is_symlink(),
             is_hidden: entry.metadata.is_hidden,
             mtime: entry.metadata.mtime,
+            match_line: None,
+            match_column: None,
         }
+    }
+
+    fn record_position(&mut self, position: Option<ContentPosition>) {
+        self.match_line = position.map(|pos| pos.line);
+        self.match_column = position.map(|pos| pos.column);
     }
 
     fn to_row(&self) -> Row {
@@ -285,6 +295,8 @@ impl FindHit {
             is_symlink: self.is_symlink,
             is_hidden: self.is_hidden,
             mtime: self.mtime,
+            match_line: self.match_line,
+            match_column: self.match_column,
             selected: false,
             // A find hit is not a row of any tab's own listing, so no owned
             // Cut offer can name it — see `Row::pending_cut`.
@@ -1821,9 +1833,14 @@ fn walk_worker(context: &Arc<WalkContext>) {
                     return;
                 }
                 if let Some(outcome) = walk.outcomes.get_mut(&seq) {
-                    if !matches!(verdict, ScanVerdict::Hit) {
-                        if let Some(hit) = outcome.hits.get_mut(slot) {
-                            *hit = None;
+                    if let Some(hit) = outcome.hits.get_mut(slot) {
+                        match &verdict {
+                            ScanVerdict::Hit(position) => {
+                                if let Some(hit) = hit {
+                                    hit.record_position(*position);
+                                }
+                            }
+                            ScanVerdict::Miss | ScanVerdict::Skip(..) => *hit = None,
                         }
                     }
                     if let ScanVerdict::Skip(reason, failure) = verdict {
@@ -2565,12 +2582,12 @@ fn scan_archive_member_content(
         Err(err) => {
             unreadable_members.push((slot, member_path, err));
         }
-        Ok(ContentScan::Matched) if negated => {}
-        Ok(ContentScan::Matched) => {
+        Ok(ContentScan::Matched(_)) if negated => {}
+        Ok(ContentScan::Matched(position)) => {
             let entry = archive_member_entry(info);
-            outcome
-                .hits
-                .push(Some(FindHit::from_entry(member_path, &entry)));
+            let mut hit = FindHit::from_entry(member_path, &entry);
+            hit.record_position(Some(position));
+            outcome.hits.push(Some(hit));
         }
         Ok(ContentScan::NotFound) if negated => {
             let entry = archive_member_entry(info);
@@ -2672,7 +2689,7 @@ fn record_archive_inspect_outcome(
 
 /// What a content scan made of one candidate.
 enum ScanVerdict {
-    Hit,
+    Hit(Option<ContentPosition>),
     Miss,
     /// Not judged: why, and the provider's error when there is one.
     Skip(FindSkipReason, Option<CoreError>),
@@ -2692,7 +2709,7 @@ enum ScanVerdict {
 /// cancelled scan is simply not a hit (the walk is stopping).
 fn scan_file(context: &WalkContext, path: &VPath) -> ScanVerdict {
     let Some(matcher) = &context.content_matcher else {
-        return ScanVerdict::Hit;
+        return ScanVerdict::Hit(None);
     };
     let negated = context.filters.content_negated;
     context.shared.content_reads.fetch_add(1, Ordering::SeqCst);
@@ -2711,9 +2728,9 @@ fn scan_file(context: &WalkContext, path: &VPath) -> ScanVerdict {
         });
     match scan {
         Err(err) => ScanVerdict::Skip(FindSkipReason::Unreadable, Some(err)),
-        Ok(ContentScan::Matched) if negated => ScanVerdict::Miss,
-        Ok(ContentScan::Matched) => ScanVerdict::Hit,
-        Ok(ContentScan::NotFound) if negated => ScanVerdict::Hit,
+        Ok(ContentScan::Matched(_)) if negated => ScanVerdict::Miss,
+        Ok(ContentScan::Matched(position)) => ScanVerdict::Hit(Some(position)),
+        Ok(ContentScan::NotFound) if negated => ScanVerdict::Hit(None),
         Ok(ContentScan::NotFound | ContentScan::Cancelled) => ScanVerdict::Miss,
         Ok(ContentScan::InvalidEncoding) => {
             ScanVerdict::Skip(FindSkipReason::InvalidEncoding, None)

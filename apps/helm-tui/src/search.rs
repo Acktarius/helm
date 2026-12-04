@@ -652,6 +652,8 @@ mod tests {
             is_symlink: false,
             is_hidden: false,
             mtime: None,
+            match_line: None,
+            match_column: None,
         }
     }
 

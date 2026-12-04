@@ -1233,7 +1233,7 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
             // applies) from "explicit auto" (always wins), and collapsing
             // here would erase that distinction before it gets there.
             let mode = args.mode.map(view_mode_from_arg);
-            ws.open_view(path, mode)
+            ws.open_view(path, mode, args.line)
         },
     )?;
     registry.attach_handler::<FileEditArgs, _>(
@@ -1243,7 +1243,7 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
                 Some(raw) if !raw.is_empty() => Some(VPath::parse(&raw)?),
                 _ => None,
             };
-            ws.edit_file_with_editor(path, args.editor.as_deref())
+            ws.edit_file_at(path, args.editor.as_deref(), args.line, args.column)
         },
     )?;
     registry.attach_handler::<FileOpenSystemArgs, _>(
@@ -2303,7 +2303,7 @@ impl Workspace {
         suggest_removable_folders: Option<bool>,
         suggestion_exclusions: Option<Box<[String]>>,
         project_places: Option<bool>,
-        dock: Box<helm_api::CmdlineSettingsUpdate>,
+        dock: Box<helm_api::SettingsUpdateExtras>,
     ) -> Result<Option<crate::suggestions::TransitionReport>> {
         let _settings_guard =
             self.favorite_health.settings_gate.try_lock().map_err(|_| {

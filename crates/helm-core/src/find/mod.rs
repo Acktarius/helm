@@ -21,6 +21,8 @@ pub(crate) mod git_ignore;
 #[cfg(test)]
 mod git_ignore_tests;
 #[cfg(test)]
+mod line_position_tests;
+#[cfg(test)]
 mod matching_tests;
 #[cfg(test)]
 mod negative_content_tests;

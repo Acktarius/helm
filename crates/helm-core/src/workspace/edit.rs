@@ -43,12 +43,39 @@ impl Workspace {
         path: Option<VPath>,
         editor_override: Option<&str>,
     ) -> Result<()> {
+        self.edit_file_at(path, editor_override, None, None)
+    }
+
+    pub(super) fn edit_file_at(
+        &mut self,
+        path: Option<VPath>,
+        editor_override: Option<&str>,
+        line: Option<u64>,
+        column: Option<u64>,
+    ) -> Result<()> {
         self.active_tab().file()?;
+        for (field, value) in [("line", line), ("column", column)] {
+            if value == Some(0) {
+                return Err(CoreError::InvalidArguments {
+                    id: "file.edit".into(),
+                    message: format!("{field} must be at least 1"),
+                });
+            }
+        }
+        let position = if let Some(line) = line {
+            Some((line, column))
+        } else if path.is_none() {
+            self.active_find_cursor_hit()
+                .flatten()
+                .and_then(|hit| Some((hit.match_line?, column.or(hit.match_column))))
+        } else {
+            None
+        };
         let path = match path {
             Some(p) => p,
             None => self.cursor_path()?,
         };
-        self.launch_editor_for_path(&path, editor_override)
+        self.launch_editor_for_path(&path, editor_override, position)
     }
 
     /// `file.create`: create an empty file in the active folder under
@@ -96,7 +123,7 @@ impl Workspace {
                     still_running.push_back((job_id, path));
                 }
                 Some(summary) if summary.state.is_clean_success() => {
-                    if let Err(err) = self.launch_editor_for_path(&path, None) {
+                    if let Err(err) = self.launch_editor_for_path(&path, None, None) {
                         let seq = self.next_editor_notice_seq;
                         self.next_editor_notice_seq = self.next_editor_notice_seq.saturating_add(1);
                         self.last_create_editor_notice = Some(helm_api::EditorNoticeSnapshot {
@@ -118,7 +145,12 @@ impl Workspace {
             .is_some_and(|settings| settings.tools.open_created_file_in_editor)
     }
 
-    fn launch_editor_for_path(&self, path: &VPath, editor_override: Option<&str>) -> Result<()> {
+    fn launch_editor_for_path(
+        &self,
+        path: &VPath,
+        editor_override: Option<&str>,
+        position: Option<(u64, Option<u64>)>,
+    ) -> Result<()> {
         let provider = self.vfs_provider();
         let meta = provider.metadata(path)?;
         if matches!(meta.file_type, FileType::Dir) {
@@ -138,7 +170,7 @@ impl Workspace {
             Err(err) => return Err(err.into()),
         };
 
-        self.launch_editor_for_os_path(&os_path, editor_override)
+        self.launch_editor_for_os_path_at(&os_path, editor_override, position)
     }
 
     pub(super) fn launch_editor_for_os_path(
@@ -146,21 +178,30 @@ impl Workspace {
         os_path: &std::path::Path,
         editor_override: Option<&str>,
     ) -> Result<()> {
+        self.launch_editor_for_os_path_at(os_path, editor_override, None)
+    }
+
+    fn launch_editor_for_os_path_at(
+        &self,
+        os_path: &std::path::Path,
+        editor_override: Option<&str>,
+        position: Option<(u64, Option<u64>)>,
+    ) -> Result<()> {
         // Read from the workspace's ATTACHED store — never a global default
         // path (a corrupt/unreadable file soft-fails to "no configured
         // value", the same `.ok()` discipline `new_tab`'s `[panel]` read
         // uses, for the same reason: `file.edit` is not the surface that
         // exists to report a broken settings file, `Query::Settings` is).
         let has_settings_store = self.settings_store().is_some();
+        let tools = self
+            .settings_store()
+            .and_then(|store| store.load().ok())
+            .map(|settings| settings.tools)
+            .unwrap_or_default();
         let editor = if let Some(explicit) = editor_override.filter(|s| !s.trim().is_empty()) {
             parse_editor_command(explicit)
                 .map_err(|err| map_editor_resolve(err, has_settings_store))?
         } else {
-            let tools = self
-                .settings_store()
-                .and_then(|store| store.load().ok())
-                .map(|settings| settings.tools)
-                .unwrap_or_default();
             let file_ext = os_path
                 .extension()
                 .and_then(|ext| ext.to_str())
@@ -179,9 +220,15 @@ impl Workspace {
                     .map_err(|err| map_editor_resolve(err, has_settings_store))?
             }
         };
-        self.editor_launcher
-            .launch(&editor, os_path)
-            .map_err(map_editor_launch)
+        let launched = if let Some((line, column)) = position {
+            let invocation = editor
+                .for_line(os_path, line, column, tools.editor_line_args.as_deref())
+                .map_err(crate::settings::invalid_editor_line_placeholder)?;
+            self.editor_launcher.launch_invocation(invocation, os_path)
+        } else {
+            self.editor_launcher.launch(&editor, os_path)
+        };
+        launched.map_err(map_editor_launch)
     }
 }
 
@@ -217,7 +264,7 @@ mod tests {
     use super::*;
     use crate::command::PaneSide;
     use crate::workspace::commands::build_registry;
-    use helm_platform::editor::{EditorInvocation, FakeEditor, ResolvedEditorCommand};
+    use helm_platform::editor::{EditorInvocation, FakeEditor};
     use helm_testkit::FakeVfs;
     use helm_vfs::{LocalProvider, MountTable, VfsProvider};
     use serde_json::json;
@@ -244,20 +291,15 @@ mod tests {
     }
 
     impl EditorLauncher for RefusingEditor {
-        fn launch(
+        fn launch_invocation(
             &self,
-            editor: &ResolvedEditorCommand,
+            invocation: EditorInvocation,
             file: &Path,
         ) -> std::result::Result<(), EditorError> {
-            let mut args = editor.fixed_args.clone();
-            args.push(file.as_os_str().to_owned());
             self.attempts
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .push(EditorInvocation {
-                    program: editor.program.clone(),
-                    args,
-                });
+                .push(invocation);
             Err(EditorError::Refused {
                 file: file.display().to_string(),
                 reason: "test launcher refusal".to_owned(),
@@ -325,6 +367,299 @@ mod tests {
                 .session(),
         );
         ws
+    }
+
+    fn line_jump_fixture() -> (tempfile::TempDir, Workspace, u64, u64) {
+        let dir = tempfile::tempdir().unwrap();
+        let prefix = "first\nsecond\né ";
+        std::fs::write(dir.path().join("my notes.txt"), format!("{prefix}needle\n")).unwrap();
+        let mut table = MountTable::new();
+        table.mount(vp("/"), Arc::new(LocalProvider::new(dir.path().to_owned())));
+        let mut ws = Workspace::new(table, vp("/"), vp("/")).unwrap();
+        let registry = build_registry().unwrap();
+        registry
+            .dispatch(
+                &mut ws,
+                "find.start",
+                json!({
+                    "root": "/", "name": "*.txt", "content": "needle", "index": "off"
+                }),
+            )
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !ws.find_session().unwrap().is_complete() {
+            assert!(Instant::now() < deadline, "find did not settle");
+            std::thread::yield_now();
+        }
+        registry
+            .dispatch(&mut ws, "find.feed_to_listbox", json!(null))
+            .unwrap();
+        let line = prefix.lines().count() as u64;
+        let column = prefix.lines().last().unwrap().chars().count() as u64 + 1;
+        (dir, ws, line, column)
+    }
+
+    #[test]
+    fn line_jump_tests_viewer_opens_at_explicit_or_cursor_match() {
+        let (_dir, mut ws, line, _) = line_jump_fixture();
+        let registry = build_registry().unwrap();
+        for args in [json!({"path": "/my notes.txt", "line": line}), json!(null)] {
+            registry.dispatch(&mut ws, "view.open", args).unwrap();
+            let navigation = ws.viewer_session().unwrap().navigation_state();
+            assert_eq!(navigation.map(|state| state.target_line), Some(line - 1));
+            assert_eq!(ws.viewer_offset(), line - 1);
+            let window = ws.query_view_text_window(ws.viewer_offset(), 1).unwrap();
+            assert_eq!(window.lines[0].text, "é needle");
+        }
+    }
+
+    #[test]
+    fn line_jump_tests_viewer_prefers_text_for_a_hit_with_hex_default() {
+        let (dir, mut ws, line, _) = line_jump_fixture();
+        let store = crate::SettingsStore::at(dir.path().join("settings.toml"));
+        let mut settings = crate::Settings::default();
+        settings.viewer.default_mode = crate::ViewerDefaultMode::Hex;
+        store.save(&settings).unwrap();
+        ws.set_settings_store(store);
+        let registry = build_registry().unwrap();
+
+        registry
+            .dispatch(&mut ws, "view.open", json!({"path": "/my notes.txt"}))
+            .unwrap();
+        assert_eq!(
+            ws.viewer_session().unwrap().mode(),
+            crate::viewer::ResolvedMode::Hex
+        );
+
+        registry
+            .dispatch(&mut ws, "view.open", json!(null))
+            .unwrap();
+        assert_eq!(ws.viewer_offset(), line - 1);
+        let window = ws.query_view_text_window(ws.viewer_offset(), 1).unwrap();
+        assert_eq!(window.lines[0].text, "é needle");
+    }
+
+    #[test]
+    fn line_jump_tests_viewer_rejects_explicit_line_with_hex_mode() {
+        let (_dir, mut ws, line, _) = line_jump_fixture();
+        let registry = build_registry().unwrap();
+        let error = registry
+            .dispatch(&mut ws, "view.open", json!({"mode": "hex", "line": line}))
+            .unwrap_err();
+        assert!(matches!(error, CoreError::InvalidArguments { id, .. } if id == "view.open"));
+    }
+
+    #[test]
+    fn line_jump_tests_viewer_rejects_explicit_zero_and_past_eof() {
+        let (_dir, mut ws, line, _) = line_jump_fixture();
+        let registry = build_registry().unwrap();
+        for invalid in [0, line + 1] {
+            let error = registry
+                .dispatch(
+                    &mut ws,
+                    "view.open",
+                    json!({"path": "/my notes.txt", "line": invalid}),
+                )
+                .unwrap_err();
+            assert!(
+                matches!(error, CoreError::ViewerLineOutOfRange { requested, .. } if requested == invalid)
+            );
+            assert!(ws.viewer_session().is_none());
+        }
+    }
+
+    #[test]
+    fn line_jump_tests_viewer_rolls_back_archive_mount_on_rejected_line_jump() {
+        use std::io::Write as _;
+        use zip::write::SimpleFileOptions;
+        use zip::{CompressionMethod, ZipWriter};
+
+        let mut zip_bytes = Vec::new();
+        {
+            let mut cursor = std::io::Cursor::new(&mut zip_bytes);
+            let mut archive = ZipWriter::new(&mut cursor);
+            let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+            archive.start_file("member.txt", opts).unwrap();
+            archive.write_all(b"only line\n").unwrap();
+            archive.finish().unwrap();
+        }
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .file_with_content("/a.zip", zip_bytes)
+            .build();
+        let mut mounts = MountTable::new();
+        mounts.mount(VPath::parse("/").unwrap(), Arc::new(vfs));
+        let root = VPath::parse("/").unwrap();
+        let mut ws = Workspace::new(mounts, root.clone(), root).unwrap();
+        let registry = build_registry().unwrap();
+
+        let error = registry
+            .dispatch(
+                &mut ws,
+                "view.open",
+                json!({"path": "/a.zip/member.txt", "line": 99}),
+            )
+            .unwrap_err();
+        assert!(matches!(error, CoreError::ViewerLineOutOfRange { requested: 99, .. }));
+        assert!(ws.viewer_session().is_none());
+
+        let meta = ws
+            .vfs_provider()
+            .metadata(&VPath::parse("/a.zip").unwrap())
+            .unwrap();
+        assert_eq!(meta.file_type, FileType::File);
+    }
+
+    #[test]
+    fn line_jump_tests_viewer_opens_at_first_line_after_find_hit_goes_stale() {
+        let (dir, mut ws, _, _) = line_jump_fixture();
+        let registry = build_registry().unwrap();
+        std::fs::write(
+            dir.path().join("my notes.txt"),
+            "first surviving\nsecond surviving\n",
+        )
+        .unwrap();
+        registry
+            .dispatch(&mut ws, "view.open", json!(null))
+            .unwrap();
+        assert_eq!(ws.viewer_offset(), 0);
+        let window = ws.query_view_text_window(ws.viewer_offset(), 2).unwrap();
+        assert_eq!(window.lines[0].text, "first surviving");
+        assert_eq!(window.lines[1].text, "second surviving");
+    }
+
+    #[test]
+    fn line_jump_tests_editor_rejects_explicit_zero_coordinates_before_launch() {
+        let (_dir, mut ws, line, _) = line_jump_fixture();
+        let registry = build_registry().unwrap();
+        let fake = Arc::new(FakeEditor::new());
+        ws.set_editor_launcher(fake.clone());
+        for (args, field) in [
+            (json!({"editor": "code", "line": 0}), "line"),
+            (
+                json!({"editor": "code", "line": line, "column": 0}),
+                "column",
+            ),
+            (json!({"editor": "code", "column": 0}), "column"),
+        ] {
+            let error = registry.dispatch(&mut ws, "file.edit", args).unwrap_err();
+            assert!(matches!(
+                error,
+                CoreError::InvalidArguments { id, message } if id == "file.edit" && message.contains(field)
+            ));
+        }
+        assert!(fake.launched().is_empty());
+    }
+
+    #[test]
+    fn line_jump_tests_editor_expands_explicit_and_cursor_match_argv() {
+        let (dir, mut ws, line, column) = line_jump_fixture();
+        let registry = build_registry().unwrap();
+        let store = crate::SettingsStore::at(dir.path().join("settings.toml"));
+        let mut settings = crate::Settings::default();
+        settings.tools.editor = "code --reuse-window {file}".to_owned();
+        store.save(&settings).unwrap();
+        ws.set_settings_store(store);
+        let fake = Arc::new(FakeEditor::new());
+        ws.set_editor_launcher(fake.clone());
+        let path = ws.vfs_provider().to_os_path(&vp("/my notes.txt")).unwrap();
+        let update = |args| {
+            serde_json::from_value(json!({
+                "UpdateSettings": { "editor_line_args": args }
+            }))
+            .unwrap()
+        };
+        let template = json!(["--goto", "{path}:{line}:{column}"]);
+        crate::handle_command(&mut ws, &registry, update(template)).unwrap();
+
+        for (args, expected_column) in [
+            (json!({"path": "/my notes.txt", "line": line}), 1),
+            (json!(null), column),
+        ] {
+            registry.dispatch(&mut ws, "file.edit", args).unwrap();
+            let expected = format!("{}:{line}:{expected_column}", path.display());
+            assert_eq!(
+                fake.launched().last().unwrap().args,
+                [
+                    OsString::from("--reuse-window"),
+                    OsString::from("--goto"),
+                    expected.into(),
+                ]
+            );
+        }
+        crate::handle_command(&mut ws, &registry, update(json!(null))).unwrap();
+        registry
+            .dispatch(&mut ws, "file.edit", json!(null))
+            .unwrap();
+        assert_eq!(
+            fake.launched().last().unwrap().args,
+            [OsString::from("--reuse-window"), path.into_os_string(),]
+        );
+    }
+
+    #[test]
+    fn line_jump_tests_settings_preview_rejects_empty_or_control_arguments() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = crate::SettingsStore::at(tmp.path().join("settings.toml"));
+        for args in [
+            json!([]),
+            json!([""]),
+            json!(["a\0b"]),
+            json!(["line\narg"]),
+        ] {
+            let command = serde_json::from_value(json!({
+                "UpdateSettings": { "editor_line_args": args }
+            }))
+            .unwrap();
+            assert!(store.preview_update(command).is_err());
+        }
+    }
+
+    #[test]
+    fn line_jump_tests_settings_reject_invalid_placeholders_on_save_and_dry_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = crate::SettingsStore::at(tmp.path().join("settings.toml"));
+        for (template, token) in [
+            ("{path}:{lien}:{column}", "{lien}"),
+            ("{path}:{}", "{}"),
+            ("{path}:{line", "{line"),
+            ("{path}}", "}"),
+            ("{{line}}", "{{line}"),
+        ] {
+            let args = ["--goto".to_owned(), template.to_owned()];
+            let mut settings = crate::Settings::default();
+            settings.tools.editor_line_args = Some(args.to_vec());
+            let command = serde_json::from_value(json!({
+                "UpdateSettings": { "editor_line_args": args }
+            }))
+            .unwrap();
+            for error in [
+                CoreError::from(store.save(&settings).unwrap_err()),
+                store.preview_update(command).unwrap_err(),
+            ] {
+                assert!(
+                    matches!(&error, CoreError::SettingsInvalidChoice { key, value, .. }
+                    if key == "tools.editor_line_args" && value == token),
+                    "{error}"
+                );
+                let message = error.to_string();
+                for expected in [token, "{path}", "{line}", "{column}"] {
+                    assert!(message.contains(expected), "{message}");
+                }
+            }
+        }
+
+        for args in [
+            vec!["--goto", "{path}:{line}:{column}"],
+            vec!["-n{line}", "-c{column}", "{path}"],
+            vec!["+{line}", "{path}"],
+        ] {
+            let command = serde_json::from_value(json!({
+                "UpdateSettings": { "editor_line_args": args }
+            }))
+            .unwrap();
+            store.preview_update(command).unwrap();
+        }
     }
 
     fn unsupported_platform_editor_error() -> EditorError {
@@ -577,6 +912,7 @@ mod tests {
                 terminal: None,
                 editor: "/opt/configured-ed".to_owned(),
                 editor_rules: Vec::new(),
+                editor_line_args: None,
                 open_created_file_in_editor: false,
             },
             ..Default::default()
@@ -931,6 +1267,7 @@ mod tests {
                 terminal: None,
                 editor: "/opt/refused-configured-ed".to_owned(),
                 editor_rules: Vec::new(),
+                editor_line_args: None,
                 open_created_file_in_editor: false,
             },
             ..Default::default()
@@ -1069,6 +1406,7 @@ mod tests {
                     extensions: vec!["rs".to_owned(), "toml".to_owned()],
                     editor: "/opt/rust-ed --reuse-window".to_owned(),
                 }],
+                editor_line_args: None,
                 open_created_file_in_editor: false,
             },
             ..Default::default()
@@ -1141,6 +1479,7 @@ mod tests {
                 terminal: None,
                 editor: "notepad.exe".into(),
                 editor_rules: validated,
+                editor_line_args: None,
                 open_created_file_in_editor: false,
             },
             ..Default::default()
@@ -1208,6 +1547,7 @@ mod tests {
                 terminal: None,
                 editor: "/opt/create-ed".to_owned(),
                 editor_rules: Vec::new(),
+                editor_line_args: None,
                 open_created_file_in_editor: false,
             },
             ..Default::default()

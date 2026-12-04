@@ -2392,6 +2392,7 @@ fn to_api_settings_snapshot(settings: &crate::Settings) -> helm_api::SettingsSna
                     editor: rule.editor.clone(),
                 })
                 .collect(),
+            editor_line_args: settings.tools.editor_line_args.clone(),
             open_created_file_in_editor: settings.tools.open_created_file_in_editor,
         },
         viewer: helm_api::ViewerSettingsSnapshot {
@@ -8168,6 +8169,7 @@ mod dispatch_tests {
                 shell: None,
                 terminal: None,
                 editor_rules: Vec::new(),
+                editor_line_args: None,
                 open_created_file_in_editor: false,
             },
             viewer: helm_api::ViewerSettingsSnapshot {

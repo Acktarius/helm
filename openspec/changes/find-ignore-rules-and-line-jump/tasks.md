@@ -5,8 +5,8 @@
 
 ## 2. Line positions and editor
 
-- [ ] 2.1 Record first-match line and column on content hits, including matches spanning chunks.
-- [ ] 2.2 Open hits in the viewer at the line; add the editor line-argument setting and launcher support with argv expansion tests.
+- [x] 2.1 Record first-match line and column on content hits, including matches spanning chunks.
+- [x] 2.2 Open hits in the viewer at the line; add the editor line-argument setting and launcher support with argv expansion tests.
 
 ## 3. API and frontends
 

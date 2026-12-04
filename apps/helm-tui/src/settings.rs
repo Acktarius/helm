@@ -1179,8 +1179,11 @@ impl SettingsScreen {
             pane_split_percent: None,
             column_widths: None,
             fn_bar_hidden: None,
-            dock: Box::new(CmdlineSettingsUpdate {
-                terminal: self.edits.terminal.clone(),
+            dock: Box::new(helm_api::SettingsUpdateExtras {
+                cmdline: CmdlineSettingsUpdate {
+                    terminal: self.edits.terminal.clone(),
+                    ..Default::default()
+                },
                 ..Default::default()
             }),
             preset: self

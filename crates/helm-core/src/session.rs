@@ -313,6 +313,8 @@ fn row_from(row_ref: crate::listing::RowRef<'_>) -> Row {
         // The object token needs the slot stamp, which this path does not
         // hold; `ListingSession::query_window_with_ids` decorates it, exactly
         // as `Tab::query_window` decorates selection.
+        match_line: None,
+        match_column: None,
         entry_token: None,
     }
 }

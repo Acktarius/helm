@@ -1119,9 +1119,9 @@ pub enum Command {
         /// has no invalid values to refuse.
         #[serde(default)]
         fn_bar_hidden: Option<bool>,
-        /// Command dock options are flat on the wire and share one allocation in Rust.
+        /// These options are flat on the wire and share one allocation in Rust.
         #[serde(flatten)]
-        dock: Box<CmdlineSettingsUpdate>,
+        dock: Box<SettingsUpdateExtras>,
         /// `[ui.column_widths]` — the listing's Ext/Size/Modified widths in
         /// CSS pixels, written when the user finishes dragging a column edge.
         /// Each width outside core's bounds earns a typed range refusal
@@ -4475,6 +4475,11 @@ pub struct FindResultHit {
     pub is_hidden: bool,
     #[serde(default)]
     pub mtime: Option<i64>,
+    /// One-based line and scalar column of the first positive content match.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub match_line: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub match_column: Option<u64>,
 }
 
 /// The find session's result cursor ([`FindResultsPage::cursor`]): held by
@@ -5260,6 +5265,11 @@ pub struct Row {
     pub is_hidden: bool,
     /// Unix epoch seconds; `None` when the provider has no mtime.
     pub mtime: Option<i64>,
+    /// One-based line and scalar column for a positive Find content hit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub match_line: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub match_column: Option<u64>,
     /// Whether this entry is in the owning tab's selection set.
     ///
     /// The listing engine (`helm_core::listing::ListingTable`) always emits
@@ -7231,6 +7241,26 @@ pub struct EditorRuleSnapshot {
     pub editor: String,
 }
 
+/// Boxed fields of `UpdateSettings`, flattened into the command on the wire.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SettingsUpdateExtras {
+    #[serde(flatten)]
+    pub cmdline: CmdlineSettingsUpdate,
+    /// Omit to keep the current template, send null to clear it.
+    #[serde(
+        default,
+        deserialize_with = "present_editor_line_args",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub editor_line_args: Option<Option<Vec<String>>>,
+}
+
+fn present_editor_line_args<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<Vec<String>>>, D::Error> {
+    Option::deserialize(deserializer).map(Some)
+}
+
 /// The `[tools]` settings section, on the wire — part of [`SettingsSnapshot`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ToolsSettingsSnapshot {
@@ -7247,6 +7277,9 @@ pub struct ToolsSettingsSnapshot {
     /// Ordered per-extension overrides evaluated before the default `editor`.
     #[serde(default)]
     pub editor_rules: Vec<EditorRuleSnapshot>,
+    /// Argument templates for opening a file at a known line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editor_line_args: Option<Vec<String>>,
     /// Launch the resolved F4 external editor automatically after `file.create`
     /// publishes cleanly (default `false`).
     #[serde(default)]
@@ -8357,6 +8390,8 @@ mod tests {
                 pending_cut: false,
                 dir_size_computed: false,
                 is_parent: false,
+                match_line: None,
+                match_column: None,
                 entry_token: Some("oid:0000000000000001".into()),
             }],
             total: 1,
@@ -8518,6 +8553,8 @@ mod tests {
             pending_cut: true,
             dir_size_computed: false,
             is_parent: false,
+            match_line: None,
+            match_column: None,
             entry_token: Some("oid:0000000000000001".into()),
         };
         let json = serde_json::to_string(&row).expect("Row should serialize");
@@ -9890,6 +9927,8 @@ quick_search: None,
                     mtime: Some(1_700_000_000),
                     selected: true,
                     pending_cut: true, dir_size_computed: false, is_parent: false,
+                    match_line: None,
+                    match_column: None,
                     entry_token: Some("oid:0000000000000001".into()),
                 }],
                 total: 1,
@@ -10252,6 +10291,7 @@ quick_search: Default::default(),
                     terminal: None,
                     editor: "nvim".into(),
                     editor_rules: Vec::new(),
+                    editor_line_args: None,
                     open_created_file_in_editor: false,
                 },
                 viewer: ViewerSettingsSnapshot {
@@ -10376,6 +10416,8 @@ quick_search: None,
                         mtime: None,
                         selected: false,
                         pending_cut: false, dir_size_computed: false, is_parent: false,
+                        match_line: None,
+                        match_column: None,
                         entry_token: Some("oid:0000000000000001".into()),
                     }],
                     total: 1,
@@ -10759,6 +10801,8 @@ quick_search: None,
                 mtime: None,
                 selected: false,
                 pending_cut: false, dir_size_computed: false, is_parent: false,
+                match_line: None,
+                match_column: None,
                 entry_token: Some("oid:0000000000000001".into()),
             },
             path: VPathRepr::from("/docs"),
@@ -11551,6 +11595,7 @@ quick_search: None,
                 terminal: None,
                 editor: String::new(),
                 editor_rules: Vec::new(),
+                editor_line_args: None,
                 open_created_file_in_editor: false,
             },
             viewer: ViewerSettingsSnapshot {
@@ -11637,6 +11682,7 @@ quick_search: None,
                 terminal: None,
                 editor: "nvim".into(),
                 editor_rules: Vec::new(),
+                editor_line_args: None,
                 open_created_file_in_editor: false,
             },
             viewer: ViewerSettingsSnapshot {

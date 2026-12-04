@@ -1692,6 +1692,9 @@ pub struct ViewOpenArgs {
     /// default_mode`, falling back to Auto when nothing is configured.
     #[serde(default)]
     pub mode: Option<ViewModeArg>,
+    /// One-based text line to open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u64>,
 }
 
 impl<'de> Deserialize<'de> for ViewOpenArgs {
@@ -1704,6 +1707,7 @@ impl<'de> Deserialize<'de> for ViewOpenArgs {
             path: Option<String>,
             #[serde(default)]
             mode: Option<ViewModeArg>,
+            line: Option<u64>,
         }
         let raw = Option::<Raw>::deserialize(deserializer)?;
         Ok(match raw {
@@ -1711,6 +1715,7 @@ impl<'de> Deserialize<'de> for ViewOpenArgs {
             Some(r) => Self {
                 path: r.path,
                 mode: r.mode,
+                line: r.line,
             },
         })
     }
@@ -1732,6 +1737,11 @@ pub struct FileEditArgs {
     /// `VISUAL`, `EDITOR`, or platform default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub editor: Option<String>,
+    /// One-based line and column to pass to the configured editor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub column: Option<u64>,
 }
 
 impl<'de> Deserialize<'de> for FileEditArgs {
@@ -1744,6 +1754,8 @@ impl<'de> Deserialize<'de> for FileEditArgs {
             path: Option<String>,
             #[serde(default)]
             editor: Option<String>,
+            line: Option<u64>,
+            column: Option<u64>,
         }
         let raw = Option::<Raw>::deserialize(deserializer)?;
         Ok(match raw {
@@ -1751,6 +1763,8 @@ impl<'de> Deserialize<'de> for FileEditArgs {
             Some(r) => Self {
                 path: r.path,
                 editor: r.editor,
+                line: r.line,
+                column: r.column,
             },
         })
     }

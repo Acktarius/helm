@@ -13937,6 +13937,8 @@ mod tests {
                         is_symlink: false,
                         is_hidden: name == "both.txt",
                         mtime: None,
+                        match_line: None,
+                        match_column: None,
                         entry_token: None,
                     })
                     .collect::<Vec<_>>();
@@ -14055,6 +14057,8 @@ mod tests {
             pending_cut: false,
             dir_size_computed,
             is_parent: false,
+            match_line: None,
+            match_column: None,
             entry_token: None,
         };
         assert_eq!(format_size(&dir(4096, false)), "<DIR>");
@@ -14078,6 +14082,8 @@ mod tests {
                 pending_cut,
                 dir_size_computed: false,
                 is_parent: false,
+                match_line: None,
+                match_column: None,
                 entry_token: None,
             }
         }
@@ -21044,6 +21050,8 @@ theme = \"dark\"
                 is_symlink: false,
                 is_hidden: false,
                 mtime: None,
+                match_line: None,
+                match_column: None,
             })
             .collect();
         SearchView {
@@ -21531,6 +21539,8 @@ theme = \"dark\"
                     pending_cut: true,
                     dir_size_computed: false,
                     is_parent: false,
+                    match_line: None,
+                    match_column: None,
                     entry_token: None,
                 };
                 let original = row.name.clone();
@@ -21588,6 +21598,8 @@ theme = \"dark\"
                     pending_cut: false,
                     dir_size_computed: false,
                     is_parent: false,
+                    match_line: None,
+                    match_column: None,
                     entry_token: None,
                 })
                 .collect::<Vec<_>>();
@@ -22366,6 +22378,8 @@ theme = \"dark\"
             pending_cut: false,
             dir_size_computed: false,
             is_parent: false,
+            match_line: None,
+            match_column: None,
             entry_token: None,
         });
         pane.catalogue = Some(helm_api::PaneRoute::Unavailable {
@@ -28297,6 +28311,8 @@ theme = \"dark\"
                 pending_cut: false,
                 dir_size_computed: false,
                 is_parent: false,
+                match_line: None,
+                match_column: None,
                 entry_token: None,
             })
             .collect();

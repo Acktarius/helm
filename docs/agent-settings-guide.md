@@ -57,6 +57,7 @@ Every store command accepts `--store PATH` (or `--settings-store`, `--keymap-sto
 | "Show hidden files" | `helm-cli settings set panel.show_hidden true` (new tabs; `Ctrl+H` toggles the current one) |
 | "Sort by newest first" | `settings set panel.sort_key mtime` and `settings set panel.sort_direction desc` |
 | "Open files in VS Code" | `helm-cli settings set tools.editor code` (one executable, no shell syntax) |
+| "Open Find hits at their match in VS Code" | `helm-cli settings set tools.editor_line_args '["--goto","{path}:{line}:{column}"]' --json --dry-run` |
 | "Make Ctrl+F do what it does in Total Commander" | `helm-cli keymap preset vanilla-tc` |
 | "Bind a key to a command" | `keymap preview <CHORD> <COMMAND>` to see what it displaces, confirm, then `keymap set` |
 | "Undo my key changes" | `helm-cli keymap reset` (all) or `keymap reset --chord <CHORD>` |
@@ -65,6 +66,11 @@ Every store command accepts `--store PATH` (or `--settings-store`, `--keymap-sto
 | "Show my Git changes" | `helm-cli settings set vcs.git true`, then the person opens **Git Changes** from the toolbar **Tools** menu (Version control). Refused with `Git is unavailable` when Git is not installed: say so and suggest installing Git and restarting Helm. Undo with `vcs.git false` |
 | "Dim ignored Git files" | `helm-cli settings set vcs.git_dim_ignored true`. If Helm says `Needs Git integration`, enable `vcs.git` first. The desktop control is **Settings → Version control → Dim ignored files**. Undo with `helm-cli settings set vcs.git_dim_ignored false` |
 | "Show my SVN changes" | `helm-cli settings set vcs.svn true`, then have the person open **Tools → Version control → SVN Changes**. If the command reports `SVN is unavailable`, install the SVN command-line client and restart Helm. Turn it off with `helm-cli settings set vcs.svn false` |
+
+The editor line setting passes each array item as one argument. Use `{path}`
+for the file, `{line}` for the one-based line and `{column}` for the one-based
+column, which defaults to 1. Drop `--dry-run` to save or set the value to `null`
+to restore ordinary file opening.
 
 The full list of fields, values and defaults is in [running-helm.md](running-helm.md)
 § Settings fields.
