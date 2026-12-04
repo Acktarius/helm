@@ -1922,6 +1922,13 @@ fn no_native_export_file_command_lacks_an_implementation() {
         // path the OS clipboard offer is made of.
         let expected_path = format!("/left/{focused}");
         let expected_os_path = panel.os_path(&expected_path);
+        let expected_os_path = expected_os_path
+            .to_str()
+            .expect("the tempdir path must be UTF-8");
+        // Copy Path showed `\\?\C:\…`: outside tools get the plain form.
+        let expected_os_path = expected_os_path
+            .strip_prefix(r"\\?\")
+            .unwrap_or(expected_os_path);
         let resolved: Vec<(&str, Option<&str>)> = files
             .entries
             .iter()
@@ -1929,14 +1936,7 @@ fn no_native_export_file_command_lacks_an_implementation() {
             .collect();
         assert_eq!(
             resolved,
-            vec![(
-                expected_path.as_str(),
-                Some(
-                    expected_os_path
-                        .to_str()
-                        .expect("the tempdir path must be UTF-8")
-                )
-            )],
+            vec![(expected_path.as_str(), Some(expected_os_path))],
             "`{id}` must offer exactly the cursor entry, with the native path \
              another application can accept"
         );
