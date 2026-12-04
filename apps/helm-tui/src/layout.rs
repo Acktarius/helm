@@ -137,6 +137,19 @@ impl SearchLayout {
             SearchContent::Minimum { .. } => None,
         }
     }
+
+    pub(crate) fn with_extra_action_row(mut self) -> Self {
+        if let SearchContent::Workspace { results, .. } = &mut self.content {
+            // Keep at least one result row inside the bordered list.
+            if results.height > 3 {
+                results.height -= 1;
+                self.progress.y -= 1;
+                self.status.y -= 1;
+                self.status.height += 1;
+            }
+        }
+        self
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

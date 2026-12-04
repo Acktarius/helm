@@ -5,8 +5,8 @@ import type {
 import { displayPath } from "../nativePath";
 import type { FindQueryFn } from "./find";
 
-export const INDEX_SETTING_LABEL = "Default search method";
-export const INDEX_SETTING_HELP = "Choose how new Find searches start. The system index can omit files or folders.";
+export const INDEX_SETTING_LABEL = "Fast name search with the system index";
+export const INDEX_SETTING_HELP = "Name searches on this computer's drives use the system index when it covers them, and results may miss files changed since the index last updated.";
 
 export function indexBackendName(backend?: FindIndexBackend | null): string {
   switch (backend) {

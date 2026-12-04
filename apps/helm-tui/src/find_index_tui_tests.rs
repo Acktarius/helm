@@ -11,7 +11,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 fn screen(app: &mut App) -> String {
-    let mut terminal = Terminal::new(TestBackend::new(150, 30)).unwrap();
+    screen_at_width(app, 150)
+}
+
+fn screen_at_width(app: &mut App, width: u16) -> String {
+    let mut terminal = Terminal::new(TestBackend::new(width, 30)).unwrap();
     app.render(&mut terminal).unwrap();
     terminal
         .backend()
@@ -60,6 +64,11 @@ fn find_index_tui_uses_setting_labels_source_and_repeats_submitted_search_as_fol
     let backend = BackendId::Plocate;
     let hours = 30;
     let since = SystemTime::now() - Duration::from_secs(hours * 3600);
+    let omission_text = ["Hidden files omitted", "System folders omitted"];
+    let mut omissions = Omissions::default();
+    for note in omission_text {
+        omissions.push(note);
+    }
     let query = translate(backend, "report", NameMode::Text)
         .unwrap()
         .remove(0);
@@ -69,7 +78,7 @@ fn find_index_tui_uses_setting_labels_source_and_repeats_submitted_search_as_fol
             version: None,
             availability: Availability::Available {
                 freshness: Freshness::AsOf(since),
-                omissions: Omissions::default(),
+                omissions,
             },
         })
         .with_coverage(&root, RootCoverage::Covered)
@@ -112,6 +121,27 @@ fn find_index_tui_uses_setting_labels_source_and_repeats_submitted_search_as_fol
     for _ in 0..3 {
         press(&mut app, KeyCode::Tab);
     }
+    let mut missing = omission_text
+        .into_iter()
+        .filter(|note| !text.contains(note))
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    for width in [150, 73, 50, 38] {
+        let results = screen_at_width(&mut app, width);
+        for hint in [
+            "Enter Jump",
+            "f Feed",
+            "s Sort",
+            "S Reverse",
+            "Alt+Left/Right pages",
+            "w Search folders instead",
+        ] {
+            if !results.contains(hint) {
+                missing.push(format!("{hint} at {width} columns"));
+            }
+        }
+    }
+    assert!(missing.is_empty(), "Missing status or hints: {missing:?}");
     press(&mut app, KeyCode::Char('w'));
     let result = settled(&mut app);
     assert_eq!(result.status.outcome, FindOutcome::Exhausted);
@@ -132,6 +162,38 @@ fn find_index_tui_uses_setting_labels_source_and_repeats_submitted_search_as_fol
         1,
         "the folder retry must never query the index"
     );
+}
+
+#[test]
+fn find_index_tui_settings_explains_the_index_and_can_reset_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app =
+        open_isolated_app_with_settings(dir.path(), "[find]\nuse_system_index = \"auto\"\n");
+    app.shell.with_workspace_mut(|ws, _| {
+        ws.set_name_index(Arc::new(FakeNameIndex::available(BackendId::Everything)));
+    });
+    app.open_settings().unwrap();
+    press(&mut app, KeyCode::Left);
+    for ch in "spotlight".chars() {
+        press(&mut app, KeyCode::Char(ch));
+    }
+
+    let settings = screen(&mut app);
+    let missing = [
+        "Fast name search with the system index",
+        "Name searches on this computer's drives use the system index when it covers them, and results may miss files changed since the index last updated.",
+        "Everything available",
+        "0 Reset to default",
+    ]
+    .into_iter()
+    .filter(|text| !settings.contains(text))
+    .collect::<Vec<_>>();
+    assert!(missing.is_empty(), "Missing Settings text: {missing:?}");
+    assert!(screen_at_width(&mut app, 80).contains("index last updated."));
+
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Char('0'));
+    assert!(screen(&mut app).contains("[Search folders]"));
 }
 
 #[test]

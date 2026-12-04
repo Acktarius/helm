@@ -363,9 +363,9 @@ impl SettingsScreen {
                     .unwrap_or("Index availability could not be checked");
                 fields.push(Field {
                     id: FieldId::IndexDefault,
-                    label: "Default search method",
+                    label: "Fast name search with the system index",
                     value: format!("[{value}] · {availability}"),
-                    note: "Applies to new Find searches. The index can omit files or folders. 0 Reset",
+                    note: "Name searches on this computer's drives use the system index when it covers them, and results may miss files changed since the index last updated.",
                 });
                 fields
             }
@@ -971,7 +971,7 @@ fn sort_direction_id(direction: SortDirection) -> &'static str {
 
 fn field_line(field: &Field, selected: bool) -> String {
     let marker = if selected { '>' } else { ' ' };
-    let note = if field.note.is_empty() {
+    let note = if field.note.is_empty() || field.id == FieldId::IndexDefault {
         String::new()
     } else {
         format!("  {}", field.note)
@@ -1008,7 +1008,7 @@ impl SettingsScreen {
 
     /// Body rows, and how many leading rows are notices (outcomes, prompts,
     /// errors). Notices stay pinned while the fields below them scroll.
-    fn body(&self) -> (Vec<Row>, usize) {
+    fn body(&self, width: u16) -> (Vec<Row>, usize) {
         let mut rows = Vec::new();
         if let Some(message) = &self.suggestion_status {
             rows.push(Row {
@@ -1094,6 +1094,20 @@ impl SettingsScreen {
                     Role::Normal
                 },
             });
+            if field.id == FieldId::IndexDefault {
+                rows.extend(
+                    presentation::wrap(field.note, usize::from(width))
+                        .into_iter()
+                        .map(|text| Row {
+                            text,
+                            role: Role::Muted,
+                        }),
+                );
+                rows.push(Row {
+                    text: "0 Reset to default".into(),
+                    role: Role::Muted,
+                });
+            }
         }
         if self.section == Section::Appearance {
             rows.push(Row {
@@ -1364,7 +1378,7 @@ pub(crate) fn draw_settings(
     }
     let action_y = area.height - 1;
     let body_rows = usize::from(area.height.saturating_sub(3));
-    let (body, notices) = screen.body();
+    let (body, notices) = screen.body(area.width);
     let pinned = notices.min(body_rows);
     let field_rows = body_rows - pinned;
     let selected = body

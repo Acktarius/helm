@@ -452,9 +452,9 @@ fn fresh_status(result: &SearchView) -> String {
             FindSource::Index {
                 backend,
                 freshness,
+                omissions,
                 stale_entries,
                 limited,
-                ..
             } => {
                 let name = backend_label(Some(*backend));
                 parts.push(format!(
@@ -472,6 +472,7 @@ fn fresh_status(result: &SearchView) -> String {
                 if *limited {
                     parts.push("Partial coverage (index candidate limit reached)".into());
                 }
+                parts.extend(omissions.iter().cloned());
             }
             FindSource::Walk => {
                 if let Some(reason) = root

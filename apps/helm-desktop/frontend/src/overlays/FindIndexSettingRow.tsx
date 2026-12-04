@@ -56,7 +56,7 @@ export function FindIndexSettingRow(props: { initial: FindIndexSetting }) {
         <option value="auto" selected={draft() === "auto"}>Use {indexBackendName(probe()?.backend)} when possible</option>
       </select>
       <button type="button" class="shell-overlay__btn" disabled={busy() || (saved() === "off" && draft() === "off")}
-        aria-label="Reset default search method to default" onClick={() => void save("off")}>Reset to default</button>
+        aria-label="Reset fast name search to default" onClick={() => void save("off")}>Reset to default</button>
     </div>
     <Show when={feedback()}>{result =>
       <p class={result().failed ? "shell-overlay__error" : "appearance-choice__help"} role={result().failed ? "alert" : "status"}>

@@ -41,7 +41,8 @@ use crate::find_controls::{CriteriaField, FindControls, FindPage, PreviewRequest
 use crate::layout::{
     calculate_activity_layout, calculate_dock_layout, calculate_layout, calculate_pane_layout,
     calculate_search_layout, calculate_viewer_activity_layout, calculate_viewer_layout,
-    job_detail_areas, ShellContent, ShellLayout, ShellSurface, ViewerContent, ViewerSurface,
+    job_detail_areas, SearchLayout, ShellContent, ShellLayout, ShellSurface, ViewerContent,
+    ViewerSurface,
 };
 use crate::locations::LocationPickerState;
 use crate::places;
@@ -175,6 +176,11 @@ use crate::viewer::{
     ViewerInput, ViewerInputKind, ViewerOffsets,
 };
 use crate::window::{scroll_to_show_cursor, window_for, Travel, Viewport, WindowRequest};
+
+const SEARCH_RESULT_HINT: &str = "Enter Jump  f Feed  s Sort  S Reverse";
+const SEARCH_SORT_HINT: &str = "s Sort S Reverse";
+const SEARCH_PAGING_HINT: &str = "Alt+Left/Right pages";
+const SEARCH_FOLDER_RETRY_HINT: &str = "w Search folders instead";
 
 struct PaneDetails {
     lines: Vec<String>,
@@ -913,7 +919,8 @@ impl App {
                 }
             }
         }
-        let rows = calculate_search_layout(Rect::new(0, 0, width, height))
+        let rows = self
+            .search_layout(Rect::new(0, 0, width, height))
             .result_area()
             .map_or(0, |results| u32::from(results.height.saturating_sub(2)));
         self.search_rows.set(rows);
@@ -7703,7 +7710,7 @@ impl App {
         }
 
         if matches!(self.mode, UiMode::Search) {
-            let search_layout = calculate_search_layout(area);
+            let search_layout = self.search_layout(area);
             self.search_rows.set(
                 search_layout
                     .result_area()
@@ -8636,8 +8643,34 @@ impl App {
         frame.render_widget(Paragraph::new(hints).style(theme.muted), actions);
     }
 
-    fn draw_search_shell(&self, frame: &mut Frame, area: Rect, theme: &TuiTheme) {
+    fn shows_search_folder_retry(&self) -> bool {
+        self.search.as_ref().is_some_and(|search| {
+            search.focus == SearchFocus::Results
+                && search
+                    .last_good
+                    .as_ref()
+                    .is_some_and(|view| can_retry_as_folders(&view.status))
+        })
+    }
+
+    fn search_layout(&self, area: Rect) -> SearchLayout {
         let layout = calculate_search_layout(area);
+        let existing_hint_width = if area.width >= 60 {
+            SEARCH_RESULT_HINT.len() + 2 + SEARCH_PAGING_HINT.len()
+        } else {
+            SEARCH_SORT_HINT.len()
+        };
+        if self.shows_search_folder_retry()
+            && existing_hint_width + 2 + SEARCH_FOLDER_RETRY_HINT.len() > usize::from(area.width)
+        {
+            layout.with_extra_action_row()
+        } else {
+            layout
+        }
+    }
+
+    fn draw_search_shell(&self, frame: &mut Frame, area: Rect, theme: &TuiTheme) {
+        let layout = self.search_layout(area);
         let crate::layout::SearchContent::Workspace {
             mut form,
             mut results,
@@ -8870,44 +8903,40 @@ impl App {
         } else {
             ""
         };
-        let repeat = search.focus == SearchFocus::Results
-            && search
-                .last_good
-                .as_ref()
-                .is_some_and(|view| can_retry_as_folders(&view.status));
         let action = if search.focus == SearchFocus::Results {
-            "Enter Jump  f Feed  s Sort  S Reverse"
+            SEARCH_RESULT_HINT
         } else if search.focus == SearchFocus::Method {
             "Space Change method  Enter Start"
         } else {
             "Enter Start"
         };
         let hide = self.search_hide_hint();
-        let actions = if area.width >= 60 {
+        let mut actions = if area.width >= 60 {
             vec![
-                if repeat {
-                    "Enter Jump  f Feed  w Search folders instead".into()
-                } else {
-                    format!("{action}{stop}  Alt+Left/Right pages")
-                },
+                format!("{action}{stop}  {SEARCH_PAGING_HINT}"),
                 format!("Tab fields/results/filter  {hide}  Esc cancel"),
             ]
         } else {
             vec![
-                "Alt+Left/Right pages".into(),
+                SEARCH_PAGING_HINT.into(),
                 if search.focus == SearchFocus::Results {
                     "Enter Jump  f Feed".into()
                 } else {
                     action.into()
                 },
-                if repeat {
-                    "w Search folders instead".into()
-                } else {
-                    format!("s Sort S Reverse{stop}")
-                },
+                format!("{SEARCH_SORT_HINT}{stop}"),
                 format!("{hide}  Esc cancel"),
             ]
         };
+        if self.shows_search_folder_retry() {
+            if actions.len() < usize::from(layout.status.height) {
+                actions.push(SEARCH_FOLDER_RETRY_HINT.into());
+            } else {
+                let row = if area.width >= 60 { 0 } else { 2 };
+                actions[row].push_str("  ");
+                actions[row].push_str(SEARCH_FOLDER_RETRY_HINT);
+            }
+        }
         frame.render_widget(
             Paragraph::new(
                 actions

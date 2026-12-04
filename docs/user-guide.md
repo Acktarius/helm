@@ -1833,7 +1833,7 @@ index for covered folders and search the others directly. **Only use
 Everything** requires the index to cover every folder and handle the criteria
 before Find starts. Find shows the index name, availability and coverage for
 your selected folders. To change the default, open **Settings** > **General** >
-**Search** and set **Default search method**.
+**Search** and set **Fast name search with the system index**.
 
 - On **Windows**, run Everything 1.4.1 or a later 1.4 release and wait for its
   database to load. Helm can confirm coverage for indexed NTFS drives.
