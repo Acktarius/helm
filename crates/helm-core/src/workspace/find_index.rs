@@ -87,19 +87,28 @@ impl Workspace {
                 self.local_index_path(root).ok_or(Reason::RootNotLocal)
             })
             .collect();
-        // Require must refuse on the first root before trying the next one.
-        // Auto can probe on behalf of any local root.
-        let probe_roots = if mode == FindIndexMode::Require {
-            1
-        } else {
-            native_roots.len()
+        let refuse = |(root, remote): &(VPath, Option<RemoteRouteIdentity>), reason: Reason| {
+            CoreError::FindIndexUnavailable {
+                root: Box::new(FindRoot {
+                    path: root.display(),
+                    remote: remote.clone(),
+                }),
+                reason,
+                detail: admission_detail(reason).into(),
+            }
         };
-        let admission = eligible.and_then(|(backend, name_mode)| {
-            if native_roots
-                .iter()
-                .take(probe_roots)
-                .any(|root| root.is_ok())
+        // Require refuses on the first root that fails a check needing no
+        // port call (criteria, backend, locality), wherever it sits.
+        if mode == FindIndexMode::Require {
+            if let Some((root, &Err(reason))) =
+                roots.iter().zip(&native_roots).find(|(_, n)| n.is_err())
             {
+                return Err(refuse(root, reason));
+            }
+        }
+        // Probe once for all local roots.
+        let admission = eligible.and_then(|(backend, name_mode)| {
+            if native_roots.iter().any(|root| root.is_ok()) {
                 IndexAdmission::probe(backend, &criteria.name, name_mode)
             } else {
                 Err(Reason::RootNotLocal)
@@ -108,7 +117,7 @@ impl Workspace {
         roots
             .iter()
             .zip(native_roots)
-            .map(|((root, remote), native)| {
+            .map(|(root, native)| {
                 let plan = if matches!(admission, Err(Reason::CriteriaNotSupported)) {
                     // A translation refusal applies to the whole query.
                     Err(Reason::CriteriaNotSupported)
@@ -122,16 +131,7 @@ impl Workspace {
                 };
                 match plan {
                     Ok(plan) => Ok(RootChoice::Index(plan)),
-                    Err(reason) if mode == FindIndexMode::Require => {
-                        Err(CoreError::FindIndexUnavailable {
-                            root: Box::new(FindRoot {
-                                path: root.display(),
-                                remote: remote.clone(),
-                            }),
-                            reason,
-                            detail: admission_detail(reason).into(),
-                        })
-                    }
+                    Err(reason) if mode == FindIndexMode::Require => Err(refuse(root, reason)),
                     Err(reason) => Ok(RootChoice::Walk(reason)),
                 }
             })

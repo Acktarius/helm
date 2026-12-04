@@ -193,6 +193,49 @@ fn find_index_admission_require_content_preserves_the_prior_results() {
     assert_eq!(backend.calls(), NameIndexCalls::default());
 }
 
+/// Review round 2: `require` with a non-local root refuses before any port
+/// call, wherever that root sits in the list.
+#[test]
+fn find_index_admission_require_refuses_a_remote_root_without_probing() {
+    for roots in [["/", "/remote"], ["/remote", "/"]] {
+        let (mut ws, _) = indexed_workspace(fixture());
+        let backend = Arc::new(covered());
+        ws.set_name_index(backend.clone());
+        let registry = build_registry().unwrap();
+        registry
+            .dispatch(
+                &mut ws,
+                "find.start",
+                json!({"name":"*.txt", "index":"off"}),
+            )
+            .unwrap();
+        wait_for_find(&ws);
+        let status = ws.find_session().unwrap().status();
+        let window = ws.query_find_window(0, 20).unwrap();
+        let error = registry
+            .dispatch(
+                &mut ws,
+                "find.start",
+                json!({
+                    "name":"*.txt", "index":"require",
+                    "roots": roots.map(|path| json!({"path":path}))
+                }),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(
+                helm_api::ApiError::from(error).kind,
+                ApiErrorKind::IndexUnavailable { root, reason: FindIndexFallbackReason::RootNotLocal }
+                    if root.path == "/remote"
+            ),
+            "{roots:?}"
+        );
+        assert_eq!(ws.find_session().unwrap().status(), status);
+        assert_eq!(ws.query_find_window(0, 20).unwrap(), window);
+        assert_eq!(backend.calls(), NameIndexCalls::default(), "{roots:?}");
+    }
+}
+
 #[test]
 fn find_index_admission_coverage_shares_one_deadline_across_roots() {
     let paths = ["/first", "/second"];
