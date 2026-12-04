@@ -5380,6 +5380,7 @@ pub fn run_watch_local(os_path: &Path, take: Option<u64>) -> Result<(), CliError
                 io::stdout().flush()?;
                 printed += 1;
             }
+            Some(Event::GitMarkersChanged { .. }) => {}
             Some(Event::DiffChanged { session }) => {
                 println!("DiffChanged session={session}");
                 io::stdout().flush()?;
@@ -8567,6 +8568,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
             unreachable!("Query::Settings always answers with QueryResult::Settings, got {other:?}")
         }
     };
+    let (git_enabled, git_dim_ignored) = git_settings(&mut ws, &ctx)?;
     Ok(format!(
         "settings: ui.theme={} ui.first_run_seen={} ui.pane_split_percent={} \
          ui.fn_bar_hidden={} ui.command_dock={} ui.density={} ui.icon_size={} ui.cursor_style={} \
@@ -8580,7 +8582,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
          find.record_recent_searches={} favorites.record_health={} navigation.record_recent_folders={} \
          navigation.folder_suggestions={} navigation.suggest_network_folders={} \
          navigation.suggest_removable_folders={} navigation.suggestion_exclusions={:?} \
-         navigation.project_places={} vcs.git={} vcs.svn={}\n",
+         navigation.project_places={} vcs.git={} vcs.git_dim_ignored={} vcs.svn={}\n",
         theme_choice_str(snapshot.ui.theme),
         snapshot.ui.first_run_seen,
         snapshot.ui.pane_split_percent,
@@ -8621,17 +8623,22 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
         snapshot.navigation.suggest_removable_folders,
         snapshot.navigation.suggestion_exclusions,
         snapshot.navigation.project_places,
-        git_enabled(&mut ws, &ctx)?,
+        git_enabled,
+        git_dim_ignored,
         svn_enabled(&mut ws, &ctx)?,
     ))
 }
 
-/// `[vcs] git` as core reports it (`Query::GitSettings`), not the raw file value.
-fn git_enabled(ws: &mut Workspace, ctx: &DispatchContext) -> Result<bool, CliError> {
+/// Git preferences reported by the core through `Query::GitSettings`.
+fn git_settings(ws: &mut Workspace, ctx: &DispatchContext) -> Result<(bool, bool), CliError> {
     match handle_query(Some(ws), &ctx.registry, &ctx.keymap, Query::GitSettings)
         .map_err(|e| CliError::Msg(describe_api_error(&e)))?
     {
-        QueryResult::GitSettings { enabled, .. } => Ok(enabled),
+        QueryResult::GitSettings {
+            enabled,
+            dim_ignored,
+            ..
+        } => Ok((enabled, dim_ignored)),
         other => unreachable!("Query::GitSettings answers with GitSettings, got {other:?}"),
     }
 }
@@ -8657,7 +8664,7 @@ const SETTINGS_FIELD_NAMES: &str =
      find.record_recent_searches, favorites.record_health, navigation.record_recent_folders, \
      navigation.folder_suggestions, navigation.suggest_network_folders, \
      navigation.suggest_removable_folders, navigation.suggestion_exclusions, \
-     navigation.project_places, vcs.git, vcs.svn";
+     navigation.project_places, vcs.git, vcs.git_dim_ignored, vcs.svn";
 
 /// Parse a settings boolean value strictly (`true`/`false`), naming `field`
 /// on refusal. Shared by every boolean settings field rather than repeating
@@ -8757,13 +8764,13 @@ fn run_settings_set_with_suggestions(
     saved_searches_store: Option<PathBuf>,
     suggestions_store: Option<PathBuf>,
 ) -> Result<String, CliError> {
-    if matches!(field, "vcs.git" | "vcs.svn") {
+    if matches!(field, "vcs.git" | "vcs.git_dim_ignored" | "vcs.svn") {
         // Use the same guarded commands as the desktop and TUI switches.
         let enabled = parse_settings_bool(field, value)?;
-        let command = if field == "vcs.git" {
-            Command::SetGitEnabled { enabled }
-        } else {
-            Command::SetSvnEnabled { enabled }
+        let command = match field {
+            "vcs.git" => Command::SetGitEnabled { enabled },
+            "vcs.git_dim_ignored" => Command::SetGitDimIgnored { enabled },
+            _ => Command::SetSvnEnabled { enabled },
         };
         let (mut ws, ctx, _root) = open_settings_workspace(store)?;
         handle_command(&mut ws, &ctx.registry, command)
@@ -15529,6 +15536,7 @@ mod tests {
                 selection_context: None,
                 quick_search: None,
                 usage: None,
+                git: None,
                 initial_read_count: None,
                 source_id: 0,
                 rows: Vec::new(),
@@ -15611,6 +15619,7 @@ mod tests {
             quick_search: None,
             selection_context: None,
             usage: None,
+            git: None,
             initial_read_count: None,
             source_id: 0,
             rows: vec![

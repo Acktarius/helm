@@ -881,6 +881,10 @@ impl App {
     }
 
     /// Apply terminal geometry immediately, before the next event refresh.
+    pub fn handle_focus_gained(&self) {
+        let _ = self.shell.dispatch_command(helm_api::Command::AppFocused);
+    }
+
     pub fn handle_resize(&mut self, width: u16, height: u16) {
         self.palette_size.set((width, height));
         self.favorites_height.set(height);
@@ -1021,6 +1025,7 @@ impl App {
                     // reflect the latest scan state.
                     saw_listing = true;
                 }
+                ApiEvent::GitMarkersChanged { .. } => {}
             }
         }
         if dock_changed {
@@ -13708,6 +13713,7 @@ mod tests {
                                 selection_context: None,
                                 quick_search: None,
                                 usage: None,
+                                git: None,
                                 initial_read_count: None,
                                 source_id: 0,
                                 rows: rows.clone(),
@@ -21367,6 +21373,7 @@ theme = \"dark\"
                     selection_context: None,
                     quick_search: None,
                     usage: None,
+                    git: None,
                     initial_read_count: None,
                     source_id: 0,
                     total: rows.len() as u64,
@@ -22067,6 +22074,7 @@ theme = \"dark\"
                 selection_context: None,
                 quick_search: None,
                 usage: None,
+                git: None,
                 initial_read_count: None,
                 source_id: 0,
                 rows: Vec::new(),
@@ -28059,6 +28067,7 @@ theme = \"dark\"
             selection_context: None,
             quick_search: None,
             usage: None,
+            git: None,
             initial_read_count: None,
             source_id: 0,
             rows,
@@ -28101,6 +28110,7 @@ theme = \"dark\"
             selection_context: None,
             quick_search: None,
             usage: None,
+            git: None,
             initial_read_count: None,
             source_id: 0,
             rows: Vec::new(),

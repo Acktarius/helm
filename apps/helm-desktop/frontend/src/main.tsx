@@ -1197,6 +1197,12 @@ function App(props: AppProps) {
     onCleanup(() => { void listener.then(unlisten => unlisten()).catch(() => undefined); });
   });
 
+  onMount(() => {
+    const refreshGit = () => { void coreCommands.dispatch("AppFocused").catch(() => undefined); };
+    window.addEventListener("focus", refreshGit);
+    onCleanup(() => window.removeEventListener("focus", refreshGit));
+  });
+
   async function activateDockEntry(id: string) {
     const current = dock.entryGuard();
     try {
@@ -6379,6 +6385,10 @@ function App(props: AppProps) {
           gitSettings={gitSettings()}
           onGitSettingChange={async (enabled) => {
             await coreCommands.dispatch({ SetGitEnabled: { enabled } });
+            await refetchGitSettings();
+          }}
+          onGitDimIgnoredSettingChange={async (enabled) => {
+            await coreCommands.dispatch({ SetGitDimIgnored: { enabled } });
             await refetchGitSettings();
           }}
           svnSettings={svnSettings()}

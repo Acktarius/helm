@@ -337,6 +337,10 @@ impl Workspace {
 
     pub(super) fn arm_folder_watches_with_usage(&self, usage_hook: Option<UsageWatchHook>) {
         let project_hook = self.project_places.watch_hook();
+        self.git_changes.markers.set_visible(
+            [PaneSide::Left, PaneSide::Right]
+                .map(|side| self.column(side).active().file().ok().map(|file| file.id())),
+        );
         for side in [PaneSide::Left, PaneSide::Right] {
             for tab in self.column(side).tabs() {
                 let Ok(file) = tab.file() else {
@@ -347,12 +351,17 @@ impl Workspace {
                 // including any drive segment.
                 let logical = file.path().clone();
                 let relative = file.session().path().clone();
-                file.session().on_watch_batch(compose_folder_watch_observer(
+                let observe_folder = compose_folder_watch_observer(
                     logical,
                     relative,
                     Arc::clone(&project_hook),
                     usage_hook.clone(),
-                ));
+                );
+                let observe_git = self.git_changes.markers.folder_watch_hook(tab.id());
+                file.session().on_watch_batch(Arc::new(move |events| {
+                    observe_folder(events);
+                    observe_git();
+                }));
             }
         }
     }

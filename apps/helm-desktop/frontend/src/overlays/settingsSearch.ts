@@ -230,6 +230,13 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     keywords: ["git", "vcs", "vcs.git", "source control", "changes", "changed files", "worktree", "repository"],
   },
   {
+    id: "vcs.git-dim-ignored",
+    section: "vcs",
+    label: "Dim ignored files",
+    description: "Show files Git ignores in a softer text colour.",
+    keywords: ["gitignore", ".gitignore", "vcs.git_dim_ignored", "ignored files", "dim files"],
+  },
+  {
     id: "vcs.svn",
     section: "vcs",
     label: "SVN integration",

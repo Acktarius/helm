@@ -103,6 +103,7 @@ mod folder_identity_work;
 mod folder_identity_work_tests;
 mod folder_navigation;
 mod git_changes;
+mod git_markers;
 mod svn_changes;
 #[cfg(test)]
 mod svn_workspace_tests;
@@ -913,7 +914,12 @@ impl Workspace {
 
         let cmdline = cmdline::workspace::CmdlineRuns::new(initial_settings.as_ref());
         let mut workspace = Self {
-            git_changes: git_changes::GitChanges::default(),
+            git_changes: git_changes::GitChanges::new(
+                bus.global_sender(),
+                configured_settings
+                    .as_ref()
+                    .is_some_and(|settings| settings.vcs.git),
+            ),
             svn_changes: svn_changes::SvnChanges::default(),
             environment: Arc::new(crate::SystemEnvLookup),
             known_folders: Arc::new(crate::OsKnownFolders),
@@ -1102,7 +1108,10 @@ impl Workspace {
     ///
     /// [`Self::set_connection_store`]: crate::Workspace::set_connection_store
     pub fn set_settings_store(&mut self, store: crate::SettingsStore) {
-        if let Ok(settings) = store.load() {
+        let settings = store.load();
+        self.git_changes
+            .set_enabled(settings.as_ref().is_ok_and(|settings| settings.vcs.git));
+        if let Ok(settings) = settings {
             self.favorite_health.startup_recording = Some(settings.favorites.record_health);
             if !settings.favorites.record_health {
                 self.favorite_health.suppress_health();

@@ -260,6 +260,7 @@ impl Workspace {
     /// reconciliation and is dropped there — which is a report a caller can
     /// see, rather than a silent disappearance.
     fn forget_tab_state(&mut self, id: super::TabId) {
+        self.git_changes.markers.forget_tab(id);
         self.unregister_tab_usage(id);
         self.previous_selections.remove(&id);
         self.pending_cursor_continuity.remove(&id);

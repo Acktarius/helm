@@ -152,6 +152,7 @@ fn opening_a_workspace_produces_listing_events() {
             | Event::DiffChanged { .. }
             | Event::SyncChanged { .. }
             | Event::CmdlineRunUpdated { .. }
+            | Event::GitMarkersChanged { .. }
             | Event::SpaceUsageChanged { .. } => {}
         }
     }
@@ -185,6 +186,7 @@ fn a_directory_change_produces_an_event_for_that_tab() {
             | Event::DiffChanged { .. }
             | Event::SyncChanged { .. }
             | Event::CmdlineRunUpdated { .. }
+            | Event::GitMarkersChanged { .. }
             | Event::SpaceUsageChanged { .. } => false,
         })
     });
@@ -201,6 +203,7 @@ fn a_directory_change_produces_an_event_for_that_tab() {
             | Event::DiffChanged { .. }
             | Event::SyncChanged { .. }
             | Event::CmdlineRunUpdated { .. }
+            | Event::GitMarkersChanged { .. }
             | Event::SpaceUsageChanged { .. } => false,
         }),
         "a change under the watched directory must invalidate that tab; saw {events:?}"

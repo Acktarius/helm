@@ -11,7 +11,9 @@ fn settings(app: &App, query: Query) -> (bool, bool) {
         .unwrap();
     match response {
         QueryResult::SvnSettings { installed, enabled }
-        | QueryResult::GitSettings { installed, enabled } => (installed, enabled),
+        | QueryResult::GitSettings {
+            installed, enabled, ..
+        } => (installed, enabled),
         other => panic!("expected VCS settings, got {other:?}"),
     }
 }

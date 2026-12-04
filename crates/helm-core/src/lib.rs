@@ -247,6 +247,7 @@ mod listing_tests {
             selection_context: _,
             quick_search: _,
             usage: _,
+            git: _,
             initial_read_count: _,
             source_id: _,
             rows,

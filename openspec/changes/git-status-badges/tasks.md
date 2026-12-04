@@ -5,9 +5,9 @@
 
 ## 2. Core and API
 
-- [ ] 2.1 Attach optional markers to listing windows without delaying them; add pane state and the invalidation event; update snapshots.
-- [ ] 2.2 Trigger rescans from watch events, `.git/HEAD` and `.git/index` changes, focus return and refresh; prove stale scans cannot overwrite newer state.
-- [ ] 2.3 Add `vcs.git_dim_ignored`, gated by `vcs.git`, settable as `helm-cli settings set vcs.git_dim_ignored <bool>`. Desktop: a nested row inside the Git card in `VcsSection.tsx` (Settings → Version control), label **Dim ignored files**, `data-setting-id="vcs.git-dim-ignored"`, with a two-row pane preview (tracked vs ignored file; dim by text colour, not opacity), disabled with "Needs Git integration." while Git is off; add its search entry and test rows.
+- [x] 2.1 Attach optional markers to listing windows without delaying them; add pane state and the invalidation event; update snapshots.
+- [x] 2.2 Trigger rescans from watch events, `.git/HEAD` and `.git/index` changes, focus return and refresh; prove stale scans cannot overwrite newer state.
+- [x] 2.3 Add `vcs.git_dim_ignored`, gated by `vcs.git`, settable as `helm-cli settings set vcs.git_dim_ignored <bool>`. Desktop: a nested row inside the Git card in `VcsSection.tsx` (Settings → Version control), label **Dim ignored files**, `data-setting-id="vcs.git-dim-ignored"`, with a two-row pane preview (tracked vs ignored file; dim by text colour, not opacity), disabled with "Needs Git integration." while Git is off; add its search entry and test rows.
 
 ## 3. Frontends
 

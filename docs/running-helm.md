@@ -609,6 +609,7 @@ executable path/name and is not shell-parsed,
 | `navigation.suggest_removable_folders` | `true` \| `false` | `false` | Offer suggestions for folders on removable volumes. Read from memory on each visit |
 | `navigation.suggestion_exclusions` | JSON array of patterns, at most 64, each at most 512 UTF-8 bytes | `[]` | Skip and purge matching learned folders and their descendants. `helm-cli settings set` takes the list as a JSON array, for example `["/secret/**","**/tmp"]`; see [pattern syntax](user-guide.md#suggested-folders) |
 | `vcs.git` | `true` \| `false` | `false` | Allow Helm to run Git for [Git Changes](#git-changes). `true` is refused with `Git is unavailable` when no `git` executable is on `PATH`; `false` always succeeds and discards in-flight scans |
+| `vcs.git_dim_ignored` | `true` \| `false` | `false` | Use a muted text colour for files Git ignores. Turn on `vcs.git` before changing this setting |
 | `vcs.svn` | `true` \| `false` | `false` | Allow Helm to run SVN for [SVN Changes](#svn-changes). Enabling requires `svn` on `PATH`. Disabling cancels in-flight scans and server checks and discards their results |
 
 ```bash
@@ -4235,7 +4236,7 @@ Every surface writes the same `[vcs] git` key through the same guarded command
 | --- | --- |
 | Check the current value | `helm-cli settings` → `vcs.git=true\|false` |
 | Enable or disable | `helm-cli settings set vcs.git true` (refused with `Git is unavailable` when Git is missing) |
-| Check installed and enabled together | workspace directive `query-api "GitSettings"` → `{"installed":…,"enabled":…}` |
+| Check Git availability and preferences | workspace directive `query-api "GitSettings"` → `{"installed":…,"enabled":…,"dim_ignored":…}` |
 | Drive the desktop switch over CDP | `[data-setting-id="vcs.git"]` card (`[data-testid="vcs-git-card"]`); the switch is `[data-testid="vcs-git"]`, the missing-Git chip `[data-testid="vcs-git-missing"]`, a failed write `[data-testid="vcs-git-error"]`. The sidebar item is `[data-testid="settings-section-tab-vcs"]` |
 
 Do not hand-edit `settings.toml` while Helm runs; the command path holds the

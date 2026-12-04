@@ -150,6 +150,7 @@ export function routeCoreEvent(event: CoreEvent, handlers: CoreEventHandlers): v
     return;
   }
   if ("DiffChanged" in event || "SyncChanged" in event) return;
+  if ("GitMarkersChanged" in event) return;
   if ("SpaceUsageChanged" in event) {
     handlers.onSpaceUsage?.(event.SpaceUsageChanged.generation);
     return;

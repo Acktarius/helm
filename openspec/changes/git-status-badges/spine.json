@@ -5,37 +5,37 @@
     {
       "capability": "Per-entry Git markers and folder rollups on listing windows, without delaying listing",
       "library": "crates/helm-vcs/src/markers.rs (MarkerIndex) over the shared Scans<Status> in crates/helm-vcs/src/scans.rs",
-      "runtimeOwner": "PENDING task 2.1 \u2014 helm-core listing window query attaches markers",
-      "writes": "PENDING task 2.1",
-      "reads": "Git Changes worktree scan (porcelain v2)",
+      "runtimeOwner": "helm-core dispatch Query::ListWindow -> Workspace::query_list_window (crates/helm-core/src/workspace/find.rs) -> GitMarkers::window (crates/helm-core/src/workspace/git_markers.rs) over the Scans<Status> shared with Git Changes",
+      "writes": "Background discovery/ignore worker and the Scans completion waker update the marker cache and emit TaggedEvent::GitMarkersChanged -> Event::GitMarkersChanged { tab, generation }",
+      "reads": "Git Changes worktree scan (porcelain v2 with branch.oid/branch.ab); MarkerIndex built once per scan",
       "uiConsumer": "PENDING task 3.1 \u2014 desktop pane, TUI pane, helm-cli ls",
       "evidence": "PENDING task 4.1"
     },
     {
       "capability": "Ignored state for visible entries only, batched and cached per directory and generation",
       "library": "crates/helm-vcs/src/ignore.rs (IgnoreCache, git check-ignore --stdin -z)",
-      "runtimeOwner": "PENDING task 2.1",
-      "writes": "PENDING task 2.1",
+      "runtimeOwner": "GitMarkers::window queues Work::Check for uncached visible names; worker runs IgnoreCache::check_window (crates/helm-core/src/workspace/git_markers.rs)",
+      "writes": "Per-directory, per-generation ignored flags in the marker cache; GitMarkersChanged for the tab",
       "reads": "Requested listing window names",
       "uiConsumer": "PENDING task 3.1",
       "evidence": "PENDING task 4.1"
     },
     {
       "capability": "Pane header Git state (branch or detached commit, ahead/behind, pending/current/refreshing/stale/unavailable) and rescan triggers",
-      "library": "PENDING tasks 2.1/2.2",
-      "runtimeOwner": "PENDING tasks 2.1/2.2",
-      "writes": "PENDING",
-      "reads": "PENDING",
+      "library": "crates/helm-api GitWindow/GitScanState; crates/helm-core/src/workspace/git_markers.rs (MetadataWatch, folder_watch_hook, app_focused)",
+      "runtimeOwner": "Workspace::query_list_window (state); folder watch observers composed in project_places_runtime.rs; worker polls .git HEAD/index watches; Command::AppFocused, nav.refresh and RefreshGitChanges request rescans",
+      "writes": "Shared Scans generation bump -> rescan -> GitMarkersChanged",
+      "reads": "WindowResult.git state/branch/detached_commit/ahead_behind",
       "uiConsumer": "PENDING task 3.1",
       "evidence": "PENDING task 4.1"
     },
     {
       "capability": "vcs.git_dim_ignored setting gated by vcs.git",
-      "library": "PENDING task 2.3",
-      "runtimeOwner": "PENDING task 2.3",
-      "writes": "PENDING",
-      "reads": "PENDING",
-      "uiConsumer": "PENDING task 2.3 \u2014 desktop Settings Version control Git card, helm-cli settings",
+      "library": "crates/helm-core/src/settings.rs VcsSettings.git_dim_ignored",
+      "runtimeOwner": "dispatch Command::SetGitDimIgnored -> Workspace::set_git_dim_ignored (refused while vcs.git is off); Query::GitSettings exposes dim_ignored",
+      "writes": "Settings store vcs.git_dim_ignored",
+      "reads": "Query::GitSettings { installed, enabled, dim_ignored }",
+      "uiConsumer": "Desktop Settings > Version control > Git card 'Dim ignored files'; helm-cli settings set vcs.git_dim_ignored; pane dimming PENDING task 3.1",
       "evidence": "PENDING task 4.1"
     }
   ]

@@ -139,6 +139,11 @@ pub enum TaggedEvent {
     SpaceUsageChanged {
         generation: u64,
     },
+    /// Re-query this tab's listing for its current Git decoration.
+    GitMarkersChanged {
+        tab: TabId,
+        generation: u64,
+    },
 }
 
 impl TaggedEvent {
@@ -153,6 +158,7 @@ impl TaggedEvent {
             | Self::RecoveryChanged { .. }
             | Self::DiffChanged { .. }
             | Self::SyncChanged { .. }
+            | Self::GitMarkersChanged { .. }
             | Self::SpaceUsageChanged { .. } => None,
             Self::ProjectPlacesChanged { pane, .. } => Some(*pane),
         }
@@ -161,7 +167,7 @@ impl TaggedEvent {
     /// The tab this event came from, when it came from one.
     pub fn tab(&self) -> Option<TabId> {
         match self {
-            Self::Listing { tab, .. } => Some(*tab),
+            Self::Listing { tab, .. } | Self::GitMarkersChanged { tab, .. } => Some(*tab),
             Self::Job { .. }
             | Self::CmdlineRunUpdated { .. }
             | Self::LocationsChanged { .. }
@@ -493,6 +499,7 @@ mod tests {
                 ..
             }
             | TaggedEvent::CmdlineRunUpdated { generation, .. }
+            | TaggedEvent::GitMarkersChanged { generation, .. }
             | TaggedEvent::SpaceUsageChanged { generation } => *generation,
         });
 

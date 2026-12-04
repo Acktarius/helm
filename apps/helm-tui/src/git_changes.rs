@@ -19,7 +19,9 @@ impl App {
     fn git_settings(&self) -> Option<(bool, bool)> {
         self.shell.with_workspace(|ws, registry, keymap| {
             match handle_query(Some(ws), registry, keymap, Query::GitSettings).ok()? {
-                QueryResult::GitSettings { installed, enabled } => Some((installed, enabled)),
+                QueryResult::GitSettings {
+                    installed, enabled, ..
+                } => Some((installed, enabled)),
                 _ => None,
             }
         })

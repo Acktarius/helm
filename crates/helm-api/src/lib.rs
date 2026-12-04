@@ -820,7 +820,12 @@ pub enum Category {
 /// tab/pane-switching command id), then dispatches.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum Command {
+    /// Refresh Git status for worktrees visible when the app regains focus.
+    AppFocused,
     SetGitEnabled {
+        enabled: bool,
+    },
+    SetGitDimIgnored {
         enabled: bool,
     },
     OpenGitChanges {
@@ -2485,6 +2490,8 @@ pub enum QueryResult {
     GitSettings {
         installed: bool,
         enabled: bool,
+        #[serde(default)]
+        dim_ignored: bool,
     },
     GitChanges(GitChangesPage),
     SvnSettings {
@@ -5111,6 +5118,8 @@ pub enum Event {
     /// no paths, sizes, or progress figures. Consumers recover by re-querying
     /// the visible [`Query::ListWindow`] windows (ADR-0004).
     SpaceUsageChanged { generation: u64 },
+    /// Git decoration changed. Re-query this tab's listing window.
+    GitMarkersChanged { tab: TabId, generation: u64 },
 }
 
 /// One row in a directory listing window.
@@ -5303,6 +5312,55 @@ pub struct UsageWindow {
     pub rows: Vec<Option<UsageEntry>>,
 }
 
+/// Git data for an ordinary directory window.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GitWindow {
+    pub state: GitScanState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detached_commit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ahead_behind: Option<GitAheadBehind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Aligned with [`WindowResult::rows`]. Pending scans and synthetic parent
+    /// rows have no markers.
+    pub markers: Vec<Option<GitMarker>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GitScanState {
+    Pending,
+    Current,
+    Refreshing,
+    Stale,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GitAheadBehind {
+    pub ahead: u64,
+    pub behind: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GitMarker {
+    Change {
+        /// Git porcelain index state.
+        index: char,
+        /// Git porcelain worktree state.
+        worktree: char,
+        conflicted: bool,
+    },
+    Folder {
+        changed_descendants: usize,
+    },
+    Ignored,
+}
+
 /// Bounded listing window returned for [`Query::ListWindow`].
 ///
 /// `rows.len()` MUST NOT exceed the requested `len` (enforced by core).
@@ -5318,6 +5376,9 @@ pub struct WindowResult {
     /// folder. Absent when no scan covers the folder or on find results.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Box<UsageWindow>>,
+    /// Git decoration for a local worktree when Git integration is enabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git: Option<Box<GitWindow>>,
     /// Identity of the listing or find session, unique within this core process.
     /// Pair with generation when acting on rendered rows. Zero means a legacy
     /// or bare-table window and cannot authorize a file export.
@@ -8163,6 +8224,7 @@ mod tests {
             selection_context: None,
             quick_search: None,
             usage: None,
+            git: None,
             initial_read_count: None,
             source_id: 0,
             rows: vec![Row {
@@ -8208,6 +8270,7 @@ mod tests {
             selection_context: None,
             quick_search: None,
             usage: None,
+            git: None,
             initial_read_count: None,
             source_id: 0,
             rows: Vec::new(),
@@ -8236,6 +8299,7 @@ mod tests {
                 selection_context: None,
                 quick_search: None,
                 usage: None,
+                git: None,
                 initial_read_count: None,
                 source_id: 0,
                 rows: Vec::new(),
@@ -8267,6 +8331,7 @@ mod tests {
             selection_context: None,
             quick_search: None,
             usage: None,
+            git: None,
             initial_read_count: None,
             source_id: 0,
             rows: Vec::new(),
@@ -8289,6 +8354,7 @@ mod tests {
             selection_context: None,
             quick_search: None,
             usage: None,
+            git: None,
             initial_read_count: None,
             source_id: 0,
             rows: Vec::new(),
@@ -9685,6 +9751,7 @@ mod tests {
 selection_context: None,
 quick_search: None,
                 usage: None,
+                git: None,
                 initial_read_count: None,
                 source_id: 0,
                 rows: vec![Row {
@@ -10169,6 +10236,7 @@ quick_search: Default::default(),
 selection_context: None,
 quick_search: None,
                     usage: None,
+                    git: None,
                     initial_read_count: None,
                     source_id: 0,
                     rows: vec![Row {
@@ -10527,6 +10595,7 @@ quick_search: None,
 selection_context: None,
 quick_search: None,
                 usage: None,
+                git: None,
                 initial_read_count: None,
                 source_id: 0,
                 rows: Vec::new(),
@@ -11626,6 +11695,7 @@ quick_search: None,
             selection_context: None,
             quick_search: None,
             usage: None,
+            git: None,
             initial_read_count: None,
             source_id: 0,
             rows: vec![],
@@ -11650,6 +11720,7 @@ quick_search: None,
             selection_context: None,
             quick_search: None,
             usage: None,
+            git: None,
             initial_read_count: None,
             source_id: 0,
             rows: vec![],
@@ -11814,6 +11885,7 @@ quick_search: None,
             selection_context: None,
             quick_search: None,
             usage: Some(Box::new(usage)),
+            git: None,
             initial_read_count: None,
             source_id: 1,
             rows: vec![],

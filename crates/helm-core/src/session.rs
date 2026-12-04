@@ -1375,6 +1375,22 @@ impl ListingSession {
         (result, ids)
     }
 
+    /// Resolve a window's native names together, rejecting any intervening
+    /// listing mutation that could have recycled the supplied slot IDs.
+    pub(crate) fn window_native_names(
+        &self,
+        generation: u64,
+        ids: &[Option<EntryId>],
+    ) -> Vec<Option<VfsName>> {
+        let table = lock_or_recover(&self.shared.table);
+        if self.generation() != generation {
+            return vec![None; ids.len()];
+        }
+        ids.iter()
+            .map(|&id| table.chosen_entry(id?).map(|entry| entry.name.clone()))
+            .collect()
+    }
+
     /// Fill wire-level enumeration phase / failure from this session.
     ///
     /// A bare [`ListingTable`] window defaults to Complete; the session is

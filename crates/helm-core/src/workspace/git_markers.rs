@@ -1,0 +1,689 @@
+//! Directory decorations share the Git Changes scan. Discovery and ignore
+//! work run on a separate worker, which publishes after updating the cache.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::time::{Duration, Instant};
+
+use helm_api::{GitAheadBehind, GitMarker, GitScanState, GitWindow, Row, TabId};
+use helm_vcs::{EntryMarker, IgnoreCache, ScanState, Scans};
+use helm_vfs::{
+    LocalProvider, TryRecvResult, VPath, VfsName, VfsProvider, WatchEventKind, WatchStream,
+};
+
+use super::TaggedEvent;
+
+#[cfg(test)]
+mod git_rescan_tests;
+
+const DISCOVERY_LIMIT: usize = 32;
+const WATCH_TICK: Duration = Duration::from_millis(50);
+const WATCH_DEBOUNCE: Duration = Duration::from_millis(100);
+
+#[derive(Clone)]
+enum Directory {
+    Pending(u64),
+    OutsideWorktree,
+    Unavailable(String),
+    Worktree {
+        root: PathBuf,
+        path: PathBuf,
+        git_dir: Option<PathBuf>,
+    },
+}
+
+#[derive(Default)]
+struct Checked {
+    generation: u64,
+    pending: bool,
+    names: HashMap<VfsName, bool>,
+}
+
+struct Cache {
+    scans: Scans,
+    directories: VecDeque<(PathBuf, Directory)>,
+    checked: HashMap<PathBuf, Checked>,
+    tabs: HashMap<TabId, PathBuf>,
+    visible: [Option<TabId>; 2],
+    discovery_ticket: u64,
+    generation: u64,
+}
+
+impl Cache {
+    fn directory(&self, path: &Path) -> Option<&Directory> {
+        self.directories
+            .iter()
+            .find_map(|(key, value)| (key == path).then_some(value))
+    }
+
+    fn tab_directory(&self, tab: TabId) -> Option<&Directory> {
+        self.directory(self.tabs.get(&tab)?)
+    }
+
+    fn visible_worktrees(&self) -> impl Iterator<Item = (&PathBuf, &Option<PathBuf>)> {
+        self.visible
+            .iter()
+            .flatten()
+            .filter_map(|tab| match self.tab_directory(*tab) {
+                Some(Directory::Worktree { root, git_dir, .. }) => Some((root, git_dir)),
+                _ => None,
+            })
+    }
+
+    fn notify(
+        &mut self,
+        events: &Sender<TaggedEvent>,
+        changed: impl Fn(&Path, Option<&Directory>) -> bool,
+    ) {
+        self.generation += 1;
+        for (&tab, path) in &self.tabs {
+            if changed(path, self.directory(path)) {
+                let _ = events.send(TaggedEvent::GitMarkersChanged {
+                    tab,
+                    generation: self.generation,
+                });
+            }
+        }
+    }
+}
+
+struct Shared {
+    cache: Mutex<Cache>,
+    events: Sender<TaggedEvent>,
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, Cache> {
+        self.cache.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn settle_scans(&self) {
+        let mut cache = self.lock();
+        let changed = cache.scans.settle();
+        if !changed.is_empty() {
+            cache.notify(&self.events, |_, entry| {
+                matches!(entry, Some(Directory::Worktree { root, .. }) if changed.contains(root))
+            });
+        }
+    }
+
+    fn request_tab_rescans(&self, tabs: impl IntoIterator<Item = TabId>) {
+        let mut cache = self.lock();
+        let roots: HashSet<_> = tabs
+            .into_iter()
+            .filter_map(|tab| match cache.tab_directory(tab) {
+                Some(Directory::Worktree { root, .. }) => Some(root.clone()),
+                _ => None,
+            })
+            .collect();
+        for root in roots {
+            cache.scans.request(&root, true);
+        }
+    }
+
+    fn folder_changed(&self, tab: TabId) {
+        let mut cache = self.lock();
+        if !cache.visible.contains(&Some(tab)) {
+            return;
+        }
+        if let Some(Directory::Worktree { root, .. }) = cache.tab_directory(tab) {
+            let root = root.clone();
+            cache.scans.request(&root, true);
+        }
+    }
+}
+
+enum Work {
+    SyncWatches,
+    Discover {
+        path: PathBuf,
+        ticket: u64,
+    },
+    Check {
+        root: PathBuf,
+        path: PathBuf,
+        generation: u64,
+        names: Vec<VfsName>,
+    },
+}
+
+pub(super) struct GitMarkers {
+    shared: Arc<Shared>,
+    worker: Option<Sender<Work>>,
+    cancel: Arc<AtomicBool>,
+}
+
+impl GitMarkers {
+    pub(super) fn new(events: Sender<TaggedEvent>) -> Self {
+        let shared = Arc::new_cyclic(|shared: &Weak<Shared>| {
+            let weak = shared.clone();
+            let scans = Scans::default().with_waker(Arc::new(move || {
+                if let Some(shared) = weak.upgrade() {
+                    shared.settle_scans();
+                }
+            }));
+            Shared {
+                cache: Mutex::new(Cache {
+                    scans,
+                    directories: VecDeque::new(),
+                    checked: HashMap::new(),
+                    tabs: HashMap::new(),
+                    visible: [None, None],
+                    discovery_ticket: 0,
+                    generation: 0,
+                }),
+                events,
+            }
+        });
+        Self {
+            shared,
+            worker: None,
+            cancel: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    pub(super) fn with_scans<T>(&self, read: impl FnOnce(&mut Scans) -> T) -> T {
+        read(&mut self.shared.lock().scans)
+    }
+
+    /// Queue a refresh of a known canonical worktree. Watch and focus
+    /// handlers can use the same path as the Git Changes refresh command.
+    pub(super) fn request_rescan(&self, root: &Path) {
+        self.with_scans(|scans| scans.request(root, true));
+    }
+
+    pub(super) fn forget_tab(&self, tab: TabId) {
+        if self.shared.lock().tabs.remove(&tab).is_some() {
+            self.sync_watches();
+        }
+    }
+
+    pub(super) fn set_visible(&self, tabs: [Option<TabId>; 2]) {
+        let mut cache = self.shared.lock();
+        if cache.visible != tabs {
+            cache.visible = tabs;
+            drop(cache);
+            self.sync_watches();
+        }
+    }
+
+    pub(super) fn folder_watch_hook(&self, tab: TabId) -> impl Fn() + Send + Sync + 'static {
+        let shared = Arc::downgrade(&self.shared);
+        move || {
+            if let Some(shared) = shared.upgrade() {
+                shared.folder_changed(tab);
+            }
+        }
+    }
+
+    pub(super) fn rescan_tabs(&self, tabs: impl IntoIterator<Item = TabId>) {
+        self.shared.request_tab_rescans(tabs);
+    }
+
+    fn sync_watches(&self) {
+        if let Some(worker) = &self.worker {
+            let _ = worker.send(Work::SyncWatches);
+        }
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.cancel.store(true, Ordering::Release);
+        self.worker = None;
+        self.cancel = Arc::new(AtomicBool::new(false));
+        let mut cache = self.shared.lock();
+        cache.notify(&self.shared.events, |_, entry| {
+            !matches!(entry, Some(Directory::OutsideWorktree))
+        });
+        cache.tabs.clear();
+        cache.scans.reset();
+        cache.directories.clear();
+        cache.checked.clear();
+    }
+
+    pub(super) fn window(
+        &mut self,
+        tab: TabId,
+        path: PathBuf,
+        rows: &[Row],
+        names: &[Option<VfsName>],
+    ) -> Option<Box<GitWindow>> {
+        let worker = match self.worker() {
+            Ok(worker) => worker,
+            Err(error) => {
+                let mut window = blank_window(GitScanState::Unavailable, rows.len());
+                window.reason = Some(error.to_string());
+                return Some(Box::new(window));
+            }
+        };
+        let mut cache = self.shared.lock();
+        if cache.tabs.get(&tab) != Some(&path) {
+            cache.tabs.insert(tab, path.clone());
+            let _ = worker.send(Work::SyncWatches);
+        }
+        let current = cache.directories.iter().position(|(key, _)| *key == path);
+        let entry =
+            if let Some((_, entry)) = current.and_then(|index| cache.directories.remove(index)) {
+                entry
+            } else {
+                cache.discovery_ticket += 1;
+                let ticket = cache.discovery_ticket;
+                match worker.send(Work::Discover {
+                    path: path.clone(),
+                    ticket,
+                }) {
+                    Ok(()) => Directory::Pending(ticket),
+                    Err(error) => Directory::Unavailable(error.to_string()),
+                }
+            };
+        cache.directories.push_back((path, entry.clone()));
+        if cache.directories.len() > DISCOVERY_LIMIT {
+            if let Some((_, Directory::Worktree { path, .. })) = cache.directories.pop_front() {
+                if !cache.directories.iter().any(|(_, entry)| {
+                    matches!(entry, Directory::Worktree { path: other, .. } if *other == path)
+                }) {
+                    cache.checked.remove(&path);
+                }
+            }
+        }
+        let window = match entry {
+            Directory::Pending(_) => blank_window(GitScanState::Pending, rows.len()),
+            Directory::OutsideWorktree => return None,
+            Directory::Unavailable(reason) => {
+                let mut window = blank_window(GitScanState::Unavailable, rows.len());
+                window.reason = Some(reason);
+                window
+            }
+            Directory::Worktree { root, path, .. } => {
+                cache.scans.request(&root, false);
+                let generation = cache.scans.successful_generation(&root);
+                let mut window = scan_window(cache.scans.state(&root), &path, rows, names);
+                if generation != 0 {
+                    let checked = cache.checked.entry(path.clone()).or_default();
+                    if checked.generation != generation {
+                        *checked = Checked {
+                            generation,
+                            ..Checked::default()
+                        };
+                    }
+                    let mut missing = Vec::new();
+                    for (marker, name) in window.markers.iter_mut().zip(names) {
+                        if let (None, Some(name)) = (*marker, name) {
+                            match checked.names.get(name) {
+                                Some(true) => *marker = Some(GitMarker::Ignored),
+                                Some(false) => {}
+                                None if !checked.pending
+                                    && window.state == GitScanState::Current =>
+                                {
+                                    missing.push(name.clone());
+                                }
+                                None => {}
+                            }
+                        }
+                    }
+                    if !missing.is_empty() {
+                        checked.pending = worker
+                            .send(Work::Check {
+                                root,
+                                path,
+                                generation,
+                                names: missing,
+                            })
+                            .is_ok();
+                    }
+                }
+                window
+            }
+        };
+        Some(Box::new(window))
+    }
+
+    fn worker(&mut self) -> std::io::Result<Sender<Work>> {
+        if let Some(worker) = &self.worker {
+            return Ok(worker.clone());
+        }
+        let (send, receive) = mpsc::channel();
+        let shared = Arc::downgrade(&self.shared);
+        let cancel = Arc::clone(&self.cancel);
+        std::thread::Builder::new()
+            .name("helm-git-markers".into())
+            .spawn(move || run_worker(receive, &shared, &cancel))?;
+        self.worker = Some(send.clone());
+        Ok(send)
+    }
+}
+
+impl Drop for GitMarkers {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Release);
+    }
+}
+
+fn blank_window(state: GitScanState, len: usize) -> GitWindow {
+    GitWindow {
+        state,
+        branch: None,
+        detached_commit: None,
+        ahead_behind: None,
+        reason: None,
+        markers: vec![None; len],
+    }
+}
+
+fn scan_window(
+    scan: ScanState<'_, helm_vcs::Status>,
+    path: &Path,
+    rows: &[Row],
+    names: &[Option<VfsName>],
+) -> GitWindow {
+    let (status, refreshing, error) = match scan {
+        ScanState::Pending => return blank_window(GitScanState::Pending, rows.len()),
+        ScanState::Unavailable(error) => {
+            let mut window = blank_window(GitScanState::Unavailable, rows.len());
+            window.reason = Some(error.to_owned());
+            return window;
+        }
+        ScanState::Ready {
+            status,
+            refreshing,
+            error,
+        } => (status, refreshing, error),
+    };
+    let state = match (refreshing, error.is_some()) {
+        (true, _) => GitScanState::Refreshing,
+        (false, true) => GitScanState::Stale,
+        (false, false) => GitScanState::Current,
+    };
+    let mut window = blank_window(state, rows.len());
+    if status.branch.as_deref() == Some("(detached)") {
+        window.detached_commit = status.oid.as_ref().map(|oid| oid.chars().take(7).collect());
+    } else {
+        window.branch = status.branch.clone();
+    }
+    window.ahead_behind = status
+        .ahead_behind
+        .map(|(ahead, behind)| GitAheadBehind { ahead, behind });
+    window.reason = error.map(str::to_owned);
+    if let Some(index) = &status.marker_index {
+        for ((marker, row), name) in window.markers.iter_mut().zip(rows).zip(names) {
+            *marker = name
+                .as_ref()
+                .and_then(|name| index.lookup(path, name.as_os_str(), row.is_dir))
+                .map(|entry| match entry {
+                    EntryMarker::Change { markers, conflict } => GitMarker::Change {
+                        index: char::from(markers[0]),
+                        worktree: char::from(markers[1]),
+                        conflicted: conflict,
+                    },
+                    EntryMarker::Folder {
+                        changed_descendants,
+                    } => GitMarker::Folder {
+                        changed_descendants,
+                    },
+                });
+        }
+    }
+    window
+}
+
+fn run_worker(receive: Receiver<Work>, shared: &Weak<Shared>, cancel: &AtomicBool) {
+    let mut ignore = IgnoreCache::default();
+    let mut watches = HashMap::new();
+    loop {
+        let work = if !watches
+            .values()
+            .any(|watch: &MetadataWatch| watch.stream.is_some())
+        {
+            match receive.recv() {
+                Ok(work) => Some(work),
+                Err(_) => break,
+            }
+        } else {
+            match receive.recv_timeout(WATCH_TICK) {
+                Ok(work) => Some(work),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        };
+        let Some(shared) = shared.upgrade() else {
+            break;
+        };
+        if cancel.load(Ordering::Acquire) {
+            break;
+        }
+        let sync = matches!(work, Some(Work::Discover { .. } | Work::SyncWatches));
+        match work {
+            Some(Work::Discover { path, ticket }) => {
+                discover(&shared, cancel, &path, ticket, &mut watches);
+            }
+            Some(Work::Check {
+                root,
+                path,
+                generation,
+                names,
+            }) => {
+                check_ignored(
+                    &shared,
+                    cancel,
+                    &mut ignore,
+                    &root,
+                    &path,
+                    generation,
+                    names,
+                );
+            }
+            Some(Work::SyncWatches) | None => {}
+        }
+        if sync {
+            sync_metadata_watches(&shared, &mut watches);
+        }
+        poll_metadata_watches(&shared, &mut watches);
+    }
+}
+
+struct MetadataWatch {
+    stream: Option<WatchStream>,
+    last_change: Option<Instant>,
+}
+
+impl MetadataWatch {
+    fn new(git_dir: PathBuf) -> Self {
+        // Watch the containing directory so atomic replacements of either
+        // file keep the watch alive. Filter out refs, locks and access events.
+        let stream = LocalProvider::new(git_dir).watch(&VPath::root()).ok();
+        Self {
+            stream,
+            last_change: None,
+        }
+    }
+
+    fn changed(&mut self, now: Instant) -> bool {
+        if let Some(stream) = &self.stream {
+            while let TryRecvResult::Event(event) = stream.try_recv() {
+                if event.is_ok_and(|event| {
+                    event.kind == WatchEventKind::Rescan
+                        || event.path.segments().last().is_some_and(|name| {
+                            name.as_os_str() == "HEAD" || name.as_os_str() == "index"
+                        })
+                }) {
+                    self.last_change = Some(now);
+                }
+            }
+        }
+        if self
+            .last_change
+            .is_some_and(|last| now.duration_since(last) >= WATCH_DEBOUNCE)
+        {
+            self.last_change = None;
+            return true;
+        }
+        false
+    }
+}
+
+fn sync_metadata_watches(shared: &Shared, watches: &mut HashMap<PathBuf, MetadataWatch>) {
+    let desired: HashMap<_, _> = shared
+        .lock()
+        .visible_worktrees()
+        .filter_map(|(root, git_dir)| Some((root.clone(), git_dir.as_ref()?.clone())))
+        .collect();
+    watches.retain(|root, _| desired.contains_key(root));
+    for (root, git_dir) in desired {
+        watches
+            .entry(root)
+            .or_insert_with(|| MetadataWatch::new(git_dir));
+    }
+}
+
+fn poll_metadata_watches(shared: &Shared, watches: &mut HashMap<PathBuf, MetadataWatch>) {
+    let now = Instant::now();
+    for (root, watch) in watches.iter_mut() {
+        if watch.changed(now) {
+            let mut cache = shared.lock();
+            if cache
+                .visible_worktrees()
+                .any(|(visible, _)| visible == root)
+            {
+                cache.scans.request(root, true);
+            }
+        }
+    }
+}
+
+fn is_discovery(cache: &Cache, path: &Path, ticket: u64) -> bool {
+    matches!(cache.directory(path), Some(Directory::Pending(current)) if *current == ticket)
+}
+
+fn discover(
+    shared: &Shared,
+    cancel: &AtomicBool,
+    visible: &Path,
+    ticket: u64,
+    watches: &mut HashMap<PathBuf, MetadataWatch>,
+) {
+    if !is_discovery(&shared.lock(), visible, ticket) {
+        return;
+    }
+    // Both discovery and lookup use the canonical directory, even when the
+    // pane opened via a junction, a short name, or a verbatim Windows path.
+    let result = std::fs::canonicalize(visible)
+        .and_then(|path| helm_vcs::discover_optional(&path, cancel).map(|root| (root, path)));
+    let git_dir = if let Ok((Some(root), _)) = &result {
+        let known = shared
+            .lock()
+            .directories
+            .iter()
+            .find_map(|(_, entry)| match entry {
+                Directory::Worktree {
+                    root: known_root,
+                    git_dir,
+                    ..
+                } if known_root == root => Some(git_dir.clone()),
+                _ => None,
+            });
+        known.unwrap_or_else(|| helm_vcs::git_dir(root, cancel).ok())
+    } else {
+        None
+    };
+    if let (Ok((Some(root), _)), Some(git_dir)) = (&result, &git_dir) {
+        let visible_in_pane = {
+            let cache = shared.lock();
+            cache
+                .visible
+                .iter()
+                .flatten()
+                .any(|tab| cache.tabs.get(tab).is_some_and(|path| path == visible))
+        };
+        if visible_in_pane {
+            watches
+                .entry(root.clone())
+                .or_insert_with(|| MetadataWatch::new(git_dir.clone()));
+        }
+    }
+    let mut cache = shared.lock();
+    if cancel.load(Ordering::Acquire) || !is_discovery(&cache, visible, ticket) {
+        return;
+    }
+    let (entry, settled) = match result {
+        Ok((Some(root), path)) => {
+            cache.scans.request(&root, false);
+            let settled = !matches!(cache.scans.state(&root), ScanState::Pending);
+            (
+                Directory::Worktree {
+                    root,
+                    path,
+                    git_dir,
+                },
+                settled,
+            )
+        }
+        Ok((None, _)) => (Directory::OutsideWorktree, true),
+        Err(error) => (Directory::Unavailable(error.to_string()), true),
+    };
+    if let Some((_, current)) = cache
+        .directories
+        .iter_mut()
+        .find(|(path, _)| path == visible)
+    {
+        *current = entry;
+    }
+    if settled {
+        cache.notify(&shared.events, |path, _| path == visible);
+    }
+}
+
+fn check_ignored(
+    shared: &Shared,
+    cancel: &AtomicBool,
+    ignore: &mut IgnoreCache,
+    root: &Path,
+    path: &Path,
+    generation: u64,
+    names: Vec<VfsName>,
+) {
+    if !ignore_generation_is_current(&shared.lock(), root, path, generation) {
+        return;
+    }
+    let native: Vec<_> = names.iter().map(VfsName::as_os_str).collect();
+    let flags = ignore
+        .check_window(path, generation, &native, cancel)
+        .unwrap_or_else(|_| vec![false; names.len()]);
+    publish_checked(shared, cancel, root, path, generation, names, flags);
+}
+
+fn ignore_generation_is_current(cache: &Cache, root: &Path, path: &Path, generation: u64) -> bool {
+    cache.scans.successful_generation(root) == generation
+        && cache
+            .checked
+            .get(path)
+            .is_some_and(|entry| entry.generation == generation)
+}
+
+fn publish_checked(
+    shared: &Shared,
+    cancel: &AtomicBool,
+    root: &Path,
+    path: &Path,
+    generation: u64,
+    names: Vec<VfsName>,
+    flags: Vec<bool>,
+) {
+    let mut cache = shared.lock();
+    if cancel.load(Ordering::Acquire)
+        || !ignore_generation_is_current(&cache, root, path, generation)
+    {
+        return;
+    }
+    if let Some(checked) = cache.checked.get_mut(path) {
+        checked.pending = false;
+        // A failed batch is remembered as "not ignored" until the next scan
+        // generation, so polling cannot retry it in a tight loop. On screen
+        // that is the same as unknown: neither shows an ignored marker.
+        checked.names.extend(names.into_iter().zip(flags));
+    }
+    cache.notify(&shared.events, |_, entry| {
+        matches!(entry, Some(Directory::Worktree { path: current, .. }) if current == path)
+    });
+}

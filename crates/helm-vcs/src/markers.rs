@@ -23,6 +23,7 @@ pub enum EntryMarker {
 
 /// Build once from a completed scan and reuse for every window of that generation.
 /// Pending or failed initial scans are represented by the absence of an index.
+#[derive(Debug)]
 pub struct MarkerIndex {
     root: PathBuf,
     changes: BTreeMap<Vec<NameKey>, EntryMarker>,

@@ -763,6 +763,8 @@ pub struct Settings {
 #[serde(default, deny_unknown_fields)]
 pub struct VcsSettings {
     pub git: bool,
+    #[serde(default)]
+    pub git_dim_ignored: bool,
     pub svn: bool,
 }
 
