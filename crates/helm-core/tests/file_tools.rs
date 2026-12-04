@@ -17,16 +17,11 @@ use std::{
     },
 };
 
-/// The OS path `LocalProvider` hands out for `path`: the same path, `\\?\`-prefixed
-/// on Windows (not canonicalized, so an 8.3 short name survives).
+/// The OS path a file export hands out for `path`: the same plain path, not
+/// canonicalized, so an 8.3 short name survives. Exports drop `LocalProvider`'s
+/// `\\?\` prefix wherever the plain form reaches the same file.
 fn provider_os_path(path: &std::path::Path) -> std::path::PathBuf {
-    if cfg!(windows) {
-        let mut verbatim = std::ffi::OsString::from(r"\\?\");
-        verbatim.push(path);
-        verbatim.into()
-    } else {
-        path.to_path_buf()
-    }
+    path.to_path_buf()
 }
 
 #[derive(Default)]

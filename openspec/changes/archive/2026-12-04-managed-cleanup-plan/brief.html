@@ -1,0 +1,88 @@
+<!-- forge-brief-specs-hash:15d7ea3a4599abf7 -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Brief: a safe cleanup plan for managed folders</title>
+<style>
+  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; max-width: 48rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.55; color: #1d1d1f; background: #fff; }
+  h1 { font-size: 1.6rem; } h2 { font-size: 1.2rem; margin-top: 2rem; border-bottom: 1px solid #ddd; padding-bottom: .2rem; }
+  table { border-collapse: collapse; width: 100%; margin: .5rem 0; } th, td { border: 1px solid #ddd; padding: .35rem .5rem; text-align: left; }
+  th { background: #f5f5f7; }
+  code { background: #f5f5f7; padding: 0 .25rem; border-radius: 3px; }
+</style>
+</head>
+<body>
+<h1>A safe cleanup plan for managed folders</h1>
+
+<h2>TL;DR</h2>
+<p>Helm already knows which temporary, scratch and session folders it manages and how long each should be kept. This change makes Helm decide which expired folders could be cleaned up safely, and explain why every other folder stays. It only plans. Nothing is moved or deleted; the next step (quarantine) acts on a saved plan.</p>
+
+<h2>What you'll get</h2>
+<ul>
+  <li><code>helm-cli managed plan</code> lists every managed folder with one verdict: <b>keep</b>, <b>set aside</b> (quarantine) or <b>report only</b>. Each verdict comes with reasons in plain words and the space it would free.</li>
+  <li>Only folders with a valid folder note that are past their keep date can be set aside. Folders without a note are only reported. Cache folders are never set aside because of age.</li>
+  <li>A folder always stays if any of these apply:
+    <ul>
+      <li>it is pinned;</li>
+      <li>a running program uses it;</li>
+      <li>it contains or is reached through a link or junction;</li>
+      <li>it sits on another drive than expected;</li>
+      <li>its note was copied from somewhere else;</li>
+      <li>it holds Git work that is uncommitted, conflicted or unpushed (on any branch, tag or stash), or a Git repository without its working copy;</li>
+      <li>it matches one of your "never touch" patterns.</li>
+    </ul>
+    No setting can switch these checks off.</li>
+  <li>If a check cannot run (for example, Git is not installed but the folder has a repository), the folder stays and the plan says why.</li>
+  <li><code>--out plan.json</code> saves the plan with exact folder identities, a fingerprint of your settings and a one-hour expiry. The next step can then refuse a stale or edited plan.</li>
+  <li>New setting: "never touch" name patterns, added with <code>managed config add-never-touch</code>.</li>
+</ul>
+
+<h2>How it works</h2>
+<p>For each managed folder, Helm reads the folder note and settings, takes one snapshot of running programs, and walks the expired candidates once without following links. During that walk it counts bytes, looks for links, other drives and Git repositories, and notes the newest change. Git state comes from the installed Git. The verdict is a pure decision over those facts, so it is tested with fake folders, fake processes and a fake clock.</p>
+<pre class="mermaid">
+flowchart TD
+  A[Managed folder] --> B{Valid folder note bound to this location?}
+  B -- no --> R[Report only]
+  B -- yes --> C{Pinned, cache, or not expired?}
+  C -- yes --> K[Keep]
+  C -- no --> D[Walk once + process snapshot + Git state]
+  D --> E{Any check failed or could not run?}
+  E -- yes --> K
+  E -- no --> Q[Set aside in the next step]
+</pre>
+
+<h2>What changes for you</h2>
+<ul>
+  <li>New commands: <code>helm-cli managed plan [--out FILE] [--json] [--root ID]</code>, plus <code>managed config add-never-touch</code> and <code>remove-never-touch</code>.</li>
+  <li>Nothing on disk changes. You can run the plan at any time to see what a cleanup would do.</li>
+</ul>
+
+<h2>Risks and open questions</h2>
+<ul>
+  <li>Windows does not expose another program's working folder directly. Helm reads it from the program's memory, and programs it may not inspect (other users, elevated) are skipped. The in-use check is then marked "best effort" with the number skipped. On Windows, the rename in the next step is the final proof that nothing is open.</li>
+  <li>On Linux and macOS, open files cannot be proven. The plan marks that check "best effort" and keeps folders changed in the last 15 minutes.</li>
+  <li>Folders containing pnpm-style links or junctions (for example <code>node_modules</code>) always stay. This is the safe choice. If it keeps too much, we can revisit it in the quarantine step, where a rename does not follow links.</li>
+  <li>Very large folders (more than 200,000 entries or 1 TiB) stay, with a "too large to check fully" reason.</li>
+</ul>
+
+<h2>Out of scope</h2>
+<ul>
+  <li>Moving, setting aside, restoring or deleting anything (step 4, quarantine).</li>
+  <li>The desktop and terminal views (step 5) and scheduled runs (step 6).</li>
+  <li>Removing Git worktrees: Helm never does this.</li>
+</ul>
+
+<h2>Work overview</h2>
+<table>
+  <tr><th>Group</th><th>What</th><th>Tasks</th></tr>
+  <tr><td>1. Planner</td><td>Verdict rules on fake folders and the plan file</td><td>2</td></tr>
+  <tr><td>2. Probes</td><td>Running programs per OS, link and drive checks, Git state, honest "could not run" reasons</td><td>4</td></tr>
+  <tr><td>3. API and CLI</td><td>The plan command, the saved plan and the API shapes</td><td>1</td></tr>
+  <tr><td>4. Product loop</td><td>End to end through <code>helm-cli</code> on real folders, a real child process, a junction and a dirty repository; nothing changes on disk</td><td>1</td></tr>
+</table>
+
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<script>mermaid.initialize({ startOnLoad: true });</script>
+</body>
+</html>

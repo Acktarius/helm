@@ -447,7 +447,11 @@ fn cooperating_processes_reload_under_the_same_os_lock() {
     let mut processes: Vec<_> = (0..4)
         .map(|number| {
             Command::new(&executable)
-                .args(["--exact", "favorites_store_child_writer", "--nocapture"])
+                .args([
+                    "--exact",
+                    "favorites_store::favorites_store_child_writer",
+                    "--nocapture",
+                ])
                 .env("HELM_TEST_FAVORITE_STORE", store.path())
                 .env("HELM_TEST_FAVORITE_WRITER", number.to_string())
                 .stdout(std::process::Stdio::null())

@@ -209,7 +209,9 @@ impl Workspace {
             .is_some();
         if fed {
             if let Some(view) = self.fed_view_of(tab) {
-                return Ok(view.window(offset, len));
+                let window = view.window(offset, len);
+                self.git_changes.markers.forget_tab(tab);
+                return Ok(window);
             }
             if let Some(found) = self.find_tab_mut(tab) {
                 found.file_mut()?.exit_find_view();
@@ -225,11 +227,27 @@ impl Workspace {
             .filter(|pending| pending.tab == tab)
             .map(|pending| (pending.epoch, &pending.entries));
         let found = self.find_tab(tab).ok_or(CoreError::UnknownTab(tab.get()))?;
-        let (mut window, _ids) = found.file()?.query_window_with_ids(offset, len, pending);
+        let file = found.file()?;
+        let (mut window, ids) = file.query_window_with_ids(offset, len, pending);
         if self.usage.is_some() {
-            let folder = found.file()?.path().clone();
-            if let Some(usage) = self.usage_window_for(&folder, &window.rows) {
+            if let Some(usage) = self.usage_window_for(file.path(), &window.rows) {
                 window.usage = Some(Box::new(usage));
+            }
+        }
+        if self.git_changes.enabled {
+            let directory = self
+                .mounts
+                .resolve(file.path())
+                .ok()
+                .and_then(|(provider, relative)| provider.to_os_path(&relative).ok());
+            if let Some(directory) = directory {
+                let names = file.session().window_native_names(window.generation, &ids);
+                window.git = self
+                    .git_changes
+                    .markers
+                    .window(tab, directory, &window.rows, &names);
+            } else {
+                self.git_changes.markers.forget_tab(tab);
             }
         }
         Ok(window)

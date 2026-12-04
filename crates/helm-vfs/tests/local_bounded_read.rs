@@ -326,7 +326,7 @@ fn project_places_bounded_read_special_files_cannot_strand_the_test_process() {
     let mut child = std::process::Command::new(std::env::current_exe().expect("test executable"))
         .args([
             "--exact",
-            "project_places_bounded_read_special_files_cannot_strand_the_test_process",
+            "local_bounded_read::project_places_bounded_read_special_files_cannot_strand_the_test_process",
             "--nocapture",
         ])
         .env(CHILD_ROOT, root.path())

@@ -2009,14 +2009,31 @@ mod tests {
 
         let joiner = Arc::clone(&conn);
         let handle_b = thread::spawn(move || joiner.reconnect_with_backoff());
-        // Give the joiner a moment to actually subscribe before stopping —
-        // deterministic enough: it only needs to reach the retry mutex,
-        // which is uncontended and fast; the assertions below hold either
-        // way (joins the live attempt or, in the worst case, a vanishingly
-        // unlikely already-settled one — which `stop_retry`'s own settled-
-        // outcome read would then report instead, catching the flake
-        // instead of silently passing).
-        thread::sleep(Duration::from_millis(20));
+        // Wait until the joiner has subscribed to THIS attempt before stopping.
+        // A fixed sleep was not enough on a loaded machine: a joiner that only
+        // started after Stop had settled and cleared the slot minted a fresh
+        // attempt of its own and failed it as Exhausted ("connect failed"),
+        // about one run in three on Windows. Only joiners subscribe to the
+        // outcome channel (the owner sends on it), so a receiver means joined.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let joined = conn
+                .retry
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .as_ref()
+                .is_some_and(|state| {
+                    state.attempt_id == attempt_id && state.outcome.receiver_count() > 0
+                });
+            if joined {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "joiner never subscribed to the live attempt"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
 
         let stopped = conn.stop_retry(attempt_id);
         assert_eq!(

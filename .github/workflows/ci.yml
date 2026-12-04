@@ -289,8 +289,8 @@ jobs:
       # see per-OS hostile/symlink coverage in the Actions UI without
       # scrolling the whole workspace test log.
       - name: Hostile filenames (real FS, listing)
-        run: cargo test -p helm-vfs --test hostile_local -- --nocapture
-
+        shell: bash
+        run: scripts/ci/test-module.sh helm-vfs hostile_local
       # Creating a hostile name is a different problem from listing one: it
       # may be uncreatable, may be silently normalised into a different name,
       # or may collide with an entry already there. This is the step that
@@ -298,13 +298,14 @@ jobs:
       # every fixture is creatable, so Linux alone would never exercise the
       # refusal branch at all.
       #
-      # `--test <name>` rather than a bare name filter, deliberately: `cargo
-      # test <filter>` exits 0 when the filter matches NOTHING, so a renamed
-      # test would leave this step green over an empty run. Naming the target
-      # makes a rename a hard cargo error instead.
+      # Each crate's tests are one `integration` binary with a module per
+      # file, so these steps select a module. `scripts/ci/test-module.sh`
+      # rather than a bare `cargo test <filter>`, deliberately: cargo exits 0
+      # when the filter matches NOTHING, so a renamed module would leave this
+      # step green over an empty run. The script fails when no test ran.
       - name: Hostile filenames (real FS, creation)
-        run: cargo test -p helm-vfs --test hostile_write_local -- --nocapture
-
+        shell: bash
+        run: scripts/ci/test-module.sh helm-vfs hostile_write_local
       # -- The write-side conformance suite, against BOTH providers, on all
       # three OSes. This is the step that earns the suite: a semantic FakeVfs
       # and LocalProvider implement differently produces an engine that passes
@@ -323,19 +324,19 @@ jobs:
       # count equals the registered case count. A provider that quietly
       # covered less would fail, not skip quietly.
       - name: Write conformance (FakeVfs + divergent providers)
-        run: cargo test -p helm-testkit --test conformance -- --nocapture
-
+        shell: bash
+        run: scripts/ci/test-module.sh helm-testkit conformance
       - name: Write conformance (LocalProvider, real FS)
-        run: cargo test -p helm-vfs --test conformance_local -- --nocapture
-
+        shell: bash
+        run: scripts/ci/test-module.sh helm-vfs conformance_local
       # Atomic publish against a real disk, checked by reading the directory
       # with `std::fs` underneath the VFS. LocalProvider hides its staging
       # files from `list`, which is what lets it satisfy "no temporary is
       # enumerable" — and which makes the conformance suite structurally
       # blind to a leaked one. This is the only vantage point that can see it.
       - name: Atomic publish (real FS)
-        run: cargo test -p helm-vfs --test local_write_atomicity -- --nocapture
-
+        shell: bash
+        run: scripts/ci/test-module.sh helm-vfs local_write_atomicity
       # Real symlinks: crates/helm-vfs/src/local.rs's `#[cfg(unix)]`
       # `symlink_*` tests, its `#[cfg(windows)]`
       # `windows_symlink_matrix_via_list_and_metadata`, and the
@@ -394,12 +395,12 @@ jobs:
       # engine logic, which is OS-independent), but it is not the full matrix
       # either.
       #
-      # `--test <name>`, as everywhere above: `cargo test <filter>` exits 0 when
-      # the filter matches nothing, so a renamed suite would leave this step
-      # green over an empty run.
+      # `scripts/ci/test-module.sh`, as everywhere above: `cargo test <filter>`
+      # exits 0 when the filter matches nothing, so a renamed suite would leave
+      # this step green over an empty run; the script fails when no test ran.
       - name: Operation fault matrix (FakeVfs + real FS, medium stays sound)
-        run: cargo test -p helm-ops --test fault_matrix -- --nocapture
-
+        shell: bash
+        run: scripts/ci/test-module.sh helm-ops fault_matrix
       # -- Kill the engine at every persisted checkpoint (ARCHITECTURE §8.1).
       #
       # The engine runs in a child process and the parent `SIGKILL`s it once it
@@ -416,18 +417,17 @@ jobs:
       # NOT run on Windows, and the `if:` is load-bearing rather than
       # decorative: `crates/helm-ops/tests/crash.rs` is `#![cfg(unix)]` in its
       # entirety, because `SIGKILL` has no portable equivalent. On Windows the
-      # target still compiles — to a binary containing no tests at all — and
-      # would report a green step that ran nothing. A step that cannot fail is
-      # worse than no step, so the platform where it cannot fail says so out
-      # loud instead. macOS is a second kernel's answer to the same question
+      # module compiles to nothing, so the step would run no tests (and
+      # `test-module.sh` would fail it). The platform where it cannot run says
+      # so out loud instead. macOS is a second kernel's answer to the same question
       # and does run it.
       - name: Crash and restart at every checkpoint (engine killed in a child)
         if: matrix.os != 'windows-latest'
-        run: cargo test -p helm-ops --test crash -- --nocapture
-
+        shell: bash
+        run: scripts/ci/test-module.sh helm-ops crash
       # -- The same guarantee one layer up, through the product entry point.
       #
-      # `--test crash` proves kill-at-checkpoint *inside* the engine. What it
+      # The `crash` module proves kill-at-checkpoint *inside* the engine. What it
       # cannot see is the wiring: whether the CLI's foreground wait, its journal
       # location, its `queue recover` subcommand and `LocalProvider` still agree
       # with one another when a real process dies mid-write. This spawns the
@@ -448,9 +448,9 @@ jobs:
       #
       # `--features dev-fixtures` spelled out even though it is helm-cli's
       # default: the whole test file is `#![cfg(feature = "dev-fixtures")]`, so
-      # a future change to the default feature set would turn this step into an
-      # empty green run rather than a compile error. Naming the feature makes
-      # its removal a hard failure here.
+      # a future change to the default feature set would empty the module.
+      # Naming the feature keeps it compiled here, and `test-module.sh` fails
+      # the step if the module ever runs no tests.
       #
       # Nothing further is needed for the three `abort()`s. On GitHub's runners
       # `/proc/sys/kernel/core_pattern` is a pipe (Apport), so the kernel hands
@@ -460,8 +460,8 @@ jobs:
       # reaches the checkout, and the working-tree check at the end of this job
       # would say so if it did.
       - name: Crash recovery through the real binary (helm-cli, real FS)
-        run: cargo test -p helm-cli --features dev-fixtures --test crash_recovery -- --nocapture
-
+        shell: bash
+        run: scripts/ci/test-module.sh helm-cli crash_recovery --features dev-fixtures
       # -- Archive parser fuzz smoke (ci-reliability / Phase 4).
       #
       # Replays the checked-in cargo-fuzz corpus under
@@ -478,11 +478,11 @@ jobs:
       # local / optional nightly use. Linux-only is enough — parsers are
       # OS-independent; tripling the step on the OS matrix only burns minutes.
       #
-      # `--test <name>` so a renamed suite cannot silently match nothing.
+      # `test-module.sh` so a renamed suite cannot silently match nothing.
       - name: Archive fuzz corpus replay (zip/tar/7z list)
         if: matrix.os == 'ubuntu-latest'
-        run: cargo test -p helm-vfs --test archive_fuzz_corpus -- --nocapture
-
+        shell: bash
+        run: scripts/ci/test-module.sh helm-vfs archive_fuzz_corpus
       # -- Criterion smoke gate: keeps crates/helm-core/benches/listing.rs
       # compiling and its bench functions runnable (Criterion's `--test` mode
       # runs one iteration of each and exits, no statistical sampling) so the

@@ -5,7 +5,7 @@
 use helm_api::{Query, QueryResult};
 use helm_vfs::VPath;
 
-mod support;
+use crate::support;
 
 #[test]
 fn seeded_hotlist_is_attached_to_the_workspace_query() {

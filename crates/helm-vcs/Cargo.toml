@@ -2,6 +2,7 @@
 name = "helm-vcs"
 version = "0.1.0"
 edition = "2021"
+autotests = false  # tests/*.rs are modules of tests/integration.rs (see AGENTS.md, "Tests")
 
 [lints]
 workspace = true
@@ -9,3 +10,7 @@ workspace = true
 [dependencies]
 helm-platform = { path = "../helm-platform" }
 quick-xml = { workspace = true }
+
+[[test]]
+name = "integration"
+path = "tests/integration.rs"

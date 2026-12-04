@@ -6,7 +6,7 @@ use std::time::Duration;
 use helm_vfs::sftp_fixture::{FixtureNode, FixtureServer, FIXTURE_PASS, FIXTURE_USER};
 use helm_vfs::VPath;
 
-mod support;
+use crate::support;
 
 #[test]
 fn tui_6_4_trust_context_real_shell_bootstrap_connects_with_pinned_path() {

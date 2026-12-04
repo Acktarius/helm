@@ -3,6 +3,7 @@ name = "helm-vfs"
 version = "0.1.0"
 edition = "2021"
 description = "Helm VFS: VfsProvider trait and providers"
+autotests = false  # tests/*.rs are modules of tests/integration.rs (see AGENTS.md, "Tests")
 
 [features]
 default = []
@@ -43,3 +44,7 @@ helm-testkit = { path = "../helm-testkit" }
 
 [lints]
 workspace = true
+
+[[test]]
+name = "integration"
+path = "tests/integration.rs"

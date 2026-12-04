@@ -167,7 +167,7 @@ does not add a separate native copy/view capability.
 
 | Command | What it does |
 | --- | --- |
-| `helm-cli ls [PATH]` | List a bounded window of rows. Defaults to `.` |
+| `helm-cli ls [PATH]` | List a bounded window of rows. Defaults to `.`. With `vcs.git = true` in Helm's settings, a local Git worktree adds a status header and tab-separated marker column after a bounded wait. |
 | `helm-cli sort [PATH] --key <name\|ext\|size\|mtime> [--desc]` | Re-sort and print |
 | `helm-cli filter <PATH> <PATTERN>` | Filter and print |
 | `helm-cli watch [PATH] [--take N]` | Print live `ListingUpdated` events as the directory changes |
@@ -610,6 +610,7 @@ executable path/name and is not shell-parsed,
 | `navigation.suggest_removable_folders` | `true` \| `false` | `false` | Offer suggestions for folders on removable volumes. Read from memory on each visit |
 | `navigation.suggestion_exclusions` | JSON array of patterns, at most 64, each at most 512 UTF-8 bytes | `[]` | Skip and purge matching learned folders and their descendants. `helm-cli settings set` takes the list as a JSON array, for example `["/secret/**","**/tmp"]`; see [pattern syntax](user-guide.md#suggested-folders) |
 | `vcs.git` | `true` \| `false` | `false` | Allow Helm to run Git for [Git Changes](#git-changes). `true` is refused with `Git is unavailable` when no `git` executable is on `PATH`; `false` always succeeds and discards in-flight scans |
+| `vcs.git_dim_ignored` | `true` \| `false` | `false` | Use a muted text colour for files Git ignores. Turn on `vcs.git` before changing this setting |
 | `vcs.svn` | `true` \| `false` | `false` | Allow Helm to run SVN for [SVN Changes](#svn-changes). Enabling requires `svn` on `PATH`. Disabling cancels in-flight scans and server checks and discards their results |
 
 ```bash
@@ -854,7 +855,18 @@ a new keep period and discards fields from the old note. A note that is a link
 must be moved aside before adoption.
 `managed pin PATH` keeps a folder protected and `managed unpin PATH` releases
 the user pin. A `.keep` file and a producer pin are shown separately in the
-report. This feature reports folder lifetimes and leaves cleanup to the user.
+report.
+
+Use `managed plan` to preview cleanup. It shows which folders Helm could set
+aside, which it would keep, and which it can only report on. Each folder comes
+with reasons. Pass `--root ID` to check one managed location, or omit it to
+check all active locations. `--out FILE` saves a plan outside the managed
+folders. The plan expires after an hour. `--json` prints the plan as JSON.
+The preview leaves your managed folders untouched.
+
+```powershell
+helm-cli managed plan --root scratch --out .\cleanup-plan.json --json
+```
 
 All commands accept `--config-dir PATH` and `--json`. Settings changes, folder
 creation, adoption and pins accept `--dry-run`. The two settings files are
@@ -1360,7 +1372,7 @@ targets, missing creation/refusal, alias destinations, remote no-connect picks
 and older-reader refusal:
 
 ```powershell
-cargo test -p helm-cli --features dev-fixtures --test dynamic_product_loop --jobs 2 -- --test-threads=2
+cargo test -p helm-cli --features dev-fixtures --test integration dynamic_product_loop:: --jobs 2 -- --test-threads=2
 ```
 
 Historical Linux evidence does not verify the final Windows source on Linux;
@@ -4232,6 +4244,23 @@ switch appears when Git is on `PATH`; otherwise its card reads **Not installed**
 and says to install Git and restart Helm. It starts off. While on, the card names
 where the view opens.
 
+### Git markers in panes
+
+With Git integration enabled, local worktree panes show markers beside file
+and folder names. The first letter is the staged status and the second is the
+unstaged status. For example, ` M` is unstaged and `MM` has both kinds of
+changes. `??` means untracked, `!!` means ignored, `*` marks a conflict, and
+`+N` counts changed descendants. See the [full legend](user-guide.md#version-control).
+
+The pane lists files while Git scans in the background. The header shows the
+branch or detached commit, ahead and behind counts when known, and the scan
+state. Refresh the pane to rescan. A stale header means the previous scan's
+markers are still visible after a refresh failed.
+
+Run `helm-cli ls PATH` for the same markers in a bounded listing. It waits
+briefly for Git and can return a pending header. Enable **Dim ignored files**
+under **Settings → Version control** to mute ignored entries.
+
 ### For agents: enable and read Git Changes
 
 Every surface writes the same `[vcs] git` key through the same guarded command
@@ -4241,7 +4270,9 @@ Every surface writes the same `[vcs] git` key through the same guarded command
 | --- | --- |
 | Check the current value | `helm-cli settings` → `vcs.git=true\|false` |
 | Enable or disable | `helm-cli settings set vcs.git true` (refused with `Git is unavailable` when Git is missing) |
-| Check installed and enabled together | workspace directive `query-api "GitSettings"` → `{"installed":…,"enabled":…}` |
+| Dim ignored entries | `helm-cli settings set vcs.git_dim_ignored true` after enabling Git |
+| Check Git availability and preferences | workspace directive `query-api "GitSettings"` → `{"installed":…,"enabled":…,"dim_ignored":…}` |
+| Wait for pane markers | After a `ListWindow` query, use `wait-git-markers TAB GENERATION` in the workspace script. It waits up to 30 seconds for a newer `GitMarkersChanged` event on that tab and prints an `event: ` record. Use generation 0 for the first wait, then query the window again |
 | Drive the desktop switch over CDP | `[data-setting-id="vcs.git"]` card (`[data-testid="vcs-git-card"]`); the switch is `[data-testid="vcs-git"]`, the missing-Git chip `[data-testid="vcs-git-missing"]`, a failed write `[data-testid="vcs-git-error"]`. The sidebar item is `[data-testid="settings-section-tab-vcs"]` |
 
 Do not hand-edit `settings.toml` while Helm runs; the command path holds the

@@ -6,7 +6,7 @@ use std::str::FromStr;
 use helm_core::Chord;
 use tempfile::TempDir;
 
-mod support;
+use crate::support;
 
 fn workspace_fixture() -> TempDir {
     let dir = tempfile::tempdir().expect("tempdir");

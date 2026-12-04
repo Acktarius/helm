@@ -21,7 +21,7 @@ import { closeShellDialog } from "./dialog";
 import { GeneralSection } from "./GeneralSection";
 import { KeymapSection } from "./KeymapSection";
 import { ToolsSection } from "./ToolsSection";
-import { VcsSection } from "./VcsSection";
+import { VcsSection, type VcsSectionProps } from "./VcsSection";
 import {
   clampSettingsIndex,
   defaultSettingsIndex,
@@ -47,8 +47,9 @@ const SECTION_ICONS: Record<SettingsSectionId, PhosphorIconName> = {
 };
 
 export interface SettingsOverlayProps {
-  gitSettings?: { installed: boolean; enabled: boolean };
+  gitSettings?: VcsSectionProps["git"];
   onGitSettingChange?: (enabled: boolean) => Promise<void>;
+  onGitDimIgnoredSettingChange?: (enabled: boolean) => Promise<void>;
   svnSettings?: { installed: boolean; enabled: boolean };
   onSvnSettingChange?: (enabled: boolean) => Promise<void>;
   /** Dialog closed (Esc or the Done button) — parent clears its open signal. */
@@ -372,6 +373,7 @@ export function SettingsOverlay(props: SettingsOverlayProps) {
               <VcsSection
                 git={props.gitSettings}
                 onGitChange={props.onGitSettingChange}
+                onGitDimIgnoredChange={props.onGitDimIgnoredSettingChange}
                 svn={props.svnSettings}
                 onSvnChange={props.onSvnSettingChange}
                 trackWrite={(write) => saveTracker.track(write)}

@@ -80,6 +80,7 @@ const CONTRACT_CONTROLS: readonly {
   },
   { id: "general.confirm-trash", section: "general", label: "Ask before sending to the trash" },
   { id: "vcs.git", section: "vcs", label: "Git integration" },
+  { id: "vcs.git-dim-ignored", section: "vcs", label: "Dim ignored files" },
   { id: "vcs.svn", section: "vcs", label: "SVN integration" },
   { id: "general.fn-bar-hidden", section: "general", label: "Hide the bottom function-key bar" },
   { id: "general.sort-key", section: "general", label: "Sort by" },

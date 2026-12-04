@@ -1,0 +1,12 @@
+{
+  "change": "git-status-badges",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "Git markers through helm-cli workspace against a real temp repo: window returns while git status is held (pending, no markers), markers and folder rollup after GitMarkersChanged, external git add + refresh moves the marker, failed refresh keeps stale markers, Git disabled and a ZIP archive pane start no Git process (logging git wrapper)",
+      "cmd": "cargo test -p helm-cli --test git_status_badges --jobs 2 -- --test-threads=2",
+      "expect": "workspace_git_badges_arrive_after_listing_and_follow_git_refresh \\.\\.\\. ok",
+      "timeoutMs": 1800000
+    }
+  ]
+}

@@ -44,7 +44,7 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
-mod parallel_support;
+use crate::parallel_support;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -437,7 +437,12 @@ impl Drop for ChildGuard {
 
 fn spawn_child(root: &Path, allowed: &[String]) -> ChildGuard {
     let child = Command::new(std::env::current_exe().expect("test binary"))
-        .args(["--exact", "crash_batch_child", "--ignored", "--nocapture"])
+        .args([
+            "--exact",
+            "crash_batch::crash_batch_child",
+            "--ignored",
+            "--nocapture",
+        ])
         .env(ROLE, root)
         .env(ALLOW, allowed.join("|"))
         .stdout(Stdio::null())

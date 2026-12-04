@@ -3,6 +3,7 @@ name = "helm-desktop"
 version = "2.4.0"
 edition = "2021"
 description = "Helm desktop shell: a Tauri window over the headless core"
+autotests = false  # tests/*.rs are modules of tests/integration.rs (see AGENTS.md, "Tests")
 
 [[bin]]
 name = "helm-desktop"
@@ -67,3 +68,12 @@ tauri = { version = "2", features = ["test"] }
 
 [lints]
 workspace = true
+
+[[test]]
+name = "integration"
+path = "tests/integration.rs"
+
+# Own process: this test changes process-wide environment variables.
+[[test]]
+name = "queue_dir"
+path = "tests/queue_dir.rs"

@@ -19,7 +19,7 @@ use helm_api::{ChordResolution, Command, JobState, Query, QueryResult};
 use helm_desktop::ShellState;
 use tempfile::TempDir;
 
-mod support;
+use crate::support;
 
 fn shell_with_queue() -> (support::IsolatedShell, TempDir, TempDir) {
     let dir = tempfile::tempdir().expect("tempdir");

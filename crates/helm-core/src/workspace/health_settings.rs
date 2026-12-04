@@ -19,6 +19,10 @@ impl crate::SettingsStore {
                 Workspace::validate_git_enabled(enabled)?;
                 after.vcs.git = enabled;
             }
+            Command::SetGitDimIgnored { enabled } => {
+                Workspace::validate_git_dim_ignored(after.vcs.git)?;
+                after.vcs.git_dim_ignored = enabled;
+            }
             Command::SetSvnEnabled { enabled } => {
                 Workspace::validate_svn_enabled(enabled)?;
                 after.vcs.svn = enabled;

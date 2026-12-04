@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crossterm::cursor::Show;
-use crossterm::event::{self, Event, KeyEventKind};
+use crossterm::event::{self, DisableFocusChange, EnableFocusChange, Event, KeyEventKind};
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
 };
@@ -52,7 +52,9 @@ fn main() {
 fn run_tui(state: ShellState) -> io::Result<()> {
     enable_raw_mode()?;
     let result = (|| {
-        stdout().execute(EnterAlternateScreen)?;
+        stdout()
+            .execute(EnterAlternateScreen)?
+            .execute(EnableFocusChange)?;
         let mut terminal = setup_terminal()?;
         let attached = Arc::new(AttachedTerminal::default());
         state.with_workspace_mut(|workspace, _| workspace.set_terminal_launcher(attached.clone()));
@@ -60,12 +62,13 @@ fn run_tui(state: ShellState) -> io::Result<()> {
         run_loop(&mut terminal, App::new(state), events, &attached)
     })();
 
+    let focus = stdout().execute(DisableFocusChange).map(|_| ());
     let raw = disable_raw_mode();
     let screen = stdout()
         .execute(LeaveAlternateScreen)
         .and_then(|output| output.execute(Show))
         .map(|_| ());
-    result.and(raw).and(screen)
+    result.and(focus).and(raw).and(screen)
 }
 
 fn setup_terminal() -> io::Result<TuiTerminal> {
@@ -104,6 +107,7 @@ fn run_loop(
                     }
                 }
                 Event::Resize(width, height) => app.handle_resize(width, height),
+                Event::FocusGained => app.handle_focus_gained(),
                 _ => {}
             }
         }

@@ -3,6 +3,7 @@ name = "helm-api"
 version = "0.2.0"
 edition = "2021"
 description = "Helm frontend API types: commands, queries, events"
+autotests = false  # tests/*.rs are modules of tests/integration.rs (see AGENTS.md, "Tests")
 
 [dependencies]
 serde = { workspace = true }
@@ -22,3 +23,7 @@ insta = { workspace = true }
 # `allow-*-in-tests` still exempts `#[cfg(test)]` code.
 [lints]
 workspace = true
+
+[[test]]
+name = "integration"
+path = "tests/integration.rs"

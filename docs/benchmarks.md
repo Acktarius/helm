@@ -217,15 +217,36 @@ Rules that produced the numbers above, and that a re-calibration should follow:
 
 ## CI enforcement
 
-`helm-cli bench --check` is the gate. It runs the same three measurements and
-exits non-zero naming any metric that exceeds its budget × `HELM_BENCH_MULTIPLIER`.
+`helm-cli bench --check` is the gate. It runs the three measurements above plus
+two listing measurements with Git enabled. It reports the fastest of three
+samples for each metric and exits non-zero if any exceeds its budget ×
+`HELM_BENCH_MULTIPLIER`.
+
+With Git on `PATH`, run `cargo run --release -p helm-cli -- bench --check`.
+The Git measurements reuse the warm 100,000-file fixture in a temporary Git
+worktree with one staged-and-modified file and two untracked files. Git ignores
+the other files, which still count toward the listing. Each sample opens a
+fresh workspace and times navigation to the first content window
+(`git-first-window`) and to completed enumeration (`git-enumerate`). Both use
+the existing **150 ms** enumeration budget. Git setup and any scan time after
+the listing completes are outside the measurements.
+
+On 2026-12-04, a Windows 10 VMware guest (8 vCPUs on a Xeon E5-2680 v4,
+24 GiB RAM, NTFS on C:, rustc 1.95.0) reported the following release results
+for 100,000 files. The gate used `HELM_BENCH_MULTIPLIER=3`.
+
+| Metric | Fastest of three | Scaled budget |
+|---|---:|---:|
+| `enumerate` | 293.091 ms | 450 ms |
+| `git-first-window` | 107.267 ms | 450 ms |
+| `git-enumerate` | 404.940 ms | 450 ms |
 
 `HELM_BENCH_MULTIPLIER` exists because GitHub-hosted runners are shared,
 virtualised, and noisier than any developer machine; enforcing strict budgets
 there would produce a flaky red build, which trains people to ignore the
 benchmark — the failure mode a budget gate exists to prevent. The multiplier is
-**3** on CI. Strict (multiplier 1) numbers are the ones in this file, verified on
-the reference hardware above.
+**3** on CI. The original Phase 1 calibration above used multiplier 1 on the
+Linux reference machine.
 
 A regression that stays under 3× the budget will therefore pass CI and has to be
 caught here, by re-calibrating. That is the deliberate trade: CI catches

@@ -3,6 +3,7 @@ name = "helm-ops"
 version = "0.1.0"
 edition = "2021"
 description = "Helm operation engine (queue, progress, conflicts)"
+autotests = false  # tests/*.rs are modules of tests/integration.rs (see AGENTS.md, "Tests")
 
 [features]
 # Deterministic worker-boundary gates for downstream tests; absent in normal builds.
@@ -24,3 +25,7 @@ tempfile = "3"
 
 [lints]
 workspace = true
+
+[[test]]
+name = "integration"
+path = "tests/integration.rs"

@@ -651,7 +651,7 @@ fn combined_dotted_keys_and_inline_nesting_are_rejected_before_recursive_parse()
     let output = Command::new(std::env::current_exe().expect("test executable"))
         .args([
             "--exact",
-            "combined_dotted_keys_and_inline_nesting_are_rejected_before_recursive_parse",
+            "project_places_parser::combined_dotted_keys_and_inline_nesting_are_rejected_before_recursive_parse",
             "--test-threads=1",
         ])
         .env("HELM_PLACES_NESTING_CHILD", "1")

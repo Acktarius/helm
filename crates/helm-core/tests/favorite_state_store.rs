@@ -165,7 +165,7 @@ fn custom_environment_sibling_is_resolved_in_an_isolated_process() {
     let status = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "custom_environment_sibling_is_resolved_in_an_isolated_process",
+            "favorite_state_store::custom_environment_sibling_is_resolved_in_an_isolated_process",
             "--test-threads=1",
         ])
         .env("HELM_HOTLIST_FILE", dir.path().join("custom.toml"))
@@ -482,7 +482,7 @@ fn state_lock_is_process_independent_and_never_unlinked() {
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "state_lock_is_process_independent_and_never_unlinked",
+            "favorite_state_store::state_lock_is_process_independent_and_never_unlinked",
             "--nocapture",
             "--test-threads=1",
         ])
@@ -1259,7 +1259,7 @@ fn recovery_lock_timeout_preserves_both_sources_and_never_captures_identity() {
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "recovery_lock_timeout_preserves_both_sources_and_never_captures_identity",
+            "favorite_state_store::recovery_lock_timeout_preserves_both_sources_and_never_captures_identity",
             "--nocapture",
             "--test-threads=1",
         ])

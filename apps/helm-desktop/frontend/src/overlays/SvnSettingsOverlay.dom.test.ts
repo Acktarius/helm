@@ -23,7 +23,7 @@ function mount(svnInstalled: boolean) {
   const saveGit = vi.fn(async (enabled: boolean) => { setGit(enabled); });
   const saveSvn = vi.fn(async (enabled: boolean) => { setSvn(enabled); });
   dispose = render(() => createComponent(SettingsOverlay, {
-    initialSection: "general",
+    initialSection: "vcs",
     get gitSettings() { return { installed: true, enabled: git() }; },
     get svnSettings() { return { installed: svnInstalled, enabled: svn() }; },
     onGitSettingChange: saveGit,
@@ -35,9 +35,7 @@ function mount(svnInstalled: boolean) {
 }
 
 function checkbox(vcs: string) {
-  return [...document.querySelectorAll("label")]
-    .find(label => label.textContent?.trim() === `Enable ${vcs} integration`)
-    ?.querySelector<HTMLInputElement>('input[type="checkbox"]');
+  return document.querySelector<HTMLInputElement>(`input[type="checkbox"][data-testid="vcs-${vcs.toLowerCase()}"]`) ?? undefined;
 }
 
 it("shows the SVN option only when its client is installed", () => {

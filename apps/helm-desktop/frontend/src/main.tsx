@@ -497,6 +497,7 @@ function Pane(props: {
   pane: PaneSnapshot;
   active: boolean;
   revisionOf: (tab: number) => number;
+  gitDimIgnored: boolean;
   capacityRevision: number;
   capacityPending: boolean;
   /** Drive-menu button in the pane chrome — opens this pane's locations dropdown. */
@@ -812,6 +813,7 @@ function Pane(props: {
                 incoming={props.incomingFor(fileTab().path)}
                 chromeIdentity={paneChromeIdentity(fileTab(), props.revisionOf(fileTab().tab))}
                 revision={props.revisionOf(fileTab().tab)}
+                gitDimIgnored={props.gitDimIgnored}
                 capacityRevision={props.capacityRevision}
                 capacityPending={props.capacityPending}
                 side={props.pane.side}
@@ -1199,6 +1201,12 @@ function App(props: AppProps) {
     const listener = onCmdlineRunUpdated(dockRuns.onRunUpdated);
     void listener.then(() => dockRuns.refresh()).catch(error => dock.setMessage(errorText(error)));
     onCleanup(() => { void listener.then(unlisten => unlisten()).catch(() => undefined); });
+  });
+
+  onMount(() => {
+    const refreshGit = () => { void coreCommands.dispatch("AppFocused").catch(() => undefined); };
+    window.addEventListener("focus", refreshGit);
+    onCleanup(() => window.removeEventListener("focus", refreshGit));
   });
 
   async function activateDockEntry(id: string) {
@@ -5892,6 +5900,9 @@ function App(props: AppProps) {
       // The pane/tab structure can change too (a tab's `total` moves as a
       // directory grows), so the snapshot is re-read alongside.
       requestListingWorkspaceRefresh();
+    }, (tab) => {
+      recordEvent();
+      setStale(tab, (n) => n + 1);
     });
 
     // JobUpdated re-queries queue state; only an authoritative terminal result
@@ -6064,6 +6075,7 @@ function App(props: AppProps) {
                   pane={ws().left}
                   active={ws().left.side === ws().active_side}
                   revisionOf={(tab) => revisions[tab] ?? 0}
+                  gitDimIgnored={gitSettings()?.enabled === true && gitSettings()?.dim_ignored === true}
                   capacityRevision={paneCapacityRevision()}
                   capacityPending={paneCapacityPending()}
                   onDriveMenu={() => void driveMenuFor("left")}
@@ -6123,6 +6135,7 @@ function App(props: AppProps) {
                   pane={ws().right}
                   active={ws().right.side === ws().active_side}
                   revisionOf={(tab) => revisions[tab] ?? 0}
+                  gitDimIgnored={gitSettings()?.enabled === true && gitSettings()?.dim_ignored === true}
                   capacityRevision={paneCapacityRevision()}
                   capacityPending={paneCapacityPending()}
                   onDriveMenu={() => void driveMenuFor("right")}
@@ -6450,6 +6463,15 @@ function App(props: AppProps) {
           gitSettings={gitSettings()}
           onGitSettingChange={async (enabled) => {
             await coreCommands.dispatch({ SetGitEnabled: { enabled } });
+            await refetchGitSettings();
+            const ws = workspace();
+            if (ws) {
+              setStale(ws.left.active_tab, (n) => n + 1);
+              setStale(ws.right.active_tab, (n) => n + 1);
+            }
+          }}
+          onGitDimIgnoredSettingChange={async (enabled) => {
+            await coreCommands.dispatch({ SetGitDimIgnored: { enabled } });
             await refetchGitSettings();
           }}
           svnSettings={svnSettings()}

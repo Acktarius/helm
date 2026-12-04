@@ -1918,7 +1918,7 @@ fn root_mutation_lock_is_released_when_the_holder_process_exits() {
     .expect("seed public file");
     let mut child = Command::new(std::env::current_exe().expect("current test executable"))
         .arg("--exact")
-        .arg("root_mutation_lock_is_released_when_the_holder_process_exits")
+        .arg("local_undo::root_mutation_lock_is_released_when_the_holder_process_exits")
         .arg("--nocapture")
         .env(CHILD_ENV, dir.path())
         .stdin(Stdio::piped())

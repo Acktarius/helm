@@ -2443,6 +2443,25 @@ img.row__icon {
   text-overflow: ellipsis;
 }
 
+.panel__git-status {
+  flex: none;
+  padding-inline: var(--space-3);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row__git-marker {
+  flex: 0 0 auto;
+  max-inline-size: 4rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+  font-variant-numeric: tabular-nums;
+}
+
 /* A fed pane's row (workspace-find-redesign 4.3): the hit's file name
    instead of the core row's full path cut off from the right; its folder is
    in the Location column (UX-10). The name truncates in the middle and keeps
@@ -2704,6 +2723,10 @@ img.row__icon {
 .row--parent .row__icon { color: var(--text-secondary); }
 .row--file .row__name { color: var(--entry-file); }
 .row--symlink .row__name { color: var(--entry-symlink); }
+
+.row--git-ignored .row__name {
+  color: var(--text-secondary);
+}
 .row--symlink .row__icon { color: var(--entry-symlink); }
 .row--hidden { opacity: 0.6; }
 
@@ -9037,6 +9060,56 @@ img.row__icon {
 
 .vcs-card--on .vcs-card__head {
   background: color-mix(in oklab, var(--action) 5%, var(--surface-base));
+}
+
+.vcs-card__setting {
+  border-top: 0.0625rem solid var(--border-subtle);
+  padding: var(--space-3);
+}
+
+.vcs-card__setting:focus-visible {
+  outline: 0.125rem solid var(--accent);
+  outline-offset: -0.125rem;
+}
+
+.vcs-card__setting-head,
+.vcs-card__preview li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.vcs-card__preview {
+  list-style: none;
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunken);
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+}
+
+.vcs-card__preview li {
+  padding: var(--space-1) var(--space-2);
+}
+
+.vcs-card__preview li + li {
+  border-top: 0.0625rem solid var(--border-subtle);
+}
+
+.vcs-card__preview-status {
+  color: var(--text-secondary);
+}
+
+.vcs-card__preview-name--ignored {
+  color: var(--text-secondary);
+}
+
+.vcs-card__setting-error {
+  margin: var(--space-2) 0 0;
+  color: var(--status-error, var(--text-primary));
+  font-size: var(--text-xs);
 }
 
 .vcs-card__where,
