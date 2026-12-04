@@ -21,3 +21,7 @@ Users want expired folders cleaned up, but deleting the wrong folder (one a proc
 - `helm-platform`: process, open-file and link probes per OS behind traits, faked in `helm-testkit`.
 - `helm-vcs`: worktree state (dirty, unmerged, unpushed, unreachable detached HEAD) through the installed Git.
 - `helm-api` additive plan query (snapshot update); `helm-cli managed plan`.
+
+## Decision record
+
+[ADR-0168](../../../../docs/adr/0168-cleanup-plans-fail-closed-and-probe-git-as-untrusted.md): cleanup plans fail closed and probe Git as untrusted.
