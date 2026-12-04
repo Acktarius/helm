@@ -325,14 +325,21 @@ proptest! {
     #![proptest_config(ProptestConfig { cases: 48, failure_persistence: None, ..ProptestConfig::default() })]
     #[test]
     fn find_index_worker_matches_walk(
-        files in prop::collection::vec(("[a-c]{1,5}", 0usize..4, 1u64..100), 0..18),
-        pattern in prop::sample::select(vec!["*.txt", "a?*", "b;*.rs", "b.txt", "?; a*.txt"]),
+        files in prop::collection::vec(("[a-cA-C*?]{1,5}", 0usize..4, 1u64..100), 0..18),
+        pattern in prop_oneof![
+            prop::sample::select(vec!["*.txt", "a?*", "b;*.rs", "b.txt", "?; a*.txt", "Ba?.txt; a*B.txt"])
+                .prop_map(str::to_owned),
+            "[a-cA-C][*?]\\.txt; [a-cA-C][*?]\\.txt",
+        ],
         mode in prop::sample::select(vec!["text", "wildcard", "exact"]),
+        match_case in any::<bool>(),
         hidden in any::<bool>(),
         depth in 0u32..4,
         min_size in 1u64..45,
     ) {
-        let vfs = files.into_iter().fold(FakeVfs::builder().dir("/").dir("/keep/nested").dir("/skip").hidden_dir("/hidden"),
+        let vfs = files.into_iter().fold(
+            FakeVfs::builder().dir("/").dir("/keep/nested").dir("/skip").hidden_dir("/hidden")
+                .file("/A.txt", min_size).file("/Ba?.txt", min_size).file("/a*B.txt", min_size),
             |builder, (name, folder, size)| {
                 let folder = ["", "/keep/nested", "/skip", "/hidden"][folder];
                 builder.file(&format!("{folder}/{name}.txt"), size)
@@ -342,7 +349,7 @@ proptest! {
         ws.set_name_index(Arc::new(backend));
         let registry = build_registry().unwrap();
         let mut args = json!({
-            "name":pattern, "name_mode":mode, "max_depth":depth, "size_min":min_size,
+            "name":pattern, "name_mode":mode, "name_match_case":match_case, "max_depth":depth, "size_min":min_size,
             "exclude_folders":["skip"], "hidden":if hidden { "exclude" } else { "include" },
             "index":"off"
         });

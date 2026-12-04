@@ -13,8 +13,8 @@ use helm_api::{
     FindRoot, FindSource, RemoteRouteIdentity,
 };
 use helm_platform::name_index::{
-    translate, Availability, BackendId, CoverageReason, Freshness, IndexProbe, NameIndex, NameMode,
-    RootCoverage, UnavailableReason, PROBE_TIMEOUT,
+    translate, Availability, BackendId, BackendQuery, CoverageReason, Freshness, IndexProbe,
+    NameIndex, NameMode, RootCoverage, UnavailableReason, PROBE_TIMEOUT,
 };
 use helm_vfs::{ProviderKind, VPath};
 
@@ -30,6 +30,13 @@ const PROBE_CACHE_TTL: Duration = Duration::from_secs(30);
 pub(super) struct FindIndex {
     backend: Option<Arc<dyn NameIndex>>,
     cached_probe: Option<(Instant, IndexProbe)>,
+}
+
+struct IndexAdmission {
+    backend: Arc<dyn NameIndex>,
+    deadline: Instant,
+    queries: Vec<BackendQuery>,
+    source: FindSource,
 }
 
 impl Workspace {
@@ -69,11 +76,51 @@ impl Workspace {
                 .map(|_| RootChoice::Walk(Reason::SettingOff))
                 .collect());
         }
-        let probe = self.probe_index();
+        let eligible = index_name_mode(criteria).and_then(|name_mode| {
+            let backend = self.find_index.backend.as_ref().ok_or(Reason::NoBackend)?;
+            Ok((backend, name_mode))
+        });
+        let native_roots: Vec<_> = roots
+            .iter()
+            .map(|(root, _)| {
+                eligible?;
+                self.local_index_path(root).ok_or(Reason::RootNotLocal)
+            })
+            .collect();
+        // Require must refuse on the first root before trying the next one.
+        // Auto can probe on behalf of any local root.
+        let probe_roots = if mode == FindIndexMode::Require {
+            1
+        } else {
+            native_roots.len()
+        };
+        let admission = eligible.and_then(|(backend, name_mode)| {
+            if native_roots
+                .iter()
+                .take(probe_roots)
+                .any(|root| root.is_ok())
+            {
+                IndexAdmission::probe(backend, &criteria.name, name_mode)
+            } else {
+                Err(Reason::RootNotLocal)
+            }
+        });
         roots
             .iter()
-            .map(
-                |(root, remote)| match self.index_eligibility(root, &probe, criteria, mode) {
+            .zip(native_roots)
+            .map(|((root, remote), native)| {
+                let plan = if matches!(admission, Err(Reason::CriteriaNotSupported)) {
+                    // A translation refusal applies to the whole query.
+                    Err(Reason::CriteriaNotSupported)
+                } else {
+                    native.and_then(|native| {
+                        admission
+                            .as_ref()
+                            .map_err(|&reason| reason)?
+                            .plan_root(native, mode)
+                    })
+                };
+                match plan {
                     Ok(plan) => Ok(RootChoice::Index(plan)),
                     Err(reason) if mode == FindIndexMode::Require => {
                         Err(CoreError::FindIndexUnavailable {
@@ -82,75 +129,13 @@ impl Workspace {
                                 remote: remote.clone(),
                             }),
                             reason,
-                            detail: format!("{reason:?}"),
+                            detail: admission_detail(reason).into(),
                         })
                     }
                     Err(reason) => Ok(RootChoice::Walk(reason)),
-                },
-            )
+                }
+            })
             .collect()
-    }
-
-    fn index_eligibility(
-        &self,
-        root: &VPath,
-        probe: &IndexProbe,
-        criteria: &FindCriteria,
-        mode: FindIndexMode,
-    ) -> std::result::Result<IndexRoot, Reason> {
-        let backend = self.find_index.backend.as_ref().ok_or(Reason::NoBackend)?;
-        let Availability::Available {
-            freshness,
-            omissions,
-        } = &probe.availability
-        else {
-            return Err(match probe.availability {
-                Availability::Unavailable {
-                    reason: UnavailableReason::NoBackend,
-                } => Reason::NoBackend,
-                Availability::Unavailable {
-                    reason: UnavailableReason::Timeout,
-                } => Reason::ProbeTimeout,
-                _ => Reason::BackendUnavailable,
-            });
-        };
-        let id = probe.backend.ok_or(Reason::BackendUnavailable)?;
-        let native = self.local_index_path(root).ok_or(Reason::RootNotLocal)?;
-        match backend.coverage(&native, Instant::now() + PROBE_TIMEOUT) {
-            RootCoverage::Covered => {}
-            RootCoverage::Unknown => return Err(Reason::CoverageUnknown),
-            RootCoverage::NotCovered {
-                reason: CoverageReason::Timeout,
-            } => return Err(Reason::ProbeTimeout),
-            RootCoverage::NotCovered { .. } => return Err(Reason::RootNotCovered),
-        }
-        let name_mode = match criteria.name_mode {
-            FindNameMode::Text => NameMode::Text,
-            FindNameMode::Wildcard => NameMode::Wildcard,
-            FindNameMode::Exact => NameMode::Exact,
-            FindNameMode::Regex => return Err(Reason::CriteriaNotSupported),
-        };
-        if criteria.content.is_some()
-            || criteria.search_archives
-            || criteria.name_target != FindNameTarget::Name
-        {
-            return Err(Reason::CriteriaNotSupported);
-        }
-        let queries =
-            translate(id, &criteria.name, name_mode).map_err(|_| Reason::CriteriaNotSupported)?;
-        Ok(IndexRoot {
-            backend: Arc::clone(backend),
-            native,
-            queries,
-            source: FindSource::Index {
-                backend: api_backend(id),
-                freshness: api_freshness(*freshness),
-                omissions: omissions.as_slice().to_vec(),
-                stale_entries: 0,
-                limited: false,
-            },
-            fallback_to_walk: mode == FindIndexMode::Auto,
-        })
     }
 
     pub(crate) fn find_index_status(
@@ -223,6 +208,106 @@ impl Workspace {
         }
         let native = provider.to_os_path(&relative).ok()?;
         native.is_absolute().then_some(native)
+    }
+}
+
+impl IndexAdmission {
+    fn probe(
+        backend: &Arc<dyn NameIndex>,
+        pattern: &str,
+        name_mode: NameMode,
+    ) -> std::result::Result<Self, Reason> {
+        let deadline = Instant::now() + PROBE_TIMEOUT;
+        let probe = backend.probe(deadline);
+        let queries = probe
+            .backend
+            .map(|id| translate(id, pattern, name_mode))
+            .transpose()
+            .map_err(|_| Reason::CriteriaNotSupported)?;
+        let (freshness, omissions) = match probe.availability {
+            Availability::Available {
+                freshness,
+                omissions,
+            } => (freshness, omissions),
+            Availability::Unavailable { reason } => {
+                return Err(match reason {
+                    UnavailableReason::NoBackend => Reason::NoBackend,
+                    UnavailableReason::Timeout => Reason::ProbeTimeout,
+                    _ => Reason::BackendUnavailable,
+                });
+            }
+        };
+        let (id, queries) = probe
+            .backend
+            .zip(queries)
+            .ok_or(Reason::BackendUnavailable)?;
+        Ok(Self {
+            backend: Arc::clone(backend),
+            deadline,
+            queries,
+            source: FindSource::Index {
+                backend: api_backend(id),
+                freshness: api_freshness(freshness),
+                omissions: omissions.as_slice().to_vec(),
+                stale_entries: 0,
+                limited: false,
+            },
+        })
+    }
+
+    fn plan_root(
+        &self,
+        native: PathBuf,
+        mode: FindIndexMode,
+    ) -> std::result::Result<IndexRoot, Reason> {
+        if Instant::now() >= self.deadline {
+            return Err(Reason::ProbeTimeout);
+        }
+        match self.backend.coverage(&native, self.deadline) {
+            RootCoverage::Covered => {}
+            RootCoverage::Unknown => return Err(Reason::CoverageUnknown),
+            RootCoverage::NotCovered {
+                reason: CoverageReason::Timeout,
+            } => return Err(Reason::ProbeTimeout),
+            RootCoverage::NotCovered { .. } => return Err(Reason::RootNotCovered),
+        }
+        Ok(IndexRoot {
+            backend: Arc::clone(&self.backend),
+            native,
+            queries: self.queries.clone(),
+            source: self.source.clone(),
+            fallback_to_walk: mode == FindIndexMode::Auto,
+        })
+    }
+}
+
+fn index_name_mode(criteria: &FindCriteria) -> std::result::Result<NameMode, Reason> {
+    if criteria.content.is_some()
+        || criteria.search_archives
+        || criteria.name_target != FindNameTarget::Name
+    {
+        return Err(Reason::CriteriaNotSupported);
+    }
+    match criteria.name_mode {
+        FindNameMode::Text => Ok(NameMode::Text),
+        FindNameMode::Wildcard => Ok(NameMode::Wildcard),
+        FindNameMode::Exact => Ok(NameMode::Exact),
+        FindNameMode::Regex => Err(Reason::CriteriaNotSupported),
+    }
+}
+
+fn admission_detail(reason: Reason) -> &'static str {
+    match reason {
+        Reason::SettingOff => "System index search is turned off.",
+        Reason::NoBackend => "Helm has no system name index to use.",
+        Reason::BackendUnavailable => "The system name index is unavailable.",
+        Reason::RootNotLocal => "The system index only searches local folders.",
+        Reason::RootNotCovered => "The system index does not cover this folder.",
+        Reason::CoverageUnknown => "Helm could not confirm that the index covers this folder.",
+        Reason::CriteriaNotSupported => "The system index does not support these search criteria.",
+        Reason::ProbeTimeout => "The system index did not respond in time.",
+        Reason::IndexQueryFailed => "The system index could not complete the search.",
+        Reason::IndexLimitReached => "The system index returned too many matches.",
     }
 }
 
