@@ -1,4 +1,4 @@
-//! Shared request and report shapes for managed folders.
+//! Shared requests, reports and cleanup plans for managed folders.
 
 use std::collections::BTreeMap;
 
@@ -16,6 +16,92 @@ pub enum ManagedRootMode {
 #[serde(rename_all = "camelCase")]
 pub struct ManagedReportQuery {
     pub root: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedPlanQuery {
+    pub root: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ManagedPlan {
+    pub schema: String,
+    pub created: String,
+    pub expires: String,
+    pub platform: String,
+    pub config_revision: String,
+    pub folders: Vec<ManagedPlannedFolder>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ManagedPlannedFolder {
+    pub path: String,
+    pub identity: Option<ManagedPlanIdentity>,
+    pub root: String,
+    pub kind: Option<String>,
+    pub verdict: ManagedVerdict,
+    pub reasons: Vec<String>,
+    pub bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bytes_reason: Option<String>,
+    pub checks: BTreeMap<ManagedCheck, ManagedCheckStatus>,
+}
+
+/// Native identity as stored in a cleanup plan. The volume and object keys
+/// are lowercase hexadecimal strings.
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManagedPlanIdentity {
+    pub platform: ManagedPlanIdentityPlatform,
+    pub volume: String,
+    pub object: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guard_seconds: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guard_nanos: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ManagedPlanIdentityPlatform {
+    Windows,
+    MacOs,
+    Linux,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ManagedVerdict {
+    Keep,
+    Quarantine,
+    ReportOnly,
+}
+
+#[derive(
+    Clone, Copy, Debug, Deserialize, Eq, JsonSchema, Ord, PartialEq, PartialOrd, Serialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ManagedCheck {
+    Confinement,
+    Pins,
+    Lease,
+    InUse,
+    OpenFiles,
+    Git,
+    NeverTouch,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ManagedCheckStatus {
+    Passed,
+    Failed,
+    BestEffort,
+    AtApply,
+    CouldNotRun,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
@@ -258,6 +344,38 @@ mod tests {
             root: Some("scratch".into()),
             name: Some("repro".into()),
         };
+        let plan = ManagedPlan {
+            schema: "helm.plan/v1".into(),
+            created: "2026-12-03T08:30:00Z".into(),
+            expires: "2026-12-03T09:30:00Z".into(),
+            platform: "linux".into(),
+            config_revision: "a".repeat(64),
+            folders: vec![ManagedPlannedFolder {
+                path: "/managed/repro".into(),
+                identity: Some(ManagedPlanIdentity {
+                    platform: ManagedPlanIdentityPlatform::Linux,
+                    volume: "0100000000000000".into(),
+                    object: "0200000000000000".into(),
+                    guard_seconds: Some(1_764_751_800),
+                    guard_nanos: Some(0),
+                }),
+                root: "scratch".into(),
+                kind: Some("scratch".into()),
+                verdict: ManagedVerdict::Quarantine,
+                reasons: vec!["The keep period has ended.".into()],
+                bytes: Some(1024),
+                bytes_reason: None,
+                checks: BTreeMap::from([
+                    (ManagedCheck::Confinement, ManagedCheckStatus::Passed),
+                    (ManagedCheck::Pins, ManagedCheckStatus::Passed),
+                    (ManagedCheck::Lease, ManagedCheckStatus::Passed),
+                    (ManagedCheck::InUse, ManagedCheckStatus::BestEffort),
+                    (ManagedCheck::OpenFiles, ManagedCheckStatus::BestEffort),
+                    (ManagedCheck::Git, ManagedCheckStatus::Passed),
+                    (ManagedCheck::NeverTouch, ManagedCheckStatus::Passed),
+                ]),
+            }],
+        };
         let json = serde_json::json!({
             "report": report,
             "query": request,
@@ -275,6 +393,11 @@ mod tests {
             "querySchema": schemars::schema_for!(ManagedReportQuery),
             "commandSchema": schemars::schema_for!(ManagedFolderCommand),
             "configEditSchema": schemars::schema_for!(ManagedConfigEdit),
+            "plan": plan,
+            "planCheckSchema": schemars::schema_for!(ManagedCheck),
+            "planQuery": ManagedPlanQuery { root: Some("scratch".into()) },
+            "planQuerySchema": schemars::schema_for!(ManagedPlanQuery),
+            "planSchema": schemars::schema_for!(ManagedPlan),
         });
         insta::assert_snapshot!(
             "managed_folders_contract",

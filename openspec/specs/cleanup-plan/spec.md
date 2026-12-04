@@ -1,4 +1,9 @@
-## ADDED Requirements
+# cleanup-plan Specification
+
+## Purpose
+Decide, without changing anything, which managed folders could be set aside, which must be kept and which are only reported, and explain each verdict in a plan that can be saved and checked later.
+
+## Requirements
 
 ### Requirement: Plans change nothing and explain every verdict
 
@@ -35,6 +40,11 @@ The planner SHALL block a folder that is pinned, reached through or contains a l
 #### Scenario: Dirty worktree
 
 - **WHEN** an expired folder holds a Git worktree with uncommitted changes
+- **THEN** its verdict is `keep` with a Git reason
+
+#### Scenario: Repository without a working tree inside the candidate
+
+- **WHEN** an expired folder contains or is a Git repository whose working tree is absent or outside that folder
 - **THEN** its verdict is `keep` with a Git reason
 
 #### Scenario: Probe unavailable

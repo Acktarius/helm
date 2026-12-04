@@ -126,6 +126,11 @@ impl FolderIdentity {
         &self.object
     }
 
+    /// Return the volume and object keys in their serialized spelling.
+    pub fn hex_keys(&self) -> (String, String) {
+        (encode_hex(&self.volume), encode_hex(&self.object))
+    }
+
     pub fn birth_time(&self) -> Option<IdentityBirthTime> {
         self.birth_time
     }
@@ -155,10 +160,11 @@ struct IdentityWire {
 
 impl Serialize for FolderIdentity {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let (volume, object) = self.hex_keys();
         IdentityWire {
             platform: self.platform,
-            volume: encode_hex(&self.volume),
-            object: encode_hex(&self.object),
+            volume,
+            object,
             guard_seconds: self.birth_time.map(IdentityBirthTime::seconds),
             guard_nanos: self.birth_time.map(IdentityBirthTime::nanos),
         }

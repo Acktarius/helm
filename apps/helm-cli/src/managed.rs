@@ -1,13 +1,16 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand, ValueEnum};
 use helm_api::{
-    ManagedConfigEdit, ManagedFolderCommand, ManagedReportQuery, ManagedRootMode,
-    ManagedSessionShell,
+    ManagedConfigEdit, ManagedFolderCommand, ManagedPlan, ManagedPlanQuery, ManagedReportQuery,
+    ManagedRootMode, ManagedSessionShell, ManagedVerdict,
 };
-use helm_core::managed::{self, ManagedStore};
+use helm_core::managed::{self, ManagedStore, NeverTouchEdit};
 
 use crate::CliError;
+
+#[cfg(test)]
+mod config_tests;
 
 /// Show and create temporary, scratch and other folders in chosen locations.
 #[derive(Args, Debug)]
@@ -28,6 +31,15 @@ enum ManagedAction {
     Report {
         #[arg(long)]
         root: Option<String>,
+    },
+    /// Preview which folders could be set aside and why.
+    Plan {
+        /// Check one managed location.
+        #[arg(long)]
+        root: Option<String>,
+        /// Save the plan to a file outside managed folders.
+        #[arg(long, value_name = "FILE")]
+        out: Option<PathBuf>,
     },
     /// Create a folder and write its folder note.
     New {
@@ -200,6 +212,24 @@ enum ConfigAction {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Always keep folders with a matching name.
+    AddNeverTouch {
+        pattern: String,
+        /// Apply the protection only on this machine.
+        #[arg(long)]
+        local: bool,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Remove an always-keep pattern from the selected settings file.
+    RemoveNeverTouch {
+        pattern: String,
+        /// Remove the pattern from this machine's settings.
+        #[arg(long)]
+        local: bool,
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 pub fn run(args: ManagedArgs) -> Result<(), CliError> {
@@ -266,6 +296,17 @@ pub fn run(args: ManagedArgs) -> Result<(), CliError> {
                         println!("    {}", crate::escape_cli_controls(&reason));
                     }
                 }
+            }
+            return Ok(());
+        }
+        ManagedAction::Plan { root, out } => {
+            let plan = store
+                .query_plan(ManagedPlanQuery { root }, out.as_deref())
+                .map_err(fail)?;
+            if args.json {
+                println!("{}", serde_json::to_string_pretty(&plan).map_err(fail)?);
+            } else {
+                print_plan(plan, out.as_deref());
             }
             return Ok(());
         }
@@ -351,6 +392,50 @@ pub fn run(args: ManagedArgs) -> Result<(), CliError> {
     Ok(())
 }
 
+fn print_plan(mut plan: ManagedPlan, output: Option<&Path>) {
+    let mut set_aside = 0;
+    let mut keep = 0;
+    let mut report_only = 0;
+    let mut bytes = 0u64;
+    for folder in &plan.folders {
+        match folder.verdict {
+            ManagedVerdict::Quarantine => {
+                set_aside += 1;
+                bytes = bytes.saturating_add(folder.bytes.unwrap_or_default());
+            }
+            ManagedVerdict::Keep => keep += 1,
+            ManagedVerdict::ReportOnly => report_only += 1,
+        }
+    }
+    let size = crate::format_binary_bytes(bytes, false);
+    println!(
+        "{set_aside} to set aside, {keep} to keep, {report_only} report only. \
+         {size} expected to free."
+    );
+    plan.folders
+        .sort_by_key(|folder| folder.verdict != ManagedVerdict::Quarantine);
+    for folder in plan.folders {
+        let verdict = match folder.verdict {
+            ManagedVerdict::Quarantine => "Set aside",
+            ManagedVerdict::Keep => "Keep",
+            ManagedVerdict::ReportOnly => "Report only",
+        };
+        println!(
+            "  {}  {verdict}  {}",
+            crate::escape_cli_controls(&folder.path),
+            crate::escape_cli_controls(&folder.reasons.join(" "))
+        );
+    }
+    println!("No managed folders were changed.");
+    if let Some(output) = output {
+        println!(
+            "Saved the plan to {}. It expires at {}.",
+            crate::escape_cli_controls(&output.to_string_lossy()),
+            plan.expires
+        );
+    }
+}
+
 fn profiles(store: &ManagedStore, action: ProfileAction, json: bool) -> Result<(), CliError> {
     let (id, active, dry_run) = match action {
         ProfileAction::List { repo } => {
@@ -433,6 +518,26 @@ fn config(store: &ManagedStore, action: ConfigAction, json: bool) -> Result<(), 
             dry_run,
         } => (ManagedConfigEdit::AddKind { id, retain_days }, dry_run),
         ConfigAction::RemoveKind { id, dry_run } => (ManagedConfigEdit::RemoveKind { id }, dry_run),
+        ConfigAction::AddNeverTouch {
+            pattern,
+            local,
+            dry_run,
+        } => {
+            let change = store
+                .edit_never_touch(NeverTouchEdit::Add { pattern, local }, dry_run)
+                .map_err(fail)?;
+            return print_json(serde_json::to_value(change));
+        }
+        ConfigAction::RemoveNeverTouch {
+            pattern,
+            local,
+            dry_run,
+        } => {
+            let change = store
+                .edit_never_touch(NeverTouchEdit::Remove { pattern, local }, dry_run)
+                .map_err(fail)?;
+            return print_json(serde_json::to_value(change));
+        }
     };
     print_json(serde_json::to_value(
         store.edit_config(edit, dry_run).map_err(fail)?,

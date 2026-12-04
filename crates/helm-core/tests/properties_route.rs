@@ -23,18 +23,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// The native path a file export hands to outside tools for `path`. `LocalProvider`
-/// projects `\\?\`-prefixed paths on Windows (not canonicalized, so an 8.3 short name
-/// survives); exports then simplify them with `dunce`, keeping `\\?\` only where the
-/// plain form would not reach the same file.
+/// The OS path a file export hands out for `path`: the same plain path, not
+/// canonicalized, so an 8.3 short name survives. Exports drop `LocalProvider`'s
+/// `\\?\` prefix wherever the plain form reaches the same file.
 fn provider_os_path(path: &std::path::Path) -> std::path::PathBuf {
-    if cfg!(windows) {
-        let mut verbatim = std::ffi::OsString::from(r"\\?\");
-        verbatim.push(path);
-        dunce::simplified(std::path::Path::new(&verbatim)).to_path_buf()
-    } else {
-        path.to_path_buf()
-    }
+    path.to_path_buf()
 }
 
 /// A route whose availability answer is a blocking native call in production.

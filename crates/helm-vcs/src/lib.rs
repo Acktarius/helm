@@ -1,4 +1,4 @@
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -71,13 +71,26 @@ fn executable() -> Option<PathBuf> {
 }
 
 fn git(directory: &Path, args: &[&str], cancel: &AtomicBool) -> io::Result<Vec<u8>> {
+    git_with_input(directory, args, None, cancel)
+}
+
+fn git_with_input(
+    directory: &Path,
+    args: &[&str],
+    input: Option<Vec<u8>>,
+    cancel: &AtomicBool,
+) -> io::Result<Vec<u8>> {
     let executable = executable()
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Git is unavailable"))?;
     let mut command = Command::new(executable);
     command
         .current_dir(directory)
         .args(args)
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     for name in [
@@ -91,6 +104,7 @@ fn git(directory: &Path, args: &[&str], cancel: &AtomicBool) -> io::Result<Vec<u
         "GIT_NAMESPACE",
         "GIT_QUARANTINE_PATH",
         "GIT_IMPLICIT_WORK_TREE",
+        "GIT_CONFIG",
         "GIT_CONFIG_PARAMETERS",
         "GIT_CONFIG_COUNT",
     ] {
@@ -115,6 +129,16 @@ fn git(directory: &Path, args: &[&str], cancel: &AtomicBool) -> io::Result<Vec<u
     check()?;
     let (mut child, group) = helm_platform::shell::spawn_background_process(&mut command)?;
     let result = (|| {
+        let writer = if let Some(input) = input {
+            let mut pipe = child.stdin.take().ok_or_else(invalid_record)?;
+            Some(
+                std::thread::Builder::new()
+                    .name("helm-git-input".into())
+                    .spawn(move || pipe.write_all(&input))?,
+            )
+        } else {
+            None
+        };
         let stdout = read_pipe(child.stdout.take().ok_or_else(invalid_record)?)?;
         let stderr = read_pipe(child.stderr.take().ok_or_else(invalid_record)?)?;
         let collect = |pipe: std::sync::mpsc::Receiver<io::Result<Vec<u8>>>| loop {
@@ -134,6 +158,11 @@ fn git(directory: &Path, args: &[&str], cancel: &AtomicBool) -> io::Result<Vec<u
         loop {
             check()?;
             if let Some(status) = child.try_wait()? {
+                if status.success() {
+                    if let Some(writer) = writer {
+                        writer.join().map_err(|_| invalid_record())??;
+                    }
+                }
                 return Ok((status, output, errors));
             }
             std::thread::sleep(Duration::from_millis(10));
@@ -303,4 +332,6 @@ mod tests {
 
 mod scans;
 pub use scans::{Page, ScanState, Scans};
+mod cleanup;
+pub use cleanup::{cleanup_state, CleanupState};
 pub mod svn;

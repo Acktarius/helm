@@ -73,6 +73,8 @@ mod keymap_resolve;
 mod layering;
 mod ls_fixture;
 mod ls_local;
+mod managed_cleanup_loop;
+mod managed_plan;
 mod managed_product_loop;
 mod multi_rename;
 mod network_share_controls;

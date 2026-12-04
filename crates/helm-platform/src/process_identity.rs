@@ -6,6 +6,9 @@ pub fn start_time(pid: u32) -> Option<SystemTime> {
     native::start_time(pid)
 }
 
+#[cfg(windows)]
+pub(super) use native::start_time_from_handle;
+
 pub fn parent() -> Option<(u32, SystemTime)> {
     let pid = native::parent_pid()?;
     let started = start_time(pid)?;
@@ -60,6 +63,10 @@ mod native {
         }
         // SAFETY: the non-null handle is newly owned.
         let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+        start_time_from_handle(&handle)
+    }
+
+    pub(crate) fn start_time_from_handle(handle: &OwnedHandle) -> Option<SystemTime> {
         let (mut created, mut exited, mut kernel, mut user) = (
             FILETIME::default(),
             FILETIME::default(),

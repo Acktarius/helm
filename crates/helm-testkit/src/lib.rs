@@ -9,6 +9,7 @@ mod hostile;
 mod memory;
 mod name_index;
 mod path_taken;
+pub mod process_probe;
 mod stress;
 pub mod suggestions_corpus;
 

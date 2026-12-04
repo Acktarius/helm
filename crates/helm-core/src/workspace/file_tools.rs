@@ -360,13 +360,10 @@ fn native_path(
     let mapped = provider
         .to_os_path(&path)
         .map_err(|e| bounded_text(&e.to_string()))?;
-    // Exports carry the dunce-simplified form (plain `C:\…`, see interchange.rs),
-    // while the provider maps to `\\?\C:\…`: compare like with like.
+    // Exports simplify `\\?\` paths the same way (interchange.rs).
     #[cfg(windows)]
-    let comparable = dunce::simplified(&mapped);
-    #[cfg(not(windows))]
-    let comparable = mapped.as_path();
-    if !mapped.is_absolute() || comparable != std::path::Path::new(projected) {
+    let mapped = dunce::simplified(&mapped).to_path_buf();
+    if !mapped.is_absolute() || mapped != std::path::Path::new(projected) {
         return Err("Native file mapping changed; choose the files again".into());
     }
     Ok(mapped)
