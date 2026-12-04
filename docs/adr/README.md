@@ -173,3 +173,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | [0167](0167-run-svn-through-the-installed-client-with-an-explicit-server-check.md) | Run SVN through the installed client with an explicit server check | Accepted | 2026-12-04 |
 | [0168](0168-cleanup-plans-fail-closed-and-probe-git-as-untrusted.md) | Cleanup plans fail closed and probe Git as untrusted | Accepted | 2026-12-04 |
 | [0169](0169-git-markers-ride-listing-windows-as-optional-late-data.md) | Git markers ride listing windows as optional, late data | Accepted | 2026-12-04 |
+| [0170](0170-move-managed-folders-through-recoverable-quarantine.md) | Move managed folders through recoverable quarantine | Accepted | 2026-12-04 |
