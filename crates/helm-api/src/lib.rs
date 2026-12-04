@@ -861,9 +861,13 @@ pub enum Command {
         confirmed: bool,
     },
     /// Request stop. Observe completion through run updates.
-    CmdlineStop { run: CmdlineRunId },
+    CmdlineStop {
+        run: CmdlineRunId,
+    },
     /// Remove the exact submitted text from the history store.
-    CmdlineHistoryForget { line: String },
+    CmdlineHistoryForget {
+        line: String,
+    },
     /// Clear the command history.
     CmdlineHistoryClear,
     /// Capture an addressed chosen set and start bounded, on-demand work.
@@ -874,9 +878,13 @@ pub enum Command {
     /// Start Helm's Properties dialog for a captured folder itself — the
     /// background menu's fallback, never the folder's marked files. A folder
     /// the pane no longer shows refuses with `ContextScopeStale`.
-    PrepareFolderProperties { folder: FolderTarget },
+    PrepareFolderProperties {
+        folder: FolderTarget,
+    },
     /// Invalidate a file-tool session. Never waits for native work to return.
-    CloseFileTool { request_id: u64 },
+    CloseFileTool {
+        request_id: u64,
+    },
     /// Launch an explicit application against the captured Open With files.
     LaunchApplication {
         request_id: u64,
@@ -894,9 +902,14 @@ pub enum Command {
         error: ErrorPolicy,
     },
     /// Navigate the active pane's active tab to `path`.
-    Navigate { path: VPathRepr },
+    Navigate {
+        path: VPathRepr,
+    },
     /// Navigate a specific pane using typed route intent.
-    NavigateRoute { pane: PaneSide, route: PaneRoute },
+    NavigateRoute {
+        pane: PaneSide,
+        route: PaneRoute,
+    },
     /// Place the catalogue cursor using a stable row key, never a file EntryId.
     SetCatalogueCursor {
         pane: PaneSide,
@@ -913,7 +926,9 @@ pub enum Command {
     /// `helm_core::listing::ListingTable::set_filter` documents for the
     /// engine; the dispatch layer passes it straight through with no
     /// special-casing at the API level.
-    SetFilter { pattern: String },
+    SetFilter {
+        pattern: String,
+    },
     /// Cancel the active tab's in-flight enumeration.
     ///
     /// A mutation variant, not an `Execute { id }` — cancelling requires no
@@ -965,18 +980,26 @@ pub enum Command {
         interpretation: TransferInterpretation,
     },
     /// Ask a running job to stop at the next boundary. Resumable.
-    PauseJob { job: JobId },
+    PauseJob {
+        job: JobId,
+    },
     /// Let a paused job continue from where it stopped.
-    ResumeJob { job: JobId },
+    ResumeJob {
+        job: JobId,
+    },
     /// Start a recovered job that reopened as queued.
     ///
     /// Distinct from [`Self::ResumeJob`]: a paused live worker and an
     /// abandoned job reconstructed from the journal are different
     /// preconditions. Recovery deliberately starts nothing until this
     /// command names the job (FINDING-7).
-    ResumeRecovered { job: JobId },
+    ResumeRecovered {
+        job: JobId,
+    },
     /// Stop a job for good. Items already completed stay completed.
-    CancelJob { job: JobId },
+    CancelJob {
+        job: JobId,
+    },
     /// Settle the collision a job is parked on.
     ///
     /// The whole reason the conflict protocol is shaped this way: the engine
@@ -1016,7 +1039,10 @@ pub enum Command {
     /// (frontend-api spec: "Acknowledgement SHALL name the observed issue
     /// version and SHALL NOT erase newer issues, failures or history"). An
     /// unknown job is refused with [`ApiErrorKind::UnknownJob`].
-    AcknowledgeIssues { job: JobId, version: u64 },
+    AcknowledgeIssues {
+        job: JobId,
+        version: u64,
+    },
     /// Stop the provider-owned retry attempt at `attempt`, addressed by
     /// attempt id — never job-scoped (`remote-connect` spec: "Stop retrying
     /// SHALL address that attempt... UI and job observers MUST NOT start
@@ -1241,7 +1267,9 @@ pub enum Command {
     /// preset, terminal variant) currently supplies it — the chord resolves
     /// to no command afterward, and raises no error. Persists: the mask
     /// survives a restart, exactly like [`Command::RebindKey`]'s write.
-    UnbindKey { chord: String },
+    UnbindKey {
+        chord: String,
+    },
     /// Reset the user's keymap overrides. `chord` names one chord to drop
     /// back to whatever a lower layer supplies (or to no binding at all, if
     /// nothing else supplies it); `None` resets every override at once,
