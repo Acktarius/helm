@@ -1833,7 +1833,7 @@ fn handle_query_core(
                 scanned: session.scanned(),
                 current_dir: session.current_dir(),
                 outcome: session.outcome(),
-                query: session.submitted().cloned(),
+                query: session.submitted_snapshot(),
                 coverage: session.coverage(),
             }))
         }
@@ -1889,7 +1889,12 @@ fn handle_query_core(
         Query::FindExtensionGroups => Ok(QueryResult::FindExtensionGroups(
             crate::find::extension_group_table()?.clone(),
         )),
-        Query::FindIndexStatus { .. } => Err(CoreError::CommandNotWired("FindIndexStatus".into())),
+        Query::FindIndexStatus { roots, refresh } => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            Ok(QueryResult::FindIndexStatus(
+                workspace.find_index_status(roots, refresh)?,
+            ))
+        }
         // Saved searches read the attached store only — never the find
         // session (workspace-find-redesign 7.1).
         Query::SavedSearches => {

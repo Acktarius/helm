@@ -101,6 +101,7 @@ impl ShellState {
         )
         .map_err(|err| ShellError::Startup(err.to_string()))?;
 
+        workspace.set_name_index(helm_platform::name_index::NativeNameIndex::shared());
         if let Some(store) = keymap_store.as_ref() {
             workspace.set_user_keymap_store(store.clone());
         }

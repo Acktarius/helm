@@ -3238,6 +3238,7 @@ fn open_workspace_pair_with_drives(
         drives,
         settings.cloned(),
     )?;
+    ws.set_name_index(helm_platform::name_index::NativeNameIndex::shared());
     let ctx = workspace_dispatch_context(&mut ws, settings)?;
     Ok((ws, ctx))
 }
@@ -4165,7 +4166,8 @@ pub fn run_find(
     let Some(first) = roots.first() else {
         return Err(CliError::Msg("find needs a --root".into()));
     };
-    let (mut ws, ctx, _tab_id) = open_workspace_at(first)?;
+    let settings = settings_store_from_flag(None).ok();
+    let (mut ws, ctx, _tab_id) = open_workspace_at_with_settings(first, settings.as_ref())?;
     let mut args = serde_json::json!({ "name": name });
     // One root keeps the legacy wire (the workspace opens there and the
     // search is its current pane); several go as `roots`, and core decides

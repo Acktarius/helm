@@ -272,6 +272,7 @@ impl ShellState {
         )
         .map_err(|err| ShellError::Startup(err.to_string()))?;
 
+        workspace.set_name_index(helm_platform::name_index::NativeNameIndex::shared());
         let settings_resolve_error = resolved_settings.as_ref().err().cloned();
         if let Some(store) = settings_store.clone() {
             workspace.set_settings_store(store);

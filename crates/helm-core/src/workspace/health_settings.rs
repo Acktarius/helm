@@ -205,7 +205,7 @@ impl SettingsPublications {
         });
         sequence
     }
-    fn latest(&self) -> Option<PublishedSettings> {
+    pub(super) fn latest(&self) -> Option<PublishedSettings> {
         self.current
             .lock()
             .unwrap_or_else(|p| p.into_inner())

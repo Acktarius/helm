@@ -443,6 +443,7 @@ impl Workspace {
             session_load_error: load_error,
             find_session: None,
             find_time: super::find::FindTime::system(),
+            find_index: super::find_index::FindIndex::default(),
             viewer_session: None,
             viewer_offset: 0,
             diff: None,

@@ -35,6 +35,9 @@ use super::content::{
 };
 use super::preview::{preview_hit, PreviewSource};
 
+mod index;
+pub(crate) use index::{IndexRoot, RootChoice};
+
 fn lock_or_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -576,6 +579,8 @@ struct RootSlot {
     state: FindRootState,
     failure: Option<CoreError>,
     duplicate_of: Option<u32>,
+    source: helm_api::FindSource,
+    fallback_reason: Option<helm_api::FindIndexFallbackReason>,
     /// Something under the root could not be listed or read.
     partial: bool,
 }
@@ -584,8 +589,8 @@ impl RootSlot {
     fn to_status(&self) -> FindRootStatus {
         FindRootStatus {
             state: self.state,
-            source: helm_api::FindSource::Walk,
-            fallback_reason: None,
+            source: self.source.clone(),
+            fallback_reason: self.fallback_reason,
             failure: self.failure.clone().map(ApiError::from),
             duplicate_of: self.duplicate_of,
         }
@@ -642,6 +647,8 @@ fn plan_roots(roots: &[VPath], provider: &dyn VfsProvider) -> RootPlan {
             },
             failure: None,
             duplicate_of,
+            source: helm_api::FindSource::Walk,
+            fallback_reason: None,
             partial: false,
         });
     }
@@ -797,6 +804,32 @@ impl FindSession {
         clock: Arc<dyn Clock>,
         policy: ListingDeadlinePolicy,
     ) -> Result<Self> {
+        Self::start_search(provider, query, options, clock, policy, Vec::new())
+    }
+
+    pub(crate) fn start_with_index(
+        provider: Arc<dyn VfsProvider + Send + Sync>,
+        query: FindQuery,
+        roots: Vec<RootChoice>,
+    ) -> Result<Self> {
+        Self::start_search(
+            provider,
+            query,
+            FindOptions::default(),
+            Arc::new(SystemClock),
+            default_find_deadline_policy(),
+            roots,
+        )
+    }
+
+    fn start_search(
+        provider: Arc<dyn VfsProvider + Send + Sync>,
+        query: FindQuery,
+        options: FindOptions,
+        clock: Arc<dyn Clock>,
+        policy: ListingDeadlinePolicy,
+        roots: Vec<RootChoice>,
+    ) -> Result<Self> {
         // Compile the name matcher BEFORE spawning: an invalid regex pattern
         // fails `start` instead of running a walk that can never match.
         let name_matcher = FindNameMatcher::with_mode(
@@ -838,6 +871,12 @@ impl FindSession {
             nested: nested_roots,
             folds: root_folds,
         } = plan_roots(&query.roots, provider.as_ref());
+        for (slot, choice) in slots.iter_mut().zip(&roots) {
+            match choice {
+                RootChoice::Walk(reason) => slot.fallback_reason = Some(*reason),
+                RootChoice::Index(plan) => slot.source = plan.source.clone(),
+            }
+        }
         let mut walked = VecDeque::from(walked);
         let Some(first) = walked.pop_front() else {
             return Err(CoreError::InvalidFindCriteria {
@@ -904,6 +943,7 @@ impl FindSession {
             provider,
             filters: query.filters,
             root_paths: query.roots,
+            root_choices: roots,
             nested_roots,
             root_folds,
             matchers,
@@ -970,6 +1010,8 @@ impl FindSession {
     /// the last hit carries every count and flag a full window does.
     pub fn status(&self) -> FindStatus {
         let window = self.query_window(u64::MAX, 0);
+        let coverage = self.coverage();
+        let query = self.submitted_with_roots(&coverage.roots);
         FindStatus {
             session: window.source_id,
             generation: window.generation,
@@ -980,9 +1022,40 @@ impl FindSession {
             outcome: self.outcome(),
             failure: window.listing_error,
             current_dir: self.current_dir(),
-            query: self.submitted.clone(),
-            coverage: self.coverage(),
+            query,
+            coverage,
         }
+    }
+
+    pub(crate) fn submitted_snapshot(&self) -> Option<FindQueryInfo> {
+        self.submitted_with_roots(&self.root_status())
+    }
+
+    fn submitted_with_roots(&self, roots: &[FindRootStatus]) -> Option<FindQueryInfo> {
+        let mut query = self.submitted.clone()?;
+        for (root, status) in query.roots.iter_mut().zip(roots) {
+            root.source = status.source.clone();
+            root.fallback_reason = status.fallback_reason;
+        }
+        Some(query)
+    }
+
+    fn root_status(&self) -> Vec<FindRootStatus> {
+        let roots = lock_or_recover(&self.shared.roots);
+        roots
+            .iter()
+            .map(|slot| {
+                let mut status = slot.to_status();
+                if let Some(first) = slot
+                    .duplicate_of
+                    .and_then(|index| roots.get(index as usize))
+                {
+                    status.source = first.source.clone();
+                    status.fallback_reason = first.fallback_reason;
+                }
+                status
+            })
+            .collect()
     }
 
     /// Per-root status, in submission order, and the coverage counters.
@@ -990,10 +1063,7 @@ impl FindSession {
     /// duplicate) and nothing was skipped.
     pub fn coverage(&self) -> FindCoverage {
         let shared = &self.shared;
-        let roots: Vec<FindRootStatus> = lock_or_recover(&shared.roots)
-            .iter()
-            .map(RootSlot::to_status)
-            .collect();
+        let roots = self.root_status();
         let skipped = [
             &shared.skipped_unknown_metadata,
             &shared.skipped_unreadable,
@@ -1489,7 +1559,17 @@ impl Walk {
         }
         self.finished = true;
         match how {
-            Settle::Complete => shared.finish_ok(FindOutcome::Exhausted),
+            Settle::Complete => {
+                let from_index = lock_or_recover(&shared.roots).iter().any(|root| {
+                    matches!(root.source, helm_api::FindSource::Index { .. })
+                        && matches!(root.state, FindRootState::Complete | FindRootState::Partial)
+                });
+                shared.finish_ok(if from_index {
+                    FindOutcome::CompleteFromIndex
+                } else {
+                    FindOutcome::Exhausted
+                });
+            }
             Settle::Stopped => shared.finish_ok(FindOutcome::Stopped),
             Settle::Failed(err) => shared.finish_failed(err),
         }
@@ -1522,6 +1602,7 @@ struct WalkContext {
     /// Every submitted root, by submission index — the base a
     /// `relative_path` name target is taken from.
     root_paths: Vec<VPath>,
+    root_choices: Vec<RootChoice>,
     /// Per submission index: the walked roots strictly inside that root,
     /// which its walk never descends into (see [`plan_roots`]).
     nested_roots: Vec<Vec<VPath>>,
@@ -1539,6 +1620,15 @@ struct WalkContext {
     clock: Arc<dyn Clock>,
     policy: ListingDeadlinePolicy,
     started: Instant,
+}
+
+impl WalkContext {
+    fn index_root(&self, task: &DirTask) -> Option<&IndexRoot> {
+        match self.root_choices.get(task.root) {
+            Some(RootChoice::Index(plan)) if task.depth == 0 => Some(plan),
+            _ => None,
+        }
+    }
 }
 
 /// One walk thread: claim the earliest task, run it without the lock, file
@@ -1572,13 +1662,15 @@ fn walk_worker(context: &Arc<WalkContext>) {
             };
             if let Task::List(list) = &task {
                 // Checked before each listing, as the serial walk always did.
-                if apply_deadlines(
-                    shared,
-                    context.clock.as_ref(),
-                    context.policy,
-                    context.started,
-                    &mut walk.last_progress,
-                ) {
+                if context.index_root(list).is_none()
+                    && apply_deadlines(
+                        shared,
+                        context.clock.as_ref(),
+                        context.policy,
+                        context.started,
+                        &mut walk.last_progress,
+                    )
+                {
                     walk.finished = true;
                     drop(walk);
                     shared.work.notify_all();
@@ -1605,8 +1697,19 @@ fn walk_worker(context: &Arc<WalkContext>) {
 
         match task {
             Task::List(list) => {
-                let listed = list_dir(context, &mut matchers, &list, spare);
+                let index_result = context
+                    .index_root(&list)
+                    .map(|plan| index::search(context, &mut matchers, &list, plan));
+                let listed = if shared.cancelled() || index_result == Some(index::Next::Done) {
+                    Ok((DirOutcome::default(), Vec::new()))
+                } else {
+                    list_dir(context, &mut matchers, &list, spare)
+                };
                 let mut walk = lock_or_recover(&shared.walk);
+                if index_result.is_some() {
+                    walk.last_progress =
+                        (shared.scanned.load(Ordering::SeqCst), context.clock.now());
+                }
                 if walk.finished {
                     return;
                 }
@@ -2539,6 +2642,10 @@ fn entry_passes_filters(
     if !name_matcher.matches(subject) {
         return Verdict::Fail;
     }
+    entry_passes_metadata_filters(name, entry, filters)
+}
+
+fn entry_passes_metadata_filters(name: &str, entry: &DirEntry, filters: &FindFilters) -> Verdict {
     let is_dir = entry.metadata.is_dir();
     match filters.target {
         FindTarget::All => {}

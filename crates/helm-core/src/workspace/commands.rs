@@ -2265,6 +2265,10 @@ impl Workspace {
     /// Freeform strings and booleans have no invalid values to refuse once
     /// they cross the typed command boundary.
     #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::box_collection,
+        reason = "The boxed index setting passes through to the size-bounded UpdateSettings command"
+    )]
     pub(crate) fn update_settings(
         &self,
         quick_search: Option<helm_api::QuickSearchMode>,

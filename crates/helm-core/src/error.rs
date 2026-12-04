@@ -28,6 +28,14 @@ pub enum CoreError {
     #[error("Could not save command history: {reason}")]
     CmdlineHistoryIo { reason: String },
 
+    /// The required system index cannot search a submitted root.
+    #[error("the system index cannot search {root_path}: {detail}", root_path = .root.path)]
+    FindIndexUnavailable {
+        root: Box<helm_api::FindRoot>,
+        reason: helm_api::FindIndexFallbackReason,
+        detail: String,
+    },
+
     /// Safe typed favorites import/export failure from shared dispatch.
     #[error("favorites import/export failed: {error:?}")]
     FavoritesInterchange {
@@ -1868,6 +1876,11 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Kind::FindHitOutOfRange,
             Some(index.to_string()),
             Some("choose an index within the current find results"),
+        ),
+        CoreError::FindIndexUnavailable { root, reason, .. } => (
+            Kind::IndexUnavailable { root: root.clone(), reason: *reason },
+            Some(root.path.clone()),
+            Some("choose Auto or Search folders, or check system index availability"),
         ),
         CoreError::InvalidFindCriteria { field, problem, .. } => (
             Kind::InvalidFindCriteria {
