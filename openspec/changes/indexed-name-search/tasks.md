@@ -35,7 +35,7 @@
 ## 7. Desktop (`apps/helm-desktop`)
 
 - [x] 7.1 Regenerate API types. Add the Search method control with availability and fix text, the inline `IndexUnavailable` error, and footer and fed-pane chrome source/freshness/omission/fallback labels. Add Search folders instead, and the Settings entry (label, explanation, availability, reset, search synonyms). Verify: Vitest for mapping, labels and the re-run dispatch, plus `vite build`.
-- [ ] 7.2 Runtime check through the existing native harness: method control, unavailable state, index-labelled results (with a fixture-backed or real index), Search folders instead, and keyboard focus in Daylight/Night. Verify: harness evidence recorded; a mockup does not count.
+- [x] 7.2 Runtime check through the existing native harness: method control, unavailable state, index-labelled results (with a fixture-backed or real index), Search folders instead, and keyboard focus in Daylight/Night. Verify: harness evidence recorded; a mockup does not count.
 
 ## 8. TUI (`apps/helm-tui`)
 

@@ -40,9 +40,9 @@ const available = join(base, "index-available.json");
 writeFileSync(available, JSON.stringify({
   backend: "everything",
   version: "fixture",
-  // The Local provider hands backends verbatim Windows paths; the fake's
-  // coverage table matches exactly (Everything itself strips `\\?\`).
-  coverage: { [`\\\\?\\${work}`]: "covered" },
+  // Plain paths, as Everything returns them and a fixture author writes them;
+  // the Local provider hands backends verbatim `\\?\C:\…` roots.
+  coverage: { [work]: "covered" },
   // gone.txt is in the index but not on disk: a stale entry.
   candidates: ["alpha.txt", "bravo.txt", "gone.txt", "notes.md", join("sub", "charlie.txt")].map((name) => join(work, name)),
 }));
