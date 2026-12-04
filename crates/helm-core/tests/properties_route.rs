@@ -23,13 +23,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// The OS path `LocalProvider` hands out for `path`: the same path, `\\?\`-prefixed
-/// on Windows (not canonicalized, so an 8.3 short name survives).
+/// The native path a file export hands to outside tools for `path`. `LocalProvider`
+/// projects `\\?\`-prefixed paths on Windows (not canonicalized, so an 8.3 short name
+/// survives); exports then simplify them with `dunce`, keeping `\\?\` only where the
+/// plain form would not reach the same file.
 fn provider_os_path(path: &std::path::Path) -> std::path::PathBuf {
     if cfg!(windows) {
         let mut verbatim = std::ffi::OsString::from(r"\\?\");
         verbatim.push(path);
-        verbatim.into()
+        dunce::simplified(std::path::Path::new(&verbatim)).to_path_buf()
     } else {
         path.to_path_buf()
     }
