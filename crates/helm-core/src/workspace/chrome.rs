@@ -99,7 +99,38 @@ impl Workspace {
         // Location mapping and label refinement therefore run lock-free with
         // respect to VFS routing.
         let base_kind = self.mounts.provider_kind_at(&path)?;
-        let locations = match base_kind {
+        let locations = self.pane_chrome_locations(base_kind);
+        let provider = provider_identity(base_kind, &path, &locations);
+        let (root, root_label) = Self::breadcrumb_origin(&path, &locations);
+
+        Ok(PaneChromeSnapshot {
+            source_id: Some(find_session.map_or_else(
+                || tab.file().map(|file| file.session().source_id()),
+                |session| Ok(session.source_id()),
+            )?),
+            path: VPathRepr::from(path.display()),
+            breadcrumbs: breadcrumbs(&path, &root, root_label),
+            provider_kind: provider.kind,
+            provider_label: provider.label,
+            capacity: provider.capacity,
+            sort_key: to_api_sort_key(sort_key),
+            sort_direction: to_api_sort_direction(sort_direction),
+            filter,
+            saved_folder: self.cached_saved_folder(tab, listing_kind),
+            listing_kind,
+            find_results,
+        })
+    }
+
+    pub(super) fn folder_tree_locations(&self) -> Vec<crate::Location> {
+        self.cached_locations_with_access()
+            .into_iter()
+            .map(|(location, _)| location)
+            .collect()
+    }
+
+    pub(super) fn pane_chrome_locations(&self, base_kind: VfsProviderKind) -> Vec<crate::Location> {
+        match base_kind {
             VfsProviderKind::Local => {
                 let mut all = self.cached_drive_locations();
                 all.extend(
@@ -112,63 +143,33 @@ impl Workspace {
             }
             VfsProviderKind::Sftp => self.remote_locations.values().cloned().collect(),
             _ => Vec::new(),
-        };
-        let provider = provider_identity(base_kind, &path, &locations);
-        let breadcrumb_location = longest_prefix_location(&locations, &path, |_| true)
+        }
+    }
+
+    pub(super) fn breadcrumb_origin(
+        path: &VPath,
+        locations: &[crate::Location],
+    ) -> (VPath, String) {
+        longest_prefix_location(locations, path, |_| true)
             .filter(|location| {
                 matches!(location.kind, LocationKind::Network | LocationKind::Remote)
             })
             .and_then(|location| {
-                VPath::from_os_path(&location.root)
-                    .ok()
-                    .map(|root| (location.label.as_str(), root))
-            });
-
-        Ok(PaneChromeSnapshot {
-            source_id: Some(find_session.map_or_else(
-                || tab.file().map(|file| file.session().source_id()),
-                |session| Ok(session.source_id()),
-            )?),
-            path: VPathRepr::from(path.display()),
-            breadcrumbs: breadcrumbs(
-                &path,
-                breadcrumb_location
-                    .as_ref()
-                    .map(|(label, root)| (*label, root)),
-            ),
-            provider_kind: provider.kind,
-            provider_label: provider.label,
-            capacity: provider.capacity,
-            sort_key: to_api_sort_key(sort_key),
-            sort_direction: to_api_sort_direction(sort_direction),
-            filter,
-            saved_folder: self.cached_saved_folder(tab, listing_kind),
-            listing_kind,
-            find_results,
-        })
+                let root = VPath::from_os_path(&location.root).ok()?;
+                Some((root, location.label.clone()))
+            })
+            .unwrap_or_else(|| (VPath::root(), "/".into()))
     }
 }
 
-fn breadcrumbs(path: &VPath, location: Option<(&str, &VPath)>) -> Vec<BreadcrumbItem> {
+fn breadcrumbs(path: &VPath, root: &VPath, label: String) -> Vec<BreadcrumbItem> {
     let mut items = Vec::with_capacity(path.segments().len() + 1);
-    let first_child_depth = match location {
-        Some((label, root)) => {
-            items.push(BreadcrumbItem {
-                label: label.to_owned(),
-                target: VPathRepr::from(root.display()),
-            });
-            root.segments().len() + 1
-        }
-        None => {
-            items.push(BreadcrumbItem {
-                label: "/".to_owned(),
-                target: VPathRepr::from(VPath::root().display()),
-            });
-            1
-        }
-    };
+    items.push(BreadcrumbItem {
+        label,
+        target: VPathRepr::from(root.display()),
+    });
 
-    for depth in first_child_depth..=path.segments().len() {
+    for depth in root.segments().len() + 1..=path.segments().len() {
         let target = VPath::from_segments(path.segments()[..depth].to_vec());
         items.push(BreadcrumbItem {
             label: path.segments()[depth - 1].display(),

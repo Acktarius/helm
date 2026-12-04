@@ -145,6 +145,7 @@ impl Workspace {
             let id = self.alloc_tab_id();
             let tab = Tab::catalogue(id, route)?;
             self.column_mut(side).push_tab(tab);
+            self.sync_folder_tree_follow();
             self.mark_session_dirty();
             self.note_project_places(side);
             return Ok(());
@@ -197,6 +198,7 @@ impl Workspace {
             tab.set_remote_identity(remote);
         }
         self.column_mut(side).push_tab(tab);
+        self.sync_folder_tree_follow();
         self.mark_session_dirty();
         self.note_project_places(side);
         Ok(())
@@ -237,6 +239,7 @@ impl Workspace {
         if let Some(id) = closing {
             self.forget_tab_state(id);
         }
+        self.sync_folder_tree_follow();
         self.mark_session_dirty();
         self.note_project_places(side);
         Ok(())
@@ -265,6 +268,7 @@ impl Workspace {
         self.pending_cursor_continuity.remove(&id);
         self.last_reconciliations.remove(&id);
         self.live_retry_notice.remove(&id);
+        self.hide_folder_tree_view(crate::folder_tree::TreeViewId::Tab(id));
     }
 
     /// `tab.close` as the registry handler actually invokes it: the active
@@ -296,7 +300,11 @@ impl Workspace {
             self.mark_session_dirty();
             self.note_project_places(side);
         }
-        self.set_active_side(side);
+        if self.active_side() == side {
+            self.sync_folder_tree_follow();
+        } else {
+            self.set_active_side(side);
+        }
         Ok(())
     }
 
@@ -354,6 +362,7 @@ impl Workspace {
     /// Switch `side`'s active tab to `index`.
     pub fn set_active_tab(&mut self, side: PaneSide, index: usize) -> Result<()> {
         self.column_mut(side).set_active(index)?;
+        self.sync_folder_tree_follow();
         self.mark_session_dirty();
         self.note_project_places(side);
         Ok(())
@@ -369,10 +378,7 @@ impl Workspace {
             let len = column.tabs().len();
             (column.active_index() + 1) % len
         };
-        self.column_mut(side).set_active(next)?;
-        self.mark_session_dirty();
-        self.note_project_places(side);
-        Ok(())
+        self.set_active_tab(side, next)
     }
 
     /// `tab.prev`: the mirror of [`Self::next_tab`] — wraps from the first
@@ -383,10 +389,7 @@ impl Workspace {
             let len = column.tabs().len();
             (column.active_index() + len - 1) % len
         };
-        self.column_mut(side).set_active(prev)?;
-        self.mark_session_dirty();
-        self.note_project_places(side);
-        Ok(())
+        self.set_active_tab(side, prev)
     }
 }
 

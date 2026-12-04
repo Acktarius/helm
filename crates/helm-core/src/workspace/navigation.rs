@@ -425,6 +425,7 @@ impl Workspace {
             tab.set_has_parent(has_parent);
             tab.set_remote_identity(remote);
             let at = self.open_beside_locked(side, index, tab);
+            self.sync_folder_tree_follow();
             self.sync_quick_view();
             let history = matches!(mode, HistoryMode::Back | HistoryMode::Forward);
             let origin = self.consume_visit_origin(history);
@@ -475,6 +476,7 @@ impl Workspace {
         self.cancel_pending_cursor_continuity(tab_id);
         // Navigation clears the tab cursor; refresh (or clear) the quick-view
         // overlay so a prior file preview cannot outlive the cwd change.
+        self.sync_folder_tree_follow();
         self.sync_quick_view();
         self.mark_session_dirty();
         if !matches!(mode, HistoryMode::Refresh) {
@@ -579,6 +581,7 @@ impl Workspace {
                             count,
                         })?;
                 tab.apply_unavailable(target, remote, cause, mode, cursor_name, selected_names);
+                self.sync_folder_tree_follow();
                 self.size_jobs.remove(&id);
                 self.previous_selections.remove(&id);
                 self.cancel_pending_cursor_continuity(id);
@@ -591,6 +594,7 @@ impl Workspace {
                 let id = self.next_tab_id();
                 let tab = Tab::catalogue(id, route)?;
                 self.open_beside_locked(side, index, tab);
+                self.sync_folder_tree_follow();
                 self.sync_quick_view();
                 Ok(())
             }
@@ -615,6 +619,7 @@ impl Workspace {
                         })?;
                 let id = tab.id();
                 tab.apply_catalogue(route, mode)?;
+                self.sync_folder_tree_follow();
                 self.size_jobs.remove(&id);
                 self.previous_selections.remove(&id);
                 self.cancel_pending_cursor_continuity(id);
@@ -778,6 +783,9 @@ impl Workspace {
             && !self.any_tab_under_prefix(&current)
         {
             self.mounts.unmount(&current);
+            if let Some(tree) = self.folder_tree.as_mut() {
+                tree.remove_mount(&current);
+            }
         }
         Ok(())
     }
@@ -1104,6 +1112,7 @@ impl Workspace {
             self.sync_quick_view();
             self.mark_session_dirty();
         }
+        self.sync_folder_tree_follow();
         Ok(())
     }
 }

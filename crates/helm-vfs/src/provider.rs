@@ -1552,6 +1552,11 @@ pub trait SyncDirectory {
 /// `false` obliges the operation to return [`VfsError::Unsupported`] having
 /// changed nothing.
 pub trait VfsProvider {
+    /// List without starting or joining transport recovery.
+    fn list_without_recovery(&self, path: &VPath, opts: ListOptions) -> Result<ListingStream> {
+        self.list(path, opts)
+    }
+
     /// Bind an existing regular directory within the selected sync root.
     /// Providers must refuse if they cannot keep subsequent operations on
     /// the directory that was opened, or prove a descendant mount boundary.

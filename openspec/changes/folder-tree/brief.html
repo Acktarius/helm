@@ -1,4 +1,4 @@
-<!-- forge-brief-specs-hash:763f5528223da70d -->
+<!-- forge-brief-specs-hash:05033b9c6f027a6f -->
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -59,7 +59,7 @@ flowchart TD
   <li>Opening a branch with hundreds of thousands of files reads all of them to find the folders. That costs the same as opening it in a pane, and only happens when you ask.</li>
   <li>There is no "has subfolders" arrow before you open a branch; knowing that would mean reading every folder in advance.</li>
   <li>Some terminals may not pass <code>Ctrl+Shift+F8</code> or <code>Alt+F10</code>; every tree action is also in the Commands palette.</li>
-  <li>Hard limits keep memory bounded: 10,000 subfolders shown per folder (the rest counted, with "open in pane"), 100,000 loaded folders in total, older closed branches dropped first.</li>
+  <li>Hard limits keep memory bounded: 10,000 subfolders shown per folder (the rest counted, with "open in pane"), 100,000 folders kept in total (counting every listed subfolder), older closed branches dropped first.</li>
   <li>Open: should <code>Tab</code> include the tree, should the tree follow its cursor automatically after a pause, and should tree width be remembered? This change keeps all three off.</li>
 </ul>
 

@@ -35,11 +35,11 @@ A node's subfolders SHALL be read only when (a) the node is expanded by a comman
 - **THEN** only the subfolder and the directory link become nodes, and no metadata call is made for the other link
 
 ### Requirement: Node loads are scheduled, bounded and cancellable
-The store SHALL run at most 4 node loads at a time per workspace and at most 2 per serving mount. Expand and reload of the node under a tree cursor SHALL start before reveal loads, and reveal loads before other queued loads. Collapsing a node whose load is queued or running SHALL cancel that load, and a reveal load SHALL be cancelled when the followed folder no longer lies under the node. A cancelled load SHALL leave the node `not_loaded` and record no error. Node loads MUST NOT run on, wait for, or delay any pane's listing session.
+The store SHALL run at most 4 node loads at a time per workspace and at most 2 per serving mount. Expand and reload of the node under a tree cursor SHALL start before reveal loads, and reveal loads before other queued loads. Collapsing a node whose load is queued or running SHALL cancel that load, and a reveal load SHALL be cancelled when the followed folder no longer lies under the node. A cancelled load SHALL leave the node `not_loaded` and record no error. A provider call that a cancelled load already started SHALL keep counting toward both limits until it returns, so cancelling never lets more provider calls run than the limits allow. Node loads MUST NOT run on, wait for, or delay any pane's listing session.
 
 #### Scenario: Collapse cancels a stalled load
 - **WHEN** a node's provider stalls past the stall threshold on the test clock and the node is collapsed
-- **THEN** the load is cancelled, the node reports `not_loaded` with no error, and its load slot is free
+- **THEN** the load is cancelled and the node reports `not_loaded` with no error; the stalled provider call holds its slot until it returns, and the next queued load starts after that
 
 #### Scenario: Concurrency stays bounded
 - **WHEN** ten nodes on one mount are expanded while their provider is delayed
@@ -50,7 +50,7 @@ The store SHALL run at most 4 node loads at a time per workspace and at most 2 p
 - **THEN** the pane's listing session opens and lands batches exactly as it does with the tree off
 
 ### Requirement: Tree memory and windows are bounded
-The store SHALL keep at most 10,000 subfolders per node, choosing the first 10,000 in tree order while streaming, and SHALL report the node as `truncated` with the omitted count. The store SHALL hold at most 100,000 loaded nodes per workspace; beyond that it SHALL evict, least recently used first, collapsed branches that no view displays and that lie on no reveal path. An evicted node SHALL return to `not_loaded` and load again on its next expand. A tree window query SHALL return at most 256 rows.
+The store SHALL keep at most 10,000 subfolders per node, choosing the first 10,000 in tree order while streaming, and SHALL report the node as `truncated` with the omitted count. The store SHALL hold at most 100,000 retained tree nodes per workspace, counting each loaded node and each subfolder row it keeps; beyond that it SHALL evict, least recently used first, collapsed branches that no view displays and that lie on no reveal path. An evicted node SHALL return to `not_loaded` and load again on its next expand. When displayed and reveal-path nodes leave too little room for a finished load, the node SHALL keep the subfolders that fit in tree order and report `truncated` with the omitted count. A tree window query SHALL return at most 256 rows.
 
 #### Scenario: Huge folder is truncated with a count
 - **WHEN** a folder with 12,000 subfolders is expanded

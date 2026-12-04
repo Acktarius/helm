@@ -27,6 +27,7 @@ pub use favorite_health::{
 mod favorite_health_tests;
 pub mod favorites_interchange;
 mod find;
+pub mod folder_tree;
 mod hotlist_store;
 mod keymap;
 mod listing;

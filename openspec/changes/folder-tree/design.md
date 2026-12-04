@@ -1,6 +1,6 @@
 ## Context
 
-See `proposal.md`. Helm's panes read bounded windows of core-owned listings (ADR-0002), enumerations are cancellable streaming sessions with provider-aware slow/stalled deadlines (`listing-engine`, `listing-deadlines`), tabs can carry overlay modes that keep their folder route (Find results, ADR-0074; Branch View in flight), breadcrumbs are rooted at the covering Location without probing (`frontend-api`), and folder activation into a captured pane/tab is shared (`folder-navigation`, ADR-0120). The tree is built from these parts. It adds no provider method and no dependency.
+See `proposal.md`. Helm's panes read bounded windows of core-owned listings (ADR-0002), enumerations are cancellable streaming sessions with provider-aware slow/stalled deadlines (`listing-engine`, `listing-deadlines`), tabs can carry overlay modes that keep their folder route (Find results, ADR-0074; Branch View in flight), breadcrumbs are rooted at the covering Location without probing (`frontend-api`), and folder activation into a captured pane/tab is shared (`folder-navigation`, ADR-0120). The tree is built from these parts. It adds no dependency and one provider method, `VfsProvider::list_without_recovery` (see Decision 2).
 
 Total Commander has three tree presentations: a separate tree panel cycled by `Ctrl+Shift+F8` (one tree for both panels, one per panel, off), a tree shown in place of a panel's file list (`Ctrl+F8`, where the other panel shows the chosen folder) and a modal tree dialog (`Alt+F10`). Directory Opus keeps several branches expanded at once; Explorer and Finder put a tree or sidebar beside the list.
 
@@ -31,7 +31,7 @@ Total Commander has three tree presentations: a separate tree panel cycled by `C
 
 2. **Node loads are listing sessions, filtered to folders.**
    Loading a node opens a `ListingSession` for that folder on the workspace mount table under the budget `listing-deadlines` picks, keeps entries whose type is a directory or a link the listing already reports as pointing to a directory, then drops the session.
-   - *Rationale:* reuses streaming, deadlines, cancellation, fault typing and provider budgets that are already tested. No new `VfsProvider` method (a "folders only" list could come later as an optimization behind the same store).
+   - *Rationale:* reuses streaming, deadlines, cancellation, fault typing and provider budgets that are already tested. One new `VfsProvider` method, `list_without_recovery`: the default forwards to `list`; SFTP, the only provider that reconnects inside `list`, overrides it to list without starting or joining transport recovery, so the tree never reconnects a remote. Tree loads call it on the provider resolved through the mount table; pane listings keep `list`. A "folders only" list could come later as an optimization behind the same store.
    - *Trade-off:* listing a folder with many files reads all of its entries to find its folders. That is the same cost as opening it in a pane, and it happens only on request.
    - Links whose target kind the listing does not report are not shown; resolving them would be one metadata call per entry.
 
@@ -40,7 +40,7 @@ Total Commander has three tree presentations: a separate tree panel cycled by `C
    - Scheduling: at most 4 node loads at a time per workspace and 2 per serving mount. Expand and reload of the node under the tree cursor go first, then reveal ancestors, then the rest in request order. A queued or running load is cancelled when its node is collapsed before it lands, or when it was a reveal load for a folder the pane has since left.
 
 4. **Bounds.**
-   10,000 subfolders kept per node in name order (bounded selection while streaming); the node reports the omitted count and offers "Open in pane". 100,000 loaded nodes per workspace; above that, collapsed branches that no view shows and that are not on any reveal path are evicted, least recently used first, and reload on next expand. Window queries return at most 256 rows. These are starting numbers, measured in `helm-cli bench` and tuned there.
+   10,000 subfolders kept per node in name order (bounded selection while streaming); the node reports the omitted count and offers "Open in pane". 100,000 retained tree nodes per workspace, counting each loaded node and each subfolder row it keeps (child rows are what cost memory; a node count alone would allow 100,000 × 10,000 rows); above that, collapsed branches that no view shows and that are not on any reveal path are evicted, least recently used first, and reload on next expand. Window queries return at most 256 rows. These are starting numbers, measured in `helm-cli bench` and tuned there.
 
 5. **Freshness without watchers.**
    Loaded children change only through: the node's own reload; a completed pane listing of the same folder (its folder rows replace the node's children, no I/O); watch patches of a pane listing for that folder (folders added, removed, renamed); Helm job completions that create, rename, move or delete folders under a loaded node (the node is marked stale and reloads if expanded and visible, otherwise on next expand).
