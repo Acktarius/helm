@@ -4227,6 +4227,23 @@ switch appears when Git is on `PATH`; otherwise its card reads **Not installed**
 and says to install Git and restart Helm. It starts off. While on, the card names
 where the view opens.
 
+### Git markers in panes
+
+With Git integration enabled, local worktree panes show markers beside file
+and folder names. The first letter is the staged status and the second is the
+unstaged status. For example, ` M` is unstaged and `MM` has both kinds of
+changes. `??` means untracked, `!!` means ignored, `*` marks a conflict, and
+`+N` counts changed descendants. See the [full legend](user-guide.md#version-control).
+
+The pane lists files while Git scans in the background. The header shows the
+branch or detached commit, ahead and behind counts when known, and the scan
+state. Refresh the pane to rescan. A stale header means the previous scan's
+markers are still visible after a refresh failed.
+
+Run `helm-cli ls PATH` for the same markers in a bounded listing. It waits
+briefly for Git and can return a pending header. Enable **Dim ignored files**
+under **Settings → Version control** to mute ignored entries.
+
 ### For agents: enable and read Git Changes
 
 Every surface writes the same `[vcs] git` key through the same guarded command
@@ -4236,7 +4253,9 @@ Every surface writes the same `[vcs] git` key through the same guarded command
 | --- | --- |
 | Check the current value | `helm-cli settings` → `vcs.git=true\|false` |
 | Enable or disable | `helm-cli settings set vcs.git true` (refused with `Git is unavailable` when Git is missing) |
+| Dim ignored entries | `helm-cli settings set vcs.git_dim_ignored true` after enabling Git |
 | Check Git availability and preferences | workspace directive `query-api "GitSettings"` → `{"installed":…,"enabled":…,"dim_ignored":…}` |
+| Wait for pane markers | After a `ListWindow` query, use `wait-git-markers TAB GENERATION` in the workspace script. It waits up to 30 seconds for a newer `GitMarkersChanged` event on that tab and prints an `event: ` record. Use generation 0 for the first wait, then query the window again |
 | Drive the desktop switch over CDP | `[data-setting-id="vcs.git"]` card (`[data-testid="vcs-git-card"]`); the switch is `[data-testid="vcs-git"]`, the missing-Git chip `[data-testid="vcs-git-missing"]`, a failed write `[data-testid="vcs-git-error"]`. The sidebar item is `[data-testid="settings-section-tab-vcs"]` |
 
 Do not hand-edit `settings.toml` while Helm runs; the command path holds the

@@ -8,8 +8,8 @@
       "runtimeOwner": "helm-core dispatch Query::ListWindow -> Workspace::query_list_window (crates/helm-core/src/workspace/find.rs) -> GitMarkers::window (crates/helm-core/src/workspace/git_markers.rs) over the Scans<Status> shared with Git Changes",
       "writes": "Background discovery/ignore worker and the Scans completion waker update the marker cache and emit TaggedEvent::GitMarkersChanged -> Event::GitMarkersChanged { tab, generation }",
       "reads": "Git Changes worktree scan (porcelain v2 with branch.oid/branch.ab); MarkerIndex built once per scan",
-      "uiConsumer": "PENDING task 3.1 \u2014 desktop pane, TUI pane, helm-cli ls",
-      "evidence": "PENDING task 4.1"
+      "uiConsumer": "Desktop FilePanel rows + header (apps/helm-desktop/frontend/src/panel/gitMarkers.ts), TUI pane marker column and path-line state, helm-cli ls and workspace",
+      "evidence": "apps/helm-cli/tests/git_status_badges.rs::workspace_git_badges_arrive_after_listing_and_follow_git_refresh (e2e.json; forge e2e run GREEN) \u2014 window returns while git status is held (pending, no markers); markers incl. conflicted and folder rollup after GitMarkersChanged; core tests crates/helm-core/tests/git_window_markers.rs"
     },
     {
       "capability": "Ignored state for visible entries only, batched and cached per directory and generation",
@@ -17,8 +17,8 @@
       "runtimeOwner": "GitMarkers::window queues Work::Check for uncached visible names; worker runs IgnoreCache::check_window (crates/helm-core/src/workspace/git_markers.rs)",
       "writes": "Per-directory, per-generation ignored flags in the marker cache; GitMarkersChanged for the tab",
       "reads": "Requested listing window names",
-      "uiConsumer": "PENDING task 3.1",
-      "evidence": "PENDING task 4.1"
+      "uiConsumer": "Desktop and TUI ignored marker (!!) and optional dimming; helm-cli ls",
+      "evidence": "apps/helm-cli/tests/git_status_badges.rs::workspace_git_badges_arrive_after_listing_and_follow_git_refresh (e2e.json; forge e2e run GREEN) \u2014 ignored build/ shows ignored; Git disabled and ZIP archive pane add no git launches (wrapper log)"
     },
     {
       "capability": "Pane header Git state (branch or detached commit, ahead/behind, pending/current/refreshing/stale/unavailable) and rescan triggers",
@@ -26,8 +26,8 @@
       "runtimeOwner": "Workspace::query_list_window (state); folder watch observers composed in project_places_runtime.rs; worker polls .git HEAD/index watches; Command::AppFocused, nav.refresh and RefreshGitChanges request rescans",
       "writes": "Shared Scans generation bump -> rescan -> GitMarkersChanged",
       "reads": "WindowResult.git state/branch/detached_commit/ahead_behind",
-      "uiConsumer": "PENDING task 3.1",
-      "evidence": "PENDING task 4.1"
+      "uiConsumer": "Desktop pane header line, TUI path line, helm-cli ls header and workspace wait-git-markers",
+      "evidence": "apps/helm-cli/tests/git_status_badges.rs::workspace_git_badges_arrive_after_listing_and_follow_git_refresh (e2e.json; forge e2e run GREEN) \u2014 external git add + refresh moves the marker; failed refresh keeps markers as stale; core tests crates/helm-core/tests/git_rescan_triggers.rs (folder watch, HEAD/index watch, AppFocused, refresh, stale-generation guards)"
     },
     {
       "capability": "vcs.git_dim_ignored setting gated by vcs.git",
@@ -35,8 +35,8 @@
       "runtimeOwner": "dispatch Command::SetGitDimIgnored -> Workspace::set_git_dim_ignored (refused while vcs.git is off); Query::GitSettings exposes dim_ignored",
       "writes": "Settings store vcs.git_dim_ignored",
       "reads": "Query::GitSettings { installed, enabled, dim_ignored }",
-      "uiConsumer": "Desktop Settings > Version control > Git card 'Dim ignored files'; helm-cli settings set vcs.git_dim_ignored; pane dimming PENDING task 3.1",
-      "evidence": "PENDING task 4.1"
+      "uiConsumer": "Desktop Settings > Version control > Git card 'Dim ignored files'; helm-cli settings; desktop and TUI pane dimming of ignored names",
+      "evidence": "apps/helm-cli/tests/git_dim_ignored.rs (helm-cli settings set vcs.git_dim_ignored round trip, refused while vcs.git is off); desktop VcsDimIgnored.dom.test.ts; TUI dimming in git_markers_tui_tests.rs"
     }
   ]
 }

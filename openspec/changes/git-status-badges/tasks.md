@@ -15,5 +15,5 @@
 
 ## 4. Product loop
 
-- [ ] 4.1 In a temp repo with a clean, a modified, a staged-and-modified, an untracked, a conflicted and an ignored entry, plus a changed file two folders down, drive `helm-cli workspace`: the first window returns before the scan, then markers and the folder rollup match after the event; an external `git add` plus refresh updates the marker; with Git disabled no markers appear and no Git process runs; an SFTP or archive pane never starts Git.
-- [ ] 4.2 Add a 100k-file listing budget to `helm-cli bench --check`; update docs.
+- [x] 4.1 In a temp repo with a clean, a modified, a staged-and-modified, an untracked, a conflicted and an ignored entry, plus a changed file two folders down, drive `helm-cli workspace`: the first window returns before the scan, then markers and the folder rollup match after the event; an external `git add` plus refresh updates the marker; with Git disabled no markers appear and no Git process runs; an SFTP or archive pane never starts Git.
+- [x] 4.2 Add a 100k-file listing budget to `helm-cli bench --check`; update docs.
