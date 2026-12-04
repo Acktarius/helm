@@ -16,7 +16,7 @@ use helm_api::{Command, Event, PaneSide, Query, QueryResult, TabId, WindowResult
 use helm_desktop::ShellState;
 use tempfile::TempDir;
 
-mod support;
+use crate::support;
 
 fn shell() -> (support::IsolatedShell, TempDir) {
     let dir = tempfile::tempdir().expect("tempdir");

@@ -1,4 +1,5 @@
 #![allow(clippy::expect_used, clippy::panic)]
+#![cfg(feature = "dev-fixtures")]
 use helm_api::{Command, PaneRoute, Query, QueryResult, UnavailableCause};
 use helm_core::{PaneSide, Workspace};
 use helm_platform::drives::{

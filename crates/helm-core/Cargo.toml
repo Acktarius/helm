@@ -3,6 +3,7 @@ name = "helm-core"
 version = "0.1.0"
 edition = "2021"
 description = "Helm core: session, commands, listing engine, keymaps, config"
+autotests = false  # tests/*.rs are modules of tests/integration.rs (see AGENTS.md, "Tests")
 
 [features]
 default = []
@@ -67,3 +68,7 @@ harness = false
 
 [lints]
 workspace = true
+
+[[test]]
+name = "integration"
+path = "tests/integration.rs"

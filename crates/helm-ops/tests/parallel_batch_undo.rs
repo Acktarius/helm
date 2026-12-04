@@ -11,7 +11,7 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
-mod parallel_support;
+use crate::parallel_support;
 
 use std::collections::BTreeSet;
 use std::path::Path;

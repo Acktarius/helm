@@ -2,6 +2,12 @@ mod actions;
 mod config;
 mod describe;
 mod lease;
+pub mod plan;
+mod plan_file;
+#[cfg(test)]
+mod plan_file_tests;
+#[cfg(test)]
+mod plan_tests;
 mod profiles;
 mod report;
 mod sessions;
@@ -16,7 +22,7 @@ use std::time::{Duration, Instant, SystemTime};
 use chrono::{DateTime, Utc};
 use helm_api::{ManagedConfigEdit, ManagedReport, ManagedReportQuery};
 use helm_platform::folder_identity::{
-    FolderIdentityPort, IdentityCancelToken, IdentityCapture, OsFolderIdentity,
+    FolderIdentity, FolderIdentityPort, IdentityCancelToken, IdentityCapture, OsFolderIdentity,
 };
 use helm_vfs::{LocalProvider, VPath};
 use serde::Serialize;
@@ -28,6 +34,7 @@ use self::config::{invalid, Config, Documents, LOCAL, PORTABLE};
 pub use actions::ActionResult;
 pub use config::{Config as EffectiveConfig, Documents as ConfigDocuments};
 pub use describe::{settings, SettingDescription};
+pub use helm_api::{ManagedPlan as CleanupPlan, ManagedPlannedFolder as PlannedFolder};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ManagedError {
@@ -47,6 +54,12 @@ pub enum ManagedError {
     },
     #[error("Could not locate managed.toml: {0}. Fix: pass --config-dir with an absolute configuration path.")]
     DataDirectory(helm_platform::PlatformError),
+    #[error("Could not list managed location {root:?}. {reason}")]
+    PlanRoot { root: String, reason: String },
+    #[error("The cleanup plan expiry is outside the supported date range.")]
+    PlanExpiry,
+    #[error("Could not encode the cleanup plan. {0}")]
+    PlanEncoding(#[source] serde_json::Error),
 }
 
 impl ManagedError {
@@ -84,6 +97,11 @@ pub struct FileChange {
     pub after: serde_json::Value,
 }
 
+pub enum NeverTouchEdit {
+    Add { pattern: String, local: bool },
+    Remove { pattern: String, local: bool },
+}
+
 impl ManagedStore {
     pub fn at(dir: impl Into<PathBuf>) -> Self {
         Self { dir: dir.into() }
@@ -109,16 +127,7 @@ impl ManagedStore {
             documents,
             effective,
         } = self.config()?;
-        if let Some(id) = &query.root {
-            if !effective.roots.iter().any(|root| root.id == *id) {
-                return Err(invalid(
-                    &self.dir.join(PORTABLE),
-                    "root.id",
-                    format!("unknown managed location {id:?}"),
-                    "run helm-cli managed config show to check the ids",
-                ));
-            }
-        }
+        self.check_root(&effective, query.root.as_deref())?;
         let now = now();
         let mut budget = report::SIZE_BUDGET;
         let roots = effective
@@ -141,6 +150,18 @@ impl ManagedStore {
         Ok(ManagedReport { roots })
     }
 
+    fn check_root(&self, config: &Config, id: Option<&str>) -> Result<(), ManagedError> {
+        if let Some(id) = id.filter(|id| !config.roots.iter().any(|root| root.id == *id)) {
+            return Err(invalid(
+                &self.dir.join(PORTABLE),
+                "root.id",
+                format!("unknown managed location {id:?}"),
+                "run helm-cli managed config show to check the ids",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn edit_config(
         &self,
         edit: ManagedConfigEdit,
@@ -149,6 +170,36 @@ impl ManagedStore {
         let remove_root = matches!(edit, ManagedConfigEdit::RemoveRoot { .. });
         self.change_config(dry_run, remove_root, |documents, config| {
             documents.edit(&self.dir, config, edit)
+        })
+    }
+
+    pub fn edit_never_touch(
+        &self,
+        edit: NeverTouchEdit,
+        dry_run: bool,
+    ) -> Result<ConfigChange, ManagedError> {
+        let (pattern, local, add) = match edit {
+            NeverTouchEdit::Add { pattern, local } => (pattern, local, true),
+            NeverTouchEdit::Remove { pattern, local } => (pattern, local, false),
+        };
+        let file = self.dir.join(if local { LOCAL } else { PORTABLE });
+        config::validate_never_touch(&file, &pattern)?;
+        self.change_config(dry_run, false, |documents, _| {
+            let patterns = if local {
+                &mut documents.local.policy.never_touch
+            } else {
+                &mut documents.portable.policy.never_touch
+            };
+            let lower = pattern.to_lowercase();
+            let matches = |entry: &String| entry.to_lowercase() == lower;
+            if add {
+                if !patterns.iter().any(matches) {
+                    patterns.push(pattern);
+                }
+            } else {
+                patterns.retain(|entry| !matches(entry));
+            }
+            Ok(())
         })
     }
 
@@ -319,11 +370,15 @@ fn now() -> DateTime<Utc> {
 }
 
 fn folder_identity(path: &Path) -> Option<String> {
+    serde_json::to_string(&capture_folder_identity(path)?).ok()
+}
+
+fn capture_folder_identity(path: &Path) -> Option<FolderIdentity> {
     match OsFolderIdentity
         .capture(path, &IdentityCancelToken::default())
         .ok()?
     {
-        IdentityCapture::Captured(identity) => serde_json::to_string(&identity).ok(),
+        IdentityCapture::Captured(identity) => Some(identity),
         IdentityCapture::Unsupported(_) => None,
     }
 }

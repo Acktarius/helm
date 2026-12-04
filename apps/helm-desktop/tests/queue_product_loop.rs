@@ -17,7 +17,7 @@ use helm_desktop::ShellState;
 use helm_vfs::VPath;
 use tempfile::TempDir;
 
-mod support;
+use crate::support;
 
 fn fixture() -> (TempDir, PathBuf, PathBuf, PathBuf) {
     let root = tempfile::tempdir().expect("root");

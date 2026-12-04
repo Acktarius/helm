@@ -1,5 +1,6 @@
 //! Public `execute_workspace_command` must hand a project open back unprobed.
 #![allow(clippy::expect_used, clippy::panic)]
+#![cfg(feature = "dev-fixtures")]
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};

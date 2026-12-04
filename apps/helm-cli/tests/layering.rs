@@ -93,6 +93,9 @@ const ALLOWED: &[(&str, &str)] = &[
     ("answer_finalization_tests.rs::regression", CALLS),
     // Its fixture: mounts the test's `FakeVfs` into a `Workspace`.
     ("answer_finalization_tests.rs::workspace", HANDS_ON),
+    // Unit test: mounts a `FakeVfs` into a `Workspace` to prove `cmdline`
+    // refuses a non-local folder before spawning anything.
+    ("cmdline.rs::run_refuses_nonlocal_folder_without_spawning", HANDS_ON),
     // Dev-fixtures-only hidden F79 layer diagnostic: deliberately bypasses
     // the queue solely to isolate `LocalProvider`, never product
     // `run_copy_tree`. This is diagnosis/calibration, not a shipped
@@ -207,6 +210,9 @@ const ALLOWED: &[(&str, &str)] = &[
     // The small-file budget check hands a local mount to the durable engine.
     // The benchmark creates and checks its own fixtures through std::fs.
     ("small_file_bench.rs::run", HANDS_ON),
+    // The space-usage benchmark mounts a local root into a `Workspace` and
+    // measures the scan through `handle_query`; it never calls the provider.
+    ("space_usage_bench.rs::run_one_scan", HANDS_ON),
     // Only converts an absolute OS path to a `VPath` for a favorite target.
     // No provider is built or touched.
     ("suggestions.rs::local_target", HANDS_ON),
@@ -739,6 +745,9 @@ fn nested_function_declarations() -> Vec<(String, String)> {
 /// walk stops finding is as much a lie as a nested `fn` the walk finds that
 /// is not written down.
 const NESTED_FUNCTION_DECLARATIONS: &[(&str, &str)] = &[
+    // `TerminalLauncher::launch` on the unit test's local `OpenOnlyTerminal`
+    // fake, an impl block inside the test body.
+    ("cmdline.rs", "launch"),
     // Local `WindowResult` fixture builder scoped to the phase-rendering
     // regression test.
     ("lib.rs", "window"),

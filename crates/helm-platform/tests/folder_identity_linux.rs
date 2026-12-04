@@ -280,7 +280,7 @@ fn folder_identity_linux_actual_user_trash_uses_isolated_xdg_root() {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "folder_identity_linux_actual_user_trash_uses_isolated_xdg_root",
+                "folder_identity_linux::folder_identity_linux_actual_user_trash_uses_isolated_xdg_root",
                 "--nocapture",
             ])
             .env("HELM_IDENTITY_TRASH_CHILD", "1")
@@ -358,7 +358,7 @@ fn folder_identity_linux_actual_trash_excludes_symlink_and_parent_spelled_xdg() 
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
-                    "folder_identity_linux_actual_trash_excludes_symlink_and_parent_spelled_xdg",
+                    "folder_identity_linux::folder_identity_linux_actual_trash_excludes_symlink_and_parent_spelled_xdg",
                     "--nocapture",
                 ])
                 .env("HELM_IDENTITY_TRASH_ALIAS_CHILD", "1")

@@ -14,6 +14,8 @@ version = 1
 [policy]
 # Maximum days a lease can request. Keep this at least as high as each type.
 max_retain_days = 90
+# Protect whole folder names from cleanup. Use * or ? with case ignored.
+# never_touch = ["reference-*", "archive"]
 
 # No folders are enrolled by default. Choose a stable id and either
 # "observe" (watch existing folders) or "allocate" (create folders here).

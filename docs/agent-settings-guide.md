@@ -101,6 +101,13 @@ then confirm and apply them. Run `managed config validate --json` and
 `managed report --json` to verify the result. Pass `--config-dir PATH` to use
 an isolated configuration.
 
+Run `helm-cli managed plan --json` without asking to preview cleanup. The
+command is read-only unless you pass `--out FILE` to save a copy. Nothing is
+moved or deleted. **Set aside** (`quarantine`) means the folder passed the
+planning checks. **Keep** (`keep`) means it should stay in place.
+**Report only** (`report-only`) means Helm lacks a valid folder note tied to
+that path. Review the reasons before suggesting any cleanup.
+
 | The person says | Do |
 | --- | --- |
 | “Watch this location” | `managed config add-root ID --path PATH --mode observe` |
@@ -110,12 +117,17 @@ an isolated configuration.
 | “Keep benchmark folders for three days” | `managed config add-kind bench --retain-days 3` |
 | “Reset the Scratch lifetime” | `managed config remove-kind scratch` removes its override |
 | “Keep this folder forever” | `managed pin PATH`, reversed with `managed unpin PATH` |
+| “Always keep folders with these names” | `managed config add-never-touch PATTERN`, reversed with `managed config remove-never-touch PATTERN`. Both accept `--local`, `--dry-run`, and `--json`. |
 | “Put new session folders here” | `managed config set sessions.root ID` with an allocate location |
 | “Use these locations for tool output” | `managed config set sessions.caches ID` or `managed config set sessions.scratch ID` |
 | “Use this tool's managed paths” | `managed profiles enable ID`, reversed with `managed profiles disable ID` |
 
 Use `managed config set policy.max_retain_days DAYS` to change the upper limit.
 Each type's keep period must fit within that limit. See [running Helm](running-helm.md#managed-folders).
+
+Always-keep patterns match whole folder names, ignoring case. Use `*` for any
+number of characters or `?` for one character. Patterns in both settings files
+apply together. Use `--local` to edit the patterns for this machine.
 
 When a report names an invalid or unreadable folder note, preview a fresh note
 with `managed adopt PATH --kind TYPE --replace --dry-run --json`. Show the person

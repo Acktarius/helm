@@ -2197,6 +2197,12 @@ them with `managed adopt PATH --kind scratch`. Use `managed pin PATH` to keep a
 folder forever, and `managed unpin PATH` to release the user pin. The report
 does not move or delete files. See [running Helm](running-helm.md#managed-folders).
 
+Use `helm-cli managed plan` to preview cleanup. Helm shows which folders
+could be set aside, why it would keep others, and which it can only report on.
+It also estimates how much space cleanup could free. The preview
+leaves all managed folders untouched. Save a copy with `--out FILE` if you
+want to review it later. The plan expires after an hour.
+
 Use a [managed tool session](running-helm.md#start-a-tool-session) to give
 each shell or agent its own temporary folder. Enable profiles for tools
 whose cache paths you want Helm to supply. For Cargo, each worktree gets

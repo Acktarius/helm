@@ -854,7 +854,18 @@ a new keep period and discards fields from the old note. A note that is a link
 must be moved aside before adoption.
 `managed pin PATH` keeps a folder protected and `managed unpin PATH` releases
 the user pin. A `.keep` file and a producer pin are shown separately in the
-report. This feature reports folder lifetimes and leaves cleanup to the user.
+report.
+
+Use `managed plan` to preview cleanup. It shows which folders Helm could set
+aside, which it would keep, and which it can only report on. Each folder comes
+with reasons. Pass `--root ID` to check one managed location, or omit it to
+check all active locations. `--out FILE` saves a plan outside the managed
+folders. The plan expires after an hour. `--json` prints the plan as JSON.
+The preview leaves your managed folders untouched.
+
+```powershell
+helm-cli managed plan --root scratch --out .\cleanup-plan.json --json
+```
 
 All commands accept `--config-dir PATH` and `--json`. Settings changes, folder
 creation, adoption and pins accept `--dry-run`. The two settings files are
@@ -1360,7 +1371,7 @@ targets, missing creation/refusal, alias destinations, remote no-connect picks
 and older-reader refusal:
 
 ```powershell
-cargo test -p helm-cli --features dev-fixtures --test dynamic_product_loop --jobs 2 -- --test-threads=2
+cargo test -p helm-cli --features dev-fixtures --test integration dynamic_product_loop:: --jobs 2 -- --test-threads=2
 ```
 
 Historical Linux evidence does not verify the final Windows source on Linux;

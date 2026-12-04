@@ -1,0 +1,323 @@
+use std::path::Path;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+
+use chrono::{SecondsFormat, TimeDelta};
+#[cfg(windows)]
+pub(super) use dunce::canonicalize;
+use helm_api::{
+    ManagedLeaseState, ManagedPlan, ManagedPlanIdentity, ManagedPlanIdentityPlatform,
+    ManagedPlanQuery, ManagedPlannedFolder,
+};
+use helm_platform::cleanup_walk::{self, CleanupWalk};
+use helm_platform::folder_identity::{FolderIdentity, IdentityBirthTime, IdentityPlatform};
+use helm_platform::process_probe::{OsProcessProbe, ProcessProbe};
+use helm_vfs::{LocalProvider, VPath};
+#[cfg(not(windows))]
+pub(super) use std::fs::canonicalize;
+
+use super::config::{invalid, Config, PORTABLE};
+use super::plan::{
+    allows_quarantine, contains_path, decide, FolderFacts, GitIssue, Platform, ProbeFacts,
+    WalkFacts,
+};
+use super::report::{self, Inspection, NoteFacts};
+use super::{capture_folder_identity, now, ManagedError, ManagedStore};
+
+const SCHEMA: &str = "helm.plan/v1";
+const PLAN_LIFETIME: TimeDelta = TimeDelta::hours(1);
+// ponytail: Cap each candidate at 200,000 entries. Make it a policy setting if users need more.
+const WALK_ENTRY_BUDGET: usize = 200_000;
+const WALK_BYTE_BUDGET: u64 = 1 << 40;
+type WalkResult = Result<CleanupWalk, String>;
+
+impl ManagedStore {
+    /// Answer a cleanup plan query and optionally save the generated plan locally.
+    pub fn query_plan(
+        &self,
+        query: ManagedPlanQuery,
+        output: Option<&Path>,
+    ) -> Result<ManagedPlan, ManagedError> {
+        self.plan(query.root.as_deref(), output)
+    }
+
+    /// Build a cleanup plan and optionally save it to an output file.
+    pub fn plan(
+        &self,
+        root: Option<&str>,
+        output: Option<&Path>,
+    ) -> Result<ManagedPlan, ManagedError> {
+        self.plan_with_process_probe(root, output, &OsProcessProbe)
+    }
+
+    pub(super) fn plan_with_process_probe(
+        &self,
+        root: Option<&str>,
+        output: Option<&Path>,
+        process_probe: &impl ProcessProbe,
+    ) -> Result<ManagedPlan, ManagedError> {
+        self.plan_with_checks(
+            root,
+            output,
+            process_probe,
+            |folder| {
+                cleanup_walk::walk(folder, WALK_ENTRY_BUDGET, WALK_BYTE_BUDGET)
+                    .map_err(|error| error.to_string())
+            },
+            |folder, walk| match walk {
+                Ok(walk) if walk.git_repository_without_worktree => {
+                    Ok(vec![GitIssue::RepositoryWithoutWorktree])
+                }
+                Ok(walk) if walk.confinement_issues.is_empty() => {
+                    git_issues(folder, &walk.git_trees)
+                }
+                Ok(_) => {
+                    Err("The folder contains a link, reparse point or volume boundary.".into())
+                }
+                Err(_) => Err("The folder walk did not finish.".into()),
+            },
+        )
+    }
+
+    pub(super) fn plan_with_checks(
+        &self,
+        root: Option<&str>,
+        output: Option<&Path>,
+        process_probe: &impl ProcessProbe,
+        mut walk_probe: impl FnMut(&Path) -> WalkResult,
+        mut git_probe: impl FnMut(&Path, &WalkResult) -> Result<Vec<GitIssue>, String>,
+    ) -> Result<ManagedPlan, ManagedError> {
+        let mut processes = None;
+        self.plan_with_probes(root, output, |_, _, _, folder| {
+            let processes = processes
+                .get_or_insert_with(|| {
+                    process_probe
+                        .snapshot()
+                        .map(Arc::new)
+                        .map_err(|error| error.to_string())
+                })
+                .clone();
+            let walk = walk_probe(folder);
+            let git = git_probe(folder, &walk);
+            ProbeFacts {
+                walk: walk.map(|walk| WalkFacts {
+                    bytes: walk.bytes,
+                    newest_modified: walk.newest_modified.map(Into::into),
+                    confinement_issues: walk.confinement_issues,
+                }),
+                processes,
+                git,
+            }
+        })
+    }
+
+    /// Collect expensive facts only for eligible folders. The probe receives the
+    /// root's provider and path, plus the folder's relative and absolute paths.
+    pub(super) fn plan_with_probes(
+        &self,
+        root: Option<&str>,
+        output: Option<&Path>,
+        mut probe: impl FnMut(&LocalProvider, &Path, &VPath, &Path) -> ProbeFacts,
+    ) -> Result<ManagedPlan, ManagedError> {
+        let (documents, portable, local) = self.read_snapshot()?;
+        let config = documents.validate(&self.dir)?;
+        self.check_root(&config, root)?;
+        if let Some(path) = output {
+            refuse_output_in_folder(&config, &self.dir.join(PORTABLE), path)?;
+        }
+        let created = now();
+        let expires = created
+            .checked_add_signed(PLAN_LIFETIME)
+            .ok_or(ManagedError::PlanExpiry)?;
+        let platform = current_platform();
+        let mut folders = Vec::new();
+        for root_config in config
+            .roots
+            .iter()
+            .filter(|item| root.is_none_or(|id| id == item.id))
+        {
+            let Some(root_path) = root_config.path.as_deref() else {
+                continue;
+            };
+            let provider = LocalProvider::new(root_path.to_path_buf());
+            let base = VPath::root();
+            let mut issues = Vec::new();
+            let entries = report::root_entries(&provider, &base, &mut issues);
+            if !issues.is_empty() {
+                return Err(ManagedError::PlanRoot {
+                    root: root_config.id.clone(),
+                    reason: issues.join(" "),
+                });
+            }
+            let inspection = Inspection {
+                provider: &provider,
+                documents: &documents,
+                config: &config,
+                now: created,
+            };
+            for entry in entries {
+                let path = root_path.join(entry.name.as_os_str());
+                let mut relative = base.clone();
+                relative.push(entry.name);
+                let mut report = report::blank(&path);
+                let (identity, notes) = if entry.metadata.is_symlink() {
+                    report.state = ManagedLeaseState::Link;
+                    report.reasons.push("Folder link was skipped.".into());
+                    (None, NoteFacts::default())
+                } else {
+                    let identity = capture_folder_identity(&path);
+                    let notes = inspection.inspect_notes(&relative, &path, &mut report);
+                    (identity, notes)
+                };
+                let decision = decide(
+                    FolderFacts {
+                        path: &path,
+                        report: &report,
+                        lease_process: notes.lease_process,
+                        pin_error: notes.pin_error.as_deref(),
+                        identity_available: identity.is_some(),
+                        allow_quarantine: allows_quarantine(&config, report.kind.as_deref()),
+                    },
+                    platform,
+                    created,
+                    &config.never_touch,
+                    || probe(&provider, root_path, &relative, &path),
+                );
+                folders.push(ManagedPlannedFolder {
+                    path: report.path,
+                    identity: identity.as_ref().map(plan_identity),
+                    root: root_config.id.clone(),
+                    kind: report.kind,
+                    verdict: decision.verdict,
+                    reasons: decision.reasons,
+                    bytes: decision.bytes,
+                    bytes_reason: decision.bytes_reason,
+                    checks: decision.checks,
+                });
+            }
+        }
+        let plan = ManagedPlan {
+            schema: SCHEMA.into(),
+            created: created.to_rfc3339_opts(SecondsFormat::AutoSi, true),
+            expires: expires.to_rfc3339_opts(SecondsFormat::AutoSi, true),
+            platform: std::env::consts::OS.into(),
+            config_revision: config_revision(
+                portable.as_deref().unwrap_or_default(),
+                local.as_deref().unwrap_or_default(),
+            ),
+            folders,
+        };
+        if let Some(path) = output {
+            let bytes = serde_json::to_vec_pretty(&plan).map_err(ManagedError::PlanEncoding)?;
+            crate::atomic_file::write(path, &bytes)
+                .map_err(|error| ManagedError::io(path, "save cleanup plan", error))?;
+        }
+        Ok(plan)
+    }
+}
+
+fn plan_identity(identity: &FolderIdentity) -> ManagedPlanIdentity {
+    let platform = match identity.platform() {
+        IdentityPlatform::Windows => ManagedPlanIdentityPlatform::Windows,
+        IdentityPlatform::MacOs => ManagedPlanIdentityPlatform::MacOs,
+        IdentityPlatform::Linux => ManagedPlanIdentityPlatform::Linux,
+    };
+    let (volume, object) = identity.hex_keys();
+    ManagedPlanIdentity {
+        platform,
+        volume,
+        object,
+        guard_seconds: identity.birth_time().map(IdentityBirthTime::seconds),
+        guard_nanos: identity.birth_time().map(IdentityBirthTime::nanos),
+    }
+}
+
+fn current_platform() -> Platform {
+    match std::env::consts::OS {
+        "windows" => Platform::Windows,
+        "linux" => Platform::Linux,
+        "macos" => Platform::Macos,
+        _ => Platform::Other,
+    }
+}
+
+fn git_issues(folder: &Path, trees: &[std::path::PathBuf]) -> Result<Vec<GitIssue>, String> {
+    if trees.is_empty() {
+        return Ok(Vec::new());
+    }
+    if !helm_vcs::installed() {
+        return Err("Git is not installed.".into());
+    }
+    let cancel = AtomicBool::new(false);
+    let platform = current_platform();
+    let mut issues = Vec::new();
+    for tree in trees {
+        let state = helm_vcs::cleanup_state(tree, &cancel).map_err(|error| {
+            format!(
+                "Could not inspect the working tree at {}. {error}",
+                tree.display()
+            )
+        })?;
+        let external = state
+            .worktrees
+            .iter()
+            .any(|path| !contains_path(folder, path, platform));
+        issues.extend(
+            [
+                (state.dirty, GitIssue::Dirty),
+                (state.unmerged, GitIssue::Unmerged),
+                (state.unpushed, GitIssue::Unpushed),
+                (state.unreachable_head, GitIssue::UnreachableHead),
+                (external, GitIssue::ExternalWorktrees),
+            ]
+            .into_iter()
+            .filter_map(|(found, issue)| found.then_some(issue)),
+        );
+    }
+    Ok(issues)
+}
+
+/// Saving into a managed folder would change it, and planning must change nothing.
+/// A file directly in a managed location is not inside a managed folder.
+fn refuse_output_in_folder(
+    config: &Config,
+    file: &Path,
+    output: &Path,
+) -> Result<(), ManagedError> {
+    let parent = match output.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    // A missing folder fails later with its own save error.
+    let Ok(parent) = canonicalize(parent) else {
+        return Ok(());
+    };
+    let inside = config
+        .roots
+        .iter()
+        .filter_map(|root| root.path.as_deref())
+        .filter_map(|root| canonicalize(root).ok())
+        .any(|root| {
+            parent
+                .strip_prefix(&root)
+                .is_ok_and(|rest| rest.components().next().is_some())
+        });
+    if inside {
+        return Err(invalid(
+            file,
+            "--out",
+            format!("{} is inside a managed folder", output.display()),
+            "save the plan outside managed folders, for example directly in the managed location",
+        ));
+    }
+    Ok(())
+}
+
+fn config_revision(portable: &[u8], local: &[u8]) -> String {
+    // Prefix the portable file length so bytes cannot shift between scopes.
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(&(portable.len() as u64).to_le_bytes());
+    hasher.update(portable);
+    hasher.update(local);
+    hasher.finalize().to_hex().to_string()
+}

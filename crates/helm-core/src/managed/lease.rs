@@ -64,6 +64,8 @@ pub struct Lease {
     pub retain_until: Option<DateTime<Utc>>,
     pub reason: Option<String>,
     pub path: Option<String>,
+    pub pid: Option<u32>,
+    pub pid_started: Option<DateTime<Utc>>,
     pub session: Option<String>,
     pub ended: Option<DateTime<Utc>>,
     pub pin: bool,
@@ -94,8 +96,6 @@ impl Lease {
                 })
                 .transpose()
         };
-        field::<u32>(&fields, "pid", "expected a process ID")?;
-        parse_date("pidStarted")?;
         let ended = if fields
             .get("ended")
             .is_some_and(|value| value.get() != "null")
@@ -111,6 +111,8 @@ impl Lease {
             retain_until: parse_date("retainUntil")?,
             reason: field(&fields, "reason", "expected a string")?,
             path: field(&fields, "path", "expected a string")?,
+            pid: field(&fields, "pid", "expected a process ID")?,
+            pid_started: parse_date("pidStarted")?,
             session: field(&fields, "session", "expected a string")?,
             ended,
             pin: field(&fields, "pin", "expected a boolean")?.unwrap_or_default(),
