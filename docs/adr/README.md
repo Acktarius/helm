@@ -170,3 +170,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | [0164](0164-managed-folders-use-an-open-location-bound-lease.md) | Managed folders use an open, location-bound lease | Accepted | 2026-12-03 |
 | [0165](0165-tool-profiles-are-data-only-environment-maps.md) | Tool profiles are data-only environment maps | Accepted | 2026-12-03 |
 | [0167](0167-run-svn-through-the-installed-client-with-an-explicit-server-check.md) | Run SVN through the installed client with an explicit server check | Accepted | 2026-12-04 |
+| [0169](0169-git-markers-ride-listing-windows-as-optional-late-data.md) | Git markers ride listing windows as optional, late data | Accepted | 2026-12-04 |
