@@ -41,11 +41,14 @@ fn preview_reports_the_change_without_touching_the_store() {
     assert_eq!(shown["find"]["use_system_index"], "off");
     assert_eq!(shown["safety"]["confirm_trash"], true);
     assert_eq!(shown["vcs"]["git"], false);
+    assert_eq!(shown["vcs"]["svn"], false);
     for (field, input, before, value) in [
         ("find.use_system_index", "auto", json!("off"), json!("auto")),
         ("ui.pane_split_percent", "65", json!(50), json!(65)),
         ("safety.confirm_trash", "false", json!(true), json!(false)),
         ("vcs.git", "false", json!(false), json!(false)),
+        // Merge with SVN Changes: the SVN switch previews like the Git one.
+        ("vcs.svn", "false", json!(false), json!(false)),
     ] {
         let preview = success(settings(
             &store,

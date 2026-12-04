@@ -19,6 +19,10 @@ impl crate::SettingsStore {
                 Workspace::validate_git_enabled(enabled)?;
                 after.vcs.git = enabled;
             }
+            Command::SetSvnEnabled { enabled } => {
+                Workspace::validate_svn_enabled(enabled)?;
+                after.vcs.svn = enabled;
+            }
             _ => {
                 return Err(CoreError::InvalidArguments {
                     id: "settings.set".to_owned(),

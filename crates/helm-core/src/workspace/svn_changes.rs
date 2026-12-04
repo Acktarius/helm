@@ -255,6 +255,14 @@ impl Workspace {
         ((self.svn_changes.installed)(), self.svn_enabled())
     }
 
+    /// The installed-client check for a settings preview, which has no workspace.
+    pub(super) fn validate_svn_enabled(enabled: bool) -> Result<()> {
+        if enabled && !svn::installed() {
+            return Err(refused(svn::Error::MissingExecutable.to_string()));
+        }
+        Ok(())
+    }
+
     pub(crate) fn set_svn_enabled(&mut self, enabled: bool) -> Result<()> {
         {
             let _guard = self.favorite_health.settings_gate.try_lock().map_err(|_| {
