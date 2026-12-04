@@ -336,6 +336,154 @@ fn queue_quarantines_then_undoes_in_a_fresh_process() {
     );
 }
 
+#[cfg(any(
+    windows,
+    all(target_os = "linux", target_env = "gnu"),
+    target_os = "macos"
+))]
+#[test]
+fn restore_refuses_an_occupant_and_untrusted_receipt_then_returns_the_folder() {
+    let fixture = Fixture::new();
+    let original = fixture.expired_folder("restorable");
+    let note = fs::read(original.join(".helm-lease.json")).unwrap();
+    let data = fs::read(original.join("data.txt")).unwrap();
+    fixture.save_plan();
+    let applied = fixture.apply_json();
+    let row = &applied["folders"][0];
+    assert_eq!(row["status"], "quarantined", "{applied:#}");
+    let receipt = PathBuf::from(row["receipt"].as_str().unwrap());
+    let stored = fs::read(&receipt).unwrap();
+    let destination = PathBuf::from(row["destination"].as_str().unwrap());
+
+    fs::create_dir(&original).unwrap();
+    fs::write(original.join("occupant.txt"), b"keep the occupant").unwrap();
+    let output = fixture
+        .command()
+        .arg("restore")
+        .arg(&receipt)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        error.contains("occupied") && error.contains("restorable"),
+        "{error}"
+    );
+    assert_eq!(
+        fs::read(original.join("occupant.txt")).unwrap(),
+        b"keep the occupant"
+    );
+    assert_eq!(fs::read(destination.join("data.txt")).unwrap(), data);
+    fs::remove_file(original.join("occupant.txt")).unwrap();
+    fs::remove_dir(&original).unwrap();
+
+    let elsewhere = fixture.root.parent().unwrap().join("outside");
+    let mut altered: serde_json::Value = serde_json::from_slice(&stored).unwrap();
+    altered["original"] = serde_json::to_value(&elsewhere).unwrap();
+    fs::write(&receipt, serde_json::to_vec(&altered).unwrap()).unwrap();
+    let output = fixture
+        .command()
+        .arg("restore")
+        .arg(&receipt)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(!elsewhere.exists());
+    assert!(!original.exists());
+    assert_eq!(fs::read(destination.join("data.txt")).unwrap(), data);
+    fs::write(&receipt, stored).unwrap();
+
+    let restored = fixture.success(&["restore", receipt.to_str().unwrap(), "--json"]);
+    let report: serde_json::Value = serde_json::from_slice(&restored.stdout).unwrap();
+    assert_eq!(report["restored"], original.to_str().unwrap());
+    assert!(report["receiptRemaining"].is_null());
+    assert!(!receipt.exists());
+    assert!(!destination.exists());
+    assert_eq!(fs::read(original.join("data.txt")).unwrap(), data);
+    assert_eq!(fs::read(original.join(".helm-lease.json")).unwrap(), note);
+}
+
+#[test]
+fn purge_previews_and_only_deletes_confirmed_eligible_complete_receipts() {
+    let fixture = Fixture::new();
+    fixture.expired_folder("eligible");
+    fixture.expired_folder("edited");
+    fixture.save_plan();
+    let applied = fixture.apply_json();
+    let folder = |name| {
+        applied["folders"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["path"].as_str().unwrap().ends_with(name))
+            .unwrap()
+    };
+    let eligible = folder("eligible");
+    let edited = folder("edited");
+    let eligible_path = Path::new(eligible["destination"].as_str().unwrap());
+    let edited_path = Path::new(edited["destination"].as_str().unwrap());
+    let eligible_receipt = Path::new(eligible["receipt"].as_str().unwrap());
+    let edited_receipt = Path::new(edited["receipt"].as_str().unwrap());
+    let purge = |options: &[&str]| {
+        let mut args = vec!["purge", "--json"];
+        args.extend_from_slice(options);
+        serde_json::from_slice::<serde_json::Value>(&fixture.success(&args).stdout).unwrap()
+    };
+    let set = |days| fixture.success(&["config", "set", "root.fixture.quarantine_days", days]);
+
+    // Both folders are protected by default. A positive duration protects
+    // freshly quarantined folders even when permanent purge was confirmed.
+    assert_eq!(purge(&["--yes"])["freedBytes"], 0);
+    set("7");
+    assert_eq!(purge(&["--yes"])["eligibleBytes"], 0);
+    fixture.success(&[
+        "config",
+        "set",
+        "root.fixture.quarantine_days",
+        "0",
+        "--dry-run",
+        "--json",
+    ]);
+    assert_eq!(purge(&[])["eligibleBytes"], 0);
+    assert!(eligible_path.join("data.txt").is_file());
+    assert!(edited_path.join("data.txt").is_file());
+
+    // Editing the time disagrees with the verified directory date. Unknown,
+    // malformed and pending siblings are not actions and must stay put.
+    let date = edited_receipt.parent().unwrap();
+    let unrelated = date.join("notes.receipt.json");
+    let malformed = date.join("0000000000000000-malformed.receipt.json");
+    let pending = date.join("0000000000000001-pending.pending.json");
+    for path in [&unrelated, &malformed, &pending] {
+        fs::write(path, b"keep this file").unwrap();
+    }
+    let mut metadata: serde_json::Value =
+        serde_json::from_slice(&fs::read(edited_receipt).unwrap()).unwrap();
+    metadata["quarantinedAt"] = "2020-06-07T08:09:10Z".into();
+    fs::write(edited_receipt, serde_json::to_vec(&metadata).unwrap()).unwrap();
+    set("0");
+
+    let preview = purge(&[]);
+    let bytes = preview["eligibleBytes"].as_u64().unwrap();
+    assert!(bytes > 0, "{preview:#}");
+    assert_eq!(preview["freedBytes"], 0);
+    assert!(eligible_path.join("data.txt").is_file());
+    assert!(eligible_receipt.is_file());
+
+    let result = purge(&["--yes"]);
+    assert_eq!(result["freedBytes"], bytes, "{result:#}");
+    assert_eq!(result["trashedBytes"], 0);
+    assert!(!eligible_path.exists());
+    assert!(!eligible_receipt.exists());
+    assert!(edited_path.join("data.txt").is_file());
+    assert!(edited_receipt.is_file());
+    for path in [&unrelated, &malformed, &pending] {
+        assert_eq!(fs::read(path).unwrap(), b"keep this file");
+    }
+    set("unset");
+    assert_eq!(purge(&[])["eligibleBytes"], 0);
+}
+
 #[cfg(windows)]
 #[test]
 fn queue_skips_a_new_open_file_even_with_delete_sharing() {

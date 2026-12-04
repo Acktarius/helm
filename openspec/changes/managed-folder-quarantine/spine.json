@@ -10,6 +10,15 @@
       "reads": "Saved plan, current configuration, folder identity and live safety observations",
       "uiConsumer": "helm-cli --json and the human-readable apply and undo reports",
       "evidence": "apps/helm-cli/tests/managed_apply.rs and e2e.json"
+    },
+    {
+      "capability": "Restore a folder from its receipt, or preview and purge eligible quarantine entries",
+      "library": "crates/helm-core/src/managed/quarantine_actions.rs and quarantine_purge.rs",
+      "runtimeOwner": "helm-cli managed restore and helm-cli managed purge",
+      "writes": "Restored folder, permanent removal of a verified quarantine entry, or removal to the OS trash; receipt cleanup",
+      "reads": "Configured root and quarantine retention, completed receipt, current folder identity and route",
+      "uiConsumer": "helm-cli --json and the human-readable restore and purge reports",
+      "evidence": "apps/helm-cli/tests/managed_apply.rs, crates/helm-core/src/managed/quarantine_purge_tests.rs and e2e.json"
     }
   ]
 }

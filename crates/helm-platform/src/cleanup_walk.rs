@@ -37,6 +37,13 @@ pub fn walk_for_move(folder: &Path, entries: usize, bytes: u64) -> Result<Cleanu
     scan(folder, entries, bytes, true)
 }
 
+/// Check that both entries are plain and on the same volume and mount.
+pub fn same_mount(first: &Path, second: &Path) -> io::Result<bool> {
+    let (_, first, _) = metadata(first)?;
+    let (_, second, _) = metadata(second)?;
+    Ok(first.is_some() && first == second)
+}
+
 fn scan(
     folder: &Path,
     mut entries: usize,

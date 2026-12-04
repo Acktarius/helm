@@ -6,8 +6,8 @@
 
 ## 2. Restore and purge
 
-- [ ] 2.1 Test and implement restore, including refusal when the destination is occupied.
-- [ ] 2.2 Test and implement purge with explicit confirmation, `--trash`, and `quarantine_days` eligibility.
+- [x] 2.1 Test and implement restore, including refusal when the destination is occupied.
+- [x] 2.2 Test and implement purge with explicit confirmation, `--trash`, and `quarantine_days` eligibility.
 
 ## 3. Recovery
 

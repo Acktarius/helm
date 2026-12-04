@@ -27,7 +27,7 @@ use super::{capture_folder_identity, now, ManagedError, ManagedStore};
 const SCHEMA: &str = "helm.plan/v1";
 const PLAN_LIFETIME: TimeDelta = TimeDelta::hours(1);
 // ponytail: Cap each candidate at 200,000 entries. Make it a policy setting if users need more.
-const WALK_ENTRY_BUDGET: usize = 200_000;
+pub(super) const WALK_ENTRY_BUDGET: usize = 200_000;
 const WALK_BYTE_BUDGET: u64 = 1 << 40;
 type WalkResult = Result<CleanupWalk, String>;
 

@@ -67,6 +67,10 @@ fn read_identity(directory: &File) -> io::Result<FolderIdentity> {
 
 fn token(directory: &File) -> io::Result<String> {
     let identity = read_identity(directory)?;
+    identity_token(&identity)
+}
+
+pub(super) fn identity_token(identity: &FolderIdentity) -> io::Result<String> {
     let (volume, object) = identity.hex_keys();
     let birth = identity.birth_time().ok_or(io::ErrorKind::Unsupported)?;
     Ok(format!(

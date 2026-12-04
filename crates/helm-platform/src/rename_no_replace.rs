@@ -106,7 +106,7 @@ fn open_windows_directory(path: &Path, access: u32) -> io::Result<std::fs::File>
 }
 
 #[cfg(windows)]
-fn bind_windows_parent(path: &Path, access: u32) -> io::Result<Vec<std::fs::File>> {
+pub(crate) fn bind_windows_parent(path: &Path, access: u32) -> io::Result<Vec<std::fs::File>> {
     use std::path::Component;
     let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
     if !parent.is_absolute()
@@ -127,7 +127,7 @@ fn bind_windows_parent(path: &Path, access: u32) -> io::Result<Vec<std::fs::File
 }
 
 #[cfg(windows)]
-fn verify_windows_identity(
+pub(crate) fn verify_windows_identity(
     directory: &std::fs::File,
     expected: &crate::folder_identity::FolderIdentity,
 ) -> io::Result<()> {
@@ -147,7 +147,9 @@ fn verify_windows_identity(
 }
 
 #[cfg(windows)]
-fn final_windows_directory_path(directory: &std::fs::File) -> io::Result<std::path::PathBuf> {
+pub(crate) fn final_windows_directory_path(
+    directory: &std::fs::File,
+) -> io::Result<std::path::PathBuf> {
     use std::os::windows::{ffi::OsStringExt as _, io::AsRawHandle as _};
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::Storage::FileSystem::{

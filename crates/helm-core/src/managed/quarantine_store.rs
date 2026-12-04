@@ -33,11 +33,22 @@ pub(super) struct Location {
     pub date: PathBuf,
     pub date_identity: FolderIdentity,
     root: PathBuf,
-    root_identity: FolderIdentity,
+    pub root_identity: FolderIdentity,
     base_identity: FolderIdentity,
 }
 
 impl Location {
+    pub fn existing_base(root: &Path) -> io::Result<Option<PathBuf>> {
+        let base = root.join(QUARANTINE_DIRECTORY);
+        match fs::symlink_metadata(&base) {
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        }
+        Self::check_base(root, &plain_identity(root)?, &base)?;
+        Ok(Some(base))
+    }
+
     pub fn open(root: &Path, time: DateTime<Utc>) -> io::Result<Self> {
         let root_identity = plain_identity(root)?;
         let base = root.join(QUARANTINE_DIRECTORY);
@@ -67,31 +78,60 @@ impl Location {
                 Err(error) => return Err(error),
             }
         }
-        let base_identity = plain_identity(&base)?;
-        let owner =
-            helm_platform::fs_no_follow::open_regular_file(&base.join(OWNER)).map_err(|error| {
-                io::Error::other(format!("Cannot verify the quarantine location. {error}"))
-            })?;
-        let owner: ManagedPlanIdentity = serde_json::from_reader(io::BufReader::new(owner))?;
-        if owner != plan_identity(&root_identity)
-            || base_identity.volume() != root_identity.volume()
-        {
-            return Err(io::Error::other(
-                "The quarantine location belongs to a different folder.",
-            ));
-        }
+        let base_identity = Self::check_base(root, &root_identity, &base)?;
         let date = base.join(time.format("%Y-%m-%d").to_string());
         match fs::create_dir(&date) {
             Ok(()) => sync_directory(&base)?,
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error),
         }
-        let date_identity = plain_identity(&date)?;
-        if date_identity.volume() != root_identity.volume() {
+        Self::at_date(root, root_identity, base_identity, date)
+    }
+
+    pub fn existing(root: &Path, date: &str) -> io::Result<Self> {
+        let root_identity = plain_identity(root)?;
+        let base = root.join(QUARANTINE_DIRECTORY);
+        let base_identity = Self::check_base(root, &root_identity, &base)?;
+        Self::at_date(root, root_identity, base_identity, base.join(date))
+    }
+
+    fn check_base(
+        root: &Path,
+        root_identity: &FolderIdentity,
+        base: &Path,
+    ) -> io::Result<FolderIdentity> {
+        let base_identity = plain_identity(base)?;
+        if !helm_platform::cleanup_walk::same_mount(root, base)? {
             return Err(io::Error::other(
-                "The quarantine folder is on a different volume.",
+                "The quarantine location is on a different mount.",
             ));
         }
+        let owner = base.join(OWNER);
+        if !helm_platform::cleanup_walk::same_mount(base, &owner)? {
+            return Err(io::Error::other(
+                "The quarantine owner marker left its mount.",
+            ));
+        }
+        let owner = helm_platform::fs_no_follow::open_regular_file(&owner).map_err(|error| {
+            io::Error::other(format!("Cannot verify the quarantine location. {error}"))
+        })?;
+        use io::Read as _;
+        let owner: ManagedPlanIdentity = serde_json::from_reader(owner.take(1024))?;
+        if owner != plan_identity(root_identity) {
+            return Err(io::Error::other(
+                "The quarantine location belongs to a different folder.",
+            ));
+        }
+        Ok(base_identity)
+    }
+
+    fn at_date(
+        root: &Path,
+        root_identity: FolderIdentity,
+        base_identity: FolderIdentity,
+        date: PathBuf,
+    ) -> io::Result<Self> {
+        let date_identity = plain_identity(&date)?;
         let location = Self {
             date,
             date_identity,
@@ -104,9 +144,18 @@ impl Location {
     }
 
     pub fn revalidate(&self) -> io::Result<()> {
+        for ancestor in self.root.ancestors() {
+            let (metadata, link) = helm_platform::fs_no_follow::metadata(ancestor)?;
+            if link || !metadata.is_dir() {
+                return Err(io::Error::other(
+                    "An ancestor of the managed location changed.",
+                ));
+            }
+        }
         if plain_identity(&self.root)? == self.root_identity
             && plain_identity(&self.root.join(QUARANTINE_DIRECTORY))? == self.base_identity
             && plain_identity(&self.date)? == self.date_identity
+            && helm_platform::cleanup_walk::same_mount(&self.root, &self.date)?
         {
             Ok(())
         } else {

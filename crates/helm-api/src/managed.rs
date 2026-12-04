@@ -89,6 +89,67 @@ pub struct ManagedApplyFailure {
 
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ManagedRestoreCommand {
+    pub receipt: PathBuf,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedRestoreReport {
+    pub restored: PathBuf,
+    pub receipt_remaining: Option<PathBuf>,
+    pub warning: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ManagedPurgeMode {
+    Preview,
+    Delete,
+    Trash,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ManagedPurgeCommand {
+    pub root: Option<String>,
+    pub mode: ManagedPurgeMode,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedPurgeReport {
+    pub mode: ManagedPurgeMode,
+    pub eligible_bytes: u64,
+    pub freed_bytes: u64,
+    pub trashed_bytes: u64,
+    pub folders: Vec<ManagedPurgeFolder>,
+    pub issues: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ManagedPurgeStatus {
+    Eligible,
+    Skipped,
+    Deleted,
+    Trashed,
+    Failed,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedPurgeFolder {
+    pub receipt: PathBuf,
+    pub folder: Option<PathBuf>,
+    pub status: ManagedPurgeStatus,
+    pub bytes: u64,
+    pub reason: Option<String>,
+    pub recovery: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ManagedPlan {
     pub schema: String,
     pub created: String,
@@ -467,6 +528,10 @@ mod tests {
             "planSchema": schemars::schema_for!(ManagedPlan),
             "applyCommandSchema": schemars::schema_for!(ManagedApplyCommand),
             "applyReportSchema": schemars::schema_for!(ManagedApplyReport),
+            "restoreCommandSchema": schemars::schema_for!(ManagedRestoreCommand),
+            "restoreReportSchema": schemars::schema_for!(ManagedRestoreReport),
+            "purgeCommandSchema": schemars::schema_for!(ManagedPurgeCommand),
+            "purgeReportSchema": schemars::schema_for!(ManagedPurgeReport),
         });
         insta::assert_snapshot!(
             "managed_folders_contract",

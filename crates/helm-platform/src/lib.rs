@@ -170,6 +170,7 @@ pub mod paths;
 pub mod pdf_process;
 pub mod process_identity;
 pub mod process_probe;
+pub mod quarantine_fs;
 pub mod quick_access;
 mod rename_no_replace;
 pub mod shell;

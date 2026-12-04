@@ -43,6 +43,16 @@ mod sync;
 #[path = "local_unix_relocation.rs"]
 mod unix_folder_relocation;
 
+impl LocalProvider {
+    /// Encode a previously observed folder identity for guarded local relocation.
+    #[cfg(any(all(target_os = "linux", target_env = "gnu"), target_os = "macos"))]
+    pub fn native_directory_relocation_identity(
+        identity: &helm_platform::folder_identity::FolderIdentity,
+    ) -> io::Result<String> {
+        unix_folder_relocation::identity_token(identity)
+    }
+}
+
 #[cfg(all(test, debug_assertions, target_os = "linux", target_env = "gnu"))]
 #[path = "local_linux_relocation_tests.rs"]
 mod linux_folder_relocation_tests;

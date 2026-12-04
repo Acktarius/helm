@@ -133,6 +133,8 @@ impl LocalPolicy {
 pub struct Root {
     pub id: String,
     pub mode: ManagedRootMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quarantine_days: Option<u32>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -156,6 +158,7 @@ pub struct EffectiveRoot {
     pub id: String,
     pub mode: ManagedRootMode,
     pub path: Option<PathBuf>,
+    pub quarantine_days: Option<u32>,
 }
 
 #[derive(Debug, Serialize)]
@@ -299,6 +302,7 @@ impl Documents {
                 id: root.id.clone(),
                 mode: root.mode,
                 path,
+                quarantine_days: root.quarantine_days,
             });
         }
         for id in self.local.paths.keys() {
@@ -381,7 +385,11 @@ impl Documents {
                         canonical_folder(Path::new(&path), &local, &format!("paths.{id}"))?;
                     self.local.paths.insert(id.clone(), canonical);
                 }
-                self.portable.root.push(Root { id, mode });
+                self.portable.root.push(Root {
+                    id,
+                    mode,
+                    quarantine_days: None,
+                });
             }
             ManagedConfigEdit::RemoveRoot { id } => {
                 let index = self
@@ -446,6 +454,26 @@ impl Documents {
                                     "use observe or allocate",
                                 ))
                             }
+                        };
+                    }
+                    ["root", id, "quarantine_days"] => {
+                        let root = self
+                            .portable
+                            .root
+                            .iter_mut()
+                            .find(|root| root.id == *id)
+                            .ok_or_else(|| missing(&portable, &setting, id))?;
+                        root.quarantine_days = if value == "unset" {
+                            None
+                        } else {
+                            Some(value.parse().map_err(|_| {
+                                invalid(
+                                    &portable,
+                                    &setting,
+                                    "the quarantine duration is invalid",
+                                    "enter a whole number of days including zero, or unset",
+                                )
+                            })?)
                         };
                     }
                     ["sessions", key @ ("root" | "caches" | "scratch")] => {

@@ -823,6 +823,140 @@ expression: "serde_json::to_string_pretty(&json).unwrap()"
     "title": "ManagedProfileInfo",
     "type": "object"
   },
+  "purgeCommandSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "definitions": {
+      "ManagedPurgeMode": {
+        "enum": [
+          "preview",
+          "delete",
+          "trash"
+        ],
+        "type": "string"
+      }
+    },
+    "properties": {
+      "mode": {
+        "$ref": "#/definitions/ManagedPurgeMode"
+      },
+      "root": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "mode"
+    ],
+    "title": "ManagedPurgeCommand",
+    "type": "object"
+  },
+  "purgeReportSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "ManagedPurgeFolder": {
+        "properties": {
+          "bytes": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "folder": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "receipt": {
+            "type": "string"
+          },
+          "recovery": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "$ref": "#/definitions/ManagedPurgeStatus"
+          }
+        },
+        "required": [
+          "bytes",
+          "receipt",
+          "status"
+        ],
+        "type": "object"
+      },
+      "ManagedPurgeMode": {
+        "enum": [
+          "preview",
+          "delete",
+          "trash"
+        ],
+        "type": "string"
+      },
+      "ManagedPurgeStatus": {
+        "enum": [
+          "eligible",
+          "skipped",
+          "deleted",
+          "trashed",
+          "failed"
+        ],
+        "type": "string"
+      }
+    },
+    "properties": {
+      "eligibleBytes": {
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "folders": {
+        "items": {
+          "$ref": "#/definitions/ManagedPurgeFolder"
+        },
+        "type": "array"
+      },
+      "freedBytes": {
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "issues": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "mode": {
+        "$ref": "#/definitions/ManagedPurgeMode"
+      },
+      "trashedBytes": {
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "eligibleBytes",
+      "folders",
+      "freedBytes",
+      "issues",
+      "mode",
+      "trashedBytes"
+    ],
+    "title": "ManagedPurgeReport",
+    "type": "object"
+  },
   "query": {
     "root": "scratch"
   },
@@ -1075,6 +1209,45 @@ expression: "serde_json::to_string_pretty(&json).unwrap()"
       "roots"
     ],
     "title": "ManagedReport",
+    "type": "object"
+  },
+  "restoreCommandSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "properties": {
+      "receipt": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "receipt"
+    ],
+    "title": "ManagedRestoreCommand",
+    "type": "object"
+  },
+  "restoreReportSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "receiptRemaining": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "restored": {
+        "type": "string"
+      },
+      "warning": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "restored"
+    ],
+    "title": "ManagedRestoreReport",
     "type": "object"
   },
   "sessionCloseCommand": {

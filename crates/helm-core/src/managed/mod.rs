@@ -10,6 +10,8 @@ mod plan_file_tests;
 mod plan_tests;
 mod profiles;
 mod quarantine;
+mod quarantine_actions;
+mod quarantine_purge;
 mod quarantine_store;
 mod report;
 mod sessions;

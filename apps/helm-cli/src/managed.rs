@@ -3,7 +3,9 @@ use std::path::{Path, PathBuf};
 use clap::{Args, Subcommand, ValueEnum};
 use helm_api::{
     ManagedApplyCommand, ManagedApplyOutcome, ManagedConfigEdit, ManagedFolderCommand, ManagedPlan,
-    ManagedPlanQuery, ManagedReportQuery, ManagedRootMode, ManagedSessionShell, ManagedVerdict,
+    ManagedPlanQuery, ManagedPurgeCommand, ManagedPurgeMode, ManagedPurgeStatus,
+    ManagedReportQuery, ManagedRestoreCommand, ManagedRootMode, ManagedSessionShell,
+    ManagedVerdict,
 };
 use helm_core::managed::{self, ManagedStore, NeverTouchEdit};
 
@@ -43,6 +45,20 @@ enum ManagedAction {
     },
     /// Apply a saved cleanup plan.
     Apply { plan: PathBuf },
+    /// Return a quarantined folder to its original path.
+    Restore { receipt: PathBuf },
+    /// Preview or clear quarantined folders after their keep period.
+    Purge {
+        /// Check one managed location.
+        #[arg(long)]
+        root: Option<String>,
+        /// Permanently delete eligible folders.
+        #[arg(long, conflicts_with = "trash")]
+        yes: bool,
+        /// Move eligible folders to the system trash.
+        #[arg(long)]
+        trash: bool,
+    },
     /// Create a folder and write its folder note.
     New {
         kind: String,
@@ -374,6 +390,101 @@ pub fn run(args: ManagedArgs) -> Result<(), CliError> {
             }
             if let Some(reason) = stop_reason {
                 return Err(fail(crate::escape_cli_controls(&reason)));
+            }
+            return Ok(());
+        }
+        ManagedAction::Restore { receipt } => {
+            let report = store
+                .restore(&ManagedRestoreCommand { receipt })
+                .map_err(|error| fail(crate::escape_cli_controls(&error.to_string())))?;
+            if args.json {
+                return print_json(serde_json::to_value(report));
+            }
+            println!(
+                "Restored {}.",
+                crate::escape_cli_controls(&report.restored.to_string_lossy())
+            );
+            if let Some(warning) = report.warning {
+                println!("{}", crate::escape_cli_controls(&warning));
+            }
+            if let Some(receipt) = report.receipt_remaining {
+                println!(
+                    "Receipt remains at {}.",
+                    crate::escape_cli_controls(&receipt.to_string_lossy())
+                );
+            }
+            return Ok(());
+        }
+        ManagedAction::Purge { root, yes, trash } => {
+            let mode = if yes {
+                ManagedPurgeMode::Delete
+            } else if trash {
+                ManagedPurgeMode::Trash
+            } else {
+                ManagedPurgeMode::Preview
+            };
+            let report = store
+                .purge(
+                    &ManagedPurgeCommand { root, mode },
+                    &helm_platform::trash::OsTrash::new(),
+                )
+                .map_err(|error| fail(crate::escape_cli_controls(&error.to_string())))?;
+            let failed = report
+                .folders
+                .iter()
+                .any(|row| row.status == ManagedPurgeStatus::Failed);
+            if args.json {
+                print_json(serde_json::to_value(report))?;
+            } else {
+                for issue in report.issues {
+                    println!("{}", crate::escape_cli_controls(&issue));
+                }
+                for row in report.folders {
+                    let status = match row.status {
+                        ManagedPurgeStatus::Eligible => "Eligible",
+                        ManagedPurgeStatus::Skipped => "Skipped",
+                        ManagedPurgeStatus::Deleted => "Deleted",
+                        ManagedPurgeStatus::Trashed => "Moved to trash",
+                        ManagedPurgeStatus::Failed => "Purge failed for",
+                    };
+                    let path = row.folder.as_deref().unwrap_or(&row.receipt);
+                    println!(
+                        "{status} {}.",
+                        crate::escape_cli_controls(&path.to_string_lossy())
+                    );
+                    if let Some(reason) = row.reason {
+                        println!("  {}", crate::escape_cli_controls(&reason));
+                    }
+                    if let Some(path) = row.recovery {
+                        println!(
+                            "  Check {}.",
+                            crate::escape_cli_controls(&path.to_string_lossy())
+                        );
+                    }
+                    if row.status == ManagedPurgeStatus::Failed {
+                        println!(
+                            "  Receipt {}.",
+                            crate::escape_cli_controls(&row.receipt.to_string_lossy())
+                        );
+                    }
+                }
+                println!(
+                    "{} B eligible, {} logical regular-file bytes removed, {} B sent to trash.",
+                    report.eligible_bytes, report.freed_bytes, report.trashed_bytes
+                );
+                if mode == ManagedPurgeMode::Preview && report.eligible_bytes > 0 {
+                    println!(
+                        "Use --yes to permanently delete or --trash to move to the system trash."
+                    );
+                }
+                if report.trashed_bytes > 0 {
+                    println!("Empty the system trash to reclaim space.");
+                }
+            }
+            if failed {
+                return Err(fail(
+                    "Some folders could not be purged. Check the report for their locations.",
+                ));
             }
             return Ok(());
         }
