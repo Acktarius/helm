@@ -186,7 +186,7 @@ fn native_projection_and_confirmed_job_use_original_rows_after_marks_and_listing
     let expected_paths = [source_dir.join("a"), source_dir.join("b")]
         .into_iter()
         .map(|path| {
-            std::fs::canonicalize(path)
+            dunce::canonicalize(path)
                 .expect("native canonical fixture path")
                 .to_str()
                 .expect("fixture native text")
