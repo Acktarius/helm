@@ -336,6 +336,236 @@ expression: "serde_json::to_string_pretty(&json).unwrap()"
     ],
     "title": "ManagedConfigEdit"
   },
+  "plan": {
+    "configRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "created": "2026-12-03T08:30:00Z",
+    "expires": "2026-12-03T09:30:00Z",
+    "folders": [
+      {
+        "bytes": 1024,
+        "checks": {
+          "confinement": "passed",
+          "git": "passed",
+          "in_use": "best_effort",
+          "lease": "passed",
+          "never_touch": "passed",
+          "open_files": "best_effort",
+          "pins": "passed"
+        },
+        "identity": {
+          "guard_nanos": 0,
+          "guard_seconds": 1764751800,
+          "object": "0200000000000000",
+          "platform": "linux",
+          "volume": "0100000000000000"
+        },
+        "kind": "scratch",
+        "path": "/managed/repro",
+        "reasons": [
+          "The keep period has ended."
+        ],
+        "root": "scratch",
+        "verdict": "quarantine"
+      }
+    ],
+    "platform": "linux",
+    "schema": "helm.plan/v1"
+  },
+  "planCheckSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "enum": [
+      "confinement",
+      "pins",
+      "lease",
+      "in_use",
+      "open_files",
+      "git",
+      "never_touch"
+    ],
+    "title": "ManagedCheck",
+    "type": "string"
+  },
+  "planQuery": {
+    "root": "scratch"
+  },
+  "planQuerySchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "root": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "title": "ManagedPlanQuery",
+    "type": "object"
+  },
+  "planSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "definitions": {
+      "ManagedCheckStatus": {
+        "enum": [
+          "passed",
+          "failed",
+          "best_effort",
+          "at_apply",
+          "could_not_run"
+        ],
+        "type": "string"
+      },
+      "ManagedPlanIdentity": {
+        "additionalProperties": false,
+        "description": "Native identity as stored in a cleanup plan. The volume and object keys are lowercase hexadecimal strings.",
+        "properties": {
+          "guard_nanos": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "guard_seconds": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "object": {
+            "type": "string"
+          },
+          "platform": {
+            "$ref": "#/definitions/ManagedPlanIdentityPlatform"
+          },
+          "volume": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "object",
+          "platform",
+          "volume"
+        ],
+        "type": "object"
+      },
+      "ManagedPlanIdentityPlatform": {
+        "enum": [
+          "windows",
+          "macos",
+          "linux"
+        ],
+        "type": "string"
+      },
+      "ManagedPlannedFolder": {
+        "additionalProperties": false,
+        "properties": {
+          "bytes": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "bytesReason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "checks": {
+            "additionalProperties": {
+              "$ref": "#/definitions/ManagedCheckStatus"
+            },
+            "type": "object"
+          },
+          "identity": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ManagedPlanIdentity"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kind": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "type": "string"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "root": {
+            "type": "string"
+          },
+          "verdict": {
+            "$ref": "#/definitions/ManagedVerdict"
+          }
+        },
+        "required": [
+          "checks",
+          "path",
+          "reasons",
+          "root",
+          "verdict"
+        ],
+        "type": "object"
+      },
+      "ManagedVerdict": {
+        "enum": [
+          "keep",
+          "quarantine",
+          "report-only"
+        ],
+        "type": "string"
+      }
+    },
+    "properties": {
+      "configRevision": {
+        "type": "string"
+      },
+      "created": {
+        "type": "string"
+      },
+      "expires": {
+        "type": "string"
+      },
+      "folders": {
+        "items": {
+          "$ref": "#/definitions/ManagedPlannedFolder"
+        },
+        "type": "array"
+      },
+      "platform": {
+        "type": "string"
+      },
+      "schema": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "configRevision",
+      "created",
+      "expires",
+      "folders",
+      "platform",
+      "schema"
+    ],
+    "title": "ManagedPlan",
+    "type": "object"
+  },
   "profileInfoSchema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "definitions": {

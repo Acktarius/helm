@@ -86,6 +86,13 @@ then confirm and apply them. Run `managed config validate --json` and
 `managed report --json` to verify the result. Pass `--config-dir PATH` to use
 an isolated configuration.
 
+Run `helm-cli managed plan --json` without asking to preview cleanup. The
+command is read-only unless you pass `--out FILE` to save a copy. Nothing is
+moved or deleted. **Set aside** (`quarantine`) means the folder passed the
+planning checks. **Keep** (`keep`) means it should stay in place.
+**Report only** (`report-only`) means Helm lacks a valid folder note tied to
+that path. Review the reasons before suggesting any cleanup.
+
 | The person says | Do |
 | --- | --- |
 | “Watch this location” | `managed config add-root ID --path PATH --mode observe` |

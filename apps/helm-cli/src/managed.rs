@@ -1,9 +1,9 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand, ValueEnum};
 use helm_api::{
-    ManagedConfigEdit, ManagedFolderCommand, ManagedReportQuery, ManagedRootMode,
-    ManagedSessionShell,
+    ManagedConfigEdit, ManagedFolderCommand, ManagedPlan, ManagedPlanQuery, ManagedReportQuery,
+    ManagedRootMode, ManagedSessionShell, ManagedVerdict,
 };
 use helm_core::managed::{self, ManagedStore, NeverTouchEdit};
 
@@ -31,6 +31,15 @@ enum ManagedAction {
     Report {
         #[arg(long)]
         root: Option<String>,
+    },
+    /// Preview which folders could be set aside and why.
+    Plan {
+        /// Check one managed location.
+        #[arg(long)]
+        root: Option<String>,
+        /// Save the plan to a file outside managed folders.
+        #[arg(long, value_name = "FILE")]
+        out: Option<PathBuf>,
     },
     /// Create a folder and write its folder note.
     New {
@@ -251,7 +260,9 @@ pub fn run(args: ManagedArgs) -> Result<(), CliError> {
                 }
                 for folder in root.folders {
                     let size = match folder.size {
-                        helm_api::ManagedSize::Known { bytes } => format!("{bytes} bytes"),
+                        helm_api::ManagedSize::Known { bytes } => {
+                            crate::format_binary_bytes(bytes, false)
+                        }
                         helm_api::ManagedSize::Pending => "size pending".into(),
                     };
                     let pins = if folder.pins.is_empty() {
@@ -287,6 +298,17 @@ pub fn run(args: ManagedArgs) -> Result<(), CliError> {
                         println!("    {}", crate::escape_cli_controls(&reason));
                     }
                 }
+            }
+            return Ok(());
+        }
+        ManagedAction::Plan { root, out } => {
+            let plan = store
+                .query_plan(ManagedPlanQuery { root }, out.as_deref())
+                .map_err(fail)?;
+            if args.json {
+                println!("{}", serde_json::to_string_pretty(&plan).map_err(fail)?);
+            } else {
+                print_plan(plan, out.as_deref());
             }
             return Ok(());
         }
@@ -370,6 +392,50 @@ pub fn run(args: ManagedArgs) -> Result<(), CliError> {
     }
     println!("{}", serde_json::to_string_pretty(&action).map_err(fail)?);
     Ok(())
+}
+
+fn print_plan(mut plan: ManagedPlan, output: Option<&Path>) {
+    let mut set_aside = 0;
+    let mut keep = 0;
+    let mut report_only = 0;
+    let mut bytes = 0u64;
+    for folder in &plan.folders {
+        match folder.verdict {
+            ManagedVerdict::Quarantine => {
+                set_aside += 1;
+                bytes = bytes.saturating_add(folder.bytes.unwrap_or_default());
+            }
+            ManagedVerdict::Keep => keep += 1,
+            ManagedVerdict::ReportOnly => report_only += 1,
+        }
+    }
+    let size = crate::format_binary_bytes(bytes, false);
+    println!(
+        "{set_aside} to set aside, {keep} to keep, {report_only} report only. \
+         {size} expected to free."
+    );
+    plan.folders
+        .sort_by_key(|folder| folder.verdict != ManagedVerdict::Quarantine);
+    for folder in plan.folders {
+        let verdict = match folder.verdict {
+            ManagedVerdict::Quarantine => "Set aside",
+            ManagedVerdict::Keep => "Keep",
+            ManagedVerdict::ReportOnly => "Report only",
+        };
+        println!(
+            "  {}  {verdict}  {}",
+            crate::escape_cli_controls(&folder.path),
+            crate::escape_cli_controls(&folder.reasons.join(" "))
+        );
+    }
+    println!("No managed folders were changed.");
+    if let Some(output) = output {
+        println!(
+            "Saved the plan to {}. It expires at {}.",
+            crate::escape_cli_controls(&output.to_string_lossy()),
+            plan.expires
+        );
+    }
 }
 
 fn profiles(store: &ManagedStore, action: ProfileAction, json: bool) -> Result<(), CliError> {

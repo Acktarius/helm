@@ -34,7 +34,7 @@ use self::config::{invalid, Config, Documents, LOCAL, PORTABLE};
 pub use actions::ActionResult;
 pub use config::{Config as EffectiveConfig, Documents as ConfigDocuments};
 pub use describe::{settings, SettingDescription};
-pub use plan_file::{CleanupPlan, PlannedFolder};
+pub use helm_api::{ManagedPlan as CleanupPlan, ManagedPlannedFolder as PlannedFolder};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ManagedError {

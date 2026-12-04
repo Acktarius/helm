@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -6,19 +5,21 @@ use std::sync::Arc;
 use chrono::{SecondsFormat, TimeDelta};
 #[cfg(windows)]
 pub(super) use dunce::canonicalize;
-use helm_api::ManagedLeaseState;
+use helm_api::{
+    ManagedLeaseState, ManagedPlan, ManagedPlanIdentity, ManagedPlanIdentityPlatform,
+    ManagedPlanQuery, ManagedPlannedFolder,
+};
 use helm_platform::cleanup_walk::{self, CleanupWalk};
-use helm_platform::folder_identity::FolderIdentity;
+use helm_platform::folder_identity::{FolderIdentity, IdentityBirthTime, IdentityPlatform};
 use helm_platform::process_probe::{OsProcessProbe, ProcessProbe};
 use helm_vfs::{LocalProvider, VPath};
-use serde::{Deserialize, Serialize};
 #[cfg(not(windows))]
 pub(super) use std::fs::canonicalize;
 
 use super::config::{invalid, Config, PORTABLE};
 use super::plan::{
-    allows_quarantine, contains_path, decide, CheckName, CheckStatus, FolderFacts, GitIssue,
-    Platform, ProbeFacts, Verdict, WalkFacts,
+    allows_quarantine, contains_path, decide, FolderFacts, GitIssue, Platform, ProbeFacts,
+    WalkFacts,
 };
 use super::report::{self, Inspection, NoteFacts};
 use super::{capture_folder_identity, now, ManagedError, ManagedStore};
@@ -30,39 +31,22 @@ const WALK_ENTRY_BUDGET: usize = 200_000;
 const WALK_BYTE_BUDGET: u64 = 1 << 40;
 type WalkResult = Result<CleanupWalk, String>;
 
-#[derive(Debug, Deserialize, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct CleanupPlan {
-    pub schema: String,
-    pub created: String,
-    pub expires: String,
-    pub platform: String,
-    pub config_revision: String,
-    pub folders: Vec<PlannedFolder>,
-}
-
-#[derive(Debug, Deserialize, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct PlannedFolder {
-    pub path: String,
-    pub identity: Option<FolderIdentity>,
-    pub root: String,
-    pub kind: Option<String>,
-    pub verdict: Verdict,
-    pub reasons: Vec<String>,
-    pub bytes: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub bytes_reason: Option<String>,
-    pub checks: BTreeMap<CheckName, CheckStatus>,
-}
-
 impl ManagedStore {
+    /// Answer a cleanup plan query and optionally save the generated plan locally.
+    pub fn query_plan(
+        &self,
+        query: ManagedPlanQuery,
+        output: Option<&Path>,
+    ) -> Result<ManagedPlan, ManagedError> {
+        self.plan(query.root.as_deref(), output)
+    }
+
     /// Build a cleanup plan and optionally save it to an output file.
     pub fn plan(
         &self,
         root: Option<&str>,
         output: Option<&Path>,
-    ) -> Result<CleanupPlan, ManagedError> {
+    ) -> Result<ManagedPlan, ManagedError> {
         self.plan_with_process_probe(root, output, &OsProcessProbe)
     }
 
@@ -71,7 +55,7 @@ impl ManagedStore {
         root: Option<&str>,
         output: Option<&Path>,
         process_probe: &impl ProcessProbe,
-    ) -> Result<CleanupPlan, ManagedError> {
+    ) -> Result<ManagedPlan, ManagedError> {
         self.plan_with_checks(
             root,
             output,
@@ -102,7 +86,7 @@ impl ManagedStore {
         process_probe: &impl ProcessProbe,
         mut walk_probe: impl FnMut(&Path) -> WalkResult,
         mut git_probe: impl FnMut(&Path, &WalkResult) -> Result<Vec<GitIssue>, String>,
-    ) -> Result<CleanupPlan, ManagedError> {
+    ) -> Result<ManagedPlan, ManagedError> {
         let mut processes = None;
         self.plan_with_probes(root, output, |_, _, _, folder| {
             let processes = processes
@@ -134,7 +118,7 @@ impl ManagedStore {
         root: Option<&str>,
         output: Option<&Path>,
         mut probe: impl FnMut(&LocalProvider, &Path, &VPath, &Path) -> ProbeFacts,
-    ) -> Result<CleanupPlan, ManagedError> {
+    ) -> Result<ManagedPlan, ManagedError> {
         let (documents, portable, local) = self.read_snapshot()?;
         let config = documents.validate(&self.dir)?;
         self.check_root(&config, root)?;
@@ -199,9 +183,9 @@ impl ManagedStore {
                     &config.never_touch,
                     || probe(&provider, root_path, &relative, &path),
                 );
-                folders.push(PlannedFolder {
+                folders.push(ManagedPlannedFolder {
                     path: report.path,
-                    identity,
+                    identity: identity.as_ref().map(plan_identity),
                     root: root_config.id.clone(),
                     kind: report.kind,
                     verdict: decision.verdict,
@@ -212,7 +196,7 @@ impl ManagedStore {
                 });
             }
         }
-        let plan = CleanupPlan {
+        let plan = ManagedPlan {
             schema: SCHEMA.into(),
             created: created.to_rfc3339_opts(SecondsFormat::AutoSi, true),
             expires: expires.to_rfc3339_opts(SecondsFormat::AutoSi, true),
@@ -229,6 +213,22 @@ impl ManagedStore {
                 .map_err(|error| ManagedError::io(path, "save cleanup plan", error))?;
         }
         Ok(plan)
+    }
+}
+
+fn plan_identity(identity: &FolderIdentity) -> ManagedPlanIdentity {
+    let platform = match identity.platform() {
+        IdentityPlatform::Windows => ManagedPlanIdentityPlatform::Windows,
+        IdentityPlatform::MacOs => ManagedPlanIdentityPlatform::MacOs,
+        IdentityPlatform::Linux => ManagedPlanIdentityPlatform::Linux,
+    };
+    let (volume, object) = identity.hex_keys();
+    ManagedPlanIdentity {
+        platform,
+        volume,
+        object,
+        guard_seconds: identity.birth_time().map(IdentityBirthTime::seconds),
+        guard_nanos: identity.birth_time().map(IdentityBirthTime::nanos),
     }
 }
 

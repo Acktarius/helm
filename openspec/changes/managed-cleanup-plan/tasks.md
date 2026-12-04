@@ -12,7 +12,10 @@
 
 ## 3. API and CLI
 
-- [ ] 3.1 Add the plan query; update snapshots; `helm-cli managed plan --out`.
+- [x] 3.1 Add the plan query; update snapshots; `helm-cli managed plan --out`.
+  - The `managed_plan` CLI tests passed on Windows. The saved plan matched JSON
+    output, both verdicts matched the fixture, and the root and config hashes
+    matched before and after planning.
 
 ## 4. Product loop
 

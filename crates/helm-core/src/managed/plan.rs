@@ -3,42 +3,14 @@ use std::path::Path;
 use std::sync::Arc;
 
 use chrono::{DateTime, TimeDelta, Utc};
+pub use helm_api::{
+    ManagedCheck as CheckName, ManagedCheckStatus as CheckStatus, ManagedVerdict as Verdict,
+};
 use helm_api::{ManagedFolderReport, ManagedLeaseState, ManagedSize};
 pub use helm_platform::process_probe::{ProcessFact, ProcessSnapshot};
-use serde::{Deserialize, Serialize};
 
 use super::config::Config;
 use crate::name_filter::glob_match;
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Verdict {
-    Keep,
-    Quarantine,
-    ReportOnly,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CheckName {
-    Confinement,
-    Pins,
-    Lease,
-    InUse,
-    OpenFiles,
-    Git,
-    NeverTouch,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CheckStatus {
-    Passed,
-    Failed,
-    BestEffort,
-    AtApply,
-    CouldNotRun,
-}
 
 #[derive(Clone, Copy)]
 pub(super) enum Platform {
