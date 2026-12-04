@@ -1,7 +1,7 @@
 ## 1. Markers
 
-- [ ] 1.1 Test marker lookup and folder rollups from a scan result, including renames, conflicts and paths with non-ASCII and case-only differences on Windows.
-- [ ] 1.2 Test and implement the visible-window ignore batch with caching per directory and generation; count Git launches while scrolling.
+- [x] 1.1 Test marker lookup and folder rollups from a scan result, including renames, conflicts and paths with non-ASCII and case-only differences on Windows.
+- [x] 1.2 Test and implement the visible-window ignore batch with caching per directory and generation; count Git launches while scrolling.
 
 ## 2. Core and API
 

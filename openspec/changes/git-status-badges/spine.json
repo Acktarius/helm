@@ -1,0 +1,42 @@
+{
+  "change": "git-status-badges",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "Per-entry Git markers and folder rollups on listing windows, without delaying listing",
+      "library": "crates/helm-vcs/src/markers.rs (MarkerIndex) over the shared Scans<Status> in crates/helm-vcs/src/scans.rs",
+      "runtimeOwner": "PENDING task 2.1 \u2014 helm-core listing window query attaches markers",
+      "writes": "PENDING task 2.1",
+      "reads": "Git Changes worktree scan (porcelain v2)",
+      "uiConsumer": "PENDING task 3.1 \u2014 desktop pane, TUI pane, helm-cli ls",
+      "evidence": "PENDING task 4.1"
+    },
+    {
+      "capability": "Ignored state for visible entries only, batched and cached per directory and generation",
+      "library": "crates/helm-vcs/src/ignore.rs (IgnoreCache, git check-ignore --stdin -z)",
+      "runtimeOwner": "PENDING task 2.1",
+      "writes": "PENDING task 2.1",
+      "reads": "Requested listing window names",
+      "uiConsumer": "PENDING task 3.1",
+      "evidence": "PENDING task 4.1"
+    },
+    {
+      "capability": "Pane header Git state (branch or detached commit, ahead/behind, pending/current/refreshing/stale/unavailable) and rescan triggers",
+      "library": "PENDING tasks 2.1/2.2",
+      "runtimeOwner": "PENDING tasks 2.1/2.2",
+      "writes": "PENDING",
+      "reads": "PENDING",
+      "uiConsumer": "PENDING task 3.1",
+      "evidence": "PENDING task 4.1"
+    },
+    {
+      "capability": "vcs.git_dim_ignored setting gated by vcs.git",
+      "library": "PENDING task 2.3",
+      "runtimeOwner": "PENDING task 2.3",
+      "writes": "PENDING",
+      "reads": "PENDING",
+      "uiConsumer": "PENDING task 2.3 \u2014 desktop Settings Version control Git card, helm-cli settings",
+      "evidence": "PENDING task 4.1"
+    }
+  ]
+}
