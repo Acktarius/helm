@@ -162,6 +162,7 @@ import { hotlistPickerSource, routeExecutedShellOverlay } from "./overlays/routi
 import { createShellCommandActivator } from "./shellCommandRoute";
 import { GitChangesOverlay } from "./overlays/GitChangesOverlay";
 import { SvnChangesOverlay } from "./overlays/SvnChangesOverlay";
+import { ManagedFoldersOverlay } from "./overlays/ManagedFoldersOverlay";
 import { SettingsOverlay } from "./overlays/SettingsOverlay";
 import { loadSettingsSnapshot, updateSettings } from "./overlays/setting-controls";
 import { findSourceLabels } from "./overlays/findIndex";
@@ -936,6 +937,7 @@ function App(props: AppProps) {
       ? result.SvnSettings : undefined;
   });
   const [svnChangesOpen, setSvnChangesOpen] = createSignal(false);
+  const [managedFoldersOpen, setManagedFoldersOpen] = createSignal(false);
 
   async function openGitChanges() {
     try {
@@ -1535,6 +1537,7 @@ function App(props: AppProps) {
   // groups 4-7's own tasks). Same mutual-exclusion / chord-suppression
   // membership as the other discoverability overlays.
   const [settingsOpen, setSettingsOpen] = createSignal(false);
+  const [settingsTargetId, setSettingsTargetId] = createSignal<string>();
   const [settingsMenuOpen, setSettingsMenuOpen] = createSignal(false);
   const [settingsEntrySection, setSettingsEntrySection] = createSignal<SettingsSectionId | undefined>(
     undefined,
@@ -4673,6 +4676,12 @@ function App(props: AppProps) {
         setLocationsPane(resolveLocationsPane(pane));
         setLocationsOpen(true);
       } else if (target === "settings") setSettingsOpen(true);
+      else if (target === "managed-folders") setManagedFoldersOpen(true);
+      else if (target === "managed-tools") {
+        setSettingsEntrySection("managed");
+        setSettingsTargetId("managed.tools-heading");
+        setSettingsOpen(true);
+      }
       else if (target === "help") helpLifecycle.open();
       else if (target === "viewer") setViewerOpen(true);
       else if (target === "diff" || target === "sync") setComparisonOpen({ kind: target, args: comparisonArgs });
@@ -4873,6 +4882,10 @@ function App(props: AppProps) {
     // pickers, the autoruns. Counting a chord execution on both paths is
     // harmless: the gate compares marks for *change*, never for magnitude.
     confirmDeleteGate.noteExecution();
+    if (id === "queue.clear_history") {
+      void queue.syncAfterHistoryCleared().catch(() => {});
+      return;
+    }
     if (id.startsWith("tree.")) {
       if (id === "tree.panel_cycle") void refreshShellSettings();
       if (id === "tree.open") void refetch();
@@ -5552,7 +5565,7 @@ function App(props: AppProps) {
     historyOpen: historyOpen(),
     locationsOpen: locationsOpen(),
     addNetworkLocationOpen: networkLocationDraft() != null,
-    settingsOpen: settingsOpen() || gitChangesOpen() || svnChangesOpen(),
+    settingsOpen: settingsOpen() || gitChangesOpen() || svnChangesOpen() || managedFoldersOpen(),
     settingsMenuOpen: settingsMenuOpen(),
     helpHandoffActive: helpHandoffOpen(),
     viewerOpen: viewerOpen() || (quickViewEnabled() && document.querySelector(".quick-view-window[open]") != null),
@@ -6551,6 +6564,19 @@ function App(props: AppProps) {
           onJump={() => void refetch()}
         />
       </Show>
+      <Show when={managedFoldersOpen()}>
+        <ManagedFoldersOverlay
+          onClose={() => setManagedFoldersOpen(false)}
+          onOpenFolder={() => {
+            setManagedFoldersOpen(false);
+            void Promise.resolve(refetch()).then(() => focusPaneRows(resolveActiveSide()));
+          }}
+          onOperations={(job) => {
+            setManagedFoldersOpen(false);
+            queue.openPanel(job);
+          }}
+        />
+      </Show>
       <Show when={settingsOpen()}>
         <SettingsOverlay
           activeSide={workspace()?.active_side}
@@ -6576,6 +6602,7 @@ function App(props: AppProps) {
             await refetchSvnSettings();
           }}
           initialSection={settingsEntrySection()}
+          initialSettingId={settingsTargetId()}
           keymapTargetCommandId={keymapTargetCommandId()}
           onBackToHelp={
             helpHandoffOpen() ? () => void helpKeymapHandoff.back() : undefined
@@ -6585,6 +6612,7 @@ function App(props: AppProps) {
             const contextual = helpKeymapHandoff.active();
             setSettingsOpen(false);
             setSettingsEntrySection(undefined);
+            setSettingsTargetId(undefined);
             setKeymapTargetCommandId(null);
             // The General section may have toggled fn_bar_hidden — reflect it live.
             void refreshShellSettings();
@@ -6739,6 +6767,16 @@ function App(props: AppProps) {
           void queue.openDetails(jobId);
         }}
         onClose={() => queue.closePanel()}
+        onClearHistory={() => {
+          void queue.clearHistory().catch((err) => {
+            setMessage(err instanceof Error ? err.message : String(err));
+          });
+        }}
+        onDismissHistoryJob={(jobId) => {
+          void queue.dismissHistoryJob(jobId).catch((err) => {
+            setMessage(err instanceof Error ? err.message : String(err));
+          });
+        }}
         undo={queue.undo()}
         onUndo={() => {
           void queue.runUndo().catch((err) => {

@@ -1,0 +1,24 @@
+{
+  "change": "managed-folders-view",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "Page managed folders and exercise settings and queue actions through helm-cli",
+      "cmd": "cargo test -p helm-cli --test integration --jobs 2 managed_view:: -- --test-threads=2",
+      "expect": "managed_view::retention_settings_preview_is_bounded_and_follows_exact_location_and_shared_type_edits \\.\\.\\. ok",
+      "timeoutMs": 600000
+    },
+    {
+      "name": "Use the keyboard to preview and save a location, validate overlap, then apply and undo through WebView2",
+      "cmd": "node apps/helm-desktop/frontend/e2e/managed-folders-webview2.mjs",
+      "expect": "Windows WebView2 managed folders product journey passed",
+      "timeoutMs": 240000
+    },
+    {
+      "name": "Use the keyboard to preview and save a location, validate overlap, then apply and undo through ConPTY",
+      "cmd": "node apps/helm-tui/tests/managed-folders-conpty.mjs",
+      "expect": "Native ConPTY managed folders product journey passed",
+      "timeoutMs": 240000
+    }
+  ]
+}

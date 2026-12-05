@@ -22,6 +22,10 @@ max_retain_days = 90
 # [[root]]
 # id = "scratch"
 # mode = "allocate"
+# Optional: set a keep time for matching folder notes in this location.
+# Omit retain_days to use the chosen type's shared default. Cache has no expiry.
+# kind = "scratch"
+# retain_days = 12
 # Days before a quarantined folder can be purged. Omit to disable purge.
 # Zero lets an explicit purge act immediately.
 # quarantine_days = 7

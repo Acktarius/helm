@@ -282,6 +282,8 @@ fn report_classifies_fake_folders_and_counts_scan_work() {
         id: "scratch".into(),
         mode: ManagedRootMode::Observe,
         path: Some(path.into()),
+        kind: None,
+        retain_days: None,
         quarantine_days: None,
     };
     let mut documents = Documents::default();

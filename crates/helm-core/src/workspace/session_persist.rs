@@ -410,6 +410,7 @@ impl Workspace {
             folder_tree_focus: None,
             bus,
             engine: None,
+            managed: super::managed::ManagedWorkspace::default(),
             next_tab_id,
             size_jobs: std::collections::HashMap::new(),
             usage: None,

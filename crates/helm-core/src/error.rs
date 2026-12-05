@@ -10,6 +10,12 @@ pub enum CoreError {
     FileColors(#[from] crate::file_colors::FileColorError),
     #[error("No file colour rules store is configured")]
     FileColorStoreMissing,
+    #[error("{reason}")]
+    Managed {
+        reason: String,
+        setting: Option<String>,
+        fix: Option<String>,
+    },
     #[error("Confirm {pattern}. This command runs outside Helm Undo.")]
     CmdlineConfirmation { pattern: &'static str },
     #[error("The folder {path} has no local shell path")]
@@ -966,6 +972,18 @@ impl From<helm_api::FavoritesInterchangeError> for CoreError {
 impl From<CoreError> for helm_api::ApiError {
     fn from(err: CoreError) -> Self {
         let reason = sanitize_display_text(&err.to_string());
+        if let CoreError::Managed { setting, fix, .. } = err {
+            return helm_api::ApiError {
+                kind: if setting.is_some() {
+                    helm_api::ApiErrorKind::ManagedSetting
+                } else {
+                    helm_api::ApiErrorKind::ManagedOperation
+                },
+                target: setting.as_deref().map(sanitize_display_text),
+                reason,
+                action: fix.as_deref().map(sanitize_display_text),
+            };
+        }
         let (kind, target, action) = classify(&err);
         helm_api::ApiError {
             kind,
@@ -1372,6 +1390,7 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             ),
         },
         CoreError::FileColorStoreMissing => (Kind::FileColorRulesIo, None, None),
+        CoreError::Managed { .. } => (Kind::ManagedOperation, None, None),
         CoreError::NotFileRoute => (Kind::NotFileRoute, None, None),
         CoreError::UnavailableRoute { cause, target } => (
             Kind::UnavailableRoute { cause: *cause },

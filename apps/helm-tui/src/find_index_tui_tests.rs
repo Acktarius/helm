@@ -173,7 +173,9 @@ fn find_index_tui_settings_explains_the_index_and_can_reset_it() {
         ws.set_name_index(Arc::new(FakeNameIndex::available(BackendId::Everything)));
     });
     app.open_settings().unwrap();
-    press(&mut app, KeyCode::Left);
+    for _ in 0..3 {
+        press(&mut app, KeyCode::Right);
+    }
     for ch in "spotlight".chars() {
         press(&mut app, KeyCode::Char(ch));
     }

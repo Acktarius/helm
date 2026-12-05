@@ -146,6 +146,21 @@ then confirm and apply them. Run `managed config validate --json` and
 `managed report --json` to verify the result. Pass `--config-dir PATH` to use
 an isolated configuration.
 
+Use `managed config add-location ID --path PATH --kind scratch --retain-days 12
+--dry-run --json` to preview saving a location with a keep time for Scratch folders.
+The default mode watches existing folders. Saving updates configuration and moves no files.
+Only matching folder notes at this location use the new keep time. Set or reset
+`root.ID.retain_days` with `managed config set` or `managed config reset`, both
+with `--dry-run --json` for a preview. Reset restores the shared type default.
+Resetting `root.ID.kind` also clears its location-specific keep time. Cache folders
+have no age-based expiry. The setting `root.ID.quarantine_days` controls how long
+already set-aside folders stay in quarantine.
+
+Desktop and terminal Settings show affected folders before you save a keep-time
+change or reset. A location that inherits its type's keep time shows the file that
+supplies it. Use **Stop managing** to remove a location from the report. Its
+folders and files stay where they are.
+
 Run `helm-cli managed plan --json` without asking to preview cleanup. The
 command is read-only unless you pass `--out FILE` to save a copy. Nothing is
 moved or deleted. **Set aside** (`quarantine`) means the folder passed the

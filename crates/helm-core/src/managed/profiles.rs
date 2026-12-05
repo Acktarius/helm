@@ -241,52 +241,58 @@ impl super::ManagedStore {
         &self,
         repo: Option<&str>,
     ) -> Result<Vec<helm_api::ManagedProfileInfo>, ManagedError> {
-        use helm_api::{ManagedProfileFolderLabel, ManagedProfileInfo, ManagedProfileSource};
-
         let config = self.config()?.effective;
         let repo = repo
             .map(|repo| canonical_repo(&self.dir.join(super::config::PORTABLE), repo))
             .transpose()?;
-        Ok(config
-            .profile_catalog
-            .into_values()
-            .map(|profile| {
-                let advisory_folders = repo.as_ref().map_or_else(Vec::new, |repo| {
+        Ok(profile_info(config, repo.as_deref()))
+    }
+}
+
+pub(super) fn profile_info(
+    config: super::config::Config,
+    repo: Option<&Path>,
+) -> Vec<helm_api::ManagedProfileInfo> {
+    use helm_api::{ManagedProfileFolderLabel, ManagedProfileInfo, ManagedProfileSource};
+    config
+        .profile_catalog
+        .into_values()
+        .map(|profile| {
+            let advisory_folders = repo.as_ref().map_or_else(Vec::new, |repo| {
+                profile
+                    .data
+                    .folder
+                    .iter()
+                    .map(|label| {
+                        let path = repo.join(&label.path);
+                        ManagedProfileFolderLabel {
+                            exists: path.is_dir(),
+                            path: path.display().to_string(),
+                            kind: label.kind.clone(),
+                        }
+                    })
+                    .collect()
+            });
+            ManagedProfileInfo {
+                active: config.profiles.contains(&profile.data.id),
+                detected: repo.as_ref().is_some_and(|repo| {
                     profile
                         .data
-                        .folder
+                        .detect
                         .iter()
-                        .map(|label| {
-                            let path = repo.join(&label.path);
-                            ManagedProfileFolderLabel {
-                                exists: path.is_dir(),
-                                path: path.display().to_string(),
-                                kind: label.kind.clone(),
-                            }
-                        })
-                        .collect()
-                });
-                ManagedProfileInfo {
-                    active: config.profiles.contains(&profile.data.id),
-                    detected: repo.as_ref().is_some_and(|repo| {
-                        profile
-                            .data
-                            .detect
-                            .iter()
-                            .any(|file| repo.join(file).is_file())
-                    }),
-                    id: profile.data.id,
-                    description: profile.data.description,
-                    source: if profile.bundled {
-                        ManagedProfileSource::Bundled
-                    } else {
-                        ManagedProfileSource::User
-                    },
-                    advisory_folders,
-                }
-            })
-            .collect())
-    }
+                        .any(|file| repo.join(file).is_file())
+                }),
+                id: profile.data.id,
+                description: profile.data.description,
+                source: if profile.bundled {
+                    ManagedProfileSource::Bundled
+                } else {
+                    ManagedProfileSource::User
+                },
+                advisory_folders,
+            }
+        })
+        .collect()
 }
 
 pub(super) struct RepoVariables {

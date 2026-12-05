@@ -2,10 +2,10 @@ use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand, ValueEnum};
 use helm_api::{
-    ManagedApplyCommand, ManagedApplyOutcome, ManagedConfigEdit, ManagedFolderCommand, ManagedPlan,
-    ManagedPlanQuery, ManagedPurgeCommand, ManagedPurgeMode, ManagedPurgeStatus,
-    ManagedRecoveryEntry, ManagedRecoveryStatus, ManagedReportQuery, ManagedRestoreCommand,
-    ManagedRootMode, ManagedSessionShell, ManagedVerdict,
+    ManagedApplyCommand, ManagedApplyOutcome, ManagedConfigEdit, ManagedFolderCommand,
+    ManagedLocationDraft, ManagedPlan, ManagedPlanQuery, ManagedPurgeCommand, ManagedPurgeMode,
+    ManagedPurgeStatus, ManagedRecoveryEntry, ManagedRecoveryStatus, ManagedReportQuery,
+    ManagedRestoreCommand, ManagedRootMode, ManagedSessionShell, ManagedVerdict,
 };
 use helm_core::managed::{self, ManagedStore, NeverTouchEdit};
 
@@ -274,6 +274,20 @@ enum ConfigAction {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Add a folder and optionally give one type a keep time just at this location.
+    AddLocation {
+        id: String,
+        #[arg(long)]
+        path: String,
+        #[arg(long, value_enum, default_value = "observe")]
+        mode: Mode,
+        #[arg(long)]
+        kind: Option<String>,
+        #[arg(long)]
+        retain_days: Option<u32>,
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Remove a managed location from the report.
     RemoveRoot {
         id: String,
@@ -284,6 +298,12 @@ enum ConfigAction {
     Set {
         setting: String,
         value: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Restore a setting's built-in default.
+    Reset {
+        setting: String,
         #[arg(long)]
         dry_run: bool,
     },
@@ -795,12 +815,32 @@ fn config(store: &ManagedStore, action: ConfigAction, json: bool) -> Result<(), 
             },
             dry_run,
         ),
+        ConfigAction::AddLocation {
+            id,
+            path,
+            mode,
+            kind,
+            retain_days,
+            dry_run,
+        } => (
+            ManagedConfigEdit::AddLocation {
+                draft: ManagedLocationDraft {
+                    id,
+                    path,
+                    mode: mode.into(),
+                    kind,
+                    retain_days,
+                },
+            },
+            dry_run,
+        ),
         ConfigAction::RemoveRoot { id, dry_run } => (ManagedConfigEdit::RemoveRoot { id }, dry_run),
         ConfigAction::Set {
             setting,
             value,
             dry_run,
         } => (ManagedConfigEdit::Set { setting, value }, dry_run),
+        ConfigAction::Reset { setting, dry_run } => (ManagedConfigEdit::Reset { setting }, dry_run),
         ConfigAction::AddKind {
             id,
             retain_days,

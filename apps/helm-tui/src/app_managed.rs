@@ -1,0 +1,229 @@
+use crossterm::event::KeyEvent;
+use helm_api::{ApiError, Command, ManagedConfigEdit, Query, QueryResult, QueueView};
+use ratatui::{layout::Rect, Frame};
+
+use super::{api_internal, format_actionable_api_error, managed_folders, App, FeedOutcome, UiMode};
+use crate::{managed_settings, theme::TuiTheme};
+
+impl App {
+    pub(super) fn open_managed_command(
+        &mut self,
+        id: String,
+        args: serde_json::Value,
+        binding_chord: Option<String>,
+    ) -> FeedOutcome {
+        let opened = self
+            .dispatch_execute_with_origin(&id, args, binding_chord)
+            .and_then(|()| {
+                if id == "managed.tools" {
+                    self.open_settings()?;
+                    if let Some(settings) = &mut self.settings {
+                        settings.open_managed_tools();
+                    }
+                } else {
+                    self.managed_folders = Some(managed_folders::ManagedFolders::new());
+                    self.mode = UiMode::ManagedFolders;
+                }
+                Ok(())
+            });
+        self.record_outcome(match opened {
+            Ok(()) => FeedOutcome::Executed { id },
+            Err(error) => FeedOutcome::Failed {
+                message: format_actionable_api_error(&error),
+            },
+        })
+    }
+
+    pub(super) fn query_managed(&self, query: Query) -> Result<QueryResult, ApiError> {
+        self.shell.with_workspace(|workspace, registry, keymap| {
+            helm_core::handle_query(Some(workspace), registry, keymap, query)
+        })
+    }
+
+    pub(super) fn handle_managed_key(&mut self, event: KeyEvent) -> FeedOutcome {
+        let action = self
+            .managed_folders
+            .as_mut()
+            .map_or(managed_folders::Action::Close, |view| {
+                view.handle_key(event)
+            });
+        let result = match action {
+            managed_folders::Action::Stay => return FeedOutcome::Ignored,
+            managed_folders::Action::Close => {
+                self.managed_folders = None;
+                self.mode = UiMode::Normal;
+                return FeedOutcome::Ignored;
+            }
+            managed_folders::Action::Operations => {
+                let outcome =
+                    self.route_resolved_command("queue.panel_open".into(), serde_json::Value::Null);
+                if matches!(outcome, FeedOutcome::Executed { .. }) {
+                    self.managed_folders = None;
+                    self.switch_jobs_view(QueueView::History);
+                } else if let FeedOutcome::Failed { message } = &outcome {
+                    if let Some(view) = &mut self.managed_folders {
+                        view.fail(message.clone());
+                    }
+                }
+                return outcome;
+            }
+            managed_folders::Action::Execute(id, args) => (id, self.dispatch_execute(id, args)),
+        };
+        let (id, result) = result;
+        match result {
+            Ok(()) => {
+                if id == "managed.open" {
+                    self.managed_folders = None;
+                    self.mode = UiMode::Normal;
+                } else if let Some(view) = &mut self.managed_folders {
+                    view.executed(id);
+                }
+                self.record_outcome(FeedOutcome::Executed { id: id.into() })
+            }
+            Err(error) => self.managed_error(error),
+        }
+    }
+
+    fn managed_error(&mut self, error: ApiError) -> FeedOutcome {
+        let message = format_actionable_api_error(&error);
+        if let Some(view) = &mut self.managed_folders {
+            view.fail(message.clone());
+        }
+        self.record_outcome(FeedOutcome::Failed { message })
+    }
+
+    pub(super) fn draw_managed_folders(&mut self, frame: &mut Frame, area: Rect, theme: &TuiTheme) {
+        let Some(mut view) = self.managed_folders.take() else {
+            return;
+        };
+        if view.waiting_for_operation() {
+            match self.query_managed(Query::ManagedMutation) {
+                Ok(QueryResult::ManagedMutation(mutation)) => view.mutation(mutation),
+                Ok(_) => view.operation_error("Helm did not return the operation status.".into()),
+                Err(error) => view.operation_error(format_actionable_api_error(&error)),
+            }
+        }
+        if let Some(query) = view.query() {
+            match self.query_managed(query) {
+                Ok(reply) => view.accept(reply),
+                Err(error) => view.fail(format_actionable_api_error(&error)),
+            }
+        }
+        view.draw(frame, area, theme);
+        self.managed_folders = Some(view);
+    }
+
+    pub(super) fn query_managed_settings(
+        &self,
+    ) -> Result<helm_api::ManagedSettingsSnapshot, ApiError> {
+        match self.query_managed(Query::ManagedSettings)? {
+            QueryResult::ManagedSettings(settings) => Ok(settings),
+            _ => Err(api_internal("expected ManagedSettings".into())),
+        }
+    }
+
+    fn edit_managed_settings(
+        &self,
+        edit: ManagedConfigEdit,
+        dry_run: bool,
+    ) -> Result<(), ApiError> {
+        match self
+            .shell
+            .dispatch_command(Command::EditManagedSettings { edit, dry_run })?
+        {
+            Some(QueryResult::ManagedSettingsChange(change)) if change.dry_run == dry_run => Ok(()),
+            _ => Err(api_internal(
+                "Helm did not confirm the managed settings change.".into(),
+            )),
+        }
+    }
+
+    pub(super) fn apply_managed_settings_action(&mut self, action: managed_settings::Action) {
+        use managed_settings::Action;
+        match action {
+            Action::Validate(edit, advance) => {
+                match self.edit_managed_settings(edit.clone(), true) {
+                    Ok(()) if advance && edit.affects_retention() => {
+                        if let Some(screen) = &mut self.settings {
+                            screen.managed_mut().review_retention(edit);
+                        }
+                    }
+                    Ok(()) if advance && matches!(edit, ManagedConfigEdit::Set { .. }) => {
+                        self.save_managed_setting(edit);
+                    }
+                    Ok(()) => {
+                        if let Some(screen) = &mut self.settings {
+                            screen.managed_mut().validated(advance);
+                        }
+                    }
+                    Err(error) => self.managed_settings_error(error),
+                }
+            }
+            Action::Save(edit) => self.save_managed_setting(edit),
+            Action::Reload => self.reload_managed_settings(),
+        }
+    }
+
+    fn save_managed_setting(&mut self, edit: ManagedConfigEdit) {
+        if matches!(edit, ManagedConfigEdit::RemoveRoot { .. }) {
+            if let Err(error) = self.edit_managed_settings(edit.clone(), true) {
+                self.managed_settings_error(error);
+                return;
+            }
+        }
+        match self.edit_managed_settings(edit.clone(), false) {
+            Ok(()) => {
+                if let Some(screen) = &mut self.settings {
+                    screen.managed_saved(&edit);
+                }
+                self.reload_managed_settings();
+            }
+            Err(error) => self.managed_settings_error(error),
+        }
+    }
+
+    fn reload_managed_settings(&mut self) {
+        let snapshot = self
+            .query_managed_settings()
+            .map_err(|error| format_actionable_api_error(&error));
+        if let Some(screen) = &mut self.settings {
+            screen.install_managed(snapshot);
+        }
+    }
+
+    fn managed_settings_error(&mut self, error: ApiError) {
+        if let Some(screen) = &mut self.settings {
+            screen
+                .managed_mut()
+                .failed(format_actionable_api_error(&error));
+        }
+    }
+
+    pub(super) fn poll_managed_settings(&mut self) {
+        let validation = self
+            .settings
+            .as_mut()
+            .and_then(|screen| screen.managed_mut().validation_due());
+        if let Some(action) = validation {
+            self.apply_managed_settings_action(action);
+        }
+        let query = self
+            .settings
+            .as_mut()
+            .and_then(|screen| screen.managed_mut().preview_query());
+        let Some(query) = query else {
+            return;
+        };
+        match self.query_managed(query) {
+            Ok(QueryResult::ManagedReportWindow(preview)) => {
+                if let Some(screen) = &mut self.settings {
+                    screen.managed_mut().preview(preview);
+                }
+            }
+            Ok(_) => self.managed_settings_error(api_internal(
+                "Helm did not return the location preview.".into(),
+            )),
+            Err(error) => self.managed_settings_error(error),
+        }
+    }
+}

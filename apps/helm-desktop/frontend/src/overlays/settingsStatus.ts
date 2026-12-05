@@ -16,6 +16,7 @@ export const FOOTER_IDLE_COPY: Record<SettingsSectionId, string> = {
   tools: "Save text fields with Enter or their Save button.",
   vcs: "Changes apply immediately.",
   general: "Changes apply immediately.",
+  managed: "Review and save a location to start tracking its folders.",
 };
 
 export class SettingsSaveTracker {

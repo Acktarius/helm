@@ -1,4 +1,9 @@
-## ADDED Requirements
+# managed-folders-view Specification
+
+## Purpose
+Let desktop and terminal users inspect managed folders, set location policies, review cleanup plans, and undo moves through shared Helm operations.
+
+## Requirements
 
 ### Requirement: Desktop and TUI show managed folders
 
@@ -32,6 +37,11 @@ When no managed location is configured, the Settings section SHALL explain the f
 - **WHEN** a user with no configuration completes the guided flow using only the keyboard
 - **THEN** the location is saved, the preview matched what the report then shows, and no folder was moved
 
+#### Scenario: Another location of the same type
+
+- **WHEN** a user adds a location whose type already has a configured location and chooses a different retention
+- **THEN** the preview and saved report use the new retention for the new location and the existing location keeps its retention
+
 ### Requirement: Settings use plain words and shared descriptions
 
 The Settings section SHALL use the plain vocabulary from the settings UX rules and the labels and descriptions from the core description records, show technical ids only as details, show which file a value came from when it is not the user's own file, and offer reset to default for each value. Every value SHALL be findable in Settings search by label, synonym and id.
@@ -43,7 +53,7 @@ The Settings section SHALL use the plain vocabulary from the settings UX rules a
 
 #### Scenario: Value from a project file
 
-- **WHEN** a retention value comes from a project's `.helm/managed.toml`
+- **WHEN** core reports a retention value with a project's `.helm/managed.toml` as its source
 - **THEN** Settings shows that file as the source
 
 ### Requirement: Settings cannot save invalid configuration

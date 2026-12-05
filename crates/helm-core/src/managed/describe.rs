@@ -1,3 +1,4 @@
+use helm_api::ManagedSettingDescription;
 use serde::Serialize;
 
 #[derive(Debug, Serialize)]
@@ -94,6 +95,22 @@ pub fn settings() -> Vec<SettingDescription> {
             None,
         ),
         (
+            "root.<id>.kind",
+            "Type at this location",
+            "Chooses which folder notes the keep time for this location applies to.",
+            "A configured folder type, or unset",
+            "Use the type in each folder note",
+            None,
+        ),
+        (
+            "root.<id>.retain_days",
+            "Keep for",
+            "Sets how many days to keep folders of the chosen type here before they can be set aside.",
+            "Positive whole days up to the policy limit, or unset to use the type default",
+            "Use the type default",
+            Some("The keep time only applies to folders with matching folder notes in this location."),
+        ),
+        (
             "root.<id>.quarantine_days",
             "Days to keep quarantined folders",
             "Sets how long a folder must stay in quarantine before it can be purged.",
@@ -146,4 +163,32 @@ pub fn settings() -> Vec<SettingDescription> {
         },
     )
     .collect()
+}
+
+pub(super) fn api_settings() -> Vec<ManagedSettingDescription> {
+    settings()
+        .into_iter()
+        .map(|setting| {
+            let synonyms: &[&str] = match setting.id {
+                "policy.max_retain_days" | "kind.retain_days" | "root.<id>.retain_days" => {
+                    &["keep", "retention", "expiry", "age"]
+                }
+                "root.<id>.quarantine_days" => &["keep", "quarantine", "retention", "undo"],
+                "policy.never_touch" | "pin.path" => &["keep", "exclude", "protect"],
+                "profiles" => &["tools", "profile", "enable"],
+                "root.id" | "root.mode" | "paths.<id>" => &["folder", "location", "root"],
+                "root.<id>.kind" => &["type", "kind", "location", "folder note"],
+                _ => &[],
+            };
+            ManagedSettingDescription {
+                id: setting.id.into(),
+                label: setting.label.into(),
+                description: setting.description.into(),
+                allowed_values: setting.allowed_values.into(),
+                default: setting.default.into(),
+                risk_note: setting.risk_note.map(str::to_owned),
+                synonyms: synonyms.iter().map(|word| (*word).to_owned()).collect(),
+            }
+        })
+        .collect()
 }

@@ -843,6 +843,12 @@ pub enum Category {
 /// tab/pane-switching command id), then dispatches.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum Command {
+    /// Validate or save managed-folder settings through the same loader as the CLI.
+    EditManagedSettings {
+        edit: ManagedConfigEdit,
+        #[serde(default)]
+        dry_run: bool,
+    },
     /// Save the folder tree layout and apply it to the open workspace.
     SetFolderTreeLayout {
         layout: FolderTreeLayout,
@@ -1080,6 +1086,15 @@ pub enum Command {
     AcknowledgeIssues {
         job: JobId,
         version: u64,
+    },
+    /// Remove every finished operation from History (and durably from the
+    /// queue journal). Active, paused, and awaiting-decision jobs stay
+    /// untouched, and the global Undo slot remains available.
+    ClearHistory,
+    /// Remove one finished operation from History (and durably from the queue
+    /// journal). Refuses unknown or still-active jobs.
+    DismissHistoryJob {
+        job: JobId,
     },
     /// Stop the provider-owned retry attempt at `attempt`, addressed by
     /// attempt id — never job-scoped (`remote-connect` spec: "Stop retrying
@@ -1716,6 +1731,44 @@ pub enum SvnChangesPage {
 /// Synchronous-feeling reads with bounded payloads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum Query {
+    /// An offset into the current report, optionally limited to one group.
+    ManagedReportWindow {
+        group: Option<ManagedFolderGroup>,
+        offset: usize,
+        limit: usize,
+        #[serde(default)]
+        refresh: bool,
+    },
+    /// Review the plan kept in core. Decisions and reasons are paged.
+    ManagedPlanWindow {
+        offset: usize,
+        limit: usize,
+    },
+    /// Completion of the latest managed apply or restore. Live jobs use Operations.
+    ManagedMutation,
+    ManagedQuarantineWindow {
+        offset: usize,
+        limit: usize,
+        #[serde(default)]
+        refresh: bool,
+    },
+    ManagedSettings,
+    /// What a proposed location would report, using an unsaved configuration.
+    ManagedSettingsPreview {
+        draft: ManagedLocationDraft,
+        offset: usize,
+        limit: usize,
+        #[serde(default)]
+        refresh: bool,
+    },
+    /// What affected folders would report after this unsaved retention edit.
+    ManagedRetentionPreview {
+        edit: ManagedConfigEdit,
+        offset: usize,
+        limit: usize,
+        #[serde(default)]
+        refresh: bool,
+    },
     FolderTree {
         view: FolderTreeView,
         offset: usize,
@@ -2583,6 +2636,12 @@ pub enum QueryResult {
     FileColorPreview(Box<FileColorPreviewResult>),
     /// Answers [`Command::SetFileColorRules`].
     FileColorRulesSaved(FileColorSaveResult),
+    ManagedReportWindow(ManagedReportWindow),
+    ManagedPlanWindow(ManagedPlanWindow),
+    ManagedMutation(ManagedMutation),
+    ManagedQuarantineWindow(ManagedQuarantineWindow),
+    ManagedSettings(ManagedSettingsSnapshot),
+    ManagedSettingsChange(ManagedConfigChange),
     FolderTree(FolderTreeResult),
     GitSettings {
         installed: bool,
@@ -7751,6 +7810,8 @@ pub enum ApiErrorKind {
     CommandNotWired,
     /// The given `args` didn't fit the command's registered argument type.
     InvalidArguments,
+    ManagedSetting,
+    ManagedOperation,
     /// Catalog construction registered the same id twice.
     DuplicateCommand,
     /// A key chord string failed to parse.

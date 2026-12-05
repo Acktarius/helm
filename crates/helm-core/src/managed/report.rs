@@ -22,47 +22,16 @@ pub(super) fn scan_root(
     now: DateTime<Utc>,
     budget: &mut usize,
 ) -> ManagedRootReport {
-    let mut report = ManagedRootReport {
-        id: root.id.clone(),
-        mode: root.mode,
-        path: root.path.as_ref().map(|path| path.display().to_string()),
-        dormant: root.path.is_none(),
-        folders: Vec::new(),
-        reasons: Vec::new(),
+    let inspection = Inspection {
+        provider,
+        documents,
+        config,
+        root: Some(root),
+        now,
     };
-    let Some(path) = &root.path else {
-        report
-            .reasons
-            .push("No folder is set for this managed location on this machine.".into());
-        return report;
-    };
-    for entry in root_entries(provider, base, &mut report.reasons) {
-        let path = path.join(entry.name.as_os_str());
-        let mut relative = base.clone();
-        relative.push(entry.name);
-        let mut folder = blank(&path);
-        if entry.metadata.is_symlink() {
-            folder.state = ManagedLeaseState::Link;
-            folder.reasons.push("Folder link was skipped.".into());
-        } else {
-            if path.file_name().is_some_and(|name| {
-                name.to_str()
-                    .is_some_and(|name| name.starts_with(STAGING_PREFIX))
-            }) {
-                folder
-                    .reasons
-                    .push("Unfinished folder creation by Helm; safe to delete".into());
-            }
-            let inspection = Inspection {
-                provider,
-                documents,
-                config,
-                now,
-            };
-            inspection.inspect(&relative, &path, &mut folder, budget);
-        }
-        report.folders.push(folder);
-    }
+    let mut folders = Vec::new();
+    let mut report = inspection.scan_root(base, root, budget, |_, folder, _| folders.push(folder));
+    report.folders = folders;
     report
 }
 
@@ -132,6 +101,7 @@ pub(super) struct Inspection<'a> {
     pub provider: &'a dyn VfsProvider,
     pub documents: &'a Documents,
     pub config: &'a Config,
+    pub root: Option<&'a EffectiveRoot>,
     pub now: DateTime<Utc>,
 }
 
@@ -139,26 +109,93 @@ pub(super) struct Inspection<'a> {
 pub(super) struct NoteFacts {
     pub lease_process: Option<LeaseProcess>,
     pub pin_error: Option<String>,
+    pub retention: Option<NoteRetention>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct NoteRetention {
+    created: DateTime<Utc>,
+    requested: Option<DateTime<Utc>>,
+}
+
+impl NoteRetention {
+    pub(super) fn resolve(self, days: u32, max_days: u32) -> Option<(DateTime<Utc>, bool)> {
+        let earliest = self.created.checked_add_days(Days::new(u64::from(days)))?;
+        let latest = self
+            .created
+            .checked_add_days(Days::new(u64::from(max_days)))
+            .unwrap_or(DateTime::<Utc>::MAX_UTC);
+        let requested = self.requested.unwrap_or(earliest);
+        let effective = requested.clamp(earliest, latest);
+        Some((effective, effective != requested))
+    }
 }
 
 impl Inspection<'_> {
+    pub(super) fn scan_root(
+        &self,
+        base: &VPath,
+        root: &EffectiveRoot,
+        budget: &mut usize,
+        mut collect: impl FnMut(&Path, ManagedFolderReport, NoteFacts),
+    ) -> ManagedRootReport {
+        let mut report = ManagedRootReport {
+            id: root.id.clone(),
+            mode: root.mode,
+            path: root.path.as_ref().map(|path| path.display().to_string()),
+            dormant: root.path.is_none(),
+            folders: Vec::new(),
+            reasons: Vec::new(),
+        };
+        let Some(path) = &root.path else {
+            report
+                .reasons
+                .push("No folder is set for this managed location on this machine.".into());
+            return report;
+        };
+        for entry in root_entries(self.provider, base, &mut report.reasons) {
+            let path = path.join(entry.name.as_os_str());
+            let mut relative = base.clone();
+            relative.push(entry.name);
+            let mut folder = blank(&path);
+            let facts = if entry.metadata.is_symlink() {
+                folder.state = ManagedLeaseState::Link;
+                folder.reasons.push("Folder link was skipped.".into());
+                NoteFacts::default()
+            } else {
+                if path
+                    .file_name()
+                    .and_then(std::ffi::OsStr::to_str)
+                    .is_some_and(|name| name.starts_with(STAGING_PREFIX))
+                {
+                    folder
+                        .reasons
+                        .push("Unfinished folder creation by Helm; safe to delete".into());
+                }
+                self.inspect(&relative, &path, &mut folder, budget)
+            };
+            collect(&path, folder, facts);
+        }
+        report
+    }
+
     pub(super) fn inspect(
         &self,
         relative: &VPath,
         path: &Path,
         folder: &mut ManagedFolderReport,
         budget: &mut usize,
-    ) {
+    ) -> NoteFacts {
         let Ok(metadata) = self.provider.metadata_no_follow(relative) else {
             folder.reasons.push("Could not inspect this folder.".into());
-            return;
+            return NoteFacts::default();
         };
         if !metadata.is_dir() {
             folder.state = ManagedLeaseState::Link;
             folder
                 .reasons
                 .push("Entry is no longer a folder reached without links.".into());
-            return;
+            return NoteFacts::default();
         }
         let real = self.provider.to_os_path(relative).is_ok();
         if real {
@@ -181,7 +218,7 @@ impl Inspection<'_> {
             Ok(bytes) => folder.size = ManagedSize::Known { bytes },
             Err(error) => folder.reasons.push(error.reason().into()),
         }
-        self.read_notes(relative, path, folder, real);
+        self.read_notes(relative, path, folder, real)
     }
 
     pub(super) fn inspect_notes(
@@ -300,27 +337,28 @@ impl Inspection<'_> {
         folder.reason = lease.reason;
         folder.created = Some(lease.created.to_rfc3339());
         folder.age_seconds = Some(self.age_seconds(lease.created));
-        let Some(default) = self.config.kinds.get(&lease.kind) else {
+        let Some(days) = self.config.keep_days(self.root, &lease.kind) else {
             folder.state = ManagedLeaseState::Invalid;
             folder
                 .reasons
                 .push(format!("{} names an unknown type {:?}. Fix: run helm-cli managed config show and adopt this folder with a configured type.", lease::FILE_NAME, lease.kind));
             return facts;
         };
+        let retention = NoteRetention {
+            created: lease.created,
+            requested: lease.retain_until,
+        };
+        facts.retention = Some(retention);
         folder.kind = Some(lease.kind);
-        folder.retain_until = match default {
+        folder.retain_until = match days {
             Some(days) => {
-                let earliest = lease.created.checked_add_days(Days::new(u64::from(*days)));
-                let latest = lease
-                    .created
-                    .checked_add_days(Days::new(u64::from(self.config.max_retain_days)));
-                if let Some(earliest) = earliest {
-                    let latest = latest.unwrap_or(DateTime::<Utc>::MAX_UTC);
-                    let requested = lease.retain_until.unwrap_or(earliest);
-                    let effective = requested.clamp(earliest, latest);
-                    if requested != effective {
+                if let Some((effective, clamped)) =
+                    retention.resolve(days, self.config.max_retain_days)
+                {
+                    if clamped {
                         folder.reasons.push(
-                            "Retention was clamped to the type default or policy limit.".into(),
+                            "Retention was clamped to the configured keep time or policy limit."
+                                .into(),
                         );
                     }
                     if folder.pins.is_empty() {

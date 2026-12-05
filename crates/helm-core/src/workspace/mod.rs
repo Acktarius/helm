@@ -125,6 +125,7 @@ mod hotlist;
 mod interchange;
 mod lifecycle;
 mod locations;
+mod managed;
 mod multi_rename;
 mod navigation;
 mod network_shares;
@@ -450,6 +451,7 @@ pub struct Workspace {
     /// caller that submitted a copy and got success back would have every
     /// reason to believe files were moving.
     engine: Option<std::sync::Arc<helm_ops::Engine>>,
+    managed: managed::ManagedWorkspace,
     /// Monotonic counter handing out every [`TabId`] this workspace ever
     /// assigns — never reused, even across tab closes (see [`TabId`]'s doc
     /// comment on why reuse would be a correctness hazard for the event
@@ -1021,6 +1023,7 @@ impl Workspace {
             folder_tree_focus: None,
             bus,
             engine: None,
+            managed: managed::ManagedWorkspace::default(),
             next_tab_id,
             size_jobs: HashMap::new(),
             usage: None,

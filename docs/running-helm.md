@@ -839,9 +839,37 @@ covered by Playwright against the real webview.
 
 ### Managed folders
 
-Helm starts with no managed locations. Add an existing absolute folder path, then
-create a scratch folder and inspect the report. Replace `C:\Dev\run` with your
-own folder on this machine.
+Helm starts with no managed locations. In the desktop app or `helm-tui`, press
+`Ctrl+P`, run **Open Settings**, and go to **Managed Folders**. Choose **Add a
+managed location**, enter the full path of an existing folder, and choose what it
+holds. **Keep for** applies to matching folder notes in that location. Review
+the folders and keep dates in **Preview**, then save. Setup watches the location
+and leaves its contents in place.
+
+Search Settings for `keep` to find the location’s retention. Preview any change
+to that keep time before saving it. Settings displays the file supplying the
+value and offers **Reset to default** for a location’s override. Use **Stop
+managing** to remove a location from the report while leaving its folders and
+files in place. The **Managed Folder Tools** palette command opens the tool
+switches directly.
+
+Run **Managed Folders** from `Ctrl+P` to view Reclaimable, Active, Blocked,
+Worktrees, and Caches. Select a folder and press `Enter` to open it in the active
+pane. Use **Keep folder** to pin it and **Release folder** to remove your pin.
+In `helm-tui`, use the left and right arrows to change groups and `k` to keep or
+release the selected folder.
+
+Before setting folders aside, navigate out of a folder you opened so the file
+pane no longer holds it open. Choose **Review Plan**, check the totals and
+reasons, then choose **Confirm Set Aside**. Use **Quarantine** to restore an
+earlier folder. Open **Operations** to see the completed job, and use **Undo**
+or `Ctrl+Z` to reverse the latest undoable operation. In `helm-tui`, press `p`
+to review, `y` to confirm, and `r` to reach the list of set-aside folders. Press
+`Enter` on a receipt to restore it. Press `o` for Jobs history and `u` for the
+latest available Undo.
+
+From the CLI, add an existing absolute folder path, create a scratch folder, and
+inspect the report. Replace `C:\Dev\run` with your own folder on this machine.
 
 ```powershell
 helm-cli managed config add-root scratch --path 'C:\Dev\run' --mode allocate --dry-run --json

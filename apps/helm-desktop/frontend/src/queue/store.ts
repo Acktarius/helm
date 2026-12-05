@@ -109,6 +109,12 @@ export interface QueueStore {
   refreshFileOutcomeWindow: (id: number, offset: number, len: number) => Promise<FileOutcomeWindow>;
   /** `Command::AcknowledgeIssues` for the failure-count version actually displayed. */
   acknowledgeIssues: (jobId: number, version: number) => Promise<void>;
+  /** `Command::ClearHistory` — removes every finished job while keeping active work and Undo. */
+  clearHistory: () => Promise<void>;
+  /** `Command::DismissHistoryJob` — removes one finished job from History. */
+  dismissHistoryJob: (jobId: number) => Promise<void>;
+  /** Re-sync summary/history/jobs after an external clear (e.g., command palette `queue.clear_history`). */
+  syncAfterHistoryCleared: () => Promise<void>;
   /** Dispatch the shared command only for an authoritative Ready state. */
   runUndo: () => Promise<boolean>;
   /** Invalidate from `JobUpdated`: Jobs + Job + Undo; JobErrors only if already visible. */
@@ -364,6 +370,94 @@ export function createQueueStore(deps: {
     await send({ AcknowledgeIssues: { job: jobId, version } });
   }
 
+  function evictJobCaches(ids: Iterable<number>): void {
+    const removed = new Set(ids);
+    if (removed.size === 0) return;
+    const currentDetails = detailsJobId();
+    if (currentDetails !== undefined && removed.has(currentDetails)) {
+      closeDetails();
+    }
+    for (const id of removed) {
+      visibleErrors.delete(id);
+      dropFileOutcomes(id);
+    }
+    setTransferDetailById((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const id of removed) {
+        if (id in next) {
+          delete next[id];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+    setErrorsById((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const id of removed) {
+        if (id in next) {
+          delete next[id];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+    setJobById((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const id of removed) {
+        if (id in next) {
+          delete next[id];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+    setPendingActions((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const id of removed) {
+        if (id in next) {
+          delete next[id];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }
+
+  async function syncAfterHistoryCleared(): Promise<void> {
+    const terminalIds = new Set<number>([
+      ...(historyWindow()?.jobs.map((job) => job.id) ?? []),
+      ...jobs()
+        .filter((job) => !isActiveJob(job.state))
+        .map((job) => job.id),
+    ]);
+    evictJobCaches(terminalIds);
+    const tasks: Promise<unknown>[] = [refreshQueueSummary(), refreshJobs()];
+    if (historyWindow() !== undefined || panelOpen()) {
+      tasks.push(refreshQueueWindow("History", 0, HISTORY_PAGE_SIZE));
+    }
+    await Promise.all(tasks);
+  }
+
+  async function clearHistory(): Promise<void> {
+    await send("ClearHistory");
+    await syncAfterHistoryCleared();
+  }
+
+  async function dismissHistoryJob(jobId: number): Promise<void> {
+    await send({ DismissHistoryJob: { job: jobId } });
+    evictJobCaches([jobId]);
+    const loadedLen = historyWindow()?.jobs.length ?? HISTORY_PAGE_SIZE;
+    const tasks: Promise<unknown>[] = [refreshQueueSummary(), refreshJobs()];
+    if (historyWindow() !== undefined || panelOpen()) {
+      tasks.push(refreshQueueWindow("History", 0, Math.max(loadedLen, HISTORY_PAGE_SIZE)));
+    }
+    await Promise.all(tasks);
+  }
+
   function closeDetails(): void {
     detailsEpoch += 1;
     const closed = detailsJobId();
@@ -534,6 +628,9 @@ export function createQueueStore(deps: {
     fileOutcomeOffset: (id) => () => fileOutcomeBaseById()[id] ?? 0,
     refreshFileOutcomeWindow,
     acknowledgeIssues,
+    clearHistory,
+    dismissHistoryJob,
+    syncAfterHistoryCleared,
     runUndo,
     onJobUpdated,
     pauseJob: (id) => send({ PauseJob: { job: id } }),

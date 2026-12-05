@@ -34,7 +34,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use helm_api::JobId;
 use helm_platform::trash::{OsTrash, Trash};
-use helm_vfs::{StagingTag, UndoBackupTag, VfsError, VfsProvider};
+use helm_vfs::{StagingTag, UndoBackupTag, VPath, VfsError, VfsProvider};
 
 use crate::error::{OpsError, Result};
 use helm_api::{
@@ -43,7 +43,9 @@ use helm_api::{
 };
 
 use crate::job::{JobRequest, JobSpec, PlanItem};
-use crate::journal::{BackupState, ItemOutcome, Journal, RecoveredBackup, RecoveredUndo};
+use crate::journal::{
+    BackupState, ItemOutcome, Journal, RecoveredBackup, RecoveredUndo, ReviewedSubmission,
+};
 use crate::runner::{
     execute_item, execute_item_with_split_stream, execute_pack_members, execute_trash_group,
     pack_batch_end, BackupCheckpoint, Control, ControlState, Executed, ItemContext, ItemMutation,
@@ -1028,6 +1030,7 @@ fn record_may_mutate_folders(record: &JobRecord, target: MutationTarget<'_>) -> 
 pub struct JobUndoFacts {
     effects: Vec<crate::UndoEffect>,
     unavailable_reasons: Vec<String>,
+    managed_relocation: Option<crate::ManagedRelocation>,
 }
 
 /// Bounded, user-facing identity of the operation in the global undo slot.
@@ -1071,7 +1074,43 @@ impl JobUndoFacts {
     }
 }
 
-type ReviewedItem = Arc<dyn Fn(&crate::ItemContext<'_>) -> Executed + Send + Sync>;
+type ReviewedItem = Arc<
+    dyn Fn(&crate::ItemContext<'_>, &PlanItem, JobId, Option<[u8; 16]>) -> Executed + Send + Sync,
+>;
+
+struct ReviewedPlan {
+    items: Vec<PlanItem>,
+    run: ReviewedItem,
+    submission: ReviewedSubmission,
+}
+
+fn require_independent_relocations(items: &[PlanItem]) -> Result<()> {
+    let invalid = || OpsError::InvalidRequest {
+        message: "Reviewed relocation sources and destinations must be separate folders.".into(),
+    };
+    let mut paths = Vec::new();
+    for item in items {
+        if item.action() != crate::ItemAction::MoveEntry || !item.is_directory_step() {
+            return Err(invalid());
+        }
+        paths.push(item.source().ok_or_else(invalid)?);
+        paths.push(item.target());
+    }
+    paths.sort_unstable_by(|a, b| {
+        a.segments()
+            .iter()
+            .map(helm_vfs::VfsName::as_os_str)
+            .cmp(b.segments().iter().map(helm_vfs::VfsName::as_os_str))
+    });
+    if paths.is_empty()
+        || paths
+            .windows(2)
+            .any(|pair| pair[1].segments().starts_with(pair[0].segments()))
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
 
 struct JobRecord {
     reviewed: Option<ReviewedItem>,
@@ -2110,6 +2149,7 @@ impl JobRecord {
         } else {
             JobState::Failed
         };
+        let failure_count = failures.len() as u64;
         Self {
             reviewed: None,
             pending_failures: job.pending_failures.clone(),
@@ -2134,9 +2174,12 @@ impl JobRecord {
             },
             failures,
             skipped: job.skipped,
-            // Session-scoped and never journaled — see the field's own docs.
-            // A restart always starts here, whatever was acknowledged before it.
-            acknowledged_issue_version: None,
+            // Restore durable acknowledgement from format-10 journals (clamped
+            // to recorded failures so a corrupt record cannot silence future
+            // ones); legacy journals recover `None`.
+            acknowledged_issue_version: job
+                .acknowledged_issue_version
+                .map(|version| version.min(failure_count)),
             failure_items: Vec::new(),
             parked_on: if job.pending_failures.is_empty() {
                 job.parked.as_ref().map(|(_, question)| question.clone())
@@ -2160,6 +2203,7 @@ impl JobRecord {
             undo_facts: JobUndoFacts {
                 effects: job.undo_effects,
                 unavailable_reasons: job.undo_unavailable_reasons,
+                managed_relocation: None,
             },
             reverse_items: (!job.reverse_items.is_empty()).then_some(job.reverse_items),
             order_group: active_group(state, !state.is_terminal()),
@@ -2170,13 +2214,9 @@ impl JobRecord {
             // returns; a fresh submission always starts `None` and gets its
             // real one from `Shared::note_order`.
             terminal_sequence: None,
-            // Same honesty rule, same reason: the old journal recorded no
-            // wall-clock finish moment either, and the best-effort
-            // `terminal_sequence` stamped right after this returns is an
-            // order, not a time — there is nothing to derive a real
-            // timestamp from without inventing one (see this field's own
-            // docs on `JobRecord`).
-            finish_time: None,
+            // Restore the journaled settlement time when present; legacy
+            // journals without one honestly keep `None` ("Time unavailable").
+            finish_time: job.finish_time,
             // A crash cannot leave a job mid-finalize durably — that window
             // exists only inside one live worker call and is never journaled.
             finalizing: false,
@@ -2257,6 +2297,11 @@ impl JobRecord {
             awaiting_resume: self.awaiting_resume,
             finish_time: self.finish_time,
         }
+    }
+
+    /// A terminal state can be visible while the worker is still arming Undo.
+    fn terminal_finalized(&self) -> bool {
+        self.state.is_terminal() && !self.running
     }
 
     /// The terminal state this job's outcome deserves.
@@ -2388,7 +2433,10 @@ fn validated_provider_identity(
 /// background if it has grown enough ([`Journal::begin_compaction`]) — never
 /// on the path that settles the job.
 fn journal_terminal(shared: &Arc<Shared>, id: u64, state: JobState) -> Result<()> {
-    let written = journal_write(shared, |journal| journal.terminal(JobId::new(id), state));
+    let finished_at = crate::journal::system_time_to_unix_secs(shared.clock.wall_now());
+    let written = journal_write(shared, |journal| {
+        journal.terminal(JobId::new(id), state, finished_at)
+    });
     let snapshot = lock(&shared.journal)
         .as_mut()
         .and_then(Journal::begin_compaction);
@@ -2502,7 +2550,8 @@ fn bind_item_mutations<'identity>(
                 let path = match &mutation {
                     ItemMutation::Created { target, .. }
                     | ItemMutation::Replaced { target, .. } => target,
-                    ItemMutation::Relocated { to, .. } => to,
+                    ItemMutation::Relocated { to, .. }
+                    | ItemMutation::ManagedRelocated { to, .. } => to,
                     ItemMutation::Trashed { original, .. } => original,
                     ItemMutation::ObservedEntry { .. } => continue,
                     ItemMutation::Irreversible { reason } => {
@@ -2533,6 +2582,19 @@ fn bind_item_mutations<'identity>(
                 to: EffectPath::new(identity, to),
                 identity: relocation_identity,
             },
+            ItemMutation::ManagedRelocated {
+                from,
+                to,
+                identity: relocation_identity,
+                receipt,
+            } => {
+                facts.managed_relocation = Some(receipt);
+                crate::UndoEffect::Relocated {
+                    from: EffectPath::new(identity.clone(), from),
+                    to: EffectPath::new(identity, to),
+                    identity: relocation_identity,
+                }
+            }
             ItemMutation::Replaced {
                 target,
                 backup,
@@ -2602,7 +2664,7 @@ fn undo_origin(request: &crate::JobRequest) -> Option<UndoOrigin> {
     }
 }
 
-fn slot_sequence(slot: &RecoveredUndo) -> Option<u64> {
+pub(crate) fn slot_sequence(slot: &RecoveredUndo) -> Option<u64> {
     match slot {
         RecoveredUndo::Empty => None,
         RecoveredUndo::Ready(receipt)
@@ -2672,7 +2734,14 @@ fn arm_terminal_job(shared: &Arc<Shared>, id: u64) {
 
     let obsolete = {
         let mut slot = lock(&shared.undo_slot);
-        if slot_sequence(&slot).is_some_and(|current| current >= candidate.submission_sequence) {
+        let unarmed = lock(&shared.journal)
+            .as_ref()
+            .and_then(|journal| journal.durable_undo().unarmed_sequence());
+        if slot_sequence(&slot)
+            .into_iter()
+            .chain(unarmed)
+            .any(|current| current >= candidate.submission_sequence)
+        {
             return;
         }
 
@@ -3339,6 +3408,26 @@ impl Engine {
         // already terminal before this restart.
         let mut recovered_jobs = recovered.jobs;
         recovered_jobs.sort_by_key(|job| job.id.get());
+        let reviewed_undo = recovered_jobs
+            .iter()
+            .rev()
+            .find(|job| {
+                recovered
+                    .preserve_reviewed_relocations
+                    .contains(&job.id.get())
+                    && job.exact
+                    && matches!(
+                        job.request,
+                        JobRequest::MultiRename { .. } | JobRequest::Rename { .. }
+                    )
+                    && ((!job.undo_effects.is_empty()
+                        && job
+                            .undo_effects
+                            .iter()
+                            .all(|effect| matches!(effect, crate::UndoEffect::Relocated { .. })))
+                        || !job.undo_unavailable_reasons.is_empty())
+            })
+            .map(|job| job.id.get());
         let mut in_flight_items = recovered.in_flight_items;
 
         let mut jobs = BTreeMap::new();
@@ -3394,6 +3483,9 @@ impl Engine {
             }),
         };
         engine.recover_consuming_undo()?;
+        if let Some(job) = reviewed_undo {
+            arm_terminal_job(&engine.shared, job);
+        }
         engine.retry_pending_backup_cleanups_once();
         engine.retire_checkpointed_replacement_backups();
         Ok(engine)
@@ -3554,6 +3646,70 @@ impl Engine {
         lock(&self.shared.jobs)
             .get(&job.get())
             .map(|record| record.undo_facts.clone())
+    }
+
+    /// The attached journal must prove that a restore's Undo is obsolete.
+    /// A marker's job ID alone never supersedes a live matching relocation.
+    pub fn can_retire_relocation_receipt(
+        &self,
+        from: &VPath,
+        to: &VPath,
+        receipt: &crate::ManagedRelocation,
+        owner: Option<([u8; 16], JobId)>,
+    ) -> bool {
+        if lock(&self.shared.jobs)
+            .values()
+            .any(|job| job.running || !job.state.is_terminal())
+        {
+            return false;
+        }
+        let slot = lock(&self.shared.undo_slot);
+        match &*slot {
+            RecoveredUndo::Consuming { .. } => return false,
+            RecoveredUndo::Ready(receipt)
+                if receipt.effects().iter().any(|effect| {
+                    matches!(effect, crate::UndoEffect::Relocated { from: a, to: b, .. }
+                    if (a.path() == from && b.path() == to) || (a.path() == to && b.path() == from))
+                }) =>
+            {
+                return false
+            }
+            _ => {}
+        }
+        let journal = lock(&self.shared.journal);
+        let Some(journal) = journal.as_ref() else {
+            return false;
+        };
+        if !journal.managed_proofs_ready() {
+            return false;
+        }
+        let Some(proofs) = journal.managed_proofs() else {
+            return false;
+        };
+        match owner {
+            Some((incarnation, owner)) => {
+                journal.incarnation() == Some(incarnation)
+                    && journal.durable_undo().proves_obsolete(owner)
+                    && proofs.restored(owner, from, to, receipt)
+            }
+            None => proofs.returned(from, to, receipt),
+        }
+    }
+
+    pub fn forget_managed_receipt(&self, from: &VPath, to: &VPath, digest: &[u8; 32]) {
+        if let Some(proofs) = lock(&self.shared.journal)
+            .as_ref()
+            .and_then(Journal::managed_proofs)
+        {
+            let _ = proofs.forget(from, to, digest);
+        }
+    }
+
+    pub fn managed_receipt_obligations(&self) -> Vec<crate::ManagedReceiptObligation> {
+        let proofs = lock(&self.shared.journal)
+            .as_ref()
+            .and_then(Journal::managed_proofs);
+        proofs.map_or_else(Vec::new, |proofs| proofs.obligations())
     }
 
     /// Hold the next terminal worker after its job is visible but before undo
@@ -3809,7 +3965,71 @@ impl Engine {
         item: PlanItem,
         run: impl Fn(&crate::ItemContext<'_>) -> Executed + Send + Sync + 'static,
     ) -> Result<JobId> {
-        self.submit_inner(spec, false, None, Some((item, Arc::new(run))))
+        self.submit_inner(
+            spec,
+            false,
+            None,
+            Some(ReviewedPlan {
+                items: vec![item],
+                run: Arc::new(move |context, _, _, _| run(context)),
+                submission: ReviewedSubmission::default(),
+            }),
+        )
+    }
+
+    /// Queue reviewed items under one journal record and one Undo receipt.
+    /// Recovery can recover their observed results. It cannot run the live
+    /// proof callback again after a restart.
+    pub fn submit_reviewed_batch(
+        &self,
+        spec: JobSpec,
+        items: Vec<PlanItem>,
+        incarnation_seed: [u8; 16],
+        run: impl Fn(&crate::ItemContext<'_>, &PlanItem) -> Executed + Send + Sync + 'static,
+    ) -> Result<JobId> {
+        require_independent_relocations(&items)?;
+        self.submit_inner(
+            spec,
+            false,
+            None,
+            Some(ReviewedPlan {
+                items,
+                run: Arc::new(move |context, item, _, _| run(context, item)),
+                submission: ReviewedSubmission {
+                    preserve_relocations: true,
+                    incarnation_seed: Some(incarnation_seed),
+                },
+            }),
+        )
+    }
+
+    /// Submit a guarded restore whose durable metadata names this journal.
+    pub fn submit_reviewed_restore(
+        &self,
+        spec: JobSpec,
+        item: PlanItem,
+        incarnation_seed: [u8; 16],
+        run: impl Fn(&crate::ItemContext<'_>, JobId, [u8; 16]) -> Executed + Send + Sync + 'static,
+    ) -> Result<JobId> {
+        require_independent_relocations(std::slice::from_ref(&item))?;
+        self.submit_inner(
+            spec,
+            false,
+            None,
+            Some(ReviewedPlan {
+                items: vec![item],
+                run: Arc::new(move |context, _, job, incarnation| match incarnation {
+                    Some(incarnation) => run(context, job, incarnation),
+                    None => Executed::Failed(VfsError::Io {
+                        message: "The durable queue identity is unavailable.".into(),
+                    }),
+                }),
+                submission: ReviewedSubmission {
+                    preserve_relocations: true,
+                    incarnation_seed: Some(incarnation_seed),
+                },
+            }),
+        )
     }
 
     fn submit_inner(
@@ -3817,7 +4037,7 @@ impl Engine {
         spec: JobSpec,
         needs_scan: bool,
         prepared: Option<(JobId, crate::journal::PreparedSubmissionRecord)>,
-        reviewed: Option<(PlanItem, ReviewedItem)>,
+        reviewed: Option<ReviewedPlan>,
     ) -> Result<JobId> {
         if prepared.is_none() && reviewed.is_none() {
             if let JobRequest::CopyTo { target, .. } | JobRequest::MoveTo { target, .. } =
@@ -3827,13 +4047,27 @@ impl Engine {
             }
         }
         let _submission = lock(&self.shared.submission_lock);
-        let (reviewed_plan, reviewed) = reviewed.unzip();
-        let plan = if let Some(item) = reviewed_plan {
-            crate::Plan::new(vec![item], Vec::new())
+        let (plan, reviewed, submission) = if let Some(reviewed) = reviewed {
+            if reviewed.submission.incarnation_seed.is_some()
+                && lock(&self.shared.journal).is_none()
+            {
+                return Err(OpsError::Journal {
+                    message: "Undo for this restore requires a durable queue.".into(),
+                });
+            }
+            (
+                crate::Plan::new(reviewed.items, Vec::new()),
+                Some(reviewed.run),
+                reviewed.submission,
+            )
         } else if needs_scan {
-            crate::Plan::default()
+            (crate::Plan::default(), None, ReviewedSubmission::default())
         } else {
-            crate::plan::scan(&*self.shared.provider, &spec)?
+            (
+                crate::plan::scan(&*self.shared.provider, &spec)?,
+                None,
+                ReviewedSubmission::default(),
+            )
         };
         let id = prepared.as_ref().map_or_else(
             || self.shared.next_id.fetch_add(1, Ordering::Relaxed),
@@ -3915,7 +4149,12 @@ impl Engine {
                 return journal.submitted_deferred(JobId::new(id), &record.spec, None);
             }
             if record.reviewed.is_some() {
-                return journal.submitted_reviewed(JobId::new(id), &record.spec, &record.items);
+                return journal.submitted_reviewed(
+                    JobId::new(id),
+                    &record.spec,
+                    &record.items,
+                    &submission,
+                );
             }
             if plan.scan_errors().is_empty() {
                 return journal.submitted(
@@ -4734,33 +4973,153 @@ impl Engine {
         Some(unreviewed_issues(record))
     }
 
-    /// Record that this engine session has seen `id`'s issues as of
-    /// `version` — the failure count [`Self::failures`] reported when the
-    /// caller looked (`design.md` decision 4: "Viewing Issues sends
-    /// acknowledgement for the version actually displayed").
+    /// Record that the user has seen `id`'s terminal issues as of `version` —
+    /// the failure count [`Self::failures`] reported when the caller looked
+    /// (`design.md` decision 4: "Viewing Issues sends acknowledgement for the
+    /// version actually displayed").
     ///
-    /// `None` for an unknown job. Otherwise always `Some(())`: acknowledging
-    /// a version this job has not reached yet, or one it has long since
-    /// passed, is not an error — it just does or does not clear the
-    /// unreviewed flag, per the clamp below.
-    ///
-    /// Never touches `failures`, `state`, `control`, recovery or cancellation
-    /// — the one thing this changes is whether [`Self::has_unreviewed_issues`]
-    /// and [`Self::queue_summary`]'s featured selection still count this job
-    /// as needing a look. No lock beyond the one already held, no `touch`,
-    /// no event: acknowledgement is not an observable state change by the
-    /// crate's own event contract (`engine.rs` module docs), only a read-side
-    /// fact about this session.
+    /// Persisted to the journal when attached so reviewed failures stay
+    /// acknowledged across restarts, while unreviewed failures from a crash
+    /// still surface until looked at. Never lowers an existing acknowledgement
+    /// version, and never touches `failures`, `state`, `control`, recovery or
+    /// cancellation.
     pub fn acknowledge_issues(&self, id: JobId, version: u64) -> Option<()> {
-        let mut jobs = lock(&self.shared.jobs);
-        let record = jobs.get_mut(&id.get())?;
-        // Clamped to what this job has actually recorded: a version ahead of
-        // `failures.len()` cannot pre-silence a failure that has not
-        // happened yet (the "acknowledging a stale/future version" scenario
-        // stays honest either direction).
-        let clamped = version.min(record.failures.len() as u64);
-        record.acknowledged_issue_version = Some(clamped);
+        let to_persist = {
+            let mut jobs = lock(&self.shared.jobs);
+            let record = jobs.get_mut(&id.get())?;
+            // Clamped to what this job has actually recorded: a version ahead of
+            // `failures.len()` cannot pre-silence a failure that has not
+            // happened yet (the "acknowledging a stale/future version" scenario
+            // stays honest either direction).
+            let clamped = version.min(record.failures.len() as u64);
+            let next = record
+                .acknowledged_issue_version
+                .map_or(clamped, |prev| prev.max(clamped));
+            let changed = record.acknowledged_issue_version != Some(next);
+            record.acknowledged_issue_version = Some(next);
+            (changed && next > 0).then_some(next)
+        };
+        if let Some(version) = to_persist {
+            let _ = journal_write(&self.shared, |journal| {
+                journal.issues_acknowledged(id, version)
+            });
+        }
         Some(())
+    }
+
+    /// Remove one finalized job from History (and durably from the journal).
+    ///
+    /// Refuses unknown or still-active jobs. Never disturbs the global Undo
+    /// slot or any active/paused/parked work.
+    pub fn dismiss_history_job(&self, id: JobId) -> Result<()> {
+        {
+            let jobs = lock(&self.shared.jobs);
+            let Some(record) = jobs.get(&id.get()) else {
+                return Err(OpsError::InvalidRequest {
+                    message: format!("unknown job {id}"),
+                });
+            };
+            if !record.terminal_finalized() {
+                return Err(OpsError::InvalidRequest {
+                    message: format!(
+                        "job {id} is still active or finalizing ({:?}) and cannot be removed from history",
+                        record.state
+                    ),
+                });
+            }
+        }
+        journal_write(&self.shared, |journal| {
+            journal.history_dismissed(&[id.get()])
+        })?;
+        let removed_gen = {
+            let mut jobs = lock(&self.shared.jobs);
+            let removable = jobs
+                .get(&id.get())
+                .is_some_and(JobRecord::terminal_finalized);
+            if !removable {
+                return Err(OpsError::InvalidRequest {
+                    message: format!("job {id} is no longer removable from history"),
+                });
+            }
+            if let Some(removed) = jobs.remove(&id.get()) {
+                let dropped_rows = removed.file_outcome_rows.len() as u64;
+                if dropped_rows > 0 {
+                    let _ = self.shared.total_outcome_rows.fetch_update(
+                        Ordering::Relaxed,
+                        Ordering::Relaxed,
+                        |current| Some(current.saturating_sub(dropped_rows)),
+                    );
+                }
+                self.shared.bump_order();
+                Some(removed.generation.saturating_add(1))
+            } else {
+                None
+            }
+        };
+        if let Some(generation) = removed_gen {
+            self.emit(JobEvent {
+                job: id,
+                generation,
+            });
+            self.shared.changed.notify_all();
+        }
+        Ok(())
+    }
+
+    /// Remove every finalized job from History (and durably from the journal),
+    /// returning how many jobs were cleared.
+    ///
+    /// Active, queued, paused, and awaiting-decision jobs are untouched, and
+    /// the global Undo slot stays intact.
+    pub fn clear_history(&self) -> Result<u64> {
+        let terminal_ids: Vec<u64> = {
+            let jobs = lock(&self.shared.jobs);
+            jobs.iter()
+                .filter(|(_, record)| record.terminal_finalized())
+                .map(|(&id, _)| id)
+                .collect()
+        };
+        if terminal_ids.is_empty() {
+            return Ok(0);
+        }
+        journal_write(&self.shared, |journal| {
+            journal.history_dismissed(&terminal_ids)
+        })?;
+        let (removed, last_event) = {
+            let mut jobs = lock(&self.shared.jobs);
+            let mut removed = 0u64;
+            let mut dropped_rows = 0u64;
+            let mut last_event = None;
+            for id in terminal_ids {
+                if jobs.get(&id).is_some_and(JobRecord::terminal_finalized) {
+                    if let Some(record) = jobs.remove(&id) {
+                        removed += 1;
+                        dropped_rows =
+                            dropped_rows.saturating_add(record.file_outcome_rows.len() as u64);
+                        last_event = Some(JobEvent {
+                            job: JobId::new(id),
+                            generation: record.generation.saturating_add(1),
+                        });
+                    }
+                }
+            }
+            if dropped_rows > 0 {
+                let _ = self.shared.total_outcome_rows.fetch_update(
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                    |current| Some(current.saturating_sub(dropped_rows)),
+                );
+            }
+            if removed > 0 {
+                self.shared.bump_order();
+            }
+            (removed, last_event)
+        };
+        if let Some(event) = last_event {
+            self.emit(event);
+            self.shared.changed.notify_all();
+        }
+        Ok(removed)
     }
 
     /// Bounded exact pending failures, in deterministic identity order.
@@ -4894,14 +5253,22 @@ impl Engine {
     /// a failing assertion into an unbounded hang, which is a far worse way to
     /// find out.
     pub fn wait(&self, id: JobId) -> Option<JobState> {
+        self.wait_until(id, |state| {
+            matches!(state, JobState::AwaitingDecision | JobState::Paused)
+        })
+    }
+
+    /// Keep a live reviewed operation's owner waiting through pauses.
+    pub fn wait_terminal(&self, id: JobId) -> Option<JobState> {
+        self.wait_until(id, |_| false)
+    }
+
+    fn wait_until(&self, id: JobId, blocked: impl Fn(JobState) -> bool) -> Option<JobState> {
         let mut jobs = lock(&self.shared.jobs);
         loop {
             let record = jobs.get(&id.get())?;
             let state = record.state;
-            if (state.is_terminal() && !record.running)
-                || state == JobState::AwaitingDecision
-                || state == JobState::Paused
-            {
+            if record.terminal_finalized() || blocked(state) {
                 return Some(state);
             }
             jobs = self
@@ -6080,7 +6447,10 @@ fn run_item(
         .and_then(|record| record.reviewed.clone());
     let mut outcome = if let Some(run) = reviewed {
         if ctx.control.state() == ControlState::Run {
-            run(&ctx)
+            let incarnation = lock(&shared.journal)
+                .as_ref()
+                .and_then(Journal::incarnation);
+            run(&ctx, item, JobId::new(id), incarnation)
         } else {
             Executed::Interrupted
         }
@@ -6638,6 +7008,7 @@ fn checkpoint_item(
                 &JobUndoFacts {
                     effects: Vec::new(),
                     unavailable_reasons: vec![reason],
+                    managed_relocation: None,
                 },
             );
         }
@@ -6768,14 +7139,25 @@ fn record_item_failure(record: &mut JobRecord, index: usize, failure: ItemFailur
 fn journal_settled(shared: &Arc<Shared>, id: u64, index: usize, settled: &Settled) -> Result<()> {
     for (finished, outcome, bytes, facts) in &settled.finished {
         journal_write(shared, |journal| {
-            journal.finished(
-                JobId::new(id),
-                *finished,
-                *outcome,
-                *bytes,
-                &facts.effects,
-                &facts.unavailable_reasons,
-            )
+            if let (ItemOutcome::Done, Some(receipt)) = (outcome, &facts.managed_relocation) {
+                journal.finished_managed_relocation(
+                    JobId::new(id),
+                    *finished,
+                    *bytes,
+                    &facts.effects,
+                    &facts.unavailable_reasons,
+                    receipt,
+                )
+            } else {
+                journal.finished(
+                    JobId::new(id),
+                    *finished,
+                    *outcome,
+                    *bytes,
+                    &facts.effects,
+                    &facts.unavailable_reasons,
+                )
+            }
         })?;
     }
     if let Some(failure) = &settled.failure {
@@ -7287,6 +7669,7 @@ fn run_reverse_job(shared: Arc<Shared>, id: u64) {
         } else {
             None
         };
+        let relocated = matches!(outcome, ReverseItemOutcome::Relocated);
         let failure = reverse_failure(outcome);
         let path = reverse_item_path(&item);
         let (event, stop) = {
@@ -7311,13 +7694,20 @@ fn run_reverse_job(shared: Arc<Shared>, id: u64) {
         };
 
         if let Err(error) = journal_write(&shared, |journal| {
-            journal.finished_reverse(
-                JobId::new(id),
-                lock(&shared.jobs)
-                    .get(&id)
-                    .map_or(0, |record| record.cursor.saturating_sub(1)),
-                failure.is_none(),
-            )
+            let (index, source) = lock(&shared.jobs).get(&id).map_or((0, None), |record| {
+                let source = match record.spec.request {
+                    JobRequest::Undo { source_job_id } => Some(source_job_id),
+                    _ => None,
+                };
+                (record.cursor.saturating_sub(1), source)
+            });
+            journal.finished_reverse(JobId::new(id), index, failure.is_none())?;
+            if relocated {
+                if let Some(source) = source {
+                    journal.record_managed_inverse(source, &item)?;
+                }
+            }
+            Ok(())
         }) {
             fail_job(&shared, id, &error);
             return;
@@ -8016,6 +8406,8 @@ mod samples_capacity_tests {
             undo_unavailable_reasons: Vec::new(),
             reverse_items: Vec::new(),
             retired: None,
+            acknowledged_issue_version: None,
+            finish_time: None,
         });
         assert_eq!(
             record.samples.capacity(),

@@ -997,6 +997,8 @@ expression: rendered
             "ProjectPlaceStale",
             "ProjectPlacesDisabled",
             "ProjectPlacesUnsupportedRoute",
+            "ManagedSetting",
+            "ManagedOperation",
             "FavoriteBusy",
             "FavoriteConflict",
             "FavoriteNotFound",
@@ -4081,6 +4083,31 @@ expression: rendered
           ]
         },
         {
+          "description": "Validate or save managed-folder settings through the same loader as the CLI.",
+          "type": "object",
+          "required": [
+            "EditManagedSettings"
+          ],
+          "properties": {
+            "EditManagedSettings": {
+              "type": "object",
+              "required": [
+                "edit"
+              ],
+              "properties": {
+                "dry_run": {
+                  "default": false,
+                  "type": "boolean"
+                },
+                "edit": {
+                  "$ref": "#/definitions/ManagedConfigEdit"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "Save the folder tree layout and apply it to the open workspace.",
           "type": "object",
           "required": [
@@ -4980,6 +5007,36 @@ expression: rendered
                   "minimum": 0.0
                 },
                 "version": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Remove every finished operation from History (and durably from the queue journal). Active, paused, and awaiting-decision jobs stay untouched, and the global Undo slot remains available.",
+          "type": "string",
+          "enum": [
+            "ClearHistory"
+          ]
+        },
+        {
+          "description": "Remove one finished operation from History (and durably from the queue journal). Refuses unknown or still-active jobs.",
+          "type": "object",
+          "required": [
+            "DismissHistoryJob"
+          ],
+          "properties": {
+            "DismissHistoryJob": {
+              "type": "object",
+              "required": [
+                "job"
+              ],
+              "properties": {
+                "job": {
                   "type": "integer",
                   "format": "uint64",
                   "minimum": 0.0
@@ -19134,6 +19191,1376 @@ expression: rendered
         }
       ]
     },
+    "ManagedAppliedFolder": {
+      "type": "object",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "bytes",
+            "destination",
+            "job",
+            "receipt",
+            "status"
+          ],
+          "properties": {
+            "bytes": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            },
+            "destination": {
+              "type": "string"
+            },
+            "job": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            },
+            "receipt": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "quarantined"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "reasons",
+            "status"
+          ],
+          "properties": {
+            "reasons": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "skipped"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "reason",
+            "status"
+          ],
+          "properties": {
+            "destination": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "job": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0.0
+            },
+            "pendingReceipt": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "reason": {
+              "type": "string"
+            },
+            "receipt": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "staging": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "failed"
+              ]
+            }
+          }
+        }
+      ],
+      "required": [
+        "path"
+      ],
+      "properties": {
+        "path": {
+          "type": "string"
+        }
+      }
+    },
+    "ManagedCheckStatus": {
+      "type": "string",
+      "enum": [
+        "passed",
+        "failed",
+        "best_effort",
+        "at_apply",
+        "could_not_run"
+      ]
+    },
+    "ManagedConfigChange": {
+      "type": "object",
+      "required": [
+        "dryRun",
+        "files"
+      ],
+      "properties": {
+        "dryRun": {
+          "type": "boolean"
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ManagedConfigFileChange"
+          }
+        }
+      }
+    },
+    "ManagedConfigEdit": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "action",
+            "draft"
+          ],
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "add-location"
+              ]
+            },
+            "draft": {
+              "$ref": "#/definitions/ManagedLocationDraft"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "action",
+            "id",
+            "mode"
+          ],
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "add-root"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "mode": {
+              "$ref": "#/definitions/ManagedRootMode"
+            },
+            "path": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "action",
+            "id"
+          ],
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "remove-root"
+              ]
+            },
+            "id": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "action",
+            "setting",
+            "value"
+          ],
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "set"
+              ]
+            },
+            "setting": {
+              "type": "string"
+            },
+            "value": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "action",
+            "setting"
+          ],
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "reset"
+              ]
+            },
+            "setting": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "action",
+            "id"
+          ],
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "add-kind"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "retain_days": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 0.0
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "action",
+            "id"
+          ],
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "remove-kind"
+              ]
+            },
+            "id": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "action",
+            "active",
+            "id"
+          ],
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "set-profile"
+              ]
+            },
+            "active": {
+              "type": "boolean"
+            },
+            "id": {
+              "type": "string"
+            }
+          }
+        }
+      ]
+    },
+    "ManagedConfigFileChange": {
+      "type": "object",
+      "required": [
+        "after",
+        "file"
+      ],
+      "properties": {
+        "after": true,
+        "before": true,
+        "file": {
+          "type": "string"
+        }
+      }
+    },
+    "ManagedFolderGroup": {
+      "type": "string",
+      "enum": [
+        "reclaimable",
+        "active",
+        "blocked",
+        "worktrees",
+        "caches"
+      ]
+    },
+    "ManagedFolderReport": {
+      "type": "object",
+      "required": [
+        "path",
+        "pins",
+        "reasons",
+        "size",
+        "state"
+      ],
+      "properties": {
+        "ageSeconds": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "created": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ended": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "type": "string"
+        },
+        "pins": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ManagedPin"
+          }
+        },
+        "producer": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "retainUntil": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "size": {
+          "$ref": "#/definitions/ManagedSize"
+        },
+        "state": {
+          "$ref": "#/definitions/ManagedLeaseState"
+        }
+      }
+    },
+    "ManagedLeaseState": {
+      "type": "string",
+      "enum": [
+        "unclassified",
+        "bound",
+        "unbound",
+        "invalid",
+        "path-mismatch",
+        "link"
+      ]
+    },
+    "ManagedLocationDraft": {
+      "type": "object",
+      "required": [
+        "id",
+        "mode",
+        "path"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mode": {
+          "$ref": "#/definitions/ManagedRootMode"
+        },
+        "path": {
+          "type": "string"
+        },
+        "retainDays": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        }
+      },
+      "additionalProperties": false
+    },
+    "ManagedLocationKind": {
+      "type": "object",
+      "required": [
+        "example",
+        "id",
+        "label"
+      ],
+      "properties": {
+        "example": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "retainDays": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        }
+      }
+    },
+    "ManagedMutation": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "state"
+          ],
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "idle"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "state"
+          ],
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "pending"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "notAttempted",
+            "quarantinedBytes",
+            "quarantinedCount",
+            "skippedCount",
+            "skips",
+            "state"
+          ],
+          "properties": {
+            "latestReceipt": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "notAttempted": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            },
+            "quarantinedBytes": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            },
+            "quarantinedCount": {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0.0
+            },
+            "skippedCount": {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0.0
+            },
+            "skips": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/ManagedAppliedFolder"
+              }
+            },
+            "state": {
+              "type": "string",
+              "enum": [
+                "applied"
+              ]
+            },
+            "stopReason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "report",
+            "state"
+          ],
+          "properties": {
+            "job": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0.0
+            },
+            "report": {
+              "$ref": "#/definitions/ManagedRestoreReport"
+            },
+            "state": {
+              "type": "string",
+              "enum": [
+                "restored"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "error",
+            "state"
+          ],
+          "properties": {
+            "error": {
+              "$ref": "#/definitions/ApiError"
+            },
+            "state": {
+              "type": "string",
+              "enum": [
+                "failed"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "ManagedPin": {
+      "type": "string",
+      "enum": [
+        "user",
+        "keep-file",
+        "producer"
+      ]
+    },
+    "ManagedPlanIdentity": {
+      "description": "Native identity as stored in a cleanup plan. The volume and object keys are lowercase hexadecimal strings.",
+      "type": "object",
+      "required": [
+        "object",
+        "platform",
+        "volume"
+      ],
+      "properties": {
+        "guard_nanos": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "guard_seconds": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "object": {
+          "type": "string"
+        },
+        "platform": {
+          "$ref": "#/definitions/ManagedPlanIdentityPlatform"
+        },
+        "volume": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ManagedPlanIdentityPlatform": {
+      "type": "string",
+      "enum": [
+        "windows",
+        "macos",
+        "linux"
+      ]
+    },
+    "ManagedPlanWindow": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "state"
+          ],
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "idle"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "state"
+          ],
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "pending"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "bytes",
+            "expires",
+            "keepCount",
+            "offset",
+            "planId",
+            "quarantineCount",
+            "reportOnlyCount",
+            "rows",
+            "state",
+            "total"
+          ],
+          "properties": {
+            "bytes": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            },
+            "expires": {
+              "type": "string"
+            },
+            "keepCount": {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0.0
+            },
+            "offset": {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0.0
+            },
+            "planId": {
+              "type": "string"
+            },
+            "quarantineCount": {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0.0
+            },
+            "reportOnlyCount": {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0.0
+            },
+            "rows": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/ManagedPlannedFolder"
+              }
+            },
+            "state": {
+              "type": "string",
+              "enum": [
+                "ready"
+              ]
+            },
+            "total": {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0.0
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "error",
+            "state"
+          ],
+          "properties": {
+            "error": {
+              "$ref": "#/definitions/ApiError"
+            },
+            "state": {
+              "type": "string",
+              "enum": [
+                "failed"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "ManagedPlannedFolder": {
+      "type": "object",
+      "required": [
+        "checks",
+        "path",
+        "reasons",
+        "root",
+        "verdict"
+      ],
+      "properties": {
+        "bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "bytesReason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "checks": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/ManagedCheckStatus"
+          }
+        },
+        "identity": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ManagedPlanIdentity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kind": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "type": "string"
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "root": {
+          "type": "string"
+        },
+        "verdict": {
+          "$ref": "#/definitions/ManagedVerdict"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ManagedProfileFolderLabel": {
+      "type": "object",
+      "required": [
+        "exists",
+        "kind",
+        "path"
+      ],
+      "properties": {
+        "exists": {
+          "type": "boolean"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      }
+    },
+    "ManagedProfileInfo": {
+      "type": "object",
+      "required": [
+        "active",
+        "advisoryFolders",
+        "description",
+        "detected",
+        "id",
+        "source"
+      ],
+      "properties": {
+        "active": {
+          "type": "boolean"
+        },
+        "advisoryFolders": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ManagedProfileFolderLabel"
+          }
+        },
+        "description": {
+          "type": "string"
+        },
+        "detected": {
+          "type": "boolean"
+        },
+        "id": {
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/definitions/ManagedProfileSource"
+        }
+      }
+    },
+    "ManagedProfileSource": {
+      "type": "string",
+      "enum": [
+        "bundled",
+        "user"
+      ]
+    },
+    "ManagedQuarantineRow": {
+      "type": "object",
+      "required": [
+        "bytes",
+        "original",
+        "quarantinedAt",
+        "receipt"
+      ],
+      "properties": {
+        "bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "original": {
+          "type": "string"
+        },
+        "quarantinedAt": {
+          "type": "string"
+        },
+        "receipt": {
+          "type": "string"
+        }
+      }
+    },
+    "ManagedQuarantineWindow": {
+      "type": "object",
+      "required": [
+        "issues",
+        "offset",
+        "pending",
+        "rows",
+        "total"
+      ],
+      "properties": {
+        "issues": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "offset": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "pending": {
+          "type": "boolean"
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ManagedQuarantineRow"
+          }
+        },
+        "total": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        }
+      }
+    },
+    "ManagedRecoveryEntry": {
+      "type": "object",
+      "required": [
+        "root",
+        "status"
+      ],
+      "properties": {
+        "destination": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "location": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "original": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "receipt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "root": {
+          "type": "string"
+        },
+        "staging": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/definitions/ManagedRecoveryStatus"
+        }
+      }
+    },
+    "ManagedRecoveryStatus": {
+      "type": "string",
+      "enum": [
+        "pending",
+        "returned",
+        "quarantined",
+        "needs-attention"
+      ]
+    },
+    "ManagedReportRow": {
+      "type": "object",
+      "required": [
+        "folder",
+        "group",
+        "root"
+      ],
+      "properties": {
+        "folder": {
+          "$ref": "#/definitions/ManagedFolderReport"
+        },
+        "group": {
+          "$ref": "#/definitions/ManagedFolderGroup"
+        },
+        "root": {
+          "type": "string"
+        }
+      }
+    },
+    "ManagedReportWindow": {
+      "type": "object",
+      "required": [
+        "counts",
+        "issues",
+        "offset",
+        "pending",
+        "rows",
+        "total"
+      ],
+      "properties": {
+        "counts": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0.0
+          }
+        },
+        "issues": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "offset": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "pending": {
+          "type": "boolean"
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ManagedReportRow"
+          }
+        },
+        "total": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        }
+      }
+    },
+    "ManagedRestoreReport": {
+      "type": "object",
+      "required": [
+        "restored"
+      ],
+      "properties": {
+        "receiptRemaining": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "recovery": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ManagedRecoveryEntry"
+          }
+        },
+        "restored": {
+          "type": "string"
+        },
+        "warning": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "ManagedRootMode": {
+      "type": "string",
+      "enum": [
+        "observe",
+        "allocate"
+      ]
+    },
+    "ManagedSettingDescription": {
+      "type": "object",
+      "required": [
+        "allowedValues",
+        "default",
+        "description",
+        "id",
+        "label",
+        "synonyms"
+      ],
+      "properties": {
+        "allowedValues": {
+          "type": "string"
+        },
+        "default": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "riskNote": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "synonyms": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "ManagedSettingSource": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "default"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "path"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "user"
+              ]
+            },
+            "path": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "path"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "machine"
+              ]
+            },
+            "path": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "path"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "project"
+              ]
+            },
+            "path": {
+              "type": "string"
+            }
+          }
+        }
+      ]
+    },
+    "ManagedSettingValue": {
+      "type": "object",
+      "required": [
+        "descriptionId",
+        "key",
+        "source",
+        "value"
+      ],
+      "properties": {
+        "defaultValue": true,
+        "descriptionId": {
+          "description": "Id of the shared description record.",
+          "type": "string"
+        },
+        "hasLocationOverride": {
+          "description": "Only present for a location's keep time. The effective source can be inherited.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "key": {
+          "description": "Editable key or a detail such as `root.<id>.id`.",
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/definitions/ManagedSettingSource"
+        },
+        "value": true
+      }
+    },
+    "ManagedSettingsSnapshot": {
+      "type": "object",
+      "required": [
+        "descriptions",
+        "tools",
+        "values"
+      ],
+      "properties": {
+        "descriptions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ManagedSettingDescription"
+          }
+        },
+        "kinds": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ManagedLocationKind"
+          }
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ManagedProfileInfo"
+          }
+        },
+        "values": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ManagedSettingValue"
+          }
+        }
+      }
+    },
+    "ManagedSize": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "bytes",
+            "state"
+          ],
+          "properties": {
+            "bytes": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            },
+            "state": {
+              "type": "string",
+              "enum": [
+                "known"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "state"
+          ],
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "pending"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "ManagedVerdict": {
+      "type": "string",
+      "enum": [
+        "keep",
+        "quarantine",
+        "report-only"
+      ]
+    },
     "MarkdownAlignment": {
       "type": "string",
       "enum": [
@@ -21555,9 +22982,195 @@ expression: rendered
         {
           "type": "string",
           "enum": [
+            "ManagedSettings",
             "GitSettings",
             "SvnSettings"
           ]
+        },
+        {
+          "description": "An offset into the current report, optionally limited to one group.",
+          "type": "object",
+          "required": [
+            "ManagedReportWindow"
+          ],
+          "properties": {
+            "ManagedReportWindow": {
+              "type": "object",
+              "required": [
+                "limit",
+                "offset"
+              ],
+              "properties": {
+                "group": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/definitions/ManagedFolderGroup"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "limit": {
+                  "type": "integer",
+                  "format": "uint",
+                  "minimum": 0.0
+                },
+                "offset": {
+                  "type": "integer",
+                  "format": "uint",
+                  "minimum": 0.0
+                },
+                "refresh": {
+                  "default": false,
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Review the plan kept in core. Decisions and reasons are paged.",
+          "type": "object",
+          "required": [
+            "ManagedPlanWindow"
+          ],
+          "properties": {
+            "ManagedPlanWindow": {
+              "type": "object",
+              "required": [
+                "limit",
+                "offset"
+              ],
+              "properties": {
+                "limit": {
+                  "type": "integer",
+                  "format": "uint",
+                  "minimum": 0.0
+                },
+                "offset": {
+                  "type": "integer",
+                  "format": "uint",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Completion of the latest managed apply or restore. Live jobs use Operations.",
+          "type": "string",
+          "enum": [
+            "ManagedMutation"
+          ]
+        },
+        {
+          "type": "object",
+          "required": [
+            "ManagedQuarantineWindow"
+          ],
+          "properties": {
+            "ManagedQuarantineWindow": {
+              "type": "object",
+              "required": [
+                "limit",
+                "offset"
+              ],
+              "properties": {
+                "limit": {
+                  "type": "integer",
+                  "format": "uint",
+                  "minimum": 0.0
+                },
+                "offset": {
+                  "type": "integer",
+                  "format": "uint",
+                  "minimum": 0.0
+                },
+                "refresh": {
+                  "default": false,
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "What a proposed location would report, using an unsaved configuration.",
+          "type": "object",
+          "required": [
+            "ManagedSettingsPreview"
+          ],
+          "properties": {
+            "ManagedSettingsPreview": {
+              "type": "object",
+              "required": [
+                "draft",
+                "limit",
+                "offset"
+              ],
+              "properties": {
+                "draft": {
+                  "$ref": "#/definitions/ManagedLocationDraft"
+                },
+                "limit": {
+                  "type": "integer",
+                  "format": "uint",
+                  "minimum": 0.0
+                },
+                "offset": {
+                  "type": "integer",
+                  "format": "uint",
+                  "minimum": 0.0
+                },
+                "refresh": {
+                  "default": false,
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "What affected folders would report after this unsaved retention edit.",
+          "type": "object",
+          "required": [
+            "ManagedRetentionPreview"
+          ],
+          "properties": {
+            "ManagedRetentionPreview": {
+              "type": "object",
+              "required": [
+                "edit",
+                "limit",
+                "offset"
+              ],
+              "properties": {
+                "edit": {
+                  "$ref": "#/definitions/ManagedConfigEdit"
+                },
+                "limit": {
+                  "type": "integer",
+                  "format": "uint",
+                  "minimum": 0.0
+                },
+                "offset": {
+                  "type": "integer",
+                  "format": "uint",
+                  "minimum": 0.0
+                },
+                "refresh": {
+                  "default": false,
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
         },
         {
           "type": "object",
@@ -23855,6 +25468,78 @@ expression: rendered
           "properties": {
             "FileColorRulesSaved": {
               "$ref": "#/definitions/FileColorSaveResult"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "ManagedReportWindow"
+          ],
+          "properties": {
+            "ManagedReportWindow": {
+              "$ref": "#/definitions/ManagedReportWindow"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "ManagedPlanWindow"
+          ],
+          "properties": {
+            "ManagedPlanWindow": {
+              "$ref": "#/definitions/ManagedPlanWindow"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "ManagedMutation"
+          ],
+          "properties": {
+            "ManagedMutation": {
+              "$ref": "#/definitions/ManagedMutation"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "ManagedQuarantineWindow"
+          ],
+          "properties": {
+            "ManagedQuarantineWindow": {
+              "$ref": "#/definitions/ManagedQuarantineWindow"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "ManagedSettings"
+          ],
+          "properties": {
+            "ManagedSettings": {
+              "$ref": "#/definitions/ManagedSettingsSnapshot"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "ManagedSettingsChange"
+          ],
+          "properties": {
+            "ManagedSettingsChange": {
+              "$ref": "#/definitions/ManagedConfigChange"
             }
           },
           "additionalProperties": false

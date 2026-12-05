@@ -1,4 +1,6 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::{fs, io};
 
@@ -14,6 +16,7 @@ use helm_ops::{
 use helm_platform::folder_identity::FolderIdentity;
 use helm_platform::process_probe::{OsProcessProbe, ProcessProbe};
 use helm_vfs::{LocalProvider, VPath, VfsError};
+use rand::TryRng as _;
 
 use super::config::{canonical_folder, Config, Documents, PORTABLE};
 use super::plan::contains_path;
@@ -56,10 +59,40 @@ impl ManagedStore {
         open_queue: impl FnOnce(&Path) -> Result<Arc<Engine>, ManagedError>,
         checkpoint: fn(ManagedApplyCheckpoint),
     ) -> Result<ManagedApplyReport, ManagedError> {
-        let plan = Arc::new(self.load_apply_plan(command)?);
+        let plan = self.load_apply_plan(command)?;
+        self.apply_reviewed(
+            plan,
+            &command.plan,
+            |config_dir| {
+                open_apply_queue(config_dir, open_queue)
+                    .map(|(directory, queue)| (Some(directory), queue))
+            },
+            checkpoint,
+            false,
+        )
+    }
+
+    pub(crate) fn apply_in_workspace(
+        &self,
+        plan: ManagedPlan,
+        engine: Arc<Engine>,
+    ) -> Result<ManagedApplyReport, ManagedError> {
+        let path = self.dir.join(PORTABLE);
+        self.validate_apply_plan(&plan, &path)?;
+        self.apply_reviewed(plan, &path, |_| Ok((None, engine)), |_| {}, true)
+    }
+
+    fn apply_reviewed(
+        &self,
+        plan: ManagedPlan,
+        plan_path: &Path,
+        open_queue: impl FnOnce(&Path) -> Result<(Option<PathBuf>, Arc<Engine>), ManagedError>,
+        checkpoint: fn(ManagedApplyCheckpoint),
+        check_queue_paths: bool,
+    ) -> Result<ManagedApplyReport, ManagedError> {
         let _settings = self.lock_writer()?;
         let (documents, portable, local) = Documents::read(&self.dir)?;
-        check_plan_revision(&plan, &command.plan, portable.as_deref(), local.as_deref())?;
+        check_plan_revision(&plan, plan_path, portable.as_deref(), local.as_deref())?;
         let config = documents.validate(&self.dir)?;
         let config_dir = canonicalize(&self.dir).map_err(|error| {
             ManagedError::io(&self.dir, "resolve configuration directory", error)
@@ -68,9 +101,10 @@ impl ManagedStore {
             config,
             documents,
             config_dir,
-            plan_path: command.plan.clone(),
-            plan,
+            plan_path: plan_path.into(),
+            plan: Arc::new(plan),
             checkpoint,
+            check_queue_paths,
         });
         let recovery =
             super::quarantine_recovery::reconcile(&checks.config, &checks.config_dir, None);
@@ -114,9 +148,9 @@ impl ManagedStore {
             })
             .collect();
         let queue = if folders.iter().any(|(_, decision)| decision.is_ok()) {
-            match open_apply_queue(&checks.config_dir, open_queue) {
+            match open_queue(&checks.config_dir) {
                 Ok((directory, queue)) => {
-                    report.queue = Some(directory.display().to_string());
+                    report.queue = directory.map(|path| path.display().to_string());
                     Some(queue)
                 }
                 Err(error) => return Err(error.after_recovery(report.recovery)),
@@ -124,6 +158,9 @@ impl ManagedStore {
         } else {
             None
         };
+        if let Some(queue) = queue.as_deref().filter(|_| check_queue_paths) {
+            return submit_batch(queue, &checks, folders, report);
+        }
         let selected = folders.len();
         for (index, (folder, decision)) in folders.into_iter().enumerate() {
             let outcome = match decision {
@@ -182,6 +219,7 @@ struct ApplyChecks {
     plan_path: PathBuf,
     plan: Arc<ManagedPlan>,
     checkpoint: fn(ManagedApplyCheckpoint),
+    check_queue_paths: bool,
 }
 
 struct CheckedFolder {
@@ -201,13 +239,10 @@ impl ApplyChecks {
         for_move: bool,
     ) -> Result<CheckedFolder, Vec<String>> {
         let path = Path::new(&folder.path);
-        let Some(root) = self
-            .config
-            .roots
-            .iter()
-            .find(|root| root.id == folder.root)
-            .and_then(|root| root.path.as_deref())
-        else {
+        let Some(root_config) = self.config.roots.iter().find(|root| root.id == folder.root) else {
+            return Err(vec!["The managed location is unavailable.".into()]);
+        };
+        let Some(root) = root_config.path.as_deref() else {
             return Err(vec!["The managed location is unavailable.".into()]);
         };
         let Some(name) = path.file_name() else {
@@ -250,6 +285,7 @@ impl ApplyChecks {
             provider: &local,
             documents: &self.documents,
             config: &self.config,
+            root: Some(root_config),
             now: now(),
         };
         let mut fingerprint = None;
@@ -344,41 +380,24 @@ fn submit(
             })
         }
     };
-    let (destination, pending, receipt, _id) =
-        location.next_paths(&checked.path).map_err(before_job)?;
-    let from = VPath::from_os_path(&checked.path).map_err(before_job)?;
-    let to = VPath::from_os_path(&destination).map_err(before_job)?;
+    let paths = Arc::new(prepare_move_paths(&location.date, checked)?);
     let spec = JobSpec::new(
         JobRequest::Rename {
-            from: from.clone(),
-            to: to.clone(),
+            from: paths.from.clone(),
+            to: paths.to.clone(),
         },
         ConflictPolicy::Fail,
     )
     .with_error_policy(ErrorPolicy::Stop);
-    let item = PlanItem::move_entry(from.clone(), to.clone(), checked.bytes).as_directory();
-    #[cfg(unix)]
-    let guard = helm_vfs::UndoBackupTag::new(format!("quarantine-{_id}")).map_err(before_job)?;
-    let paths = Arc::new(MovePaths {
-        from,
-        to,
-        destination,
-        pending,
-        receipt,
-        #[cfg(unix)]
-        staging: checked
-            .root
-            .join(format!(".helm-staging.relocation.{}", guard.as_str())),
-        #[cfg(unix)]
-        guard,
-    });
+    let item =
+        PlanItem::move_entry(paths.from.clone(), paths.to.clone(), checked.bytes).as_directory();
     let worker_paths = Arc::clone(&paths);
     let (send, receive) = mpsc::sync_channel(1);
     let job = engine
         .submit_reviewed(spec, item, move |context| {
             let paths = &*worker_paths;
             match move_folder(context, &checks, &folder, &location, paths, time) {
-                Ok((bytes, identity)) => {
+                Ok((bytes, identity, _)) => {
                     let _ = send.send(Ok((
                         bytes,
                         paths.destination.clone(),
@@ -428,30 +447,220 @@ fn submit(
                     || format!("Quarantine job {job} did not complete. Check the managed queue."),
                     |failure| failure.error.to_string(),
                 );
-            let present = |path: &Path| {
-                helm_platform::fs_no_follow::metadata(path)
-                    .is_ok_and(|(metadata, link)| !link && metadata.is_file())
-                    .then(|| path.display().to_string())
-            };
-            Err(Box::new(ManagedApplyFailure {
-                reason: message,
-                job: Some(job),
-                destination: Some(paths.destination.display().to_string()),
-                staging: {
-                    #[cfg(unix)]
-                    {
-                        Some(paths.staging.display().to_string())
-                    }
-                    #[cfg(not(unix))]
-                    {
-                        None
-                    }
-                },
-                pending_receipt: present(&paths.pending),
-                receipt: present(&paths.receipt),
-            }))
+            Err(Box::new(paths.failure(job, message)))
         }
     }
+}
+
+type AssessedFolder<'a> = (&'a ManagedPlannedFolder, Result<CheckedFolder, Vec<String>>);
+
+struct BatchMove {
+    folder: ManagedPlannedFolder,
+    location: Location,
+    paths: MovePaths,
+    time: chrono::DateTime<chrono::Utc>,
+}
+
+enum BatchOutcome {
+    Moved(u64),
+    Skipped(Vec<String>),
+    Failed(String),
+}
+
+fn submit_batch(
+    engine: &Engine,
+    checks: &Arc<ApplyChecks>,
+    folders: Vec<AssessedFolder<'_>>,
+    mut report: ManagedApplyReport,
+) -> Result<ManagedApplyReport, ManagedError> {
+    let selected = folders.len();
+    let provider = engine.provider().as_ref();
+    let mut moves = HashMap::new();
+    let mut items = Vec::new();
+    for (folder, decision) in folders {
+        let prepared = decision.and_then(|checked| {
+            let time = now();
+            let date = Location::date_path(&checked.root, time);
+            let paths =
+                prepare_move_paths(&date, &checked).map_err(|failure| vec![failure.reason])?;
+            if !provider.shares_relocation_provider(&paths.from, &paths.to)
+                || !super::maps_to_local_path(provider, &paths.from, &checked.path)
+                || !super::maps_to_local_path(provider, &paths.to, &paths.destination)
+            {
+                return Err(vec![
+                    "The operation queue sees a different location for this folder.".into(),
+                ]);
+            }
+            let location =
+                Location::open(&checked.root, time).map_err(|error| vec![error.to_string()])?;
+            items.push(
+                PlanItem::move_entry(paths.from.clone(), paths.to.clone(), checked.bytes)
+                    .as_directory(),
+            );
+            Ok(BatchMove {
+                folder: folder.clone(),
+                location,
+                paths,
+                time,
+            })
+        });
+        match prepared {
+            Ok(item) => {
+                moves.insert(item.paths.from.clone(), item);
+            }
+            Err(reasons) => report.folders.push(ManagedAppliedFolder {
+                path: folder.path.clone(),
+                outcome: ManagedApplyOutcome::Skipped { reasons },
+            }),
+        }
+    }
+    if items.is_empty() {
+        return Ok(report);
+    }
+    let spec = JobSpec::new(
+        JobRequest::MultiRename {
+            pairs: items
+                .iter()
+                .filter_map(|item| Some((item.source()?.clone(), item.target().clone())))
+                .collect(),
+        },
+        ConflictPolicy::Fail,
+    )
+    .with_error_policy(ErrorPolicy::Stop);
+    let moves = Arc::new(moves);
+    let worker_moves = Arc::clone(&moves);
+    let checks = Arc::clone(checks);
+    let (send, receive) = mpsc::channel();
+    let completed = AtomicBool::new(false);
+    let mut incarnation_seed = [0; 16];
+    rand::rngs::SysRng
+        .try_fill_bytes(&mut incarnation_seed)
+        .map_err(|error| {
+            ManagedError::Quarantine(format!("Could not identify the managed queue. {error}"))
+        })?;
+    let job = engine
+        .submit_reviewed_batch(spec, items, incarnation_seed, move |context, item| {
+            let Some(entry) = item.source().and_then(|path| worker_moves.get(path)) else {
+                return Executed::Failed(VfsError::Io {
+                    message: "The reviewed move is missing.".into(),
+                });
+            };
+            let (executed, outcome) = match move_folder(
+                context,
+                &checks,
+                &entry.folder,
+                &entry.location,
+                &entry.paths,
+                entry.time,
+            ) {
+                Ok((bytes, identity, digest)) => {
+                    completed.store(true, Ordering::Relaxed);
+                    (
+                        Executed::Done {
+                            bytes,
+                            mutations: vec![ItemMutation::ManagedRelocated {
+                                from: entry.paths.from.clone(),
+                                to: entry.paths.to.clone(),
+                                identity,
+                                receipt: helm_ops::ManagedRelocation {
+                                    digest,
+                                    restore_generation: None,
+                                },
+                            }],
+                        },
+                        BatchOutcome::Moved(bytes),
+                    )
+                }
+                Err(MoveFailure::Skipped(reasons)) => {
+                    (Executed::Skipped, BatchOutcome::Skipped(reasons))
+                }
+                Err(MoveFailure::Interrupted) => return Executed::Interrupted,
+                Err(MoveFailure::Pending(message)) => {
+                    let error = VfsError::Io {
+                        message: message.clone(),
+                    };
+                    // This batch has independent paths. The failed item's
+                    // synced intent owns its recovery, and only the earlier
+                    // items with complete receipts belong in this job's Undo.
+                    let failure = if completed.load(Ordering::Relaxed) {
+                        Executed::Failed(error)
+                    } else {
+                        Executed::FailedWithMutations {
+                            error,
+                            mutations: vec![ItemMutation::Irreversible {
+                                reason: message.clone(),
+                            }],
+                        }
+                    };
+                    (failure, BatchOutcome::Failed(message))
+                }
+            };
+            let _ = send.send((entry.paths.from.clone(), outcome));
+            executed
+        })
+        .map_err(|error| ManagedError::Quarantine(error.to_string()))?;
+    let state = engine.wait_terminal(job);
+    for (path, result) in receive.try_iter() {
+        let Some(entry) = moves.get(&path) else {
+            continue;
+        };
+        let outcome = match result {
+            BatchOutcome::Moved(bytes) => {
+                report.quarantined_bytes = report.quarantined_bytes.saturating_add(bytes);
+                ManagedApplyOutcome::Quarantined {
+                    destination: entry.paths.destination.display().to_string(),
+                    receipt: entry.paths.receipt.display().to_string(),
+                    job,
+                    bytes,
+                }
+            }
+            BatchOutcome::Skipped(reasons) => ManagedApplyOutcome::Skipped { reasons },
+            BatchOutcome::Failed(reason) => {
+                report.stop_reason = Some(reason.clone());
+                ManagedApplyOutcome::Failed {
+                    failure: entry.paths.failure(job, reason),
+                }
+            }
+        };
+        report.folders.push(ManagedAppliedFolder {
+            path: entry.folder.path.clone(),
+            outcome,
+        });
+    }
+    report.not_attempted = selected.saturating_sub(report.folders.len()) as u64;
+    if report.not_attempted > 0 && report.stop_reason.is_none() {
+        report.stop_reason = Some(format!(
+            "Cleanup job {job} stopped before finishing. Check Operations."
+        ));
+    } else if state.is_none() && report.stop_reason.is_none() {
+        report.stop_reason = Some(format!(
+            "Cleanup job {job} could not be found in Operations."
+        ));
+    }
+    Ok(report)
+}
+
+fn prepare_move_paths(
+    date: &Path,
+    checked: &CheckedFolder,
+) -> Result<MovePaths, Box<ManagedApplyFailure>> {
+    let (destination, pending, receipt, _id) =
+        Location::candidate_paths(date, &checked.path).map_err(before_job)?;
+    #[cfg(unix)]
+    let guard = helm_vfs::UndoBackupTag::new(format!("quarantine-{_id}")).map_err(before_job)?;
+    Ok(MovePaths {
+        from: VPath::from_os_path(&checked.path).map_err(before_job)?,
+        to: VPath::from_os_path(&destination).map_err(before_job)?,
+        destination,
+        pending,
+        receipt,
+        #[cfg(unix)]
+        staging: checked
+            .root
+            .join(format!(".helm-staging.relocation.{}", guard.as_str())),
+        #[cfg(unix)]
+        guard,
+    })
 }
 
 struct MovePaths {
@@ -464,6 +673,27 @@ struct MovePaths {
     staging: PathBuf,
     #[cfg(unix)]
     guard: helm_vfs::UndoBackupTag,
+}
+
+impl MovePaths {
+    fn failure(&self, job: helm_api::JobId, reason: String) -> ManagedApplyFailure {
+        let present = |path: &Path| {
+            helm_platform::fs_no_follow::metadata(path)
+                .is_ok_and(|(metadata, link)| !link && metadata.is_file())
+                .then(|| path.display().to_string())
+        };
+        ManagedApplyFailure {
+            reason,
+            job: Some(job),
+            destination: Some(self.destination.display().to_string()),
+            #[cfg(unix)]
+            staging: Some(self.staging.display().to_string()),
+            #[cfg(not(unix))]
+            staging: None,
+            pending_receipt: present(&self.pending),
+            receipt: present(&self.receipt),
+        }
+    }
 }
 
 enum MoveFailure {
@@ -490,10 +720,18 @@ fn move_folder(
     location: &Location,
     paths: &MovePaths,
     time: chrono::DateTime<chrono::Utc>,
-) -> Result<(u64, RelocationIdentity), MoveFailure> {
+) -> Result<(u64, RelocationIdentity, [u8; 32]), MoveFailure> {
     let checked = checks
         .recheck(planned, true)
         .map_err(MoveFailure::Skipped)?;
+    if checks.check_queue_paths
+        && (!super::maps_to_local_path(context.provider, &paths.from, &checked.path)
+            || !super::maps_to_local_path(context.provider, &paths.to, &paths.destination))
+    {
+        return Err(MoveFailure::Skipped(vec![
+            "The operation queue sees a different location for this folder.".into(),
+        ]));
+    }
     let identity = context
         .provider
         .capture_directory_relocation_identity(&paths.from)
@@ -531,6 +769,9 @@ fn move_folder(
         quarantined_at: time.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true),
         bytes: checked.bytes,
     };
+    let mut receipt_bytes = serde_json::to_vec(&receipt).map_err(io::Error::other)?;
+    receipt_bytes.push(b'\n');
+    let digest = *blake3::hash(&receipt_bytes).as_bytes();
     location.revalidate()?;
     write_new_json(&paths.pending, &receipt)?;
     (checks.checkpoint)(ManagedApplyCheckpoint::IntentSynced);
@@ -616,7 +857,7 @@ fn move_folder(
         sync_directory(&location.date)
     };
     finish().map_err(|error| recovery_needed(paths, error))?;
-    Ok((checked.bytes, identity))
+    Ok((checked.bytes, identity, digest))
 }
 
 fn before_job(error: impl std::fmt::Display) -> Box<ManagedApplyFailure> {

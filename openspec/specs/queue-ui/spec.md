@@ -394,3 +394,12 @@ Desktop labels and embedded issue messages SHALL display extended drive and UNC 
 
 - **WHEN** the issue contains an extended drive or UNC path
 - **THEN** the user reads a drive-letter path or a double-backslash server and share path
+
+### Requirement: Operations History supports clearing all or dismissing one finished job
+
+When viewing Operations History with at least one finished job, the drawer SHALL expose a `Clear history` action in its header (also reachable from the command palette as `queue.clear_history`) and a per-row remove action (plus the `Delete` key on a focused history row). When unreviewed error jobs exist, `Clear history` SHALL ask for a single inline confirmation naming the unreviewed count before dispatching, and pressing `Escape` SHALL cancel that confirmation before closing the drawer. When no unreviewed error jobs exist, `Clear history` SHALL dispatch immediately.
+
+#### Scenario: Clear history confirms when unreviewed errors exist
+
+- **WHEN** the user activates `Clear history` while one or more terminal jobs have unreviewed issues
+- **THEN** an inline confirmation asks to confirm clearing the unreviewed items, `Escape` cancels the confirmation without closing the drawer, and confirming dispatches `ClearHistory` and updates the drawer and attention badge

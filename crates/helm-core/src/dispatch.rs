@@ -340,6 +340,9 @@ fn handle_command_core(
         } => workspace
             .set_file_color_rules(&expected_revision, &rules, dry_run, replace_unloadable)
             .map(|result| Some(QueryResult::FileColorRulesSaved(result))),
+        Command::EditManagedSettings { edit, dry_run } => workspace
+            .edit_managed_settings(edit, dry_run)
+            .map(|change| Some(QueryResult::ManagedSettingsChange(change))),
         Command::CmdlineSubmit {
             pane,
             line,
@@ -778,6 +781,16 @@ fn handle_command_core(
             engine(workspace)?
                 .acknowledge_issues(job, version)
                 .ok_or(CoreError::UnknownJob(job))?;
+            Ok(None)
+        }
+        Command::ClearHistory => {
+            engine(workspace)?.clear_history().map_err(from_ops)?;
+            Ok(None)
+        }
+        Command::DismissHistoryJob { job } => {
+            engine(workspace)?
+                .dismiss_history_job(job)
+                .map_err(from_ops)?;
             Ok(None)
         }
         Command::StopRecoveryAttempt {
@@ -1761,6 +1774,53 @@ fn handle_query_core(
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
             Ok(workspace.git_settings())
         }
+        Query::ManagedReportWindow {
+            group,
+            offset,
+            limit,
+            refresh,
+        } => workspace
+            .ok_or(CoreError::NoWorkspace)?
+            .managed_report_window(group, offset, limit, refresh)
+            .map(QueryResult::ManagedReportWindow),
+        Query::ManagedPlanWindow { offset, limit } => Ok(QueryResult::ManagedPlanWindow(
+            workspace
+                .ok_or(CoreError::NoWorkspace)?
+                .managed_plan_window(offset, limit),
+        )),
+        Query::ManagedMutation => Ok(QueryResult::ManagedMutation(
+            workspace.ok_or(CoreError::NoWorkspace)?.managed_mutation(),
+        )),
+        Query::ManagedQuarantineWindow {
+            offset,
+            limit,
+            refresh,
+        } => workspace
+            .ok_or(CoreError::NoWorkspace)?
+            .managed_quarantine_window(offset, limit, refresh)
+            .map(QueryResult::ManagedQuarantineWindow),
+        Query::ManagedSettings => workspace
+            .ok_or(CoreError::NoWorkspace)?
+            .managed_settings()
+            .map(QueryResult::ManagedSettings),
+        Query::ManagedSettingsPreview {
+            draft,
+            offset,
+            limit,
+            refresh,
+        } => workspace
+            .ok_or(CoreError::NoWorkspace)?
+            .preview_managed_location(draft, offset, limit, refresh)
+            .map(QueryResult::ManagedReportWindow),
+        Query::ManagedRetentionPreview {
+            edit,
+            offset,
+            limit,
+            refresh,
+        } => workspace
+            .ok_or(CoreError::NoWorkspace)?
+            .preview_managed_retention(edit, offset, limit, refresh)
+            .map(QueryResult::ManagedReportWindow),
         Query::GitChanges { offset, limit } => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
             Ok(QueryResult::GitChanges(

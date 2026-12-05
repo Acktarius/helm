@@ -358,7 +358,7 @@ Current-file counters SHALL update through existing generic and native segment/c
 - **THEN** equivalent byte/item boundaries produce the same progress emission sequence and no per-file-list notification fan-out
 
 ### Requirement: Queue inspection separates ordering from byte progress
-The engine SHALL provide independently paged unfinished and terminal views, fixed-size state counts/featured IDs, stable submission/terminal order and an ordering generation that changes on membership/order changes rather than byte progress. Terminal issue acknowledgement SHALL be session-scoped, versioned and separate from execution state; later failures SHALL remain unreviewed and existing error records SHALL not be deleted by acknowledgement.
+The engine SHALL provide independently paged unfinished and terminal views, fixed-size state counts/featured IDs, stable submission/terminal order and an ordering generation that changes on membership/order changes rather than byte progress. Terminal issue acknowledgement SHALL be durable, monotonic, versioned and separate from execution state; later failures SHALL remain unreviewed and existing error records SHALL not be deleted by acknowledgement.
 
 #### Scenario: An older active job survives a history limit
 - **WHEN** terminal history grows beyond one page
@@ -367,6 +367,21 @@ The engine SHALL provide independently paged unfinished and terminal views, fixe
 #### Scenario: Acknowledging earlier issues cannot hide new failures
 - **WHEN** an acknowledgement names a previously observed issue version and another failure has since arrived
 - **THEN** the newer issue remains unreviewed and neither recorded failure nor execution state is cleared
+
+#### Scenario: Terminal issue acknowledgement survives restart
+- **WHEN** a user acknowledges a finished job's errors and the queue is reopened
+- **THEN** the job's recorded failures stay inspectable, and the job no longer contributes to the unreviewed issue count
+
+### Requirement: Terminal history can be dismissed or cleared without touching active work or Undo
+The engine SHALL support dismissing a single finalized job and clearing all finalized jobs from Operations History. Both operations SHALL persist their dismissal durably before removing the jobs from memory, SHALL refuse or skip any job still active or finalizing its Undo receipt, and SHALL preserve the global Undo slot and pending overwrite backups.
+
+#### Scenario: Clearing history preserves active work and Undo
+- **WHEN** the user clears Operations History while a job is paused or parked and the global Undo slot is ready
+- **THEN** finished jobs are removed from history and stay absent across reopen, while active/parked work and the Undo slot remain intact
+
+#### Scenario: History cleanup arrives during Undo finalization
+- **WHEN** a job has a terminal outcome and the engine is still finalizing its Undo receipt
+- **THEN** History cleanup leaves the job eligible to finish finalization and the resulting Undo remains usable after the settled job is dismissed
 
 ### Requirement: Provider recovery observation preserves operation safety
 Operations SHALL expose bounded references to a provider-owned recovery attempt when their execution is actually waiting on it. Observations SHALL retain confirmed bytes, totals only when known, and typed current outcome; they SHALL NOT change existing journals, destination validation, cleanup, Undo or byte-exact SFTP resume guarantees. A terminated operation MUST NOT be labelled Waiting or automatically restarted because its location reconnects. Metrics SHALL use authoritative progress samples and disclose unavailable speed or estimates rather than inventing values.
