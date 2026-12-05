@@ -389,6 +389,18 @@ fn handle_command_core(
             Ok(None)
         }
         Command::Execute { id, args, .. } => {
+            if id == "queue.retry_failed" {
+                registry.validate_args(&id, &args)?;
+                let args: crate::command::JobIdArgs =
+                    serde_json::from_value(args).map_err(|error| CoreError::InvalidArguments {
+                        id,
+                        message: error.to_string(),
+                    })?;
+                return workspace
+                    .retry_failed(args.job, false)
+                    .map(QueryResult::RetryFailed)
+                    .map(Some);
+            }
             if matches!(id.as_str(), "cmdline.run" | "cmdline.run_in_terminal") {
                 registry.validate_args(&id, &args)?;
                 let args: crate::cmdline::SubmitArgs =
@@ -772,6 +784,9 @@ fn handle_command_core(
                 .map_err(from_ops)?;
             Ok(None)
         }
+        Command::RetryFailed { job, dry_run } => Ok(Some(QueryResult::RetryFailed(
+            workspace.retry_failed(job, dry_run)?,
+        ))),
         Command::StopRecoveryAttempt {
             path,
             attempt,

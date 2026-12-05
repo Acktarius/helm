@@ -918,6 +918,13 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             None,
         )
         .with_description("Remove all finished operations from History without affecting active work or Undo."),
+        CommandMeta::new::<JobIdArgs>(
+            CommandId::new("queue.retry_failed"),
+            "Retry Failed Items",
+            Category::File,
+            None,
+        )
+        .with_description("Submit a new operation for the recorded failures of a finished job."),
         // --- Locations (Phase 5 Tier 1) ---------------------------------
         // Product path for Alt+F1/F2 drive selection: list mounts, then open
         // one into a pane. Frontends render the menu; `panel.drive_menu` is

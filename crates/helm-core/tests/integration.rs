@@ -189,6 +189,7 @@ mod remote_recovery_held;
 mod rename_captured_target;
 mod rename_target_object_identity;
 mod restore_previous_selection;
+mod retry_command;
 mod route_history_bound;
 mod saved_folder_chrome;
 mod saved_search_store;

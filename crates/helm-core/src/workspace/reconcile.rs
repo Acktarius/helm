@@ -516,7 +516,8 @@ fn source_destination_pairs(request: &helm_ops::JobRequest) -> Vec<(&VPath, Land
         // destination is still occupied, but the item that finally lands is
         // the one targeting `to` — which is what the outcome row names and
         // therefore what proof is asked about.
-        helm_ops::JobRequest::MultiRename { pairs } => pairs
+        helm_ops::JobRequest::MultiRename { pairs }
+        | helm_ops::JobRequest::TransferPairs { pairs, .. } => pairs
             .iter()
             .map(|(from, to)| (from, Landing::At(to)))
             .collect(),
@@ -850,7 +851,12 @@ impl Workspace {
         }
         let is_copy = matches!(
             request,
-            helm_ops::JobRequest::Copy { .. } | helm_ops::JobRequest::CopyTo { .. }
+            helm_ops::JobRequest::Copy { .. }
+                | helm_ops::JobRequest::CopyTo { .. }
+                | helm_ops::JobRequest::TransferPairs {
+                    op: helm_api::TransferOperation::Copy,
+                    ..
+                }
         );
         let pairs = source_destination_pairs(request);
         let parent = parent_of(pairs.first()?.0)?;

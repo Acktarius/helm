@@ -19,9 +19,9 @@
 
 ## 4. Retry failed items
 
-- [ ] 4.1 Add `JobRequest::TransferPairs { op: Copy | Move, pairs }` planned with `CopyTo` / `MoveTo` semantics per pair and journaled in format 11; verify planning, execution, conflict handling and kill-and-recover tests on `FakeVfs` and on a real temporary tree.
-- [ ] 4.2 Add the per-operation retry rebuild (copy/move → `TransferPairs`, delete, trash, attributes, rename, multi-rename, mkdir, create file) with policies copied, typed `RetryRefusal` (not finished, not in History, nothing to retry, details unavailable, unsupported operation), and `Command::RetryFailed { job, dry_run }` plus the `queue.retry_failed` catalogue entry and core dispatch; verify one rebuild test per operation, each refusal, dry-run-submits-nothing, capped 1,000-of-5,000 reporting, and the retry linking both jobs (`cargo test -p helm-ops`, `cargo test -p helm-core`).
-- [ ] 4.3 Add `helm-cli queue retry <job> [--dry-run] [--json]`; verify with an integration test that retries a copy whose three failed files became readable and asserts the files land.
+- [x] 4.1 Add `JobRequest::TransferPairs { op: Copy | Move, pairs }` planned with `CopyTo` / `MoveTo` semantics per pair and journaled in format 11; verify planning, execution, conflict handling and kill-and-recover tests on `FakeVfs` and on a real temporary tree.
+- [x] 4.2 Add the per-operation retry rebuild (copy/move → `TransferPairs`, delete, trash, attributes, rename, multi-rename, mkdir, create file) with policies copied, typed `RetryRefusal` (not finished, not in History, nothing to retry, details unavailable, unsupported operation), and `Command::RetryFailed { job, dry_run }` plus the `queue.retry_failed` catalogue entry and core dispatch; verify one rebuild test per operation, each refusal, dry-run-submits-nothing, capped 1,000-of-5,000 reporting, and the retry linking both jobs (`cargo test -p helm-ops`, `cargo test -p helm-core`).
+- [x] 4.3 Add `helm-cli queue retry <job> [--dry-run] [--json]`; verify with an integration test that retries a copy whose three failed files became readable and asserts the files land.
 
 ## 5. Reveal source and destination
 

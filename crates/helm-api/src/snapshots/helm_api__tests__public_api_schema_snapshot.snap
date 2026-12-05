@@ -4926,6 +4926,32 @@ expression: rendered
           "additionalProperties": false
         },
         {
+          "description": "Retry the recorded failed items of a finished operation.",
+          "type": "object",
+          "required": [
+            "RetryFailed"
+          ],
+          "properties": {
+            "RetryFailed": {
+              "type": "object",
+              "required": [
+                "job"
+              ],
+              "properties": {
+                "dry_run": {
+                  "type": "boolean"
+                },
+                "job": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "Stop the provider-owned retry attempt at `attempt`, addressed by attempt id — never job-scoped (`remote-connect` spec: \"Stop retrying SHALL address that attempt... UI and job observers MUST NOT start competing retry loops\"; contrast [`Self::CancelJob`], which stays job-scoped). `path` is any route currently addressing the same mount — ordinarily the exact `path` a [`RecoveryTabSnapshot`] row just reported, which is what routes this to the right provider.\n\nAnswers [`QueryResult::RecoveryStop`] with the attempt's real settled outcome (stopped / already reconnected / already exhausted / already stopped / unknown-or-stale — never a bare success) plus the bounded window of jobs and other tabs it affects — the disclosure IS the default-64/max-128 window (queue-ui spec: \"Stop retrying SHALL disclose its shared-job scope\").",
           "type": "object",
           "required": [
@@ -24731,6 +24757,19 @@ expression: rendered
           "additionalProperties": false
         },
         {
+          "description": "Answers [`Command::RetryFailed`], including refusals and dry runs.",
+          "type": "object",
+          "required": [
+            "RetryFailed"
+          ],
+          "properties": {
+            "RetryFailed": {
+              "$ref": "#/definitions/RetryOutcome"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "Answers [`Query::Settings`].",
           "type": "object",
           "required": [
@@ -26142,7 +26181,7 @@ expression: rendered
       }
     },
     "RetryAvailability": {
-      "description": "Whether the engine has enough information to retry a job's failures.",
+      "description": "Whether the engine has enough information to retry a job's failures.\n\nFor a multi-rename, `covered` is an upper bound until a dry run or retry checks where each file is now: pairs whose file is gone are left out then.",
       "oneOf": [
         {
           "type": "object",
@@ -26188,6 +26227,106 @@ expression: rendered
                   "$ref": "#/definitions/RetryRefusal"
                 }
               }
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "RetryItem": {
+      "description": "One input path or source/target pair that a retry would submit.",
+      "type": "object",
+      "required": [
+        "target"
+      ],
+      "properties": {
+        "source": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "target": {
+          "type": "string"
+        }
+      }
+    },
+    "RetryOutcome": {
+      "description": "Result of attempting to retry recorded failed work.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "Submitted"
+          ],
+          "properties": {
+            "Submitted": {
+              "type": "object",
+              "required": [
+                "covered",
+                "job",
+                "total"
+              ],
+              "properties": {
+                "covered": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "job": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "total": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "The rebuilt inputs, bounded by the journal's per-job failure cap.",
+          "type": "object",
+          "required": [
+            "DryRun"
+          ],
+          "properties": {
+            "DryRun": {
+              "type": "object",
+              "required": [
+                "items"
+              ],
+              "properties": {
+                "covered": {
+                  "description": "How many recorded failures the items cover — the count a submission would report. Fewer than `items` for a multi-rename that also finishes cycle partners no failure names.",
+                  "default": 0,
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "items": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/definitions/RetryItem"
+                  }
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "Refused"
+          ],
+          "properties": {
+            "Refused": {
+              "$ref": "#/definitions/RetryRefusal"
             }
           },
           "additionalProperties": false

@@ -1084,6 +1084,12 @@ pub enum Command {
     DismissHistoryJob {
         job: JobId,
     },
+    /// Retry the recorded failed items of a finished operation.
+    RetryFailed {
+        job: JobId,
+        #[serde(default, skip_serializing_if = "is_false")]
+        dry_run: bool,
+    },
     /// Stop the provider-owned retry attempt at `attempt`, addressed by
     /// attempt id — never job-scoped (`remote-connect` spec: "Stop retrying
     /// SHALL address that attempt... UI and job observers MUST NOT start
@@ -2733,6 +2739,8 @@ pub enum QueryResult {
     /// caller that could not learn the id would have to guess which of the
     /// queue's jobs was its own.
     JobQueued(JobId),
+    /// Answers [`Command::RetryFailed`], including refusals and dry runs.
+    RetryFailed(RetryOutcome),
     /// Answers [`Query::Settings`].
     Settings(SettingsSnapshot),
     /// Answers [`Query::EditorDiagnostics`].
@@ -6629,6 +6637,9 @@ pub struct PathDisplay {
 }
 
 /// Whether the engine has enough information to retry a job's failures.
+///
+/// For a multi-rename, `covered` is an upper bound until a dry run or retry
+/// checks where each file is now: pairs whose file is gone are left out then.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum RetryAvailability {
     Available { covered: u64, total: u64 },
@@ -6643,6 +6654,34 @@ pub enum RetryRefusal {
     NothingToRetry,
     DetailsUnavailable,
     Unsupported,
+}
+
+/// One input path or source/target pair that a retry would submit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RetryItem {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<VPathRepr>,
+    pub target: VPathRepr,
+}
+
+/// Result of attempting to retry recorded failed work.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum RetryOutcome {
+    Submitted {
+        job: JobId,
+        covered: u64,
+        total: u64,
+    },
+    /// The rebuilt inputs, bounded by the journal's per-job failure cap.
+    DryRun {
+        items: Vec<RetryItem>,
+        /// How many recorded failures the items cover — the count a
+        /// submission would report. Fewer than `items` for a multi-rename
+        /// that also finishes cycle partners no failure names.
+        #[serde(default)]
+        covered: u64,
+    },
+    Refused(RetryRefusal),
 }
 
 /// Display facts for a parked failure. Internal retry proofs and mutation

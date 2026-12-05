@@ -42,6 +42,11 @@ pub enum JobRequest {
     CopyTo { source: VPath, target: VPath },
     /// Move one source to an exact target, retaining move queue/undo semantics.
     MoveTo { source: VPath, target: VPath },
+    /// Copy or move several sources, each to its own exact destination.
+    TransferPairs {
+        op: TransferOperation,
+        pairs: Vec<(VPath, VPath)>,
+    },
     /// Delete each target.
     ///
     /// `recursive` is the user's intent, not a per-call flag: the engine walks
@@ -136,13 +141,21 @@ pub fn op_kind(request: &JobRequest) -> OpKind {
             ..
         }
         | JobRequest::Copy { .. }
-        | JobRequest::CopyTo { .. } => OpKind::Copy,
+        | JobRequest::CopyTo { .. }
+        | JobRequest::TransferPairs {
+            op: TransferOperation::Copy,
+            ..
+        } => OpKind::Copy,
         JobRequest::TransferChildren {
             operation: TransferOperation::Move,
             ..
         }
         | JobRequest::Move { .. }
-        | JobRequest::MoveTo { .. } => OpKind::Move,
+        | JobRequest::MoveTo { .. }
+        | JobRequest::TransferPairs {
+            op: TransferOperation::Move,
+            ..
+        } => OpKind::Move,
         JobRequest::Delete { .. } | JobRequest::Trash { .. } => OpKind::DeleteAndTrash,
         JobRequest::Rename { .. } | JobRequest::MultiRename { .. } => OpKind::Rename,
         JobRequest::Mkdir { .. } | JobRequest::MkdirAll { .. } | JobRequest::CreateFile { .. } => {
@@ -163,9 +176,17 @@ impl JobRequest {
             Self::TransferChildren {
                 operation: helm_api::TransferOperation::Copy,
                 ..
+            }
+            | Self::TransferPairs {
+                op: TransferOperation::Copy,
+                ..
             } => "copy",
             Self::TransferChildren {
                 operation: helm_api::TransferOperation::Move,
+                ..
+            }
+            | Self::TransferPairs {
+                op: TransferOperation::Move,
                 ..
             } => "move",
             Self::Copy { .. } | Self::CopyTo { .. } => "copy",
@@ -185,7 +206,10 @@ impl JobRequest {
     }
 
     pub(crate) fn has_exact_target(&self) -> bool {
-        matches!(self, Self::CopyTo { .. } | Self::MoveTo { .. })
+        matches!(
+            self,
+            Self::CopyTo { .. } | Self::MoveTo { .. } | Self::TransferPairs { .. }
+        )
     }
 }
 

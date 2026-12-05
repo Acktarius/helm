@@ -33,8 +33,8 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use helm_api::{
-    HistoryCounts, HistoryFilter, JobId, OpKind, PathDisplay, RetryAvailability, RetryRefusal,
-    StatusGroup,
+    HistoryCounts, HistoryFilter, JobId, OpKind, PathDisplay, RetryAvailability, RetryItem,
+    RetryOutcome, RetryRefusal, StatusGroup, TransferOperation, VPathRepr,
 };
 use helm_platform::trash::{OsTrash, Trash};
 use helm_vfs::{StagingTag, UndoBackupTag, VPath, VfsError, VfsName, VfsProvider};
@@ -997,6 +997,10 @@ fn record_may_mutate_target(record: &JobRecord, target: MutationTarget<'_>) -> b
         | JobRequest::ChangeAttributes { targets, .. } => targets
             .iter()
             .any(|path| entry_affects_target(path, target)),
+        JobRequest::TransferPairs { op, pairs } => pairs.iter().any(|(from, to)| {
+            entry_affects_target(to, target)
+                || (*op == helm_api::TransferOperation::Move && entry_affects_target(from, target))
+        }),
         JobRequest::MultiRename { pairs } => pairs.iter().any(|(from, to)| {
             entry_affects_target(from, target) || entry_affects_target(to, target)
         }),
@@ -1870,8 +1874,14 @@ fn waiting_ref(
 /// decides how to represent each path, including captured children.
 fn request_route<'a, P: Default>(
     request: &'a JobRequest,
-    display: impl Fn(&'a VPath, Option<&'a VfsName>) -> P,
+    render: impl Fn(HistoryPath<'a>) -> P,
 ) -> RouteSummary<P> {
+    let display = |path: &'a VPath, child| {
+        render(HistoryPath {
+            segments: path.segments(),
+            child,
+        })
+    };
     let source_summary = |paths: &'a [VPath]| SourceSummary {
         count: paths.len() as u64,
         representative: paths
@@ -1911,6 +1921,31 @@ fn request_route<'a, P: Default>(
             RouteSummary::Transfer {
                 sources: source_summary(std::slice::from_ref(source)),
                 destination: display(target, None),
+            }
+        }
+        JobRequest::TransferPairs { pairs, .. } => {
+            let (representative, destination) = pairs
+                .first()
+                .map(|(source, target)| {
+                    let segments = target
+                        .segments()
+                        .split_last()
+                        .map_or(&[][..], |(_, parent)| parent);
+                    (
+                        display(source, None),
+                        render(HistoryPath {
+                            segments,
+                            child: None,
+                        }),
+                    )
+                })
+                .unwrap_or_default();
+            RouteSummary::Transfer {
+                sources: SourceSummary {
+                    count: pairs.len() as u64,
+                    representative,
+                },
+                destination,
             }
         }
         JobRequest::SplitFile {
@@ -1976,21 +2011,27 @@ fn request_route<'a, P: Default>(
 }
 
 fn route_summary(request: &JobRequest) -> RouteSummary {
-    request_route(request, |path, _child| path.display())
+    request_route(request, |path| {
+        HistoryPath {
+            child: None,
+            ..path
+        }
+        .display()
+    })
 }
 
 #[derive(Clone, Copy)]
 struct HistoryPath<'a> {
-    path: &'a VPath,
+    segments: &'a [VfsName],
     child: Option<&'a VfsName>,
 }
 
 impl HistoryPath<'_> {
     fn write_path(self, out: &mut String, write_segment: impl Fn(&mut String, &str)) {
-        if self.path.segments().is_empty() && self.child.is_none() {
+        if self.segments.is_empty() && self.child.is_none() {
             out.push('/');
         }
-        for segment in self.path.segments().iter().chain(self.child) {
+        for segment in self.segments.iter().chain(self.child) {
             out.push('/');
             write_segment(out, &segment.as_os_str().to_string_lossy());
         }
@@ -2023,7 +2064,7 @@ fn history_source(
 fn history_paths(
     request: &JobRequest,
 ) -> (Option<(HistoryPath<'_>, u64)>, Option<HistoryPath<'_>>) {
-    let route = request_route(request, |path, child| Some(HistoryPath { path, child }));
+    let route = request_route(request, Some);
     match route {
         RouteSummary::Transfer {
             sources,
@@ -2056,7 +2097,12 @@ fn history_path_matches(record: &JobRecord, needle: &str, scratch: &mut String) 
                     .source
                     .iter()
                     .chain(failure.target.iter())
-                    .any(|path| matches(HistoryPath { path, child: None }))
+                    .any(|path| {
+                        matches(HistoryPath {
+                            segments: path.segments(),
+                            child: None,
+                        })
+                    })
             })
 }
 
@@ -2088,6 +2134,7 @@ fn work_unit(request: &JobRequest) -> WorkUnit {
         | JobRequest::Move { .. }
         | JobRequest::CopyTo { .. }
         | JobRequest::MoveTo { .. }
+        | JobRequest::TransferPairs { .. }
         | JobRequest::Pack { .. }
         | JobRequest::SplitFile { .. }
         | JobRequest::CombineFiles { .. } => WorkUnit::Bytes,
@@ -2418,45 +2465,233 @@ impl JobRecord {
 }
 
 fn retry_availability(record: &JobRecord) -> RetryAvailability {
-    use RetryAvailability::{Available, Unavailable};
-    use RetryRefusal::{DetailsUnavailable, NotFinished, NothingToRetry, Unsupported};
+    match RetryPlan::new(record) {
+        Ok((_, covered)) => RetryAvailability::Available {
+            covered,
+            total: record.failure_count(),
+        },
+        Err(reason) => RetryAvailability::Unavailable { reason },
+    }
+}
 
-    if !record.state.is_terminal() {
-        return Unavailable {
-            reason: NotFinished,
-        };
-    }
-    let total = record.failure_count();
-    if total == 0 {
-        return Unavailable {
-            reason: NothingToRetry,
-        };
-    }
-    if record.failure_details == FailureDetails::Unavailable {
-        return Unavailable {
-            reason: DetailsUnavailable,
-        };
-    }
-    let needs_pair = match op_kind(&record.spec.request) {
-        OpKind::Archive | OpKind::Other => {
-            return Unavailable {
-                reason: Unsupported,
-            }
-        }
-        OpKind::Copy | OpKind::Move | OpKind::Rename => true,
-        OpKind::DeleteAndTrash | OpKind::NewFolder | OpKind::Attributes => false,
-    };
-    let covered = record
-        .failures
+enum RetryKind<'a> {
+    Transfer(TransferOperation),
+    Delete {
+        recursive: bool,
+    },
+    Trash,
+    Attributes {
+        recursive: bool,
+        attributes: &'a helm_vfs::SetAttributesRequest,
+    },
+    MultiRename(&'a [(VPath, VPath)]),
+    Single {
+        source: Option<&'a VPath>,
+        target: &'a VPath,
+    },
+}
+
+/// What a retry submits: a request rebuilt from History alone, or the
+/// multi-rename steps that still need to know where each file is now.
+enum Rebuilt {
+    Request(JobRequest),
+    Renames(Vec<RenameStep>),
+}
+
+/// One original multi-rename pair to finish: where its file was left, its
+/// final name, and whether a recorded failure names it.
+struct RenameStep {
+    start: VPath,
+    to: VPath,
+    covered: bool,
+}
+
+/// The original pairs the recorded failures name, by index, each with where
+/// its failure left the file. Matched by path equality against the request:
+/// a failed park or direct rename has the pair's `from` as source, a failed
+/// final move has its `to` as target and the temp it read as source, and a
+/// scan error names `from`. Temp names are never parsed.
+fn rename_failures<'a>(
+    pairs: &'a [(VPath, VPath)],
+    failures: &'a [JobFailure],
+) -> BTreeMap<usize, &'a VPath> {
+    let froms: std::collections::HashMap<&VPath, usize> = pairs
         .iter()
-        .filter(|item| item.target.is_some() && (!needs_pair || item.source.is_some()))
-        .count() as u64;
-    if covered == 0 {
-        Unavailable {
-            reason: NothingToRetry,
+        .enumerate()
+        .map(|(index, (from, _))| (from, index))
+        .collect();
+    let tos: std::collections::HashMap<&VPath, usize> = pairs
+        .iter()
+        .enumerate()
+        .map(|(index, (_, to))| (to, index))
+        .collect();
+    let mut named = BTreeMap::new();
+    for failure in failures.iter().take(FAILED_ITEMS_RECORDED_MAX) {
+        let found = match (&failure.source, &failure.target) {
+            (Some(source), target) => froms
+                .get(source)
+                .or_else(|| tos.get(target.as_ref()?))
+                .map(|&index| (index, source)),
+            (None, Some(target)) => froms.get(target).map(|&index| (index, target)),
+            (None, None) => None,
+        };
+        if let Some((index, start)) = found {
+            named.entry(index).or_insert(start);
         }
+    }
+    named
+}
+
+/// Every original pair a retry must finish, in request order. Besides the
+/// pairs a failure names, a cycle (some `to` is another pair's `from`) parks
+/// every file before any reaches its new name, and once a step fails no
+/// parked file moves on — so a pair no failure names may still sit at its
+/// temp. Such a pair is included from that temp and not counted as covered.
+fn rename_steps(pairs: &[(VPath, VPath)], failures: &[JobFailure]) -> Vec<RenameStep> {
+    let named = rename_failures(pairs, failures);
+    let froms: std::collections::HashSet<&VPath> = pairs.iter().map(|(from, _)| from).collect();
+    let cycle = pairs
+        .iter()
+        .any(|(from, to)| from != to && froms.contains(to));
+    let temps = if cycle {
+        crate::plan::multi_rename_temps(pairs)
     } else {
-        Available { covered, total }
+        Vec::new()
+    };
+    pairs
+        .iter()
+        .enumerate()
+        .filter_map(|(index, (from, to))| {
+            let (start, covered) = match named.get(&index) {
+                Some(&start) => (start.clone(), true),
+                None if from != to => (temps.get(index)?.clone()?, false),
+                None => return None,
+            };
+            Some(RenameStep {
+                start,
+                to: to.clone(),
+                covered,
+            })
+        })
+        .collect()
+}
+
+/// One selection drives the History count, dry run and actual submission.
+/// Counting borrows the recorded paths, so reading History allocates no request.
+/// A multi-rename is the exception: History counts the pairs its failures name,
+/// and the dry run and submission drop those whose file is gone
+/// ([`Engine::renames_left`]), so the History count is an upper bound there.
+struct RetryPlan<'a> {
+    record: &'a JobRecord,
+    kind: RetryKind<'a>,
+}
+
+impl<'a> RetryPlan<'a> {
+    fn new(record: &'a JobRecord) -> std::result::Result<(Self, u64), RetryRefusal> {
+        if !record.state.is_terminal() {
+            return Err(RetryRefusal::NotFinished);
+        }
+        if record.failure_details == FailureDetails::Unavailable {
+            return Err(RetryRefusal::DetailsUnavailable);
+        }
+        let kind = match &record.spec.request {
+            JobRequest::Copy { .. } | JobRequest::CopyTo { .. } => {
+                RetryKind::Transfer(TransferOperation::Copy)
+            }
+            JobRequest::Move { .. } | JobRequest::MoveTo { .. } => {
+                RetryKind::Transfer(TransferOperation::Move)
+            }
+            JobRequest::TransferChildren { operation, .. }
+            | JobRequest::TransferPairs { op: operation, .. } => RetryKind::Transfer(*operation),
+            JobRequest::Delete { recursive, .. } => RetryKind::Delete {
+                recursive: *recursive,
+            },
+            JobRequest::Trash { .. } => RetryKind::Trash,
+            JobRequest::ChangeAttributes {
+                recursive,
+                attributes,
+                ..
+            } => RetryKind::Attributes {
+                recursive: *recursive,
+                attributes,
+            },
+            JobRequest::MultiRename { pairs } => RetryKind::MultiRename(pairs),
+            JobRequest::Rename { from, to } => RetryKind::Single {
+                source: Some(from),
+                target: to,
+            },
+            JobRequest::Mkdir { path }
+            | JobRequest::MkdirAll { path, .. }
+            | JobRequest::CreateFile { path } => RetryKind::Single {
+                source: None,
+                target: path,
+            },
+            JobRequest::Pack { .. }
+            | JobRequest::SplitFile { .. }
+            | JobRequest::CombineFiles { .. }
+            | JobRequest::Undo { .. } => return Err(RetryRefusal::Unsupported),
+        };
+        let plan = Self { record, kind };
+        let covered = match plan.kind {
+            RetryKind::MultiRename(pairs) => rename_failures(pairs, &record.failures).len(),
+            _ => plan.items().count(),
+        } as u64;
+        if covered == 0 {
+            return Err(RetryRefusal::NothingToRetry);
+        }
+        Ok((plan, covered))
+    }
+
+    fn items(&self) -> impl Iterator<Item = (Option<&VPath>, &VPath)> {
+        let limit = if matches!(self.kind, RetryKind::Single { .. }) {
+            1
+        } else {
+            FAILED_ITEMS_RECORDED_MAX
+        };
+        self.record
+            .failures
+            .iter()
+            .take(FAILED_ITEMS_RECORDED_MAX)
+            .filter_map(|item| {
+                let target = item.target.as_ref()?;
+                match self.kind {
+                    RetryKind::Transfer(_) => Some((Some(item.source.as_ref()?), target)),
+                    // Rebuilt from the original pairs by `rename_steps`.
+                    RetryKind::MultiRename(_) => None,
+                    RetryKind::Single { source, target } => Some((source, target)),
+                    _ => Some((None, target)),
+                }
+            })
+            .take(limit)
+    }
+
+    fn rebuild(&self) -> Rebuilt {
+        let targets = || self.items().map(|(_, target)| target.clone()).collect();
+        let pairs = || {
+            self.items()
+                .filter_map(|(source, target)| Some((source?.clone(), target.clone())))
+                .collect()
+        };
+        Rebuilt::Request(match self.kind {
+            RetryKind::Transfer(op) => JobRequest::TransferPairs { op, pairs: pairs() },
+            RetryKind::Delete { recursive } => JobRequest::Delete {
+                targets: targets(),
+                recursive,
+            },
+            RetryKind::Trash => JobRequest::Trash { targets: targets() },
+            RetryKind::Attributes {
+                recursive,
+                attributes,
+            } => JobRequest::ChangeAttributes {
+                targets: targets(),
+                recursive,
+                attributes: *attributes,
+            },
+            RetryKind::MultiRename(pairs) => {
+                return Rebuilt::Renames(rename_steps(pairs, &self.record.failures))
+            }
+            RetryKind::Single { .. } => self.record.spec.request.clone(),
+        })
     }
 }
 
@@ -2855,9 +3090,17 @@ fn undo_origin(request: &crate::JobRequest) -> Option<UndoOrigin> {
         JobRequest::TransferChildren {
             operation: helm_api::TransferOperation::Copy,
             ..
+        }
+        | JobRequest::TransferPairs {
+            op: helm_api::TransferOperation::Copy,
+            ..
         } => Some(UndoOrigin::Copy),
         JobRequest::TransferChildren {
             operation: helm_api::TransferOperation::Move,
+            ..
+        }
+        | JobRequest::TransferPairs {
+            op: helm_api::TransferOperation::Move,
             ..
         } => Some(UndoOrigin::Move),
         crate::JobRequest::Copy { .. } | crate::JobRequest::CopyTo { .. } => Some(UndoOrigin::Copy),
@@ -4038,6 +4281,97 @@ impl Engine {
         self.submit_inner(spec, false, None, None)
     }
 
+    /// Rebuild the recorded failed work of a finished job and plan it afresh.
+    /// A preview reads History only, except that a multi-rename preview, like
+    /// its submission, first checks where each file is now (see
+    /// [`Self::renames_left`]). Submitting uses the regular queue and journal.
+    pub fn retry_failed(&self, original: JobId, dry_run: bool) -> Result<RetryOutcome> {
+        let (rebuilt, covered, conflict_policy, error_policy, total) = {
+            let jobs = lock(&self.shared.jobs);
+            let Some(record) = jobs.get(&original.get()) else {
+                return Ok(RetryOutcome::Refused(RetryRefusal::NotInHistory));
+            };
+            let (plan, covered) = match RetryPlan::new(record) {
+                Ok(plan) => plan,
+                Err(reason) => return Ok(RetryOutcome::Refused(reason)),
+            };
+            if dry_run && !matches!(plan.kind, RetryKind::MultiRename(_)) {
+                let items = plan
+                    .items()
+                    .map(|(source, target)| RetryItem {
+                        source: source.map(|path| VPathRepr::from(path.display())),
+                        target: VPathRepr::from(target.display()),
+                    })
+                    .collect();
+                return Ok(RetryOutcome::DryRun { items, covered });
+            }
+            (
+                plan.rebuild(),
+                covered,
+                record.spec.conflict_policy,
+                record.spec.error_policy,
+                record.failure_count(),
+            )
+        };
+        let (request, covered) = match rebuilt {
+            Rebuilt::Request(request) => (request, covered),
+            Rebuilt::Renames(steps) => {
+                // Storage is read outside the jobs lock.
+                let steps = self.renames_left(steps);
+                if steps.is_empty() {
+                    return Ok(RetryOutcome::Refused(RetryRefusal::NothingToRetry));
+                }
+                // A cycle partner left at its temp is still finished when the
+                // failed pair's own file is gone; it covers no failure.
+                let covered = steps.iter().filter(|step| step.covered).count() as u64;
+                if dry_run {
+                    let items = steps
+                        .iter()
+                        .map(|step| RetryItem {
+                            source: Some(VPathRepr::from(step.start.display())),
+                            target: VPathRepr::from(step.to.display()),
+                        })
+                        .collect();
+                    return Ok(RetryOutcome::DryRun { items, covered });
+                }
+                let pairs = steps
+                    .into_iter()
+                    .map(|step| (step.start, step.to))
+                    .collect();
+                (JobRequest::MultiRename { pairs }, covered)
+            }
+        };
+        let spec = JobSpec {
+            request,
+            conflict_policy,
+            error_policy,
+            retry_of: Some(original),
+        };
+        let job = self.submit(spec)?;
+        Ok(RetryOutcome::Submitted {
+            job,
+            covered,
+            total,
+        })
+    }
+
+    /// The multi-rename steps whose file is still where the failed job left
+    /// it. A step whose start is gone was finished, or moved by hand, so the
+    /// retry leaves it out rather than fail on it. Any other answer keeps the
+    /// step, and planning reports it. History counts a job's covered pairs
+    /// without reading storage, so its count is an upper bound of this one.
+    fn renames_left(&self, steps: Vec<RenameStep>) -> Vec<RenameStep> {
+        steps
+            .into_iter()
+            .filter(|step| {
+                !matches!(
+                    self.shared.provider.metadata(&step.start),
+                    Err(VfsError::NotFound { .. })
+                )
+            })
+            .collect()
+    }
+
     /// Accept explicit copy/move/delete/trash or mkdir intent without probing storage.
     /// Planning uses the same bounded worker admission as execution; failures
     /// become job state.
@@ -4071,10 +4405,7 @@ impl Engine {
                         .into(),
             });
         }
-        if let JobRequest::CopyTo { target, .. } | JobRequest::MoveTo { target, .. } = &spec.request
-        {
-            crate::plan::validate_projection(&*self.shared.provider, target)?;
-        }
+        crate::plan::validate_exact_projections(&*self.shared.provider, &spec.request)?;
         let id = JobId::new(self.shared.next_id.fetch_add(1, Ordering::Relaxed));
         let encoded = Journal::prepare_submission(id, &spec)?;
         Ok(PreparedDeferredSubmission {
@@ -4119,11 +4450,7 @@ impl Engine {
         reviewed: Option<(PlanItem, ReviewedItem)>,
     ) -> Result<JobId> {
         if prepared.is_none() && reviewed.is_none() {
-            if let JobRequest::CopyTo { target, .. } | JobRequest::MoveTo { target, .. } =
-                &spec.request
-            {
-                crate::plan::validate_projection(&*self.shared.provider, target)?;
-            }
+            crate::plan::validate_exact_projections(&*self.shared.provider, &spec.request)?;
         }
         let _submission = lock(&self.shared.submission_lock);
         let (reviewed_plan, reviewed) = reviewed.unzip();
@@ -4945,7 +5272,7 @@ impl Engine {
                     source: from,
                     target: to,
                 } => overlaps(from) || overlaps(to),
-                JobRequest::MultiRename { pairs } => {
+                JobRequest::MultiRename { pairs } | JobRequest::TransferPairs { pairs, .. } => {
                     pairs.iter().any(|(a, b)| overlaps(a) || overlaps(b))
                 }
                 JobRequest::Mkdir { path }

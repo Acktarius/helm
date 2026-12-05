@@ -942,12 +942,11 @@ impl<'de> Deserialize<'de> for RenameArgs {
     }
 }
 
-/// Exactly one opaque job identifier — the argument for queue-control
-/// registry commands that name a job (today: `queue.resume_recovered`).
+/// One job identifier for queue-control registry commands.
 ///
-/// Field name matches the wire [`helm_api::Command::ResumeRecovered`] payload
-/// so a frontend that already holds a `JobId` from `Query::Jobs` can pass the
-/// same shape through `Command::Execute` without renaming.
+/// The field matches the wire payloads for [`helm_api::Command::ResumeRecovered`]
+/// and [`helm_api::Command::RetryFailed`], so the same id works with
+/// `Command::Execute`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct JobIdArgs {
     /// The job to act on.

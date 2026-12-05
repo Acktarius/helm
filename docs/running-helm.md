@@ -333,6 +333,7 @@ binary. It simulates a process that gave up partway, **not** an I/O error from t
 | `helm-cli move [--queue DIR] [--wait] [--on-conflict P] <SRC>... <DEST-DIR>` | Move paths into a directory, as a job |
 | `helm-cli queue list --queue DIR` | One line per job, with state and progress |
 | `helm-cli queue history --queue DIR [--status GROUP] [--type KIND]... [--path TEXT] [--offset N] [--limit N] [--json]` | A page of finished jobs, newest first, with retry availability |
+| `helm-cli queue retry <JOB> --queue DIR [--dry-run] [--json]` | Retry a finished job's recorded failed items and wait for the new job |
 | `helm-cli queue show <JOB> --queue DIR` | One job: state/progress, a folded `detail` line (`Query::TransferDetail`), parked collision or failure with available decisions, and a bounded failure window. Same subcommand as before — there is no `queue files` (or similar) |
 | `helm-cli queue pause \| resume \| cancel <JOB> --queue DIR` | Control one job |
 | `helm-cli queue resolve <JOB> --decision D [--all] --queue DIR` | Settle a parked collision |
@@ -354,8 +355,18 @@ kind and path filters. Each row gives the local finish time (`YYYY-MM-DD HH:MM`)
 operation kind, route, state, and any retry information the queue reports. `+N more`
 counts additional source paths. An older job with no recorded finish time shows
 `Time unavailable`.
+For a multi-rename, the `retry: N of M` count is an upper bound until a dry run or
+retry checks where each file is now; pairs whose file is gone are left out then.
 `--json` prints the `QueueWindow` reply with `jobs`, `total`, `order_generation`,
 and `counts`.
+
+`queue retry` submits a new job for the original job's recorded failed items.
+History links the two jobs. The command keeps its worker alive until the new job
+finishes or needs a decision. `--dry-run` lists the paths and adds no job.
+`--json` prints the `RetryOutcome` reply. A refusal exits with status 1 and
+prints its reason on stderr as text or as the JSON `Refused` outcome. If an
+accepted retry ends with errors or needs a decision, the command still prints
+the submission on stdout and reports the job error on stderr with status 1.
 
 `resolve-named` and `resolve-failure` keep their process alive until the addressed
 job settles or parks again, then report its actual state. They do not resume

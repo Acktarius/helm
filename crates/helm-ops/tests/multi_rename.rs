@@ -431,3 +431,40 @@ fn multi_rename_cancel_mid_job_keeps_completed_items() {
         assert_eq!(read(&vfs, &format!("/dir/{name}")), payload(40 + n));
     }
 }
+
+#[test]
+fn multi_rename_temps_skip_a_temp_name_the_request_itself_renames() {
+    let vfs = FakeVfs::builder()
+        .dir("/dir")
+        .file_with_content("/dir/a.txt", payload(11))
+        .file_with_content("/dir/b.txt", payload(22))
+        .file_with_content("/dir/.helm-mr-0", payload(33))
+        .build();
+    let request = JobRequest::MultiRename {
+        pairs: vec![
+            (vp("/dir/a.txt"), vp("/dir/b.txt")),
+            (vp("/dir/b.txt"), vp("/dir/a.txt")),
+            (vp("/dir/.helm-mr-0"), vp("/dir/c.txt")),
+        ],
+    };
+
+    // `.helm-mr-0` is still unmoved when `a.txt` parks, so no pair parks there.
+    let plan = plan_for(&vfs, request.clone());
+    let parks: Vec<_> = sources_and_targets(&plan).into_iter().take(3).collect();
+    assert_eq!(
+        parks,
+        vec![
+            ("/dir/a.txt".into(), "/dir/.helm-mr-1".into()),
+            ("/dir/b.txt".into(), "/dir/.helm-mr-2".into()),
+            ("/dir/.helm-mr-0".into(), "/dir/.helm-mr-3".into()),
+        ]
+    );
+    assert_eq!(plan.collisions().count(), 0);
+
+    let report = run(&vfs, request, ConflictPolicy::Fail);
+    assert!(report.failures.is_empty(), "{:?}", report.failures);
+    assert_eq!(names(&vfs, "/dir"), vec!["a.txt", "b.txt", "c.txt"]);
+    assert_eq!(read(&vfs, "/dir/a.txt"), payload(22));
+    assert_eq!(read(&vfs, "/dir/b.txt"), payload(11));
+    assert_eq!(read(&vfs, "/dir/c.txt"), payload(33));
+}

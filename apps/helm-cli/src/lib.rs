@@ -110,10 +110,10 @@ use helm_api::{
     ApiError, ApiErrorKind, ChordResolution, Command, ConflictDecision, ConflictPolicy,
     ConnectionInfo, ElapsedTime, EnumerationPhase, Event, HistoryFilter, JobId, JobInfo, JobState,
     JobSubmission, Observation, OpKind, PaneSide, Query, QueryResult, QueueView, QueueWindow,
-    RetryAvailability, RetryRefusal, SortDirection as ApiSortDirection, SortKey as ApiSortKey,
-    StatusGroup, TabId, UndoState, VPathRepr, ViewHexWindow, ViewImageFormat, ViewImageInfo,
-    ViewPayload, ViewResult, ViewSearchDirection, ViewSearchPhase, ViewSearchState, ViewTextWindow,
-    WindowResult, WorkTotal,
+    RetryAvailability, RetryOutcome, RetryRefusal, SortDirection as ApiSortDirection,
+    SortKey as ApiSortKey, StatusGroup, TabId, UndoState, VPathRepr, ViewHexWindow,
+    ViewImageFormat, ViewImageInfo, ViewPayload, ViewResult, ViewSearchDirection, ViewSearchPhase,
+    ViewSearchState, ViewTextWindow, WindowResult, WorkTotal,
 };
 #[cfg(feature = "dev-fixtures")]
 use helm_core::list_window;
@@ -165,6 +165,13 @@ pub enum CliError {
     Api(#[from] CliApiError),
     #[error("{0}")]
     Json(String),
+    /// The retry was submitted, but its job did not settle cleanly.
+    #[error("{error}")]
+    RetryJob {
+        submitted: String,
+        #[source]
+        error: Box<CliError>,
+    },
     #[error(transparent)]
     FavoritesInterchange(#[from] hotlist::Failure),
     /// A soak scenario (or `soak all`) reported SKIPPED: an unmet
@@ -1907,6 +1914,19 @@ pub enum QueueAction {
         #[command(flatten)]
         at: QueueLocation,
     },
+    /// Retry a finished job's recorded failed items and wait for the new job.
+    Retry {
+        /// The original job's numeric id.
+        job: u64,
+        /// Report what would be retried without submitting a job.
+        #[arg(long)]
+        dry_run: bool,
+        /// Print the RetryOutcome reply as JSON.
+        #[arg(long)]
+        json: bool,
+        #[command(flatten)]
+        at: QueueLocation,
+    },
     /// One job in full: state, progress, its current item and independent
     /// file-outcome counts, the collision it is parked on if any, and a
     /// bounded window of its recorded failures.
@@ -2880,11 +2900,17 @@ fn run_main_inner() -> Result<i32, CliError> {
             print!("{out}");
             Ok(())
         }
-        Commands::Queue { action } => {
-            let out = run_queue(action)?;
-            print!("{out}");
-            Ok(())
-        }
+        Commands::Queue { action } => match run_queue(action) {
+            Ok(out) => {
+                print!("{out}");
+                Ok(())
+            }
+            Err(CliError::RetryJob { submitted, error }) => {
+                print!("{submitted}");
+                Err(*error)
+            }
+            Err(error) => Err(error),
+        },
         Commands::Undo { at } => {
             let out = run_undo(&at.queue)?;
             print!("{out}");
@@ -11786,6 +11812,78 @@ impl QueueSession {
         }
     }
 
+    fn retry_failed(
+        &mut self,
+        original: JobId,
+        dry_run: bool,
+        json: bool,
+    ) -> Result<String, CliError> {
+        use std::fmt::Write as _;
+
+        let events = (!dry_run).then(|| self.ws.subscribe());
+        let outcome = match self.send(Command::RetryFailed {
+            job: original,
+            dry_run,
+        })? {
+            Some(QueryResult::RetryFailed(outcome)) => outcome,
+            other => unreachable!("RetryFailed always answers with RetryOutcome, got {other:?}"),
+        };
+        let output = if json {
+            let encoded = serde_json::to_string(&outcome)
+                .map_err(|error| CliError::Msg(format!("encode queue retry JSON: {error}")))?;
+            if matches!(outcome, RetryOutcome::Refused(_)) {
+                return Err(CliError::Json(encoded));
+            }
+            format!("{encoded}\n")
+        } else {
+            match &outcome {
+                RetryOutcome::Submitted {
+                    job,
+                    covered,
+                    total,
+                } => {
+                    format!("retried {original} as {job}: {covered} of {total} items\n")
+                }
+                RetryOutcome::DryRun { items, covered } => {
+                    let mut output = String::new();
+                    for item in items {
+                        if let Some(source) = &item.source {
+                            let _ = write!(output, "{} → ", escape_cli_controls(source.as_str()));
+                        }
+                        let _ = writeln!(output, "{}", escape_cli_controls(item.target.as_str()));
+                    }
+                    let total = self.job(original)?.failure_count;
+                    let _ = writeln!(output, "would retry {covered} of {total} items");
+                    output
+                }
+                RetryOutcome::Refused(reason) => {
+                    let reason = match reason {
+                        RetryRefusal::NotFinished => "it has not finished",
+                        RetryRefusal::NotInHistory => "it is no longer in history",
+                        RetryRefusal::NothingToRetry => "it has no failed items",
+                        RetryRefusal::DetailsUnavailable => {
+                            "its failed item details are unavailable"
+                        }
+                        RetryRefusal::Unsupported => "this operation does not support retry",
+                    };
+                    return Err(CliError::Msg(format!(
+                        "{original} cannot be retried: {reason}"
+                    )));
+                }
+            }
+        };
+        // A one-shot CLI owns its worker, so keep it alive as for a foreground copy.
+        if let (RetryOutcome::Submitted { job, .. }, Some(events)) = (outcome, events) {
+            if let Err(error) = self.settle_with_events(job, events, true) {
+                return Err(CliError::RetryJob {
+                    submitted: output,
+                    error: Box::new(error),
+                });
+            }
+        }
+        Ok(output)
+    }
+
     /// One job in full: its line, a bounded "detail" line from the engine's
     /// observation snapshot, the collision it is parked on if any, and a
     /// bounded window of its recorded failures.
@@ -12618,6 +12716,12 @@ pub fn run_queue(action: QueueAction) -> Result<String, CliError> {
                 Ok(format_queue_history(&window))
             }
         }
+        QueueAction::Retry {
+            job,
+            dry_run,
+            json,
+            at,
+        } => QueueSession::open(Some(&at.queue))?.retry_failed(JobId::new(job), dry_run, json),
         QueueAction::Show { job, at } => QueueSession::open(Some(&at.queue))?.show(JobId::new(job)),
         QueueAction::Pause { job, at } => {
             QueueSession::open(Some(&at.queue))?.pause(JobId::new(job))

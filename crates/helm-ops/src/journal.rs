@@ -486,6 +486,14 @@ impl Record {
             }
             | Self::Retired {
                 retry_of: Some(_), ..
+            }
+            | Self::Submitted {
+                request: RequestRecord::TransferPairs { .. },
+                ..
+            }
+            | Self::Retired {
+                request: RequestRecord::TransferPairs { .. },
+                ..
             } => RETRY_HISTORY_FORMAT_VERSION,
             Self::IssuesAcknowledged { .. }
             | Self::HistoryDismissed { .. }
@@ -696,6 +704,10 @@ enum RequestRecord {
         source: PathRecord,
         target: PathRecord,
     },
+    TransferPairs {
+        op: helm_api::TransferOperation,
+        pairs: Vec<(PathRecord, PathRecord)>,
+    },
     Copy {
         sources: Vec<PathRecord>,
         destination: PathRecord,
@@ -818,6 +830,13 @@ impl RequestRecord {
                 from: PathRecord::of(from),
                 to: PathRecord::of(to),
             },
+            JobRequest::TransferPairs { op, pairs } => Self::TransferPairs {
+                op: *op,
+                pairs: pairs
+                    .iter()
+                    .map(|(from, to)| (PathRecord::of(from), PathRecord::of(to)))
+                    .collect(),
+            },
             JobRequest::MultiRename { pairs } => Self::MultiRename {
                 pairs: pairs
                     .iter()
@@ -927,6 +946,13 @@ impl RequestRecord {
             Self::Rename { from, to } => JobRequest::Rename {
                 from: from.to_vpath(),
                 to: to.to_vpath(),
+            },
+            Self::TransferPairs { op, pairs } => JobRequest::TransferPairs {
+                op: *op,
+                pairs: pairs
+                    .iter()
+                    .map(|(from, to)| (from.to_vpath(), to.to_vpath()))
+                    .collect(),
             },
             Self::MultiRename { pairs } => JobRequest::MultiRename {
                 pairs: pairs
@@ -1075,6 +1101,13 @@ impl RequestRecord {
                 },
                 targets.len() as u64,
             ),
+            Self::TransferPairs { op, pairs } => (
+                Self::TransferPairs {
+                    op: *op,
+                    pairs: pairs.iter().take(1).cloned().collect(),
+                },
+                pairs.len() as u64,
+            ),
             Self::MultiRename { pairs } => (
                 Self::MultiRename {
                     pairs: pairs.iter().take(1).cloned().collect(),
@@ -1136,7 +1169,9 @@ impl RequestRecord {
                 source.exact && target.exact
             }
             Self::Rename { from, to } => from.exact && to.exact,
-            Self::MultiRename { pairs } => pairs.iter().all(|(from, to)| from.exact && to.exact),
+            Self::MultiRename { pairs } | Self::TransferPairs { pairs, .. } => {
+                pairs.iter().all(|(from, to)| from.exact && to.exact)
+            }
             Self::Mkdir { path } | Self::MkdirAll { path, .. } | Self::CreateFile { path } => {
                 path.exact
             }
@@ -1207,6 +1242,10 @@ impl Serialize for NativeNamesRef<'_> {
         path.end()
     }
 }
+fn requires_retry_history_format(spec: &crate::JobSpec) -> bool {
+    spec.retry_of.is_some() || matches!(spec.request, JobRequest::TransferPairs { .. })
+}
+
 struct RequestRef<'a>(&'a JobRequest);
 impl Serialize for RequestRef<'_> {
     fn serialize<S: serde::Serializer>(
@@ -1402,7 +1441,7 @@ impl Journal {
         .map_err(|error| OpsError::Journal {
             message: format!("cannot encode a journal record: {error}"),
         })?;
-        let required_format = if spec.retry_of.is_some() {
+        let required_format = if requires_retry_history_format(spec) {
             RETRY_HISTORY_FORMAT_VERSION
         } else if matches!(
             spec.request,
@@ -1954,7 +1993,7 @@ impl Journal {
     }
 
     fn declare_submission(&mut self, spec: &crate::JobSpec) -> Result<()> {
-        if spec.retry_of.is_some() {
+        if requires_retry_history_format(spec) {
             return self.declare_format(RETRY_HISTORY_FORMAT_VERSION);
         }
         if matches!(
@@ -2850,6 +2889,25 @@ fn read_records_up_to(path: &Path, limit: Option<u64>, max_format: u32) -> Resul
                 message: format!(
                     "queue journal at {} contains a retry link before format 11 transition",
                     path.display(),
+                ),
+            });
+        }
+        if format_version < RETRY_HISTORY_FORMAT_VERSION
+            && matches!(
+                record,
+                Record::Submitted {
+                    request: RequestRecord::TransferPairs { .. },
+                    ..
+                } | Record::Retired {
+                    request: RequestRecord::TransferPairs { .. },
+                    ..
+                }
+            )
+        {
+            return Err(OpsError::Journal {
+                message: format!(
+                    "queue journal at {} contains transfer pairs before format 11 transition",
+                    path.display()
                 ),
             });
         }
@@ -5000,6 +5058,34 @@ mod phase3_plan_write_tests {
             .jobs
             .iter()
             .any(|job| job.id == retry && job.retry_of == Some(original)));
+    }
+
+    #[test]
+    fn format_10_reader_refuses_transfer_pairs_submission() {
+        let dir = tempfile::tempdir().expect("directory");
+        let path = dir.path().join("queue.jsonl");
+        let mut journal = Journal::open(&path).expect("journal");
+        journal.history_dismissed(&[1]).expect("write format 10");
+        let request = JobRequest::TransferPairs {
+            op: helm_api::TransferOperation::Move,
+            pairs: vec![(
+                helm_vfs::VPath::parse("/source").expect("source"),
+                helm_vfs::VPath::parse("/target").expect("target"),
+            )],
+        };
+        let spec = crate::JobSpec::new(request.clone(), ConflictPolicy::Fail);
+        let id = JobId::new(2);
+        let prepared = Journal::prepare_submission(id, &spec).expect("encode submission");
+        journal
+            .submit_prepared(prepared)
+            .expect("deferred submission");
+        let error = read_records_up_to(&path, None, HISTORY_LIFECYCLE_FORMAT_VERSION)
+            .err()
+            .expect("format 10 refuses format 11");
+        assert!(error.to_string().contains("10 -> 11"), "{error}");
+        let recovered = fold(read_records(&path, None).expect("current format").records);
+        assert_eq!(recovered.jobs[0].request, request);
+        assert!(recovered.jobs[0].deferred_scan);
     }
 
     #[test]

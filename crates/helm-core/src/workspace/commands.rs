@@ -476,6 +476,16 @@ fn attach_file_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     registry.attach_handler::<NoArgs, _>(CommandId::new("queue.clear_history"), |ws, NoArgs| {
         ws.clear_history()
     })?;
+    registry.attach_handler::<JobIdArgs, _>(
+        CommandId::new("queue.retry_failed"),
+        |ws, args: JobIdArgs| match ws.retry_failed(args.job, false)? {
+            helm_api::RetryOutcome::Refused(reason) => Err(CoreError::Ops(format!(
+                "Cannot retry job {} ({reason:?})",
+                args.job
+            ))),
+            _ => Ok(()),
+        },
+    )?;
     registry.attach_handler::<MultiRenameArgs, _>(
         CommandId::new("file.multi_rename.preview"),
         |ws, args: MultiRenameArgs| {
@@ -2235,6 +2245,17 @@ impl Workspace {
         engine
             .clear_history()
             .map(|_| ())
+            .map_err(crate::dispatch::from_ops)
+    }
+
+    pub(crate) fn retry_failed(
+        &self,
+        job: helm_api::JobId,
+        dry_run: bool,
+    ) -> Result<helm_api::RetryOutcome> {
+        self.engine()
+            .ok_or(CoreError::NoEngine)?
+            .retry_failed(job, dry_run)
             .map_err(crate::dispatch::from_ops)
     }
 
