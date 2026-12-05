@@ -248,7 +248,6 @@ A December 2026 review compared Helm's specs, in-flight changes and this roadmap
 with competitor documentation (Total Commander, Directory Opus, XYplorer, Finder,
 Explorer, Dolphin, yazi, Beyond Compare, WizTree, OffShoot and others). Its
 competitor gaps are tracked as separate OpenSpec changes:
-[transfer-filters-verify-and-throttle](../openspec/changes/transfer-filters-verify-and-throttle/proposal.md),
 [link-creation](../openspec/changes/link-creation/proposal.md),
 [archive-formats-and-encryption](../openspec/changes/archive-formats-and-encryption/proposal.md),
 [trash-browse-and-restore](../openspec/changes/trash-browse-and-restore/proposal.md),
@@ -260,6 +259,14 @@ competitor gaps are tracked as separate OpenSpec changes:
 done (ADR-0172); see the [user guide](user-guide.md#folder-tree). It includes shared, per-pane, in-pane and temporary
 trees, with on-demand reads. The CLI, terminal and Windows desktop paths have
 verification coverage. Release numbers are in [benchmarks](benchmarks.md#folder-tree).
+
+Transfer filters, verify and speed limits are done (ADR-0174). See
+[Copy and move options](user-guide.md#copy-and-move-options-filter-verify-speed-limit).
+Copy and Move accept a Total Commander style filter that never enters excluded
+folders. They can verify each file by reading it back before publishing, and
+they can be limited per job and globally. The CLI, terminal and desktop all
+drive these options. Uncached read-back, which would bypass the memory cache, is
+deferred.
 
 [Indexed name search](../openspec/changes/archive/2026-12-04-indexed-name-search/proposal.md) is
 done (ADR-0166). The CLI search and the Windows desktop app passed end to end

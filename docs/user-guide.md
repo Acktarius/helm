@@ -1274,6 +1274,64 @@ recall this session's recent patterns.
 | **Ctrl+Z** | Undo the latest safely reversible file job, regardless of pane focus |
 | **Alt+Shift+Enter** | Scan folder space usage recursively for the active local directory (or rescan the current subfolder in place) |
 
+### Copy and move options: filter, verify, speed limit
+
+The Copy (**F5**) and Move (**F6**) dialogs have an **Options** area below the
+destination. Press **Tab** to reach each option. The options you confirm are the
+ones the job runs with, and **Esc** discards them.
+
+**Filter.** Type which files to transfer, in Total Commander's form:
+`<includes> | <excludes>`. Separate patterns with spaces or `;`. Use double
+quotes for names that contain spaces. An exclude that ends in `\` or `/` names
+a folder. For example, `*.rs *.toml | *.bak target\ node_modules/` copies only
+Rust and TOML files, skips backups, and never enters `target` or
+`node_modules`.
+- Patterns match file and folder **names**, not paths. They use the same `*`
+  and `?` wildcards as Find. Matching ignores case unless `helm-cli` gets
+  `--match-case`.
+- The dialog shows how it read the filter as you type. A mistake, such as a
+  second `|`, is named under the field and blocks confirmation.
+- Excluded folders are never opened, so a large `node_modules` costs nothing.
+- Folders are created only when something is copied into them.
+- The size summary shows totals **before filtering**. Details and History show
+  what was excluded, as counts of excluded files and skipped folders.
+- A filtered **Move** removes a source folder only when nothing is left in it.
+  Folders that still hold excluded files stay where they are, and they stay
+  marked, or stay on the clipboard after a Cut.
+
+**Verify.** With **Verify** on, Helm hashes each file as it copies it, reads the
+written copy back, and publishes it only if both hashes (SHA-256) match.
+- If a check fails, the existing destination file is left untouched. The
+  failure appears in Issues as a read-back mismatch or an unreadable copy. A
+  verified Move deletes its source only after the copy is verified.
+- Verified files are always copied by Helm itself, never by a system fast path
+  such as a reflink, so the check covers the bytes Helm wrote.
+- Copies take about twice as long.
+- On a local disk, the read-back may come from the system's memory cache, so
+  it proves Helm wrote the right bytes, not that the disk stored them. Over
+  SFTP, the read-back downloads the copy again, and the dialog says so.
+- Verify is unavailable, with the reason shown, where the destination cannot
+  read a copy back. Archives are an example.
+- The default comes from Settings → General → Copy and move → **Verify
+  copies**. The palette command **Toggle Verify Copies** flips that default.
+  Leave the checkbox untouched to use the default.
+
+**Speed limit.** Enter a rate such as `512K`, `10M` or `1G` (1024-based, per
+second), or `off`. The allowed range is 64 KB/s to 100 GB/s.
+- A job's limit and the limit for all transfers (Settings → General → Copy and
+  move → **Speed limit for all transfers**) both apply. The lower one wins.
+- Change a running or paused job's limit in its **Details**. The new value
+  appears once the engine confirms it.
+- While a transfer waits for its limit, Details says **Waiting for speed
+  limit**.
+- A file already being copied by a system fast path when a limit is set can
+  run up to one 64 MiB segment ahead of the limit. Files started after that
+  follow the limit closely.
+
+The same options are available from the command line as `helm-cli copy` and
+`move` flags (`--filter`, `--verify`, `--speed-limit`) and with `helm-cli jobs
+speed-limit`. See [Running Helm](running-helm.md).
+
 ### Folder space usage
 
 Press **Alt+Shift+Enter** (or open **Tools ▾ → Calculate All Directory Sizes** in the desktop toolbar, or run **Calculate All Directory Sizes**, `select.calculate_all_dir_sizes`, from **Commands**) to walk the active local directory once in the background and retain the size tree for the rest of the session.

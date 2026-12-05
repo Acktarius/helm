@@ -20,9 +20,9 @@
 
 ## 4. Core, API and settings
 
-- [ ] 4.1 Add the shared filter text parser (TC form, quotes, folder `\` and `/`) with typed errors, the `ParseTransferFilter` query, and options on core transfer submission paths (dialog confirm, drops, paste, captured destinations). The `transfer.verify` default applies when no choice is given. Verify: `cargo test -p helm-core` parser and submission tests.
-- [ ] 4.2 Add `[transfer] verify` and `speed_limit` to the settings store with validation, the example file entry, and core wiring of saved `speed_limit` to the engine's global limiter. Verify: `cargo test -p helm-core` load/save/validation and a running-job global-limit test.
-- [ ] 4.3 Add the `helm-api` wire types, command, query, observation fields and error kinds, and update the snapshot deliberately with a version note. Verify: `cargo test -p helm-api`, with the `insta` snapshot reviewed.
+- [x] 4.1 Add the shared filter text parser (TC form, quotes, folder `\` and `/`) with typed errors, the `ParseTransferFilter` query, and options on core transfer submission paths (dialog confirm, drops, paste, captured destinations). The `transfer.verify` default applies when no choice is given. Verify: `cargo test -p helm-core` parser and submission tests.
+- [x] 4.2 Add `[transfer] verify` and `speed_limit` to the settings store with validation, the example file entry, and core wiring of saved `speed_limit` to the engine's global limiter. Verify: `cargo test -p helm-core` load/save/validation and a running-job global-limit test.
+- [x] 4.3 Add the `helm-api` wire types, command, query, observation fields and error kinds, and update the snapshot deliberately with a version note. Verify: `cargo test -p helm-api`, with the `insta` snapshot reviewed.
 
 ## 5. CLI (P2 product loop)
 

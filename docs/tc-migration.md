@@ -104,6 +104,19 @@ actions and Keyboard Help show live scoped bindings after a rebind. Outside
 the picker, the ordinary F5/F6 bindings still apply. Unavailable remote
 destinations show why and do not connect automatically.
 
+## Copy and move options: "Only files of this type", Verify, speed limit
+
+Each TC copy option has a Helm counterpart in the **F5** / **F6** dialog's
+**Options** area. Reach it with **Tab**.
+
+| In TC | In Helm | Difference |
+| ----- | ------- | ---------- |
+| **Only files of this type** (`*.txt *.doc \| *.bak node_modules\`) | **Filter** field, same text form | Patterns match names only, never paths. Excluded folders are not entered. Folders are created only when they receive files. A filtered Move leaves non-empty source folders in place |
+| **Verify** (copy, then compare) | **Verify** checkbox; default in Settings → Copy and move → **Verify copies** | Helm compares SHA-256 hashes **before** publishing, so a failed check leaves the old destination file untouched. A local read-back may come from the memory cache. Unavailable where the destination cannot read a copy back |
+| Speed limit for background transfers | **Speed limit** per job (dialog, or **Details** while it runs), plus **Speed limit for all transfers** in Settings | Rates are 1024-based (`512K`, `10M`, `off`). When both limits are set, the lower one applies |
+
+See [Copy and move options](user-guide.md#copy-and-move-options-filter-verify-speed-limit).
+
 ## Directory hotlist quick access
 
 TC has no equivalent of Helm's personal alias paths. Directory Opus users can
