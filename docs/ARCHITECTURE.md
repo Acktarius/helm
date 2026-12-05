@@ -340,6 +340,9 @@ therefore mechanically enforced rather than aspirational.
 | `Shift+F6` | Rename in place (`F2` is a Helm alias, see §7.2) |
 | `F7` | New directory |
 | `F8` / `Del` | Delete (to trash; `Shift` = permanent) |
+| `Ctrl+F8` | Toggle the active tab's in-pane folder tree. Enter opens in the other pane. |
+| `Ctrl+Shift+F8` | Cycle the saved folder tree panel layout (off → shared → per pane → off). |
+| `Alt+F10` | Focus the active pane's tree. Show a temporary tree if no tree is shown for that pane. |
 | `Enter` | Open / enter directory or archive |
 | `Backspace` | Parent directory |
 | `Ctrl+\` | Root directory |

@@ -31,6 +31,9 @@ helm-cli keymap list
 | Shift+F6 | Rename | Rename in place (desktop also binds **F2**, the Explorer rename key; TC's F2 re-read is Ctrl+R, or F2 under the `vanilla-tc` preset) |
 | F7 | Mkdir | New directory |
 | F8 / Del | Delete | Trash (OS recycle, confirm by default) |
+| Ctrl+F8 | Tree in place of the active panel, with Enter opening in the other panel | Same placement and Enter target. Helm applies it to the active tab and restores its file list when toggled back. |
+| Ctrl+Shift+F8 | Cycle separate tree panel layouts | Cycles **Off → One tree for both panes → A tree beside each pane → Off** and saves the layout. |
+| Alt+F10 | Open a modal tree dialog | Focuses the tree for the active pane. With the layout off, Helm shows a temporary tree unless the active tab already shows a tree. |
 | Shift+Del | Delete permanently | Permanent delete (confirm on desktop) |
 | Enter | Open / enter | Open / enter dir or archive |
 | Backspace | Parent | Parent |
@@ -74,6 +77,10 @@ edit names and **F5** to reload. [All rename tokens and CLI examples](user-guide
 See the [Command Dock guide](user-guide.md#command-dock) for output, history,
 and interactive commands. The terminal can only use shortcuts it reports to
 Helm. Use **Commands** to reach insert actions if a chord is unavailable.
+
+Helm refuses file operations in tree focus. From an in-pane tree, **Esc** or
+**Tab** switches to the other pane. From a separate tree panel, both keys
+return focus to the file list. See [Folder tree](user-guide.md#folder-tree).
 
 ## Favorites as Copy/Move destinations
 

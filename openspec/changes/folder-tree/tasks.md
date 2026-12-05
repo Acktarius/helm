@@ -36,5 +36,5 @@
 
 ## 7. Docs and records
 
-- [ ] 7.1 Update `docs/user-guide.md` (Folder tree: layouts, keys, what is read and when, staleness, platform limits), `docs/tc-migration.md` (`Ctrl+F8`, `Ctrl+Shift+F8`, `Alt+F10` and how each differs from TC), `docs/running-helm.md` (directives and examples), `docs/ARCHITECTURE.md` §7.1 rows, `docs/agent-settings-guide.md` ("Show a folder tree" request), the `docs/settings-ux.md` quick check, `docs/roadmap.md` §8 status and `docs/AGENT-INDEX.md`; verify links resolve and every command example was run.
+- [x] 7.1 Update `docs/user-guide.md` (Folder tree: layouts, keys, what is read and when, staleness, platform limits), `docs/tc-migration.md` (`Ctrl+F8`, `Ctrl+Shift+F8`, `Alt+F10` and how each differs from TC), `docs/running-helm.md` (directives and examples), `docs/ARCHITECTURE.md` §7.1 rows, `docs/agent-settings-guide.md` ("Show a folder tree" request), the `docs/settings-ux.md` quick check, `docs/roadmap.md` §8 status and `docs/AGENT-INDEX.md`; verify links resolve and every command example was run.
 - [ ] 7.2 Run `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and the non-soak workspace tests (`cargo test --workspace --exclude helm-cli`, then `cargo test -p helm-cli --lib` and the affected CLI targets); at archive, record an ADR for the store/view split and the no-watcher refresh policy.
