@@ -13139,7 +13139,7 @@ fn display_path(path: &helm_api::VPathRepr) -> String {
 /// combination (optionally plus Shift) is text too — except for ASCII letters and
 /// digits, which AltGr does not produce, so Ctrl+Alt+letter stays a shortcut. Not
 /// gated on `cfg(windows)`: other terminals do not send CONTROL|ALT for punctuation.
-fn is_text_input(modifiers: crossterm::event::KeyModifiers, character: char) -> bool {
+pub(crate) fn is_text_input(modifiers: crossterm::event::KeyModifiers, character: char) -> bool {
     use crossterm::event::KeyModifiers;
 
     const ALT_GR: KeyModifiers = KeyModifiers::CONTROL.union(KeyModifiers::ALT);

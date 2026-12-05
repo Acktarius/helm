@@ -277,3 +277,126 @@ fn parked_job_limit_changes_on_engine_confirmation_and_a_refusal_keeps_it() {
         Some(2 * 1024 * 1024)
     );
 }
+
+fn render_at(app: &mut App, width: u16, height: u16) -> String {
+    let mut terminal = ratatui::Terminal::new(TestBackend::new(width, height)).unwrap();
+    let frame = terminal.draw(|frame| app.draw(frame)).unwrap();
+    frame
+        .buffer
+        .content
+        .chunks(usize::from(width))
+        .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Open a Copy dialog for one file with its destination checked, focus on Filter.
+fn open_copy_to_checked_destination(
+    root: &std::path::Path,
+    destination: &std::path::Path,
+) -> crate::test_support::IsolatedApp {
+    std::fs::write(root.join("file.txt"), "payload").unwrap();
+    let mut app = crate::test_support::open_isolated_app(root);
+    eventually(|| {
+        app.shell.with_workspace(|ws, _, _| {
+            ws.column(PaneSide::Left)
+                .active()
+                .file()
+                .unwrap()
+                .session()
+                .is_complete()
+                .then_some(())
+        })
+    });
+    app.shell
+        .with_workspace_mut(|ws, _| ws.select_all().unwrap());
+    app.open_transfer(helm_api::TransferOperation::Copy);
+    clear_text(&mut app);
+    type_text(
+        &mut app,
+        &helm_vfs::VPath::from_os_path(destination)
+            .unwrap()
+            .to_string(),
+    );
+    eventually(|| {
+        render(&mut app)
+            .contains("Directory: items keep")
+            .then_some(())
+    });
+    key(&mut app, KeyCode::Tab);
+    app
+}
+
+fn confirm_and_count_verified(app: &mut App) -> u64 {
+    key(app, KeyCode::Enter);
+    let job = eventually(|| {
+        app.poll_transfer();
+        app.query_jobs()
+            .unwrap()
+            .into_iter()
+            .find(|job| job.state.is_terminal())
+    });
+    assert_eq!(job.state, JobState::Completed);
+    job.transfer.unwrap().progress.verified_files
+}
+
+/// Review 6, finding 1: an untouched Verify checkbox leaves the choice to the
+/// saved default at confirmation; a changed one is the user's explicit choice.
+#[test]
+fn review6_untouched_verify_uses_the_saved_default_at_confirmation() {
+    let turn_verify_on: Command = serde_json::from_value(serde_json::json!({
+        "UpdateSettings": { "transfer": { "verify": true } }
+    }))
+    .unwrap();
+
+    let root = tempfile::tempdir().unwrap();
+    let destination = tempfile::tempdir().unwrap();
+    let mut app = open_copy_to_checked_destination(root.path(), destination.path());
+    assert!(render(&mut app).contains("Verify: Off"));
+    app.shell.dispatch_command(turn_verify_on.clone()).unwrap();
+    assert_eq!(confirm_and_count_verified(&mut app), 1);
+
+    let root = tempfile::tempdir().unwrap();
+    let destination = tempfile::tempdir().unwrap();
+    let mut app = open_copy_to_checked_destination(root.path(), destination.path());
+    key(&mut app, KeyCode::Tab);
+    key(&mut app, KeyCode::Char(' '));
+    key(&mut app, KeyCode::Char(' '));
+    app.shell.dispatch_command(turn_verify_on).unwrap();
+    assert_eq!(confirm_and_count_verified(&mut app), 0);
+}
+
+/// Review 6, finding 2: Windows reports AltGr-composed `|` as Ctrl+Alt; the
+/// filter field must keep it, or the exclusion list silently changes.
+#[test]
+fn review6_altgr_pipe_separates_filter_exclusions() {
+    let root = tempfile::tempdir().unwrap();
+    let destination = tempfile::tempdir().unwrap();
+    let mut app = open_copy_to_checked_destination(root.path(), destination.path());
+    type_text(&mut app, "*.rs ");
+    app.handle_key(KeyEvent::new(
+        KeyCode::Char('|'),
+        KeyModifiers::CONTROL | KeyModifiers::ALT,
+    ));
+    type_text(&mut app, " *.log");
+    let text = render(&mut app);
+    assert!(text.contains("Include files: *.rs"), "{text}");
+    assert!(text.contains("Exclude files: *.log"), "{text}");
+}
+
+/// Review 6, finding 4: a long filter must not push its parse error out of
+/// the dialog, or Enter looks unresponsive.
+#[test]
+fn review6_long_filter_keeps_its_error_on_screen() {
+    let root = tempfile::tempdir().unwrap();
+    let destination = tempfile::tempdir().unwrap();
+    let mut app = open_copy_to_checked_destination(root.path(), destination.path());
+    let long = (0..40)
+        .map(|index| format!("pattern-number-{index}.txt"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    type_text(&mut app, &format!("{long} | a | b"));
+    let text = render_at(&mut app, 70, 24);
+    assert!(text.contains("extra `|`"), "{text}");
+    assert!(text.contains("Filter:"), "{text}");
+}

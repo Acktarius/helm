@@ -153,3 +153,52 @@ fn settings_save_changes_the_global_limit_on_a_running_transfer() {
         })
     );
 }
+
+/// Review 6 (group 6, minor 5): "Verify copies" is a toggle, so the command
+/// palette reaches it (`docs/settings-ux.md` rule 9). The palette lists it by
+/// name, and running it flips the saved default through the settings store.
+#[test]
+fn review6_palette_toggle_flips_the_saved_verify_default() {
+    let root = tempfile::tempdir().unwrap();
+    let store = SettingsStore::at(root.path().join("settings.toml"));
+    std::fs::write(store.path(), "version = 1\n").unwrap();
+    let vfs = Arc::new(FakeVfs::builder().dir("/a").build());
+    let mut mounts = MountTable::new();
+    mounts.mount(VPath::root(), vfs);
+    let mut workspace =
+        Workspace::new_with_settings(mounts, VPath::root(), VPath::root(), Some(store.clone()))
+            .unwrap();
+    let registry = build_registry().unwrap();
+    let keymap = helm_core::default_keymap().unwrap();
+
+    let QueryResult::Commands(found) = helm_core::handle_query(
+        Some(&mut workspace),
+        &registry,
+        &keymap,
+        helm_api::Query::Commands {
+            query: Some("verify copies".into()),
+        },
+    )
+    .unwrap() else {
+        panic!("Commands query answers with commands");
+    };
+    let toggle = found
+        .iter()
+        .find(|command| command.id == "transfer.verify_toggle")
+        .expect("the palette finds the Verify copies toggle");
+    assert!(!toggle.requires_arguments && !toggle.internal);
+
+    for expected in [true, false] {
+        handle_command(
+            &mut workspace,
+            &registry,
+            helm_api::Command::Execute {
+                binding_chord: None,
+                id: "transfer.verify_toggle".into(),
+                args: serde_json::Value::Null,
+            },
+        )
+        .unwrap();
+        assert_eq!(store.load().unwrap().transfer.verify, expected);
+    }
+}

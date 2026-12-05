@@ -79,8 +79,15 @@ try {
   await expect(dialog.getByText("Limited to 10 MB/s.", { exact: false })).toBeVisible();
   await keyboard.press("Enter");
   await expect(dialog).toBeHidden();
+  // Assert the destination only once the job has settled, so an excluded file
+  // still queued behind the included one cannot slip past the check.
+  const jobs = () => page.evaluate(() => window.__TAURI_INTERNALS__.invoke("run_query", { query: "Jobs" }));
+  await expect.poll(async () => (await jobs()).Jobs.map(job => job.state), { timeout: 30_000 }).toEqual(["Completed"]);
+  const [job] = (await jobs()).Jobs;
+  expect(job.transfer.verified_files).toBe(1);
+  expect(job.transfer.filter_counts.files_excluded).toBe(1);
   const expected = Object.keys(files).filter(name => name.endsWith(".rs"));
-  await expect.poll(() => readdir(destination)).toEqual(expected);
+  expect(await readdir(destination)).toEqual(expected);
   for (const name of expected) expect(await readFile(join(destination, name), "utf8")).toBe(files[name]);
   console.log(`Keyboard-only verified copy wrote only ${expected.join(", ")}.`);
 } finally {

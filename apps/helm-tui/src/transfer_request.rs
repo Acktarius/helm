@@ -48,6 +48,8 @@ pub(super) struct TransferDialog {
     filter_text: String,
     filter: Result<Option<TransferFilter>, String>,
     verify: bool,
+    /// The user toggled Verify; otherwise the saved default applies at submission.
+    verify_chosen: bool,
     speed_text: String,
     speed_limit: Result<Option<u64>, String>,
 }
@@ -96,7 +98,16 @@ impl TransferDialog {
     fn options(&self) -> TransferOptions {
         TransferOptions {
             filter: self.filter.as_ref().ok().and_then(Clone::clone),
-            verify: Some(self.verify && self.verify_available()),
+            verify: if self.verify_chosen {
+                Some(self.verify && self.verify_available())
+            } else if matches!(
+                self.validation.as_ref().and_then(|v| v.verify.as_ref()),
+                Some(VerifyAvailability::Unavailable { .. })
+            ) {
+                Some(false)
+            } else {
+                None
+            },
             speed_limit: self.speed_limit.as_ref().ok().copied().flatten(),
         }
     }
@@ -264,6 +275,7 @@ impl App {
                     filter_text: String::new(),
                     filter: Ok(None),
                     verify: self.default_verify(),
+                    verify_chosen: false,
                     speed_text: "off".into(),
                     speed_limit: Ok(None),
                     draft,
@@ -458,6 +470,7 @@ impl App {
                     filter_text: String::new(),
                     filter: Ok(None),
                     verify: self.default_verify(),
+                    verify_chosen: false,
                     speed_text: "off".into(),
                     speed_limit: Ok(None),
                     draft,
@@ -1217,6 +1230,7 @@ impl App {
                         TransferField::Verify => {
                             if event.code == KeyCode::Char(' ') && dialog.verify_available() {
                                 dialog.verify = !dialog.verify;
+                                dialog.verify_chosen = true;
                             }
                             return FeedOutcome::Ignored;
                         }
@@ -1391,14 +1405,28 @@ impl App {
             }
         };
         let verify = dialog.verify && dialog.verify_available();
+        // Option text echoes on one line, keeping its end (where typing happens), so
+        // a long filter cannot push its parse error out of the fixed-height dialog.
+        // ponytail: counts chars, not display width; wide glyphs may still wrap.
+        let room = usize::from(inner.width).saturating_sub("> Speed limit: ".len());
+        let one_line = |value: &str| {
+            let value = presentation::escape(value);
+            let count = value.chars().count();
+            if count <= room {
+                value
+            } else {
+                let tail: String = value.chars().skip(count - room.saturating_sub(1)).collect();
+                format!("…{tail}")
+            }
+        };
         text.push_str(&format!(
             "\nOptions\n{} Filter: {}\n{} Verify: {}\n{} Speed limit: {}",
             marker(TransferField::Filter),
-            presentation::escape(&dialog.filter_text),
+            one_line(&dialog.filter_text),
             marker(TransferField::Verify),
             if verify { "On" } else { "Off" },
             marker(TransferField::SpeedLimit),
-            presentation::escape(&dialog.speed_text)
+            one_line(&dialog.speed_text)
         ));
         if let Some(validation) = &dialog.validation {
             match &validation.verify {

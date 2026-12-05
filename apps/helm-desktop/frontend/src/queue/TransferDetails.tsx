@@ -7,7 +7,7 @@
  * Details from `ActivityRow` and `JobPanel` call `queue.openDetails`.
  */
 import { displayPath, displayPathText } from "../nativePath";
-import { For, Index, Show, createEffect, createSignal, onMount } from "solid-js";
+import { For, Index, Show, createEffect, createMemo, createSignal, onMount } from "solid-js";
 
 import type { FailureDecision, FileOutcomeWindow, JobErrorWindow, JobInfo, Observation, ProviderRecoveryRef } from "../generated/api";
 import { PHOSPHOR_VIEWBOX, phosphorPaths } from "../icons/phosphor";
@@ -102,13 +102,19 @@ export function TransferDetails(props: TransferDetailsProps) {
   const [limitInput, setLimitInput] = createSignal<string>();
   const [limitError, setLimitError] = createSignal<string>();
   const [limitBusy, setLimitBusy] = createSignal(false);
+  // The last observation's limits outlive the job's terminal transition, so a
+  // request in flight when the job ends still shows its outcome against them.
+  const limitObservation = createMemo<Observation | undefined>(previous => props.observation ?? previous);
+  const [limitRequested, setLimitRequested] = createSignal(false);
   const canSetLimit = () => props.onSetSpeedLimit && props.observation &&
     (props.job.verb === "copy" || props.job.verb === "move") &&
     ["Queued", "Running", "Paused", "AwaitingDecision"].includes(props.job.state);
+  const showLimit = () => canSetLimit() || (limitRequested() && limitObservation() != null);
   async function setLimit() {
     if (limitBusy() || !canSetLimit()) return;
     const parsed = parseSpeedLimit(limitInput() ?? String(props.observation?.job_speed_limit ?? "off"));
     if ("error" in parsed) { setLimitError(parsed.error); return; }
+    setLimitRequested(true);
     setLimitBusy(true);
     setLimitError(undefined);
     try {
@@ -376,21 +382,21 @@ export function TransferDetails(props: TransferDetailsProps) {
           </dl>
         </section>
 
-        <Show when={transferFacts(props.job, props.observation).length > 0 || canSetLimit()}>
+        <Show when={transferFacts(props.job, props.observation).length > 0 || showLimit()}>
           <section class="transfer-details__block" aria-label="Transfer options">
             <For each={transferFacts(props.job, props.observation)}>{fact => <p>{fact}</p>}</For>
-            <Show when={canSetLimit()}>
-              <p>Job speed limit · {speedLimitText(props.observation?.job_speed_limit)}</p>
-              <p>Global speed limit · {speedLimitText(props.observation?.global_speed_limit)}</p>
+            <Show when={showLimit()}>
+              <p>Job speed limit · {speedLimitText(limitObservation()?.job_speed_limit)}</p>
+              <p>Global speed limit · {speedLimitText(limitObservation()?.global_speed_limit)}</p>
               <label class="name-prompt__field">Change job speed limit
-                <input class="name-prompt__input" value={limitInput() ?? String(props.observation?.job_speed_limit ?? "off")}
-                  disabled={limitBusy()} aria-invalid={!!limitError()} aria-describedby="job-speed-limit-status"
+                <input class="name-prompt__input" value={limitInput() ?? String(limitObservation()?.job_speed_limit ?? "off")}
+                  disabled={limitBusy() || !canSetLimit()} aria-invalid={!!limitError()} aria-describedby="job-speed-limit-status"
                   onInput={event => { setLimitInput(event.currentTarget.value); setLimitError(undefined); }}
                   onKeyDown={event => {
                     if (event.key === "Enter") { event.preventDefault(); event.stopPropagation(); void setLimit(); }
                   }} />
               </label>
-              <button type="button" class="shell-overlay__btn" disabled={limitBusy()} onClick={() => void setLimit()}>Apply speed limit</button>
+              <button type="button" class="shell-overlay__btn" disabled={limitBusy() || !canSetLimit()} onClick={() => void setLimit()}>Apply speed limit</button>
               <p id="job-speed-limit-status" role="status" class="shell-overlay__error">{limitError()}</p>
             </Show>
           </section>

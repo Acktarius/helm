@@ -27,6 +27,8 @@ export interface TransferRequestState {
   filterError?: string;
   filterPending?: boolean;
   verify?: boolean;
+  /** The user changed Verify; otherwise the saved default applies at submission. */
+  verifyChosen?: boolean;
   speedInput?: string;
   speedError?: string;
   speedLimit?: number | null;
@@ -311,7 +313,7 @@ export class TransferRequests {
 
   setVerify(verify: boolean): void {
     this.#set(s => s?.validation?.verify === "Available" && !s.confirming && !s.optionsLoading
-      ? { ...s, verify, confirmQueued: false } : s);
+      ? { ...s, verify, verifyChosen: true, confirmQueued: false } : s);
   }
 
   editSpeedLimit(text: string): void {
@@ -337,7 +339,9 @@ export class TransferRequests {
     const options: TransferOptions = {};
     if (s.filter) options.filter = s.filter;
     if (s.speedLimit != null) options.speed_limit = s.speedLimit;
-    if (s.validation.verify != null) options.verify = s.validation.verify === "Available" && s.verify === true;
+    // An untouched checkbox sends no choice, so the saved default at submission applies.
+    if (s.validation.verify != null && s.validation.verify !== "Available") options.verify = false;
+    else if (s.verifyChosen) options.verify = s.verify === true;
     this.#probe = true;
     this.#set({ ...s, confirming: true, confirmQueued: false, error: undefined });
     try {

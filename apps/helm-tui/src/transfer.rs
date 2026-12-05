@@ -65,10 +65,8 @@ pub(crate) fn edit_option_text(text: &mut String, event: crossterm::event::KeyEv
         KeyCode::Backspace => {
             text.pop();
         }
-        KeyCode::Char(ch)
-            if !ch.is_control()
-                && matches!(event.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT) =>
-        {
+        // AltGr-composed characters such as `|` arrive as Ctrl+Alt on Windows.
+        KeyCode::Char(ch) if !ch.is_control() && crate::app::is_text_input(event.modifiers, ch) => {
             text.push(ch)
         }
         _ => return false,

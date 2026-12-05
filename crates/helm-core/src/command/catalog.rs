@@ -1296,6 +1296,14 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Category::Ui,
             None,
         ),
+        // Palette route to the "Verify copies" setting (settings-ux rule 9);
+        // no default chord.
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("transfer.verify_toggle"),
+            "Toggle Verify Copies",
+            Category::Ui,
+            None,
+        ),
         // Phase 7-ii task 3.3: the Config UI overlay's entry point
         // (ADR-0051 shape — a successful no-op; the shell opens the
         // overlay after a successful execute, same as `palette.open` /

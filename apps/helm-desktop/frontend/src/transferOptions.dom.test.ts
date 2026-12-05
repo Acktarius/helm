@@ -171,3 +171,90 @@ it("accepts whole bytes and binary K, M and G suffixes across the allowed range"
   expect(parseSpeedLimit("101G")).toHaveProperty("error");
   expect(parseSpeedLimit("1.2M")).toHaveProperty("error");
 });
+
+it("review6_ submits no Verify choice unless the user changed the checkbox", async () => {
+  const run = async (choose: (requests: TransferRequests) => void) => {
+    const commands: Command[] = [];
+    const requests = new TransferRequests(read => read(), async query => {
+      if (query === "Settings") return { Settings: { transfer: { verify: true } } } as never;
+      if (typeof query !== "string" && "PrepareTransfer" in query) {
+        return { TransferDraft: { capture: 1, count: 1, operation: "Copy", destination: "/out", origin: { kind: "pane", pane: "left" } } };
+      }
+      if (typeof query !== "string" && "ValidateTransfer" in query) {
+        return { TransferValidation: { capture: 1, destination: "/out", interpretation: "Directory", verify: "Available", destination_remote: false } };
+      }
+      return { TransferReleased: { capture: 1 } };
+    }, async command => {
+      commands.push(command);
+      return { TransferConfirmation: { validation: { capture: 1, destination: "/out", interpretation: "Directory" }, job: 1 } };
+    });
+    await requests.open("Copy");
+    for (let i = 0; i < 12; i++) await Promise.resolve();
+    expect(requests.state()?.verify).toBe(true);
+    choose(requests);
+    await requests.confirm();
+    const confirm = commands[0] as Extract<Command, { ConfirmTransfer: unknown }>;
+    return confirm.ConfirmTransfer.options?.verify;
+  };
+  expect(await run(() => {})).toBeUndefined();
+  expect(await run(requests => requests.setVerify(false))).toBe(false);
+  expect(await run(requests => { requests.setVerify(false); requests.setVerify(true); })).toBe(true);
+});
+
+it("review6_ keeps the limit refusal and the confirmed rate after the job finishes", async () => {
+  const running: JobInfo = {
+    id: 9, verb: "copy", state: "Running", generation: 1, failure_count: 0, skipped: 0,
+    awaiting_resume: false, progress: { items_done: 0, items_total: 1, bytes_done: 0, bytes_total: 10 },
+    transfer: {},
+  };
+  const observed: Observation = {
+    generation: 1, phase: "Transferring", unit: "Bytes", total: { Known: 10 },
+    route: { Transfer: { sources: { count: 1, representative: "/src/a" }, destination: "/out" } },
+    timing: { elapsed: { KnownMs: 10 } },
+    file_outcomes: { succeeded: 0, skipped: 0, failed: 0, pending: 1, split_known: true },
+    job_speed_limit: 1024 ** 2, global_speed_limit: null, effective_speed_limit: 1024 ** 2,
+  };
+  const [job, setJob] = createSignal(running);
+  HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
+  HTMLDialogElement.prototype.close = function () { this.removeAttribute("open"); };
+  const [observation, setObservation] = createSignal<Observation | undefined>(observed);
+  let refuse!: (error: Error) => void;
+  let confirm!: () => void;
+  const apply = vi.fn<(id: number, limit: number | null) => Promise<void>>()
+    .mockImplementationOnce(() => new Promise((_, reject) => { refuse = reject; }))
+    .mockImplementationOnce(() => new Promise(resolve => { confirm = resolve; }));
+  const noop = () => undefined;
+  const host = document.createElement("div");
+  document.body.append(host);
+  const dispose = render(() => createComponent(TransferDetails, {
+    get job() { return job(); }, get observation() { return observation(); },
+    onClose: noop, onAction: noop, onSetSpeedLimit: apply,
+    onLoadFileOutcomes: noop, onNeedJobErrors: noop, onAcknowledgeIssues: noop }), host);
+  const submit = (value: string) => {
+    const input = host.querySelector<HTMLInputElement>('input[aria-describedby="job-speed-limit-status"]')!;
+    input.value = value;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  };
+  try {
+    // Refusal arrives after the terminal transition.
+    submit("4M");
+    setJob({ ...running, state: "Completed" });
+    setObservation(undefined);
+    refuse(new Error("This transfer has already ended."));
+    await vi.waitFor(() => expect(host.textContent).toContain("This transfer has already ended."));
+    expect(host.textContent).toContain("Job speed limit · 1 MB/s");
+
+    // Confirmation lands, then the job finishes.
+    setJob(running);
+    setObservation(observed);
+    submit("off");
+    setObservation({ ...observed, job_speed_limit: null, effective_speed_limit: null });
+    confirm();
+    await vi.waitFor(() => expect(host.textContent).toContain("Job speed limit · No limit"));
+    setJob({ ...running, state: "Completed" });
+    setObservation(undefined);
+    await Promise.resolve();
+    expect(host.textContent).toContain("Job speed limit · No limit");
+  } finally { dispose(); host.remove(); }
+});
