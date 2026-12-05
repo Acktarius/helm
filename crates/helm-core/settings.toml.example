@@ -57,6 +57,11 @@ preset = "helm-default"
 [tools]
 # One executable path/name. Empty uses VISUAL, EDITOR, then the supported platform default.
 editor = ""
+# Open Find hits at their match. Omit this setting to open the file normally.
+# Each item is one argument. {path} is the file, {line} and {column} start at 1.
+# editor_line_args = ["--goto", "{path}:{line}:{column}"] # VS Code
+# editor_line_args = ["-n{line}", "-c{column}", "{path}"] # Notepad++
+# editor_line_args = ["+{line}", "{path}"] # Vim or Neovim
 # One shell executable path or name. Empty uses HELM_SHELL, then cmd.exe on
 # Windows or $SHELL then /bin/sh elsewhere.
 shell = ""
@@ -93,5 +98,7 @@ use_system_index = "off"
 [vcs]
 # Enable the Git Changes view when Git is installed.
 git = false
+# Show Git-ignored files in panes with dimmed text. Needs git = true.
+git_dim_ignored = false
 # Enable the SVN Changes view when the SVN command-line tools are installed.
 svn = false

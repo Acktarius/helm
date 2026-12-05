@@ -46,6 +46,7 @@ thiserror = { workspace = true }
 libc = "0.2"
 
 [dev-dependencies]
+blake3 = { workspace = true }
 insta = { workspace = true }
 toml = "0.8"
 zip = "8"

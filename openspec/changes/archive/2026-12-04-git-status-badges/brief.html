@@ -1,0 +1,71 @@
+<!-- forge-brief-specs-hash:635b6788f9a0f844 -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Git status badges — operator brief</title>
+<style>
+body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; max-width: 48rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.55; color: #1d1d1f; background: #fff; }
+h1 { font-size: 1.6rem; } h2 { font-size: 1.2rem; margin-top: 2rem; }
+code { background: #f2f2f2; padding: 0 .25rem; border-radius: 3px; }
+</style>
+</head>
+<body>
+<h1>Git status badges</h1>
+
+<h2>TL;DR</h2>
+<p>While you browse folders inside a Git repository, every file and folder in the pane shows a small Git marker: modified, staged, untracked, conflicted or ignored. Folders show when something below them changed. The pane header shows the branch and whether the markers are up to date. Today you only see this in the separate Git Changes view. With markers you see it while browsing.</p>
+
+<h2>What you'll get</h2>
+<ul>
+<li>A marker next to each visible entry: staged, modified, both staged and modified, untracked, conflicted or ignored.</li>
+<li>Folders that contain a change somewhere below them are marked, so you can follow a change down the tree.</li>
+<li>The pane header shows the branch (or the commit, when detached), ahead/behind when known, and whether the markers are pending, current, refreshing, stale or unavailable.</li>
+<li>An optional setting, <b>Dim ignored files</b>, greys out ignored entries such as build output. It is off unless you turn it on, and it needs Git integration.</li>
+<li>Opening a folder is never slower: the listing appears at once and the markers fill in shortly after.</li>
+<li>The same markers appear in the desktop app, the terminal UI and <code>helm-cli ls</code>.</li>
+</ul>
+
+<h2>How it works</h2>
+<p>Helm already runs one background <code>git status</code> per repository for the Git Changes view. The markers reuse that same scan, so both panes and the Changes view share one Git process per repository. Git only reports changed files, so a marker is a lookup and a folder marker is a count of changed paths under it. Ignored files are checked only for the entries on screen, in one small batch per folder, never for the whole repository. When a scan finishes, Helm tells the frontends to redraw the rows they are showing.</p>
+<pre class="mermaid">
+flowchart LR
+  A[Open folder] --> B[Listing shown at once, markers pending]
+  A --> C[Shared git status scan for the repository]
+  C --> D[Scan done: markers ready]
+  D --> E[Frontends redraw visible rows]
+  F[File change, git add/commit, focus return, refresh] --> C
+</pre>
+
+<h2>What changes for you</h2>
+<ul>
+<li>With Git integration on, local panes inside a repository show markers. With it off, nothing changes and no Git process runs.</li>
+<li>Settings → Version control gets a <b>Dim ignored files</b> row inside the Git card, with a small preview. It is also settable as <code>helm-cli settings set vcs.git_dim_ignored true</code>.</li>
+<li>SFTP, archive and other non-local panes never run Git.</li>
+</ul>
+
+<h2>Risks and open questions</h2>
+<ul>
+<li>Helm does not watch folders recursively. A change deep below the visible folder appears after the next scan trigger: a change in the visible folder, a <code>git add</code> or commit (Helm watches Git's own index and HEAD), returning focus to Helm, or a manual refresh. The header says when markers may be stale.</li>
+<li>Very large repositories make each scan slower. The listing is not affected, but markers can take longer to appear. A 100k-file listing budget is added to the benchmark check to catch slow listing.</li>
+<li>Windows paths that differ only in letter case, and non-ASCII names, must match Git's own paths. Both are tested.</li>
+</ul>
+
+<h2>Out of scope</h2>
+<ul>
+<li>SVN markers in the panes (SVN has its own Changes view).</li>
+<li>Any Git action from the pane, such as stage, unstage or diff. Those are separate planned changes.</li>
+<li>Listing every ignored file in a repository.</li>
+</ul>
+
+<h2>Work overview</h2>
+<ul>
+<li>Markers: lookup and folder rollups from the shared scan, and the on-screen ignored check (2 tasks).</li>
+<li>Core and API: markers on listing rows, header state, update event, scan triggers, and the Dim ignored files setting (3 tasks).</li>
+<li>Frontends: markers and header in the desktop app, terminal UI and <code>helm-cli ls</code> (1 task).</li>
+<li>Product loop: an end-to-end test against a real temporary repository, a 100k-file listing budget, and docs (2 tasks).</li>
+</ul>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<script>mermaid.initialize({ startOnLoad: true });</script>
+</body>
+</html>

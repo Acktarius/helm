@@ -282,7 +282,8 @@ impl IndexAdmission {
 }
 
 fn index_name_mode(criteria: &FindCriteria) -> std::result::Result<NameMode, Reason> {
-    if criteria.content.is_some()
+    if criteria.skip_git_ignored
+        || criteria.content.is_some()
         || criteria.search_archives
         || criteria.name_target != FindNameTarget::Name
         || criteria.name.split(';').all(|part| part.trim().is_empty())

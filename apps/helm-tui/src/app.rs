@@ -58,6 +58,10 @@ use crate::locations::LocationPickerState;
 use crate::places;
 
 #[cfg(test)]
+#[path = "find_ignore_line_jump_tests.rs"]
+mod find_ignore_line_jump_tests;
+
+#[cfg(test)]
 #[path = "favorites_interchange_tests.rs"]
 mod favorites_interchange_tests;
 
@@ -159,6 +163,10 @@ mod settings_screen_tests;
 #[cfg(test)]
 #[path = "space_usage_tui_tests.rs"]
 mod space_usage_tui_tests;
+
+#[cfg(test)]
+#[path = "git_markers_tui_tests.rs"]
+mod git_markers_tui_tests;
 #[cfg(test)]
 #[path = "visual_8_4.rs"]
 mod visual_8_4;
@@ -187,7 +195,7 @@ use crate::viewer::{
 };
 use crate::window::{scroll_to_show_cursor, window_for, Travel, Viewport, WindowRequest};
 
-const SEARCH_RESULT_HINT: &str = "Enter Jump  f Feed  s Sort  S Reverse";
+const SEARCH_RESULT_HINT: &str = "Enter Jump  F3 View  F4 Edit  f Feed  s Sort  S Reverse";
 const SEARCH_SORT_HINT: &str = "s Sort S Reverse";
 const SEARCH_PAGING_HINT: &str = "Alt+Left/Right pages";
 const SEARCH_FOLDER_RETRY_HINT: &str = "w Search folders instead";
@@ -896,6 +904,10 @@ impl App {
     }
 
     /// Apply terminal geometry immediately, before the next event refresh.
+    pub fn handle_focus_gained(&self) {
+        let _ = self.shell.dispatch_command(helm_api::Command::AppFocused);
+    }
+
     pub fn handle_resize(&mut self, width: u16, height: u16) {
         self.palette_size.set((width, height));
         self.favorites_height.set(height);
@@ -985,7 +997,9 @@ impl App {
                         saw_offscreen_job = true;
                     }
                 }
-                ApiEvent::ListingInvalidated { .. } | ApiEvent::ListingUpdated { .. } => {
+                ApiEvent::ListingInvalidated { .. }
+                | ApiEvent::ListingUpdated { .. }
+                | ApiEvent::GitMarkersChanged { .. } => {
                     saw_listing = true;
                 }
                 ApiEvent::LocationsChanged { .. } => {
@@ -3228,9 +3242,14 @@ impl App {
 
     fn enter_full_view(&mut self) {
         self.full_document.get_mut().clear();
-        self.full_raw = false;
-        let offsets = ViewerOffsets::default();
+        let offsets = ViewerOffsets {
+            domain: self.shell.with_workspace(|ws, _, _| ws.viewer_offset()),
+            ..ViewerOffsets::default()
+        };
         let query = self.query_view(offsets.domain);
+        self.full_raw = query
+            .as_ref()
+            .is_ok_and(|result| result.navigation.is_some());
         self.viewer = Some(match query {
             Ok(result) => FullViewerState {
                 offsets,
@@ -4381,6 +4400,11 @@ impl App {
                     self.cancel_find_field_target();
                     self.mode = UiMode::Normal;
                     self.record_outcome(FeedOutcome::Executed { id })
+                }
+                Ok(ChordResolution::Command { id, .. })
+                    if matches!(id.as_str(), "view.open" | "file.edit") =>
+                {
+                    self.open_search_hit(&id)
                 }
                 Ok(_)
                     if event.code == KeyCode::Enter && event.modifiers == KeyModifiers::CONTROL =>
@@ -5803,6 +5827,29 @@ impl App {
                 return;
             }
         }
+    }
+
+    fn open_search_hit(&mut self, id: &str) -> FeedOutcome {
+        let Some(search) = self.search.as_ref().filter(|search| {
+            search.lifecycle == SearchLifecycle::Live
+                && search.controls.page == FindPage::Basic
+                && search.focus == SearchFocus::Results
+                && search.stale_error.is_none()
+        }) else {
+            return FeedOutcome::Ignored;
+        };
+        let Some((session, hit)) = search.selection.highlighted().and_then(|position| {
+            let view = search.last_good.as_ref()?;
+            let index = usize::try_from(position.checked_sub(search.last_good_offset)?).ok()?;
+            let hit = view.page.hits.get(index).filter(|hit| !hit.is_dir)?;
+            Some((view.page.session, hit.hit))
+        }) else {
+            return FeedOutcome::Ignored;
+        };
+        self.execute_or_confirm(
+            id,
+            serde_json::json!({ "find_session": session, "find_hit": hit }),
+        )
     }
 
     fn execute_search_action(&mut self, action: SearchAction) -> FeedOutcome {
@@ -8985,16 +9032,34 @@ impl App {
             "Enter Start"
         };
         let hide = self.search_hide_hint();
+        let width = usize::from(layout.status.width);
         let mut actions = if area.width >= 60 {
-            vec![
-                format!("{action}{stop}  {SEARCH_PAGING_HINT}"),
-                format!("Tab fields/results/filter  {hide}  Esc cancel"),
-            ]
+            let first = format!("{action}{stop}  {SEARCH_PAGING_HINT}");
+            let first_no_paging = format!("{action}{stop}");
+            if first.len() <= width {
+                vec![
+                    first,
+                    format!("Tab fields/results/filter  {hide}  Esc cancel"),
+                ]
+            } else if first_no_paging.len() <= width {
+                vec![
+                    first_no_paging,
+                    format!("{SEARCH_PAGING_HINT}  {hide}  Esc cancel"),
+                ]
+            } else {
+                vec![
+                    action.into(),
+                    format!(
+                        "{}{SEARCH_PAGING_HINT}  {hide}  Esc cancel",
+                        if stop.is_empty() { "" } else { "t Stop  " }
+                    ),
+                ]
+            }
         } else {
             vec![
                 SEARCH_PAGING_HINT.into(),
                 if search.focus == SearchFocus::Results {
-                    "Enter Jump  f Feed".into()
+                    "Enter Jump  F3 View  F4 Edit  f Feed".into()
                 } else {
                     action.into()
                 },
@@ -9133,8 +9198,11 @@ impl App {
                                         )
                                     })
                                     .unwrap_or_default();
+                                let git_ignore =
+                                    crate::search::git_ignore_root_note(root.git_ignore)
+                                        .map_or_else(String::new, |note| format!(" · {note}"));
                                 format!(
-                                    "root {} {:?}: {path} {:?}",
+                                    "root {} {:?}: {path} {:?}{git_ignore}",
                                     i + 1,
                                     root.state,
                                     root.failure
@@ -10630,14 +10698,15 @@ impl App {
                 layout.identity,
             );
             frame.render_widget(
-                Paragraph::new(pane_path(pane, usize::from(area.width))).style(theme.primary),
+                Paragraph::new(pane_path_with_git(pane, usize::from(area.width)))
+                    .style(theme.primary),
                 layout.path,
             );
         } else {
             frame.render_widget(
                 Paragraph::new(format!(
                     "{side_label}{destination} {}",
-                    pane_path(
+                    pane_path_with_git(
                         pane,
                         usize::from(area.width)
                             .saturating_sub(side_label.len() + destination.len() + 1)
@@ -10647,14 +10716,10 @@ impl App {
                 layout.path,
             );
         }
-        let usage_active = pane
-            .window
-            .as_ref()
-            .is_some_and(|window| window.usage.is_some());
+        let columns = pane_columns(pane, area.width);
         if layout.columns.height > 0 {
             frame.render_widget(
-                Paragraph::new(Columns::for_usage(area.width, usage_active).header())
-                    .style(theme.muted),
+                Paragraph::new(columns.header()).style(theme.muted),
                 layout.columns,
             );
         }
@@ -10663,7 +10728,10 @@ impl App {
             layout.footer,
         );
 
-        let items = pane_rows_at_width(pane, theme, area.width);
+        let dim_ignored = visible_pane_git(pane).is_some_and(|git| {
+            git.markers.contains(&Some(helm_api::GitMarker::Ignored)) && self.dim_git_ignored()
+        });
+        let items = pane_rows_with_details(pane, theme, &columns, dim_ignored);
         let list = List::new(items).style(theme.primary);
 
         frame.render_widget(list, layout.body);
@@ -13020,6 +13088,27 @@ fn pane_tab_strip(pane: &PaneRender, cells: usize) -> String {
     )
 }
 
+fn pane_path_with_git(pane: &PaneRender, cells: usize) -> String {
+    let Some(git) = pane
+        .window
+        .as_ref()
+        .and_then(|window| window.git.as_deref())
+    else {
+        return pane_path(pane, cells);
+    };
+    let path_reserve = (cells / 4).clamp(4, 16);
+    let summary = presentation::clip(
+        &git_changes::pane_git_summary(git),
+        cells.saturating_sub(path_reserve + 3),
+        "",
+    );
+    if summary.is_empty() {
+        return pane_path(pane, cells);
+    }
+    let path_cells = cells.saturating_sub(presentation::width(&summary) + 3);
+    format!("{summary} | {}", pane_path(pane, path_cells))
+}
+
 fn pane_path(pane: &PaneRender, cells: usize) -> String {
     let badge = if pane
         .chrome
@@ -13184,7 +13273,39 @@ fn pane_rows(pane: &PaneRender, theme: &TuiTheme) -> Vec<ListItem<'static>> {
     pane_rows_at_width(pane, theme, 80)
 }
 
+#[cfg(test)]
 fn pane_rows_at_width(pane: &PaneRender, theme: &TuiTheme, width: u16) -> Vec<ListItem<'static>> {
+    pane_rows_with_details(pane, theme, &pane_columns(pane, width), false)
+}
+
+fn visible_pane_git(pane: &PaneRender) -> Option<&helm_api::GitWindow> {
+    pane.window.as_ref()?.git.as_deref().filter(|git| {
+        !matches!(
+            git.state,
+            helm_api::GitScanState::Pending | helm_api::GitScanState::Unavailable
+        )
+    })
+}
+
+fn pane_columns(pane: &PaneRender, width: u16) -> Columns {
+    let usage_active = pane
+        .window
+        .as_ref()
+        .is_some_and(|window| window.usage.is_some());
+    let columns = Columns::for_usage(width, usage_active);
+    if width >= 32 && visible_pane_git(pane).is_some() {
+        columns.with_git()
+    } else {
+        columns
+    }
+}
+
+fn pane_rows_with_details(
+    pane: &PaneRender,
+    theme: &TuiTheme,
+    columns: &Columns,
+    dim_ignored: bool,
+) -> Vec<ListItem<'static>> {
     if pane.catalogue.is_some() || pane.window.is_none() {
         // Task 4.2, closing a filed finding: an Unavailable route is
         // neither a Network nor a Server catalogue — the path line above
@@ -13243,6 +13364,7 @@ fn pane_rows_at_width(pane: &PaneRender, theme: &TuiTheme, width: u16) -> Vec<Li
     let cursor = window.cursor_index;
     let usage = window.usage.as_deref();
     let usage_active = usage.is_some();
+    let git = visible_pane_git(pane);
     let mut items = window
         .rows
         .iter()
@@ -13257,14 +13379,19 @@ fn pane_rows_at_width(pane: &PaneRender, theme: &TuiTheme, width: u16) -> Vec<Li
             let usage_entry = usage
                 .and_then(|u| u.rows.get(row_idx))
                 .and_then(|entry| entry.as_ref());
-            let item = ListItem::new(format_row_with_usage(
+            let marker = git.and_then(|git| git.markers.get(row_idx).copied().flatten());
+            let item = ListItem::new(format_row_with_details(
                 row,
-                usage_entry,
-                usage_active,
+                RowDetails {
+                    usage_entry,
+                    usage_active,
+                    marker,
+                    dim_ignored,
+                },
                 is_cursor,
                 pane.active,
                 theme,
-                width,
+                columns,
             ));
             if row.selected {
                 item.style(theme.selection)
@@ -13322,17 +13449,31 @@ fn format_row_at_width(
     theme: &TuiTheme,
     width: u16,
 ) -> Line<'static> {
-    format_row_with_usage(row, None, false, is_cursor, active, theme, width)
+    format_row_with_details(
+        row,
+        RowDetails::default(),
+        is_cursor,
+        active,
+        theme,
+        &Columns::for_usage(width, false),
+    )
 }
 
-fn format_row_with_usage(
-    row: &Row,
-    usage_entry: Option<&helm_api::UsageEntry>,
+#[derive(Default)]
+struct RowDetails<'a> {
+    usage_entry: Option<&'a helm_api::UsageEntry>,
     usage_active: bool,
+    marker: Option<helm_api::GitMarker>,
+    dim_ignored: bool,
+}
+
+fn format_row_with_details(
+    row: &Row,
+    details: RowDetails<'_>,
     is_cursor: bool,
     active: bool,
     theme: &TuiTheme,
-    width: u16,
+    columns: &Columns,
 ) -> Line<'static> {
     // Cursor, selection and pending Cut each own a cell and retain meaning
     // even when a terminal strips color and modifiers.
@@ -13353,8 +13494,14 @@ fn format_row_with_usage(
         },
     );
     let cut = Span::styled(if row.pending_cut { "~" } else { " " }, theme.warning);
-    let name_style = row_style(row, theme);
-    let columns = Columns::for_usage(width, usage_active);
+    let name_style = if details.dim_ignored
+        && details.marker == Some(helm_api::GitMarker::Ignored)
+        && !row.selected
+    {
+        theme.muted
+    } else {
+        row_style(row, theme)
+    };
     if row.is_parent {
         // The parent entry is navigation, identified by the wire flag: an
         // up-arrow and `..`, no mark, and empty Ext/Size/Modified cells.
@@ -13367,6 +13514,9 @@ fn format_row_with_usage(
                 theme.directory,
             ),
         ];
+        if columns.git_width > 0 {
+            spans.push(Span::raw(" ".repeat(columns.git_width + 1)));
+        }
         if columns.extended {
             spans.push(Span::raw(format!(
                 " {}",
@@ -13411,6 +13561,15 @@ fn format_row_with_usage(
         theme.muted
     };
     let mut spans = vec![cursor, mark, cut, name];
+    if columns.git_width > 0 {
+        let text = details
+            .marker
+            .map_or_else(String::new, git_changes::pane_git_marker);
+        spans.push(Span::styled(
+            format!(" {}", presentation::padded(&text, columns.git_width, false)),
+            metadata_style,
+        ));
+    }
     if columns.extended {
         spans.push(Span::styled(
             format!(" {}", presentation::padded(extension, 7, false)),
@@ -13418,14 +13577,14 @@ fn format_row_with_usage(
         ));
     }
     if columns.size {
-        let (size_text, size_style) = if usage_active {
+        let (size_text, size_style) = if details.usage_active {
             let style = if row.selected {
                 theme.selection
             } else {
-                usage_size_style(usage_entry, theme)
+                usage_size_style(details.usage_entry, theme)
             };
             (
-                format_usage_size(row, usage_entry, columns.usage_bar),
+                format_usage_size(row, details.usage_entry, columns.usage_bar),
                 style,
             )
         } else {
@@ -13890,6 +14049,8 @@ mod tests {
                         is_symlink: false,
                         is_hidden: name == "both.txt",
                         mtime: None,
+                        match_line: None,
+                        match_column: None,
                         entry_token: None,
                     })
                     .collect::<Vec<_>>();
@@ -13903,6 +14064,7 @@ mod tests {
                                 selection_context: None,
                                 quick_search: None,
                                 usage: None,
+                                git: None,
                                 initial_read_count: None,
                                 source_id: 0,
                                 rows: rows.clone(),
@@ -14007,6 +14169,8 @@ mod tests {
             pending_cut: false,
             dir_size_computed,
             is_parent: false,
+            match_line: None,
+            match_column: None,
             entry_token: None,
         };
         assert_eq!(format_size(&dir(4096, false)), "<DIR>");
@@ -14030,6 +14194,8 @@ mod tests {
                 pending_cut,
                 dir_size_computed: false,
                 is_parent: false,
+                match_line: None,
+                match_column: None,
                 entry_token: None,
             }
         }
@@ -20996,6 +21162,8 @@ theme = \"dark\"
                 is_symlink: false,
                 is_hidden: false,
                 mtime: None,
+                match_line: None,
+                match_column: None,
             })
             .collect();
         SearchView {
@@ -21483,6 +21651,8 @@ theme = \"dark\"
                     pending_cut: true,
                     dir_size_computed: false,
                     is_parent: false,
+                    match_line: None,
+                    match_column: None,
                     entry_token: None,
                 };
                 let original = row.name.clone();
@@ -21540,6 +21710,8 @@ theme = \"dark\"
                     pending_cut: false,
                     dir_size_computed: false,
                     is_parent: false,
+                    match_line: None,
+                    match_column: None,
                     entry_token: None,
                 })
                 .collect::<Vec<_>>();
@@ -21562,6 +21734,7 @@ theme = \"dark\"
                     selection_context: None,
                     quick_search: None,
                     usage: None,
+                    git: None,
                     initial_read_count: None,
                     source_id: 0,
                     total: rows.len() as u64,
@@ -22262,6 +22435,7 @@ theme = \"dark\"
                 selection_context: None,
                 quick_search: None,
                 usage: None,
+                git: None,
                 initial_read_count: None,
                 source_id: 0,
                 rows: Vec::new(),
@@ -22316,6 +22490,8 @@ theme = \"dark\"
             pending_cut: false,
             dir_size_computed: false,
             is_parent: false,
+            match_line: None,
+            match_column: None,
             entry_token: None,
         });
         pane.catalogue = Some(helm_api::PaneRoute::Unavailable {
@@ -28247,6 +28423,8 @@ theme = \"dark\"
                 pending_cut: false,
                 dir_size_computed: false,
                 is_parent: false,
+                match_line: None,
+                match_column: None,
                 entry_token: None,
             })
             .collect();
@@ -28254,6 +28432,7 @@ theme = \"dark\"
             selection_context: None,
             quick_search: None,
             usage: None,
+            git: None,
             initial_read_count: None,
             source_id: 0,
             rows,
@@ -28296,6 +28475,7 @@ theme = \"dark\"
             selection_context: None,
             quick_search: None,
             usage: None,
+            git: None,
             initial_read_count: None,
             source_id: 0,
             rows: Vec::new(),

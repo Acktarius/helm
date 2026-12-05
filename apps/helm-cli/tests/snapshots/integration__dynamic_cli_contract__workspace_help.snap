@@ -18,6 +18,7 @@ Stdin grammar:
   navigate <JSON-encoded VPathRepr string>
   wait                         # listings and viewer searches
   wait-tree                    # wait for folder-tree loads to settle
+  wait-git-markers <tab> <generation>   # block (30 s max) for a GitMarkersChanged on that tab newer than the generation
   flush-session
   query window <left|right>
   query tree <shared|left|right|tab:ID> [--offset N] [--len N]

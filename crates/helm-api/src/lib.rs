@@ -845,7 +845,12 @@ pub enum Command {
     SetFolderTreeLayout {
         layout: FolderTreeLayout,
     },
+    /// Refresh Git status for worktrees visible when the app regains focus.
+    AppFocused,
     SetGitEnabled {
+        enabled: bool,
+    },
+    SetGitDimIgnored {
         enabled: bool,
     },
     OpenGitChanges {
@@ -1124,9 +1129,9 @@ pub enum Command {
         /// has no invalid values to refuse.
         #[serde(default)]
         fn_bar_hidden: Option<bool>,
-        /// Command dock options are flat on the wire and share one allocation in Rust.
+        /// These options are flat on the wire and share one allocation in Rust.
         #[serde(flatten)]
-        dock: Box<CmdlineSettingsUpdate>,
+        dock: Box<SettingsUpdateExtras>,
         /// `[ui.column_widths]` — the listing's Ext/Size/Modified widths in
         /// CSS pixels, written when the user finishes dragging a column edge.
         /// Each width outside core's bounds earns a typed range refusal
@@ -2558,6 +2563,8 @@ pub enum QueryResult {
     GitSettings {
         installed: bool,
         enabled: bool,
+        #[serde(default)]
+        dim_ignored: bool,
     },
     GitChanges(GitChangesPage),
     SvnSettings {
@@ -3707,6 +3714,9 @@ pub struct FindCoverage {
     /// `exclude_files`, or hidden under `hidden: exclude`.
     #[serde(default)]
     pub excluded_files: u64,
+    /// Entries excluded by Git ignore rules, including pruned directories.
+    #[serde(default)]
+    pub skipped_git_ignored: u64,
     /// Entries every other criterion kept but that could not be judged
     /// because the provider reported no metadata the search needs (no
     /// modified time under a date criterion): skipped — neither hits nor
@@ -3815,6 +3825,8 @@ pub const FIND_SKIPPED_RETAINED_MAX: usize = 10_000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum FindSkipReason {
+    /// Git ignore rules could not be checked for a directory.
+    GitIgnoreUnavailable,
     /// Every other criterion kept it, but a date criterion cannot judge an
     /// entry without a modified time ([`FindCoverage::skipped_unknown_metadata`]).
     UnknownMetadata,
@@ -3920,6 +3932,9 @@ pub struct FindRootStatus {
     /// Why the walk was used or the index search has partial coverage.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallback_reason: Option<FindIndexFallbackReason>,
+    /// Whether the requested Git ignore criterion could be applied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_ignore: Option<FindGitIgnoreCoverage>,
     /// Why searching the root failed, or why an index query stopped partway.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<ApiError>,
@@ -3927,6 +3942,20 @@ pub struct FindRootStatus {
     /// is searched instead.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duplicate_of: Option<u32>,
+}
+
+/// How the Git ignore criterion applied to a submitted Find root.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FindGitIgnoreCoverage {
+    /// Git ignore rules applied.
+    Applied,
+    /// This local folder is outside a Git worktree.
+    OutsideWorktree,
+    /// This provider has no local worktree path.
+    NonLocal,
+    /// Git could not evaluate ignore rules for some or all of this root.
+    Unavailable,
 }
 
 /// State of one submitted root ([`FindRootStatus`]).
@@ -4247,6 +4276,10 @@ pub struct FindQueryRoot {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum FindCriteriaProblem {
+    /// Git integration is disabled in Helm's settings.
+    GitDisabled,
+    /// Helm cannot find an installed Git executable.
+    GitNotInstalled,
     /// The value is malformed (bad date, empty pattern, path separator in a
     /// basename pattern, remote identity that does not match the path, …).
     InvalidValue,
@@ -4296,6 +4329,9 @@ pub enum FindCriteriaProblem {
 /// from an older core reads as today's defaults.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FindQueryInfo {
+    /// Whether Find skipped entries ignored by Git in local worktrees.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skip_git_ignored: bool,
     /// Walk root as a display path.
     pub root: FindQueryText,
     /// Name pattern as typed (`;`-separated alternatives, or regexes).
@@ -4455,6 +4491,11 @@ pub struct FindResultHit {
     pub is_hidden: bool,
     #[serde(default)]
     pub mtime: Option<i64>,
+    /// One-based line and scalar column of the first positive content match.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub match_line: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub match_column: Option<u64>,
 }
 
 /// The find session's result cursor ([`FindResultsPage::cursor`]): held by
@@ -4629,6 +4670,9 @@ pub const SAVED_SEARCH_NAME_MAX_BYTES: usize = 120;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FindCriteriaDraft {
+    /// Whether to skip entries ignored by Git in local worktrees.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skip_git_ignored: bool,
     /// Where to search.
     pub scope: FindScope,
     /// `custom` folders (path + remote identity; never a credential).
@@ -5211,6 +5255,8 @@ pub enum Event {
     /// no paths, sizes, or progress figures. Consumers recover by re-querying
     /// the visible [`Query::ListWindow`] windows (ADR-0004).
     SpaceUsageChanged { generation: u64 },
+    /// Git decoration changed. Re-query this tab's listing window.
+    GitMarkersChanged { tab: TabId, generation: u64 },
 }
 
 /// One row in a directory listing window.
@@ -5240,6 +5286,11 @@ pub struct Row {
     pub is_hidden: bool,
     /// Unix epoch seconds; `None` when the provider has no mtime.
     pub mtime: Option<i64>,
+    /// One-based line and scalar column for a positive Find content hit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub match_line: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub match_column: Option<u64>,
     /// Whether this entry is in the owning tab's selection set.
     ///
     /// The listing engine (`helm_core::listing::ListingTable`) always emits
@@ -5403,6 +5454,55 @@ pub struct UsageWindow {
     pub rows: Vec<Option<UsageEntry>>,
 }
 
+/// Git data for an ordinary directory window.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GitWindow {
+    pub state: GitScanState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detached_commit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ahead_behind: Option<GitAheadBehind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Aligned with [`WindowResult::rows`]. Pending scans and synthetic parent
+    /// rows have no markers.
+    pub markers: Vec<Option<GitMarker>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GitScanState {
+    Pending,
+    Current,
+    Refreshing,
+    Stale,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GitAheadBehind {
+    pub ahead: u64,
+    pub behind: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GitMarker {
+    Change {
+        /// Git porcelain index state.
+        index: char,
+        /// Git porcelain worktree state.
+        worktree: char,
+        conflicted: bool,
+    },
+    Folder {
+        changed_descendants: usize,
+    },
+    Ignored,
+}
+
 /// Bounded listing window returned for [`Query::ListWindow`].
 ///
 /// `rows.len()` MUST NOT exceed the requested `len` (enforced by core).
@@ -5418,6 +5518,9 @@ pub struct WindowResult {
     /// folder. Absent when no scan covers the folder or on find results.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Box<UsageWindow>>,
+    /// Git decoration for a local worktree when Git integration is enabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git: Option<Box<GitWindow>>,
     /// Identity of the listing or find session, unique within this core process.
     /// Pair with generation when acting on rendered rows. Zero means a legacy
     /// or bare-table window and cannot authorize a file export.
@@ -7182,6 +7285,26 @@ pub struct EditorRuleSnapshot {
     pub editor: String,
 }
 
+/// Boxed fields of `UpdateSettings`, flattened into the command on the wire.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SettingsUpdateExtras {
+    #[serde(flatten)]
+    pub cmdline: CmdlineSettingsUpdate,
+    /// Omit to keep the current template, send null to clear it.
+    #[serde(
+        default,
+        deserialize_with = "present_editor_line_args",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub editor_line_args: Option<Option<Vec<String>>>,
+}
+
+fn present_editor_line_args<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<Vec<String>>>, D::Error> {
+    Option::deserialize(deserializer).map(Some)
+}
+
 /// The `[tools]` settings section, on the wire — part of [`SettingsSnapshot`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ToolsSettingsSnapshot {
@@ -7198,6 +7321,9 @@ pub struct ToolsSettingsSnapshot {
     /// Ordered per-extension overrides evaluated before the default `editor`.
     #[serde(default)]
     pub editor_rules: Vec<EditorRuleSnapshot>,
+    /// Argument templates for opening a file at a known line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editor_line_args: Option<Vec<String>>,
     /// Launch the resolved F4 external editor automatically after `file.create`
     /// publishes cleanly (default `false`).
     #[serde(default)]
@@ -8295,6 +8421,7 @@ mod tests {
             selection_context: None,
             quick_search: None,
             usage: None,
+            git: None,
             initial_read_count: None,
             source_id: 0,
             rows: vec![Row {
@@ -8308,6 +8435,8 @@ mod tests {
                 pending_cut: false,
                 dir_size_computed: false,
                 is_parent: false,
+                match_line: None,
+                match_column: None,
                 entry_token: Some("oid:0000000000000001".into()),
             }],
             total: 1,
@@ -8340,6 +8469,7 @@ mod tests {
             selection_context: None,
             quick_search: None,
             usage: None,
+            git: None,
             initial_read_count: None,
             source_id: 0,
             rows: Vec::new(),
@@ -8368,6 +8498,7 @@ mod tests {
                 selection_context: None,
                 quick_search: None,
                 usage: None,
+                git: None,
                 initial_read_count: None,
                 source_id: 0,
                 rows: Vec::new(),
@@ -8399,6 +8530,7 @@ mod tests {
             selection_context: None,
             quick_search: None,
             usage: None,
+            git: None,
             initial_read_count: None,
             source_id: 0,
             rows: Vec::new(),
@@ -8421,6 +8553,7 @@ mod tests {
             selection_context: None,
             quick_search: None,
             usage: None,
+            git: None,
             initial_read_count: None,
             source_id: 0,
             rows: Vec::new(),
@@ -8465,6 +8598,8 @@ mod tests {
             pending_cut: true,
             dir_size_computed: false,
             is_parent: false,
+            match_line: None,
+            match_column: None,
             entry_token: Some("oid:0000000000000001".into()),
         };
         let json = serde_json::to_string(&row).expect("Row should serialize");
@@ -8962,6 +9097,7 @@ mod tests {
     /// A fully populated submitted-query summary for the surface fixtures.
     fn find_query_info_example() -> FindQueryInfo {
         FindQueryInfo {
+            skip_git_ignored: false,
             root: FindQueryText::bounded("/home/me/projects"),
             name: FindQueryText::bounded("*.md"),
             content: Some(FindQueryText {
@@ -9056,6 +9192,7 @@ mod tests {
     #[test]
     fn public_api_surface_round_trips_through_json() {
         let recent_draft = FindCriteriaDraft {
+            skip_git_ignored: false,
             index: None,
             scope: FindScope::Custom,
             roots: vec![FindRoot {
@@ -9838,6 +9975,7 @@ mod tests {
 selection_context: None,
 quick_search: None,
                 usage: None,
+                git: None,
                 initial_read_count: None,
                 source_id: 0,
                 rows: vec![Row {
@@ -9849,6 +9987,8 @@ quick_search: None,
                     mtime: Some(1_700_000_000),
                     selected: true,
                     pending_cut: true, dir_size_computed: false, is_parent: false,
+                    match_line: None,
+                    match_column: None,
                     entry_token: Some("oid:0000000000000001".into()),
                 }],
                 total: 1,
@@ -10212,6 +10352,7 @@ quick_search: Default::default(),
                     terminal: None,
                     editor: "nvim".into(),
                     editor_rules: Vec::new(),
+                    editor_line_args: None,
                     open_created_file_in_editor: false,
                 },
                 viewer: ViewerSettingsSnapshot {
@@ -10324,6 +10465,7 @@ quick_search: Default::default(),
 selection_context: None,
 quick_search: None,
                     usage: None,
+                    git: None,
                     initial_read_count: None,
                     source_id: 0,
                     rows: vec![Row {
@@ -10335,6 +10477,8 @@ quick_search: None,
                         mtime: None,
                         selected: false,
                         pending_cut: false, dir_size_computed: false, is_parent: false,
+                        match_line: None,
+                        match_column: None,
                         entry_token: Some("oid:0000000000000001".into()),
                     }],
                     total: 1,
@@ -10354,11 +10498,13 @@ quick_search: None,
                         state: FindRootState::Complete,
                         source: FindSource::Walk,
                         fallback_reason: None,
+                        git_ignore: None,
                         failure: None,
                         duplicate_of: None,
                     }],
                     excluded_folders: 2,
                     excluded_files: 1,
+                    skipped_git_ignored: 0,
                     skipped_unknown_metadata: 0,
                     skipped_unreadable: 1,
                     skipped_invalid_encoding: 2,
@@ -10389,11 +10535,13 @@ quick_search: None,
                         state: FindRootState::Searching,
                         source: FindSource::Walk,
                         fallback_reason: None,
+                        git_ignore: None,
                         failure: None,
                         duplicate_of: None,
                     }],
                     excluded_folders: 0,
                     excluded_files: 0,
+                    skipped_git_ignored: 0,
                     skipped_unknown_metadata: 3,
                     skipped_unreadable: 0,
                     skipped_invalid_encoding: 0,
@@ -10450,6 +10598,7 @@ quick_search: None,
             query_result_saved_search: QueryResult::SavedSearch(SavedSearchDraft {
                 name: "Rust sources".to_owned(),
                 criteria: FindCriteriaDraft {
+                    skip_git_ignored: false,
                     index: None,
                     scope: FindScope::Custom,
                     roots: vec![FindRoot {
@@ -10687,6 +10836,7 @@ quick_search: None,
 selection_context: None,
 quick_search: None,
                 usage: None,
+                git: None,
                 initial_read_count: None,
                 source_id: 0,
                 rows: Vec::new(),
@@ -10712,6 +10862,8 @@ quick_search: None,
                 mtime: None,
                 selected: false,
                 pending_cut: false, dir_size_computed: false, is_parent: false,
+                match_line: None,
+                match_column: None,
                 entry_token: Some("oid:0000000000000001".into()),
             },
             path: VPathRepr::from("/docs"),
@@ -11506,6 +11658,7 @@ quick_search: None,
                 terminal: None,
                 editor: String::new(),
                 editor_rules: Vec::new(),
+                editor_line_args: None,
                 open_created_file_in_editor: false,
             },
             viewer: ViewerSettingsSnapshot {
@@ -11593,6 +11746,7 @@ quick_search: None,
                 terminal: None,
                 editor: "nvim".into(),
                 editor_rules: Vec::new(),
+                editor_line_args: None,
                 open_created_file_in_editor: false,
             },
             viewer: ViewerSettingsSnapshot {
@@ -11794,6 +11948,7 @@ quick_search: None,
             selection_context: None,
             quick_search: None,
             usage: None,
+            git: None,
             initial_read_count: None,
             source_id: 0,
             rows: vec![],
@@ -11818,6 +11973,7 @@ quick_search: None,
             selection_context: None,
             quick_search: None,
             usage: None,
+            git: None,
             initial_read_count: None,
             source_id: 0,
             rows: vec![],
@@ -11881,6 +12037,97 @@ quick_search: None,
             "criteria refusals need their own error kind"
         );
         assert!(value.pointer("/definitions/FindCriteriaProblem").is_some());
+    }
+
+    #[test]
+    fn find_ignore_and_match_position_wire_contract() {
+        fn additive<T>(legacy: Value, fields: Value)
+        where
+            T: serde::de::DeserializeOwned + serde::Serialize,
+        {
+            let old = serde_json::from_value::<T>(legacy.clone()).expect("legacy payload");
+            let old = serde_json::to_value(old).expect("serialize defaults");
+            let mut extended = legacy;
+            for (key, value) in fields.as_object().expect("additive fields") {
+                assert!(old.get(key).is_none(), "{key} must default to absent");
+                extended[key] = value.clone();
+            }
+            let new = serde_json::from_value::<T>(extended).expect("extended payload");
+            let new = serde_json::to_value(new).expect("serialize additive fields");
+            for (key, value) in fields.as_object().expect("additive fields") {
+                assert_eq!(&new[key], value, "{key}");
+            }
+        }
+
+        additive::<FindCriteriaDraft>(
+            json!({"scope":"current_pane","name":"*.txt","name_mode":"text",
+                   "name_target":"name","name_match_case":false,"content_mode":"contains",
+                   "content_match_case":false,"content_whole_word":false,
+                   "target":"all","hidden":"include"}),
+            json!({"skip_git_ignored":true}),
+        );
+        additive::<FindQueryInfo>(
+            serde_json::to_value(find_query_info_example()).expect("query fixture"),
+            json!({"skip_git_ignored":true}),
+        );
+        for status in ["applied", "outside_worktree", "non_local", "unavailable"] {
+            additive::<FindRootStatus>(json!({"state":"complete"}), json!({"git_ignore":status}));
+        }
+        let legacy: FindCoverage =
+            serde_json::from_value(json!({"complete":true,"roots":[]})).expect("legacy coverage");
+        assert_eq!(legacy.skipped_git_ignored, 0);
+        let coverage = FindCoverage {
+            skipped_git_ignored: 3,
+            ..legacy
+        };
+        let wire = serde_json::to_value(&coverage).expect("serialize coverage");
+        assert_eq!(wire["skipped_git_ignored"], 3);
+        assert_eq!(
+            serde_json::from_value::<FindCoverage>(wire).expect("coverage"),
+            coverage
+        );
+
+        let row = json!({"name":"hit.txt","size":12,"is_dir":false,
+                        "is_symlink":false,"is_hidden":false,"mtime":null,"selected":false});
+        additive::<Row>(row.clone(), json!({"match_line":2,"match_column":5}));
+        let mut hit = row;
+        hit["hit"] = json!(0);
+        hit["path"] = json!("/hit.txt");
+        additive::<FindResultHit>(hit, json!({"match_line":2,"match_column":5}));
+        additive::<ToolsSettingsSnapshot>(
+            json!({"editor":"code"}),
+            json!({"editor_line_args":["--goto","{path}:{line}:{column}"]}),
+        );
+        for value in [Value::Null, json!(["--goto", "{path}:{line}"])] {
+            let command: Command = serde_json::from_value(json!({"UpdateSettings":{
+                "editor_line_args":value
+            }}))
+            .expect("settings update");
+            let wire = serde_json::to_value(command).expect("serialize update");
+            assert_eq!(wire["UpdateSettings"].get("editor_line_args"), Some(&value));
+        }
+        let legacy: Command =
+            serde_json::from_value(json!({"UpdateSettings":{}})).expect("legacy settings update");
+        let wire = serde_json::to_value(legacy).expect("serialize legacy update");
+        assert!(wire["UpdateSettings"].get("editor_line_args").is_none());
+        for (wire, problem) in [
+            ("git_disabled", FindCriteriaProblem::GitDisabled),
+            ("git_not_installed", FindCriteriaProblem::GitNotInstalled),
+        ] {
+            let serialized = serde_json::to_value(&problem).expect("serialize criteria problem");
+            assert_eq!(serialized["kind"], wire);
+            assert_eq!(
+                serde_json::from_value::<FindCriteriaProblem>(serialized).expect("problem"),
+                problem
+            );
+        }
+        let reason = FindSkipReason::GitIgnoreUnavailable;
+        let wire = serde_json::to_value(reason).expect("serialize skip reason");
+        assert_eq!(wire, "git_ignore_unavailable");
+        assert_eq!(
+            serde_json::from_value::<FindSkipReason>(wire).expect("reason"),
+            reason
+        );
     }
 
     #[test]
@@ -11982,6 +12229,7 @@ quick_search: None,
             selection_context: None,
             quick_search: None,
             usage: Some(Box::new(usage)),
+            git: None,
             initial_read_count: None,
             source_id: 1,
             rows: vec![],

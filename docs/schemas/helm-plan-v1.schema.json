@@ -14,7 +14,12 @@
       "pattern": "^[0-9a-f]{64}$",
       "description": "BLAKE3 hex digest of the unsigned 64-bit little-endian length of managed.toml, then the bytes of managed.toml and managed.local.toml in order. A missing file contributes zero bytes."
     },
-    "folders": { "type": "array", "items": { "$ref": "#/$defs/folder" } }
+    "folders": { "type": "array", "items": { "$ref": "#/$defs/folder" } },
+    "integrity": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "BLAKE3 hex digest of the UTF-8 compact JSON plan without this field, with object keys sorted lexicographically at every level. Plans saved before apply support may omit it and must be regenerated to apply. The digest detects edits and does not authenticate the author."
+    }
   },
   "additionalProperties": false,
   "$defs": {

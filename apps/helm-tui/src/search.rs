@@ -180,6 +180,7 @@ pub(crate) fn folder_retry_criteria(query: &FindQueryInfo) -> Option<FindCriteri
         return None;
     }
     Some(FindCriteriaDraft {
+        skip_git_ignored: query.skip_git_ignored,
         scope: FindScope::Custom,
         roots: query
             .roots
@@ -362,7 +363,14 @@ pub(crate) fn project_search(
         .into_iter()
         .flat_map(|result| result.page.hits.iter())
         .take(usize::from(height))
-        .map(|hit| display_columns(&hit.path, u64::from(width)))
+        .map(|hit| {
+            let label = match (hit.match_line, hit.match_column) {
+                (Some(line), Some(column)) => format!("{line}:{column}  {}", hit.path),
+                (Some(line), None) => format!("{line}  {}", hit.path),
+                _ => return display_columns(&hit.path, u64::from(width)),
+            };
+            display_columns(&label, u64::from(width))
+        })
         .collect::<Vec<_>>();
     rows.truncate(usize::from(height));
 
@@ -447,7 +455,13 @@ fn fresh_status(result: &SearchView) -> String {
     };
     let mut parts = vec![state];
     let coverage = &status.coverage;
-    for root in &coverage.roots {
+    if coverage.skipped_git_ignored > 0 {
+        parts.push(format!("Git-ignored: {}", coverage.skipped_git_ignored));
+    }
+    for (index, root) in coverage.roots.iter().enumerate() {
+        if let Some(note) = git_ignore_root_note(root.git_ignore) {
+            parts.push(format!("Folder {}: {note}", index + 1));
+        }
         match &root.source {
             FindSource::Index {
                 backend,
@@ -492,6 +506,18 @@ fn fresh_status(result: &SearchView) -> String {
         )
     } else {
         state
+    }
+}
+
+pub(crate) fn git_ignore_root_note(
+    status: Option<helm_api::FindGitIgnoreCoverage>,
+) -> Option<&'static str> {
+    use helm_api::FindGitIgnoreCoverage::*;
+    match status? {
+        Applied => None,
+        OutsideWorktree => Some("outside a Git worktree"),
+        NonLocal => Some("non-local folder"),
+        Unavailable => Some("Git ignore rules unavailable"),
     }
 }
 
@@ -651,6 +677,8 @@ mod tests {
             is_symlink: false,
             is_hidden: false,
             mtime: None,
+            match_line: None,
+            match_column: None,
         }
     }
 

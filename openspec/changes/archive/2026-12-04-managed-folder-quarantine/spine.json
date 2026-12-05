@@ -1,0 +1,33 @@
+{
+  "change": "managed-folder-quarantine",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "Apply a reviewed cleanup plan and undo its quarantine jobs",
+      "library": "crates/helm-core/src/managed/quarantine.rs",
+      "runtimeOwner": "helm-cli managed apply submits a reviewed rename job to helm-ops; helm-cli undo opens the same durable queue",
+      "writes": "Same-volume quarantine folder, receipt and durable queue entries",
+      "reads": "Saved plan, current configuration, folder identity and live safety observations",
+      "uiConsumer": "helm-cli --json and the human-readable apply and undo reports",
+      "evidence": "apps/helm-cli/tests/managed_apply.rs and e2e.json"
+    },
+    {
+      "capability": "Restore a folder from its receipt, or preview and purge eligible quarantine entries",
+      "library": "crates/helm-core/src/managed/quarantine_actions.rs and quarantine_purge.rs",
+      "runtimeOwner": "helm-cli managed restore and helm-cli managed purge",
+      "writes": "Restored folder, permanent removal of a verified quarantine entry, or removal to the OS trash; receipt cleanup",
+      "reads": "Configured root and quarantine retention, completed receipt, current folder identity and route",
+      "uiConsumer": "helm-cli --json and the human-readable restore and purge reports",
+      "evidence": "apps/helm-cli/tests/managed_apply.rs, crates/helm-core/src/managed/quarantine_purge_tests.rs and e2e.json"
+    },
+    {
+      "capability": "Reconcile interrupted apply jobs by folder identity",
+      "library": "crates/helm-core/src/managed/quarantine_recovery.rs",
+      "runtimeOwner": "helm-cli managed recover and startup of managed apply, restore and confirmed purge",
+      "writes": "Restored original folder or published quarantine receipt, with verified pending receipt cleanup",
+      "reads": "Synced pending receipt, configured root, and identities at the original, staging and quarantine paths",
+      "uiConsumer": "Read-only managed report, recover and the mutating managed command reports",
+      "evidence": "apps/helm-cli/tests/managed_apply.rs recovery restart and ambiguity cases"
+    }
+  ]
+}

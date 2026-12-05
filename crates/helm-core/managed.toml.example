@@ -22,6 +22,9 @@ max_retain_days = 90
 # [[root]]
 # id = "scratch"
 # mode = "allocate"
+# Days before a quarantined folder can be purged. Omit to disable purge.
+# Zero lets an explicit purge act immediately.
+# quarantine_days = 7
 
 # Built-in lifetimes in days are tmp=1, scratch=7, worktree=14, evidence=30.
 # Cache has no age-based expiry. Add a type or override one of those defaults.

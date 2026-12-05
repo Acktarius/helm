@@ -20,6 +20,10 @@ impl crate::SettingsStore {
                 Workspace::validate_git_enabled(enabled)?;
                 after.vcs.git = enabled;
             }
+            Command::SetGitDimIgnored { enabled } => {
+                Workspace::validate_git_dim_ignored(after.vcs.git)?;
+                after.vcs.git_dim_ignored = enabled;
+            }
             Command::SetSvnEnabled { enabled } => {
                 Workspace::validate_svn_enabled(enabled)?;
                 after.vcs.svn = enabled;
@@ -101,13 +105,13 @@ pub(super) fn merge(settings: &mut Settings, command: Command) -> Result<()> {
     if let Some(fn_bar_hidden) = fn_bar_hidden {
         settings.ui.fn_bar_hidden = fn_bar_hidden;
     }
-    if let Some(visible) = dock.command_dock {
+    if let Some(visible) = dock.cmdline.command_dock {
         settings.ui.command_dock = visible;
     }
-    if let Some(shell) = dock.shell {
+    if let Some(shell) = dock.cmdline.shell {
         settings.tools.shell = crate::settings::normalize_program_setting(Some(shell));
     }
-    if let Some(terminal) = dock.terminal {
+    if let Some(terminal) = dock.cmdline.terminal {
         settings.tools.terminal = crate::settings::normalize_program_setting(Some(terminal));
     }
     if let Some(preset) = preset {
@@ -123,6 +127,10 @@ pub(super) fn merge(settings: &mut Settings, command: Command) -> Result<()> {
     if let Some(rules) = editor_rules {
         settings.tools.editor_rules =
             crate::settings::validate_editor_rules(&rules).map_err(CoreError::from)?;
+    }
+    if let Some(args) = dock.editor_line_args {
+        crate::settings::validate_editor_line_args(args.as_deref()).map_err(CoreError::from)?;
+        settings.tools.editor_line_args = args;
     }
     if let Some(open_created) = open_created_file_in_editor {
         settings.tools.open_created_file_in_editor = open_created;

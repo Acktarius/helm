@@ -6,16 +6,36 @@ use std::sync::Arc;
 use helm_vfs::{VPath, VfsProvider};
 
 use helm_api::{GitChangeRow, GitChangesPage, QueryResult};
-use helm_vcs::{Page, Scans};
+use helm_vcs::Page;
 
-use super::{history::HistoryMode, Workspace};
-use crate::{command::PaneSide, CoreError, Result};
+use super::git_markers::GitMarkers;
+use super::{history::HistoryMode, TaggedEvent, Workspace};
+use crate::{command::PaneSide, settings::VcsSettings, CoreError, Result};
 
-#[derive(Default)]
 pub(super) struct GitChanges {
-    scans: Scans,
+    pub(super) markers: GitMarkers,
+    pub(super) enabled: bool,
     view: Option<View>,
     generation: u64,
+}
+
+impl GitChanges {
+    pub(super) fn new(events: mpsc::Sender<TaggedEvent>, enabled: bool) -> Self {
+        Self {
+            markers: GitMarkers::new(events),
+            enabled,
+            view: None,
+            generation: 0,
+        }
+    }
+
+    pub(super) fn set_enabled(&mut self, enabled: bool) {
+        if self.enabled && !enabled {
+            self.view = None;
+            self.markers.clear();
+        }
+        self.enabled = enabled;
+    }
 }
 
 struct View {
@@ -24,6 +44,7 @@ struct View {
     mount: VPath,
     provider: Arc<dyn VfsProvider + Send + Sync>,
     root: Root,
+    displayed_scan: u64,
 }
 
 enum Root {
@@ -107,21 +128,34 @@ fn refused(reason: impl Into<String>) -> CoreError {
 }
 
 impl Workspace {
-    fn git_enabled(&mut self) -> bool {
-        let enabled = self
+    pub(crate) fn app_focused(&self) {
+        let tabs = [PaneSide::Left, PaneSide::Right]
+            .map(|side| self.column(side).active().file().ok().map(|file| file.id()));
+        self.git_changes
+            .markers
+            .rescan_tabs(tabs.into_iter().flatten());
+    }
+
+    pub(super) fn git_enabled(&mut self) -> bool {
+        self.refresh_git_settings().git
+    }
+
+    fn refresh_git_settings(&mut self) -> VcsSettings {
+        let vcs = self
             .settings_store()
             .and_then(|store| store.load().ok())
-            .is_some_and(|settings| settings.vcs.git);
-        if !enabled && self.git_changes.view.take().is_some() {
-            self.git_changes.scans = Scans::default();
-        }
-        enabled
+            .map(|settings| settings.vcs)
+            .unwrap_or_default();
+        self.git_changes.set_enabled(vcs.git);
+        vcs
     }
 
     pub(crate) fn git_settings(&mut self) -> QueryResult {
+        let vcs = self.refresh_git_settings();
         QueryResult::GitSettings {
-            enabled: self.git_enabled(),
             installed: helm_vcs::installed(),
+            enabled: vcs.git,
+            dim_ignored: vcs.git_dim_ignored,
         }
     }
 
@@ -136,8 +170,29 @@ impl Workspace {
             settings.vcs.git = enabled;
             store.save(&settings)?;
         }
-        if !enabled {
-            self.git_enabled();
+        self.git_changes.set_enabled(enabled);
+        Ok(())
+    }
+
+    pub(crate) fn set_git_dim_ignored(&self, enabled: bool) -> Result<()> {
+        let _guard =
+            self.favorite_health.settings_gate.try_lock().map_err(|_| {
+                CoreError::SettingsIo("another settings update is in progress".into())
+            })?;
+        let store = crate::dispatch::settings_store(self)?;
+        let mut settings = store.load()?;
+        Self::validate_git_dim_ignored(settings.vcs.git)?;
+        settings.vcs.git_dim_ignored = enabled;
+        store.save(&settings)?;
+        Ok(())
+    }
+
+    pub(super) fn validate_git_dim_ignored(git_enabled: bool) -> Result<()> {
+        if !git_enabled {
+            return Err(CoreError::InvalidArguments {
+                id: "vcs.git_dim_ignored".into(),
+                message: "Needs Git integration. Turn it on and try again.".into(),
+            });
         }
         Ok(())
     }
@@ -187,6 +242,7 @@ impl Workspace {
             mount,
             provider,
             root,
+            displayed_scan: 0,
         });
         Ok(())
     }
@@ -202,7 +258,9 @@ impl Workspace {
             .ok_or_else(|| refused("Open Git Changes first"))?;
         if let Root::Ready(root) = &view.root {
             self.git_changes.generation += 1;
-            self.git_changes.scans.request(&root.canonical_root, true);
+            self.git_changes
+                .markers
+                .request_rescan(&root.canonical_root);
             Ok(())
         } else if matches!(view.root, Root::Finding(_)) {
             Ok(())
@@ -220,10 +278,7 @@ impl Workspace {
         };
         if let Root::Finding(discovery) = &view.root {
             match discovery.receive.try_recv() {
-                Ok(Ok(root)) => {
-                    self.git_changes.scans.request(&root.canonical_root, false);
-                    view.root = Root::Ready(root);
-                }
+                Ok(Ok(root)) => view.root = Root::Ready(root),
                 Ok(Err(error)) => view.root = Root::Unavailable(error.to_string()),
                 Err(mpsc::TryRecvError::Disconnected) => {
                     view.root = Root::Unavailable("Git discovery stopped".into());
@@ -234,12 +289,11 @@ impl Workspace {
         match &view.root {
             Root::Finding(_) => GitChangesPage::Pending,
             Root::Unavailable(error) => GitChangesPage::Unavailable(error.clone()),
-            Root::Ready(root) => {
-                match self
-                    .git_changes
-                    .scans
-                    .page(&root.canonical_root, offset, limit.min(250))
-                {
+            Root::Ready(root) => self.git_changes.markers.with_scans(|scans| {
+                // Browsing ordinary tabs can evict a worktree from the shared cache.
+                scans.request(&root.canonical_root, false);
+                let scan = scans.successful_generation(&root.canonical_root);
+                match scans.page(&root.canonical_root, offset, limit.min(250)) {
                     Page::Pending => GitChangesPage::Pending,
                     Page::Unavailable(error) => GitChangesPage::Unavailable(error.to_owned()),
                     Page::Ready {
@@ -248,33 +302,41 @@ impl Workspace {
                         rows,
                         refreshing,
                         error,
-                    } => GitChangesPage::Ready {
-                        branch: branch.map(str::to_owned),
-                        generation: if refreshing {
-                            0
-                        } else {
-                            self.git_changes.generation
-                        },
-                        refreshing,
-                        error: error.map(str::to_owned),
-                        total,
-                        rows: rows
-                            .iter()
-                            .map(|row| GitChangeRow {
-                                path: row.path.to_string_lossy().into_owned(),
-                                original: row
-                                    .original
-                                    .as_ref()
-                                    .map(|path| path.to_string_lossy().into_owned()),
-                                staged: char::from(row.markers[0]),
-                                unstaged: char::from(row.markers[1]),
-                                conflict: row.conflict,
-                                can_jump: row.can_jump,
-                            })
-                            .collect(),
-                    },
+                    } => {
+                        if !refreshing && view.displayed_scan != scan {
+                            if view.displayed_scan != 0 {
+                                self.git_changes.generation += 1;
+                            }
+                            view.displayed_scan = scan;
+                        }
+                        GitChangesPage::Ready {
+                            branch: branch.map(str::to_owned),
+                            generation: if refreshing {
+                                0
+                            } else {
+                                self.git_changes.generation
+                            },
+                            refreshing,
+                            error: error.map(str::to_owned),
+                            total,
+                            rows: rows
+                                .iter()
+                                .map(|row| GitChangeRow {
+                                    path: row.path.to_string_lossy().into_owned(),
+                                    original: row
+                                        .original
+                                        .as_ref()
+                                        .map(|path| path.to_string_lossy().into_owned()),
+                                    staged: char::from(row.markers[0]),
+                                    unstaged: char::from(row.markers[1]),
+                                    conflict: row.conflict,
+                                    can_jump: row.can_jump,
+                                })
+                                .collect(),
+                        }
+                    }
                 }
-            }
+            }),
         }
     }
 
@@ -291,6 +353,7 @@ impl Workspace {
             mount,
             provider,
             root: Root::Ready(root),
+            displayed_scan,
         }) = self.git_changes.view.as_ref()
         else {
             return Err(refused("Git changes are unavailable"));
@@ -299,23 +362,30 @@ impl Workspace {
         if self.column(side).active().file()?.id() != *origin {
             return Err(refused("The original pane tab is no longer active"));
         }
-        let Page::Ready {
-            rows,
-            refreshing: false,
-            ..
-        } = self.git_changes.scans.page(&root.canonical_root, index, 1)
-        else {
-            return Err(refused("Git changes are unavailable"));
-        };
-        let row = rows
-            .first()
-            .ok_or_else(|| refused("Git change is out of range"))?;
-        if !row.can_jump {
-            return Err(refused(
-                "Git did not provide a native filename for this change",
-            ));
-        }
-        let path = root.visible_path(&row.path);
+        let path = self.git_changes.markers.with_scans(|scans| {
+            if *displayed_scan == 0
+                || *displayed_scan != scans.successful_generation(&root.canonical_root)
+            {
+                return Err(refused("Git changes have been refreshed"));
+            }
+            let Page::Ready {
+                rows,
+                refreshing: false,
+                ..
+            } = scans.page(&root.canonical_root, index, 1)
+            else {
+                return Err(refused("Git changes are unavailable"));
+            };
+            let row = rows
+                .first()
+                .ok_or_else(|| refused("Git change is out of range"))?;
+            if !row.can_jump {
+                return Err(refused(
+                    "Git did not provide a native filename for this change",
+                ));
+            }
+            Ok(root.visible_path(&row.path))
+        })?;
         let Some(parent) = path.parent() else {
             return Err(refused("The changed path has no parent"));
         };

@@ -56,6 +56,7 @@ export function onCmdlineRunUpdated(callback: (run: number, generation: number) 
 }
 
 export function affectedTab(event: CoreEvent): number | null {
+  if ("GitMarkersChanged" in event) return event.GitMarkersChanged.tab;
   if ("ListingUpdated" in event) return event.ListingUpdated.tab;
   if ("ListingInvalidated" in event) return event.ListingInvalidated.tab;
   return null;
@@ -151,6 +152,10 @@ export function routeCoreEvent(event: CoreEvent, handlers: CoreEventHandlers): v
     return;
   }
   if ("DiffChanged" in event || "SyncChanged" in event) return;
+  if ("GitMarkersChanged" in event) {
+    handlers.onListing(event.GitMarkersChanged.tab);
+    return;
+  }
   if ("SpaceUsageChanged" in event) {
     handlers.onSpaceUsage?.(event.SpaceUsageChanged.generation);
     return;
@@ -176,7 +181,8 @@ export function onFolderTreeChanged(callback: NonNullable<CoreEventHandlers["onF
 }
 
 /**
- * Call `onInvalidated` with the tab id of every listing event that arrives.
+ * Report the affected tab for listing and Git marker invalidations.
+ * Callers can give Git its own handler when only the window needs a refresh.
  *
  * Deliberately hands over only the tab id: a caller that received the whole
  * event might start reading `total` from it and rendering that, which is
@@ -185,10 +191,13 @@ export function onFolderTreeChanged(callback: NonNullable<CoreEventHandlers["onF
  */
 export async function onListingInvalidated(
   onInvalidated: (tab: number) => void,
+  onGitInvalidated: (tab: number) => void = onInvalidated,
 ): Promise<UnlistenFn> {
   return listen<CoreEvent>(CHANNEL, (message) => {
     const tab = affectedTab(message.payload);
-    if (tab !== null) onInvalidated(tab);
+    if (tab === null) return;
+    if ("GitMarkersChanged" in message.payload) onGitInvalidated(tab);
+    else onInvalidated(tab);
   });
 }
 

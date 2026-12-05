@@ -23,3 +23,7 @@ Searching a source tree with Find wades through `target/`, `node_modules/` and o
 - `helm-api` additive criterion, hit fields and coverage reason (snapshot update).
 - Find dialogs in desktop and TUI, `helm-cli find --skip-ignored`.
 - Settings example and docs.
+
+## Decision record
+
+This change is recorded as ADR-0171 (`docs/adr/0171-find-git-ignore-and-line-jump.md`).

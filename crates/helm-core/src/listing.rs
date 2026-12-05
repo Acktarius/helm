@@ -909,6 +909,7 @@ impl ListingTable {
                 selection_context: None,
                 quick_search: None,
                 usage: None,
+                git: None,
                 initial_read_count: None,
                 source_id: 0,
                 rows: Vec::new(),
@@ -941,6 +942,7 @@ impl ListingTable {
             selection_context: None,
             quick_search: None,
             usage: None,
+            git: None,
             initial_read_count: None,
             source_id: 0,
             rows,
@@ -1713,6 +1715,8 @@ impl ListingTable {
             // The object token needs the insert stamp, which this row-building
             // helper is not handed; the session decorates it while it holds
             // the table lock (`ListingSession::query_window_with_ids`).
+            match_line: None,
+            match_column: None,
             entry_token: None,
         })
     }
@@ -3079,6 +3083,8 @@ mod tests {
             pending_cut: false,
             dir_size_computed: false,
             is_parent: false,
+            match_line: None,
+            match_column: None,
             entry_token: None,
         }]);
         let id = table.id_at(0).expect("one row");
@@ -3156,6 +3162,8 @@ mod tests {
                 pending_cut: false,
                 dir_size_computed: false,
                 is_parent: false,
+                match_line: None,
+                match_column: None,
                 entry_token: None,
             },
             Row {
@@ -3169,6 +3177,8 @@ mod tests {
                 pending_cut: false,
                 dir_size_computed: false,
                 is_parent: false,
+                match_line: None,
+                match_column: None,
                 entry_token: None,
             },
         ]);
@@ -3551,6 +3561,8 @@ mod tests {
                 pending_cut: false,
                 dir_size_computed: false,
                 is_parent: false,
+                match_line: None,
+                match_column: None,
                 entry_token: None,
             },
             Row {
@@ -3564,6 +3576,8 @@ mod tests {
                 pending_cut: false,
                 dir_size_computed: false,
                 is_parent: false,
+                match_line: None,
+                match_column: None,
                 entry_token: None,
             },
         ];
@@ -3591,6 +3605,8 @@ mod tests {
             pending_cut: false,
             dir_size_computed: false,
             is_parent: false,
+            match_line: None,
+            match_column: None,
             entry_token: None,
         }];
         let mut flagged_table = ListingTable::from_rows(flagged);
@@ -4559,6 +4575,8 @@ mod tests {
                     pending_cut: false,
                     dir_size_computed: false,
                     is_parent: false,
+                    match_line: None,
+                    match_column: None,
                     entry_token: None,
                 })
         }
@@ -4777,10 +4795,14 @@ mod tests {
                 let table = ListingTable::from_rows(vec![
                     Row { name: a.clone(), size: 0, is_dir: false, is_symlink: false,
                           is_hidden: false, mtime: None, selected: false,
+                              match_line: None,
+                              match_column: None,
                               entry_token: None,
                           pending_cut: false, dir_size_computed: false, is_parent: false, },
                     Row { name: b.clone(), size: 0, is_dir: false, is_symlink: false,
                           is_hidden: false, mtime: None, selected: false,
+                              match_line: None,
+                              match_column: None,
                               entry_token: None,
                           pending_cut: false, dir_size_computed: false, is_parent: false, },
                 ]);
@@ -4822,6 +4844,8 @@ mod tests {
                         mtime: Some((i % 4) as i64),
                         selected: false,
                         pending_cut: false, dir_size_computed: false, is_parent: false,
+                        match_line: None,
+                        match_column: None,
                         entry_token: None,
                     })
                     .collect();
@@ -5079,6 +5103,8 @@ mod tests {
                     pending_cut: false,
                     dir_size_computed: false,
                     is_parent: false,
+                    match_line: None,
+                    match_column: None,
                     entry_token: None,
                 })
         }
@@ -5293,6 +5319,8 @@ mod tests {
                         pending_cut: false,
                         dir_size_computed: false,
                         is_parent: false,
+                        match_line: None,
+                        match_column: None,
                         entry_token: None,
                     }
                 })
@@ -5375,6 +5403,8 @@ mod tests {
                         pending_cut: false,
                         dir_size_computed: false,
                         is_parent: false,
+                        match_line: None,
+                        match_column: None,
                         entry_token: None,
                     }));
                 }
@@ -5441,6 +5471,8 @@ mod tests {
                     pending_cut: false,
                     dir_size_computed: false,
                     is_parent: false,
+                    match_line: None,
+                    match_column: None,
                     entry_token: None,
                 })
         }
@@ -5746,6 +5778,8 @@ mod tests {
                 pending_cut: false,
                 dir_size_computed: false,
                 is_parent: false,
+                match_line: None,
+                match_column: None,
                 entry_token: None,
             },
             Row {
@@ -5759,6 +5793,8 @@ mod tests {
                 pending_cut: false,
                 dir_size_computed: false,
                 is_parent: false,
+                match_line: None,
+                match_column: None,
                 entry_token: None,
             },
             Row {
@@ -5772,6 +5808,8 @@ mod tests {
                 pending_cut: false,
                 dir_size_computed: false,
                 is_parent: false,
+                match_line: None,
+                match_column: None,
                 entry_token: None,
             },
         ];
@@ -5818,6 +5856,8 @@ mod tests {
                 pending_cut: false,
                 dir_size_computed: false,
                 is_parent: false,
+                match_line: None,
+                match_column: None,
                 entry_token: None,
             })
             .collect();
@@ -5957,6 +5997,8 @@ mod tests {
                 pending_cut: false,
                 dir_size_computed: false,
                 is_parent: false,
+                match_line: None,
+                match_column: None,
                 entry_token: None,
             })
         }

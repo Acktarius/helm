@@ -519,6 +519,8 @@ pub struct ToolsSettings {
     pub editor: String,
     /// Ordered per-extension overrides evaluated before `editor`.
     pub editor_rules: Vec<EditorRule>,
+    /// Optional arguments for opening a file at a known line.
+    pub editor_line_args: Option<Vec<String>>,
     /// Launch the resolved F4 external editor automatically after `file.create`
     /// publishes cleanly; default `false`.
     pub open_created_file_in_editor: bool,
@@ -823,6 +825,8 @@ pub struct Settings {
 #[serde(default, deny_unknown_fields)]
 pub struct VcsSettings {
     pub git: bool,
+    #[serde(default)]
+    pub git_dim_ignored: bool,
     pub svn: bool,
 }
 
@@ -896,6 +900,7 @@ impl SettingsStore {
     /// then rename it over. A crash mid-save leaves the old complete file
     /// or the new one, never a partial.
     pub fn save(&self, settings: &Settings) -> Result<(), SettingsError> {
+        validate_editor_line_args(settings.tools.editor_line_args.as_deref())?;
         validate_suggestion_exclusions(&settings.navigation.suggestion_exclusions)?;
         validate_pane_split_percent(i64::from(settings.ui.pane_split_percent))?;
         validate_selection_opacity(i64::from(settings.ui.selection_opacity))?;
@@ -943,6 +948,7 @@ impl SettingsStore {
                 shell: settings.tools.shell.as_deref().unwrap_or_default(),
                 terminal: settings.tools.terminal.as_deref().unwrap_or_default(),
                 editor_rules: &settings.tools.editor_rules,
+                editor_line_args: settings.tools.editor_line_args.as_deref(),
                 open_created_file_in_editor: settings.tools.open_created_file_in_editor,
             },
             viewer: RawViewerSettingsOut {
@@ -1098,6 +1104,7 @@ struct RawToolsSettings {
     editor: Option<String>,
     #[serde(default)]
     editor_rules: Vec<RawEditorRule>,
+    editor_line_args: Option<Vec<String>>,
     #[serde(default)]
     open_created_file_in_editor: Option<bool>,
 }
@@ -1214,6 +1221,8 @@ struct RawToolsSettingsOut<'a> {
     terminal: &'a str,
     editor: &'a str,
     open_created_file_in_editor: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    editor_line_args: Option<&'a [String]>,
     #[serde(skip_serializing_if = "slice_is_empty")]
     editor_rules: &'a [EditorRule],
 }
@@ -1439,6 +1448,11 @@ fn parse_settings_toml(path: &Path, source: &str) -> Result<Settings, SettingsEr
                     })
                     .collect::<Vec<_>>(),
             )?,
+            editor_line_args: {
+                let args = doc.tools.editor_line_args;
+                validate_editor_line_args(args.as_deref())?;
+                args
+            },
             open_created_file_in_editor: doc.tools.open_created_file_in_editor.unwrap_or(false),
         },
         viewer: ViewerSettings {
@@ -1496,6 +1510,35 @@ pub(crate) fn validate_editor_setting(editor: &str) -> Result<(), SettingsError>
             value: editor.to_owned(),
             expected: err.to_string(),
         })
+}
+
+pub(crate) fn validate_editor_line_args(args: Option<&[String]>) -> Result<(), SettingsError> {
+    if args.is_some_and(|args| {
+        args.is_empty()
+            || args
+                .iter()
+                .any(|arg| arg.is_empty() || arg.chars().any(char::is_control))
+    }) {
+        return Err(SettingsError::InvalidChoice {
+            key: "tools.editor_line_args".into(),
+            value: "empty argument list, empty argument or control character".into(),
+            expected: "a nonempty array of nonempty arguments without control characters, or null to clear it".into(),
+        });
+    }
+    for arg in args.into_iter().flatten() {
+        helm_platform::editor::validate_line_arg(arg).map_err(invalid_editor_line_placeholder)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn invalid_editor_line_placeholder(
+    error: helm_platform::editor::InvalidLinePlaceholder,
+) -> SettingsError {
+    SettingsError::InvalidChoice {
+        key: "tools.editor_line_args".into(),
+        value: error.token,
+        expected: "only {path}, {line}, and {column} as placeholders".into(),
+    }
 }
 
 /// Normalize and validate per-extension editor rules for `[[tools.editor_rules]]`.
@@ -2190,6 +2233,7 @@ mod tests {
                 terminal: Some(r"C:\Program Files\Terminal\terminal.exe".to_owned()),
                 editor: "nvim".to_owned(),
                 editor_rules: Vec::new(),
+                editor_line_args: None,
                 open_created_file_in_editor: false,
             },
             ..Settings::default()

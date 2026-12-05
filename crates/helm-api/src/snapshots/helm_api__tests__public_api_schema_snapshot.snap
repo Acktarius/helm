@@ -4044,12 +4044,39 @@ expression: rendered
           "additionalProperties": false
         },
         {
+          "description": "Refresh Git status for worktrees visible when the app regains focus.",
+          "type": "string",
+          "enum": [
+            "AppFocused"
+          ]
+        },
+        {
           "type": "object",
           "required": [
             "SetGitEnabled"
           ],
           "properties": {
             "SetGitEnabled": {
+              "type": "object",
+              "required": [
+                "enabled"
+              ],
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "SetGitDimIgnored"
+          ],
+          "properties": {
+            "SetGitDimIgnored": {
               "type": "object",
               "required": [
                 "enabled"
@@ -4913,7 +4940,7 @@ expression: rendered
           ],
           "properties": {
             "UpdateSettings": {
-              "description": "Optional dock settings in the existing settings update command.",
+              "description": "Boxed fields of `UpdateSettings`, flattened into the command on the wire.",
               "type": "object",
               "properties": {
                 "column_widths": {
@@ -4981,6 +5008,16 @@ expression: rendered
                     "string",
                     "null"
                   ]
+                },
+                "editor_line_args": {
+                  "description": "Omit to keep the current template, send null to clear it.",
+                  "type": [
+                    "array",
+                    "null"
+                  ],
+                  "items": {
+                    "type": "string"
+                  }
                 },
                 "editor_rules": {
                   "description": "`[[tools.editor_rules]]` — ordered per-extension F4 editor overrides.",
@@ -8595,6 +8632,35 @@ expression: rendered
             }
           },
           "additionalProperties": false
+        },
+        {
+          "description": "Git decoration changed. Re-query this tab's listing window.",
+          "type": "object",
+          "required": [
+            "GitMarkersChanged"
+          ],
+          "properties": {
+            "GitMarkersChanged": {
+              "type": "object",
+              "required": [
+                "generation",
+                "tab"
+              ],
+              "properties": {
+                "generation": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "tab": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
         }
       ]
     },
@@ -11815,6 +11881,13 @@ expression: rendered
           "format": "uint64",
           "minimum": 0.0
         },
+        "skipped_git_ignored": {
+          "description": "Entries excluded by Git ignore rules, including pruned directories.",
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
         "skipped_invalid_encoding": {
           "description": "Content candidates that were read but are not valid UTF-8 (content search covers UTF-8 text; the whole file is validated as it is read): skipped unless a `contains`/`regex` match was found first — never a `not_contains` hit. Incomplete coverage.",
           "default": 0,
@@ -12028,6 +12101,10 @@ expression: rendered
           "format": "uint64",
           "minimum": 0.0
         },
+        "skip_git_ignored": {
+          "description": "Whether to skip entries ignored by Git in local worktrees.",
+          "type": "boolean"
+        },
         "target": {
           "description": "Entry kind.",
           "allOf": [
@@ -12042,6 +12119,36 @@ expression: rendered
     "FindCriteriaProblem": {
       "description": "What is wrong with one `find.start` criterion — the `problem` of [`ApiErrorKind::InvalidFindCriteria`], whose `field` names the argument (`name_mode`, `roots[2].path`, `modified.timezone`, …).",
       "oneOf": [
+        {
+          "description": "Git integration is disabled in Helm's settings.",
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "git_disabled"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Helm cannot find an installed Git executable.",
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "git_not_installed"
+              ]
+            }
+          }
+        },
         {
           "description": "The value is malformed (bad date, empty pattern, path separator in a basename pattern, remote identity that does not match the path, …).",
           "type": "object",
@@ -12201,6 +12308,39 @@ expression: rendered
           "minimum": 0.0
         }
       }
+    },
+    "FindGitIgnoreCoverage": {
+      "description": "How the Git ignore criterion applied to a submitted Find root.",
+      "oneOf": [
+        {
+          "description": "Git ignore rules applied.",
+          "type": "string",
+          "enum": [
+            "applied"
+          ]
+        },
+        {
+          "description": "This local folder is outside a Git worktree.",
+          "type": "string",
+          "enum": [
+            "outside_worktree"
+          ]
+        },
+        {
+          "description": "This provider has no local worktree path.",
+          "type": "string",
+          "enum": [
+            "non_local"
+          ]
+        },
+        {
+          "description": "Git could not evaluate ignore rules for some or all of this root.",
+          "type": "string",
+          "enum": [
+            "unavailable"
+          ]
+        }
+      ]
     },
     "FindHidden": {
       "description": "Whether hidden entries take part in a find.",
@@ -13240,6 +13380,10 @@ expression: rendered
           "format": "uint64",
           "minimum": 0.0
         },
+        "skip_git_ignored": {
+          "description": "Whether Find skipped entries ignored by Git in local worktrees.",
+          "type": "boolean"
+        },
         "target": {
           "description": "Entry-kind restriction.",
           "allOf": [
@@ -13370,6 +13514,7 @@ expression: rendered
             "skipped_archives_encrypted": 0,
             "skipped_archives_truncated": 0,
             "skipped_binary": 0,
+            "skipped_git_ignored": 0,
             "skipped_invalid_encoding": 0,
             "skipped_listing_failures": 0,
             "skipped_over_limit": 0,
@@ -13485,6 +13630,23 @@ expression: rendered
         },
         "is_symlink": {
           "type": "boolean"
+        },
+        "match_column": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "match_line": {
+          "description": "One-based line and scalar column of the first positive content match.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
         },
         "mtime": {
           "default": null,
@@ -13787,6 +13949,17 @@ expression: rendered
             }
           ]
         },
+        "git_ignore": {
+          "description": "Whether the requested Git ignore criterion could be applied.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FindGitIgnoreCoverage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "source": {
           "description": "How this root was searched.",
           "default": {
@@ -13866,6 +14039,13 @@ expression: rendered
     "FindSkipReason": {
       "description": "Why an entry a find could not judge was skipped ([`FindSkippedEntry::reason`]). Every reason is incomplete coverage — intentional exclusions are never listed as skips.",
       "oneOf": [
+        {
+          "description": "Git ignore rules could not be checked for a directory.",
+          "type": "string",
+          "enum": [
+            "git_ignore_unavailable"
+          ]
+        },
         {
           "description": "Every other criterion kept it, but a date criterion cannot judge an entry without a modified time ([`FindCoverage::skipped_unknown_metadata`]).",
           "type": "string",
@@ -14112,6 +14292,7 @@ expression: rendered
             "skipped_archives_encrypted": 0,
             "skipped_archives_truncated": 0,
             "skipped_binary": 0,
+            "skipped_git_ignored": 0,
             "skipped_invalid_encoding": 0,
             "skipped_listing_failures": 0,
             "skipped_over_limit": 0,
@@ -16664,6 +16845,25 @@ expression: rendered
         }
       ]
     },
+    "GitAheadBehind": {
+      "type": "object",
+      "required": [
+        "ahead",
+        "behind"
+      ],
+      "properties": {
+        "ahead": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "behind": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
     "GitChangeRow": {
       "type": "object",
       "required": [
@@ -16775,6 +16975,137 @@ expression: rendered
           "additionalProperties": false
         }
       ]
+    },
+    "GitMarker": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "ignored"
+          ]
+        },
+        {
+          "type": "object",
+          "required": [
+            "change"
+          ],
+          "properties": {
+            "change": {
+              "type": "object",
+              "required": [
+                "conflicted",
+                "index",
+                "worktree"
+              ],
+              "properties": {
+                "conflicted": {
+                  "type": "boolean"
+                },
+                "index": {
+                  "description": "Git porcelain index state.",
+                  "type": "string",
+                  "maxLength": 1,
+                  "minLength": 1
+                },
+                "worktree": {
+                  "description": "Git porcelain worktree state.",
+                  "type": "string",
+                  "maxLength": 1,
+                  "minLength": 1
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "folder"
+          ],
+          "properties": {
+            "folder": {
+              "type": "object",
+              "required": [
+                "changed_descendants"
+              ],
+              "properties": {
+                "changed_descendants": {
+                  "type": "integer",
+                  "format": "uint",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "GitScanState": {
+      "type": "string",
+      "enum": [
+        "pending",
+        "current",
+        "refreshing",
+        "stale",
+        "unavailable"
+      ]
+    },
+    "GitWindow": {
+      "description": "Git data for an ordinary directory window.",
+      "type": "object",
+      "required": [
+        "markers",
+        "state"
+      ],
+      "properties": {
+        "ahead_behind": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/GitAheadBehind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "branch": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "detached_commit": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "markers": {
+          "description": "Aligned with [`WindowResult::rows`]. Pending scans and synthetic parent rows have no markers.",
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/GitMarker"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/definitions/GitScanState"
+        }
+      }
     },
     "GroupEntryOutcome": {
       "type": "object",
@@ -23024,6 +23355,10 @@ expression: rendered
                 "installed"
               ],
               "properties": {
+                "dim_ignored": {
+                  "default": false,
+                  "type": "boolean"
+                },
                 "enabled": {
                   "type": "boolean"
                 },
@@ -25732,6 +26067,23 @@ expression: rendered
           "description": "Whether the entry itself is a symlink (not whether its target is a dir — a symlink-to-dir is `is_symlink: true`, `is_dir: false`).",
           "type": "boolean"
         },
+        "match_column": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "match_line": {
+          "description": "One-based line and scalar column for a positive Find content hit.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
         "mtime": {
           "description": "Unix epoch seconds; `None` when the provider has no mtime.",
           "type": [
@@ -27547,6 +27899,16 @@ expression: rendered
           "description": "External editor executable path/name plus optional fixed arguments; empty means automatic resolution through `VISUAL`, `EDITOR`, then the supported platform default.",
           "type": "string"
         },
+        "editor_line_args": {
+          "description": "Argument templates for opening a file at a known line.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
         "editor_rules": {
           "description": "Ordered per-extension overrides evaluated before the default `editor`.",
           "default": [],
@@ -29189,6 +29551,17 @@ expression: rendered
           "type": "integer",
           "format": "uint64",
           "minimum": 0.0
+        },
+        "git": {
+          "description": "Git decoration for a local worktree when Git integration is enabled.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/GitWindow"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "has_parent_entry": {
           "description": "True exactly when view index 0 is the pinned parent entry.\n\n`total` counts content entries only, so the view length is `total + has_parent_entry as u64`. Every other index on the wire (window offset, `cursor_index`, range endpoints, reveal targets) is a view index counting the parent entry. Find-results windows always report false.",

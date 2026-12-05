@@ -197,6 +197,7 @@ fn document(settings: &Settings) -> Result<Value, CliError> {
     let mut document = serde_json::to_value(settings.snapshot())
         .map_err(|error| CliError::Msg(error.to_string()))?;
     document["vcs"] = json!(settings.vcs);
+    document["tools"]["editor_line_args"] = json!(settings.tools.editor_line_args);
     Ok(document)
 }
 

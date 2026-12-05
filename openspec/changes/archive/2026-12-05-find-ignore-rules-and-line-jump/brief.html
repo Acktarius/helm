@@ -1,0 +1,71 @@
+<!-- forge-brief-specs-hash:173118f40a6ac286 -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Find ignore rules and line jump — operator brief</title>
+<style>
+body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; max-width: 48rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.55; color: #1d1d1f; background: #fff; }
+h1 { font-size: 1.6rem; } h2 { font-size: 1.2rem; margin-top: 2rem; }
+code { background: #f2f2f2; padding: 0 .25rem; border-radius: 3px; }
+</style>
+</head>
+<body>
+<h1>Find ignore rules and line jump</h1>
+
+<h2>TL;DR</h2>
+<p>Find can skip files and folders that Git ignores — pruning build folders like <code>target/</code> and <code>node_modules/</code> before listing them — and every content hit records the 1-based line and column of its first match so opening it in the viewer or pressing <code>F4</code> lands right on that line.</p>
+
+<h2>What you'll get</h2>
+<ul>
+<li>An explicit Find option, <b>Skip Git-ignored entries</b> (off by default, saved with saved searches and last-used criteria), available in desktop Find, TUI Find, and <code>helm-cli find --skip-ignored</code>.</li>
+<li>Ignored directories are pruned before Helm lists them, tracked files are never skipped even if an ignore pattern matches them, and coverage reports how many entries were skipped by Git ignore rules (or when a root was outside a worktree / non-local).</li>
+<li>Every content hit records the 1-based line and column of its first match (including matches spanning chunk boundaries) and shows it in results.</li>
+<li>Opening a content hit in the internal viewer jumps directly to that line.</li>
+<li>An optional editor line-argument setting (e.g. <code>["--goto", "{path}:{line}:{column}"]</code>) lets <code>F4</code> open external editors right at the match line and column, passed as separate argv tokens.</li>
+</ul>
+
+<h2>How it works</h2>
+<p>For each Git worktree touched by a search, Helm keeps one persistent <code>git check-ignore --stdin -z</code> process in <code>helm-vcs</code> and queries each directory's children in a batch before descending, so nested <code>.gitignore</code> files, negation rules (<code>!keep.log</code>), <code>.git/info/exclude</code>, and <code>core.excludesFile</code> match Git exactly. If Git integration is disabled or Git is not installed, Find refuses the criterion with a typed error instead of silently ignoring it. During streamed content scanning, Helm counts newlines across chunks to capture the first match's 1-based line and column, passes that position to the viewer's existing goto-line path, and expands optional <code>{path}</code>/<code>{line}</code>/<code>{column}</code> templates for external editors.</p>
+<pre class="mermaid">
+flowchart LR
+  A[FindStart with skip_git_ignored] --> B{Git enabled &amp; installed?}
+  B -- No --> C[Typed refusal]
+  B -- Yes --> D[One git check-ignore process per worktree]
+  D --> E[Prune ignored dirs before VfsProvider::list]
+  E --> F[Stream content scan counts line &amp; column]
+  F --> G[Viewer goto_line / F4 argv template launch]
+</pre>
+
+<h2>What changes for you</h2>
+<ul>
+<li>Find behavior is unchanged unless you turn on <b>Skip Git-ignored entries</b>.</li>
+<li>Content search results now show line numbers and open at the matching line in the viewer.</li>
+<li>Configuring the optional editor line-argument template makes <code>F4</code> on a content hit jump straight to the matching line in editors like VS Code, Notepad++, or Vim; without it, <code>F4</code> works as before.</li>
+</ul>
+
+<h2>Risks and open questions</h2>
+<ul>
+<li>A persistent <code>git check-ignore</code> child must respect cancellation and never deadlock on stdin/stdout pipes across platforms (especially Windows CRLF/UTF-8 paths and large directory batches).</li>
+<li>Matches spanning chunk boundaries or CRLF line endings must keep 1-based line and column accurate without regressing Find's streaming memory bound.</li>
+<li>Editor argument templates must stay a typed argv vector (never shell-interpolated) so filenames with spaces or quotes stay safe.</li>
+</ul>
+
+<h2>Out of scope</h2>
+<ul>
+<li>Bundling <code>ignore</code> or <code>grep-searcher</code> crates (Git itself remains the source of truth).</li>
+<li>Implicitly skipping ignored files by default (matches Find's explicit-criteria rule).</li>
+<li>Listing every match line inside a single file (first-match position only).</li>
+</ul>
+
+<h2>Work overview</h2>
+<ul>
+<li>Group 1 — Ignore criterion: persistent batched Git ignore query in <code>helm-vcs</code>, Find criterion, directory pruning before listing, and coverage accounting (2 tasks).</li>
+<li>Group 2 — Line positions and editor: streaming first-match line/column tracking, viewer line jump, and optional editor line-argument setting + launcher argv expansion (2 tasks).</li>
+<li>Group 3 — API and frontends: additive API fields + snapshots, desktop/TUI Find controls &amp; line display, and <code>helm-cli find --skip-ignored</code> (2 tasks).</li>
+<li>Group 4 — Product loop: end-to-end <code>helm-cli find</code> temp-repo verification, plus settings example and docs (2 tasks).</li>
+</ul>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<script>mermaid.initialize({ startOnLoad: true });</script>
+</body>
+</html>

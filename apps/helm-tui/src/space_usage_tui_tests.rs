@@ -24,6 +24,8 @@ fn make_row(name: &str, size: u64, is_dir: bool, is_symlink: bool) -> Row {
         pending_cut: false,
         dir_size_computed: is_dir && size > 0,
         is_parent: false,
+        match_line: None,
+        match_column: None,
         entry_token: None,
     }
 }
@@ -131,6 +133,7 @@ fn tui_usage_states_and_share_bars_render_at_narrow_and_wide_widths() {
             selection_context: None,
             quick_search: None,
             usage: Some(Box::new(usage.clone())),
+            git: None,
             initial_read_count: None,
             source_id: 1,
             rows: rows.clone(),
@@ -382,6 +385,7 @@ fn tui_usage_footer_running_and_unretained_and_overscan_alignment() {
             selection_context: None,
             quick_search: None,
             usage: Some(Box::new(usage)),
+            git: None,
             initial_read_count: None,
             source_id: 1,
             rows,

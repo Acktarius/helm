@@ -70,6 +70,12 @@ impl CountingVfs {
 }
 
 impl VfsProvider for CountingVfs {
+    fn kind(&self) -> helm_vfs::ProviderKind {
+        self.inner.kind()
+    }
+    fn to_os_path(&self, path: &VPath) -> helm_vfs::Result<std::path::PathBuf> {
+        self.inner.to_os_path(path)
+    }
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             metadata_no_follow: false,

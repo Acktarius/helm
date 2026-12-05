@@ -1,6 +1,7 @@
 //! Shared requests, reports and cleanup plans for managed folders.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -26,6 +27,135 @@ pub struct ManagedPlanQuery {
 
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ManagedApplyCommand {
+    pub plan: PathBuf,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedApplyReport {
+    pub plan_id: String,
+    pub queue: Option<String>,
+    pub quarantined_bytes: u64,
+    pub freed_bytes: u64,
+    pub folders: Vec<ManagedAppliedFolder>,
+    /// Why the command stopped before attempting the rest of the selected folders.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_reason: Option<String>,
+    #[serde(default)]
+    pub not_attempted: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recovery: Vec<ManagedRecoveryEntry>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedAppliedFolder {
+    pub path: String,
+    #[serde(flatten)]
+    pub outcome: ManagedApplyOutcome,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(
+    tag = "status",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
+pub enum ManagedApplyOutcome {
+    Quarantined {
+        destination: String,
+        receipt: String,
+        job: crate::JobId,
+        bytes: u64,
+    },
+    Skipped {
+        reasons: Vec<String>,
+    },
+    Failed {
+        #[serde(flatten)]
+        failure: ManagedApplyFailure,
+    },
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedApplyFailure {
+    pub reason: String,
+    pub job: Option<crate::JobId>,
+    pub destination: Option<String>,
+    pub staging: Option<String>,
+    pub pending_receipt: Option<String>,
+    pub receipt: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ManagedRestoreCommand {
+    pub receipt: PathBuf,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedRestoreReport {
+    pub restored: PathBuf,
+    pub receipt_remaining: Option<PathBuf>,
+    pub warning: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recovery: Vec<ManagedRecoveryEntry>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ManagedPurgeMode {
+    Preview,
+    Delete,
+    Trash,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ManagedPurgeCommand {
+    pub root: Option<String>,
+    pub mode: ManagedPurgeMode,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedPurgeReport {
+    pub mode: ManagedPurgeMode,
+    pub eligible_bytes: u64,
+    pub freed_bytes: u64,
+    pub trashed_bytes: u64,
+    pub folders: Vec<ManagedPurgeFolder>,
+    pub issues: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recovery: Vec<ManagedRecoveryEntry>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ManagedPurgeStatus {
+    Eligible,
+    Skipped,
+    Deleted,
+    Trashed,
+    Failed,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedPurgeFolder {
+    pub receipt: PathBuf,
+    pub folder: Option<PathBuf>,
+    pub status: ManagedPurgeStatus,
+    pub bytes: u64,
+    pub reason: Option<String>,
+    pub recovery: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ManagedPlan {
     pub schema: String,
     pub created: String,
@@ -33,6 +163,9 @@ pub struct ManagedPlan {
     pub platform: String,
     pub config_revision: String,
     pub folders: Vec<ManagedPlannedFolder>,
+    /// Digest of the plan contents. Older read-only plans lack this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub integrity: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
@@ -227,6 +360,36 @@ pub enum ManagedConfigEdit {
 #[serde(rename_all = "camelCase")]
 pub struct ManagedReport {
     pub roots: Vec<ManagedRootReport>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recovery: Vec<ManagedRecoveryEntry>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedRecoveryReport {
+    pub entries: Vec<ManagedRecoveryEntry>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ManagedRecoveryStatus {
+    Pending,
+    Returned,
+    Quarantined,
+    NeedsAttention,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedRecoveryEntry {
+    pub root: String,
+    pub receipt: Option<PathBuf>,
+    pub status: ManagedRecoveryStatus,
+    pub location: Option<PathBuf>,
+    pub original: Option<PathBuf>,
+    pub destination: Option<PathBuf>,
+    pub staging: Option<PathBuf>,
+    pub reason: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
@@ -312,6 +475,7 @@ mod tests {
     #[test]
     fn managed_folders_contract() {
         let report = ManagedReport {
+            recovery: Vec::new(),
             roots: vec![ManagedRootReport {
                 id: "scratch".into(),
                 mode: ManagedRootMode::Allocate,
@@ -350,6 +514,7 @@ mod tests {
             expires: "2026-12-03T09:30:00Z".into(),
             platform: "linux".into(),
             config_revision: "a".repeat(64),
+            integrity: Some("b".repeat(64)),
             folders: vec![ManagedPlannedFolder {
                 path: "/managed/repro".into(),
                 identity: Some(ManagedPlanIdentity {
@@ -398,6 +563,13 @@ mod tests {
             "planQuery": ManagedPlanQuery { root: Some("scratch".into()) },
             "planQuerySchema": schemars::schema_for!(ManagedPlanQuery),
             "planSchema": schemars::schema_for!(ManagedPlan),
+            "applyCommandSchema": schemars::schema_for!(ManagedApplyCommand),
+            "applyReportSchema": schemars::schema_for!(ManagedApplyReport),
+            "restoreCommandSchema": schemars::schema_for!(ManagedRestoreCommand),
+            "restoreReportSchema": schemars::schema_for!(ManagedRestoreReport),
+            "purgeCommandSchema": schemars::schema_for!(ManagedPurgeCommand),
+            "purgeReportSchema": schemars::schema_for!(ManagedPurgeReport),
+            "recoveryReportSchema": schemars::schema_for!(ManagedRecoveryReport),
         });
         insta::assert_snapshot!(
             "managed_folders_contract",

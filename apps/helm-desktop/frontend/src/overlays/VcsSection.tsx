@@ -1,4 +1,4 @@
-import { createSignal, For, Show } from "solid-js";
+import { createSignal, For, Show, type JSX } from "solid-js";
 import { Glyph } from "./Glyph";
 
 /** `GitSettings` / `SvnSettings` query result. */
@@ -8,8 +8,9 @@ export interface VcsToggle {
 }
 
 export interface VcsSectionProps {
-  git?: VcsToggle;
+  git?: VcsToggle & { dim_ignored?: boolean };
   onGitChange?: (enabled: boolean) => Promise<void>;
+  onGitDimIgnoredChange?: (enabled: boolean) => Promise<void>;
   /** SVN joins through this slot (vcs-svn-changes); absent = not offered. */
   svn?: VcsToggle;
   onSvnChange?: (enabled: boolean) => Promise<void>;
@@ -87,7 +88,16 @@ export function VcsSection(props: VcsSectionProps) {
               toggle={state(provider.key)}
               onChange={provider.key === "git" ? props.onGitChange : props.onSvnChange}
               trackWrite={props.trackWrite}
-            />
+            >
+              <Show when={provider.key === "git"}>
+                <GitDimIgnored
+                  enabled={props.git?.installed === true && props.git.enabled}
+                  dimmed={props.git?.dim_ignored ?? false}
+                  onChange={props.onGitDimIgnoredChange}
+                  trackWrite={props.trackWrite}
+                />
+              </Show>
+            </ProviderCard>
           )}
         </For>
       </div>
@@ -100,6 +110,7 @@ function ProviderCard(props: {
   toggle?: VcsToggle;
   onChange?: (enabled: boolean) => Promise<void>;
   trackWrite?: VcsSectionProps["trackWrite"];
+  children?: JSX.Element;
 }) {
   const id = `vcs-${props.provider.key}`;
   const [busy, setBusy] = createSignal(false);
@@ -181,6 +192,7 @@ function ProviderCard(props: {
           </span>
         </p>
       </Show>
+      {props.children}
       <Show when={error()}>
         {(text) => (
           <p class="vcs-card__error" role="alert" data-testid={`${id}-error`}>
@@ -190,5 +202,78 @@ function ProviderCard(props: {
         )}
       </Show>
     </section>
+  );
+}
+
+function GitDimIgnored(props: {
+  enabled: boolean;
+  dimmed: boolean;
+  onChange?: VcsSectionProps["onGitDimIgnoredChange"];
+  trackWrite?: VcsSectionProps["trackWrite"];
+}) {
+  const [busy, setBusy] = createSignal(false);
+  const [error, setError] = createSignal<string>();
+  const id = "vcs-git-dim-ignored";
+  let input: HTMLInputElement | undefined;
+
+  async function write(target: HTMLInputElement) {
+    const send = props.onChange;
+    if (!send) return;
+    setBusy(true);
+    setError(undefined);
+    try {
+      await (props.trackWrite ? props.trackWrite(send) : send)(target.checked);
+    } catch (reason) {
+      target.checked = props.dimmed;
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div
+      class="vcs-card__setting"
+      data-setting-id="vcs.git-dim-ignored"
+      role="group"
+      aria-labelledby={`${id}-label`}
+      aria-describedby={`${id}-help`}
+      tabIndex={-1}
+      onFocus={(event) => {
+        if (event.target === event.currentTarget && !input?.disabled) input?.focus();
+      }}
+    >
+      <div class="vcs-card__setting-head">
+        <div class="appearance-choice__copy">
+          <label class="appearance-choice__label" id={`${id}-label`} for={id}>Dim ignored files</label>
+          <p class="appearance-choice__help" id={`${id}-help`}>
+            {props.enabled
+              ? "Show files Git ignores in a softer text colour."
+              : "Needs Git integration."}
+          </p>
+        </div>
+        <input
+          ref={input}
+          id={id}
+          class="settings-switch"
+          type="checkbox"
+          aria-describedby={`${id}-help`}
+          disabled={!props.enabled || !props.onChange}
+          aria-disabled={busy() ? "true" : undefined}
+          checked={props.dimmed}
+          onClick={(event) => {
+            if (busy()) event.preventDefault();
+          }}
+          onChange={(event) => void write(event.currentTarget)}
+        />
+      </div>
+      <ul class="vcs-card__preview" aria-label="Dim ignored files preview">
+        <li><span>README.md</span><span class="vcs-card__preview-status">Tracked</span></li>
+        <li><span class="vcs-card__preview-name--ignored">build.log</span><span class="vcs-card__preview-status">Ignored</span></li>
+      </ul>
+      <Show when={error()}>
+        {(text) => <p class="vcs-card__setting-error" role="alert">{text()}</p>}
+      </Show>
+    </div>
   );
 }

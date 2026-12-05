@@ -117,6 +117,8 @@ mod folder_tree_follow;
 mod folder_tree_keys;
 mod folder_tree_reconcile;
 mod folder_tree_settings;
+mod git_rescan_triggers;
+mod git_window_markers;
 mod help_command;
 mod hotlist_destination_window;
 mod hotlist_store;

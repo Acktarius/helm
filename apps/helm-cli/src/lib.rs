@@ -56,16 +56,12 @@
 //! foreground wait blocks on the event stream and re-queries rather than
 //! calling `helm_ops::Engine::wait`.
 //!
-//! `bench` (Task 6.4) runs the Phase-1 budget-enforcement suite
-//! (`enumerate`/`re-sort`/`filter-keystroke`, docs/ARCHITECTURE.md §3)
-//! against a `helm_testkit::materialize_stress_tree` fixture and prints one
-//! stable, greppable line per metric (see `BenchMeasurement::report_line`);
-//! `--check` fails the process if any measurement exceeds its budget scaled
-//! by `HELM_BENCH_MULTIPLIER`, judging the minimum of
-//! `BENCH_CHECK_SAMPLES` samples rather than a single timing. It stays on
-//! the bare `ListingSession`/engine-level sort-key primitives on purpose —
-//! it measures the engine's raw cost, not the CLI's wiring — so it is
-//! deliberately out of Task 8's dispatch-routing scope.
+//! `bench` measures enumeration, re-sort and filter work on a bare
+//! `ListingSession` against a generated stress tree. `--check` also
+//! measures the first window and completed enumeration through a workspace
+//! with Git enabled. It reports the fastest of `BENCH_CHECK_SAMPLES` samples
+//! per metric and fails if any exceeds its §3 budget scaled by
+//! `HELM_BENCH_MULTIPLIER`.
 //!
 //! `soak` (`dev-fixtures` only, `phase-7-soak-release-gate`) is `bench`'s
 //! release-gate sibling: long-running scenarios (`copy-tree`/`watch-storm`/
@@ -695,6 +691,12 @@ fn parse_find_age(text: &str) -> Result<CliFindAge, String> {
 /// one-shot flag: use workspace `exec find.start` with `scope`.
 #[derive(Debug, Clone, Default, Args)]
 pub struct CliFindCriteria {
+    /// Skip entries ignored by Git in local worktrees.
+    #[arg(long)]
+    pub skip_ignored: bool,
+    /// Use this settings TOML file for Find.
+    #[arg(long, env = "HELM_SETTINGS_FILE", value_name = "PATH")]
+    pub settings_file: Option<PathBuf>,
     /// How `--name` parts match.
     #[arg(long, value_enum)]
     pub name_mode: Option<CliFindNameMode>,
@@ -763,6 +765,9 @@ impl CliFindCriteria {
     /// Put every given criterion on the `find.start` wire.
     fn apply(&self, args: &mut serde_json::Value) -> Result<(), CliError> {
         use serde_json::{json, Value};
+        if self.skip_ignored {
+            args["skip_git_ignored"] = json!(true);
+        }
         if let Some(mode) = self.name_mode {
             args["name_mode"] = json!(match mode {
                 CliFindNameMode::Text => "text",
@@ -1525,6 +1530,7 @@ Stdin grammar:
   navigate <JSON-encoded VPathRepr string>
   wait                         # listings and viewer searches
   wait-tree                    # wait for folder-tree loads to settle
+  wait-git-markers <tab> <generation>   # block (30 s max) for a GitMarkersChanged on that tab newer than the generation
   flush-session
   query window <left|right>
   query tree <shared|left|right|tab:ID> [--offset N] [--len N]
@@ -4167,24 +4173,109 @@ fn query_window_output(
     offset: u64,
     len: u32,
 ) -> Result<String, CliError> {
+    Ok(format_window(&query_content_window(
+        ws, ctx, tab, offset, len,
+    )?))
+}
+
+fn query_content_window(
+    ws: &mut Workspace,
+    ctx: &DispatchContext,
+    tab: TabId,
+    offset: u64,
+    len: u32,
+) -> Result<WindowResult, CliError> {
     let window = query_list_window(ws, ctx, tab, offset, len)?;
     // Callers pass a content offset. The wire offset is a view index, so
     // the same content slice starts one row later when the view leads with
     // the parent entry. This is the only conversion.
-    let window = if window.has_parent_entry {
-        query_list_window(ws, ctx, tab, offset + 1, len)?
+    if window.has_parent_entry {
+        query_list_window(ws, ctx, tab, offset + 1, len)
     } else {
-        window
-    };
-    Ok(format_window(&window))
+        Ok(window)
+    }
 }
 
 /// List a real local directory: open a [`Workspace`] on it
 /// ([`open_workspace_at`]), then query its bounded window through
-/// `handle_query` and format the rows exactly like fixture mode.
+/// `handle_query` and include Git markers when enabled for the worktree.
 pub fn run_ls_local(os_path: &Path, offset: u64, len: u32) -> Result<String, CliError> {
     let (mut ws, ctx, tab_id) = open_workspace_at(os_path)?;
-    query_window_output(&mut ws, &ctx, tab_id, offset, len)
+    if let Some(settings) = helm_core::SettingsStore::open_default()
+        .ok()
+        .filter(|store| store.load().is_ok_and(|settings| settings.vcs.git))
+    {
+        // Attach after opening so the one-shot listing keeps its existing
+        // visibility and sort defaults.
+        ws.set_settings_store(settings);
+    }
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let window = query_content_window(&mut ws, &ctx, tab_id, offset, len)?;
+        let Some(git) = window.git.as_deref() else {
+            return Ok(format_window(&window));
+        };
+        if git.state != helm_api::GitScanState::Pending || Instant::now() >= deadline {
+            return Ok(format_git_window(&window, git));
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+fn format_git_window(window: &WindowResult, git: &helm_api::GitWindow) -> String {
+    use helm_api::{GitMarker, GitScanState};
+    use std::fmt::Write as _;
+
+    let mut out = match git.state {
+        GitScanState::Pending => "Git pending".into(),
+        GitScanState::Current => "Git current".into(),
+        GitScanState::Refreshing => "Git refreshing".into(),
+        GitScanState::Stale => "Git stale (markers may be out of date)".into(),
+        GitScanState::Unavailable => match &git.reason {
+            Some(reason) => format!("Git unavailable ({})", escape_cli_controls(reason)),
+            None => "Git unavailable".into(),
+        },
+    };
+    if let Some(branch) = &git.branch {
+        let _ = write!(out, " · {}", escape_cli_controls(branch));
+    } else if let Some(commit) = &git.detached_commit {
+        let short: String = commit.chars().take(7).collect();
+        let _ = write!(out, " · detached {}", escape_cli_controls(&short));
+    }
+    if let Some(divergence) = git.ahead_behind {
+        let _ = write!(
+            out,
+            " · ahead {} behind {}",
+            divergence.ahead, divergence.behind
+        );
+    }
+    out.push('\n');
+
+    for (index, row) in window
+        .rows
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| !row.is_parent)
+    {
+        let marker = match git.markers.get(index).copied().flatten() {
+            Some(GitMarker::Change {
+                index,
+                worktree,
+                conflicted,
+            }) => {
+                let letter = |value| if value == '.' { ' ' } else { value };
+                let conflict = if conflicted { "*" } else { "" };
+                format!("{}{}{conflict}", letter(index), letter(worktree))
+            }
+            Some(GitMarker::Folder {
+                changed_descendants,
+            }) => format!("+{changed_descendants}"),
+            Some(GitMarker::Ignored) => "!!".into(),
+            None => String::new(),
+        };
+        let _ = writeln!(out, "{marker}\t{}", row.name);
+    }
+    out
 }
 
 /// Re-sort a real local directory: open a [`Workspace`] on it, dispatch
@@ -4252,7 +4343,20 @@ fn run_find_with_output(
     let Some(first) = roots.first() else {
         return Err(CliError::Msg("find needs a --root".into()));
     };
-    let settings = settings_store_from_flag(None).ok();
+    let settings = match &criteria.settings_file {
+        Some(path) => {
+            if let Err(error) = std::fs::metadata(path) {
+                return Err(CliError::Msg(format!(
+                    "settings file {}: {error}",
+                    path.display()
+                )));
+            }
+            let store = settings_store_from_flag(Some(path.clone()))?;
+            store.load().map_err(helm_core::CoreError::from)?;
+            Some(store)
+        }
+        None => settings_store_from_flag(None).ok(),
+    };
     let (mut ws, ctx, _tab_id) = open_workspace_at_with_settings(first, settings.as_ref())?;
     output.configure_workspace(&mut ws)?;
     let mut args = serde_json::json!({ "name": name });
@@ -4350,7 +4454,7 @@ fn run_find_with_output(
         // page of skipped entries with their reasons.
         QueryResult::Find(find) => Ok(format!(
             "{}total: {}\nscanned: {}\noutcome: {}\n{}{}{}{}{}",
-            format_window(&find.window),
+            format_find_window(&find.window),
             find.window.total,
             find.scanned,
             find_outcome_name(find.outcome),
@@ -5520,6 +5624,7 @@ pub fn run_watch_local(os_path: &Path, take: Option<u64>) -> Result<(), CliError
                 io::stdout().flush()?;
                 printed += 1;
             }
+            Some(Event::GitMarkersChanged { .. }) => {}
             Some(Event::DiffChanged { session }) => {
                 println!("DiffChanged session={session}");
                 io::stdout().flush()?;
@@ -5562,6 +5667,11 @@ enum Directive {
     WaitUsage,
     /// `wait-tree`: block until the folder tree has no pending loads.
     WaitTree,
+    /// Wait for a Git marker invalidation newer than the caller's generation.
+    WaitGitMarkers {
+        tab: TabId,
+        after: u64,
+    },
     /// `command <JSON Command>`: submit a typed API command and settle jobs.
     Command {
         command: Command,
@@ -6292,6 +6402,14 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
             }
             Ok(Directive::WaitUsage)
         }
+        "wait-git-markers" => {
+            let invalid = || CliError::Msg("wait-git-markers requires a tab id and generation".into());
+            let (tab, after) = rest.split_once(' ').ok_or_else(invalid)?;
+            Ok(Directive::WaitGitMarkers {
+                tab: TabId::new(tab.parse().map_err(|_| invalid())?),
+                after: after.trim().parse().map_err(|_| invalid())?,
+            })
+        }
         "command" | "command-nowait" => serde_json::from_str(rest)
             .map(|command| Directive::Command { command, settle: keyword == "command" })
             .map_err(|error| CliError::Msg(format!("invalid JSON Command: {error}"))),
@@ -6561,7 +6679,7 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
             }
         }
         other => Err(CliError::Msg(format!(
-            "unknown directive `{other}` (expected `command`, `command-nowait`, `command-refused`, `query-api`, `wait-file-tool`, `wait-usage`, `wait-tree`, `exec`, `exec-nowait`, `exec-refused`, `compare-dirs`, `match-other-pane`, `select-same-extension`, `deselect-same-extension`, `navigate`, `wait`, `flush-session`, or `query`): {line:?}"
+            "unknown directive `{other}` (expected `command`, `command-nowait`, `command-refused`, `query-api`, `wait-file-tool`, `wait-usage`, `wait-tree`, `wait-git-markers`, `exec`, `exec-nowait`, `exec-refused`, `compare-dirs`, `match-other-pane`, `select-same-extension`, `deselect-same-extension`, `navigate`, `wait`, `flush-session`, or `query`): {line:?}"
         ))),
     }
 }
@@ -7966,6 +8084,33 @@ pub fn run_workspace_with_queue(
                 }
             }
             Directive::WaitTree => wait_folder_tree(&mut ws)?,
+            Directive::WaitGitMarkers { tab, after } => {
+                // Subscriptions replay the recent backlog, including events
+                // received between the last query and this directive.
+                let events = ws.subscribe();
+                let deadline = Instant::now() + SESSION_COMPLETE_TIMEOUT;
+                loop {
+                    if Instant::now() >= deadline {
+                        return Err(CliError::Msg(format!(
+                            "timed out waiting for Git markers on tab {} after generation {after}",
+                            tab.get()
+                        )));
+                    }
+                    match events.try_recv().and_then(to_api_event) {
+                        Some(
+                            event @ Event::GitMarkersChanged {
+                                tab: changed,
+                                generation,
+                            },
+                        ) if changed == tab && generation > after => {
+                            print!("{}", json_record("event", &event)?);
+                            break;
+                        }
+                        Some(_) => {}
+                        None => std::thread::sleep(WAIT_SLEEP_TICK),
+                    }
+                }
+            }
             Directive::Wait => {
                 groups.wait(&mut ws)?;
                 wait_workspace_ready(&mut ws, &ctx)?;
@@ -8761,12 +8906,13 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
             unreachable!("Query::Settings always answers with QueryResult::Settings, got {other:?}")
         }
     };
+    let (git_enabled, git_dim_ignored) = git_settings(&mut ws, &ctx)?;
     Ok(format!(
         "settings: ui.theme={} ui.first_run_seen={} ui.pane_split_percent={} \
          ui.fn_bar_hidden={} ui.command_dock={} ui.folder_tree={} ui.density={} ui.icon_size={} ui.cursor_style={} \
          ui.selection_style={} ui.selection_opacity={} ui.column_widths={} \
          keymap.preset={} keymap.quick_search={} tools.editor={:?} tools.shell={:?} tools.terminal={:?} \
-         tools.open_created_file_in_editor={} \
+         tools.open_created_file_in_editor={} tools.editor_line_args={} \
          viewer.default_mode={} viewer.wrap_f3={} viewer.wrap_quick_view={} \
          viewer.maximized_f3={} \
          panel.show_hidden={} panel.sort_key={} \
@@ -8774,7 +8920,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
          find.record_recent_searches={} find.use_system_index={} favorites.record_health={} navigation.record_recent_folders={} \
          navigation.folder_suggestions={} navigation.suggest_network_folders={} \
          navigation.suggest_removable_folders={} navigation.suggestion_exclusions={:?} \
-         navigation.project_places={} vcs.git={} vcs.svn={}\n",
+         navigation.project_places={} vcs.git={} vcs.git_dim_ignored={} vcs.svn={}\n",
         theme_choice_str(snapshot.ui.theme),
         snapshot.ui.first_run_seen,
         snapshot.ui.pane_split_percent,
@@ -8800,6 +8946,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
         snapshot.tools.shell.as_deref().unwrap_or(""),
         snapshot.tools.terminal.as_deref().unwrap_or(""),
         snapshot.tools.open_created_file_in_editor,
+        serde_json::json!(snapshot.tools.editor_line_args),
         viewer_default_mode_str(snapshot.viewer.default_mode),
         snapshot.viewer.wrap_f3,
         snapshot.viewer.wrap_quick_view,
@@ -8821,17 +8968,22 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
         snapshot.navigation.suggest_removable_folders,
         snapshot.navigation.suggestion_exclusions,
         snapshot.navigation.project_places,
-        git_enabled(&mut ws, &ctx)?,
+        git_enabled,
+        git_dim_ignored,
         svn_enabled(&mut ws, &ctx)?,
     ))
 }
 
-/// `[vcs] git` as core reports it (`Query::GitSettings`), not the raw file value.
-fn git_enabled(ws: &mut Workspace, ctx: &DispatchContext) -> Result<bool, CliError> {
+/// Git preferences reported by the core through `Query::GitSettings`.
+fn git_settings(ws: &mut Workspace, ctx: &DispatchContext) -> Result<(bool, bool), CliError> {
     match handle_query(Some(ws), &ctx.registry, &ctx.keymap, Query::GitSettings)
         .map_err(|e| CliError::Msg(describe_api_error(&e)))?
     {
-        QueryResult::GitSettings { enabled, .. } => Ok(enabled),
+        QueryResult::GitSettings {
+            enabled,
+            dim_ignored,
+            ..
+        } => Ok((enabled, dim_ignored)),
         other => unreachable!("Query::GitSettings answers with GitSettings, got {other:?}"),
     }
 }
@@ -8851,13 +9003,13 @@ fn svn_enabled(ws: &mut Workspace, ctx: &DispatchContext) -> Result<bool, CliErr
 const SETTINGS_FIELD_NAMES: &str =
     "ui.theme, ui.first_run_seen, ui.pane_split_percent, ui.fn_bar_hidden, ui.command_dock, ui.folder_tree, ui.density, \
      ui.icon_size, ui.cursor_style, ui.selection_style, ui.selection_opacity, ui.column_widths, \
-     keymap.preset, keymap.quick_search, tools.editor, tools.shell, tools.terminal, tools.editor_rules, tools.open_created_file_in_editor, viewer.default_mode, viewer.wrap_f3, viewer.wrap_quick_view, \
+     keymap.preset, keymap.quick_search, tools.editor, tools.shell, tools.terminal, tools.editor_rules, tools.editor_line_args, tools.open_created_file_in_editor, viewer.default_mode, viewer.wrap_f3, viewer.wrap_quick_view, \
      viewer.maximized_f3, \
      panel.show_hidden, panel.sort_key, panel.sort_direction, safety.confirm_permanent_delete, safety.confirm_trash, \
      find.record_recent_searches, find.use_system_index, favorites.record_health, navigation.record_recent_folders, \
      navigation.folder_suggestions, navigation.suggest_network_folders, \
      navigation.suggest_removable_folders, navigation.suggestion_exclusions, \
-     navigation.project_places, vcs.git, vcs.svn";
+     navigation.project_places, vcs.git, vcs.git_dim_ignored, vcs.svn";
 
 /// Parse a settings boolean value strictly (`true`/`false`), naming `field`
 /// on refusal. Shared by every boolean settings field rather than repeating
@@ -8973,13 +9125,13 @@ fn settings_update_command(field: &str, value: &str) -> Result<Command, CliError
             helm_core::parse_folder_tree_layout(value).map_err(helm_core::CoreError::from)?;
         return Ok(Command::SetFolderTreeLayout { layout });
     }
-    if matches!(field, "vcs.git" | "vcs.svn") {
+    if matches!(field, "vcs.git" | "vcs.git_dim_ignored" | "vcs.svn") {
         // Use the same guarded commands as the desktop and TUI switches.
         let enabled = parse_settings_bool(field, value)?;
-        return Ok(if field == "vcs.git" {
-            Command::SetGitEnabled { enabled }
-        } else {
-            Command::SetSvnEnabled { enabled }
+        return Ok(match field {
+            "vcs.git" => Command::SetGitEnabled { enabled },
+            "vcs.git_dim_ignored" => Command::SetGitDimIgnored { enabled },
+            _ => Command::SetSvnEnabled { enabled },
         });
     }
     let mut theme = None;
@@ -8994,6 +9146,7 @@ fn settings_update_command(field: &str, value: &str) -> Result<Command, CliError
     let mut quick_search = None;
     let mut editor = None;
     let mut editor_rules = None;
+    let mut editor_line_args = None;
     let mut open_created_file_in_editor = None;
     let mut default_mode = None;
     let mut wrap_f3 = None;
@@ -9078,6 +9231,18 @@ fn settings_update_command(field: &str, value: &str) -> Result<Command, CliError
         "tools.shell" => shell = Some(value.to_owned()),
         "tools.terminal" => terminal = Some(value.to_owned()),
         "tools.editor" => editor = Some(value.to_owned()),
+        "tools.editor_line_args" => {
+            let args = if value == "unset" {
+                None
+            } else {
+                serde_json::from_str::<Option<Vec<String>>>(value).map_err(|err| {
+                    CliError::Msg(format!(
+                        "{field} expects a JSON array of strings or null to clear it ({err})"
+                    ))
+                })?
+            };
+            editor_line_args = Some(args);
+        }
         "tools.editor_rules" => {
             let parsed: Vec<helm_api::EditorRuleSnapshot> =
                 serde_json::from_str(value).map_err(|err| {
@@ -9136,10 +9301,13 @@ fn settings_update_command(field: &str, value: &str) -> Result<Command, CliError
         pane_split_percent,
         column_widths,
         fn_bar_hidden,
-        dock: Box::new(helm_api::CmdlineSettingsUpdate {
-            command_dock,
-            shell,
-            terminal,
+        dock: Box::new(helm_api::SettingsUpdateExtras {
+            cmdline: helm_api::CmdlineSettingsUpdate {
+                command_dock,
+                shell,
+                terminal,
+            },
+            editor_line_args,
         }),
         preset,
         editor,
@@ -10091,11 +10259,109 @@ fn measure_bench_sample(
     Ok([enumerate, resort, filter])
 }
 
-/// Run `helm-cli bench`: materialize a stress tree of `entries` files, run
-/// the three Phase-1 budget measurements against it (module docs), print one
-/// stable `BenchMeasurement::report_line` per metric, and — with `check`
-/// — return an error naming every metric that exceeded its
-/// `HELM_BENCH_MULTIPLIER`-scaled budget.
+#[cfg(feature = "dev-fixtures")]
+fn prepare_bench_worktree(root: &Path, entries: usize) -> Result<(), CliError> {
+    let git = |args: &[&str]| -> Result<(), CliError> {
+        let mut command = std::process::Command::new("git");
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().starts_with("GIT_") {
+                command.env_remove(name);
+            }
+        }
+        let output = command
+            .current_dir(root)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", root.join(".git/unused-global-config"))
+            .args(args)
+            .output()
+            .map_err(|error| {
+                CliError::Msg(format!("could not run Git for bench --check: {error}"))
+            })?;
+        if !output.status.success() {
+            return Err(CliError::Msg(format!(
+                "Git could not prepare the benchmark worktree: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            )));
+        }
+        Ok(())
+    };
+    git(&["init", "--quiet", "--template="])?;
+    std::fs::create_dir_all(root.join(".git/info"))?;
+    // Keep a few changes in the scan while reusing the 100k-file listing.
+    std::fs::write(
+        root.join(".git/info/exclude"),
+        "/listing/stress_*.dat\n!/listing/stress_000001.dat\n!/listing/stress_000002.dat\n",
+    )?;
+    if entries > 0 {
+        let edited = "listing/stress_000000.dat";
+        git(&["add", "--force", "--", edited])?;
+        std::fs::write(root.join(edited), "modified\n")?;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "dev-fixtures")]
+fn measure_git_listing(
+    settings: &helm_core::SettingsStore,
+    ctx: &DispatchContext,
+    idle: &VPath,
+    listing: &VPath,
+    entries: usize,
+) -> Result<[Duration; 2], CliError> {
+    // Navigate one pane so the listing is built once. Each sample has a
+    // fresh workspace and Git cache, with the OS directory cache warmed.
+    let mounts = MountTable::platform_local();
+    let mut ws =
+        Workspace::new_with_settings(mounts, idle.clone(), idle.clone(), Some(settings.clone()))?;
+    let tab = active_tab_id(&mut ws, ctx, PaneSide::Left)?;
+    let start = Instant::now();
+    ws.navigate(PaneSide::Left, listing.clone())?;
+    let mut first = None;
+    let deadline = start + SESSION_COMPLETE_TIMEOUT;
+    loop {
+        let window = query_list_window(&mut ws, ctx, tab, 0, 50)?;
+        let elapsed = start.elapsed();
+        if window.total > 0 || window.complete {
+            first.get_or_insert(elapsed);
+        }
+        if window.complete {
+            if window.listing_error.is_some() || window.total != entries as u64 {
+                return Err(CliError::Msg(
+                    "Git benchmark did not list the full fixture".into(),
+                ));
+            }
+            // Confirm the sample ran Git even if the listing finished first.
+            // Waiting here is outside both recorded timings.
+            let deadline = Instant::now() + SESSION_COMPLETE_TIMEOUT;
+            let mut git = window.git;
+            loop {
+                match git.as_deref().map(|git| git.state) {
+                    Some(helm_api::GitScanState::Current) => break,
+                    Some(helm_api::GitScanState::Pending) if Instant::now() < deadline => {}
+                    _ => {
+                        return Err(CliError::Msg(format!(
+                            "Git benchmark scan did not finish: {git:?}"
+                        )))
+                    }
+                }
+                std::thread::sleep(WAIT_SLEEP_TICK);
+                git = query_list_window(&mut ws, ctx, tab, 0, 50)?.git;
+            }
+            return Ok([first.unwrap_or(elapsed), elapsed]);
+        }
+        if Instant::now() >= deadline {
+            return Err(CliError::Msg(
+                "timed out waiting for the Git benchmark listing".into(),
+            ));
+        }
+        std::thread::sleep(WAIT_SLEEP_TICK);
+    }
+}
+
+/// Run the listing measurements against a stress tree of `entries` files
+/// and print one stable `BenchMeasurement::report_line` per metric. With
+/// `check`, also measure listing inside a Git worktree and report any
+/// metric that exceeded its `HELM_BENCH_MULTIPLIER`-scaled budget.
 ///
 /// Sampling: with `check`, each metric is measured `BENCH_CHECK_SAMPLES`
 /// times and the MINIMUM is both reported and judged (see that constant for
@@ -10117,8 +10383,15 @@ fn run_bench_inner(check: bool, entries: usize, multiplier: f64) -> Result<(), C
     }
 
     let dir = tempfile::tempdir()?;
-    helm_testkit::materialize_stress_tree(dir.path(), entries)?;
-    let (provider, relative) = resolve_local_path(dir.path())?;
+    let root = dir.path().join("worktree");
+    let listing = if check {
+        root.join("listing")
+    } else {
+        dir.path().to_path_buf()
+    };
+    std::fs::create_dir_all(&listing)?;
+    helm_testkit::materialize_stress_tree(&listing, entries)?;
+    let (provider, relative) = resolve_local_path(&listing)?;
 
     // Untimed warm-up pass: budgets are "warm" (docs/ARCHITECTURE.md §3), so
     // prime the OS cache before the timed enumerate below.
@@ -10139,7 +10412,7 @@ fn run_bench_inner(check: bool, entries: usize, multiplier: f64) -> Result<(), C
         }
     }
 
-    let measurements = [
+    let mut measurements = vec![
         BenchMeasurement {
             id: "enumerate",
             elapsed: best[0],
@@ -10156,6 +10429,33 @@ fn run_bench_inner(check: bool, entries: usize, multiplier: f64) -> Result<(), C
             strict_budget: BENCH_BUDGET_FILTER,
         },
     ];
+    if check {
+        prepare_bench_worktree(&root, entries)?;
+        let idle = dir.path().join("idle");
+        std::fs::create_dir(&idle)?;
+        let idle = canonicalize_to_vpath(&idle)?;
+        let listing = canonicalize_to_vpath(&listing)?;
+        let settings = helm_core::SettingsStore::at(dir.path().join("settings.toml"));
+        let mut values = helm_core::Settings::default();
+        values.vcs.git = true;
+        settings.save(&values).map_err(helm_core::CoreError::from)?;
+        let ctx = DispatchContext::with_stores(Some(&settings), None)?;
+        let mut best = [Duration::MAX; 2];
+        for _ in 0..samples {
+            for (slot, elapsed) in best.iter_mut().zip(measure_git_listing(
+                &settings, &ctx, &idle, &listing, entries,
+            )?) {
+                *slot = (*slot).min(elapsed);
+            }
+        }
+        for (id, elapsed) in ["git-first-window", "git-enumerate"].into_iter().zip(best) {
+            measurements.push(BenchMeasurement {
+                id,
+                elapsed,
+                strict_budget: BENCH_BUDGET_ENUMERATE,
+            });
+        }
+    }
     for m in &measurements {
         println!("{}", m.report_line(multiplier));
     }
@@ -10231,6 +10531,8 @@ fn newest_file_bench_rows(entries: usize) -> (Vec<helm_api::Row>, Option<String>
                 pending_cut: false,
                 dir_size_computed: false,
                 is_parent: false,
+                match_line: None,
+                match_column: None,
                 entry_token: None,
             }
         })
@@ -10401,6 +10703,23 @@ fn find_outcome_name(outcome: helm_api::FindOutcome) -> &'static str {
         helm_api::FindOutcome::CompleteFromIndex => "complete_from_index",
         helm_api::FindOutcome::Failed => "failed",
     }
+}
+
+fn format_find_window(window: &WindowResult) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::new();
+    for row in window.rows.iter().filter(|row| !row.is_parent) {
+        out.push_str(&row.name);
+        if let Some(line) = row.match_line {
+            let _ = write!(out, "\t{line}");
+            if let Some(column) = row.match_column {
+                let _ = write!(out, ":{column}");
+            }
+        }
+        out.push('\n');
+    }
+    out
 }
 
 fn format_window(window: &WindowResult) -> String {
@@ -15702,6 +16021,7 @@ mod tests {
                 selection_context: None,
                 quick_search: None,
                 usage: None,
+                git: None,
                 initial_read_count: None,
                 source_id: 0,
                 rows: Vec::new(),
@@ -15771,6 +16091,8 @@ mod tests {
             pending_cut: false,
             dir_size_computed: false,
             is_parent,
+            match_line: None,
+            match_column: None,
             entry_token: None,
         }
     }
@@ -15784,6 +16106,7 @@ mod tests {
             quick_search: None,
             selection_context: None,
             usage: None,
+            git: None,
             initial_read_count: None,
             source_id: 0,
             rows: vec![
@@ -15886,5 +16209,7 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod find_ignore_cli_tests;
 #[cfg(test)]
 mod find_index_cli_tests;

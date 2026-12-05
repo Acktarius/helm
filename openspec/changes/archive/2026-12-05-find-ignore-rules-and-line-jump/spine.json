@@ -1,0 +1,33 @@
+{
+  "change": "find-ignore-rules-and-line-jump",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "Find skips Git-ignored entries per worktree using persistent git check-ignore --stdin -z, pruning ignored directories before listing and reporting coverage",
+      "library": "crates/helm-vcs/src/ignore_query.rs (IgnoreQuery persistent batched Git ignore runner) + crates/helm-core/src/find/git_ignore.rs + crates/helm-core/src/find/engine.rs (FindFilters.skip_git_ignored, worktree pruning and coverage counters)",
+      "runtimeOwner": "helm-core dispatch Command::FindStart / FindSession::start (crates/helm-core/src/workspace/find.rs, crates/helm-core/src/find/engine.rs) — validates vcs.git enabled & installed, prunes ignored folders before VfsProvider::list, records skipped/not-applicable coverage",
+      "writes": "FindSession results and FindCoverage (skipped_git_ignored, ignore-not-applicable coverage notes), persisted in saved searches and last-used Find criteria",
+      "reads": "Settings vcs.git + helm_vcs::installed() + local Git worktree ignore rules via helm-vcs",
+      "uiConsumer": "Desktop FindOverlay criterion & coverage, TUI Find dialog criterion & coverage, helm-cli find --skip-ignored",
+      "evidence": "apps/helm-cli/tests/find_ignore_rules_and_line_jump.rs::find_skip_ignored_and_line_jump_product_loop (e2e.json; forge e2e run) + helm-vcs fake-runner unit tests + helm-core Find pruning/list-count tests"
+    },
+    {
+      "capability": "Content search hits record 1-based line and column of first match (including across chunk boundaries) and open the viewer at that line",
+      "library": "crates/helm-core/src/find/content.rs (streaming line/column tracking) + crates/helm-core/src/find/engine.rs (FindHit line/column) + crates/helm-core/src/viewer/session.rs (goto_line)",
+      "runtimeOwner": "FindSession worker stores match_line/match_column on FindHit -> Query::ListWindow / FindResultsPage exposes them -> Workspace view/open on a Find hit calls ViewerSession::goto_line",
+      "writes": "FindHit match_line/match_column on Find rows; viewer navigation state landed at match_line",
+      "reads": "Streamed file chunks in content_scan_reader; FindHit position when opening viewer",
+      "uiConsumer": "Desktop Find results line column & viewer jump, TUI Find results line column & viewer jump, helm-cli find output & workspace viewer jump",
+      "evidence": "apps/helm-cli/tests/find_ignore_rules_and_line_jump.rs::find_skip_ignored_and_line_jump_product_loop (e2e.json; forge e2e run) + helm-core chunk-boundary content scan tests + viewer line-jump tests"
+    },
+    {
+      "capability": "External editor launches at a hit's line and column via configurable argv template setting",
+      "library": "crates/helm-core/src/settings.rs (editor line-argument template setting) + crates/helm-platform editor argv expansion and launcher",
+      "runtimeOwner": "helm-core dispatch file.edit -> Workspace::launch_editor_for_path / launch_editor_for_os_path (crates/helm-core/src/workspace/edit.rs) expands {path}, {line}, {column} argv templates when a Find hit carries a line, or falls back to plain path launch",
+      "writes": "Settings store editor line-argument template; spawned external editor process argv vector",
+      "reads": "Settings editor line-argument template + Find hit line/column",
+      "uiConsumer": "Desktop/TUI F4 on Find hit & settings, helm-cli settings and file.edit",
+      "evidence": "crates/helm-core/tests/ (editor line-argument setting + argv expansion tests) + apps/helm-cli/tests/find_ignore_rules_and_line_jump.rs (F4 / file.edit argv check)"
+    }
+  ]
+}

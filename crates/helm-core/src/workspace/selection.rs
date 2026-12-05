@@ -2004,6 +2004,7 @@ mod tests {
             | TaggedEvent::SyncChanged { .. }
             | TaggedEvent::ProjectPlacesChanged { .. }
             | TaggedEvent::CmdlineRunUpdated { .. }
+            | TaggedEvent::GitMarkersChanged { .. }
             | TaggedEvent::SpaceUsageChanged { .. }
             | TaggedEvent::FolderTreeChanged { .. } => false,
         };
@@ -2020,6 +2021,7 @@ mod tests {
             | TaggedEvent::SyncChanged { .. }
             | TaggedEvent::ProjectPlacesChanged { .. }
             | TaggedEvent::CmdlineRunUpdated { .. }
+            | TaggedEvent::GitMarkersChanged { .. }
             | TaggedEvent::SpaceUsageChanged { .. }
             | TaggedEvent::FolderTreeChanged { .. } => None,
         }

@@ -3,8 +3,11 @@
 # No-op on other targets, and ignored when a real `nasm` is on PATH.
 AWS_LC_SYS_PREBUILT_NASM = "1"
 
-# The MSVC linker writes a PDB even with debug = false; /DEBUG:NONE stops it.
+# Use Rust's bundled LLVM linker (`rust-lld`) on Windows MSVC: multi-threaded
+# linking is much faster than MSVC `link.exe` with no extra install.
+# `/DEBUG:NONE` stops the linker writing a PDB even when `debug = false`.
 # Applies to every cargo command on Windows, whichever tool or agent runs it.
 # (Ignored if RUSTFLAGS is set in the environment: don't set it.)
 [target.x86_64-pc-windows-msvc]
-rustflags = ["-C", "link-arg=/DEBUG:NONE"]
+linker = "rust-lld"
+rustflags = ["-C", "linker-flavor=lld-link", "-C", "link-arg=/DEBUG:NONE"]

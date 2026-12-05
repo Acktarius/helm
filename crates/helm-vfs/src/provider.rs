@@ -1916,6 +1916,31 @@ pub trait VfsProvider {
         unsupported("capture_relocation_identity")
     }
 
+    /// Observe the current entry using the scheme of an existing Undo token.
+    fn inspect_relocation_identity(&self, path: &VPath, recorded: &str) -> Result<String> {
+        let _ = recorded;
+        self.capture_relocation_identity(path)
+    }
+
+    /// Capture the relocation identity of a known directory. Some providers
+    /// can prove directory identity even when generic rename Undo is unavailable.
+    fn capture_directory_relocation_identity(&self, path: &VPath) -> Result<String> {
+        self.capture_relocation_identity(path)
+    }
+
+    /// Move an exact directory to a vacant name in the reviewed parent.
+    fn relocate_checked_directory(
+        &self,
+        from: &VPath,
+        to: &VPath,
+        identity: &str,
+        parent: &helm_platform::folder_identity::FolderIdentity,
+        guard_tag: &UndoBackupTag,
+    ) -> Result<GuardedRelocationOutcome> {
+        let _ = (from, to, identity, parent, guard_tag);
+        unsupported("relocate_checked_directory")
+    }
+
     /// Compare `proof` with the current entry state at `path`.
     ///
     /// `Ok(false)` means the entry changed or disappeared. Unsupported proof

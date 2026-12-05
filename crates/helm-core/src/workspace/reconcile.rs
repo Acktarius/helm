@@ -1537,7 +1537,7 @@ impl Workspace {
             return match ids.into_iter().next().flatten() {
                 Some(id) => {
                     if cursor.object_identity.is_some()
-                        && tab.session().ensure_entry_identity(epoch, id)
+                        && tab.session().observe_entry_identity_now(epoch, id)
                     {
                         return CursorReconciliation::Waiting;
                     }
@@ -2021,6 +2021,8 @@ mod tests {
                 pending_cut: false,
                 dir_size_computed: false,
                 is_parent: false,
+                match_line: None,
+                match_column: None,
                 entry_token: None,
             },
             stamp: 1,

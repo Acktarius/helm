@@ -33,6 +33,8 @@ import { createFilePanelSortOrchestrator } from "./filePanelSortOrchestrator";
 import { closeFindResults } from "./paneChromeController";
 import { FindResultsStrip, findResultsHeading, matchCount } from "./FindResultsStrip";
 import { FedHitLocation, FedHitName } from "./FedHitName";
+import { matchPosition } from "../overlays/find";
+import { describeGitMarker, gitHeader, gitMarkerAt } from "./gitMarkers";
 import { createFindResultsExit } from "./findResultsExit";
 import {
   FED_FILTER_REASON,
@@ -229,6 +231,7 @@ export interface FilePanelProps {
   chromeIdentity: string;
   /** Bumped by the owner to force a bounded window re-read after listing invalidation. */
   revision?: number;
+  gitDimIgnored?: boolean;
   /**
    * UX-23: a column-edge drag in the header. `preview` fires on every move,
    * `complete` once on release; the shell applies the widths to both panes
@@ -348,6 +351,7 @@ export function FilePanel(props: FilePanelProps) {
   const projectionState = createTabBoundPanelProjection(() => props.tab);
   const owningTab = () => props.tab;
   const window_ = projectionState.window;
+  const git = () => window_()?.git;
   const chrome = projectionState.chrome;
   const savedFolder = () => chrome()?.saved_folder;
   const savedName = () => { const saved = savedFolder(); return saved?.kind === "saved" ? saved.name : null; };
@@ -1758,6 +1762,9 @@ export function FilePanel(props: FilePanelProps) {
       {/* Provider-retry banner slot (N13) — between the chrome it belongs
           under and the listing it speaks about. */}
       {props.banner}
+      <Show when={git()}>{status => (
+        <div class="panel__git-status" title={gitHeader(status())}>{gitHeader(status())}</div>
+      )}</Show>
       <Show when={window_()?.quick_search}>{search => (
         <div class="panel__filename-search" aria-hidden="true">
           <span>Jump to: {search().prefix}</span>
@@ -1871,12 +1878,25 @@ export function FilePanel(props: FilePanelProps) {
                       re-created every row (new object identities), and the
                       hover indicator visibly blinked on each cursor move. */}
                   <Index each={positioned()}>
-                    {(entry, rowIdx) => (
+                    {(entry, rowIdx) => {
+                      const option = () => virtualOptionMetadata(props.side, entry(), listingTotal());
+                      const marker = () => gitMarkerAt(git(), rowIdx);
+                      const markerDescription = createMemo(() => {
+                        const value = marker();
+                        return value == null ? null : describeGitMarker(value);
+                      });
+                      const describedBy = () => {
+                        const descriptions = [];
+                        if (entry().row.pending_cut) descriptions.push(`${option().id}-cut`);
+                        if (marker()) descriptions.push(`${option().id}-git`);
+                        return descriptions.join(" ") || undefined;
+                      };
+                      return (
                       <div
                         class="row"
                         draggable="false"
                         role="option"
-                        id={virtualOptionMetadata(props.side, entry(), listingTotal()).id}
+                        id={option().id}
                         aria-label={entry().row.name}
                         title={entry().row.name}
                         /* The parent row's name is `..`; say what it is. */
@@ -1895,11 +1915,9 @@ export function FilePanel(props: FilePanelProps) {
                            description, and `aria-label` on the option
                            overrides child text, so a bare span would be
                            silent. */
-                        aria-describedby={entry().row.pending_cut
-                          ? `${virtualOptionMetadata(props.side, entry(), listingTotal()).id}-cut`
-                          : undefined}
-                        aria-posinset={virtualOptionMetadata(props.side, entry(), listingTotal()).posInSet}
-                        aria-setsize={virtualOptionMetadata(props.side, entry(), listingTotal()).setSize}
+                        aria-describedby={describedBy()}
+                        aria-posinset={option().posInSet}
+                        aria-setsize={option().setSize}
                         /* One diffed effect owns every dynamic class. A reactive
                            `class` alongside `classList` clobbers: when a reused
                            row's role changes (dir → file on entering a
@@ -1913,6 +1931,7 @@ export function FilePanel(props: FilePanelProps) {
                           "row--pending-cut": entry().row.pending_cut,
                           "row--cursor": displayedCursorIndex() === entry().index,
                           "row--hidden": entry().row.is_hidden,
+                          "row--git-ignored": props.gitDimIgnored === true && marker() === "ignored",
                           "row--drop-target": dropTargetRow() === entry().index,
                           "row--hit": fedHitRoots() != null,
                         }}
@@ -2050,7 +2069,19 @@ export function FilePanel(props: FilePanelProps) {
                               editor always wins. */}
                           <Show when={fedHitRoots() != null && !renamingThisRow(entry().index, entry().row)}>
                             <FedHitName path={entry().row.name} />
+                            <Show when={matchPosition(entry().row.match_line, entry().row.match_column)}>
+                              {(position) => <span class="row__match-position">{`Line ${position()}`}</span>}
+                            </Show>
                           </Show>
+                          <Show when={markerDescription()}>{description => (
+                            <span
+                              class="row__git-marker"
+                              id={`${option().id}-git`}
+                              role="img"
+                              aria-label={description().label}
+                              title={description().label}
+                            >{description().text}</span>
+                          )}</Show>
                           {/* Its own appearance and its own words — never the
                               selected style and never the selected aria text.
                               "Waiting" on purpose: a staged Cut has removed
@@ -2156,7 +2187,8 @@ export function FilePanel(props: FilePanelProps) {
                           </span>
                         </span>
                       </div>
-                    )}
+                      );
+                    }}
                   </Index>
                 </div>
               </div>

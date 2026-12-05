@@ -291,6 +291,7 @@ fn find_outcome_submitted_query_records_every_find_start_criterion() {
     wire.wait_find();
 
     let expected = FindQueryInfo {
+        skip_git_ignored: false,
         index: helm_api::FindIndexMode::Off,
         root: text(SEARCH),
         name: text("al.*"),

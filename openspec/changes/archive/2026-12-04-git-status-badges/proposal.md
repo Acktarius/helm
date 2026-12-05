@@ -23,3 +23,7 @@ This replaces the `git-status-enrichment` capability proposed inside `thumbnails
 - `helm-core` attaches markers to listing windows and emits an invalidation event; settings gain `vcs.git_dim_ignored`.
 - `helm-api` additive optional row field, pane header state and event (snapshot update).
 - Desktop and TUI render markers as text, with optional color; `helm-cli ls` shows them.
+
+## Decision record
+
+This change is recorded as ADR-0169 (docs/adr/0169-git-markers-ride-listing-windows-as-optional-late-data.md).
