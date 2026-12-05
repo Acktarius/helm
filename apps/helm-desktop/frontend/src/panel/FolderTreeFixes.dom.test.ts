@@ -225,6 +225,9 @@ it("shows node badges and keeps the full cursor detail outside the fixed-height 
   expect(f.items().map(item => item.dataset.state)).toEqual([
     "not_loaded", "expanded", "streaming", "slow", "stalled", "no_subfolders", "truncated", "failed", "unavailable", "collapsed",
   ]);
+  const badge = (index: number) => f.items()[index]!.querySelector(".folder-tree__status")?.textContent ?? "";
+  expect(badge(0)).toBe("");
+  expect(badge(5)).toBe("No subfolders");
   expect(f.items()[1]!.dataset.kind).toBe("link");
   expect(f.items()[6]!.dataset.kind).toBe("archive");
   expect(f.items()[6]!.hasAttribute("data-hidden")).toBe(true);

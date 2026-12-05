@@ -34,7 +34,9 @@ export interface FolderTreeProps {
 
 function nodeState(row: FolderTreeRow): string {
   switch (row.state.kind) {
-    case "not_loaded": return "Not loaded";
+    // An unread folder is the normal state of every closed branch (F01): its
+    // chevron says enough, and a badge on each row would crowd out the names.
+    case "not_loaded": return "";
     case "loading":
       switch (row.state.phase) {
         case "streaming": return "Loading…";

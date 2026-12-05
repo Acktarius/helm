@@ -32,7 +32,7 @@
 - [x] 6.1 Draw the tree column (shared, per pane, temporary, in-pane) as a reference in `design/workspace-refresh/` and get the user's approval before building it; verify the approval is recorded in the change.
 - [x] 6.2 Regenerate desktop API types and build the tree component from `FolderTree` windows with the accessible tree pattern, state rendering, mouse and context actions through the command gateway, session-only column width and the in-pane tree indicator; verify Vitest tests, the contrast gate, the row-motion gate and `vite build`.
 - [x] 6.3 Add the Settings row "Folder tree" with its three choices, explanation, a small layout preview, search entries (tree, sidebar, navigation pane, directory tree, `ui.folder_tree`), a palette toggle and Reset to default; verify Settings tests.
-- [ ] 6.4 Drive the desktop tree with Playwright on Linux (and CDP on Windows): cycle the layout, expand with `Right`, open with `Enter` and `Shift+Enter`, `Alt+F10` with layout off, `Ctrl+F8` and back; record platforms covered and not covered.
+- [x] 6.4 Drive the desktop tree with Playwright on Linux (and CDP on Windows): cycle the layout, expand with `Right`, open with `Enter` and `Shift+Enter`, `Alt+F10` with layout off, `Ctrl+F8` and back; record platforms covered and not covered.
 
 ## 7. Docs and records
 
