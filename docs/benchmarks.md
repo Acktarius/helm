@@ -118,6 +118,12 @@ three samples. The fastest elapsed sample judges the gate; JSON also reports
 the median, maximum and individual durations. This supplements the existing
 listing gate and leaves the large-file copy ratio unchanged.
 
+The main row measures the unlimited copy against the existing throughput
+floor. Each benchmark also runs one copy of the same fixture with staged
+read-back verification. The JSON `verify_on` row reports elapsed seconds, files
+per second and how many files Helm verified. Only the unlimited row is checked
+against the throughput floor.
+
 Calibration on 2026-11-18: Windows / VMware, 12 logical processors, native NTFS.
 A fresh single-threaded robocopy of the 135,311 audited files measured 703.30
 files/s; the rounded-up gate is 705. The final release CLI benchmark passed at

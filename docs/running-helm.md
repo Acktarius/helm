@@ -338,7 +338,40 @@ binary. It simulates a process that gave up partway, **not** an I/O error from t
 | `helm-cli queue resolve-named <JOB> --name NAME [--generation N] --queue DIR` | Answer one collision with the exact supplied basename; no `--all` |
 | `helm-cli queue resolve-failure <JOB> --decision retry\|skip\|skip-all\|abort [--generation N] --queue DIR` | Answer the current parked failure; `skip-all` affects this job only |
 | `helm-cli queue recover [--resume] --queue DIR` | Report what a killed run left; `--resume` restarts it |
+| `helm-cli jobs speed-limit <JOB> <RATE> --queue DIR [--json]` | Change the limit saved on an unfinished transfer before resuming the queue |
+| `helm-cli jobs errors <JOB> --queue DIR [--json]` | Read a page of recorded failures, including verification failure kinds |
 | `helm-cli undo --queue DIR` | Query the queue-global undo slot, submit one reverse job when ready, wait, and report its domain result |
+
+For `copy` and `move`, pass `--filter '*.txt | *.bak node_modules/'` to select
+text files, skip backups and prune `node_modules`. Quote patterns with spaces
+inside the filter. Alternatively, pass semicolon-separated basename patterns to
+`--include`, `--exclude-files` and `--exclude-folders`. Add `--match-case` to
+make the typed lists case-sensitive. Moves leave excluded entries at the source.
+
+Both commands use the saved `transfer.verify` unless you pass `--verify` or
+`--no-verify`. Verification compares the bytes Helm read with the bytes it
+reads back before publishing. The disk may serve that read from memory.
+A move done by renaming has no copied bytes to verify. Use `--settings-store PATH`
+to select a settings file.
+
+`--speed-limit 20M` caps one job. Rates are bytes per second and the suffixes
+`K`, `M` and `G` use powers of 1024. The range is 64 KiB/s to 100 GiB/s.
+`off` clears the per-job limit. A saved `transfer.speed_limit` caps all
+transfers in the session, and the lower of the two limits applies.
+
+```sh
+helm-cli copy ./project ./dest --filter '*.txt | node_modules/' --verify --json
+helm-cli move ./inbox ./archive --include '*.log;*.txt' --speed-limit 20M --json
+helm-cli jobs speed-limit 1 off --queue ./queue --json
+helm-cli settings set transfer.speed_limit 20M --dry-run --json
+```
+
+With `--wait --json`, the transfer summary includes the filter and counts, the
+number of files that passed or failed verification, and the job, global and
+effective limits in bytes per second. A JSON limit of `null` means off.
+Use `jobs speed-limit` once the previous queue process has exited. To change
+a live workspace's limits, send `SetJobSpeedLimit` or `UpdateSettings` to that
+workspace through its `command-nowait` input.
 
 `resolve-named` and `resolve-failure` keep their process alive until the addressed
 job settles or parks again, then report its actual state. They do not resume

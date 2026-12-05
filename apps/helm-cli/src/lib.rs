@@ -101,6 +101,7 @@ mod settings_cli;
 mod small_file_bench;
 mod space_usage_bench;
 mod suggestions;
+mod transfer_cli;
 pub use suggestions::SuggestionsAction;
 #[cfg(test)]
 mod suggestions_cli_tests;
@@ -1158,6 +1159,8 @@ pub enum Commands {
         on_conflict: CliConflictPolicy,
         #[command(flatten)]
         queue: QueueArgs,
+        #[command(flatten)]
+        transfer: transfer_cli::TransferArgs,
     },
     /// Move paths into a destination directory, as a queued job.
     #[command(name = "move")]
@@ -1170,11 +1173,18 @@ pub enum Commands {
         on_conflict: CliConflictPolicy,
         #[command(flatten)]
         queue: QueueArgs,
+        #[command(flatten)]
+        transfer: transfer_cli::TransferArgs,
     },
     /// Operation-queue inspection and control.
     Queue {
         #[command(subcommand)]
         action: QueueAction,
+    },
+    /// Inspect failed items or adjust a transfer's speed limit.
+    Jobs {
+        #[command(subcommand)]
+        action: transfer_cli::JobsAction,
     },
     /// Undo the latest reversible file job in a durable queue and wait.
     Undo {
@@ -2810,22 +2820,27 @@ fn run_main_inner() -> Result<i32, CliError> {
             paths,
             on_conflict,
             queue,
-        } => {
-            let (sources, destination) = split_destination(&paths)?;
-            let out = run_copy(sources, destination, on_conflict.into(), queue.options())?;
-            print!("{out}");
-            Ok(())
-        }
+            transfer,
+        } => transfer_cli::run(
+            &paths,
+            on_conflict.into(),
+            queue.options(),
+            transfer,
+            helm_api::TransferOperation::Copy,
+        ),
         Commands::MoveCmd {
             paths,
             on_conflict,
             queue,
-        } => {
-            let (sources, destination) = split_destination(&paths)?;
-            let out = run_move(sources, destination, on_conflict.into(), queue.options())?;
-            print!("{out}");
-            Ok(())
-        }
+            transfer,
+        } => transfer_cli::run(
+            &paths,
+            on_conflict.into(),
+            queue.options(),
+            transfer,
+            helm_api::TransferOperation::Move,
+        ),
+        Commands::Jobs { action } => transfer_cli::jobs(action),
         Commands::Queue { action } => {
             let out = run_queue(action)?;
             print!("{out}");
@@ -9009,7 +9024,7 @@ const SETTINGS_FIELD_NAMES: &str =
      find.record_recent_searches, find.use_system_index, favorites.record_health, navigation.record_recent_folders, \
      navigation.folder_suggestions, navigation.suggest_network_folders, \
      navigation.suggest_removable_folders, navigation.suggestion_exclusions, \
-     navigation.project_places, vcs.git, vcs.git_dim_ignored, vcs.svn";
+     navigation.project_places, transfer.verify, transfer.speed_limit, vcs.git, vcs.git_dim_ignored, vcs.svn";
 
 /// Parse a settings boolean value strictly (`true`/`false`), naming `field`
 /// on refusal. Shared by every boolean settings field rather than repeating
@@ -9134,6 +9149,7 @@ fn settings_update_command(field: &str, value: &str) -> Result<Command, CliError
             _ => Command::SetSvnEnabled { enabled },
         });
     }
+    let mut transfer = helm_api::TransferSettingsUpdate::default();
     let mut theme = None;
     let mut first_run_seen = None;
     let mut pane_split_percent = None;
@@ -9287,6 +9303,10 @@ fn settings_update_command(field: &str, value: &str) -> Result<Command, CliError
             suggestion_exclusions = Some(parse_suggestion_exclusions_value(value)?)
         }
         "navigation.project_places" => project_places = Some(parse_settings_bool(field, value)?),
+        "transfer.verify" => transfer.verify = Some(parse_settings_bool(field, value)?),
+        "transfer.speed_limit" => {
+            transfer.speed_limit = Some(transfer_cli::parse_speed_limit(value)?);
+        }
         other => {
             return Err(CliError::Msg(format!(
                 "unknown settings field `{other}` (valid fields: {SETTINGS_FIELD_NAMES})"
@@ -9302,7 +9322,7 @@ fn settings_update_command(field: &str, value: &str) -> Result<Command, CliError
         column_widths,
         fn_bar_hidden,
         dock: Box::new(helm_api::SettingsUpdateExtras {
-            transfer: None,
+            transfer: (transfer != helm_api::TransferSettingsUpdate::default()).then_some(transfer),
             cmdline: helm_api::CmdlineSettingsUpdate {
                 command_dock,
                 shell,
@@ -11062,7 +11082,7 @@ impl QueueSession {
     /// mean guessing that a mistyped path was meant as a new queue, and the
     /// journal's own error names the path it could not open.
     pub fn open(location: Option<&Path>) -> Result<Self, CliError> {
-        Self::open_inner(location, None)
+        Self::open_inner(location, None, None)
     }
 
     /// Like [`Self::open`], but inject a trash backend.
@@ -11075,12 +11095,13 @@ impl QueueSession {
         location: Option<&Path>,
         trash: Arc<dyn helm_platform::trash::Trash>,
     ) -> Result<Self, CliError> {
-        Self::open_inner(location, Some(trash))
+        Self::open_inner(location, Some(trash), None)
     }
 
     fn open_inner(
         location: Option<&Path>,
         trash: Option<Arc<dyn helm_platform::trash::Trash>>,
+        settings: Option<&helm_core::SettingsStore>,
     ) -> Result<Self, CliError> {
         // Before anything is opened or queued: a mistyped crash threshold is a
         // crash that will never come, and the caller would read the clean exit
@@ -11107,7 +11128,7 @@ impl QueueSession {
         // `wire_path` submits — and so do dynamic archive mounts.
         let cwd = std::env::current_dir()
             .map_err(|err| CliError::Msg(format!("cannot read the working directory: {err}")))?;
-        let (mut ws, ctx) = open_workspace_pair(&cwd)?;
+        let (mut ws, ctx) = open_workspace_pair_with_drives(&cwd, DriveCache::native(), settings)?;
         let engine = open_engine(dir, &ws, trash)?;
         ws.attach_engine(Arc::new(engine));
         Ok(Self {
@@ -11657,7 +11678,7 @@ impl QueueSession {
     /// Format a bounded JSON summary for one submitted or settled job.
     pub(crate) fn job_summary_json(&mut self, id: JobId) -> Result<String, CliError> {
         let info = self.job(id)?;
-        let value = serde_json::json!({
+        let mut value = serde_json::json!({
             "job_id": id.get(),
             "verb": info.verb,
             "state": info.state,
@@ -11667,6 +11688,13 @@ impl QueueSession {
             "skipped": info.skipped,
             "failure_count": info.failure_count,
         });
+        if let Some(transfer) = info.transfer {
+            let limits = self.detail(id)?;
+            value["transfer"] = serde_json::json!(transfer);
+            value["job_speed_limit"] = serde_json::json!(limits.job_speed_limit);
+            value["global_speed_limit"] = serde_json::json!(limits.global_speed_limit);
+            value["effective_speed_limit"] = serde_json::json!(limits.effective_speed_limit);
+        }
         let rendered = serde_json::to_string(&value)
             .map_err(|err| CliError::Msg(format!("encode job summary JSON: {err}")))?;
         Ok(format!("{rendered}\n"))
