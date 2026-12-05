@@ -8989,17 +8989,27 @@ impl App {
             "Enter Start"
         };
         let hide = self.search_hide_hint();
+        let width = usize::from(layout.status.width);
         let mut actions = if area.width >= 60 {
             let first = format!("{action}{stop}  {SEARCH_PAGING_HINT}");
-            if first.len() <= usize::from(layout.status.width) {
+            let first_no_paging = format!("{action}{stop}");
+            if first.len() <= width {
                 vec![
                     first,
                     format!("Tab fields/results/filter  {hide}  Esc cancel"),
                 ]
+            } else if first_no_paging.len() <= width {
+                vec![
+                    first_no_paging,
+                    format!("{SEARCH_PAGING_HINT}  {hide}  Esc cancel"),
+                ]
             } else {
                 vec![
-                    format!("{action}{stop}"),
-                    format!("{SEARCH_PAGING_HINT}  {hide}  Esc cancel"),
+                    action.into(),
+                    format!(
+                        "{}{SEARCH_PAGING_HINT}  {hide}  Esc cancel",
+                        if stop.is_empty() { "" } else { "t Stop  " }
+                    ),
                 ]
             }
         } else {
