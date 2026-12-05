@@ -4146,9 +4146,13 @@ fn to_api_provider_recovery_ref(
 
 fn to_api_file_outcome_result(result: helm_ops::FileOutcomeResult) -> ApiFileOutcomeResult {
     match result {
-        helm_ops::FileOutcomeResult::Succeeded => ApiFileOutcomeResult::Succeeded,
+        helm_ops::FileOutcomeResult::Succeeded | helm_ops::FileOutcomeResult::Verified => {
+            ApiFileOutcomeResult::Succeeded
+        }
         helm_ops::FileOutcomeResult::Skipped => ApiFileOutcomeResult::Skipped,
-        helm_ops::FileOutcomeResult::Failed => ApiFileOutcomeResult::Failed,
+        helm_ops::FileOutcomeResult::Failed | helm_ops::FileOutcomeResult::VerifyFailed => {
+            ApiFileOutcomeResult::Failed
+        }
     }
 }
 
@@ -4168,6 +4172,10 @@ fn to_api_file_outcome_row(row: &helm_ops::FileOutcomeRow) -> ApiFileOutcomeRow 
             result: to_api_file_outcome_result(*result),
             transferred: to_api_work_total(*transferred),
             total: to_api_work_total(*total),
+        },
+        helm_ops::FileOutcomeRow::Verifying { path, readback } => ApiFileOutcomeRow::Pending {
+            path: VPathRepr::from(path.as_str()),
+            total: ApiWorkTotal::Known(readback.total_bytes),
         },
         helm_ops::FileOutcomeRow::Expired => ApiFileOutcomeRow::Expired,
     }

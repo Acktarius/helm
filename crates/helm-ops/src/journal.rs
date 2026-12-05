@@ -2755,6 +2755,7 @@ fn fold(records: Vec<Record>) -> Recovered {
                                     source: Some(path.to_vpath().display()),
                                     target: path.to_vpath().display(),
                                     reason,
+                                    verify_error: None,
                                     scan_coverage: Vec::new(),
                                     scan_coverage_total: 0,
                                     effects: Vec::new(),

@@ -54,6 +54,9 @@ pub enum OpsError {
     #[error("invalid request: speed_limit {limit} must be between 64 KiB/s and 100 GiB/s")]
     InvalidTransferSpeedLimit { limit: u64 },
 
+    #[error("cannot change the speed limit of finished job {job}")]
+    TerminalTransferSpeedLimit { job: helm_api::JobId },
+
     #[error("verify_unavailable: {} does not support staged read-back", destination.display())]
     VerifyUnavailable { destination: helm_vfs::VPath },
 

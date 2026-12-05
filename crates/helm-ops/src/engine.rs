@@ -44,6 +44,7 @@ use helm_api::{
 
 use crate::job::{JobRequest, JobSpec, PlanItem};
 use crate::journal::{BackupState, ItemOutcome, Journal, RecoveredBackup, RecoveredUndo};
+use crate::rate_limiter::{GlobalRate, RateLimiter};
 use crate::runner::{
     execute_item_with_split_stream, execute_pack_members, execute_trash_group, pack_batch_end,
     BackupCheckpoint, Control, ControlState, Executed, ItemContext, ItemMutation,
@@ -107,7 +108,7 @@ const RATE_FRESHNESS: Duration = Duration::from_secs(5);
 /// finished cleanly, and refusing to answer any query for the rest of the
 /// process because one item panicked would be a worse failure than the one
 /// that caused it.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -194,6 +195,9 @@ pub struct PendingFailure {
     pub source: Option<String>,
     pub target: String,
     pub reason: String,
+    /// Preserve the live typed error through a Retry, Skip or Abort decision.
+    #[serde(skip)]
+    pub(crate) verify_error: Option<VfsError>,
     /// All failed paths when preparation of this same plan item was incomplete.
     pub scan_coverage: Vec<(String, String)>,
     pub scan_coverage_total: u64,
@@ -214,6 +218,7 @@ impl PendingFailure {
             source: self.source.clone(),
             target: self.target.clone(),
             reason: display_reason(&self.reason),
+            verify_error: None,
             scan_coverage: self
                 .scan_coverage
                 .iter()
@@ -284,6 +289,7 @@ pub struct JobSummary {
     pub source_folders_kept: u64,
     /// Files successfully published after a staged SHA-256 comparison.
     pub verified_files: u64,
+    pub verify_failed_files: u64,
     /// Monotonic, bumped on every observable change. A consumer compares it
     /// with the last one it saw to know whether its view is stale.
     pub generation: u64,
@@ -534,6 +540,14 @@ pub struct CurrentItem {
     pub source: Option<String>,
     pub total: WorkTotal,
     pub transferred: WorkTotal,
+    /// Staged destination read-back, tracked separately from published bytes.
+    pub verification: Option<VerificationProgress>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VerificationProgress {
+    pub bytes_read: u64,
+    pub total_bytes: u64,
 }
 
 /// File outcomes, counted separately from plan-item counters
@@ -596,6 +610,10 @@ pub enum FileOutcomeResult {
     Succeeded,
     Skipped,
     Failed,
+    /// Published after successful staged read-back.
+    Verified,
+    /// Read-back failed or the staged bytes differed from the source.
+    VerifyFailed,
 }
 
 /// One row of a [`FileOutcomeWindow`]. Never a guess: a position whose detail
@@ -618,6 +636,11 @@ pub enum FileOutcomeRow {
     /// [`Observation::current_item`], read alongside this row by path, not
     /// folded into it.
     Pending { path: String, total: WorkTotal },
+    /// The staged destination is being read back before publication.
+    Verifying {
+        path: String,
+        readback: VerificationProgress,
+    },
     /// Settled, with its retained detail — including what this row's own
     /// item actually transferred and its known total (task 9.3). Never
     /// borrowed from a different row's [`Observation::current_item`]
@@ -729,6 +752,12 @@ struct FileOutcomeEntry {
 pub trait Clock: Send + Sync {
     fn now(&self) -> Instant;
 
+    /// Wait until the deadline or a control change. A stepped clock can
+    /// advance directly to the deadline instead of calling the wall waiter.
+    fn wait_for_transfer(&self, deadline: Instant, wait: &mut dyn FnMut(Duration)) {
+        wait(deadline.saturating_duration_since(self.now()));
+    }
+
     /// A wall-clock reading, for the one fact this crate needs to render
     /// rather than merely compare: [`JobRecord::finish_time`], stamped once
     /// when a job settles. `Instant` cannot answer this — it is deliberately
@@ -818,6 +847,15 @@ pub struct Observation {
     pub total: WorkTotal,
     pub current_item: Option<CurrentItem>,
     pub file_outcomes: FileOutcomes,
+    pub filter_counts: Option<crate::FilterCounts>,
+    pub source_folders_kept: u64,
+    pub verified_files: u64,
+    pub verify_failed_files: u64,
+    /// Configured and effective transfer budgets, in bytes per second.
+    pub job_speed_limit: Option<u64>,
+    pub global_speed_limit: Option<u64>,
+    pub effective_speed_limit: Option<u64>,
+    pub waiting_for_speed_limit: bool,
     pub timing: Timing,
     /// A bounded reference to the provider-owned recovery attempt this
     /// job's execution is genuinely blocked on right now — `None` unless
@@ -1223,6 +1261,7 @@ struct JobRecord {
     filter_counts: Option<crate::FilterCounts>,
     source_folders_kept: u64,
     verified_files: u64,
+    verify_failed_files: u64,
     last_successful_copy: Option<usize>,
     /// How many paths the request named, for a job compaction retired: its
     /// kept request names only the first ([`crate::journal::RetiredTotals`]).
@@ -1368,36 +1407,23 @@ pub(crate) fn count_file_items(items: &[PlanItem]) -> u64 {
     items.iter().filter(|item| is_file_item(item)).count() as u64
 }
 
-/// The path and size of the `pending_index`-th file-shaped item at or after
-/// `cursor` that is not in `finished_ahead` (already complete, see
-/// [`JobRecord::finished_ahead`]) — direct reuse of the job's existing
-/// plan/cursor state, per task 2.5's "do not keep a second copy of the plan"
-/// rule. The size (task 9.3) is
-/// [`PlanItem::known_bytes`], which is `WorkTotal::Unknown` for the one
-/// action whose plan size is a sentinel rather than a measurement (trash) —
-/// never the live [`Observation::current_item`] value either, not even for
-/// the one pending position that happens to be in flight right now: that is a
-/// different, separately-read field, not this row's own total. `None` only if
-/// fewer file-shaped items remain than `pending_index` implies, which should
-/// not happen when the caller's `total`/`files_settled_total` bookkeeping is
-/// accurate; callers treat that as [`FileOutcomeRow::Expired`] rather than
-/// panicking (this crate denies panics in production code).
-fn nth_pending_file(
-    items: &[PlanItem],
-    cursor: usize,
-    finished_ahead: &BTreeSet<usize>,
-    pending_index: u64,
-) -> Option<(String, WorkTotal)> {
-    items
+/// Locate a pending file in the existing plan. Its plan index also identifies
+/// any in-flight read-back for that file, even when a sibling is the current item.
+fn nth_pending_file(record: &JobRecord, pending_index: u64) -> Option<(usize, &PlanItem)> {
+    let cursor = record.cursor;
+    record
+        .items
         .get(cursor..)?
         .iter()
         .enumerate()
         .filter(|(offset, item)| {
-            !finished_ahead.contains(&cursor.saturating_add(*offset)) && is_file_item(item)
+            !record
+                .finished_ahead
+                .contains(&cursor.saturating_add(*offset))
+                && is_file_item(item)
         })
-        .map(|(_, item)| item)
         .nth(pending_index as usize)
-        .map(|item| (item.target().display(), item.known_bytes()))
+        .map(|(offset, item)| (cursor + offset, item))
 }
 
 /// Step `record`'s cursor over every item already recorded complete ahead of
@@ -1505,6 +1531,17 @@ fn start_in_flight(
             record.measured_files,
         );
     }
+}
+
+fn in_flight_entry(record: &JobRecord, index: usize) -> Option<&CurrentItem> {
+    if record.current_index == Some(index) {
+        return record.current_item.as_ref();
+    }
+    record
+        .other_in_flight
+        .iter()
+        .find(|(candidate, _)| *candidate == index)
+        .map(|(_, item)| item)
 }
 
 /// The live track of in-flight item `index`, whether or not it is the one
@@ -2133,6 +2170,7 @@ impl JobRecord {
             filter_counts: None,
             source_folders_kept: 0,
             verified_files: 0,
+            verify_failed_files: 0,
             last_successful_copy: job.last_successful_copy,
             items: job.items,
             cursor: job.cursor,
@@ -2250,6 +2288,7 @@ impl JobRecord {
                 && self.pending_failures.is_empty(),
             source_folders_kept: self.source_folders_kept,
             verified_files: self.verified_files,
+            verify_failed_files: self.verify_failed_files,
             generation: self.generation,
             failure_count: self.failures.len() as u64,
             skipped: self.skipped,
@@ -2363,6 +2402,7 @@ struct Shared {
     /// [`SystemClock`]; tests substitute a stepped clock via
     /// [`Engine::with_clock`].
     clock: Arc<dyn Clock>,
+    global_rate: GlobalRate,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2815,6 +2855,7 @@ fn reverse_job_record(
         filter_counts: None,
         source_folders_kept: 0,
         verified_files: 0,
+        verify_failed_files: 0,
         last_successful_copy: None,
         source_count: None,
         files_succeeded: 0,
@@ -3312,6 +3353,7 @@ impl Engine {
                 next_outcome_seq: AtomicU64::new(0),
                 total_outcome_rows: AtomicU64::new(0),
                 clock: Arc::new(SystemClock),
+                global_rate: GlobalRate::default(),
             }),
         }
     }
@@ -3418,6 +3460,7 @@ impl Engine {
                 next_outcome_seq: AtomicU64::new(0),
                 total_outcome_rows: AtomicU64::new(0),
                 clock: Arc::new(SystemClock),
+                global_rate: GlobalRate::default(),
             }),
         };
         engine.recover_consuming_undo()?;
@@ -3958,6 +4001,7 @@ impl Engine {
             filter_counts: plan.filter_counts(),
             source_folders_kept: 0,
             verified_files: 0,
+            verify_failed_files: 0,
             last_successful_copy: None,
             source_count: None,
             files_succeeded: 0,
@@ -4012,6 +4056,56 @@ impl Engine {
         });
         self.start_ready();
         Ok(JobId::new(id))
+    }
+
+    /// Change the byte budget shared by the engine's active transfers.
+    pub fn set_global_speed_limit(&self, limit: Option<u64>) -> Result<()> {
+        crate::job::validate_transfer_speed_limit(limit)?;
+        let jobs = lock(&self.shared.jobs);
+        {
+            let mut bucket = lock(&self.shared.global_rate);
+            if bucket.as_ref().map(RateLimiter::limit) == limit {
+                return Ok(());
+            }
+            RateLimiter::set(&mut bucket, limit, self.shared.clock.now());
+        }
+        for record in jobs.values().filter(|record| !record.state.is_terminal()) {
+            record.control.refresh_rate(
+                record.spec.transfer_options.speed_limit.is_some(),
+                limit.is_some(),
+            );
+        }
+        Ok(())
+    }
+
+    /// SetJobSpeedLimit changes the current limit of an unfinished transfer.
+    pub fn set_job_speed_limit(&self, job: JobId, limit: Option<u64>) -> Result<()> {
+        crate::job::validate_transfer_speed_limit(limit)?;
+        let event = {
+            let mut jobs = lock(&self.shared.jobs);
+            let record = jobs
+                .get_mut(&job.get())
+                .ok_or_else(|| Self::unknown_job(job))?;
+            if record.state.is_terminal() {
+                return Err(OpsError::TerminalTransferSpeedLimit { job });
+            }
+            if record.spec.request.transfer_destination().is_none() {
+                return Err(OpsError::InvalidRequest {
+                    message: format!("{job} is not a copy or move"),
+                });
+            }
+
+            // The journal update will go before publishing this limit.
+            Arc::make_mut(&mut record.spec).transfer_options.speed_limit = limit;
+            record.control.set_job_rate(limit);
+            let global_limited = lock(&self.shared.global_rate).is_some();
+            record.control.refresh_rate(limit.is_some(), global_limited);
+            self.shared.touch(&mut jobs, job.get())
+        };
+        if let Some(event) = event {
+            self.emit(event);
+        }
+        Ok(())
     }
 
     /// Ask a running job to stop at the next boundary. Resumable.
@@ -4415,6 +4509,12 @@ impl Engine {
         let record = jobs.get(&id.get())?;
         let phase = phase(record);
         let total = work_total(record);
+        let job_speed_limit = record.spec.transfer_options.speed_limit;
+        let global_speed_limit = record.spec.request.transfer_destination().and_then(|_| {
+            lock(&self.shared.global_rate)
+                .as_ref()
+                .map(RateLimiter::limit)
+        });
         Some(Observation {
             route: with_source_count(route_summary(&record.spec.request), record.source_count),
             phase,
@@ -4450,6 +4550,18 @@ impl Engine {
                     .saturating_add(record.files_failed)
                     == record.files_settled_total,
             },
+            filter_counts: record.filter_counts,
+            source_folders_kept: record.source_folders_kept,
+            verified_files: record.verified_files,
+            verify_failed_files: record.verify_failed_files,
+            job_speed_limit,
+            global_speed_limit,
+            effective_speed_limit: match (job_speed_limit, global_speed_limit) {
+                (Some(job), Some(global)) => Some(job.min(global)),
+                _ => job_speed_limit.or(global_speed_limit),
+            },
+            waiting_for_speed_limit: phase == Phase::Transferring
+                && record.control.waiting_for_speed_limit(),
             timing: timing_snapshot(&self.shared, record, phase, total),
             waiting: waiting_ref(&self.shared.provider, record, phase),
             // Same field, same lock hold as `summary()`'s `generation:
@@ -4908,13 +5020,18 @@ impl Engine {
                 }
             } else {
                 let pending_index = index - settled;
-                match nth_pending_file(
-                    &record.items,
-                    record.cursor,
-                    &record.finished_ahead,
-                    pending_index,
-                ) {
-                    Some((path, total)) => FileOutcomeRow::Pending { path, total },
+                match nth_pending_file(record, pending_index) {
+                    Some((item_index, item)) => {
+                        let path = item.target().display();
+                        match in_flight_entry(record, item_index).and_then(|item| item.verification)
+                        {
+                            Some(readback) => FileOutcomeRow::Verifying { path, readback },
+                            None => FileOutcomeRow::Pending {
+                                path,
+                                total: item.known_bytes(),
+                            },
+                        }
+                    }
                     // Structural fallback: `total`/`settled` promised a
                     // file-shaped item here that the live plan no longer has.
                     // Should not happen; report it as unavailable rather than
@@ -5120,6 +5237,7 @@ fn scan_pending_failures(
                     source: Some(error.path.display()),
                     target: error.path.display(),
                     reason: error.error.to_string(),
+                    verify_error: None,
                     scan_coverage: Vec::new(),
                     scan_coverage_total: 0,
                     effects: Vec::new(),
@@ -5328,9 +5446,12 @@ fn finalize_pending_failure(
     record: &mut JobRecord,
     failure: &PendingFailure,
 ) {
-    let error = VfsError::Other {
-        message: failure.reason.clone(),
-    };
+    let error = failure
+        .verify_error
+        .clone()
+        .unwrap_or_else(|| VfsError::Other {
+            message: failure.reason.clone(),
+        });
     match failure.identity {
         FailureIdentity::Scan { .. } => record.failures.push(ItemFailure {
             path: failure.target.clone(),
@@ -5979,6 +6100,7 @@ fn run_item(
                     path: item.target().display(),
                     source: item.source().map(helm_vfs::VPath::display),
                     total: current_item_total,
+                    verification: None,
                     transferred: if streams_bytes {
                         WorkTotal::Known(0)
                     } else {
@@ -6142,8 +6264,30 @@ fn run_item(
         None
     };
     let (reviewed, verify) = lock(&shared.jobs).get(&id).map_or((None, false), |record| {
+        if item.action() == crate::ItemAction::CopyFile {
+            record.control.bind_rate(
+                &shared.clock,
+                &shared.global_rate,
+                record.spec.transfer_options.speed_limit,
+            );
+        }
         (record.reviewed.clone(), record.spec.transfer_options.verify)
     });
+    let report_verification = |readback| {
+        let event = {
+            let mut jobs = lock(&shared.jobs);
+            if let Some(current) = jobs
+                .get_mut(&id)
+                .and_then(|record| in_flight_entry_mut(record, index))
+            {
+                current.verification = readback;
+            }
+            shared.touch(&mut jobs, id)
+        };
+        if let Some(event) = event {
+            (shared.sink)(event);
+        }
+    };
     let mut outcome = if let Some(run) = reviewed {
         if ctx.control.state() == ControlState::Run {
             run(&ctx)
@@ -6168,7 +6312,7 @@ fn run_item(
             &ctx,
             recovered_in_flight,
             split_stream.unwrap_or(&mut None),
-            verify,
+            verify.then_some(&report_verification),
         )
     };
     if let (Some(identity), Executed::Done { mutations, .. }) = (arrival_identity, &mut outcome) {
@@ -6415,8 +6559,10 @@ fn checkpoint_item(
             bytes,
             mut mutations,
         } => {
+            let verified =
+                item.action() == crate::ItemAction::CopyFile && record.spec.transfer_options.verify;
             if item.action() == crate::ItemAction::CopyFile {
-                if record.spec.transfer_options.verify {
+                if verified {
                     record.verified_files = record.verified_files.saturating_add(1);
                 }
                 if record.spec.transfer_options.filter.is_some() {
@@ -6509,7 +6655,11 @@ fn checkpoint_item(
                         record,
                         index + offset,
                         member.target().display(),
-                        FileOutcomeResult::Succeeded,
+                        if verified {
+                            FileOutcomeResult::Verified
+                        } else {
+                            FileOutcomeResult::Succeeded
+                        },
                         transferred,
                         member.known_bytes(),
                     );
@@ -6745,6 +6895,10 @@ fn settle_failure(
     non_conflict: bool,
 ) {
     let item = &members[0];
+    let verify_failed = matches!(
+        error,
+        VfsError::VerifyMismatch { .. } | VfsError::VerifyUnreadable { .. }
+    );
     if non_conflict && record.spec.error_policy == helm_api::ErrorPolicy::Ask {
         let failure = PendingFailure {
             decisions: None,
@@ -6758,6 +6912,7 @@ fn settle_failure(
             source: item.source().map(|p| p.display()),
             target: item.target().display(),
             reason: error.to_string(),
+            verify_error: verify_failed.then_some(error),
             scan_coverage: Vec::new(),
             scan_coverage_total: 0,
             effects: facts.effects,
@@ -6791,12 +6946,18 @@ fn settle_failure(
         },
     );
     if count_as_file {
+        let result = if verify_failed {
+            record.verify_failed_files = record.verify_failed_files.saturating_add(1);
+            FileOutcomeResult::VerifyFailed
+        } else {
+            FileOutcomeResult::Failed
+        };
         push_file_outcome_row(
             shared,
             record,
             index,
             item.target().display(),
-            FileOutcomeResult::Failed,
+            result,
             // Bytes may well have been streamed before the fault —
             // `announced_bytes` counted them — but a failed publish is atomic,
             // so none of them landed at the destination: nothing was
@@ -7058,6 +7219,7 @@ fn trash_group_step(
                 path: items[0].target().display(),
                 source: None,
                 total: items[0].known_bytes(),
+                verification: None,
                 transferred: WorkTotal::Unknown,
             },
             shared.clock.now(),

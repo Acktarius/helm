@@ -251,13 +251,17 @@ impl TransferOptions {
         if let Some(filter) = &self.filter {
             filter.validate()?;
         }
-        if let Some(limit) = self.speed_limit {
-            if !(MIN_TRANSFER_SPEED_LIMIT..=MAX_TRANSFER_SPEED_LIMIT).contains(&limit) {
-                return Err(crate::OpsError::InvalidTransferSpeedLimit { limit });
-            }
-        }
-        Ok(())
+        validate_transfer_speed_limit(self.speed_limit)
     }
+}
+
+pub(crate) fn validate_transfer_speed_limit(rate: Option<u64>) -> crate::Result<()> {
+    if let Some(limit) = rate {
+        if !(MIN_TRANSFER_SPEED_LIMIT..=MAX_TRANSFER_SPEED_LIMIT).contains(&limit) {
+            return Err(crate::OpsError::InvalidTransferSpeedLimit { limit });
+        }
+    }
+    Ok(())
 }
 
 /// A submitted job: what was asked for, and how it should behave.

@@ -445,7 +445,7 @@ fn collect_proven(rows: &[FileOutcomeRow], wanted: &HashSet<String>, found: &mut
     for row in rows {
         if let FileOutcomeRow::Settled {
             path,
-            result: FileOutcomeResult::Succeeded,
+            result: FileOutcomeResult::Succeeded | FileOutcomeResult::Verified,
             ..
         } = row
         {

@@ -40,6 +40,7 @@ mod job;
 mod journal;
 mod native_path;
 mod plan;
+mod rate_limiter;
 mod reverse;
 mod runner;
 mod split_combine;
@@ -52,8 +53,8 @@ pub use engine::{
     FileOutcomeRow, FileOutcomeWindow, FileOutcomes, ItemFailure, JobEvent, JobSummary,
     JobUndoFacts, MutationTarget, Observation, PendingFailure, Phase, PreparedDeferredSubmission,
     Progress, QueueStateCounts, QueueSummary, QueueView, QueueWindow, RetryProof, RouteSummary,
-    SourceSummary, SystemClock, Timing, WorkTotal, WorkUnit, MAX_FILE_OUTCOMES_PER_ENGINE,
-    MAX_FILE_OUTCOMES_PER_JOB, MAX_FILE_OUTCOME_WINDOW,
+    SourceSummary, SystemClock, Timing, VerificationProgress, WorkTotal, WorkUnit,
+    MAX_FILE_OUTCOMES_PER_ENGINE, MAX_FILE_OUTCOMES_PER_JOB, MAX_FILE_OUTCOME_WINDOW,
 };
 pub use error::{OpsError, Result, UndoSubmitError};
 pub use helm_api::{

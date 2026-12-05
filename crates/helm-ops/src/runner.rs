@@ -14,8 +14,10 @@
 //! again, immediately before acting. The plan's record is an optimisation that
 //! lets a frontend answer most questions up front; it is never the authority.
 
-use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::{Arc, OnceLock};
+
+use crate::rate_limiter::{GlobalRate, TransferRate};
 
 use helm_platform::trash::{Trash, TrashError, TrashMoveOutcome, TrashReceipt};
 use helm_vfs::{
@@ -64,11 +66,25 @@ pub enum ControlState {
 
 /// A pause/cancel switch shared between a caller and the worker running a job.
 ///
-/// Deliberately an atomic rather than a channel or a lock: it is read once per
-/// 64 KiB chunk on the hot copy path, so it must cost nothing, and it must
-/// never be able to block the thread that is holding a write handle open.
-#[derive(Debug, Clone, Default)]
-pub struct Control(Arc<AtomicU8>);
+/// Workers read the switch atomically at each 64 KiB boundary. A rate-limited
+/// copy can also park on its job's condition variable between chunks.
+#[derive(Clone, Default)]
+pub struct Control(Arc<ControlInner>);
+
+#[derive(Default)]
+struct ControlInner {
+    state: AtomicU8,
+    limited: AtomicBool,
+    rate: OnceLock<TransferRate>,
+}
+
+impl std::fmt::Debug for Control {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Control")
+            .field("state", &self.state())
+            .finish()
+    }
+}
 
 const CONTROL_RUN: u8 = 0;
 const CONTROL_PAUSED: u8 = 1;
@@ -77,7 +93,7 @@ const CONTROL_ABANDONED: u8 = 3;
 
 impl Control {
     pub fn state(&self) -> ControlState {
-        match self.0.load(Ordering::Relaxed) {
+        match self.0.state.load(Ordering::Relaxed) {
             CONTROL_PAUSED => ControlState::Paused,
             CONTROL_CANCELLED => ControlState::Cancelled,
             CONTROL_ABANDONED => ControlState::Abandoned,
@@ -89,16 +105,17 @@ impl Control {
         // Never un-cancels: cancellation is terminal, and a pause arriving
         // after it must not resurrect a job the caller has already given up
         // on.
-        let _ = self.0.compare_exchange(
+        let _ = self.0.state.compare_exchange(
             CONTROL_RUN,
             CONTROL_PAUSED,
             Ordering::Relaxed,
             Ordering::Relaxed,
         );
+        self.wake_rate();
     }
 
     pub fn resume(&self) {
-        let _ = self.0.compare_exchange(
+        let _ = self.0.state.compare_exchange(
             CONTROL_PAUSED,
             CONTROL_RUN,
             Ordering::Relaxed,
@@ -107,7 +124,8 @@ impl Control {
     }
 
     pub fn cancel(&self) {
-        self.0.store(CONTROL_CANCELLED, Ordering::Relaxed);
+        self.0.state.store(CONTROL_CANCELLED, Ordering::Relaxed);
+        self.wake_rate();
     }
 
     /// The engine is going away: stop at the next boundary, decide nothing.
@@ -141,17 +159,66 @@ impl Control {
     /// the ordinary case for a shutdown and must not be left looking resumable
     /// by a worker that is about to disappear.
     pub fn abandon(&self) {
-        let mut current = self.0.load(Ordering::Relaxed);
+        let mut current = self.0.state.load(Ordering::Relaxed);
         while current != CONTROL_CANCELLED && current != CONTROL_ABANDONED {
-            match self.0.compare_exchange_weak(
+            match self.0.state.compare_exchange_weak(
                 current,
                 CONTROL_ABANDONED,
                 Ordering::Relaxed,
                 Ordering::Relaxed,
             ) {
-                Ok(_) => return,
+                Ok(_) => {
+                    self.wake_rate();
+                    return;
+                }
                 Err(actual) => current = actual,
             }
+        }
+    }
+
+    pub(crate) fn bind_rate(
+        &self,
+        clock: &Arc<dyn crate::Clock>,
+        global: &GlobalRate,
+        limit: Option<u64>,
+    ) {
+        self.0.rate.get_or_init(|| {
+            self.0.limited.store(
+                limit.is_some() || crate::engine::lock(global).is_some(),
+                Ordering::Relaxed,
+            );
+            TransferRate::new(clock.clone(), global.clone(), limit)
+        });
+    }
+
+    pub(crate) fn set_job_rate(&self, limit: Option<u64>) {
+        if let Some(rate) = self.0.rate.get() {
+            rate.set_job_limit(limit);
+        }
+    }
+
+    pub(crate) fn refresh_rate(&self, job_limit: bool, global_limit: bool) {
+        self.0
+            .limited
+            .store(job_limit || global_limit, Ordering::Relaxed);
+        self.wake_rate();
+    }
+
+    fn wake_rate(&self) {
+        if let Some(rate) = self.0.rate.get() {
+            rate.wake();
+        }
+    }
+
+    pub(crate) fn waiting_for_speed_limit(&self) -> bool {
+        !self.interrupted() && self.rate().is_some_and(TransferRate::is_waiting)
+    }
+
+    fn rate(&self) -> Option<&TransferRate> {
+        if self.0.limited.load(Ordering::Relaxed) {
+            self.0.rate.get()
+        } else {
+            None
         }
     }
 
@@ -382,7 +449,7 @@ pub enum CopyPathKind {
 /// Do one item's work.
 pub fn execute(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
     flatten_execute(execute_item_with_split_stream(
-        item, ctx, false, &mut None, false,
+        item, ctx, false, &mut None, None,
     ))
 }
 
@@ -409,8 +476,10 @@ pub(crate) fn execute_item(
     ctx: &ItemContext<'_>,
     recovered_in_flight: bool,
 ) -> Executed {
-    execute_item_with_split_stream(item, ctx, recovered_in_flight, &mut None, false)
+    execute_item_with_split_stream(item, ctx, recovered_in_flight, &mut None, None)
 }
+
+type VerificationSink<'a> = Option<&'a dyn Fn(Option<crate::VerificationProgress>)>;
 
 /// Execute one item with an ephemeral worker-local streaming reader for
 /// sequential [`ItemAction::SplitPart`] / [`ItemAction::SplitManifest`] items.
@@ -419,7 +488,7 @@ pub(crate) fn execute_item_with_split_stream(
     ctx: &ItemContext<'_>,
     recovered_in_flight: bool,
     split_stream: &mut Option<crate::split_combine::SplitReadStream>,
-    verify: bool,
+    verify: VerificationSink<'_>,
 ) -> Executed {
     let outcome = execute_item_inner(item, ctx, recovered_in_flight, split_stream, verify);
     capture_incoming(outcome, item, ctx.provider)
@@ -430,7 +499,7 @@ fn execute_item_inner(
     ctx: &ItemContext<'_>,
     recovered_in_flight: bool,
     split_stream: &mut Option<crate::split_combine::SplitReadStream>,
-    verify: bool,
+    verify: VerificationSink<'_>,
 ) -> Executed {
     if ctx.control.interrupted() {
         return Executed::Interrupted;
@@ -454,7 +523,9 @@ fn execute_item_inner(
     match item.action() {
         ItemAction::CreateDir => execute_create_dir(item, ctx),
         ItemAction::EnsureDir => execute_ensure_dir(item, ctx),
-        ItemAction::CopyFile => execute_copy(item, ctx, recovered_in_flight && !verify, verify),
+        ItemAction::CopyFile => {
+            execute_copy(item, ctx, recovered_in_flight && verify.is_none(), verify)
+        }
         ItemAction::MoveEntry => execute_move(item, ctx, verify),
         ItemAction::Remove | ItemAction::RemoveEmptySourceDir => match ctx.provider.delete(
             item.target(),
@@ -1271,7 +1342,7 @@ fn execute_copy(
     item: &PlanItem,
     ctx: &ItemContext<'_>,
     recovered_in_flight: bool,
-    verify: bool,
+    verify: VerificationSink<'_>,
 ) -> Executed {
     let Some(source) = item.source() else {
         return Executed::Failed(VfsError::InvalidInput {
@@ -1376,7 +1447,7 @@ fn copy_checking_first(
     target: &VPath,
     recovered_in_flight: bool,
     strict_no_replace: bool,
-    verify: bool,
+    verify: VerificationSink<'_>,
 ) -> Executed {
     match occupant(ctx.provider, target) {
         Some(found) => {
@@ -1532,7 +1603,7 @@ fn settle_collision(
     found: Collision,
     beside_no_replace: bool,
     allow_no_replace_fallback: bool,
-    verify: bool,
+    verify: VerificationSink<'_>,
 ) -> Executed {
     match resolve(ctx, target, found, Some(source)) {
         Resolution::Proceed => publish_copy(
@@ -1578,9 +1649,9 @@ fn publish_copy(
     overwrite: bool,
     no_replace: bool,
     allow_no_replace_fallback: bool,
-    verify: bool,
+    verify: VerificationSink<'_>,
 ) -> Executed {
-    let mut stashed = if overwrite && !verify {
+    let mut stashed = if overwrite && verify.is_none() {
         match stash_overwrite_backup(ctx, target) {
             Ok(stashed) => stashed,
             Err(err) => return Executed::Failed(err),
@@ -1590,7 +1661,7 @@ fn publish_copy(
     };
 
     let mut before_publish = || {
-        if overwrite && verify {
+        if overwrite && verify.is_some() {
             stashed = stash_overwrite_backup(ctx, target)?;
         }
         Ok(())
@@ -1801,19 +1872,29 @@ fn copy_bytes_evidenced(
     source: &VPath,
     target: &VPath,
     no_replace: bool,
-    verify: bool,
+    verify: VerificationSink<'_>,
     before_publish: impl FnOnce() -> Result<(), VfsError>,
 ) -> Result<(u64, Option<MutationProof>), CopyFailure> {
-    let force_generic =
-        verify || ctx.force_generic_copy || std::env::var_os("HELM_COPY_FORCE_FALLBACK").is_some();
+    let force_generic = verify.is_some()
+        || ctx.control.rate().is_some()
+        || ctx.force_generic_copy
+        || std::env::var_os("HELM_COPY_FORCE_FALLBACK").is_some();
     // Do NOT gate on pathless `capabilities().fast_copy`: MountedProvider
     // intersects every mount, so one non-fast mount would skip LocalProvider's
     // real fast path. Attempt the hook; typed fallback → generic once.
     if !force_generic {
         let mut stop_for_control = false;
         let mut announced: u64 = 0;
+        let mut last_segment: u64 = 0;
         let mut on_segment = |progress: FastCopyProgress| -> bool {
-            if ctx.control.interrupted() {
+            let segment = progress.bytes_copied.saturating_sub(last_segment);
+            last_segment = progress.bytes_copied;
+            if ctx
+                .control
+                .rate()
+                .is_some_and(|rate| !rate.account_segment(&ctx.control, segment))
+                || ctx.control.interrupted()
+            {
                 stop_for_control = true;
                 return false;
             }
@@ -1892,7 +1973,7 @@ fn copy_bytes_generic(
     source: &VPath,
     target: &VPath,
     no_replace: bool,
-    verify: bool,
+    verify: VerificationSink<'_>,
     before_publish: impl FnOnce() -> Result<(), VfsError>,
 ) -> Result<(u64, Option<MutationProof>), CopyFailure> {
     let mut reader = ctx.provider.read(source).map_err(|error| CopyFailure {
@@ -1932,7 +2013,7 @@ fn copy_bytes_generic(
         .map_err(failed)?;
 
     let mut buf = vec![0u8; CHUNK];
-    let mut source_hash = verify.then(Sha256Hasher::new);
+    let mut source_hash = verify.map(|_| Sha256Hasher::new());
     let mut moved: u64 = 0;
     let mut announced: u64 = 0;
     loop {
@@ -1946,6 +2027,15 @@ fn copy_bytes_generic(
         let read = reader.read(&mut buf).map_err(failed)?;
         if read == 0 {
             break;
+        }
+        // Reading and writing this chunk transfers one payload. The read
+        // gives its exact length, including a short final chunk.
+        if ctx
+            .control
+            .rate()
+            .is_some_and(|rate| !rate.acquire(&ctx.control, read as u64))
+        {
+            return Err(failed(INTERRUPTED));
         }
         writer.write_all(&buf[..read]).map_err(failed)?;
         if let Some(hash) = &mut source_hash {
@@ -1963,11 +2053,16 @@ fn copy_bytes_generic(
     // Dropping `writer` on any `?` above abandons the staged content, leaving
     // the destination exactly as it was — the guarantee `WriteHandle` enforces
     // rather than something this loop has to remember.
-    let publication = if let Some(source_hash) = source_hash {
+    let publication = if let (Some(source_hash), Some(report_readback)) = (source_hash, verify) {
         if ctx.control.interrupted() {
             return Err(failed(INTERRUPTED));
         }
         let source_digest = source_hash.finalize();
+        let mut readback = crate::VerificationProgress {
+            bytes_read: 0,
+            total_bytes: moved,
+        };
+        report_readback(Some(readback));
         let checked = writer.finish_after_check_before_publish(
             |staged| {
                 let mut hash = Sha256Hasher::new();
@@ -1979,10 +2074,19 @@ fn copy_bytes_generic(
                     if read == 0 {
                         break;
                     }
+                    if ctx
+                        .control
+                        .rate()
+                        .is_some_and(|rate| !rate.acquire(&ctx.control, read as u64))
+                    {
+                        return Err(INTERRUPTED);
+                    }
                     let bytes = buf.get(..read).ok_or_else(|| VfsError::Io {
                         message: "provider read beyond the staged read-back buffer".into(),
                     })?;
                     hash.update(bytes);
+                    readback.bytes_read = readback.bytes_read.saturating_add(read as u64);
+                    report_readback(Some(readback));
                 }
                 Ok(if hash.finalize() == source_digest {
                     CheckVerdict::Match
@@ -1994,6 +2098,7 @@ fn copy_bytes_generic(
                 if ctx.control.interrupted() {
                     return Err(INTERRUPTED);
                 }
+                report_readback(None);
                 before_publish()
             },
         );
@@ -2026,7 +2131,7 @@ fn copy_bytes_generic(
     Ok((moved, publication.proof))
 }
 
-fn execute_move(item: &PlanItem, ctx: &ItemContext<'_>, verify: bool) -> Executed {
+fn execute_move(item: &PlanItem, ctx: &ItemContext<'_>, verify: VerificationSink<'_>) -> Executed {
     let Some(source) = item.source() else {
         return Executed::Failed(VfsError::InvalidInput {
             message: format!("a move to {} has no source", item.target().display()),
@@ -2083,7 +2188,7 @@ fn execute_move(item: &PlanItem, ctx: &ItemContext<'_>, verify: bool) -> Execute
     // can tell us whether this move crosses a device boundary. A verified
     // overwrite with a backup instead preserves the occupant through the
     // copy's staged read-back.
-    if verify && overwrite && ctx.overwrite_backup.is_some() {
+    if verify.is_some() && overwrite && ctx.overwrite_backup.is_some() {
         return expand_move_for_execution(item, ctx, source, &target);
     }
 
@@ -2313,7 +2418,7 @@ pub fn run_plan(items: &[PlanItem], ctx: &ItemContext<'_>) -> RunReport {
             ctx,
             false,
             &mut split_stream,
-            false,
+            None,
         )) {
             Executed::Done { bytes, mutations } => {
                 report.done += 1;
