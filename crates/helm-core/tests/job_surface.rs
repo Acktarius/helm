@@ -1173,3 +1173,117 @@ fn a_submission_with_an_unparseable_path_is_a_typed_error_and_queues_nothing() {
         other => panic!("expected QueryResult::Jobs, got {other:?}"),
     }
 }
+
+#[test]
+fn clear_history_dismiss_and_palette_command_remove_terminal_jobs_and_keep_active_work() {
+    let vfs = three_collisions();
+    let mut wire = Wire::with_engine(&vfs, Arc::clone(&vfs) as Arc<dyn VfsProvider + Send + Sync>);
+
+    let failed_one = wire.submit(copy_three(), ConflictPolicy::Fail);
+    until("first failing job to settle", || {
+        wire.state(failed_one).is_terminal()
+    });
+    let failed_two = wire.submit(copy_three(), ConflictPolicy::Fail);
+    until("second failing job to settle", || {
+        wire.state(failed_two).is_terminal()
+    });
+    let parked = wire.submit(copy_three(), ConflictPolicy::Ask);
+    until("third job to park on collision", || {
+        wire.state(parked) == JobState::AwaitingDecision
+    });
+
+    // Active/parked jobs cannot be dismissed.
+    let err = wire
+        .send(Command::DismissHistoryJob { job: parked })
+        .expect_err("parked job must refuse history dismissal");
+    assert_eq!(err.kind, ApiErrorKind::Ops);
+
+    // Dismiss one finished job.
+    wire.send(Command::DismissHistoryJob { job: failed_one })
+        .expect("dismissing terminal job must succeed");
+    assert!(matches!(
+        wire.ask(Query::Job { job: failed_one }),
+        Ok(QueryResult::Job(None))
+    ));
+    let summary = match wire.ask(Query::QueueSummary).expect("summary") {
+        QueryResult::QueueSummary(s) => s,
+        other => panic!("expected QueueSummary, got {other:?}"),
+    };
+    assert_eq!(summary.history_total, 1);
+    assert_eq!(summary.active_total, 1);
+
+    // Clear the remaining history through the registered palette command id.
+    wire.send(Command::Execute {
+        id: "queue.clear_history".into(),
+        args: serde_json::Value::Null,
+        binding_chord: None,
+    })
+    .expect("queue.clear_history command must execute");
+    let summary = match wire.ask(Query::QueueSummary).expect("summary after clear") {
+        QueryResult::QueueSummary(s) => s,
+        other => panic!("expected QueueSummary, got {other:?}"),
+    };
+    assert_eq!(summary.history_total, 0);
+    assert_eq!(summary.unreviewed_issue_total, 0);
+    assert_eq!(summary.active_total, 1);
+    assert_eq!(wire.state(parked), JobState::AwaitingDecision);
+
+    // Clean up the parked job before dropping the engine.
+    wire.send(Command::CancelJob { job: parked })
+        .expect("cancel parked job");
+    until("parked job cancelled", || wire.state(parked).is_terminal());
+}
+
+#[test]
+fn terminal_issue_acknowledgement_survives_reopen_through_the_wire() {
+    let vfs = three_collisions();
+    let dir = tempfile::tempdir().expect("journal dir");
+    let failed_id;
+    {
+        let mut wire = Wire::with_reopened_engine(
+            &vfs,
+            Arc::clone(&vfs) as Arc<dyn VfsProvider + Send + Sync>,
+            dir.path(),
+        );
+        failed_id = wire.submit(copy_three(), ConflictPolicy::Fail);
+        until("failing job to settle", || {
+            wire.state(failed_id).is_terminal()
+        });
+        let before = match wire.ask(Query::QueueSummary).expect("summary before ack") {
+            QueryResult::QueueSummary(s) => s,
+            other => panic!("expected QueueSummary, got {other:?}"),
+        };
+        assert_eq!(before.unreviewed_issue_total, 1);
+
+        let failure_count = wire.job(failed_id).failure_count;
+        wire.send(Command::AcknowledgeIssues {
+            job: failed_id,
+            version: failure_count,
+        })
+        .expect("AcknowledgeIssues must succeed");
+        let after = match wire.ask(Query::QueueSummary).expect("summary after ack") {
+            QueryResult::QueueSummary(s) => s,
+            other => panic!("expected QueueSummary, got {other:?}"),
+        };
+        assert_eq!(after.unreviewed_issue_total, 0);
+    }
+
+    let mut reopened = Wire::with_reopened_engine(
+        &vfs,
+        Arc::clone(&vfs) as Arc<dyn VfsProvider + Send + Sync>,
+        dir.path(),
+    );
+    let summary = match reopened
+        .ask(Query::QueueSummary)
+        .expect("summary after reopen")
+    {
+        QueryResult::QueueSummary(s) => s,
+        other => panic!("expected QueueSummary, got {other:?}"),
+    };
+    assert_eq!(summary.history_total, 1);
+    assert_eq!(
+        summary.unreviewed_issue_total, 0,
+        "acknowledged terminal error must not resurrect after reopen"
+    );
+    assert_eq!(reopened.job(failed_id).failure_count, 3);
+}

@@ -474,6 +474,9 @@ fn attach_file_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
         CommandId::new("queue.resume_recovered"),
         |ws, args: JobIdArgs| ws.resume_recovered_job(args.job),
     )?;
+    registry.attach_handler::<NoArgs, _>(CommandId::new("queue.clear_history"), |ws, NoArgs| {
+        ws.clear_history()
+    })?;
     registry.attach_handler::<MultiRenameArgs, _>(
         CommandId::new("file.multi_rename.preview"),
         |ws, args: MultiRenameArgs| {
@@ -2223,6 +2226,16 @@ impl Workspace {
         let engine = self.engine().ok_or(CoreError::NoEngine)?;
         engine
             .resume_recovered_job(job)
+            .map_err(crate::dispatch::from_ops)
+    }
+
+    /// Clear every finished job from History — the registry path onto the same
+    /// engine entry [`crate::dispatch`] uses for [`helm_api::Command::ClearHistory`].
+    pub(crate) fn clear_history(&mut self) -> Result<()> {
+        let engine = self.engine().ok_or(CoreError::NoEngine)?;
+        engine
+            .clear_history()
+            .map(|_| ())
             .map_err(crate::dispatch::from_ops)
     }
 

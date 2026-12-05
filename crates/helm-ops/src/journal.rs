@@ -480,7 +480,10 @@ use crate::undo::{BackupOwnership, UndoReceipt, UndoUnavailable};
 /// A journal whose version this build does not understand is refused rather
 /// than guessed at: acting on a half-understood record is how a recovery
 /// deletes the wrong file.
-const FORMAT_VERSION: u32 = ATTRIBUTES_SPLIT_FORMAT_VERSION;
+const FORMAT_VERSION: u32 = HISTORY_LIFECYCLE_FORMAT_VERSION;
+/// Format 10: durable issue acknowledgement and explicit history dismissal.
+/// Declared lazily before the first such record.
+const HISTORY_LIFECYCLE_FORMAT_VERSION: u32 = 10;
 /// Format 9: attribute edits, split, and combine requests and item payloads.
 /// Declared lazily before the first such record.
 const ATTRIBUTES_SPLIT_FORMAT_VERSION: u32 = 9;
@@ -774,7 +777,14 @@ enum Record {
         target: PathRecord,
     },
     /// A job stopped for good.
-    Terminal { job: u64, state: JobState },
+    Terminal {
+        job: u64,
+        state: JobState,
+        /// Wall-clock settlement time in whole seconds since `UNIX_EPOCH`.
+        /// Absent in legacy journals, which honestly recover `finish_time: None`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        finished_at_unix_secs: Option<u64>,
+    },
     /// A finished job reduced by compaction to what History shows: no plan,
     /// no checkpoints. The request keeps only the first path of each list;
     /// [`RetiredTotals::source_count`] keeps how many there were. Format 5.
@@ -791,6 +801,22 @@ enum Record {
         bytes_done: u64,
         failures: u64,
         skipped: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        finished_at_unix_secs: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        acknowledged_issue_version: Option<u64>,
+    },
+    /// Durable record that the user reviewed `job`'s terminal issues up to
+    /// `version` (format 10). Survives restarts so acknowledged failures do
+    /// not re-trigger the attention badge on every launch.
+    IssuesAcknowledged { job: u64, version: u64 },
+    /// Durable record removing finished jobs from History (format 10).
+    /// Compaction uses it to retain the job-id watermark and queue identity
+    /// even when the last History row is removed.
+    HistoryDismissed {
+        jobs: Vec<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        queue_incarnation: Option<[u8; 16]>,
     },
     /// Complete semantic receipt, durable before any slot can name it ready.
     UndoReceipt { version: u16, receipt: UndoReceipt },
@@ -1751,6 +1777,13 @@ impl Journal {
     /// journal this build cannot understand is refused without being written
     /// to.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        Self::open_at(path, current_unix_secs())
+    }
+
+    /// Open `path` evaluating history age retention against `now_unix_secs`
+    /// (seconds since `UNIX_EPOCH`). Used by [`Self::open`] and deterministic
+    /// retention tests.
+    pub fn open_at(path: impl AsRef<Path>, now_unix_secs: Option<u64>) -> Result<Self> {
         let path = path.as_ref().to_path_buf();
         // A compaction a crash interrupted before its rename: the journal
         // itself is intact, the half-written copy is not.
@@ -1766,10 +1799,10 @@ impl Journal {
             .as_ref()
             .is_some_and(|proofs| proofs.recover(&read.records).is_err());
         let mut acknowledged = read_acknowledged(proofs.as_ref());
-        if !managed_proofs_need_replay && read.valid_bytes >= COMPACT_MIN_BYTES {
+        if !managed_proofs_need_replay && should_auto_compact_on_open(&read, now_unix_secs) {
             // Best effort: a journal that cannot be rewritten (a full disk is
             // the likely reason) still opens exactly as it was.
-            if let Some(records) = compacted(&read.records, &acknowledged) {
+            if let Some(records) = compacted(&read.records, now_unix_secs, &acknowledged) {
                 let written = write_compact_copy(&path, &records)
                     .and_then(|(file, len)| publish_compact_copy(&path).map(|()| (file, len)));
                 if let Ok((file, len)) = written {
@@ -1858,6 +1891,11 @@ impl Journal {
     /// The journal cannot be read or the copy cannot be written. The journal
     /// is left as it was and stays open for appending.
     pub fn compact(&mut self) -> Result<bool> {
+        self.compact_at(current_unix_secs())
+    }
+
+    /// Compact evaluating history age retention against `now_unix_secs`.
+    pub fn compact_at(&mut self, now_unix_secs: Option<u64>) -> Result<bool> {
         self.sync()?;
         let read = read_records(&self.path, None)?;
         let proofs = self.managed_proofs();
@@ -1870,7 +1908,7 @@ impl Journal {
             self.managed_proofs_need_replay = false;
         }
         let mut acknowledged = read_acknowledged(proofs.as_ref());
-        let Some(records) = compacted(&read.records, &acknowledged) else {
+        let Some(records) = compacted(&read.records, now_unix_secs, &acknowledged) else {
             if let Some(proofs) = &proofs {
                 preserve_replayed_acknowledgements(&read.records, &mut acknowledged);
                 proofs.prune(acknowledged);
@@ -2567,10 +2605,42 @@ impl Journal {
         })
     }
 
-    pub(crate) fn terminal(&mut self, job: JobId, state: JobState) -> Result<()> {
+    pub(crate) fn terminal(
+        &mut self,
+        job: JobId,
+        state: JobState,
+        finished_at_unix_secs: Option<u64>,
+    ) -> Result<()> {
         self.append(&Record::Terminal {
             job: job.get(),
             state,
+            finished_at_unix_secs,
+        })
+    }
+
+    fn history_lifecycle_record(&mut self, record: &Record) -> Result<()> {
+        if self.format < HISTORY_LIFECYCLE_FORMAT_VERSION {
+            self.write_record(&Record::Version(HISTORY_LIFECYCLE_FORMAT_VERSION))?;
+            self.format = HISTORY_LIFECYCLE_FORMAT_VERSION;
+        }
+        self.write_record(record)?;
+        self.sync()
+    }
+
+    pub(crate) fn issues_acknowledged(&mut self, job: JobId, version: u64) -> Result<()> {
+        self.history_lifecycle_record(&Record::IssuesAcknowledged {
+            job: job.get(),
+            version,
+        })
+    }
+
+    pub(crate) fn history_dismissed(&mut self, jobs: &[u64]) -> Result<()> {
+        if jobs.is_empty() {
+            return Ok(());
+        }
+        self.history_lifecycle_record(&Record::HistoryDismissed {
+            jobs: jobs.to_vec(),
+            queue_incarnation: None,
         })
     }
 
@@ -2843,6 +2913,12 @@ pub struct RecoveredJob {
     /// Set for a job compaction reduced to a summary: its plan is gone, so
     /// these stand in for what the plan would have counted.
     pub retired: Option<RetiredTotals>,
+    /// Wall-clock settlement time recorded by the journal, if any.
+    /// `None` for legacy journals that did not record settlement timestamps.
+    pub finish_time: Option<std::time::SystemTime>,
+    /// Durable terminal issue acknowledgement version, if the user reviewed
+    /// this job's issues.
+    pub acknowledged_issue_version: Option<u64>,
 }
 
 /// What a retired job's plan counted, kept so History still reads true.
@@ -3122,6 +3198,19 @@ fn read_records(path: &Path, limit: Option<u64>) -> Result<ReadRecords> {
                 ),
             });
         }
+        if format_version < HISTORY_LIFECYCLE_FORMAT_VERSION
+            && matches!(
+                record,
+                Record::IssuesAcknowledged { .. } | Record::HistoryDismissed { .. }
+            )
+        {
+            return Err(OpsError::Journal {
+                message: format!(
+                    "queue journal at {} contains a history lifecycle record before format 10 transition",
+                    path.display()
+                ),
+            });
+        }
         if let Record::NamedResolved { version, .. }
         | Record::Parked { version, .. }
         | Record::PendingFailure { version, .. }
@@ -3241,6 +3330,7 @@ fn fold(records: Vec<Record>) -> Recovered {
     let mut reviewed_jobs = BTreeSet::new();
     let mut unarmed_undo = None;
     let mut preserved_relocations = BTreeSet::new();
+    let mut dismissed_jobs = BTreeSet::new();
 
     for record in records {
         match record {
@@ -3294,6 +3384,8 @@ fn fold(records: Vec<Record>) -> Recovered {
                         undo_unavailable_reasons: Vec::new(),
                         reverse_items: Vec::new(),
                         retired: None,
+                        finish_time: None,
+                        acknowledged_issue_version: None,
                     },
                 );
             }
@@ -3308,6 +3400,8 @@ fn fold(records: Vec<Record>) -> Recovered {
                 bytes_done,
                 failures,
                 skipped,
+                finished_at_unix_secs,
+                acknowledged_issue_version,
                 ..
             } => {
                 last_id = last_id.max(job);
@@ -3343,6 +3437,8 @@ fn fold(records: Vec<Record>) -> Recovered {
                         undo_unavailable_reasons: Vec::new(),
                         reverse_items: Vec::new(),
                         retired: Some(totals),
+                        finish_time: finished_at_unix_secs.map(unix_secs_to_system_time),
+                        acknowledged_issue_version,
                     },
                 );
             }
@@ -3729,14 +3825,36 @@ fn fold(records: Vec<Record>) -> Recovered {
                     }
                 }
             }
-            Record::Terminal { job, state } => {
+            Record::Terminal {
+                job,
+                state,
+                finished_at_unix_secs,
+            } => {
                 if let Some(entry) = jobs.get_mut(&job) {
                     entry.state = state;
                     entry.parked = None;
+                    if let Some(secs) = finished_at_unix_secs {
+                        entry.finish_time = Some(unix_secs_to_system_time(secs));
+                    }
                 }
                 if let Some(items) = progress.get_mut(&job) {
                     items.in_flight.clear();
                     items.in_flight_items.clear();
+                }
+            }
+            Record::IssuesAcknowledged { job, version } => {
+                last_id = last_id.max(job);
+                if let Some(entry) = jobs.get_mut(&job) {
+                    let prev = entry.acknowledged_issue_version.unwrap_or(0);
+                    entry.acknowledged_issue_version = Some(prev.max(version));
+                }
+            }
+            Record::HistoryDismissed {
+                jobs: dismissed, ..
+            } => {
+                for job in dismissed {
+                    last_id = last_id.max(job);
+                    dismissed_jobs.insert(job);
                 }
             }
             Record::UndoReceipt { version, receipt } => {
@@ -3922,6 +4040,8 @@ fn fold(records: Vec<Record>) -> Recovered {
         entry.finished_beyond_cursor = state.finished;
     }
 
+    jobs.retain(|id, entry| !(dismissed_jobs.contains(id) && entry.state.is_terminal()));
+
     Recovered {
         jobs: jobs.into_values().collect(),
         last_id: last_id.max(undo_sequence.unwrap_or_default()),
@@ -3937,6 +4057,82 @@ fn fold(records: Vec<Record>) -> Recovered {
 
 /// How many finished jobs keep a History summary through compaction.
 const RETAINED_FINISHED_JOBS: usize = 50;
+
+/// Finished jobs past this age (14 days) are automatically pruned during
+/// journal open and compaction so small-job history does not accumulate forever.
+pub const HISTORY_RETENTION_MAX_AGE_SECS: u64 = 14 * 24 * 60 * 60;
+
+/// When an uncompacted journal accumulates at least this many finished jobs,
+/// opening it automatically compacts down to [`RETAINED_FINISHED_JOBS`] even
+/// if the file is still well below [`COMPACT_MIN_BYTES`].
+const AUTO_COMPACT_FINISHED_THRESHOLD: usize = 100;
+
+pub(crate) fn system_time_to_unix_secs(time: std::time::SystemTime) -> Option<u64> {
+    time.duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|duration| duration.as_secs())
+}
+
+fn unix_secs_to_system_time(secs: u64) -> std::time::SystemTime {
+    std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs)
+}
+
+fn current_unix_secs() -> Option<u64> {
+    system_time_to_unix_secs(std::time::SystemTime::now())
+}
+
+fn should_auto_compact_on_open(read: &ReadRecords, now_unix_secs: Option<u64>) -> bool {
+    if read.valid_bytes >= COMPACT_MIN_BYTES {
+        return true;
+    }
+    let mut finished_count = 0usize;
+    let mut has_live_dismissed = false;
+    let mut finished_jobs = BTreeSet::new();
+    let mut dismissed_jobs = BTreeSet::new();
+    for record in &read.records {
+        match record {
+            Record::Terminal {
+                job,
+                finished_at_unix_secs,
+                ..
+            }
+            | Record::Retired {
+                job,
+                finished_at_unix_secs,
+                ..
+            } => {
+                if finished_jobs.insert(*job) {
+                    finished_count += 1;
+                }
+                if let (Some(now), Some(ts)) = (now_unix_secs, finished_at_unix_secs) {
+                    if now.saturating_sub(*ts) >= HISTORY_RETENTION_MAX_AGE_SECS {
+                        return true;
+                    }
+                }
+            }
+            Record::FailureResolved {
+                job,
+                decision: helm_api::FailureDecision::Abort,
+                ..
+            } if finished_jobs.insert(*job) => {
+                finished_count += 1;
+            }
+            Record::HistoryDismissed { jobs, .. } => {
+                for job in jobs {
+                    dismissed_jobs.insert(*job);
+                }
+            }
+            _ => {}
+        }
+    }
+    if finished_count >= AUTO_COMPACT_FINISHED_THRESHOLD {
+        return true;
+    }
+    if !dismissed_jobs.is_empty() && dismissed_jobs.iter().any(|job| finished_jobs.contains(job)) {
+        has_live_dismissed = true;
+    }
+    has_live_dismissed
+}
 
 impl Record {
     /// The job a job-scoped record belongs to; `None` for version, undo and
@@ -3958,8 +4154,10 @@ impl Record {
             | Self::PendingFailure { job, .. }
             | Self::FailureResolved { job, .. }
             | Self::Terminal { job, .. }
-            | Self::Retired { job, .. } => Some(*job),
+            | Self::Retired { job, .. }
+            | Self::IssuesAcknowledged { job, .. } => Some(*job),
             Self::Version(_)
+            | Self::HistoryDismissed { .. }
             | Self::UndoReceipt { .. }
             | Self::UndoReady { .. }
             | Self::UndoUnavailable { .. }
@@ -3982,16 +4180,17 @@ impl Record {
 ///   so it replays exactly as before — plan, checkpoints, in-flight tags.
 /// - So does every job an overwrite backup still pending cleanup depends on:
 ///   its source job, and while any backup is pending, every undo job.
-/// - The newest [`RETAINED_FINISHED_JOBS`] other finished jobs become one
-///   [`Record::Retired`] each, keeping what History shows.
-/// - Older finished jobs are dropped. The newest job is always kept one way
-///   or the other, so job ids continue past it.
+/// - The newest [`RETAINED_FINISHED_JOBS`] non-dismissed, non-expired finished
+///   jobs become one [`Record::Retired`] each, keeping what History shows.
+/// - Older, dismissed, or age-expired finished jobs are dropped. A watermark
+///   preserves the highest job id when needed so future job ids never regress.
 /// - Live managed receipt checkpoints and their reverse jobs remain durable
 ///   until a verified cleanup acknowledges the exact receipt generation.
 /// - The undo slot and pending backups are re-emitted from their final
 ///   state: the same fold, fewer records.
 fn compacted(
     records: &[Record],
+    now_unix_secs: Option<u64>,
     acknowledged: &HashSet<ManagedReceiptCheckpoint>,
 ) -> Option<Vec<Record>> {
     let incarnation = queue_incarnation(records);
@@ -4010,10 +4209,16 @@ fn compacted(
     }
 
     let mut finished: BTreeMap<u64, bool> = BTreeMap::new();
+    let mut finished_at: BTreeMap<u64, u64> = BTreeMap::new();
     let mut already_retired = BTreeSet::new();
+    let mut ack_after_retired = BTreeSet::new();
     let mut reverse_jobs = BTreeSet::new();
     let mut reverse_sources = BTreeMap::new();
     let mut preserved_relocations = BTreeSet::new();
+    let mut dismissed = BTreeSet::new();
+    let mut dismissed_record_count = 0usize;
+    let mut last_dismissed_jobs: Option<&[u64]> = None;
+    let mut max_seen_id = 0u64;
     // Replay starts a job afresh at each `Submitted` (a deferred job writes
     // a second one with its plan), so whatever precedes the last is dead.
     let mut last_submitted: BTreeMap<u64, usize> = BTreeMap::new();
@@ -4027,6 +4232,7 @@ fn compacted(
                 request,
                 ..
             } => {
+                max_seen_id = max_seen_id.max(*job);
                 finished.insert(*job, false);
                 if let RequestRecord::Undo { source_job } = request {
                     reverse_sources.insert(*job, *source_job);
@@ -4040,21 +4246,57 @@ fn compacted(
                     resubmitted.insert(*job);
                 }
             }
-            Record::Terminal { job, .. }
-            | Record::FailureResolved {
+            Record::Terminal {
+                job,
+                finished_at_unix_secs,
+                ..
+            } => {
+                max_seen_id = max_seen_id.max(*job);
+                if let Some(done) = finished.get_mut(job) {
+                    *done = true;
+                }
+                if let Some(ts) = finished_at_unix_secs {
+                    finished_at.insert(*job, *ts);
+                }
+            }
+            Record::FailureResolved {
                 job,
                 decision: helm_api::FailureDecision::Abort,
                 ..
             } => {
+                max_seen_id = max_seen_id.max(*job);
                 if let Some(done) = finished.get_mut(job) {
                     *done = true;
                 }
             }
-            Record::Retired { job, .. } => {
+            Record::Retired {
+                job,
+                finished_at_unix_secs,
+                ..
+            } => {
+                max_seen_id = max_seen_id.max(*job);
                 finished.insert(*job, true);
                 already_retired.insert(*job);
+                if let Some(ts) = finished_at_unix_secs {
+                    finished_at.insert(*job, *ts);
+                }
+            }
+            Record::IssuesAcknowledged { job, .. } => {
+                max_seen_id = max_seen_id.max(*job);
+                if already_retired.contains(job) {
+                    ack_after_retired.insert(*job);
+                }
+            }
+            Record::HistoryDismissed { jobs, .. } => {
+                dismissed_record_count += 1;
+                last_dismissed_jobs = Some(jobs.as_slice());
+                for job in jobs {
+                    max_seen_id = max_seen_id.max(*job);
+                    dismissed.insert(*job);
+                }
             }
             Record::ReverseItem { job, .. } => {
+                max_seen_id = max_seen_id.max(*job);
                 reverse_jobs.insert(*job);
             }
             _ => {}
@@ -4120,25 +4362,57 @@ fn compacted(
             .filter_map(|(&reverse, source)| live_managed_jobs.contains(source).then_some(reverse)),
     );
 
+    let is_expired = |job: u64| {
+        now_unix_secs.is_some_and(|now| {
+            finished_at
+                .get(&job)
+                .is_some_and(|&ts| now.saturating_sub(ts) >= HISTORY_RETENTION_MAX_AGE_SECS)
+        })
+    };
+
     let retained: BTreeSet<u64> = finished
         .keys()
         .rev()
-        .filter(|job| !pinned.contains(job))
+        .filter(|job| !pinned.contains(job) && !dismissed.contains(job) && !is_expired(**job))
         .take(RETAINED_FINISHED_JOBS)
         .copied()
         .collect();
     let dropped = finished
         .keys()
         .any(|job| !pinned.contains(job) && !retained.contains(job));
+
+    let mut out_dismissed_set: BTreeSet<u64> = pinned
+        .iter()
+        .filter(|job| dismissed.contains(job))
+        .copied()
+        .collect();
+    let out_max_job = pinned
+        .iter()
+        .chain(retained.iter())
+        .copied()
+        .max()
+        .unwrap_or(0);
+    if max_seen_id > out_max_job {
+        out_dismissed_set.insert(max_seen_id);
+    }
+    let out_dismissed: Vec<u64> = out_dismissed_set.into_iter().collect();
+    let dismissed_unchanged = match (dismissed_record_count, out_dismissed.is_empty()) {
+        (0, true) => true,
+        (1, false) => last_dismissed_jobs == Some(out_dismissed.as_slice()),
+        _ => false,
+    };
+
     if !dropped
         && resubmitted.is_disjoint(&pinned)
         && retained.iter().all(|job| already_retired.contains(job))
         && settled_checkpoints.is_empty()
+        && retained.iter().all(|job| !ack_after_retired.contains(job))
+        && dismissed_unchanged
     {
         return None;
     }
 
-    let format = records
+    let mut format = records
         .iter()
         .filter_map(|r| match r {
             Record::Version(v) => Some(*v),
@@ -4147,6 +4421,9 @@ fn compacted(
         .max()
         .unwrap_or(RETIRED_FORMAT_VERSION)
         .max(RETIRED_FORMAT_VERSION);
+    if !out_dismissed.is_empty() {
+        format = format.max(HISTORY_LIFECYCLE_FORMAT_VERSION);
+    }
     let mut out = vec![Record::Version(format)];
     let mut by_job: BTreeMap<u64, Vec<Record>> = BTreeMap::new();
     for (at, record) in records.iter().enumerate() {
@@ -4178,7 +4455,15 @@ fn compacted(
         }
     }
     out.extend(by_job.into_values().filter_map(retire));
-    if let QueueIncarnation::Known(id) = incarnation {
+    if !out_dismissed.is_empty() {
+        out.push(Record::HistoryDismissed {
+            jobs: out_dismissed,
+            queue_incarnation: match incarnation {
+                QueueIncarnation::Known(id) => Some(id),
+                _ => None,
+            },
+        });
+    } else if let QueueIncarnation::Known(id) = incarnation {
         if let Some(slot) = out.iter_mut().find_map(|record| match record {
             Record::Submitted {
                 queue_incarnation, ..
@@ -4271,6 +4556,9 @@ fn queue_incarnation(records: &[Record]) -> QueueIncarnation {
         }
         | Record::Retired {
             queue_incarnation, ..
+        }
+        | Record::HistoryDismissed {
+            queue_incarnation, ..
         } => *queue_incarnation,
         _ => None,
     });
@@ -4297,14 +4585,33 @@ fn undo_ready_records(receipt: UndoReceipt) -> [Record; 2] {
 }
 
 /// One finished job's records as a single [`Record::Retired`]; a job already
-/// retired keeps its summary.
+/// retired keeps its summary (folding any later acknowledgement into it).
 fn retire(records: Vec<Record>) -> Option<Record> {
+    let latest_ack = records
+        .iter()
+        .filter_map(|record| match record {
+            Record::IssuesAcknowledged { version, .. } => Some(*version),
+            Record::Retired {
+                acknowledged_issue_version,
+                ..
+            } => *acknowledged_issue_version,
+            _ => None,
+        })
+        .max();
     if let Some(summary) = records
         .iter()
         .rev()
         .find(|record| matches!(record, Record::Retired { .. }))
     {
-        return Some(summary.clone());
+        let mut summary = summary.clone();
+        if let Record::Retired {
+            acknowledged_issue_version,
+            ..
+        } = &mut summary
+        {
+            *acknowledged_issue_version = latest_ack;
+        }
+        return Some(summary);
     }
     let request = records.iter().rev().find_map(|record| match record {
         Record::Submitted { request, .. } => Some(request.clone()),
@@ -4346,6 +4653,8 @@ fn retire(records: Vec<Record>) -> Option<Record> {
         bytes_done: job.bytes_done,
         failures: job.failures,
         skipped: job.skipped,
+        finished_at_unix_secs: job.finish_time.and_then(system_time_to_unix_secs),
+        acknowledged_issue_version: job.acknowledged_issue_version,
     })
 }
 
@@ -4382,7 +4691,7 @@ impl CompactionSnapshot {
             _ => None,
         };
         let mut acknowledged = read_acknowledged(proofs.as_ref());
-        let Some(records) = compacted(&read.records, &acknowledged) else {
+        let Some(records) = compacted(&read.records, current_unix_secs(), &acknowledged) else {
             return Ok(None);
         };
         preserve_replayed_acknowledgements(&records, &mut acknowledged);
@@ -4683,7 +4992,7 @@ mod tests {
             )
             .expect("history");
         journal
-            .terminal(JobId::new(1), JobState::Completed)
+            .terminal(JobId::new(1), JobState::Completed, None)
             .expect("terminal");
         let compacting = journal.begin_compaction().expect("snapshot").prepare();
         let spec = crate::JobSpec::new(
@@ -4719,7 +5028,7 @@ mod tests {
             spec.request
         );
         journal
-            .terminal(JobId::new(2), JobState::Cancelled)
+            .terminal(JobId::new(2), JobState::Cancelled, None)
             .expect("cancel");
         assert!(journal.compact().expect("compact"));
         let replay = replay(&path).expect("retired");
@@ -4870,7 +5179,7 @@ mod tests {
             )
             .expect("history");
         journal
-            .terminal(JobId::new(1), JobState::Completed)
+            .terminal(JobId::new(1), JobState::Completed, None)
             .expect("terminal");
         let prepared = journal.begin_compaction().expect("snapshot").prepare();
         let (request, items) = copy_of(&["a".to_owned()]);
@@ -4952,7 +5261,7 @@ mod tests {
             )
             .expect("submit");
         journal
-            .terminal(old, JobState::Completed)
+            .terminal(old, JobState::Completed, None)
             .expect("terminal");
         assert!(journal.file.metadata().expect("meta").len() >= COMPACT_MIN_BYTES);
 
@@ -5069,7 +5378,7 @@ mod phase3_plan_write_tests {
         let pending = replay(&path).expect("pending replay");
         assert_eq!(pending.jobs[0].state, JobState::Cancelled);
         journal
-            .terminal(job, JobState::Completed)
+            .terminal(job, JobState::Completed, None)
             .expect("completed checkpoint");
         let complete = replay(&path).expect("completed replay");
         assert_eq!(complete.jobs[0].state, JobState::Completed);

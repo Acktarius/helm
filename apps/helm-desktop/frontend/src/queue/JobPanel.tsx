@@ -80,6 +80,10 @@ export interface JobPanelProps {
   onLoadWindow: (view: QueueView, offset: number, len: number) => void;
   onOpenDetails: (jobId: number) => void;
   onClose: () => void;
+  /** Clear all finished jobs from History (never touches active jobs or Undo). */
+  onClearHistory?: () => void;
+  /** Remove one finished job from History. */
+  onDismissHistoryJob?: (jobId: number) => void;
   /**
    * Task 8.3 — the footer's Undo addresses the same single global undo
    * action the band's Undo does (`ActivityRow.tsx`'s `undo`/`onUndo`), not a
@@ -397,6 +401,7 @@ function HistoryRow(props: {
   onNeedTransferDetail: (jobId: number) => void;
   registerRow: (jobId: number, el: HTMLLIElement | null) => void;
   onOpenDetails: (jobId: number) => void;
+  onDismiss?: (jobId: number) => void;
   errorsFor: (id: number) => JobErrorWindow | undefined;
 }) {
   const presentation = () => historyRowPresentation(props.job, props.observation(props.job.id));
@@ -414,6 +419,12 @@ function HistoryRow(props: {
       data-job-state={props.job.state}
       ref={(el) => props.registerRow(props.job.id, el)}
       tabindex="-1"
+      onKeyDown={(event) => {
+        if (event.key === "Delete" && props.onDismiss && event.target === event.currentTarget) {
+          event.preventDefault();
+          props.onDismiss(props.job.id);
+        }
+      }}
     >
       <div class="job-panel__meta">
         {/* No `#id` here either (task 8.5): the id identifies the job in every
@@ -438,10 +449,26 @@ function HistoryRow(props: {
         </span>
         <span class="job-panel__finish-time">{presentation().finishTime}</span>
       </div>
-      <div class="job-panel__actions">
+      <div class="job-panel__actions job-panel__actions--history">
         <button type="button" class="job-panel__btn" data-action="details" onClick={() => props.onOpenDetails(props.job.id)}>
           Details
         </button>
+        <Show when={props.onDismiss}>
+          {(onDismiss) => (
+            <button
+              type="button"
+              class="job-panel__dismiss-btn"
+              data-action="dismiss"
+              aria-label={`Remove ${title()} from history (job ${props.job.id})`}
+              title="Remove from history"
+              onClick={() => onDismiss()(props.job.id)}
+            >
+              <svg viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
+                <path d={phosphorPaths.close} />
+              </svg>
+            </button>
+          )}
+        </Show>
       </div>
       <Show when={errors()}>
         {(window_) => (
@@ -468,6 +495,7 @@ export function JobPanel(props: JobPanelProps) {
 /** Split out so every local signal below is freshly created on each open (the outer `<Show>` unmounts on close). */
 function JobPanelOpen(props: JobPanelProps) {
   const [tab, setTab] = createSignal<QueueView>("Active");
+  const [confirmingClear, setConfirmingClear] = createSignal(false);
   const [focusedJobId, setFocusedJobId] = createSignal<number | undefined>(props.focusJobId);
   const [pendingFocus, setPendingFocus] = createSignal(props.focusJobId !== undefined);
   const rowEls = new Map<number, HTMLLIElement>();
@@ -537,6 +565,24 @@ function JobPanelOpen(props: JobPanelProps) {
   });
 
   const attention = () => (props.queueSummary ? attentionCount(props.queueSummary) : 0);
+  const historyTotal = () => props.queueSummary?.history_total ?? props.historyWindow?.total ?? 0;
+  const unreviewedErrors = () => props.queueSummary?.unreviewed_issue_total ?? 0;
+
+  createEffect(() => {
+    if (tab() !== "History" || historyTotal() === 0) {
+      setConfirmingClear(false);
+    }
+  });
+
+  function handleClearHistoryClick(): void {
+    if (!props.onClearHistory || historyTotal() === 0) return;
+    if (unreviewedErrors() > 0 && !confirmingClear()) {
+      setConfirmingClear(true);
+      return;
+    }
+    setConfirmingClear(false);
+    props.onClearHistory();
+  }
 
   function jumpToAttention(): void {
     const jobId = props.queueSummary ? firstAttentionJobId(props.queueSummary, props.jobs) : undefined;
@@ -552,7 +598,12 @@ function JobPanelOpen(props: JobPanelProps) {
     <aside id="job-panel" class="job-panel" aria-label="Operations" style={{ height: `${heightPx()}px` }}
       onKeyDown={event => {
         if (event.key === "Escape" && !event.isComposing) {
-          event.preventDefault(); event.stopPropagation(); props.onClose();
+          event.preventDefault(); event.stopPropagation();
+          if (confirmingClear()) {
+            setConfirmingClear(false);
+            return;
+          }
+          props.onClose();
         }
       }}>
       <div
@@ -601,33 +652,72 @@ function JobPanelOpen(props: JobPanelProps) {
             </span>
           </button>
         </div>
-        <Show when={attention() > 0}>
-          <button type="button" class="job-panel__attention-summary" onClick={jumpToAttention}>
+        <div class="job-panel__header-actions">
+          <Show when={tab() === "History" && historyTotal() > 0 && props.onClearHistory}>
+            <Show
+              when={confirmingClear()}
+              fallback={
+                <button
+                  type="button"
+                  class="job-panel__btn job-panel__clear-btn"
+                  data-testid="clear-history"
+                  onClick={handleClearHistoryClick}
+                >
+                  Clear history
+                </button>
+              }
+            >
+              <div class="job-panel__clear-confirm" role="group" aria-label="Confirm clearing history">
+                <span class="job-panel__clear-prompt">
+                  Clear {historyTotal()} ({unreviewedErrors()} unreviewed)?
+                </span>
+                <button
+                  type="button"
+                  class="job-panel__btn job-panel__btn--danger"
+                  data-testid="confirm-clear-history"
+                  onClick={handleClearHistoryClick}
+                >
+                  Clear all
+                </button>
+                <button
+                  type="button"
+                  class="job-panel__btn"
+                  data-testid="cancel-clear-history"
+                  onClick={() => setConfirmingClear(false)}
+                >
+                  Cancel
+                </button>
+              </div>
+            </Show>
+          </Show>
+          <Show when={attention() > 0}>
+            <button type="button" class="job-panel__attention-summary" onClick={jumpToAttention}>
+              <svg viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
+                <path d={phosphorPaths.warning} />
+              </svg>
+              <span>
+                {attention()} needs attention
+              </span>
+            </button>
+          </Show>
+          {/* The Queue disclosure in its EXPANDED state (task 8.5). While the
+              drawer is open the band is not rendered, so the band's toggle is
+              not on screen to carry `aria-expanded`; this control is the same
+              disclosure and carries it, still naming the region it closes.
+              `ActivityRow.tsx` hands focus between the two halves. */}
+          <button
+            type="button"
+            class="job-panel__collapse"
+            aria-label="Collapse operations"
+            aria-expanded={true}
+            aria-controls="job-panel"
+            onClick={() => props.onClose()}
+          >
             <svg viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
-              <path d={phosphorPaths.warning} />
+              <path d={phosphorPaths.caretUp} />
             </svg>
-            <span>
-              {attention()} needs attention
-            </span>
           </button>
-        </Show>
-        {/* The Queue disclosure in its EXPANDED state (task 8.5). While the
-            drawer is open the band is not rendered, so the band's toggle is
-            not on screen to carry `aria-expanded`; this control is the same
-            disclosure and carries it, still naming the region it closes.
-            `ActivityRow.tsx` hands focus between the two halves. */}
-        <button
-          type="button"
-          class="job-panel__collapse"
-          aria-label="Collapse operations"
-          aria-expanded={true}
-          aria-controls="job-panel"
-          onClick={() => props.onClose()}
-        >
-          <svg viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
-            <path d={phosphorPaths.caretUp} />
-          </svg>
-        </button>
+        </div>
       </div>
 
       <Show when={props.remainingParked > 0}>
@@ -704,6 +794,7 @@ function JobPanelOpen(props: JobPanelProps) {
                       else rowEls.delete(id);
                     }}
                     onOpenDetails={props.onOpenDetails}
+                    onDismiss={props.onDismissHistoryJob}
                     errorsFor={props.errorsFor}
                   />
                 )}

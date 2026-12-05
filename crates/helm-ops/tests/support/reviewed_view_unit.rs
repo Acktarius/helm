@@ -4,7 +4,7 @@ use std::sync::Arc;
 use helm_api::{ConflictPolicy, JobId, JobState};
 use helm_vfs::{LocalProvider, MountTable, MountedProvider, VPath, VfsProvider};
 
-use super::{ItemOutcome, Journal};
+use super::{replay, ItemOutcome, Journal};
 use crate::{
     EffectPath, Engine, EngineUndoStatus, JobRequest, JobSpec, PlanItem, ProviderIdentity,
     RelocationIdentity, UndoEffect, UndoOrigin, UndoReceipt,
@@ -90,7 +90,7 @@ fn finished_prefix(
             .unwrap();
         fs::rename(temp.path().join("newer"), temp.path().join("newer-moved")).unwrap();
         journal
-            .terminal(JobId::new(2), JobState::Completed)
+            .terminal(JobId::new(2), JobState::Completed, None)
             .unwrap();
         let newer = UndoReceipt::new(
             JobId::new(2),
@@ -228,10 +228,19 @@ fn reopen_finishes_a_return_proof_after_the_inverse_checkpoint() {
         digest: [3; 32],
         restore_generation: None,
     };
+    let undo = UndoReceipt::new(
+        original,
+        UndoOrigin::Rename,
+        original.get(),
+        vec![forward.clone()],
+    );
     journal
         .finished_managed_relocation(original, 0, 0, &[forward], &[], &receipt)
         .unwrap();
-    journal.terminal(original, JobState::Completed).unwrap();
+    journal
+        .terminal(original, JobState::Completed, Some(1))
+        .unwrap();
+    journal.record_undo_ready(&undo).unwrap();
     let reverse = JobId::new(2);
     let item = crate::ReversePlanItem::Relocate {
         source: EffectPath::new(owner.clone(), to.clone()),
@@ -242,9 +251,12 @@ fn reopen_finishes_a_return_proof_after_the_inverse_checkpoint() {
     journal
         .submitted_reverse(reverse, original, &[item])
         .unwrap();
+    journal.record_undo_spent(&undo).unwrap();
     fs::rename(temp.path().join("destination"), temp.path().join("source")).unwrap();
     journal.finished_reverse(reverse, 0, true).unwrap();
-    journal.terminal(reverse, JobState::Completed).unwrap();
+    journal
+        .terminal(reverse, JobState::Completed, Some(1))
+        .unwrap();
     assert!(!journal
         .managed_proofs()
         .unwrap()
@@ -266,7 +278,8 @@ fn reopen_finishes_a_return_proof_after_the_inverse_checkpoint() {
         .path();
     let blocked = proof.with_extension("tmp");
     fs::create_dir(&blocked).unwrap();
-    let mut reopened = Journal::open(&file).unwrap();
+    let after_retention = Some(1 + crate::HISTORY_RETENTION_MAX_AGE_SECS);
+    let mut reopened = Journal::open_at(&file, after_retention).unwrap();
     assert!(!reopened
         .managed_proofs()
         .unwrap()
@@ -276,18 +289,20 @@ fn reopen_finishes_a_return_proof_after_the_inverse_checkpoint() {
     fs::remove_dir(blocked).unwrap();
     drop(reopened);
 
-    let mut reopened = Journal::open(&file).unwrap();
+    let mut reopened = Journal::open_at(&file, after_retention).unwrap();
     assert!(reopened
         .managed_proofs()
         .unwrap()
         .returned(&from, &to, &receipt));
-    reopened.compact().unwrap();
+    reopened.history_dismissed(&[reverse.get()]).unwrap();
+    reopened.compact_at(after_retention).unwrap();
     drop(reopened);
-    let reopened = Journal::open(&file).unwrap();
+    let reopened = Journal::open_at(&file, after_retention).unwrap();
     assert!(reopened
         .managed_proofs()
         .unwrap()
         .returned(&from, &to, &receipt));
+    assert!(replay(&file).unwrap().jobs.is_empty());
     assert!(temp.path().join("source").is_dir());
 }
 
@@ -320,7 +335,7 @@ fn queue_incarnation_survives_compaction_and_distinguishes_replacement() {
                 },
             )
             .unwrap();
-        journal.terminal(job, JobState::Cancelled).unwrap();
+        journal.terminal(job, JobState::Cancelled, None).unwrap();
         assert_eq!(journal.incarnation(), Some(first));
     }
     assert!(journal.compact().unwrap());
@@ -352,4 +367,43 @@ fn queue_incarnation_survives_compaction_and_distinguishes_replacement() {
     let mut inconsistent = Journal::open(&old).unwrap();
     assert_eq!(inconsistent.incarnation(), None);
     assert!(!inconsistent.compact().unwrap());
+}
+
+#[test]
+fn clearing_the_last_history_row_retains_the_queue_incarnation() {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("queue.jsonl");
+    let mut journal = Journal::open(&file).unwrap();
+    let from = path("/source");
+    let to = path("/destination");
+    let spec = JobSpec::new(
+        JobRequest::Rename {
+            from: from.clone(),
+            to: to.clone(),
+        },
+        ConflictPolicy::Fail,
+    );
+    let job = JobId::new(1);
+    let seed = [14; 16];
+    journal
+        .submitted_reviewed(
+            job,
+            &spec,
+            &[PlanItem::move_entry(from, to, 0).as_directory()],
+            &super::ReviewedSubmission {
+                preserve_relocations: false,
+                incarnation_seed: Some(seed),
+            },
+        )
+        .unwrap();
+    journal.terminal(job, JobState::Completed, None).unwrap();
+    journal.history_dismissed(&[job.get()]).unwrap();
+    drop(journal);
+
+    drop(Journal::open(&file).unwrap());
+    let reopened = Journal::open(&file).unwrap();
+    assert_eq!(reopened.incarnation(), Some(seed));
+    let recovered = replay(&file).unwrap();
+    assert!(recovered.jobs.is_empty());
+    assert_eq!(recovered.last_id, job.get());
 }
