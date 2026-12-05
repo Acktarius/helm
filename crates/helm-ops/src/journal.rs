@@ -49,7 +49,11 @@ use crate::undo::{BackupOwnership, UndoReceipt, UndoUnavailable};
 /// A journal whose version this build does not understand is refused rather
 /// than guessed at: acting on a half-understood record is how a recovery
 /// deletes the wrong file.
-const FORMAT_VERSION: u32 = HISTORY_LIFECYCLE_FORMAT_VERSION;
+const FORMAT_VERSION: u32 = RETRY_HISTORY_FORMAT_VERSION;
+/// Format 11: terminal failed-item details and links to the original job.
+const RETRY_HISTORY_FORMAT_VERSION: u32 = 11;
+const FAILED_ITEMS_RECORD_VERSION: u16 = 1;
+pub(crate) const FAILED_ITEMS_RECORDED_MAX: usize = 1_000;
 /// Format 10: durable issue acknowledgement and explicit history dismissal.
 /// Declared lazily before the first such record.
 const HISTORY_LIFECYCLE_FORMAT_VERSION: u32 = 10;
@@ -81,6 +85,35 @@ const LEGACY_FORMAT_VERSION: u32 = 1;
 const UNDO_RECORD_VERSION: u16 = 1;
 const BACKUP_RECORD_VERSION: u16 = 1;
 const REVERSE_RECORD_VERSION: u16 = 1;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct FailedItemRecord {
+    source: Option<PathRecord>,
+    target: Option<PathRecord>,
+    reason: String,
+}
+
+impl FailedItemRecord {
+    pub(crate) fn new(
+        source: Option<&helm_vfs::VPath>,
+        target: Option<&helm_vfs::VPath>,
+        reason: String,
+    ) -> Self {
+        Self {
+            source: source.map(PathRecord::of),
+            target: target.map(PathRecord::of),
+            reason,
+        }
+    }
+
+    pub(crate) fn into_parts(self) -> (Option<helm_vfs::VPath>, Option<helm_vfs::VPath>, String) {
+        (
+            self.source.map(|path| path.to_vpath()),
+            self.target.map(|path| path.to_vpath()),
+            self.reason,
+        )
+    }
+}
 
 /// A path as the journal stores it.
 ///
@@ -247,6 +280,8 @@ enum Record {
         request: RequestRecord,
         conflict: ConflictPolicy,
         error: ErrorPolicy,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        retry_of: Option<JobId>,
     },
     /// One item of a job's plan, in execution order.
     Item {
@@ -338,6 +373,13 @@ enum Record {
         index: usize,
         target: PathRecord,
     },
+    /// Failed items and their uncapped count, synced before Terminal. Format 11.
+    FailedItems {
+        version: u16,
+        job: u64,
+        items: Vec<FailedItemRecord>,
+        total: u64,
+    },
     /// A job stopped for good.
     Terminal {
         job: u64,
@@ -355,6 +397,8 @@ enum Record {
         request: RequestRecord,
         conflict: ConflictPolicy,
         error: ErrorPolicy,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        retry_of: Option<JobId>,
         state: JobState,
         totals: RetiredTotals,
         items_done: u64,
@@ -432,6 +476,72 @@ enum Record {
 }
 
 impl Record {
+    /// Minimum header format for this record in a compacted journal.
+    /// Native path overlays in any payload additionally require format 6.
+    fn compacted_format(&self) -> u32 {
+        match self {
+            Self::FailedItems { .. }
+            | Self::Submitted {
+                retry_of: Some(_), ..
+            }
+            | Self::Retired {
+                retry_of: Some(_), ..
+            } => RETRY_HISTORY_FORMAT_VERSION,
+            Self::IssuesAcknowledged { .. }
+            | Self::HistoryDismissed { .. }
+            | Self::Retired {
+                acknowledged_issue_version: Some(_),
+                ..
+            } => HISTORY_LIFECYCLE_FORMAT_VERSION,
+            Self::Submitted {
+                request:
+                    RequestRecord::ChangeAttributes { .. }
+                    | RequestRecord::SplitFile { .. }
+                    | RequestRecord::CombineFiles { .. },
+                ..
+            }
+            | Self::Retired {
+                request:
+                    RequestRecord::ChangeAttributes { .. }
+                    | RequestRecord::SplitFile { .. }
+                    | RequestRecord::CombineFiles { .. },
+                ..
+            }
+            | Self::Item {
+                action:
+                    ItemAction::SetAttributes
+                    | ItemAction::SplitPart
+                    | ItemAction::SplitManifest
+                    | ItemAction::CombineFiles,
+                ..
+            } => ATTRIBUTES_SPLIT_FORMAT_VERSION,
+            Self::Submitted { reviewed: true, .. } => REVIEWED_FORMAT_VERSION,
+            record if record.compact_request().is_some() => CHILDREN_FORMAT_VERSION,
+            Self::Parked { .. }
+            | Self::NamedResolved { .. }
+            | Self::PendingFailure { .. }
+            | Self::FailureResolved { .. }
+            | Self::ScanCoverage { .. }
+            | Self::Submitted {
+                error: ErrorPolicy::Ask,
+                ..
+            }
+            | Self::Retired {
+                error: ErrorPolicy::Ask,
+                ..
+            }
+            | Self::Submitted {
+                request: RequestRecord::CopyTo { .. } | RequestRecord::MoveTo { .. },
+                ..
+            }
+            | Self::Retired {
+                request: RequestRecord::CopyTo { .. } | RequestRecord::MoveTo { .. },
+                ..
+            } => DECISION_FORMAT_VERSION,
+            _ => RETIRED_FORMAT_VERSION,
+        }
+    }
+
     fn compact_request(&self) -> Option<&RequestRecord> {
         match self {
             Self::Submitted { request, .. } | Self::Retired { request, .. }
@@ -1194,6 +1304,8 @@ impl Journal {
                 request: RequestRef<'a>,
                 conflict: ConflictPolicy,
                 error: ErrorPolicy,
+                #[serde(skip_serializing_if = "Option::is_none")]
+                retry_of: Option<JobId>,
             },
         }
         let capacity = match &spec.request {
@@ -1221,12 +1333,15 @@ impl Journal {
                 request: RequestRef(&spec.request),
                 conflict: spec.conflict_policy,
                 error: spec.error_policy,
+                retry_of: spec.retry_of,
             },
         )
         .map_err(|error| OpsError::Journal {
             message: format!("cannot encode a journal record: {error}"),
         })?;
-        let required_format = if matches!(
+        let required_format = if spec.retry_of.is_some() {
+            RETRY_HISTORY_FORMAT_VERSION
+        } else if matches!(
             spec.request,
             JobRequest::ChangeAttributes { .. }
                 | JobRequest::SplitFile { .. }
@@ -1251,10 +1366,7 @@ impl Journal {
     }
 
     pub(crate) fn submit_prepared(&mut self, prepared: PreparedSubmissionRecord) -> Result<()> {
-        if self.format < prepared.required_format {
-            self.write_record(&Record::Version(prepared.required_format))?;
-            self.format = prepared.required_format;
-        }
+        self.declare_format(prepared.required_format)?;
         self.file
             .write_all(&prepared.line)
             .map_err(|error| Self::io(&self.path, "write to", &error))?;
@@ -1294,7 +1406,7 @@ impl Journal {
             // Best effort: a journal that cannot be rewritten (a full disk is
             // the likely reason) still opens exactly as it was.
             if let Some(records) = compacted(&read.records, now_unix_secs) {
-                let written = write_compact_copy(&path, &records)
+                let written = write_compact_copy(&path, &records, false)
                     .and_then(|(file, len)| publish_compact_copy(&path).map(|()| (file, len)));
                 if let Ok((file, len)) = written {
                     drop(file);
@@ -1384,7 +1496,7 @@ impl Journal {
             self.compacted_len = read.valid_bytes;
             return Ok(false);
         };
-        let (file, len) = write_compact_copy(&self.path, &records)?;
+        let (file, len) = write_compact_copy(&self.path, &records, false)?;
         publish_compact_copy(&self.path)?;
         // The copy's handle followed it through the rename: it is the
         // journal's append handle now.
@@ -1446,20 +1558,23 @@ impl Journal {
             mut copy,
             mut len,
             snapshot_len,
-            mut format,
+            format,
         } = prepared;
         let tail = read_tail(&self.path, snapshot_len)?;
+        let mut final_format = format;
         let mut out = std::io::BufWriter::new(&mut copy);
         for record in tail {
-            if let Record::Version(next) = &record {
-                if *next <= format {
-                    continue;
-                }
-                format = *next;
+            if matches!(record, Record::Version(_)) {
+                continue;
             }
             let mut line = serde_json::to_vec(&record).map_err(|err| OpsError::Journal {
                 message: format!("cannot encode a journal record: {err}"),
             })?;
+            final_format = final_format.max(record.compacted_format());
+            if final_format < DECISION_FORMAT_VERSION && crate::native_path::encoded_overlay(&line)
+            {
+                final_format = DECISION_FORMAT_VERSION;
+            }
             line.push(b'\n');
             out.write_all(&line)
                 .map_err(|err| Self::io(&self.path, "compact", &err))?;
@@ -1468,11 +1583,22 @@ impl Journal {
         out.flush()
             .map_err(|err| Self::io(&self.path, "compact", &err))?;
         drop(out);
+        if final_format > format {
+            // The snapshot reserves enough room for a newer declaration
+            // without rewriting any of the compacted records.
+            OpenOptions::new()
+                .write(true)
+                .open(compact_temp_path(&self.path))
+                .and_then(|mut file| {
+                    file.write_all(padded_compaction_header(final_format).as_bytes())
+                })
+                .map_err(|err| Self::io(&self.path, "update compaction header for", &err))?;
+        }
         copy.sync_all()
             .map_err(|err| Self::io(&self.path, "compact", &err))?;
         publish_compact_copy(&self.path)?;
         self.file = copy;
-        self.format = format;
+        self.format = final_format;
         self.compacted_len = len;
         Ok(())
     }
@@ -1542,6 +1668,7 @@ impl Journal {
         self.sync()
     }
 
+    #[cfg(test)]
     pub(crate) fn submitted(
         &mut self,
         job: JobId,
@@ -1550,19 +1677,18 @@ impl Journal {
         error: ErrorPolicy,
         items: &[PlanItem],
     ) -> Result<()> {
-        self.submitted_with_scan_errors(job, request, conflict, error, items, &[])
+        let spec = crate::JobSpec::new(request.clone(), conflict).with_error_policy(error);
+        self.submitted_with_scan_errors(job, &spec, items, &[])
     }
 
     pub(crate) fn submitted_with_scan_errors(
         &mut self,
         job: JobId,
-        request: &JobRequest,
-        conflict: ConflictPolicy,
-        error: ErrorPolicy,
+        spec: &crate::JobSpec,
         items: &[PlanItem],
         errors: &[crate::ScanError],
     ) -> Result<()> {
-        self.declare_request(request, error)?;
+        self.declare_submission(spec)?;
         // One fsync for the whole submission, not one per planned item: a
         // large tree copy would otherwise spend its life in sync_data.
         // Durability of the plan before any item runs is what matters, and
@@ -1572,9 +1698,10 @@ impl Journal {
             deferred_scan: false,
             reviewed: false,
             job: job.get(),
-            request: RequestRecord::of(request),
-            conflict,
-            error,
+            request: RequestRecord::of(&spec.request),
+            conflict: spec.conflict_policy,
+            error: spec.error_policy,
+            retry_of: spec.retry_of,
         })?;
         self.write_plan_items(job, items)?;
         self.scan_coverage(job, errors)?;
@@ -1588,11 +1715,8 @@ impl Journal {
         spec: &crate::JobSpec,
         items: &[PlanItem],
     ) -> Result<()> {
-        self.declare_request(&spec.request, spec.error_policy)?;
-        if self.format < REVIEWED_FORMAT_VERSION {
-            self.write_record(&Record::Version(REVIEWED_FORMAT_VERSION))?;
-            self.format = REVIEWED_FORMAT_VERSION;
-        }
+        self.declare_submission(spec)?;
+        self.declare_format(REVIEWED_FORMAT_VERSION)?;
         self.write_record(&Record::Submitted {
             deferred_scan: false,
             reviewed: true,
@@ -1600,6 +1724,7 @@ impl Journal {
             request: RequestRecord::of(&spec.request),
             conflict: spec.conflict_policy,
             error: spec.error_policy,
+            retry_of: spec.retry_of,
         })?;
         self.write_plan_items(job, items)?;
         self.write_record(&Record::Planned { job: job.get() })?;
@@ -1625,7 +1750,7 @@ impl Journal {
         items: Option<&[PlanItem]>,
         errors: &[crate::ScanError],
     ) -> Result<()> {
-        self.declare_request(&spec.request, spec.error_policy)?;
+        self.declare_submission(spec)?;
         self.write_record(&Record::Submitted {
             deferred_scan: true,
             reviewed: false,
@@ -1633,6 +1758,7 @@ impl Journal {
             request: RequestRecord::of(&spec.request),
             conflict: spec.conflict_policy,
             error: spec.error_policy,
+            retry_of: spec.retry_of,
         })?;
         if let Some(items) = items {
             self.write_plan_items(job, items)?;
@@ -1701,21 +1827,27 @@ impl Journal {
         Ok(())
     }
 
-    fn declare_request(&mut self, request: &JobRequest, error: ErrorPolicy) -> Result<()> {
+    fn declare_format(&mut self, version: u32) -> Result<()> {
+        if self.format < version {
+            self.write_record(&Record::Version(version))?;
+            self.format = version;
+        }
+        Ok(())
+    }
+
+    fn declare_submission(&mut self, spec: &crate::JobSpec) -> Result<()> {
+        if spec.retry_of.is_some() {
+            return self.declare_format(RETRY_HISTORY_FORMAT_VERSION);
+        }
         if matches!(
-            request,
+            spec.request,
             JobRequest::ChangeAttributes { .. }
                 | JobRequest::SplitFile { .. }
                 | JobRequest::CombineFiles { .. }
-        ) && self.format < ATTRIBUTES_SPLIT_FORMAT_VERSION
-        {
-            self.write_record(&Record::Version(ATTRIBUTES_SPLIT_FORMAT_VERSION))?;
-            self.format = ATTRIBUTES_SPLIT_FORMAT_VERSION;
-        } else if (error == ErrorPolicy::Ask || request.has_exact_target())
-            && self.format < DECISION_FORMAT_VERSION
-        {
-            self.write_record(&Record::Version(DECISION_FORMAT_VERSION))?;
-            self.format = DECISION_FORMAT_VERSION;
+        ) {
+            self.declare_format(ATTRIBUTES_SPLIT_FORMAT_VERSION)?;
+        } else if spec.error_policy == ErrorPolicy::Ask || spec.request.has_exact_target() {
+            self.declare_format(DECISION_FORMAT_VERSION)?;
         }
         Ok(())
     }
@@ -1776,6 +1908,7 @@ impl Journal {
             },
             conflict: ConflictPolicy::Fail,
             error: ErrorPolicy::Stop,
+            retry_of: None,
         })?;
         for item in items {
             self.write_record(&Record::ReverseItem {
@@ -1961,6 +2094,24 @@ impl Journal {
             job: job.get(),
             decision,
             apply_to_all,
+        })
+    }
+
+    pub(crate) fn failed_items(
+        &mut self,
+        job: JobId,
+        items: Vec<FailedItemRecord>,
+        total: u64,
+    ) -> Result<()> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        self.declare_format(RETRY_HISTORY_FORMAT_VERSION)?;
+        self.append(&Record::FailedItems {
+            version: FAILED_ITEMS_RECORD_VERSION,
+            job: job.get(),
+            items,
+            total,
         })
     }
 
@@ -2212,6 +2363,8 @@ pub enum RecoveredUndo {
 #[derive(Debug)]
 pub struct RecoveredJob {
     pub pending_failures: BTreeMap<crate::FailureIdentity, crate::PendingFailure>,
+    /// Exact paths of pending scan failures, indexed by scan ordinal.
+    pub(crate) pending_scan_paths: Vec<helm_vfs::VPath>,
     /// Accepted request whose complete plan was never committed. Never execute
     /// any partial items until this request has been re-scanned and committed.
     pub deferred_scan: bool,
@@ -2219,6 +2372,7 @@ pub struct RecoveredJob {
     pub request: JobRequest,
     pub conflict: ConflictPolicy,
     pub error: ErrorPolicy,
+    pub retry_of: Option<JobId>,
     pub items: Vec<PlanItem>,
     /// The next item to attempt: the lowest index not recorded complete.
     pub cursor: usize,
@@ -2226,6 +2380,8 @@ pub struct RecoveredJob {
     pub items_done: u64,
     pub bytes_done: u64,
     pub failures: u64,
+    /// The saved terminal failure rows and the total they represent.
+    pub(crate) failed_items: Option<(Vec<FailedItemRecord>, u64)>,
     pub skipped: u64,
     pub bytes_skipped: Option<u64>,
     pub for_the_rest: Option<ConflictDecision>,
@@ -2313,6 +2469,10 @@ fn structural_children(line: &[u8]) -> bool {
 }
 
 fn read_records(path: &Path, limit: Option<u64>) -> Result<ReadRecords> {
+    read_records_up_to(path, limit, FORMAT_VERSION)
+}
+
+fn read_records_up_to(path: &Path, limit: Option<u64>, max_format: u32) -> Result<ReadRecords> {
     if !path.exists() {
         return Ok(ReadRecords {
             records: Vec::new(),
@@ -2381,11 +2541,11 @@ fn read_records(path: &Path, limit: Option<u64>) -> Result<ReadRecords> {
     }
 
     let mut format_version = match records.first() {
-        Some(Record::Version(v)) if (LEGACY_FORMAT_VERSION..=FORMAT_VERSION).contains(v) => *v,
+        Some(Record::Version(v)) if (LEGACY_FORMAT_VERSION..=max_format).contains(v) => *v,
         Some(Record::Version(v)) => {
             return Err(OpsError::Journal {
                 message: format!(
-                    "queue journal at {} is format {v}; this build understands {FORMAT_VERSION}",
+                    "queue journal at {} is format {v}; this build understands {max_format}",
                     path.display()
                 ),
             })
@@ -2402,7 +2562,7 @@ fn read_records(path: &Path, limit: Option<u64>) -> Result<ReadRecords> {
 
     for record in records.iter().skip(1) {
         if let Record::Version(next) = record {
-            if *next > format_version && *next <= FORMAT_VERSION {
+            if *next > format_version && *next <= max_format {
                 format_version = *next;
                 continue;
             }
@@ -2556,6 +2716,53 @@ fn read_records(path: &Path, limit: Option<u64>) -> Result<ReadRecords> {
                 ),
             });
         }
+        if format_version < RETRY_HISTORY_FORMAT_VERSION
+            && matches!(
+                record,
+                Record::Submitted {
+                    retry_of: Some(_),
+                    ..
+                } | Record::Retired {
+                    retry_of: Some(_),
+                    ..
+                }
+            )
+        {
+            return Err(OpsError::Journal {
+                message: format!(
+                    "queue journal at {} contains a retry link before format 11 transition",
+                    path.display(),
+                ),
+            });
+        }
+        if let Record::FailedItems {
+            version,
+            items,
+            total,
+            ..
+        } = record
+        {
+            if format_version < RETRY_HISTORY_FORMAT_VERSION {
+                return Err(OpsError::Journal {
+                    message: format!(
+                        "queue journal at {} contains a failed-items record before format 11 transition",
+                        path.display()
+                    ),
+                });
+            }
+            if *version != FAILED_ITEMS_RECORD_VERSION
+                || items.len() > FAILED_ITEMS_RECORDED_MAX
+                || items.len() as u64 > *total
+            {
+                return Err(OpsError::Journal {
+                    message: format!(
+                        "queue journal at {} contains an invalid failed-items payload (version {version}, {} of {total} items)",
+                        path.display(),
+                        items.len()
+                    ),
+                });
+            }
+        }
         if let Record::NamedResolved { version, .. }
         | Record::Parked { version, .. }
         | Record::PendingFailure { version, .. }
@@ -2678,6 +2885,13 @@ fn fold(records: Vec<Record>) -> Recovered {
     for record in records {
         match record {
             Record::Version(_) => {}
+            Record::FailedItems {
+                job, items, total, ..
+            } => {
+                if let Some(entry) = jobs.get_mut(&job) {
+                    entry.failed_items = Some((items, total));
+                }
+            }
             Record::Submitted {
                 deferred_scan,
                 reviewed,
@@ -2685,6 +2899,7 @@ fn fold(records: Vec<Record>) -> Recovered {
                 request,
                 conflict,
                 error,
+                retry_of,
             } => {
                 last_id = last_id.max(job);
                 let exact = request.is_exact();
@@ -2696,17 +2911,20 @@ fn fold(records: Vec<Record>) -> Recovered {
                     job,
                     RecoveredJob {
                         pending_failures: BTreeMap::new(),
+                        pending_scan_paths: Vec::new(),
                         deferred_scan,
                         id: JobId::new(job),
                         request: request.to_request(),
                         conflict,
                         error,
+                        retry_of,
                         items: Vec::new(),
                         cursor: 0,
                         state: JobState::Queued,
                         items_done: 0,
                         bytes_done: 0,
                         failures: 0,
+                        failed_items: None,
                         skipped: 0,
                         bytes_skipped: Some(0),
                         for_the_rest: None,
@@ -2730,6 +2948,7 @@ fn fold(records: Vec<Record>) -> Recovered {
                 request,
                 conflict,
                 error,
+                retry_of,
                 state,
                 totals,
                 items_done,
@@ -2748,18 +2967,21 @@ fn fold(records: Vec<Record>) -> Recovered {
                     job,
                     RecoveredJob {
                         pending_failures: BTreeMap::new(),
+                        pending_scan_paths: Vec::new(),
                         deferred_scan: false,
                         id: JobId::new(job),
                         exact: request.is_exact(),
                         request: request.to_request(),
                         conflict,
                         error,
+                        retry_of,
                         items: Vec::new(),
                         cursor: 0,
                         state,
                         items_done,
                         bytes_done,
                         failures,
+                        failed_items: None,
                         skipped,
                         bytes_skipped: totals.bytes_skipped.or((skipped == 0).then_some(0)),
                         for_the_rest: None,
@@ -2830,6 +3052,8 @@ fn fold(records: Vec<Record>) -> Recovered {
                         }
                         if entry.error == ErrorPolicy::Ask {
                             let identity = crate::FailureIdentity::Scan { ordinal };
+                            let path = path.to_vpath();
+                            entry.pending_scan_paths.push(path.clone());
                             entry.pending_failures.insert(
                                 identity.clone(),
                                 crate::PendingFailure {
@@ -2838,8 +3062,8 @@ fn fold(records: Vec<Record>) -> Recovered {
                                     attempt_announced_bytes: 0,
                                     retry_requested: false,
                                     identity,
-                                    source: Some(path.to_vpath().display()),
-                                    target: path.to_vpath().display(),
+                                    source: Some(path.display()),
+                                    target: path.display(),
                                     reason,
                                     scan_coverage: Vec::new(),
                                     scan_coverage_total: 0,
@@ -3458,6 +3682,7 @@ impl Record {
             | Self::ScanCoverage { job, .. }
             | Self::PendingFailure { job, .. }
             | Self::FailureResolved { job, .. }
+            | Self::FailedItems { job, .. }
             | Self::Terminal { job, .. }
             | Self::Retired { job, .. }
             | Self::IssuesAcknowledged { job, .. } => Some(*job),
@@ -3486,7 +3711,7 @@ impl Record {
 /// - So does every job an overwrite backup still pending cleanup depends on:
 ///   its source job, and while any backup is pending, every undo job.
 /// - The newest [`RETAINED_FINISHED_JOBS`] non-dismissed, non-expired finished
-///   jobs become one [`Record::Retired`] each, keeping what History shows.
+///   jobs become one [`Record::Retired`] each, with any saved failure details.
 /// - Older, dismissed, or age-expired finished jobs are dropped. A watermark
 ///   preserves the highest job id when needed so future job ids never regress.
 /// - The undo slot and pending backups are re-emitted from their final
@@ -3648,19 +3873,7 @@ fn compacted(records: &[Record], now_unix_secs: Option<u64>) -> Option<Vec<Recor
         return None;
     }
 
-    let mut format = records
-        .iter()
-        .filter_map(|r| match r {
-            Record::Version(v) => Some(*v),
-            _ => None,
-        })
-        .max()
-        .unwrap_or(RETIRED_FORMAT_VERSION)
-        .max(RETIRED_FORMAT_VERSION);
-    if !out_dismissed.is_empty() {
-        format = format.max(HISTORY_LIFECYCLE_FORMAT_VERSION);
-    }
-    let mut out = vec![Record::Version(format)];
+    let mut out = vec![Record::Version(RETIRED_FORMAT_VERSION)];
     let mut by_job: BTreeMap<u64, Vec<Record>> = BTreeMap::new();
     for (at, record) in records.iter().enumerate() {
         let live = |job: u64| last_submitted.get(&job).is_none_or(|&first| at >= first);
@@ -3673,7 +3886,17 @@ fn compacted(records: &[Record], now_unix_secs: Option<u64>) -> Option<Vec<Recor
             _ => {}
         }
     }
-    out.extend(by_job.into_values().filter_map(retire));
+    for records in by_job.into_values() {
+        let failed_items = records
+            .iter()
+            .rev()
+            .find(|record| matches!(record, Record::FailedItems { .. }))
+            .cloned();
+        if let Some(summary) = retire(records) {
+            out.push(summary);
+            out.extend(failed_items);
+        }
+    }
     if !out_dismissed.is_empty() {
         out.push(Record::HistoryDismissed {
             jobs: out_dismissed,
@@ -3730,6 +3953,20 @@ fn compacted(records: &[Record], now_unix_secs: Option<u64>) -> Option<Vec<Recor
             ownership,
         }
     }));
+    let mut format = out
+        .iter()
+        .map(Record::compacted_format)
+        .max()
+        .unwrap_or(RETIRED_FORMAT_VERSION);
+    if format < DECISION_FORMAT_VERSION
+        && records_format(records) >= DECISION_FORMAT_VERSION
+        && out.iter().any(|record| {
+            serde_json::to_vec(record).is_ok_and(|line| crate::native_path::encoded_overlay(&line))
+        })
+    {
+        format = DECISION_FORMAT_VERSION;
+    }
+    out[0] = Record::Version(format);
     Some(out)
 }
 
@@ -3797,6 +4034,7 @@ fn retire(records: Vec<Record>) -> Option<Record> {
         request,
         conflict: job.conflict,
         error: job.error,
+        retry_of: job.retry_of,
         state: job.state,
         totals: RetiredTotals {
             source_count,
@@ -3851,7 +4089,7 @@ impl CompactionSnapshot {
         let Some(records) = compacted(&read.records, current_unix_secs()) else {
             return Ok(None);
         };
-        let (copy, len) = write_compact_copy(&self.path, &records)?;
+        let (copy, len) = write_compact_copy(&self.path, &records, true)?;
         Ok(Some(PreparedCompaction {
             copy,
             len,
@@ -3904,10 +4142,19 @@ fn sync_parent(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+fn padded_compaction_header(format: u32) -> String {
+    // Whitespace before the version number reserves room for any u32.
+    format!("{{\"Version\":{format:>10}}}\n")
+}
+
 /// Write `records` to a synced copy beside `path`. Returns the append handle
 /// it was written through — it follows the copy through the rename and
 /// becomes the journal's — and the copy's length.
-fn write_compact_copy(path: &Path, records: &[Record]) -> Result<(File, u64)> {
+fn write_compact_copy(
+    path: &Path,
+    records: &[Record],
+    reserve_header_width: bool,
+) -> Result<(File, u64)> {
     let temp = compact_temp_path(path);
     let written = (|| -> std::io::Result<(File, u64)> {
         let _ = std::fs::remove_file(&temp);
@@ -3920,8 +4167,16 @@ fn write_compact_copy(path: &Path, records: &[Record]) -> Result<(File, u64)> {
         {
             let mut out = std::io::BufWriter::new(&file);
             for record in records {
-                let mut line = serde_json::to_vec(record).map_err(std::io::Error::other)?;
-                line.push(b'\n');
+                let line = match record {
+                    Record::Version(format) if reserve_header_width => {
+                        padded_compaction_header(*format).into_bytes()
+                    }
+                    _ => {
+                        let mut line = serde_json::to_vec(record).map_err(std::io::Error::other)?;
+                        line.push(b'\n');
+                        line
+                    }
+                };
                 out.write_all(&line)?;
                 len += line.len() as u64;
             }
@@ -4227,6 +4482,7 @@ mod tests {
                         request: RequestRecord::of(&spec.request),
                         conflict: spec.conflict_policy,
                         error,
+                        retry_of: None,
                     })
                     .expect("existing format");
                     let mut actual =
@@ -4281,6 +4537,7 @@ mod tests {
                     request: RequestRecord::of(&spec.request),
                     conflict: spec.conflict_policy,
                     error: spec.error_policy,
+                    retry_of: None,
                 })
                 .expect("ordinary format");
                 expected.push(b'\n');
@@ -4375,20 +4632,25 @@ mod tests {
                 },
             )
             .expect("repark after swap");
-        let replay = replay(&path).expect("valid transitioned journal");
+        let read = read_records(&path, None).expect("valid compacted journal");
+        assert!(matches!(
+            read.records.first(),
+            Some(Record::Version(DECISION_FORMAT_VERSION))
+        ));
+        assert_eq!(
+            read.records
+                .iter()
+                .filter(|record| matches!(record, Record::Version(_)))
+                .count(),
+            1
+        );
+        let replay = fold(read.records);
         let job = replay.jobs.iter().find(|j| j.id == id).expect("job");
         assert_eq!(job.items[0].target(), &chosen);
         assert_eq!(job.parked.as_ref().expect("park").1.collision.size, 29);
         assert_eq!(
             job.parked.as_ref().expect("park").1.collision.existing,
             helm_vfs::FileType::Dir
-        );
-        let text = std::fs::read_to_string(&path).expect("text");
-        assert!(text.starts_with("{\"Version\":5}\n"));
-        assert_eq!(text.matches("{\"Version\":6}").count(), 1);
-        assert!(
-            text.find("{\"Version\":6}").expect("transition")
-                < text.find("\"Parked\"").expect("park")
         );
     }
 
@@ -4528,5 +4790,93 @@ mod phase3_plan_write_tests {
             .expect("completed checkpoint");
         let complete = replay(&path).expect("completed replay");
         assert_eq!(complete.jobs[0].state, JobState::Completed);
+    }
+
+    #[test]
+    fn background_compaction_header_includes_retry_appended_after_snapshot() {
+        let dir = tempfile::tempdir().expect("directory");
+        let path = dir.path().join("queue.jsonl");
+        let mut journal = Journal::open(&path).expect("journal");
+        let spec = crate::JobSpec::new(
+            JobRequest::CreateFile {
+                path: helm_vfs::VPath::parse("/original").expect("path"),
+            },
+            ConflictPolicy::Fail,
+        );
+        let original = JobId::new(1);
+        journal
+            .submitted_with_scan_errors(original, &spec, &[], &[])
+            .expect("submit");
+        journal
+            .terminal(original, JobState::Completed, None)
+            .expect("terminal");
+        journal
+            .declare_format(RETRY_HISTORY_FORMAT_VERSION)
+            .expect("earlier transition");
+        journal.sync().expect("sync");
+        let snapshot = CompactionSnapshot {
+            path: path.clone(),
+            len: journal.file.metadata().expect("metadata").len(),
+        };
+        let prepared = snapshot
+            .prepare()
+            .expect("prepare")
+            .expect("compacted copy");
+        assert_eq!(prepared.format, RETIRED_FORMAT_VERSION);
+
+        let retry = JobId::new(2);
+        let mut retry_spec = spec;
+        retry_spec.retry_of = Some(original);
+        journal
+            .submitted_with_scan_errors(retry, &retry_spec, &[], &[])
+            .expect("retry");
+        journal.finish_compaction(Ok(Some(prepared)));
+
+        let read = read_records(&path, None).expect("read compacted journal");
+        assert!(matches!(
+            read.records.first(),
+            Some(Record::Version(RETRY_HISTORY_FORMAT_VERSION))
+        ));
+        assert!(read
+            .records
+            .iter()
+            .any(|record| matches!(record, Record::Retired { job, .. } if *job == original.get())));
+        let recovered = fold(read.records);
+        assert!(recovered
+            .jobs
+            .iter()
+            .any(|job| job.id == retry && job.retry_of == Some(original)));
+    }
+
+    #[test]
+    fn a_reader_pinned_to_format_10_refuses_the_written_format_11_transition() {
+        let dir = tempfile::tempdir().expect("directory");
+        let path = dir.path().join("queue.jsonl");
+        let mut journal = Journal::open(&path).expect("journal");
+        journal.history_dismissed(&[1]).expect("write format 10");
+        let earlier = read_records_up_to(&path, None, HISTORY_LIFECYCLE_FORMAT_VERSION)
+            .expect("format 10 accepts its own records");
+        let job = JobId::new(2);
+        let target = helm_vfs::VPath::parse("/failed").expect("target");
+        let items = vec![FailedItemRecord::new(None, Some(&target), "failed".into())];
+        let total = items.len() as u64;
+        journal
+            .failed_items(job, items, total)
+            .expect("write format 11");
+        journal
+            .terminal(job, JobState::Failed, None)
+            .expect("terminal");
+
+        assert_eq!(earlier.format_version, HISTORY_LIFECYCLE_FORMAT_VERSION);
+        let error = read_records_up_to(&path, None, HISTORY_LIFECYCLE_FORMAT_VERSION)
+            .err()
+            .expect("format 10 refuses format 11");
+        assert!(error.to_string().contains("10 -> 11"), "{error}");
+        let current = read_records(&path, None).expect("current reader");
+        assert!(current.records.iter().any(|record| matches!(
+            record,
+            Record::FailedItems { job: id, items, total: actual, .. }
+                if *id == job.get() && items.len() as u64 == total && *actual == total
+        )));
     }
 }

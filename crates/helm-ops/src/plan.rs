@@ -127,6 +127,7 @@ pub fn scan_until(
                     request,
                     conflict_policy: spec.conflict_policy,
                     error_policy: spec.error_policy,
+                    retry_of: spec.retry_of,
                 },
                 stop,
             );

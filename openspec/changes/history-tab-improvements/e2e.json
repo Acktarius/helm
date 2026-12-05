@@ -1,0 +1,19 @@
+{
+  "change": "history-tab-improvements",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "<boot>",
+      "cmd": "<command that starts the system, e.g. docker compose up -d api worker>"
+    },
+    {
+      "name": "<produce>",
+      "cmd": "<command that drives the real production entry point, e.g. node scripts/e2e/enqueue-analyze.mjs>",
+      "expect": "<regex the combined output must match — delete this field if exit code 0 is enough>"
+    },
+    {
+      "name": "<consume-assert>",
+      "cmd": "<command that proves the domain side effects exist, e.g. node scripts/e2e/assert-ratified.mjs>"
+    }
+  ]
+}

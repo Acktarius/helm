@@ -1,0 +1,51 @@
+{
+  "change": "history-tab-improvements",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "queue-persistence: durable failed items (format 11) and retention policy",
+      "library": "crates/helm-ops/src/journal.rs (FailedItems record, RetentionPolicy, compaction), crates/helm-ops/src/engine.rs (recovery, set_history_retention)",
+      "runtimeOwner": "Engine terminal transition writes FailedItems; Journal::open_with at attach_queue_engine in helm-desktop, helm-tui and helm-cli; settings save dispatch calls set_history_retention",
+      "writes": "queue.jsonl FailedItems / Submitted.retry_of records; compacted journal holding at most keep_jobs summaries",
+      "reads": "settings.toml [history]; journal on open",
+      "uiConsumer": "Query::JobErrors and QueueWindow rows (desktop drawer, TUI Jobs, helm-cli queue history/show)",
+      "evidence": "planned: helm-ops tests/history_lifecycle + failed_items tests; e2e.json restart step"
+    },
+    {
+      "capability": "operation-engine + frontend-api: History filter, status counts, JobInfo kind/paths/retry state",
+      "library": "crates/helm-ops/src/engine.rs queue_window, crates/helm-api QueueWindow/JobInfo",
+      "runtimeOwner": "Query::QueueWindow from desktop store.ts, helm-tui query_queue_window, helm-cli queue history",
+      "writes": "N/A (query)",
+      "reads": "terminal job records incl. FailedItems",
+      "uiConsumer": "desktop HistoryTab filter strip and rows; TUI Jobs History; helm-cli queue history --json",
+      "evidence": "planned: helm-ops queue_window filter tests; helm-cli queue history integration test; e2e.json --status problems step"
+    },
+    {
+      "capability": "operation-engine + frontend-api: RetryFailed as a linked job (TransferPairs for copy/move)",
+      "library": "crates/helm-ops (retry_request, JobRequest::TransferPairs), crates/helm-core dispatch (queue.retry_failed)",
+      "runtimeOwner": "Command::RetryFailed / queue.retry_failed from desktop Retry button and R key, TUI R, helm-cli queue retry",
+      "writes": "new queued job (Submitted with retry_of); files written by the retry job",
+      "reads": "FailedItems of the original job",
+      "uiConsumer": "Active list and band show the retry job; History rows show retry links",
+      "evidence": "planned: helm-ops retry rebuild tests per operation; e2e.json retry step asserting the three files land"
+    },
+    {
+      "capability": "frontend-api: queue.reveal source/destination",
+      "library": "crates/helm-core/src/workspace (shared reveal_path generalised from reveal_vcs_path)",
+      "runtimeOwner": "queue.reveal from desktop Show buttons and S/D keys, TUI S/D, helm-cli queue reveal and workspace directives",
+      "writes": "pane navigation and cursor (selection untouched)",
+      "reads": "job row source/destination; provider listings",
+      "uiConsumer": "panes in desktop, TUI and helm-cli workspace (query path / cursor)",
+      "evidence": "planned: helm-core reveal tests on FakeVfs; helm-cli queue reveal directive test"
+    },
+    {
+      "capability": "settings-store: history.keep_days / history.keep_jobs",
+      "library": "crates/helm-core/src/settings.rs HistorySettings",
+      "runtimeOwner": "UpdateSettings dispatch (desktop Settings → General → History, TUI settings, helm-cli settings set history.* [--dry-run] [--json])",
+      "writes": "settings.toml [history]; journal compaction via set_history_retention",
+      "reads": "settings.toml at startup",
+      "uiConsumer": "desktop Settings → General → History; helm-cli settings get --json",
+      "evidence": "planned: helm-core settings tests; e2e.json keep_jobs step"
+    }
+  ]
+}

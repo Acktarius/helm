@@ -1,0 +1,83 @@
+<!-- forge-brief-specs-hash:e82eac657d414dbb -->
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Brief — History tab improvements</title>
+<style>
+  body { max-width: 48rem; margin: 2.5rem auto; padding: 0 1.25rem; font: 16px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; color: #1d2330; background: #fbfbfa; }
+  h1 { font-size: 1.9rem; line-height: 1.2; margin: 0 0 1.25rem; }
+  h2 { font-size: 1.25rem; margin: 2.25rem 0 .5rem; }
+  ul { padding-left: 1.2rem; } li { margin: .3rem 0; }
+  code, kbd { font: .9em ui-monospace, "Cascadia Code", Menlo, monospace; background: #eef0f3; padding: .05em .3em; border-radius: 3px; }
+  table { border-collapse: collapse; width: 100%; font-size: .95rem; }
+  td { border-top: 1px solid #dde1e6; padding: .4rem .5rem; vertical-align: top; } td:last-child { text-align: right; color: #556; white-space: nowrap; }
+  .tldr { font-size: 1.1rem; }
+  pre.mermaid { background: #fff; border: 1px solid #dde1e6; border-radius: 8px; padding: 1rem; }
+</style></head>
+<body>
+<h1>History tab improvements</h1>
+
+<h2>TL;DR</h2>
+<p class="tldr">Operations History becomes something you can search, act on and keep. Helm will remember which files failed even after a restart, let you retry just those files with one key, jump to where a job's files came from or went, and keep as much history as you choose (default 90 days / 1,000 jobs instead of 14 days / 50).</p>
+
+<h2>What you'll get</h2>
+<ul>
+  <li><b>Retry failed files.</b> A copy that failed on 3 of 214 files shows <b>Retry 3</b>. Pressing it (or <kbd>R</kbd>) starts a new job with only those 3 files. This works after a restart too.</li>
+  <li><b>Filters.</b> All / Problems / Completed / Cancelled with live counts, an operation-type menu and a path box (<kbd>/</kbd>). Typing <code>img_4410</code> finds the copy that failed on that file.</li>
+  <li><b>Day headings.</b> Today, Yesterday, weekday names, then dates.</li>
+  <li><b>Show source / Show destination</b> (<kbd>S</kbd> / <kbd>D</kbd>). This opens the folder with the cursor on the file. Source opens in the active pane and destination in the other one. If the file is gone, Helm opens the nearest folder that still exists and says so.</li>
+  <li><b>Your retention.</b> Settings → General → History: "Keep history for" (or Forever) and "Keep at most". Lowering a value tells you how many entries will go before it removes them.</li>
+  <li>The same features in the terminal UI, plus <code>helm-cli queue history / retry / reveal</code> and <code>settings set history.*</code>.</li>
+</ul>
+
+<h2>How it works</h2>
+<p>When a job finishes with failures, the queue journal now also records which files failed and why (up to 1,000 per job). The journal already survives crashes and compaction, so the failure list does too. History filtering happens in Helm's core, so every frontend and the CLI get the same answers and counts. Retry rebuilds the same kind of operation from the stored list and submits it as a new job that points back to the original.</p>
+<pre class="mermaid">
+flowchart LR
+  J[Job finishes with failures] --> F[Journal records failed files + reasons]
+  F --> R[Restart / compaction keep them]
+  R --> H[History query: filter + counts in core]
+  H --> D[Desktop drawer] & T[TUI Jobs] & C[helm-cli queue history]
+  D -- "Retry (R)" --> N[New linked job with only the failed files]
+  D -- "Show (S/D)" --> P[Pane opens at the file]
+  N --> A[Active list; original row shows "retried"]
+</pre>
+
+<h2>What changes for you</h2>
+<ul>
+  <li>The History tab gets a new layout (filter strip, day headings, two-line rows). The mockup is in <code>design/history-tab/a-strip.html</code>.</li>
+  <li>New keys on a History row: <kbd>Enter</kbd> Details, <kbd>R</kbd> Retry, <kbd>S</kbd>/<kbd>D</kbd> Show, <kbd>Del</kbd> Remove, <kbd>/</kbd> Filter.</li>
+  <li>History keeps more by default: 90 days and 1,000 jobs. Both are adjustable.</li>
+  <li>After the first job that fails (or the first retry), the queue journal moves to a new format. Older Helm builds will refuse to open it, as with earlier format changes.</li>
+</ul>
+
+<h2>Risks and open questions</h2>
+<ul>
+  <li><b>The journal format changes.</b> If you go back to an older build, the queue won't open until you return to the newer one.</li>
+  <li><b>The path filter has a limit.</b> For old, compacted jobs it sees only the first source path, the destination and the failed files. That's enough for "what failed here", not for every file of a large job.</li>
+  <li><b>Old jobs have no failure details.</b> Jobs that failed before this change can't be retried. Retry shows as disabled with a clear reason.</li>
+  <li><b>Retry plans against your files as they are now.</b> Conflicts can be asked again, and files that disappeared fail again with a clear reason.</li>
+</ul>
+
+<h2>Out of scope</h2>
+<ul>
+  <li>A log of every action (navigation, selection, settings). We chose to improve History instead.</li>
+  <li>Resuming cancelled jobs, and retrying undo, archive, split or combine jobs.</li>
+  <li>Retrying with administrator rights. That stays with the separate "elevated retry" change, which will build on the failure records added here.</li>
+  <li>Remembering filter choices across restarts.</li>
+</ul>
+
+<h2>Work overview</h2>
+<table>
+  <tr><td>Journal remembers failed files and retry links</td><td>3 tasks</td></tr>
+  <tr><td>Retention policy and the two settings</td><td>4 tasks</td></tr>
+  <tr><td>History query: filter, counts, richer rows, <code>queue history</code></td><td>3 tasks</td></tr>
+  <tr><td>Retry failed items (incl. copy/move of scattered files)</td><td>3 tasks</td></tr>
+  <tr><td>Show source / destination</td><td>3 tasks</td></tr>
+  <tr><td>Desktop History tab redesign and Settings group</td><td>4 tasks</td></tr>
+  <tr><td>TUI History filters and actions</td><td>2 tasks</td></tr>
+  <tr><td>Docs and the note for the elevated-retry change</td><td>1 task</td></tr>
+  <tr><td>End-to-end loop, real-app design review with captures, benchmark</td><td>3 tasks</td></tr>
+</table>
+
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<script>mermaid.initialize({ startOnLoad: true });</script>
+</body></html>

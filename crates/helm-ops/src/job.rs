@@ -177,6 +177,8 @@ pub struct JobSpec {
     pub request: JobRequest,
     pub conflict_policy: ConflictPolicy,
     pub error_policy: ErrorPolicy,
+    /// The original job whose failures this submission retries.
+    pub retry_of: Option<JobId>,
 }
 
 impl JobSpec {
@@ -186,6 +188,7 @@ impl JobSpec {
             request,
             conflict_policy,
             error_policy: ErrorPolicy::default(),
+            retry_of: None,
         }
     }
 
