@@ -42,3 +42,7 @@ Total Commander users rely on "Define colors by file type" (Configuration → Co
 - No new dependencies. Glob matching reuses `name_filter`, and size and age parsing are local code.
 - Docs: `docs/user-guide.md` (File colours), `docs/tc-migration.md` (mapping from "Define colors by file type", deferred import), `docs/agent-settings-guide.md` (file table and common requests), `docs/benchmarks.md` (new bench case), `docs/roadmap.md` (§8 entry status).
 - Coordination: `git-status-badges` (precedence with markers and ignored dimming), `thumbnails-and-custom-columns` (thumbnail captions use the same row field; its lazy `Attributes/Mode` column may reuse the cheap attribute bits but stays separate).
+
+## Decision record
+
+This change is recorded as ADR-0175 (docs/adr/0175-file-colours-semantic-slots-and-core-window-decoration.md).

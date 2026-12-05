@@ -2,7 +2,9 @@
 
 ## Purpose
 TBD - created by archiving change phase-0-bedrock. Update Purpose after archive.
+
 ## Requirements
+
 ### Requirement: FakeVfs from builder and TOML
 `helm-testkit` SHALL provide `FakeVfs` constructible via a declarative builder and a TOML fixture loader, implementing at least `list`, `metadata`, and `capabilities`, with entry names stored as `VfsName`s so fixtures can include non-UTF-8 names (builder API) on every host OS.
 
@@ -102,3 +104,9 @@ a fabricated value.
 - **WHEN** no supported mechanism exists on the host
 - **THEN** the probe returns a typed unavailable error, never a default or zero value
 
+### Requirement: Fixtures declare entry attributes
+`FakeVfs` builder and TOML fixtures SHALL accept optional `readonly`, `system` and `executable` flags per entry, and SHALL report them through listing and metadata exactly as declared. An undeclared flag SHALL be reported as unknown, so tests can exercise every provider truth table without a real disk.
+
+#### Scenario: Declared and undeclared attributes
+- **WHEN** a TOML fixture declares `readonly = true` on `a.txt` and no attributes on `b.txt`
+- **THEN** listing reports `a.txt` as known read-only with unknown system and executable flags, and `b.txt` with all three unknown
