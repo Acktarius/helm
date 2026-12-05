@@ -2063,7 +2063,12 @@ impl Workspace {
                 | helm_ops::JobRequest::Trash { targets: sources }
                 if !sources.is_empty()
         );
-        let spec = helm_ops::JobSpec::new(request, conflict);
+        let options = if request.transfer_destination().is_some() {
+            self.resolve_transfer_options(&helm_api::TransferOptions::default())
+        } else {
+            helm_ops::TransferOptions::default()
+        };
+        let spec = helm_ops::JobSpec::new(request, conflict).with_transfer_options(options);
         let id = if deferred {
             engine.submit_deferred(spec)
         } else {

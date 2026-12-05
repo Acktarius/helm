@@ -1347,6 +1347,9 @@ impl Workspace {
     /// `helm-cli`'s queue subcommands and the workspace's `file.*` commands
     /// are two callers of one queue.
     pub fn attach_engine(&mut self, engine: std::sync::Arc<helm_ops::Engine>) {
+        self.favorite_health
+            .settings_publications
+            .attach_engine(&engine);
         self.watchless_rescan_cursor = engine.terminal_sequence_cursor();
         if let Some(tree) = self.folder_tree.as_mut() {
             tree.set_job_cursor(self.watchless_rescan_cursor);

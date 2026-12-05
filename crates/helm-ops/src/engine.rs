@@ -3920,6 +3920,20 @@ impl Engine {
         })
     }
 
+    /// Apply confirmed options to an already prepared destination and source set.
+    pub fn configure_prepared_transfer(
+        &self,
+        mut prepared: PreparedDeferredSubmission,
+        options: crate::TransferOptions,
+    ) -> Result<PreparedDeferredSubmission> {
+        if prepared.spec.transfer_options != options {
+            prepared.spec.transfer_options = options;
+            self.validate_transfer_options(&prepared.spec)?;
+            prepared.encoded = Journal::prepare_submission(prepared.id, &prepared.spec)?;
+        }
+        Ok(prepared)
+    }
+
     /// Durably accept a prepared intent before publishing its Preparing job.
     pub fn submit_prepared_deferred(&self, prepared: PreparedDeferredSubmission) -> Result<JobId> {
         if !std::sync::Weak::ptr_eq(&prepared.owner, &Arc::downgrade(&self.shared)) {

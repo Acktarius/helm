@@ -129,7 +129,7 @@ pub enum JobRequest {
 }
 
 impl JobRequest {
-    pub(crate) fn transfer_destination(&self) -> Option<&VPath> {
+    pub fn transfer_destination(&self) -> Option<&VPath> {
         match self {
             Self::TransferChildren { destination, .. }
             | Self::Copy { destination, .. }
@@ -198,37 +198,43 @@ impl TransferFilter {
     }
 
     pub fn validate(&self) -> crate::Result<()> {
-        use helm_api::{FIND_EXCLUDE_PATTERN_MAX_BYTES, FIND_MAX_EXCLUDE_PATTERNS};
         for (field, patterns) in [
             ("include", &self.include),
             ("exclude_files", &self.exclude_files),
             ("exclude_folders", &self.exclude_folders),
         ] {
-            let invalid = |index, reason| crate::OpsError::InvalidTransferPattern {
-                field,
-                index,
-                reason,
-            };
-            if patterns.len() > FIND_MAX_EXCLUDE_PATTERNS {
-                return Err(invalid(
-                    FIND_MAX_EXCLUDE_PATTERNS,
-                    "at most 64 patterns are allowed",
-                ));
+            if let Some(excess) = patterns.get(helm_api::FIND_MAX_EXCLUDE_PATTERNS) {
+                Self::validate_pattern(field, helm_api::FIND_MAX_EXCLUDE_PATTERNS, excess)?;
             }
             for (index, pattern) in patterns.iter().enumerate() {
-                if pattern.len() > FIND_EXCLUDE_PATTERN_MAX_BYTES {
-                    return Err(invalid(index, "a pattern may contain at most 255 bytes"));
-                }
-                if pattern.trim().is_empty() {
-                    return Err(invalid(index, "a pattern cannot be blank"));
-                }
-                if pattern.contains(['/', '\\', ';', '\0']) {
-                    return Err(invalid(
-                        index,
-                        "use one basename pattern without path separators, semicolons or NUL",
-                    ));
-                }
+                Self::validate_pattern(field, index, pattern)?;
             }
+        }
+        Ok(())
+    }
+
+    /// Validate one entry before adding it to a typed filter.
+    pub fn validate_pattern(field: &'static str, index: usize, pattern: &str) -> crate::Result<()> {
+        use helm_api::{FIND_EXCLUDE_PATTERN_MAX_BYTES, FIND_MAX_EXCLUDE_PATTERNS};
+
+        let invalid = |reason| crate::OpsError::InvalidTransferPattern {
+            field,
+            index,
+            reason,
+        };
+        if index >= FIND_MAX_EXCLUDE_PATTERNS {
+            return Err(invalid("at most 64 patterns are allowed"));
+        }
+        if pattern.len() > FIND_EXCLUDE_PATTERN_MAX_BYTES {
+            return Err(invalid("a pattern may contain at most 255 bytes"));
+        }
+        if pattern.trim().is_empty() {
+            return Err(invalid("a pattern cannot be blank"));
+        }
+        if pattern.contains(['/', '\\', ';', '\0']) {
+            return Err(invalid(
+                "use one basename pattern without path separators, semicolons or NUL",
+            ));
         }
         Ok(())
     }
@@ -255,7 +261,8 @@ impl TransferOptions {
     }
 }
 
-pub(crate) fn validate_transfer_speed_limit(rate: Option<u64>) -> crate::Result<()> {
+/// Validate a per-job or global limit in bytes per second.
+pub fn validate_transfer_speed_limit(rate: Option<u64>) -> crate::Result<()> {
     if let Some(limit) = rate {
         if !(MIN_TRANSFER_SPEED_LIMIT..=MAX_TRANSFER_SPEED_LIMIT).contains(&limit) {
             return Err(crate::OpsError::InvalidTransferSpeedLimit { limit });

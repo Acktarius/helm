@@ -362,9 +362,6 @@ impl ShellState {
             interpretation,
         } = command
         {
-            if options != helm_api::TransferOptions::default() {
-                return Err(helm_core::CoreError::TransferOptionsUnavailable.into());
-            }
             let prepared = self.with_pick_paths(
                 capture,
                 &[(
@@ -374,10 +371,11 @@ impl ShellState {
                         .and_then(|e| e.dynamic_resolution.clone()),
                 )],
                 |ws, _, _| {
-                    ws.prepare_transfer_confirmation(
+                    ws.prepare_transfer_confirmation_with_options(
                         capture,
                         destination.clone(),
                         alias_expectation,
+                        &options,
                     )
                     .map_err(helm_api::ApiError::from)
                 },

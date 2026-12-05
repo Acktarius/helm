@@ -6473,9 +6473,10 @@ impl TransferOptions {
     }
 }
 
+// Caps and pattern rules are enforced at submission (engine admission), which
+// answers a typed `InvalidTransferPattern { field, index }`, not a decode error.
 /// Three bounded lists of basename patterns.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(try_from = "UnvalidatedTransferFilter")]
 pub struct TransferFilter {
     #[serde(default)]
     #[schemars(length(max = 64))]
@@ -6488,51 +6489,6 @@ pub struct TransferFilter {
     pub exclude_folders: Vec<String>,
     #[serde(default)]
     pub match_case: bool,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct UnvalidatedTransferFilter {
-    include: Vec<String>,
-    exclude_files: Vec<String>,
-    exclude_folders: Vec<String>,
-    match_case: bool,
-}
-
-impl TryFrom<UnvalidatedTransferFilter> for TransferFilter {
-    type Error = String;
-
-    fn try_from(filter: UnvalidatedTransferFilter) -> Result<Self, Self::Error> {
-        for (field, patterns) in [
-            ("include", &filter.include),
-            ("exclude_files", &filter.exclude_files),
-            ("exclude_folders", &filter.exclude_folders),
-        ] {
-            if patterns.len() > FIND_MAX_EXCLUDE_PATTERNS {
-                return Err(format!(
-                    "{field}[{FIND_MAX_EXCLUDE_PATTERNS}]: at most {FIND_MAX_EXCLUDE_PATTERNS} patterns are allowed"
-                ));
-            }
-            for (index, pattern) in patterns.iter().enumerate() {
-                if pattern.len() > FIND_EXCLUDE_PATTERN_MAX_BYTES {
-                    return Err(format!(
-                        "{field}[{index}]: pattern exceeds {FIND_EXCLUDE_PATTERN_MAX_BYTES} bytes"
-                    ));
-                }
-                if pattern.trim().is_empty() || pattern.contains(['/', '\\', ';']) {
-                    return Err(format!(
-                        "{field}[{index}]: pattern must be a non-blank basename without separators or semicolons"
-                    ));
-                }
-            }
-        }
-        Ok(Self {
-            include: filter.include,
-            exclude_files: filter.exclude_files,
-            exclude_folders: filter.exclude_folders,
-            match_case: filter.match_case,
-        })
-    }
 }
 
 /// Filter counts report scan decisions, separately from skipped work and failures.
@@ -7868,7 +7824,6 @@ pub enum ApiErrorKind {
     },
     #[serde(rename = "verify_unavailable")]
     VerifyUnavailable,
-    TransferOptionsUnavailable,
     /// Requires explicit confirmation to run outside Helm Undo.
     CmdlineConfirmationRequired {
         pattern: String,

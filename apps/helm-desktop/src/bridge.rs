@@ -200,9 +200,6 @@ pub(crate) fn dispatch(state: &ShellState, command: Command) -> BridgeResult<Opt
         interpretation,
     } = &command
     {
-        if options != &helm_api::TransferOptions::default() {
-            return Err(helm_core::CoreError::TransferOptionsUnavailable.into());
-        }
         let prepared = with_pick_paths(
             state,
             *capture,
@@ -214,10 +211,11 @@ pub(crate) fn dispatch(state: &ShellState, command: Command) -> BridgeResult<Opt
             )],
             |workspace| {
                 workspace
-                    .prepare_transfer_confirmation(
+                    .prepare_transfer_confirmation_with_options(
                         *capture,
                         destination.clone(),
                         alias_expectation.clone(),
+                        options,
                     )
                     .map_err(ApiError::from)
             },
@@ -579,9 +577,6 @@ pub(crate) async fn dispatch_async(
         interpretation,
     } = command
     {
-        if options != helm_api::TransferOptions::default() {
-            return Err(helm_core::CoreError::TransferOptionsUnavailable.into());
-        }
         let prepared = with_pick_paths(
             state,
             capture,
@@ -593,7 +588,12 @@ pub(crate) async fn dispatch_async(
             )],
             |workspace| {
                 workspace
-                    .prepare_transfer_confirmation(capture, destination.clone(), alias_expectation)
+                    .prepare_transfer_confirmation_with_options(
+                        capture,
+                        destination.clone(),
+                        alias_expectation,
+                        &options,
+                    )
                     .map_err(ApiError::from)
             },
         )?;

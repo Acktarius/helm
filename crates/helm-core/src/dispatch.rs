@@ -669,7 +669,7 @@ fn handle_command_core(
             let pastes_cut_offer = workspace.request_pastes_cut_offer(&request);
             let spec = helm_ops::JobSpec::new(request, conflict)
                 .with_error_policy(error)
-                .with_transfer_options(to_ops_transfer_options(&options));
+                .with_transfer_options(workspace.resolve_transfer_options(&options));
             let id = engine(workspace)?
                 .clone()
                 .submit_deferred(spec)
@@ -693,7 +693,9 @@ fn handle_command_core(
                 JobSubmission::Copy { options, .. }
                 | JobSubmission::Move { options, .. }
                 | JobSubmission::CopyTo { options, .. }
-                | JobSubmission::MoveTo { options, .. } => to_ops_transfer_options(options),
+                | JobSubmission::MoveTo { options, .. } => {
+                    workspace.resolve_transfer_options(options)
+                }
                 _ => helm_ops::TransferOptions::default(),
             };
             let request = to_job_request(submission)?;
@@ -723,11 +725,13 @@ fn handle_command_core(
             destination,
             interpretation,
         } => {
-            if options != helm_api::TransferOptions::default() {
-                return Err(CoreError::TransferOptionsUnavailable);
-            }
             let outcome = workspace
-                .prepare_transfer_confirmation(capture, destination, alias_expectation)?
+                .prepare_transfer_confirmation_with_options(
+                    capture,
+                    destination,
+                    alias_expectation,
+                    &options,
+                )?
                 .perform();
             workspace
                 .finish_transfer_confirmation(outcome, interpretation)
@@ -845,9 +849,6 @@ fn handle_command_core(
             suggestion_exclusions,
             project_places,
         } => {
-            if dock.transfer.is_some() {
-                return Err(CoreError::TransferOptionsUnavailable);
-            }
             let report = workspace.update_settings(
                 quick_search,
                 theme,
@@ -1321,7 +1322,9 @@ fn handle_query_core(
                 .release_dropped_favorite(token);
             Ok(QueryResult::DroppedFavoriteReleased { token })
         }
-        Query::ParseTransferFilter { .. } => Err(CoreError::TransferOptionsUnavailable),
+        Query::ParseTransferFilter { text, match_case } => {
+            crate::transfer_filter::parse(&text, match_case).map(QueryResult::TransferFilter)
+        }
         Query::PrepareTransfer { operation } => workspace
             .ok_or(CoreError::NoWorkspace)?
             .prepare_transfer(operation)
@@ -2443,7 +2446,10 @@ impl crate::Settings {
 /// types the snapshot side carries.
 fn to_api_settings_snapshot(settings: &crate::Settings) -> helm_api::SettingsSnapshot {
     helm_api::SettingsSnapshot {
-        transfer: None,
+        transfer: Some(helm_api::TransferSettingsSnapshot {
+            verify: settings.transfer.verify,
+            speed_limit: settings.transfer.speed_limit,
+        }),
         favorites: helm_api::FavoritesSettingsSnapshot {
             record_health: settings.favorites.record_health,
         },
@@ -3869,22 +3875,6 @@ fn to_job_request(submission: JobSubmission) -> Result<helm_ops::JobRequest> {
             path: VPath::parse(path.as_str())?,
         },
     })
-}
-
-fn to_ops_transfer_options(options: &helm_api::TransferOptions) -> helm_ops::TransferOptions {
-    helm_ops::TransferOptions {
-        filter: options
-            .filter
-            .as_ref()
-            .map(|filter| helm_ops::TransferFilter {
-                include: filter.include.clone(),
-                exclude_files: filter.exclude_files.clone(),
-                exclude_folders: filter.exclude_folders.clone(),
-                match_case: filter.match_case,
-            }),
-        verify: options.verify.unwrap_or_default(),
-        speed_limit: options.speed_limit,
-    }
 }
 
 fn to_api_filter_counts(counts: helm_ops::FilterCounts) -> helm_api::FilterCounts {
@@ -8331,7 +8321,7 @@ mod dispatch_tests {
         confirm_trash: bool,
     ) -> helm_api::SettingsSnapshot {
         helm_api::SettingsSnapshot {
-            transfer: None,
+            transfer: Some(helm_api::TransferSettingsSnapshot::default()),
             favorites: helm_api::FavoritesSettingsSnapshot::default(),
             ui: helm_api::UiSettingsSnapshot {
                 folder_tree: helm_api::FolderTreeLayout::Off,

@@ -134,6 +134,14 @@ pub(super) struct TransferState {
 }
 
 struct Permit(Arc<AtomicBool>);
+impl Permit {
+    fn try_acquire(gate: &Arc<AtomicBool>) -> Option<Self> {
+        gate.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| Self(gate.clone()))
+    }
+}
+
 impl Drop for Permit {
     fn drop(&mut self) {
         self.0.store(false, Ordering::Release);
@@ -151,6 +159,7 @@ pub struct PreparedTransferValidation {
     destination: Option<(VPath, bool)>,
     alias_expectation: Option<helm_api::AliasPathExpectation>,
     engine: Option<Arc<helm_ops::Engine>>,
+    options: helm_ops::TransferOptions,
     cached: Option<TransferValidationOutcome>,
 }
 
@@ -180,12 +189,53 @@ impl TransferValidationOutcome {
     }
 }
 impl Workspace {
+    pub(crate) fn resolve_transfer_options(
+        &self,
+        options: &helm_api::TransferOptions,
+    ) -> helm_ops::TransferOptions {
+        helm_ops::TransferOptions {
+            filter: options
+                .filter
+                .as_ref()
+                .map(|filter| helm_ops::TransferFilter {
+                    include: filter.include.clone(),
+                    exclude_files: filter.exclude_files.clone(),
+                    exclude_folders: filter.exclude_folders.clone(),
+                    match_case: filter.match_case,
+                }),
+            verify: options.verify.unwrap_or_else(|| {
+                self.favorite_health
+                    .settings_publications
+                    .latest()
+                    .is_some_and(|published| published.settings.transfer.verify)
+            }),
+            speed_limit: options.speed_limit,
+        }
+    }
+
     /// Check the displayed identity before admitting the off-lock preflight.
     pub fn prepare_transfer_confirmation(
         &mut self,
         capture: u64,
         destination: String,
         expectation: Option<helm_api::AliasPathExpectation>,
+    ) -> Result<PreparedTransferValidation> {
+        self.prepare_transfer_confirmation_with_options(
+            capture,
+            destination,
+            expectation,
+            &helm_api::TransferOptions::default(),
+        )
+    }
+
+    /// Confirm with the options chosen for this request. A missing Verify choice
+    /// uses the saved default at the time of confirmation.
+    pub fn prepare_transfer_confirmation_with_options(
+        &mut self,
+        capture: u64,
+        destination: String,
+        expectation: Option<helm_api::AliasPathExpectation>,
+        options: &helm_api::TransferOptions,
     ) -> Result<PreparedTransferValidation> {
         if !self.has_prepared_picks()
             && expectation
@@ -203,7 +253,12 @@ impl Workspace {
             )?;
             let outcome = prepared.map(|p| p.perform());
             return self.finish_pick(outcome, |ws| {
-                ws.prepare_transfer_confirmation(capture, destination, expectation)
+                ws.prepare_transfer_confirmation_with_options(
+                    capture,
+                    destination,
+                    expectation,
+                    options,
+                )
             })?;
         }
         self.check_alias_commit(
@@ -212,6 +267,7 @@ impl Workspace {
             "alias_expectation",
             true,
         )?;
+        let options = self.resolve_transfer_options(options);
         if self.transfer.validation.as_ref().is_some_and(|outcome| {
             outcome.result.capture == capture
                 && outcome.result.destination == destination
@@ -224,32 +280,42 @@ impl Workspace {
                     .as_ref()
                     .is_some_and(|owned| self.transfer_current(owned))
         }) {
-            let cached = self.transfer.validation.take();
-            return Ok(PreparedTransferValidation {
-                capture: None,
-                mounts: self.mounts.share(),
-                result: TransferValidation {
-                    alias: None,
-                    capture,
-                    destination,
-                    interpretation: None,
-                    resolved_destination: None,
-                    refusal: None,
-                },
-                revision: self.transfer.revision,
-                permit: None,
-                destination: None,
-                alias_expectation: None,
-                engine: None,
-                cached: cached.map(|mut outcome| {
-                    outcome.alias_expectation = expectation;
-                    outcome
-                }),
-            });
+            let needs_work = options != helm_ops::TransferOptions::default();
+            let permit = if needs_work {
+                Permit::try_acquire(&self.transfer.gate)
+            } else {
+                None
+            };
+            if !needs_work || permit.is_some() {
+                let cached = self.transfer.validation.take();
+                return Ok(PreparedTransferValidation {
+                    capture: None,
+                    mounts: self.mounts.share(),
+                    result: TransferValidation {
+                        alias: None,
+                        capture,
+                        destination,
+                        interpretation: None,
+                        resolved_destination: None,
+                        refusal: None,
+                    },
+                    revision: self.transfer.revision,
+                    permit,
+                    destination: None,
+                    alias_expectation: None,
+                    engine: self.engine().cloned(),
+                    options,
+                    cached: cached.map(|mut outcome| {
+                        outcome.alias_expectation = expectation;
+                        outcome
+                    }),
+                });
+            }
         }
         let mut prepared =
             self.prepare_transfer_preview(capture, destination, expectation.as_ref())?;
         prepared.alias_expectation = expectation;
+        prepared.options = options;
         Ok(prepared)
     }
     /// Classify editable text through the shared alias snapshot before any
@@ -791,16 +857,12 @@ impl Workspace {
         } else if owned.is_none() {
             result.refusal = Some(Refusal::StaleCapture);
             None
-        } else if self
-            .transfer
-            .gate
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-        {
-            Some(Permit(self.transfer.gate.clone()))
         } else {
-            result.refusal = Some(Refusal::Busy);
-            None
+            let permit = Permit::try_acquire(&self.transfer.gate);
+            if permit.is_none() {
+                result.refusal = Some(Refusal::Busy);
+            }
+            permit
         };
         PreparedTransferValidation {
             capture: owned,
@@ -811,6 +873,7 @@ impl Workspace {
             destination: None,
             alias_expectation: None,
             engine: self.engine().cloned(),
+            options: helm_ops::TransferOptions::default(),
             cached: None,
         }
     }
@@ -1058,7 +1121,12 @@ impl PreparedTransferValidation {
     /// Read-only provider/native work. Dropping an unperformed preparation also
     /// returns its permit; cancelling a UI does not admit another blocked syscall.
     pub fn perform(mut self) -> TransferValidationOutcome {
-        if let Some(cached) = self.cached.take() {
+        if let Some(mut cached) = self.cached.take() {
+            if let Some(engine) = self.engine {
+                cached.submission = cached.submission.map(|submission| {
+                    engine.configure_prepared_transfer(submission?, self.options)
+                });
+            }
             return cached;
         }
         let destination = self
@@ -1093,7 +1161,8 @@ impl PreparedTransferValidation {
                         |request| {
                             engine.prepare_deferred_submission(
                                 helm_ops::JobSpec::new(request, helm_api::ConflictPolicy::Ask)
-                                    .with_error_policy(helm_api::ErrorPolicy::Ask),
+                                    .with_error_policy(helm_api::ErrorPolicy::Ask)
+                                    .with_transfer_options(self.options),
                             )
                         },
                     )

@@ -1,7 +1,4 @@
-use helm_api::{
-    ApiErrorKind, Command, ItemFailureKind, JobId, JobSubmission, TransferFilter, TransferOptions,
-    FIND_EXCLUDE_PATTERN_MAX_BYTES, FIND_MAX_EXCLUDE_PATTERNS,
-};
+use helm_api::{ApiErrorKind, Command, ItemFailureKind, JobId, JobSubmission, TransferOptions};
 use serde_json::{json, Value};
 
 #[test]
@@ -50,31 +47,6 @@ fn options_roundtrip_and_keep_an_explicit_false() {
     assert_eq!(options.verify, Some(false));
     assert_ne!(options, TransferOptions::default());
     assert_eq!(serde_json::to_value(options).expect("serialize"), wire);
-}
-
-#[test]
-fn each_filter_list_refuses_excess_or_invalid_patterns() {
-    for field in ["include", "exclude_files", "exclude_folders"] {
-        let cap = FIND_MAX_EXCLUDE_PATTERNS;
-        let max_bytes = FIND_EXCLUDE_PATTERN_MAX_BYTES;
-        let at_limit = json!({(field): vec!["a".repeat(max_bytes); cap]});
-        serde_json::from_value::<TransferFilter>(at_limit).expect("at the cap");
-        for (patterns, index) in [
-            (vec!["*".to_owned(); cap + 1], cap),
-            (vec!["é".repeat(max_bytes / 2 + 1)], 0),
-            (vec![" ".into()], 0),
-            (vec!["a/b".into()], 0),
-            (vec![r"a\b".into()], 0),
-            (vec!["a;b".into()], 0),
-        ] {
-            let error = serde_json::from_value::<TransferFilter>(json!({(field): patterns}))
-                .expect_err("invalid pattern");
-            assert!(
-                error.to_string().contains(&format!("{field}[{index}]")),
-                "{error}"
-            );
-        }
-    }
 }
 
 #[test]

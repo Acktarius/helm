@@ -981,7 +981,6 @@ expression: rendered
           "type": "string",
           "enum": [
             "verify_unavailable",
-            "TransferOptionsUnavailable",
             "ProjectPlaceStale",
             "ProjectPlacesDisabled",
             "ProjectPlacesUnsupportedRoute",

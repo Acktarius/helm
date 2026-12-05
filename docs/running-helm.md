@@ -3498,7 +3498,8 @@ preserves legacy request decoding. The saved verification setting supplies
 the default when no choice is sent. Settings, job summaries and transfer
 details also gained optional fields. Strict out-of-tree clients must update
 their decoders to handle the new command, query, result, refusal and file
-verification variants.
+verification variants. The interim `TransferOptionsUnavailable` kind was
+removed before release.
 
 ```bash
 mkdir -p /tmp/helm-fileops-demo/inbox /tmp/helm-fileops-demo/outbox

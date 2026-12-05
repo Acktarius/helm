@@ -48,6 +48,7 @@ mod session_store;
 mod settings;
 mod store_lock;
 pub mod suggestions;
+mod transfer_filter;
 pub(crate) mod usage;
 mod view_shape;
 mod viewer;
@@ -168,11 +169,11 @@ pub use session_store::{
 };
 pub use settings::{
     default_path as settings_default_path, parse_folder_tree_layout, resolve_folder_suggestions,
-    CursorStyleChoice, EditorRule, FavoritesSettings, FindSettings, KeymapPreset, KeymapSettings,
-    NavigationSettings, PanelSettings, SafetySettings, SelectionStyleChoice, Settings,
-    SettingsError, SettingsStore, ThemeChoice, ToolsSettings, UiSettings, UseSystemIndex,
-    ViewerDefaultMode, ViewerSettings, SCHEMA_VERSION, SELECTION_OPACITY_DEFAULT,
-    SELECTION_OPACITY_MAX, SELECTION_OPACITY_MIN,
+    validate_transfer_speed_limit, CursorStyleChoice, EditorRule, FavoritesSettings, FindSettings,
+    KeymapPreset, KeymapSettings, NavigationSettings, PanelSettings, SafetySettings,
+    SelectionStyleChoice, Settings, SettingsError, SettingsStore, ThemeChoice, ToolsSettings,
+    TransferSettings, UiSettings, UseSystemIndex, ViewerDefaultMode, ViewerSettings,
+    SCHEMA_VERSION, SELECTION_OPACITY_DEFAULT, SELECTION_OPACITY_MAX, SELECTION_OPACITY_MIN,
 };
 pub use viewer::{
     run_pdf_worker_if_requested, PdfCancellation, PdfPreviewPort, ProcessPdfPreviewPort,

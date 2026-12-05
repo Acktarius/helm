@@ -63,6 +63,8 @@ Every store command accepts `--store PATH` (or `--settings-store`, `--keymap-sto
 | "Bind a key to a command" | `keymap preview <CHORD> <COMMAND>` to see what it displaces, confirm, then `keymap set` |
 | "Undo my key changes" | `helm-cli keymap reset` (all) or `keymap reset --chord <CHORD>` |
 | "Stop asking before deleting" | Explain the risk first. Only on an explicit yes: `settings set safety.confirm_permanent_delete false` |
+| "Check my copies" | Preview with `helm-cli settings set transfer.verify true --dry-run --json`. New copy and move requests start with verification enabled. Helm reads the copied data back before publishing it, which takes about twice as long. Reset with `transfer.verify false`. |
+| "Limit transfer bandwidth" | Preview with `helm-cli settings set transfer.speed_limit 20M --dry-run --json`. The limit caps the combined speed of all copies and moves, including running transfers. Use `off` or 64 KiB/s through 100 GiB/s. Numbers are bytes per second. `K`, `M`, and `G` use powers of 1024. Reset with `transfer.speed_limit off`. |
 | "Don't remember my searches" | `helm-cli settings set find.record_recent_searches false` (clears the history) |
 | "Show my Git changes" | `helm-cli settings set vcs.git true`, then the person opens **Git Changes** from the toolbar **Tools** menu (Version control). Refused with `Git is unavailable` when Git is not installed: say so and suggest installing Git and restarting Helm. Undo with `vcs.git false` |
 | "Dim ignored Git files" | `helm-cli settings set vcs.git_dim_ignored true`. If Helm says `Needs Git integration`, enable `vcs.git` first. The desktop control is **Settings → Version control → Dim ignored files**. Undo with `helm-cli settings set vcs.git_dim_ignored false` |

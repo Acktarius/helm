@@ -1229,3 +1229,38 @@ fn transfer_wire_submission_filters_and_types_speed_limit_refusals() {
         }
     );
 }
+
+#[test]
+fn review_43_serialized_bad_filter_pattern_gets_the_typed_refusal() {
+    let vfs = ten_files();
+    let mut wire = Wire::with_engine(&vfs, Arc::clone(&vfs) as Arc<dyn VfsProvider + Send + Sync>);
+    let cap = helm_api::FIND_MAX_EXCLUDE_PATTERNS;
+    for (field, patterns, index) in [
+        ("exclude_folders", vec!["a/b".to_owned()], 0),
+        ("include", vec!["*".to_owned(); cap + 1], cap),
+    ] {
+        let mut submission = serde_json::to_value(copy_ten()).expect("encode copy");
+        submission["Copy"]["options"] = serde_json::json!({ "filter": { (field): patterns } });
+        let wire_command = serde_json::json!({
+            "SubmitJob": {
+                "submission": submission,
+                "conflict": "Fail",
+                "error": "Continue",
+            }
+        });
+        let command: Command =
+            serde_json::from_value(wire_command).expect("a well-formed request decodes");
+        let refused = wire.send(command).expect_err("an invalid pattern refuses");
+        assert_eq!(
+            refused.kind,
+            ApiErrorKind::InvalidTransferPattern {
+                field: field.to_owned(),
+                index,
+            }
+        );
+    }
+    match wire.ask(Query::Jobs).expect("Query::Jobs must answer") {
+        QueryResult::Jobs(jobs) => assert!(jobs.is_empty(), "{jobs:?}"),
+        other => panic!("expected QueryResult::Jobs, got {other:?}"),
+    }
+}
