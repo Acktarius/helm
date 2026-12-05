@@ -433,6 +433,7 @@ pub struct PlanItem {
     is_dir: bool,
     /// A supplied name must not silently merge into an existing directory.
     named_target: bool,
+    require_regular_source: bool,
     /// Action-specific payload for [`ItemAction::SetAttributes`],
     /// [`ItemAction::SplitFile`], and [`ItemAction::CombineFiles`].
     payload: Option<Box<ItemPayload>>,
@@ -450,6 +451,7 @@ impl PlanItem {
             guarded: false,
             is_dir: false,
             named_target: false,
+            require_regular_source: false,
             payload: None,
         }
     }
@@ -465,6 +467,7 @@ impl PlanItem {
             guarded: false,
             is_dir: false,
             named_target: false,
+            require_regular_source: false,
             payload: None,
         }
     }
@@ -480,6 +483,7 @@ impl PlanItem {
             guarded: false,
             is_dir: false,
             named_target: false,
+            require_regular_source: false,
             payload: None,
         }
     }
@@ -502,8 +506,18 @@ impl PlanItem {
             guarded: false,
             is_dir: false,
             named_target: false,
+            require_regular_source: false,
             payload: None,
         }
+    }
+
+    pub(crate) fn require_regular_source(mut self) -> Self {
+        self.require_regular_source = true;
+        self
+    }
+
+    pub(crate) fn requires_regular_source(&self) -> bool {
+        self.require_regular_source
     }
 
     /// Remove `target`.
@@ -517,6 +531,7 @@ impl PlanItem {
             guarded: false,
             is_dir: false,
             named_target: false,
+            require_regular_source: false,
             payload: None,
         }
     }
@@ -545,6 +560,7 @@ impl PlanItem {
             guarded: false,
             is_dir: false,
             named_target: false,
+            require_regular_source: false,
             payload: None,
         }
     }
@@ -561,6 +577,7 @@ impl PlanItem {
             guarded: false,
             is_dir: false,
             named_target: false,
+            require_regular_source: false,
             payload: None,
         }
     }
@@ -576,6 +593,7 @@ impl PlanItem {
             guarded: false,
             is_dir: false,
             named_target: false,
+            require_regular_source: false,
             payload: None,
         }
     }
@@ -591,6 +609,7 @@ impl PlanItem {
             guarded: false,
             is_dir: false,
             named_target: false,
+            require_regular_source: false,
             payload: Some(Box::new(ItemPayload::Attributes(attributes))),
         }
     }
@@ -613,6 +632,7 @@ impl PlanItem {
             guarded: false,
             is_dir: false,
             named_target: false,
+            require_regular_source: false,
             payload: Some(Box::new(ItemPayload::SplitPart(
                 crate::split_combine::SplitPartPayload {
                     offset,
@@ -641,6 +661,7 @@ impl PlanItem {
             guarded: false,
             is_dir: false,
             named_target: false,
+            require_regular_source: false,
             payload: Some(Box::new(ItemPayload::SplitManifest(
                 crate::split_combine::SplitManifestPayload {
                     kind,
@@ -669,6 +690,7 @@ impl PlanItem {
             guarded: false,
             is_dir: false,
             named_target: false,
+            require_regular_source: false,
             payload: Some(Box::new(ItemPayload::Combine(
                 crate::split_combine::CombineItemPayload {
                     parts,

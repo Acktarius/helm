@@ -571,8 +571,12 @@ impl FilteredScan<'_> {
                     {
                         self.counts.files_excluded += 1;
                     } else if self.moving {
-                        self.items
-                            .push(PlanItem::move_entry(source, target, meta.size));
+                        let item = PlanItem::move_entry(source, target, meta.size);
+                        self.items.push(if meta.file_type == FileType::File {
+                            item.require_regular_source()
+                        } else {
+                            item
+                        });
                     } else if !root
                         && matches!(
                             meta.file_type,

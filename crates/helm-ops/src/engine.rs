@@ -26,7 +26,7 @@
 //! link by construction. The prohibition on callbacks is about `helm-api` —
 //! the wire — which sits above both this crate and its caller.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -196,13 +196,20 @@ pub struct PendingFailure {
     pub target: String,
     pub reason: String,
     /// Preserve the live typed error through a Retry, Skip or Abort decision.
-    #[serde(skip)]
-    pub(crate) verify_error: Option<VfsError>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) verify_error: Option<ParkedVerifyFailure>,
     /// All failed paths when preparation of this same plan item was incomplete.
     pub scan_coverage: Vec<(String, String)>,
     pub scan_coverage_total: u64,
     pub effects: Vec<crate::UndoEffect>,
     pub unavailable_reasons: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct ParkedVerifyFailure {
+    pub(crate) kind: crate::journal::VerifyFailure,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    retry_target: Option<crate::journal::PathRecord>,
 }
 
 impl PendingFailure {
@@ -1140,6 +1147,7 @@ struct JobRecord {
     /// other job.
     recovered_in_flight: BTreeSet<usize>,
     recovered_verified_copies: BTreeMap<usize, crate::journal::VerifiedCopy>,
+    recovered_move_sources: Option<HashMap<helm_vfs::VPath, helm_vfs::MutationProof>>,
     state: JobState,
     control: Control,
     progress: Progress,
@@ -2135,7 +2143,20 @@ impl JobRecord {
             None => (items_total, bytes_total, files_total, files_settled_total),
         };
         let mut failures = Vec::new();
-        for _ in 0..job.failures {
+        let mut typed = job.transfer_history.failures.into_iter().peekable();
+        for ordinal in 0..job.failures {
+            if typed.peek().is_some_and(|(index, _)| *index == ordinal) {
+                if let Some((_, error)) = typed.next() {
+                    let error = error.into_error();
+                    let path = match &error {
+                        VfsError::VerifyMismatch { path }
+                        | VfsError::VerifyUnreadable { path, .. } => path.clone(),
+                        _ => String::new(),
+                    };
+                    failures.push(ItemFailure { path, error });
+                    continue;
+                }
+            }
             failures.push(ItemFailure {
                 path: String::new(),
                 error: VfsError::Other {
@@ -2170,15 +2191,16 @@ impl JobRecord {
                 transfer_options: job.transfer_options,
             }),
             filter_counts: job.filter_counts,
-            source_folders_kept: 0,
-            verified_files: 0,
-            verify_failed_files: 0,
+            source_folders_kept: job.transfer_history.kept_folders,
+            verified_files: job.transfer_history.verified,
+            verify_failed_files: job.transfer_history.verify_failed,
             last_successful_copy: job.last_successful_copy,
             items: job.items,
             cursor: job.cursor,
             finished_ahead: job.finished_beyond_cursor,
             recovered_in_flight: BTreeSet::new(),
             recovered_verified_copies: job.verified_copies,
+            recovered_move_sources: Some(job.verified_move_sources),
             state,
             control: Control::default(),
             progress: Progress {
@@ -2817,6 +2839,7 @@ fn reverse_job_record(
         finished_ahead: BTreeSet::new(),
         recovered_in_flight: BTreeSet::new(),
         recovered_verified_copies: BTreeMap::new(),
+        recovered_move_sources: None,
         state: JobState::Queued,
         control: Control::default(),
         progress: Progress {
@@ -3977,6 +4000,7 @@ impl Engine {
             finished_ahead: BTreeSet::new(),
             recovered_in_flight: BTreeSet::new(),
             recovered_verified_copies: BTreeMap::new(),
+            recovered_move_sources: None,
             state: JobState::Queued,
             control: Control::default(),
             skipped: 0,
@@ -5441,6 +5465,7 @@ fn finalize_pending_failure(
     let error = failure
         .verify_error
         .clone()
+        .map(|failure| failure.kind.into_error())
         .unwrap_or_else(|| VfsError::Other {
             message: failure.reason.clone(),
         });
@@ -6028,6 +6053,25 @@ fn run_item(
     split_stream: Option<&mut Option<crate::split_combine::SplitReadStream>>,
 ) -> Result<(Executed, u64)> {
     let item = &members[0];
+    let recovered_source = lock(&shared.jobs).get(&id).and_then(|record| {
+        (item.action() == crate::ItemAction::Remove
+            && item.is_guarded()
+            && !item.is_directory_step()
+            && record.spec.transfer_options.verify)
+            .then(|| {
+                record
+                    .recovered_move_sources
+                    .as_ref()
+                    .map(|proofs| proofs.get(item.target()).copied())
+            })
+            .flatten()
+    });
+    if let Some(proof) = recovered_source {
+        return Ok((
+            remove_recovered_move_source(shared, id, index, item, proof),
+            0,
+        ));
+    }
     let recovered_copy = lock(&shared.jobs).get(&id).and_then(|record| {
         let copy = record.recovered_verified_copies.get(&index)?;
         control.bind_rate(
@@ -6043,6 +6087,9 @@ fn run_item(
         if let Some(outcome) =
             crate::runner::recognise_verified_publication(&*shared.provider, &control, &copy)
         {
+            if matches!(outcome, Executed::Done { .. }) {
+                remember_move_source(shared, id, item, copy.source_proof);
+            }
             return Ok((outcome, 0));
         }
     }
@@ -6281,7 +6328,7 @@ fn run_item(
     } else {
         None
     };
-    let (reviewed, verify) = lock(&shared.jobs).get(&id).map_or((None, false), |record| {
+    let (reviewed, verify, move_source, verify_retry_target) = lock(&shared.jobs).get(&id).map_or((None, false, false, None), |record| {
         if item.action() == crate::ItemAction::CopyFile {
             record.control.bind_rate(
                 &shared.clock,
@@ -6289,7 +6336,17 @@ fn run_item(
                 record.spec.transfer_options.speed_limit,
             );
         }
-        (record.reviewed.clone(), record.spec.transfer_options.verify)
+        (
+            record.reviewed.clone(),
+            record.spec.transfer_options.verify,
+            matches!(record.spec.request, JobRequest::Move { .. } | JobRequest::MoveTo { .. }),
+            record.pending_failures.values().find_map(|failure| {
+                (failure.retry_requested
+                    && matches!(failure.identity, FailureIdentity::Item { index: at, .. } if at == index))
+                .then(|| failure.verify_error.as_ref().and_then(|error| error.retry_target.as_ref()).map(crate::journal::PathRecord::to_vpath))
+                .flatten()
+            }),
+        )
     });
     let report_verification = |readback| {
         let event = {
@@ -6306,9 +6363,25 @@ fn run_item(
             (shared.sink)(event);
         }
     };
-    let checkpoint_verification = |target: &helm_vfs::VPath, bytes, digest| {
+    let verified_move_proof = Mutex::new(None);
+    let checkpoint_verification = |target: &helm_vfs::VPath, bytes, digest, source_proof| {
+        *lock(&verified_move_proof) = source_proof;
         let recorded = journal_write(shared, |journal| {
-            journal.verified_copy(JobId::new(id), index, target, bytes, digest)
+            journal.verified_copy(JobId::new(id), index, target, bytes, digest, source_proof)
+        });
+        if let Err(error) = &recorded {
+            lock(&checkpoint_failure).get_or_insert_with(|| error.to_string());
+        }
+        recorded.map_err(|error| VfsError::Other {
+            message: error.to_string(),
+        })
+    };
+    let start_alternative = |target: &helm_vfs::VPath| {
+        let Some(tag) = ctx.staging_tag.as_ref() else {
+            return Ok(());
+        };
+        let recorded = journal_write(shared, |journal| {
+            journal.starting(JobId::new(id), index, tag.as_str(), target)
         });
         if let Err(error) = &recorded {
             lock(&checkpoint_failure).get_or_insert_with(|| error.to_string());
@@ -6344,9 +6417,15 @@ fn run_item(
             verify.then_some(crate::runner::VerificationHooks {
                 progress: &report_verification,
                 checkpoint: &checkpoint_verification,
+                move_source,
+                retry_target: verify_retry_target.as_ref(),
+                start_alternative: &start_alternative,
             }),
         )
     };
+    if move_source && matches!(outcome, Executed::Done { .. }) {
+        remember_move_source(shared, id, item, *lock(&verified_move_proof));
+    }
     if let (Some(identity), Executed::Done { mutations, .. }) = (arrival_identity, &mut outcome) {
         mutations.push(ItemMutation::ObservedEntry {
             target: item.target().clone(),
@@ -6399,6 +6478,73 @@ fn run_item(
     Ok((outcome, announced_bytes))
 }
 
+fn remember_move_source(
+    shared: &Arc<Shared>,
+    id: u64,
+    item: &PlanItem,
+    proof: Option<helm_vfs::MutationProof>,
+) {
+    if let Some((source, proof)) = item.source().zip(proof) {
+        if let Some(proofs) = lock(&shared.jobs)
+            .get_mut(&id)
+            .and_then(|record| record.recovered_move_sources.as_mut())
+        {
+            proofs.insert(source.clone(), proof);
+        }
+    }
+}
+
+fn remove_recovered_move_source(
+    shared: &Arc<Shared>,
+    id: u64,
+    index: usize,
+    item: &PlanItem,
+    proof: Option<helm_vfs::MutationProof>,
+) -> Executed {
+    let source = item.target();
+    let conflict = || {
+        Executed::ConflictFailed(VfsError::InvalidInput {
+            message: format!(
+                "cannot prove {} is the source of the recovered verified move",
+                source.display()
+            ),
+        })
+    };
+    let Some(proof) = proof else {
+        return conflict();
+    };
+    let tag = match helm_vfs::UndoBackupTag::new(format!("verified-move-{id}-{index}")) {
+        Ok(tag) => tag,
+        Err(error) => return Executed::Failed(error),
+    };
+    match shared.provider.delete_if_proof_matches(
+        source,
+        helm_vfs::DeleteMode::Single,
+        &proof,
+        &tag,
+    ) {
+        Ok(helm_vfs::GuardedDeleteOutcome::Deleted) => {
+            if let Some(proofs) = lock(&shared.jobs)
+                .get_mut(&id)
+                .and_then(|record| record.recovered_move_sources.as_mut())
+            {
+                proofs.remove(source);
+            }
+            Executed::Done {
+                bytes: item.bytes(),
+                mutations: vec![ItemMutation::Irreversible {
+                    reason: format!(
+                        "{} was permanently deleted and has no inverse",
+                        source.display()
+                    ),
+                }],
+            }
+        }
+        Ok(helm_vfs::GuardedDeleteOutcome::Stale) => conflict(),
+        Err(error) => Executed::Failed(error),
+    }
+}
+
 /// What one settled item hands back from its checkpoint for the work done
 /// after the jobs lock is released.
 #[derive(Default)]
@@ -6415,6 +6561,7 @@ struct Settled {
     /// The item failed under a stop-on-error policy. Applied like `parked`.
     failed_stop: bool,
     failure: Option<PendingFailure>,
+    transfer: Option<crate::journal::TransferOutcome>,
 }
 
 impl Settled {
@@ -6541,6 +6688,17 @@ fn checkpoint_item(
         !matches!(failure.identity,
         FailureIdentity::Item { index: at, .. } if at == index && failure.retry_requested)
     });
+    let (outcome, verify_retry_target) = match outcome {
+        Executed::RetryableVerifyBeside {
+            error,
+            proof,
+            target,
+        } => (
+            Executed::RetryableFailed { error, proof },
+            Some(crate::journal::PathRecord::of(&target)),
+        ),
+        outcome => (outcome, None),
+    };
     let retry_proof = match &outcome {
         Executed::RetryableFailed { proof, .. } => *proof,
         Executed::RetryableScanFailed(_) => RetryProof::BeforeMutation,
@@ -6596,6 +6754,7 @@ fn checkpoint_item(
             if item.action() == crate::ItemAction::CopyFile {
                 if verified {
                     record.verified_files = record.verified_files.saturating_add(1);
+                    settled.transfer = Some(crate::journal::TransferOutcome::Verified);
                 }
                 if record.spec.transfer_options.filter.is_some() {
                     record.last_successful_copy = Some(index);
@@ -6603,6 +6762,7 @@ fn checkpoint_item(
             }
             if item.action() == crate::ItemAction::RemoveEmptySourceDir && mutations.is_empty() {
                 record.source_folders_kept = record.source_folders_kept.saturating_add(1);
+                settled.transfer = Some(crate::journal::TransferOutcome::SourceFolderKept);
             }
             take_entry_observations(record, &mut mutations);
             let facts = bind_item_mutations(|| validated_provider_identity(shared), mutations);
@@ -6876,7 +7036,7 @@ fn checkpoint_item(
         // the start, which is what an item-boundary checkpoint means. For a
         // pack batch that means the whole archive encode runs again — never a
         // half-published dest.
-        Executed::Interrupted => {}
+        Executed::Interrupted | Executed::RetryableVerifyBeside { .. } => {}
     }
     // This item has settled (or, for `Interrupted`, will redo from scratch
     // either way) — whatever `current_item` said about it is no longer an
@@ -6891,6 +7051,9 @@ fn checkpoint_item(
     settle_in_flight(record, index, shared.clock.now());
     if let Some(failure) = &mut settled.failure {
         failure.retry_proof = retry_proof;
+        if let Some(error) = &mut failure.verify_error {
+            error.retry_target = verify_retry_target;
+        }
         failure.attempt_announced_bytes = announced_bytes;
         if retry_proof != RetryProof::Unknown {
             // These bytes never landed. Replay only sums Finished bytes, so
@@ -6933,10 +7096,8 @@ fn settle_failure(
     non_conflict: bool,
 ) {
     let item = &members[0];
-    let verify_failed = matches!(
-        error,
-        VfsError::VerifyMismatch { .. } | VfsError::VerifyUnreadable { .. }
-    );
+    let verify_error = crate::journal::VerifyFailure::from_error(&error);
+    let verify_failed = verify_error.is_some();
     if non_conflict && record.spec.error_policy == helm_api::ErrorPolicy::Ask {
         let failure = PendingFailure {
             decisions: None,
@@ -6950,7 +7111,10 @@ fn settle_failure(
             source: item.source().map(|p| p.display()),
             target: item.target().display(),
             reason: error.to_string(),
-            verify_error: verify_failed.then_some(error),
+            verify_error: verify_error.map(|kind| ParkedVerifyFailure {
+                kind,
+                retry_target: None,
+            }),
             scan_coverage: Vec::new(),
             scan_coverage_total: 0,
             effects: facts.effects,
@@ -6962,6 +7126,7 @@ fn settle_failure(
         settled.failure = Some(failure);
         return;
     }
+    settled.transfer = verify_error.map(crate::journal::TransferOutcome::VerifyFailed);
     settled
         .finished
         .push((index, ItemOutcome::Failed, 0, facts));
@@ -6979,7 +7144,12 @@ fn settle_failure(
         record,
         index,
         ItemFailure {
-            path: item.target().display(),
+            path: match &error {
+                VfsError::VerifyMismatch { path } | VfsError::VerifyUnreadable { path, .. } => {
+                    path.clone()
+                }
+                _ => item.target().display(),
+            },
             error,
         },
     );
@@ -7055,6 +7225,11 @@ fn journal_settled(shared: &Arc<Shared>, id: u64, index: usize, settled: &Settle
                 *bytes,
                 &facts.effects,
                 &facts.unavailable_reasons,
+                if *finished == index {
+                    settled.transfer.as_ref()
+                } else {
+                    None
+                },
             )
         })?;
     }
@@ -7356,9 +7531,20 @@ fn batch_step(
         width,
         policy,
     } = batch;
+    let recognizing: BTreeSet<_> =
+        lock(&shared.jobs)
+            .get(&id)
+            .map_or_else(BTreeSet::new, |record| {
+                indices
+                    .iter()
+                    .copied()
+                    .filter(|index| record.recovered_verified_copies.contains_key(index))
+                    .collect()
+            });
     let tags: Vec<(usize, StagingTag, &helm_vfs::VPath)> = indices
         .iter()
         .zip(&items)
+        .filter(|(index, _)| !recognizing.contains(index))
         .filter_map(|(&index, item)| {
             staging_tag_for(id, index).map(|tag| (index, tag, item.target()))
         })
@@ -7415,7 +7601,7 @@ fn batch_step(
                     policy,
                     control.clone(),
                     durable_undo_provider,
-                    false,
+                    recognizing.contains(&index),
                     None,
                 ) {
                     Ok(ran) => ran,
@@ -8291,6 +8477,8 @@ mod samples_capacity_tests {
             transfer_options: crate::TransferOptions::default(),
             filter_counts: None,
             verified_copies: BTreeMap::new(),
+            verified_move_sources: HashMap::new(),
+            transfer_history: crate::journal::TransferHistory::default(),
             id: JobId::new(1),
             request: JobRequest::Copy {
                 sources: Vec::new(),

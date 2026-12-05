@@ -19,7 +19,7 @@ use super::model::{FileBody, StageId, Tree};
 use super::util::lock_or_recover;
 
 /// Reads a snapshot of a file's content taken when the handle was opened.
-pub(crate) enum FakeReadSource {
+enum FakeReadBody {
     Bytes {
         bytes: Vec<u8>,
         pos: usize,
@@ -31,34 +31,51 @@ pub(crate) enum FakeReadSource {
     },
 }
 
+pub(crate) struct FakeReadSource {
+    body: FakeReadBody,
+    proof: MutationProof,
+}
+
 impl FakeReadSource {
-    pub(crate) fn new(body: &FileBody) -> Self {
-        match body {
-            FileBody::Declared(size) => Self::Zeros { remaining: *size },
-            FileBody::Bytes(bytes) => Self::Bytes {
+    pub(crate) fn new(body: &FileBody, proof: MutationProof) -> Self {
+        let body = match body {
+            FileBody::Declared(size) => FakeReadBody::Zeros { remaining: *size },
+            FileBody::Bytes(bytes) => FakeReadBody::Bytes {
                 bytes: bytes.clone(),
                 pos: 0,
             },
-        }
+        };
+        Self { body, proof }
     }
 }
 
 impl ReadSource for FakeReadSource {
     fn read_chunk(&mut self, buf: &mut [u8]) -> VfsResult<usize> {
-        match self {
-            Self::Bytes { bytes, pos } => {
+        match &mut self.body {
+            FakeReadBody::Bytes { bytes, pos } => {
                 let take = buf.len().min(bytes.len().saturating_sub(*pos));
                 buf[..take].copy_from_slice(&bytes[*pos..*pos + take]);
                 *pos += take;
                 Ok(take)
             }
-            Self::Zeros { remaining } => {
+            FakeReadBody::Zeros { remaining } => {
                 let take = (buf.len() as u64).min(*remaining) as usize;
                 buf[..take].fill(0);
                 *remaining -= take as u64;
                 Ok(take)
             }
         }
+    }
+
+    fn remaining_bytes(&self) -> Option<u64> {
+        Some(match &self.body {
+            FakeReadBody::Bytes { bytes, pos } => (bytes.len() - pos) as u64,
+            FakeReadBody::Zeros { remaining } => *remaining,
+        })
+    }
+
+    fn mutation_proof(&mut self) -> Option<MutationProof> {
+        (self.remaining_bytes() == Some(0)).then_some(self.proof)
     }
 }
 
@@ -75,6 +92,10 @@ impl ReadSource for StagedReadSource<'_> {
         let count = lock_or_recover(self.tree).read_staged(self.stage, self.offset, buf)?;
         self.offset += count;
         Ok(count)
+    }
+
+    fn remaining_bytes(&self) -> Option<u64> {
+        lock_or_recover(self.tree).staged_bytes_remaining(self.stage, self.offset)
     }
 }
 

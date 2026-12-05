@@ -396,3 +396,121 @@ fn a_verified_copy_bypasses_the_fast_copy_hook_on_local() {
     );
     expect_bytes(&*vfs, "/target", bytes);
 }
+
+#[test]
+fn review_33_verified_overwrite_move_renames_a_symlink() {
+    let dir = tempfile::tempdir().unwrap();
+    let vfs = Arc::new(
+        FakeVfs::builder()
+            .symlink("/source", Some(helm_vfs::TargetKind::File))
+            .file_with_content("/target", b"occupant")
+            .build(),
+    );
+    let before = vfs.metadata(&vp("/source")).unwrap().file_type;
+    let engine = open_engine(vfs.clone(), &dir.path().join("queue"));
+    let job = engine
+        .submit(verified(
+            JobRequest::MoveTo {
+                source: vp("/source"),
+                target: vp("/target"),
+            },
+            ConflictPolicy::Overwrite,
+        ))
+        .unwrap();
+    assert_eq!(engine.wait(job), Some(JobState::Completed));
+    assert_eq!(vfs.metadata(&vp("/target")).unwrap().file_type, before);
+    assert!(vfs.metadata(&vp("/source")).is_err());
+    assert_eq!(engine.job(job).unwrap().verified_files, 0);
+}
+
+#[test]
+fn review_33_rename_retry_reuses_the_original_alternative_across_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let queue = dir.path().join("queue");
+    let vfs = Arc::new(
+        FakeVfs::builder()
+            .file_with_content("/source", b"copy payload")
+            .file_with_content("/target", b"occupant")
+            .file_with_content("/target (2)", b"earlier candidate")
+            .build(),
+    );
+    let alternate = vp("/target (3)");
+    vfs.schedule(FaultRule::corrupt_staged_byte(0).on_path(&alternate));
+    let engine = open_engine(vfs.clone(), &queue);
+    let job = engine
+        .submit(verified(copy(), ConflictPolicy::Rename).with_error_policy(ErrorPolicy::Ask))
+        .unwrap();
+    assert_eq!(engine.wait(job), Some(JobState::AwaitingDecision));
+    drop(engine);
+    vfs.delete(&vp("/target (2)"), helm_vfs::DeleteMode::Single)
+        .unwrap();
+
+    let engine = open_engine(vfs.clone(), &queue);
+    engine
+        .resolve_failure_observed(job, FailureDecision::Retry, None)
+        .unwrap();
+    assert_eq!(engine.wait(job), Some(JobState::Completed));
+    assert!(vfs.metadata(&vp("/target (2)")).is_err());
+    expect_bytes(&*vfs, "/target (3)", b"copy payload");
+    expect_bytes(&*vfs, "/target", b"occupant");
+}
+
+#[test]
+fn review_32_empty_directory_guard_refuses_a_proven_file() {
+    use helm_vfs::{DeleteMode, UndoBackupTag};
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("file"), b"keep").unwrap();
+    let local = LocalProvider::new(dir.path().to_path_buf());
+    let fake = FakeVfs::builder()
+        .file_with_content("/file", b"keep")
+        .build();
+    let path = vp("/file");
+    for provider in [&fake as &dyn VfsProvider, &local] {
+        let proof = provider.capture_mutation_proof(&path).unwrap();
+        let tag = UndoBackupTag::new("empty-directory-guard").unwrap();
+        assert!(provider
+            .delete_if_proof_matches(&path, DeleteMode::EmptyDirectory, &proof, &tag)
+            .is_err());
+        expect_bytes(provider, "/file", b"keep");
+    }
+}
+
+#[cfg(any(target_os = "linux", windows))]
+#[test]
+fn review_33_verified_overwrite_preserves_the_native_symlink_referent() {
+    let dir = tempfile::tempdir().unwrap();
+    let referent = dir.path().join("referent");
+    let source = dir.path().join("source");
+    let target = dir.path().join("target");
+    std::fs::write(&referent, b"referent").unwrap();
+    std::fs::write(&target, b"occupant").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&referent, &source).unwrap();
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_file(&referent, &source).unwrap();
+    let link_target = std::fs::read_link(&source).unwrap();
+
+    let provider = Arc::new(LocalProvider::new(dir.path().to_path_buf()));
+    let identity = helm_ops::ProviderIdentity::new(provider.stable_undo_identity().unwrap());
+    let engine = Engine::open_with_provider_identity(
+        provider,
+        identity,
+        helm_ops::Journal::open(dir.path().join("queue")).unwrap(),
+        |_| {},
+    )
+    .unwrap();
+    let job = engine
+        .submit(verified(
+            JobRequest::MoveTo {
+                source: vp("/source"),
+                target: vp("/target"),
+            },
+            ConflictPolicy::Overwrite,
+        ))
+        .unwrap();
+    assert_eq!(engine.wait(job), Some(JobState::Completed));
+    assert_eq!(std::fs::read_link(&target).unwrap(), link_target);
+    assert_eq!(std::fs::read(&referent).unwrap(), b"referent");
+    assert!(std::fs::symlink_metadata(&source).is_err());
+    assert_eq!(engine.job(job).unwrap().verified_files, 0);
+}

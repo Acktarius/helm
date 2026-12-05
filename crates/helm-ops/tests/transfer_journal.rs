@@ -348,3 +348,374 @@ fn verified_publication_survives_a_crash_before_finished() {
         [TARGET].len() as u64
     );
 }
+
+fn truncate_before(path: &Path, record: &str) {
+    let text = fs::read_to_string(path).unwrap();
+    fs::write(path, &text[..text.find(record).unwrap()]).unwrap();
+}
+
+#[test]
+fn review_32_replayed_filtered_file_move_refuses_replacement_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let vfs = filtered_fixture(b"selected");
+    let source = vp("/src/data.keep");
+    let target = vp("/dst/data.keep");
+    let spec = JobSpec::new(
+        JobRequest::MoveTo {
+            source: source.clone(),
+            target: target.clone(),
+        },
+        ConflictPolicy::Fail,
+    )
+    .with_error_policy(ErrorPolicy::Continue)
+    .with_transfer_options(TransferOptions {
+        filter: Some(TransferFilter {
+            include: vec!["*.keep".into()],
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    let engine = open_fake(dir.path(), &vfs);
+    let job = engine.submit(spec).unwrap();
+    assert_eq!(engine.wait(job), Some(JobState::Completed));
+    drop(engine);
+    truncate_before(&dir.path().join("queue"), r#"{"Started":"#);
+    vfs.mkdir(&source).unwrap();
+    let excluded = vp("/src/data.keep/excluded.tmp");
+    let mut writer = vfs.write(&excluded, Default::default()).unwrap();
+    writer.write_all(b"excluded").unwrap();
+    writer.finish().unwrap();
+    vfs.delete(&target, DeleteMode::Single).unwrap();
+
+    let engine = open_fake(dir.path(), &vfs);
+    engine.resume_recovered();
+    assert_eq!(engine.wait(job), Some(JobState::CompletedWithErrors));
+    assert!(vfs.metadata(&excluded).is_ok());
+    assert!(vfs.metadata(&target).is_err());
+}
+
+#[test]
+fn review_36_move_recovery_removes_only_the_original_source() {
+    for changed in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let vfs = filtered_fixture(b"original");
+        let source = vp("/src/data.keep");
+        let target = vp(TARGET);
+        vfs.schedule(
+            FaultRule::fail(
+                OpKind::Rename,
+                helm_vfs::VfsError::CrossDevice {
+                    from: source.display(),
+                    to: target.display(),
+                },
+            )
+            .on_path(&source),
+        );
+        vfs.schedule(
+            FaultRule::fail(
+                OpKind::Delete,
+                helm_vfs::VfsError::Other {
+                    message: "preserve source for replay".into(),
+                },
+            )
+            .on_path(&source),
+        );
+        let engine = open_fake(dir.path(), &vfs);
+        let job = engine
+            .submit(
+                JobSpec::new(
+                    JobRequest::MoveTo {
+                        source: source.clone(),
+                        target: target.clone(),
+                    },
+                    ConflictPolicy::Fail,
+                )
+                .with_error_policy(ErrorPolicy::Continue)
+                .with_transfer_options(TransferOptions {
+                    verify: true,
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+        assert_eq!(engine.wait(job), Some(JobState::CompletedWithErrors));
+        drop(engine);
+        assert!(vfs.metadata(&source).is_ok());
+        let published = vfs.read(&target).unwrap().read_to_end().unwrap();
+        assert_eq!(published, b"original");
+        assert!(vfs.unfired_faults().is_empty());
+        let text = fs::read_to_string(dir.path().join("queue")).unwrap();
+        let checkpoint = text.find(r#"{"VerifiedCopy":"#).unwrap();
+        let finish = checkpoint + text[checkpoint..].find(r#"{"Finished":"#).unwrap();
+        fs::write(dir.path().join("queue"), &text[..finish]).unwrap();
+        // Recreate the same source revision, without the crash-run fault
+        // schedule, and materialize the bytes the first attempt published.
+        let vfs = filtered_fixture(b"original");
+        let mut writer = vfs.write(&target, Default::default()).unwrap();
+        writer.write_all(&published).unwrap();
+        writer.finish().unwrap();
+        if changed {
+            let mut writer = vfs.write(&source, Default::default()).unwrap();
+            writer.write_all(b"replaced").unwrap();
+            writer.finish().unwrap();
+        }
+
+        let engine = open_fake(dir.path(), &vfs);
+        engine.resume_recovered();
+        assert_eq!(
+            engine.wait(job),
+            Some(if changed {
+                JobState::CompletedWithErrors
+            } else {
+                JobState::Completed
+            })
+        );
+        assert_eq!(vfs.metadata(&source).is_ok(), changed);
+        assert_eq!(
+            vfs.read(&target).unwrap().read_to_end().unwrap(),
+            b"original"
+        );
+    }
+}
+
+#[test]
+fn review_36_verified_evidence_survives_two_interrupted_batches() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("queue");
+    let files = [("/first", "/dst/first"), ("/second", "/dst/second")];
+    let mut builder = FakeVfs::builder().dir("/dst");
+    for (source, _) in files {
+        builder = builder.file_with_content(source, b"verified");
+    }
+    let vfs = Arc::new(builder.build().with_parallel_items(files.len()));
+    let engine = open_fake(dir.path(), &vfs);
+    let job = engine
+        .submit(
+            JobSpec::new(
+                JobRequest::Copy {
+                    sources: files.iter().map(|(src, _)| vp(src)).collect(),
+                    destination: vp("/dst"),
+                },
+                ConflictPolicy::Fail,
+            )
+            .with_error_policy(ErrorPolicy::Continue)
+            .with_transfer_options(TransferOptions {
+                verify: true,
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    assert_eq!(engine.wait(job), Some(JobState::Completed));
+    drop(engine);
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains(r#"{"StartedBatch":"#));
+    let interrupted = text
+        .lines()
+        .filter(|line| !line.starts_with(r#"{"Finished":"#) && !line.starts_with(r#"{"Terminal":"#))
+        .collect::<Vec<_>>()
+        .join("\n");
+    fs::write(&path, format!("{interrupted}\n")).unwrap();
+    for (src, _) in files {
+        vfs.delete(&vp(src), DeleteMode::Single).unwrap();
+    }
+
+    let engine = open_fake(dir.path(), &vfs);
+    let mut gates = Vec::new();
+    for (_, target) in files {
+        let (rule, gate) = FaultRule::hang(OpKind::Read);
+        vfs.schedule(rule.on_path(&vp(target)));
+        gates.push(gate);
+    }
+    engine.resume_recovered();
+    let both_entered = gates
+        .iter()
+        .all(|gate| gate.wait_until_entered(Duration::from_secs(5)));
+    let second_start = fs::read_to_string(&path).unwrap();
+    drop(engine);
+    for gate in gates {
+        gate.release();
+    }
+    assert!(both_entered);
+    fs::write(&path, second_start).unwrap();
+
+    let engine = open_fake(dir.path(), &vfs);
+    engine.resume_recovered();
+    assert_eq!(engine.wait(job), Some(JobState::Completed));
+    assert_eq!(engine.job(job).unwrap().verified_files, files.len() as u64);
+}
+
+#[test]
+fn review_35_verify_history_keeps_counts_and_failure_kinds_after_compaction() {
+    let dir = tempfile::tempdir().unwrap();
+    let good = ["/src/a", "/src/b"];
+    let failures = [("/dst/src/c", true), ("/dst/src/d", false)];
+    let mut builder = FakeVfs::builder().dir("/dst").dir("/src");
+    for path in good.into_iter().chain(["/src/c", "/src/d"]) {
+        builder = builder.file_with_content(path, b"data");
+    }
+    let vfs = Arc::new(builder.build());
+    vfs.schedule(FaultRule::corrupt_staged_byte(0).on_path(&vp(failures[0].0)));
+    vfs.schedule(
+        FaultRule::fail(
+            OpKind::StagedReadback,
+            helm_vfs::VfsError::Io {
+                message: "readback failure".into(),
+            },
+        )
+        .on_path(&vp(failures[1].0)),
+    );
+    let engine = open_fake(dir.path(), &vfs);
+    let job = engine
+        .submit(
+            JobSpec::new(
+                JobRequest::Copy {
+                    sources: vec![vp("/src")],
+                    destination: vp("/dst"),
+                },
+                ConflictPolicy::Fail,
+            )
+            .with_error_policy(ErrorPolicy::Continue)
+            .with_transfer_options(TransferOptions {
+                verify: true,
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    assert_eq!(engine.wait(job), Some(JobState::CompletedWithErrors));
+    drop(engine);
+    for compact in [false, true] {
+        if compact {
+            assert!(Journal::open(dir.path().join("queue"))
+                .unwrap()
+                .compact()
+                .unwrap());
+        }
+        let engine = open_fake(dir.path(), &vfs);
+        let summary = engine.job(job).unwrap();
+        assert_eq!(summary.verified_files, good.len() as u64);
+        assert_eq!(summary.verify_failed_files, failures.len() as u64);
+        let saved = engine
+            .failures(job, 0, failures.len().try_into().unwrap())
+            .unwrap();
+        for (path, mismatch) in failures {
+            assert!(saved.failures.iter().any(|entry| entry.path == path
+                && match &entry.error {
+                    helm_vfs::VfsError::VerifyMismatch { path: error_path } =>
+                        mismatch && error_path == path,
+                    helm_vfs::VfsError::VerifyUnreadable {
+                        path: error_path, ..
+                    } => !mismatch && error_path == path,
+                    _ => false,
+                }));
+        }
+    }
+}
+
+#[test]
+fn review_36_no_replace_metadata_failure_abandons_verified_staging() {
+    let dir = tempfile::tempdir().unwrap();
+    let vfs = Arc::new(
+        FakeVfs::builder()
+            .dir("/dst")
+            .file_with_content("/source", b"verified")
+            .build(),
+    );
+    let engine = open_fake(dir.path(), &vfs);
+    let (rule, gate) = FaultRule::hang(OpKind::StagedReadback);
+    vfs.schedule(rule.on_path(&vp(TARGET)));
+    let job = engine
+        .submit(copy_exact(
+            ConflictPolicy::Fail,
+            TransferOptions {
+                verify: true,
+                ..Default::default()
+            },
+        ))
+        .unwrap();
+    let entered = gate.wait_until_entered(Duration::from_secs(5));
+    vfs.schedule(
+        FaultRule::fail(
+            OpKind::Metadata,
+            helm_vfs::VfsError::Io {
+                message: "destination lookup failed".into(),
+            },
+        )
+        .on_path(&vp(TARGET)),
+    );
+    gate.release();
+    assert!(entered);
+    assert_eq!(engine.wait(job), Some(JobState::CompletedWithErrors));
+    assert!(matches!(
+        vfs.read(&vp(TARGET)),
+        Err(helm_vfs::VfsError::NotFound { .. })
+    ));
+    assert_eq!(vfs.in_flight_writes(), 0);
+}
+
+#[test]
+fn review_35_parked_verify_failure_and_kept_folder_survive_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let vfs = filtered_fixture(b"kept");
+    let engine = open_fake(dir.path(), &vfs);
+    let filtered_move = JobSpec::new(
+        JobRequest::Move {
+            sources: vec![vp("/src")],
+            destination: vp("/dst"),
+        },
+        ConflictPolicy::Fail,
+    )
+    .with_transfer_options(TransferOptions {
+        filter: copy_filtered().transfer_options.filter,
+        ..Default::default()
+    });
+    let moving = engine.submit(filtered_move).unwrap();
+    assert_eq!(engine.wait(moving), Some(JobState::Completed));
+    let source = vp("/source");
+    let mut writer = vfs.write(&source, Default::default()).unwrap();
+    writer.write_all(b"payload").unwrap();
+    writer.finish().unwrap();
+    vfs.schedule(FaultRule::corrupt_staged_byte(0).on_path(&vp(TARGET)));
+    let copying = engine
+        .submit(
+            copy_exact(
+                ConflictPolicy::Fail,
+                TransferOptions {
+                    verify: true,
+                    ..Default::default()
+                },
+            )
+            .with_error_policy(ErrorPolicy::Ask),
+        )
+        .unwrap();
+    assert_eq!(engine.wait(copying), Some(JobState::AwaitingDecision));
+    drop(engine);
+
+    let engine = open_fake(dir.path(), &vfs);
+    assert_eq!(
+        engine.job(moving).unwrap().source_folders_kept,
+        ["/src"].len() as u64
+    );
+    engine
+        .resolve_failure_observed(copying, helm_ops::FailureDecision::Skip, None)
+        .unwrap();
+    assert_eq!(engine.wait(copying), Some(JobState::CompletedWithErrors));
+    drop(engine);
+    assert!(Journal::open(dir.path().join("queue"))
+        .unwrap()
+        .compact()
+        .unwrap());
+
+    let engine = open_fake(dir.path(), &vfs);
+    assert_eq!(
+        engine.job(moving).unwrap().source_folders_kept,
+        ["/src"].len() as u64
+    );
+    assert_eq!(
+        engine.job(copying).unwrap().verify_failed_files,
+        [TARGET].len() as u64
+    );
+    let failures = engine.failures(copying, 0, 1).unwrap();
+    assert_eq!(failures.failures[0].path, TARGET);
+    assert!(
+        matches!(&failures.failures[0].error, helm_vfs::VfsError::VerifyMismatch { path } if path == TARGET)
+    );
+}

@@ -348,6 +348,11 @@ pub enum Executed {
         error: VfsError,
         proof: crate::RetryProof,
     },
+    RetryableVerifyBeside {
+        error: VfsError,
+        proof: crate::RetryProof,
+        target: VPath,
+    },
     /// An observed collision refused by the conflict policy.
     ConflictFailed(VfsError),
     /// Preparation of the real move item could not cover every source path.
@@ -479,12 +484,16 @@ pub(crate) fn execute_item(
     execute_item_with_split_stream(item, ctx, recovered_in_flight, &mut None, None)
 }
 
-type VerificationCheckpoint<'a> = dyn Fn(&VPath, u64, [u8; 32]) -> Result<(), VfsError> + 'a;
+type VerificationCheckpoint<'a> =
+    dyn Fn(&VPath, u64, [u8; 32], Option<MutationProof>) -> Result<(), VfsError> + 'a;
 
 #[derive(Clone, Copy)]
 pub(crate) struct VerificationHooks<'a> {
     pub(crate) progress: &'a dyn Fn(Option<crate::VerificationProgress>),
     pub(crate) checkpoint: &'a VerificationCheckpoint<'a>,
+    pub(crate) move_source: bool,
+    pub(crate) retry_target: Option<&'a VPath>,
+    pub(crate) start_alternative: &'a dyn Fn(&VPath) -> Result<(), VfsError>,
 }
 
 type VerificationSink<'a> = Option<VerificationHooks<'a>>;
@@ -1357,6 +1366,9 @@ fn execute_copy(
             message: format!("a copy of {} has no source", item.target().display()),
         });
     };
+    if let Some(target) = verify.and_then(|hooks| hooks.retry_target) {
+        return publish_alternative(ctx, source, target.clone(), true, false, verify);
+    }
     let target = item.target();
     // Unreachable for a recovered item today — the journal records no
     // planning-time collision, so a recovered item always starts on the
@@ -1557,6 +1569,42 @@ fn recognise_own_publication(
     })
 }
 
+/// Reserve bytes before provider I/O and return any unused allowance.
+fn read_transfer_chunk(
+    control: &Control,
+    reader: &mut dyn helm_vfs::ReadSource,
+    buffer: &mut [u8],
+) -> Result<usize, VfsError> {
+    let count = if let Some(rate) = control.rate() {
+        let allowance = reader
+            .remaining_bytes()
+            .unwrap_or(buffer.len() as u64)
+            .min(buffer.len() as u64);
+        if allowance == 0 {
+            return Ok(0);
+        }
+        let permits = rate.reserve(control, allowance).ok_or(INTERRUPTED)?;
+        let result = reader.read_chunk(&mut buffer[..allowance as usize]);
+        if let Ok(count) = result.as_ref() {
+            if *count > allowance as usize {
+                return Err(VfsError::Io {
+                    message: "provider exceeded the reserved transfer buffer".into(),
+                });
+            }
+            rate.refund(permits, allowance - *count as u64);
+        }
+        result?
+    } else {
+        reader.read_chunk(buffer)?
+    };
+    if count > buffer.len() {
+        return Err(VfsError::Io {
+            message: "provider read beyond the transfer buffer".into(),
+        });
+    }
+    Ok(count)
+}
+
 /// Check the destination against the digest of the bytes verified before
 /// the interrupted publish. The source may have changed after that check.
 pub(crate) fn recognise_verified_publication(
@@ -1577,19 +1625,17 @@ pub(crate) fn recognise_verified_publication(
         if control.interrupted() {
             return Some(Executed::Interrupted);
         }
-        let count = reader.read(&mut buffer).ok()?;
+        let count = match read_transfer_chunk(control, &mut reader, &mut buffer) {
+            Ok(count) => count,
+            Err(error) if is_interrupt(&error) => return Some(Executed::Interrupted),
+            Err(_) => return None,
+        };
         if count == 0 {
             break;
         }
         bytes = bytes.saturating_add(count as u64);
         if bytes > copy.bytes {
             return None;
-        }
-        if control
-            .rate()
-            .is_some_and(|rate| !rate.acquire(control, count as u64))
-        {
-            return Some(Executed::Interrupted);
         }
         hash.update(buffer.get(..count)?);
     }
@@ -1681,20 +1727,53 @@ fn settle_collision(
         Resolution::Refuse => Executed::ConflictFailed(VfsError::AlreadyExists {
             path: target.display(),
         }),
-        Resolution::Beside(alternative) => match publish_copy(
+        Resolution::Beside(alternative) => publish_alternative(
             ctx,
             source,
-            &alternative,
-            false,
+            alternative,
             beside_no_replace,
             allow_no_replace_fallback,
             verify,
-        ) {
-            // The implicit alternative has no durable plan retargeting. Do
-            // not promise a same-target retry until that identity is retained.
-            Executed::RetryableFailed { error, .. } => Executed::Failed(error),
-            outcome => outcome,
-        },
+        ),
+    }
+}
+
+fn publish_alternative(
+    ctx: &ItemContext<'_>,
+    source: &VPath,
+    target: VPath,
+    no_replace: bool,
+    allow_no_replace_fallback: bool,
+    verify: VerificationSink<'_>,
+) -> Executed {
+    if let Some(hooks) = verify {
+        if let Err(error) = (hooks.start_alternative)(&target) {
+            return Executed::Failed(error);
+        }
+    }
+    match publish_copy(
+        ctx,
+        source,
+        &target,
+        false,
+        no_replace || verify.is_some(),
+        allow_no_replace_fallback && verify.is_none(),
+        verify,
+    ) {
+        Executed::RetryableFailed { error, proof }
+            if matches!(
+                error,
+                VfsError::VerifyMismatch { .. } | VfsError::VerifyUnreadable { .. }
+            ) =>
+        {
+            Executed::RetryableVerifyBeside {
+                error,
+                proof,
+                target,
+            }
+        }
+        Executed::RetryableFailed { error, .. } => Executed::Failed(error),
+        outcome => outcome,
     }
 }
 
@@ -2041,6 +2120,9 @@ fn copy_bytes_generic(
         error,
         proof: crate::RetryProof::SourceUnopened,
     })?;
+    if verify.is_some_and(|hooks| hooks.move_source) {
+        reader.enable_mutation_proof();
+    }
     // The selected destination's contract governs this attempt, not a router's
     // conservative pathless capability intersection.
     let proof = if ctx
@@ -2085,18 +2167,9 @@ fn copy_bytes_generic(
         if ctx.control.interrupted() {
             return Err(failed(INTERRUPTED));
         }
-        let read = reader.read(&mut buf).map_err(failed)?;
+        let read = read_transfer_chunk(&ctx.control, &mut reader, &mut buf).map_err(failed)?;
         if read == 0 {
             break;
-        }
-        // Reading and writing this chunk transfers one payload. The read
-        // gives its exact length, including a short final chunk.
-        if ctx
-            .control
-            .rate()
-            .is_some_and(|rate| !rate.acquire(&ctx.control, read as u64))
-        {
-            return Err(failed(INTERRUPTED));
         }
         writer.write_all(&buf[..read]).map_err(failed)?;
         if let Some(hash) = &mut source_hash {
@@ -2120,6 +2193,10 @@ fn copy_bytes_generic(
             return Err(failed(INTERRUPTED));
         }
         let source_digest = source_hash.finalize();
+        let source_proof = verify
+            .move_source
+            .then(|| reader.mutation_proof())
+            .flatten();
         let mut readback = crate::VerificationProgress {
             bytes_read: 0,
             total_bytes: moved,
@@ -2132,16 +2209,9 @@ fn copy_bytes_generic(
                     if ctx.control.interrupted() {
                         return Err(INTERRUPTED);
                     }
-                    let read = staged.read_chunk(&mut buf)?;
+                    let read = read_transfer_chunk(&ctx.control, staged, &mut buf)?;
                     if read == 0 {
                         break;
-                    }
-                    if ctx
-                        .control
-                        .rate()
-                        .is_some_and(|rate| !rate.acquire(&ctx.control, read as u64))
-                    {
-                        return Err(INTERRUPTED);
                     }
                     let bytes = buf.get(..read).ok_or_else(|| VfsError::Io {
                         message: "provider read beyond the staged read-back buffer".into(),
@@ -2163,14 +2233,18 @@ fn copy_bytes_generic(
                 report_readback(None);
                 before_publish()?;
                 // An observed no-replace collision cannot be our publication.
-                if !no_replace
-                    || matches!(
-                        ctx.provider.metadata(target),
-                        Err(VfsError::NotFound { .. })
-                    )
-                {
-                    (verify.checkpoint)(target, moved, source_digest)?;
+                if no_replace {
+                    match ctx.provider.metadata(target) {
+                        Ok(_) => {
+                            return Err(VfsError::AlreadyExists {
+                                path: target.display(),
+                            })
+                        }
+                        Err(VfsError::NotFound { .. }) => {}
+                        Err(error) => return Err(error),
+                    }
                 }
+                (verify.checkpoint)(target, moved, source_digest, source_proof)?;
                 Ok(())
             },
         );
@@ -2209,6 +2283,33 @@ fn execute_move(item: &PlanItem, ctx: &ItemContext<'_>, verify: VerificationSink
             message: format!("a move to {} has no source", item.target().display()),
         });
     };
+    let checked_kind = if verify.is_some() || item.requires_regular_source() {
+        match ctx.provider.metadata_no_follow(source) {
+            Ok(meta) if !item.requires_regular_source() || meta.file_type == FileType::File => {
+                Some(meta.file_type)
+            }
+            Ok(_) => {
+                return Executed::RetryableFailed {
+                    error: VfsError::InvalidInput {
+                        message: format!(
+                            "{} was planned as a regular file and has changed kind",
+                            source.display()
+                        ),
+                    },
+                    proof: crate::RetryProof::BeforeMutation,
+                }
+            }
+            Err(error) => {
+                return Executed::RetryableFailed {
+                    error,
+                    proof: crate::RetryProof::BeforeMutation,
+                }
+            }
+        }
+    } else {
+        None
+    };
+    let verified_link = verify.is_some() && matches!(checked_kind, Some(FileType::Symlink { .. }));
     let mut target = item.target().clone();
     let mut overwrite = false;
 
@@ -2260,11 +2361,17 @@ fn execute_move(item: &PlanItem, ctx: &ItemContext<'_>, verify: VerificationSink
     // can tell us whether this move crosses a device boundary. A verified
     // overwrite with a backup instead preserves the occupant through the
     // copy's staged read-back.
-    if verify.is_some() && overwrite && ctx.overwrite_backup.is_some() {
+    if verify.is_some()
+        && overwrite
+        && ctx.overwrite_backup.is_some()
+        && checked_kind == Some(FileType::File)
+    {
         return expand_move_for_execution(item, ctx, source, &target);
     }
 
-    let stashed = if overwrite {
+    // A verified link can only move by rename. Use the provider's atomic
+    // overwrite so a cross-device refusal can leave both entries untouched.
+    let stashed = if overwrite && !verified_link {
         match stash_overwrite_backup(ctx, &target) {
             Ok(stashed) => stashed,
             Err(err) => return Executed::Failed(err),
@@ -2290,7 +2397,9 @@ fn execute_move(item: &PlanItem, ctx: &ItemContext<'_>, verify: VerificationSink
             if let Err(err) = record_backup_published(ctx, stashed) {
                 return Executed::Failed(err);
             }
-            let mut mutations = if overwrite {
+            let mut mutations = if overwrite && verified_link {
+                vec![ItemMutation::Irreversible { reason: UNKEPT_REPLACEMENT_REASON.to_owned() }]
+            } else if overwrite {
                 published_mutation(ctx, &target, true, publication.proof)
             } else {
                 Vec::new()
@@ -2317,6 +2426,7 @@ fn execute_move(item: &PlanItem, ctx: &ItemContext<'_>, verify: VerificationSink
         // and a delete, which is what a move across a boundary has always
         // been; the source is only removed once the copy has published, so an
         // interruption leaves the original intact.
+        Err(error @ VfsError::CrossDevice { .. }) if verified_link => Executed::Failed(error),
         Err(VfsError::CrossDevice { .. }) => {
             if let Err(error) = restore_failed_move_backup(ctx, &target, stashed) {
                 return Executed::Failed(error);
@@ -2349,6 +2459,19 @@ fn expand_move_for_execution(
 ) -> Executed {
     match crate::plan::expand_move(ctx.provider, source, target) {
         Ok(mut items) => {
+            if item.requires_regular_source()
+                && (items.len() != 2
+                    || items[0].action() != ItemAction::CopyFile
+                    || items[1].action() != ItemAction::Remove
+                    || items[1].is_directory_step())
+            {
+                return Executed::Failed(VfsError::InvalidInput {
+                    message: format!(
+                        "{} was planned as a regular file and has changed kind",
+                        source.display()
+                    ),
+                });
+            }
             if item.has_named_target() {
                 if let Err(error) = crate::plan::strict_targets(ctx.provider, &mut items) {
                     return Executed::RetryableFailed {
@@ -2453,7 +2576,8 @@ pub fn run_plan(items: &[PlanItem], ctx: &ItemContext<'_>) -> RunReport {
                 }
                 Executed::Failed(err)
                 | Executed::ConflictFailed(err)
-                | Executed::RetryableFailed { error: err, .. } => {
+                | Executed::RetryableFailed { error: err, .. }
+                | Executed::RetryableVerifyBeside { error: err, .. } => {
                     report.failures.push((queue[index].target().clone(), err));
                     index = end;
                 }
@@ -2504,7 +2628,8 @@ pub fn run_plan(items: &[PlanItem], ctx: &ItemContext<'_>) -> RunReport {
             }
             Executed::Failed(err)
             | Executed::ConflictFailed(err)
-            | Executed::RetryableFailed { error: err, .. } => {
+            | Executed::RetryableFailed { error: err, .. }
+            | Executed::RetryableVerifyBeside { error: err, .. } => {
                 report.failures.push((queue[index].target().clone(), err));
                 index += 1;
             }

@@ -352,6 +352,9 @@ fn name_has_prefix(name: &OsStr, prefix: &str) -> bool {
 /// Reads a real file incrementally.
 pub(crate) struct LocalReadSource {
     file: fs::File,
+    offset: u64,
+    proof: Option<Box<crate::local_undo::ReadProof>>,
+    length_hint: Option<u64>,
     /// Kept for error messages: the caller thinks in [`VPath`]s, and an error
     /// naming a resolved OS path (possibly `\\?\`-prefixed) would be about a
     /// different string than the one it passed in.
@@ -359,16 +362,46 @@ pub(crate) struct LocalReadSource {
 }
 
 impl LocalReadSource {
-    pub(crate) fn new(file: fs::File, path: VPath) -> Self {
-        Self { file, path }
+    pub(crate) fn new(file: fs::File, path: VPath, length_hint: Option<u64>) -> Self {
+        Self {
+            file,
+            path,
+            offset: 0,
+            proof: None,
+            length_hint,
+        }
     }
 }
 
 impl ReadSource for LocalReadSource {
     fn read_chunk(&mut self, buf: &mut [u8]) -> Result<usize> {
-        self.file.read(buf).map_err(|err| VfsError::Io {
+        let count = self.file.read(buf).map_err(|err| VfsError::Io {
             message: format!("read {}: {err}", self.path.display()),
-        })
+        })?;
+        self.offset += count as u64;
+        if let Some(proof) = &mut self.proof {
+            proof.update(&buf[..count]);
+        }
+        Ok(count)
+    }
+
+    fn remaining_bytes(&self) -> Option<u64> {
+        let remaining = self.length_hint?.saturating_sub(self.offset);
+        if remaining > 64 * 1024 {
+            return Some(remaining);
+        }
+        self.file
+            .metadata()
+            .ok()
+            .map(|meta| meta.len().saturating_sub(self.offset))
+    }
+
+    fn enable_mutation_proof(&mut self) {
+        self.proof = crate::local_undo::ReadProof::start(&self.file).map(Box::new);
+    }
+
+    fn mutation_proof(&mut self) -> Option<crate::MutationProof> {
+        self.proof.take()?.finish(&self.file, self.offset)
     }
 }
 
@@ -502,7 +535,12 @@ impl WriteSink for StagedFile {
                 self.dest_vpath.display()
             ),
         })?;
-        check(&mut LocalReadSource::new(file, self.dest_vpath.clone()))
+        let length = file.metadata().ok().map(|meta| meta.len());
+        check(&mut LocalReadSource::new(
+            file,
+            self.dest_vpath.clone(),
+            length,
+        ))
     }
 
     fn abandon(&mut self) {

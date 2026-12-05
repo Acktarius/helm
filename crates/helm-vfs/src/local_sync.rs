@@ -290,7 +290,7 @@ impl SyncDirectory for Directory {
         let (mount, identity) = inspect(&file, path)?;
         same_mount(self.mount, mount, path)?;
         Ok((
-            ReadHandle::new(Box::new(LocalReadSource::new(file, path.clone()))),
+            ReadHandle::new(Box::new(LocalReadSource::new(file, path.clone(), None))),
             identity,
         ))
     }

@@ -29,7 +29,7 @@
 //! user will be asked to send us when a copy goes wrong, and a format that
 //! `cat` explains is worth more here than the bytes it costs.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -93,7 +93,7 @@ const REVERSE_RECORD_VERSION: u16 = 1;
 /// malformed/foreign overlays refuse opening rather than using display text.
 /// Historical `exact: false` records remain inexact and cannot be resumed.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-struct PathRecord {
+pub(crate) struct PathRecord {
     segments: Vec<String>,
     #[serde(default = "yes")]
     exact: bool,
@@ -131,12 +131,16 @@ impl<'de> Deserialize<'de> for PathRecord {
     }
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 fn yes() -> bool {
     true
 }
 
 impl PathRecord {
-    fn of(path: &helm_vfs::VPath) -> Self {
+    pub(crate) fn of(path: &helm_vfs::VPath) -> Self {
         Self::of_names(path.segments())
     }
 
@@ -165,7 +169,7 @@ impl PathRecord {
         }
     }
 
-    fn to_vpath(&self) -> helm_vfs::VPath {
+    pub(crate) fn to_vpath(&self) -> helm_vfs::VPath {
         let names = if self.native_segments.is_empty() {
             self.segments
                 .iter()
@@ -277,6 +281,8 @@ enum Record {
         /// panic).
         #[serde(default)]
         is_dir: bool,
+        #[serde(default, skip_serializing_if = "is_false")]
+        require_regular_source: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         attributes: Option<AttributesRecord>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -325,6 +331,8 @@ enum Record {
         effects: Vec<crate::UndoEffect>,
         #[serde(default)]
         unavailable_reasons: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        transfer: Option<TransferOutcome>,
     },
     /// A move that could not rename grew into these items.
     Expanded {
@@ -382,6 +390,8 @@ enum Record {
         transfer_options: Option<TransferOptions>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         filter_counts: Option<FilterCounts>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        transfer_history: Option<TransferHistory>,
     },
     /// Complete semantic receipt, durable before any slot can name it ready.
     UndoReceipt {
@@ -443,11 +453,67 @@ enum Record {
     },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum VerifyFailure {
+    Mismatch { path: String },
+    Unreadable { path: String, message: String },
+}
+
+impl VerifyFailure {
+    pub(crate) fn from_error(error: &helm_vfs::VfsError) -> Option<Self> {
+        match error {
+            helm_vfs::VfsError::VerifyMismatch { path } => {
+                Some(Self::Mismatch { path: path.clone() })
+            }
+            helm_vfs::VfsError::VerifyUnreadable { path, message } => Some(Self::Unreadable {
+                path: path.clone(),
+                message: message.chars().take(1024).collect(),
+            }),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn into_error(self) -> helm_vfs::VfsError {
+        match self {
+            Self::Mismatch { path } => helm_vfs::VfsError::VerifyMismatch { path },
+            Self::Unreadable { path, message } => {
+                helm_vfs::VfsError::VerifyUnreadable { path, message }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) enum TransferOutcome {
+    Verified,
+    SourceFolderKept,
+    VerifyFailed(VerifyFailure),
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct TransferHistory {
+    pub(crate) kept_folders: u64,
+    pub(crate) verified: u64,
+    pub(crate) verify_failed: u64,
+    pub(crate) failures: Vec<(u64, VerifyFailure)>,
+}
+
+impl TransferHistory {
+    fn record_failure(&mut self, ordinal: u64, failure: VerifyFailure) {
+        self.verify_failed += 1;
+        if self.failures.len() < 128 {
+            self.failures.push((ordinal, failure));
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct VerifiedCopy {
     target: PathRecord,
     pub(crate) bytes: u64,
     pub(crate) digest: [u8; 32],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) source_proof: Option<helm_vfs::MutationProof>,
 }
 
 impl VerifiedCopy {
@@ -1712,6 +1778,7 @@ impl Journal {
         target: &helm_vfs::VPath,
         bytes: u64,
         digest: [u8; 32],
+        source_proof: Option<helm_vfs::MutationProof>,
     ) -> Result<()> {
         self.append(&Record::VerifiedCopy {
             job: job.get(),
@@ -1720,6 +1787,7 @@ impl Journal {
                 target: PathRecord::of(target),
                 bytes,
                 digest,
+                source_proof,
             },
         })
     }
@@ -1740,6 +1808,7 @@ impl Journal {
                     bytes: item.bytes(),
                     guarded: item.is_guarded(),
                     is_dir: item.is_directory_step(),
+                    require_regular_source: item.requires_regular_source(),
                     attributes: item.attributes().map(AttributesRecord::of),
                     split_part: item.split_part_payload().map(|p| SplitPartRecord {
                         offset: p.offset,
@@ -1939,6 +2008,7 @@ impl Journal {
         self.sync()
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn finished(
         &mut self,
         job: JobId,
@@ -1947,6 +2017,7 @@ impl Journal {
         bytes: u64,
         effects: &[crate::UndoEffect],
         unavailable_reasons: &[String],
+        transfer: Option<&TransferOutcome>,
     ) -> Result<()> {
         // Write without syncing: the next [`Self::starting`] or
         // [`Self::terminal`] fsync covers it. Losing a trailing Finished
@@ -1959,6 +2030,7 @@ impl Journal {
             bytes,
             effects: effects.to_vec(),
             unavailable_reasons: unavailable_reasons.to_vec(),
+            transfer: transfer.cloned(),
         })
     }
 
@@ -1976,6 +2048,7 @@ impl Journal {
                     bytes: 0,
                     effects: Vec::new(),
                     unavailable_reasons: Vec::new(),
+                    transfer: None,
                 },
             )
             .map_err(|err| OpsError::Journal {
@@ -2002,6 +2075,7 @@ impl Journal {
             bytes: 0,
             effects: Vec::new(),
             unavailable_reasons: Vec::new(),
+            transfer: None,
         })
     }
 
@@ -2259,6 +2333,8 @@ pub struct RecoveredJob {
     pub transfer_options: TransferOptions,
     pub filter_counts: Option<FilterCounts>,
     pub(crate) verified_copies: BTreeMap<usize, VerifiedCopy>,
+    pub(crate) transfer_history: TransferHistory,
+    pub(crate) verified_move_sources: HashMap<helm_vfs::VPath, helm_vfs::MutationProof>,
     pub id: JobId,
     pub request: JobRequest,
     pub conflict: ConflictPolicy,
@@ -2747,6 +2823,8 @@ fn fold(records: Vec<Record>) -> Recovered {
                         transfer_options: transfer_options.unwrap_or_default(),
                         filter_counts: None,
                         verified_copies: BTreeMap::new(),
+                        verified_move_sources: HashMap::new(),
+                        transfer_history: TransferHistory::default(),
                         id: JobId::new(job),
                         request: request.to_request(),
                         conflict,
@@ -2799,6 +2877,7 @@ fn fold(records: Vec<Record>) -> Recovered {
                 skipped,
                 transfer_options,
                 filter_counts,
+                transfer_history,
             } => {
                 last_id = last_id.max(job);
                 // No `progress` entry: a stray checkpoint for a retired job
@@ -2813,6 +2892,8 @@ fn fold(records: Vec<Record>) -> Recovered {
                         transfer_options: transfer_options.unwrap_or_default(),
                         filter_counts,
                         verified_copies: BTreeMap::new(),
+                        verified_move_sources: HashMap::new(),
+                        transfer_history: transfer_history.unwrap_or_default(),
                         id: JobId::new(job),
                         exact: request.is_exact(),
                         request: request.to_request(),
@@ -2848,6 +2929,7 @@ fn fold(records: Vec<Record>) -> Recovered {
                 bytes,
                 guarded,
                 is_dir,
+                require_regular_source,
                 attributes,
                 split_part,
                 split_manifest,
@@ -2861,7 +2943,7 @@ fn fold(records: Vec<Record>) -> Recovered {
                     {
                         entry.exact = false;
                     }
-                    entry.items.push(rebuild(
+                    let item = rebuild(
                         action,
                         source.as_ref(),
                         &target,
@@ -2872,7 +2954,12 @@ fn fold(records: Vec<Record>) -> Recovered {
                         split_part,
                         split_manifest.as_ref(),
                         combine.as_ref(),
-                    ));
+                    );
+                    entry.items.push(if require_regular_source {
+                        item.require_regular_source()
+                    } else {
+                        item
+                    });
                 }
             }
             Record::ReverseItem { job, item, .. } => {
@@ -2996,6 +3083,11 @@ fn fold(records: Vec<Record>) -> Recovered {
                                 entry.pending_failures.insert(identity, failure);
                             }
                         } else {
+                            if let Some(error) = failure.verify_error {
+                                entry
+                                    .transfer_history
+                                    .record_failure(entry.failures, error.kind);
+                            }
                             entry.failures += 1;
                             if let crate::FailureIdentity::Item { index, end } = identity {
                                 for at in index..end {
@@ -3074,11 +3166,27 @@ fn fold(records: Vec<Record>) -> Recovered {
                 bytes,
                 effects,
                 unavailable_reasons,
+                transfer,
             } => {
                 if let (Some(entry), Some(state)) = (jobs.get_mut(&job), progress.get_mut(&job)) {
                     // The item is no longer in flight: whatever it staged was
                     // either published or released by the handle's own
                     // cleanup.
+                    if outcome == ItemOutcome::Done {
+                        if let Some(item) = entry.items.get(index) {
+                            if item.action() == ItemAction::Remove && item.is_guarded() {
+                                entry.verified_move_sources.remove(item.target());
+                            }
+                            if let Some((source, proof)) = item.source().cloned().zip(
+                                state
+                                    .verified_copies
+                                    .get(&index)
+                                    .and_then(|copy| copy.source_proof),
+                            ) {
+                                entry.verified_move_sources.insert(source, proof);
+                            }
+                        }
+                    }
                     state.finish(&mut entry.cursor, index, effects);
                     entry.pending_failures.retain(|_, failure| !matches!(failure.identity,
                         crate::FailureIdentity::Item { index: at, .. } if at == index && failure.retry_requested));
@@ -3088,6 +3196,16 @@ fn fold(records: Vec<Record>) -> Recovered {
                     entry.items_done += 1;
                     entry.bytes_done = entry.bytes_done.saturating_add(bytes);
                     entry.undo_unavailable_reasons.extend(unavailable_reasons);
+                    match transfer {
+                        Some(TransferOutcome::Verified) => entry.transfer_history.verified += 1,
+                        Some(TransferOutcome::SourceFolderKept) => {
+                            entry.transfer_history.kept_folders += 1
+                        }
+                        Some(TransferOutcome::VerifyFailed(error)) => {
+                            entry.transfer_history.record_failure(entry.failures, error)
+                        }
+                        None => {}
+                    }
                     match outcome {
                         ItemOutcome::Done => {
                             if entry
@@ -3702,6 +3820,8 @@ fn retire(records: Vec<Record>) -> Option<Record> {
         skipped: job.skipped,
         transfer_options: stored_options(&job.transfer_options).cloned(),
         filter_counts: job.filter_counts,
+        transfer_history: (job.transfer_history != TransferHistory::default())
+            .then_some(job.transfer_history),
     })
 }
 
@@ -4326,7 +4446,7 @@ mod tests {
 
         journal.finish_compaction(prepared);
         journal
-            .finished(new, 0, ItemOutcome::Done, 1, &[], &[])
+            .finished(new, 0, ItemOutcome::Done, 1, &[], &[], None)
             .expect("after swap");
         journal.sync().expect("sync");
         assert!(journal.file.metadata().expect("meta").len() < COMPACT_MIN_BYTES);

@@ -1196,7 +1196,7 @@ impl LocalProvider {
                 message: "cannot delete the provider root".to_owned(),
             });
         }
-        self.delete_if_proof_matches_prevalidated(&bound_root, path, proof, tag, hook)
+        self.delete_if_proof_matches_prevalidated(&bound_root, path, mode, proof, tag, hook)
     }
 
     #[cfg(all(debug_assertions, any(target_os = "linux", windows)))]
@@ -2112,6 +2112,7 @@ impl LocalProvider {
         &self,
         bound_root: &BoundRoot,
         path: &VPath,
+        mode: DeleteMode,
         proof: &MutationProof,
         tag: &UndoBackupTag,
         hook: &mut (impl FnMut() + ?Sized),
@@ -2119,6 +2120,21 @@ impl LocalProvider {
         let real = bound_root.resolve(path)?;
         let mut no_hook = || {};
         let before = capture_entry_state(&real, path, &mut no_hook)?;
+        if mode == DeleteMode::EmptyDirectory {
+            match before.directory_empty {
+                Some(true) => {}
+                Some(false) => {
+                    return Err(VfsError::DirectoryNotEmpty {
+                        path: path.display(),
+                    })
+                }
+                None => {
+                    return Err(VfsError::NotADirectory {
+                        path: path.display(),
+                    })
+                }
+            }
+        }
         if before.proof() != *proof {
             return Ok(GuardedDeleteOutcome::Stale);
         }
@@ -2630,6 +2646,7 @@ impl VfsProvider for LocalProvider {
         Ok(ReadHandle::new(Box::new(LocalReadSource::new(
             file,
             path.clone(),
+            (meta.len() > 0).then_some(meta.len()),
         ))))
     }
 
@@ -2886,7 +2903,7 @@ impl VfsProvider for LocalProvider {
             });
         }
         let mut no_hook = || {};
-        self.delete_if_proof_matches_prevalidated(&bound_root, path, proof, tag, &mut no_hook)
+        self.delete_if_proof_matches_prevalidated(&bound_root, path, mode, proof, tag, &mut no_hook)
     }
 
     fn relocate_if_identity_matches(

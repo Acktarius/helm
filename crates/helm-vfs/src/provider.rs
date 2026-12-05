@@ -870,6 +870,19 @@ pub trait ReadSource: Send {
     /// bytes to come MUST NOT return `Ok(0)`. MUST NOT report more than
     /// `buf.len()`; [`ReadHandle::read`] enforces that.
     fn read_chunk(&mut self, buf: &mut [u8]) -> Result<usize>;
+
+    /// Exact bytes left when the provider can know this without a payload read.
+    fn remaining_bytes(&self) -> Option<u64> {
+        None
+    }
+
+    /// Request a proof of the entry from the bytes and identity of this read.
+    fn enable_mutation_proof(&mut self) {}
+
+    /// Return the proof from a complete read, if the provider could derive one.
+    fn mutation_proof(&mut self) -> Option<MutationProof> {
+        None
+    }
 }
 
 /// Streaming read handle returned by [`VfsProvider::read`].
@@ -912,6 +925,21 @@ impl ReadHandle {
         Ok(read)
     }
 
+    /// Exact bytes left when known by this reader.
+    pub fn remaining_bytes(&self) -> Option<u64> {
+        self.source.remaining_bytes()
+    }
+
+    /// Start collecting a mutation proof as bytes are read.
+    pub fn enable_mutation_proof(&mut self) {
+        self.source.enable_mutation_proof();
+    }
+
+    /// Finish the proof for this complete read.
+    pub fn mutation_proof(&mut self) -> Option<MutationProof> {
+        self.source.mutation_proof()
+    }
+
     /// Drain the handle to end of stream.
     ///
     /// Convenience for tests and small files; the streaming [`Self::read`] is
@@ -927,6 +955,16 @@ impl ReadHandle {
             }
             out.extend_from_slice(&buf[..read]);
         }
+    }
+}
+
+impl ReadSource for ReadHandle {
+    fn read_chunk(&mut self, buf: &mut [u8]) -> Result<usize> {
+        self.read(buf)
+    }
+
+    fn remaining_bytes(&self) -> Option<u64> {
+        ReadHandle::remaining_bytes(self)
     }
 }
 

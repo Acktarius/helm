@@ -294,3 +294,99 @@ fn a_global_limit_change_reaches_a_paused_job_on_resume() {
     let expected = vec![Duration::from_secs(1); (chunks - 1) as usize];
     assert_eq!(*clock.waits.lock().unwrap(), expected);
 }
+
+struct CountedReads {
+    vfs: Arc<FakeVfs>,
+    bytes: Arc<std::sync::atomic::AtomicU64>,
+}
+
+struct CountedSource {
+    reader: helm_vfs::ReadHandle,
+    bytes: Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl helm_vfs::ReadSource for CountedSource {
+    fn read_chunk(&mut self, buf: &mut [u8]) -> helm_vfs::Result<usize> {
+        let count = self.reader.read(buf)?;
+        self.bytes
+            .fetch_add(count as u64, std::sync::atomic::Ordering::Relaxed);
+        Ok(count)
+    }
+}
+
+impl VfsProvider for CountedReads {
+    fn capabilities(&self) -> helm_vfs::Capabilities {
+        self.vfs.capabilities()
+    }
+
+    fn metadata(&self, path: &helm_vfs::VPath) -> helm_vfs::Result<helm_vfs::Metadata> {
+        self.vfs.metadata(path)
+    }
+
+    fn read(&self, path: &helm_vfs::VPath) -> helm_vfs::Result<helm_vfs::ReadHandle> {
+        Ok(helm_vfs::ReadHandle::new(Box::new(CountedSource {
+            reader: self.vfs.read(path)?,
+            bytes: self.bytes.clone(),
+        })))
+    }
+
+    fn write(
+        &self,
+        path: &helm_vfs::VPath,
+        opts: helm_vfs::WriteOptions,
+    ) -> helm_vfs::Result<helm_vfs::WriteHandle> {
+        self.vfs.write(path, opts)
+    }
+}
+
+struct StationaryClock {
+    now: Instant,
+    waits: std::sync::mpsc::Sender<()>,
+}
+
+impl Clock for StationaryClock {
+    fn now(&self) -> Instant {
+        self.now
+    }
+
+    fn wait_for_transfer(&self, _deadline: Instant, wait: &mut dyn FnMut(Duration)) {
+        let _ = self.waits.send(());
+        wait(Duration::from_secs(30));
+    }
+}
+
+#[test]
+fn review_34_parallel_provider_reads_stay_within_the_shared_grant() {
+    let targets = ["/dst/first", "/dst/second", "/dst/third"];
+    let (vfs, _, _) = fixture(CHUNK);
+    let bytes = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let (waits, waiting) = std::sync::mpsc::channel();
+    let engine = Engine::new(
+        Arc::new(CountedReads {
+            vfs: vfs.clone(),
+            bytes: bytes.clone(),
+        }),
+        |_| {},
+    )
+    .with_max_concurrent(targets.len())
+    .with_clock(Arc::new(StationaryClock {
+        now: Instant::now(),
+        waits,
+    }));
+    engine.set_global_speed_limit(Some(CHUNK)).unwrap();
+    let jobs = targets.map(|target| {
+        let mut job = spec(target, None);
+        job.transfer_options.verify = true;
+        engine.submit(job).unwrap()
+    });
+    let all_waiting = jobs
+        .iter()
+        .all(|_| waiting.recv_timeout(Duration::from_secs(5)).is_ok());
+    let read = bytes.load(std::sync::atomic::Ordering::Relaxed) + vfs.staged_readback_bytes();
+    engine.set_global_speed_limit(None).unwrap();
+    for job in jobs {
+        assert_eq!(engine.wait(job), Some(JobState::Completed));
+    }
+    assert!(all_waiting);
+    assert_eq!(read, CHUNK);
+}

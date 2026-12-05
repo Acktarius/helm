@@ -395,7 +395,10 @@ impl Tree {
             NodeKind::Dir => Err(VfsError::IsADirectory {
                 path: path.display(),
             }),
-            NodeKind::File(body) => Ok(ReadHandle::new(Box::new(FakeReadSource::new(body)))),
+            NodeKind::File(body) => Ok(ReadHandle::new(Box::new(FakeReadSource::new(
+                body,
+                self.proof_for_node(path.segments(), node),
+            )))),
             NodeKind::Symlink(_) => Err(VfsError::LinkRefused {
                 path: path.display(),
             }),
@@ -603,6 +606,12 @@ impl Tree {
         Ok(())
     }
 
+    pub(crate) fn staged_bytes_remaining(&self, id: StageId, offset: usize) -> Option<u64> {
+        self.staged
+            .get(&id)
+            .map(|stage| stage.bytes.len().saturating_sub(offset) as u64)
+    }
+
     pub(crate) fn read_staged(
         &mut self,
         id: StageId,
@@ -714,6 +723,11 @@ impl Tree {
         }
         let key = path.segments().to_vec();
         let node = self.require(&key, path)?;
+        if mode == DeleteMode::EmptyDirectory && !node.is_dir() {
+            return Err(VfsError::NotADirectory {
+                path: path.display(),
+            });
+        }
         if node.is_dir()
             && self
                 .nodes

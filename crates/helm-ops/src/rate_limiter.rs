@@ -1,5 +1,6 @@
 //! Transfer byte budgets, shared by a job's workers and by the whole engine.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -15,6 +16,7 @@ pub(crate) struct RateLimiter {
     // Byte-nanoseconds preserve fractional refill across chunk boundaries.
     tokens: i128,
     last: Instant,
+    generation: u64,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -27,11 +29,13 @@ impl RateLimiter {
     fn new(rate: u64, now: Instant) -> Self {
         let burst =
             (i128::from(rate) * 250_000_000).max(crate::runner::CHUNK as i128 * NANOS_PER_SECOND);
+        static NEXT_GENERATION: AtomicU64 = AtomicU64::new(0);
         Self {
             rate,
             burst,
             tokens: burst,
             last: now,
+            generation: NEXT_GENERATION.fetch_add(1, Ordering::Relaxed),
         }
     }
 
@@ -77,6 +81,7 @@ impl RateLimiter {
         if let Some(old) = bucket {
             old.refill(now);
             next.tokens = next.burst.min(old.tokens);
+            next.generation = old.generation;
         }
         *bucket = Some(next);
     }
@@ -130,17 +135,37 @@ impl TransferRate {
         self.changed.notify_all();
     }
 
-    pub(crate) fn acquire(&self, control: &Control, bytes: u64) -> bool {
+    pub(crate) fn reserve(&self, control: &Control, bytes: u64) -> Option<[Option<u64>; 2]> {
         self.wait(control, bytes, 0)
+    }
+
+    pub(crate) fn refund(&self, permits: [Option<u64>; 2], unused: u64) {
+        if unused == 0 {
+            return;
+        }
+        let mut job = lock(&self.job);
+        let mut global = lock(&self.global);
+        let now = self.clock.now();
+        for (bucket, permit) in [job.bucket.as_mut(), global.as_mut()]
+            .into_iter()
+            .zip(permits)
+        {
+            if let Some(bucket) = bucket.filter(|bucket| Some(bucket.generation) == permit) {
+                bucket.refill(now);
+                bucket.tokens =
+                    (bucket.tokens + i128::from(unused) * NANOS_PER_SECOND).min(bucket.burst);
+            }
+        }
+        self.notify(&mut job);
     }
 
     /// The provider has already copied this segment. Charge it immediately
     /// and clear the debt before returning control for the next segment.
     pub(crate) fn account_segment(&self, control: &Control, bytes: u64) -> bool {
-        self.wait(control, 0, bytes)
+        self.wait(control, 0, bytes).is_some()
     }
 
-    fn wait(&self, control: &Control, bytes: u64, mut segment: u64) -> bool {
+    fn wait(&self, control: &Control, bytes: u64, mut segment: u64) -> Option<[Option<u64>; 2]> {
         loop {
             let mut job = lock(&self.job);
             let mut global = lock(&self.global);
@@ -153,7 +178,7 @@ impl TransferRate {
                 segment = 0;
             }
             if control.interrupted() {
-                return false;
+                return None;
             }
             // Commit both grants together. A worker can wait for one budget
             // without claiming tokens from the other.
@@ -169,7 +194,10 @@ impl TransferRate {
             let Some(deadline) = deadline else {
                 job.bucket = next_job;
                 *global = next_global;
-                return true;
+                return Some([
+                    next_job.map(|bucket| bucket.generation),
+                    next_global.map(|bucket| bucket.generation),
+                ]);
             };
             drop(global);
             let revision = job.revision;
