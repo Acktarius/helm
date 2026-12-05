@@ -168,12 +168,14 @@ requests Linux verification; report missing Linux evidence otherwise.
 - Run one Cargo build/test/lint command at a time per checkout, including across
   agents. A build-directory lock wait is a reason to inspect the existing command,
   not to start another retry or create another target directory.
-- Builds carry no debug symbols, for every agent and terminal alike: the repo sets
-  `[profile.dev] debug = false` in `Cargo.toml` and, on Windows, `/DEBUG:NONE` in
-  `.cargo/config.toml` (the MSVC linker writes a PDB otherwise). Nothing to set per
-  tool. Do not override them with `RUSTFLAGS`, `CARGO_PROFILE_*` or a different
-  `debug` level unless the user asks for a debugging session: any change rebuilds
-  everything and multiplies disk use.
+- Builds carry no debug symbols and use Rust's bundled LLVM linker (`rust-lld`) on
+  Windows, for every agent and terminal alike: the repo sets
+  `[profile.dev] debug = false` in `Cargo.toml` and, on Windows, `linker = "rust-lld"`
+  with `-C linker-flavor=lld-link` and `/DEBUG:NONE` in `.cargo/config.toml` (the MSVC
+  linker writes a PDB otherwise and links much more slowly). Nothing to set per tool. Do
+  not override them with `RUSTFLAGS`, `CARGO_PROFILE_*` or a different `debug` level
+  unless the user asks for a debugging session: any change rebuilds everything and
+  multiplies disk use.
 - Put build output on `S:` when the system drive is short of space
   (`CARGO_TARGET_DIR=S:/cargo-tgt/<slug>`), and delete that directory when the task ends
   (see § After a Forge task).

@@ -47,6 +47,7 @@ fn reports_walk_source_in_human_find_output() {
 #[test]
 fn reports_index_source_freshness_stale_entries_and_limit() {
     let source = helm_api::FindRootStatus {
+        git_ignore: None,
         state: helm_api::FindRootState::Partial,
         source: helm_api::FindSource::Index {
             backend: helm_api::FindIndexBackend::Plocate,

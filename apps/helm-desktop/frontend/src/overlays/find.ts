@@ -166,6 +166,7 @@ export interface FindFormState {
   maxDepth: string;
   /** Search inside supported archives (zip, tar, tar.gz, 7z, and rar when enabled). */
   searchArchives: boolean;
+  skipGitIgnored: boolean;
   /** Raw max nested archive depth (`1..=8`); empty means core default (`2`). */
   maxArchiveDepth: string;
   /**
@@ -228,6 +229,7 @@ export type FindField =
   | "root"
   | "maxDepth"
   | "maxArchiveDepth"
+  | "skipGitIgnored"
   | "scope"
   | "fileType"
   | "sizeMin"
@@ -481,6 +483,7 @@ export interface FindController {
    * close) is dropped: it can never replace the current hit's context.
    */
   showPreview: (hit: number) => Promise<void>;
+  openHit: (id: "view.open" | "file.edit", hit: FindResultHit) => Promise<unknown>;
   /** Close the text context; a read still in flight is ignored when it lands. */
   hidePreview: () => void;
   /**
@@ -606,6 +609,7 @@ export function defaultFindForm(root = ""): FindFormState {
     modified: "",
     maxDepth: "",
     searchArchives: false,
+    skipGitIgnored: false,
     maxArchiveDepth: "",
     nameMode: "text",
     nameTarget: "name",
@@ -1029,6 +1033,7 @@ export function advancedSummary(form: FindFormState): string[] {
         : "Search archives",
     );
   }
+  if (form.skipGitIgnored) out.push("Skip Git-ignored entries");
   const files = splitPatterns(form.excludeFiles);
   if (files.length > 0) out.push(`Skip files: ${files.join("; ")}`);
   const folders = splitPatterns(form.excludeFolders);
@@ -1091,6 +1096,7 @@ export function submittedSummary(query: FindQueryInfo): string[] {
       out.push(`Archive depth ${query.max_archive_depth}`);
     }
   }
+  if (query.skip_git_ignored) out.push("Skip Git-ignored entries");
   if ((query.exclude_files ?? []).length > 0) out.push(`Skip files: ${query.exclude_files!.join("; ")}`);
   if ((query.exclude_folders ?? []).length > 0) {
     out.push(`Skip folders: ${query.exclude_folders!.join("; ")}`);
@@ -1307,6 +1313,7 @@ export function buildFindStartArgs(
   if (form.searchArchives) {
     args.search_archives = true;
   }
+  if (form.skipGitIgnored) args.skip_git_ignored = true;
   const archiveDepthText = form.maxArchiveDepth.trim();
   if (archiveDepthText !== "") {
     args.max_archive_depth = Number(archiveDepthText);
@@ -1507,7 +1514,11 @@ export function coverageReasons(coverage: FindCoverage, query: FindQueryInfo | n
     if (count > 0) out.push(`${count} ${count === 1 ? one : many}`);
   }
   const locations = query == null ? [] : submittedLocations(query);
-  const failed = (coverage.roots ?? []).flatMap((root, index) => (root.state === "failed" ? [index] : []));
+  const roots = coverage.roots ?? [];
+  const unavailable = roots.flatMap((root, index) => root.git_ignore === "unavailable"
+    ? [locations[index]?.label ?? `Folder ${index + 1}`] : []);
+  if (unavailable.length > 0) out.push(`Git ignore rules unavailable (${unavailable.join(", ")})`);
+  const failed = roots.flatMap((root, index) => (root.state === "failed" ? [index] : []));
   if (failed.length > 0) {
     const names = failed.flatMap((index) => {
       const location = locations[index];
@@ -1517,6 +1528,27 @@ export function coverageReasons(coverage: FindCoverage, query: FindQueryInfo | n
     out.push(`${failed.length} search folder${failed.length === 1 ? "" : "s"} failed${named}`);
   }
   return out;
+}
+
+export function gitIgnoreCoverageNotes(coverage: FindCoverage, query: FindQueryInfo | null): string[] {
+  const notes: string[] = [];
+  const skipped = coverage.skipped_git_ignored ?? 0;
+  if (skipped > 0) notes.push(`${skipped} Git-ignored ${skipped === 1 ? "entry" : "entries"} skipped`);
+  const locations = query == null ? [] : submittedLocations(query);
+  for (const [index, root] of (coverage.roots ?? []).entries()) {
+    const reason = {
+      applied: null,
+      outside_worktree: "outside a Git worktree",
+      non_local: "non-local folder",
+      unavailable: null,
+    }[root.git_ignore ?? "applied"];
+    if (reason != null) notes.push(`${locations[index]?.label ?? `Folder ${index + 1}`}: ${reason}`);
+  }
+  return notes;
+}
+
+export function matchPosition(line?: number | null, column?: number | null): string | null {
+  return line == null ? null : column == null ? String(line) : `${line}:${column}`;
 }
 
 /** How one skipped entry's reason reads in the details list. */
@@ -1531,6 +1563,7 @@ export const SKIP_REASON_LABEL: Record<FindSkipReason, string> = {
   archive_encrypted: "encrypted archive",
   archive_corrupt: "corrupt archive",
   archive_truncated: "archive exceeded limit",
+  git_ignore_unavailable: "Git ignore rules unavailable",
 };
 
 /**
@@ -1580,6 +1613,7 @@ export function argsFromQuery(query: FindQueryInfo): Record<string, unknown> | n
   if ((query.extension_groups ?? []).length > 0) args.extension_groups = [...query.extension_groups!];
   if (query.max_depth != null) args.max_depth = query.max_depth;
   if (query.search_archives) args.search_archives = true;
+  if (query.skip_git_ignored) args.skip_git_ignored = true;
   if (query.max_archive_depth != null && (query.search_archives || query.max_archive_depth !== FIND_ARCHIVE_DEPTH_DEFAULT)) {
     args.max_archive_depth = query.max_archive_depth;
   }
@@ -1655,6 +1689,7 @@ function formOfCriteria(
   }
   form.maxDepth = criteria.max_depth != null ? String(criteria.max_depth) : "";
   form.searchArchives = criteria.search_archives === true;
+  form.skipGitIgnored = criteria.skip_git_ignored === true;
   form.maxArchiveDepth =
     criteria.max_archive_depth != null && criteria.max_archive_depth !== FIND_ARCHIVE_DEPTH_DEFAULT
       ? String(criteria.max_archive_depth)
@@ -2079,6 +2114,8 @@ export function refusedFindField(err: unknown): FindField | null {
       return "maxDepth";
     case "max_archive_depth":
       return "maxArchiveDepth";
+    case "skip_git_ignored":
+      return "skipGitIgnored";
     case "scope":
       return "scope";
     case "root":
@@ -3441,6 +3478,9 @@ export function createFindController(deps: {
 
   return {
     rootPathPreview: (text) => rootPreviews.get(text) ?? null,
+    openHit: async (id, hit) => deps.dispatch({
+      Execute: { id, args: { find_session: requireSession(), find_hit: hit.hit } },
+    }),
     showRootTarget,
     cancelRootTarget,
     saved: () => ({ ...savedState, entries: [...savedState.entries], recent: [...savedState.recent] }),

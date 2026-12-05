@@ -3,6 +3,257 @@ source: crates/helm-api/src/managed.rs
 expression: "serde_json::to_string_pretty(&json).unwrap()"
 ---
 {
+  "applyCommandSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "properties": {
+      "plan": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "plan"
+    ],
+    "title": "ManagedApplyCommand",
+    "type": "object"
+  },
+  "applyReportSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "ManagedAppliedFolder": {
+        "oneOf": [
+          {
+            "properties": {
+              "bytes": {
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "destination": {
+                "type": "string"
+              },
+              "job": {
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "receipt": {
+                "type": "string"
+              },
+              "status": {
+                "enum": [
+                  "quarantined"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "bytes",
+              "destination",
+              "job",
+              "receipt",
+              "status"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "reasons": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "status": {
+                "enum": [
+                  "skipped"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "reasons",
+              "status"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "destination": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "job": {
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "pendingReceipt": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "reason": {
+                "type": "string"
+              },
+              "receipt": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "staging": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "status": {
+                "enum": [
+                  "failed"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "reason",
+              "status"
+            ],
+            "type": "object"
+          }
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "ManagedRecoveryEntry": {
+        "properties": {
+          "destination": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "location": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "original": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "receipt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "root": {
+            "type": "string"
+          },
+          "staging": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "$ref": "#/definitions/ManagedRecoveryStatus"
+          }
+        },
+        "required": [
+          "root",
+          "status"
+        ],
+        "type": "object"
+      },
+      "ManagedRecoveryStatus": {
+        "enum": [
+          "pending",
+          "returned",
+          "quarantined",
+          "needs-attention"
+        ],
+        "type": "string"
+      }
+    },
+    "properties": {
+      "folders": {
+        "items": {
+          "$ref": "#/definitions/ManagedAppliedFolder"
+        },
+        "type": "array"
+      },
+      "freedBytes": {
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "notAttempted": {
+        "default": 0,
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "planId": {
+        "type": "string"
+      },
+      "quarantinedBytes": {
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "queue": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "recovery": {
+        "items": {
+          "$ref": "#/definitions/ManagedRecoveryEntry"
+        },
+        "type": "array"
+      },
+      "stopReason": {
+        "description": "Why the command stopped before attempting the rest of the selected folders.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "folders",
+      "freedBytes",
+      "planId",
+      "quarantinedBytes"
+    ],
+    "title": "ManagedApplyReport",
+    "type": "object"
+  },
   "command": {
     "action": "new",
     "kind": "scratch",
@@ -368,6 +619,7 @@ expression: "serde_json::to_string_pretty(&json).unwrap()"
         "verdict": "quarantine"
       }
     ],
+    "integrity": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
     "platform": "linux",
     "schema": "helm.plan/v1"
   },
@@ -548,6 +800,13 @@ expression: "serde_json::to_string_pretty(&json).unwrap()"
         },
         "type": "array"
       },
+      "integrity": {
+        "description": "Digest of the plan contents. Older read-only plans lack this field.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "platform": {
         "type": "string"
       },
@@ -630,6 +889,206 @@ expression: "serde_json::to_string_pretty(&json).unwrap()"
     "title": "ManagedProfileInfo",
     "type": "object"
   },
+  "purgeCommandSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "definitions": {
+      "ManagedPurgeMode": {
+        "enum": [
+          "preview",
+          "delete",
+          "trash"
+        ],
+        "type": "string"
+      }
+    },
+    "properties": {
+      "mode": {
+        "$ref": "#/definitions/ManagedPurgeMode"
+      },
+      "root": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "mode"
+    ],
+    "title": "ManagedPurgeCommand",
+    "type": "object"
+  },
+  "purgeReportSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "ManagedPurgeFolder": {
+        "properties": {
+          "bytes": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "folder": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "receipt": {
+            "type": "string"
+          },
+          "recovery": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "$ref": "#/definitions/ManagedPurgeStatus"
+          }
+        },
+        "required": [
+          "bytes",
+          "receipt",
+          "status"
+        ],
+        "type": "object"
+      },
+      "ManagedPurgeMode": {
+        "enum": [
+          "preview",
+          "delete",
+          "trash"
+        ],
+        "type": "string"
+      },
+      "ManagedPurgeStatus": {
+        "enum": [
+          "eligible",
+          "skipped",
+          "deleted",
+          "trashed",
+          "failed"
+        ],
+        "type": "string"
+      },
+      "ManagedRecoveryEntry": {
+        "properties": {
+          "destination": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "location": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "original": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "receipt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "root": {
+            "type": "string"
+          },
+          "staging": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "$ref": "#/definitions/ManagedRecoveryStatus"
+          }
+        },
+        "required": [
+          "root",
+          "status"
+        ],
+        "type": "object"
+      },
+      "ManagedRecoveryStatus": {
+        "enum": [
+          "pending",
+          "returned",
+          "quarantined",
+          "needs-attention"
+        ],
+        "type": "string"
+      }
+    },
+    "properties": {
+      "eligibleBytes": {
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "folders": {
+        "items": {
+          "$ref": "#/definitions/ManagedPurgeFolder"
+        },
+        "type": "array"
+      },
+      "freedBytes": {
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "issues": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "mode": {
+        "$ref": "#/definitions/ManagedPurgeMode"
+      },
+      "recovery": {
+        "items": {
+          "$ref": "#/definitions/ManagedRecoveryEntry"
+        },
+        "type": "array"
+      },
+      "trashedBytes": {
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "eligibleBytes",
+      "folders",
+      "freedBytes",
+      "issues",
+      "mode",
+      "trashedBytes"
+    ],
+    "title": "ManagedPurgeReport",
+    "type": "object"
+  },
   "query": {
     "root": "scratch"
   },
@@ -644,6 +1103,84 @@ expression: "serde_json::to_string_pretty(&json).unwrap()"
       }
     },
     "title": "ManagedReportQuery",
+    "type": "object"
+  },
+  "recoveryReportSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "ManagedRecoveryEntry": {
+        "properties": {
+          "destination": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "location": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "original": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "receipt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "root": {
+            "type": "string"
+          },
+          "staging": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "$ref": "#/definitions/ManagedRecoveryStatus"
+          }
+        },
+        "required": [
+          "root",
+          "status"
+        ],
+        "type": "object"
+      },
+      "ManagedRecoveryStatus": {
+        "enum": [
+          "pending",
+          "returned",
+          "quarantined",
+          "needs-attention"
+        ],
+        "type": "string"
+      }
+    },
+    "properties": {
+      "entries": {
+        "items": {
+          "$ref": "#/definitions/ManagedRecoveryEntry"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "entries"
+    ],
+    "title": "ManagedRecoveryReport",
     "type": "object"
   },
   "report": {
@@ -785,6 +1322,66 @@ expression: "serde_json::to_string_pretty(&json).unwrap()"
         ],
         "type": "string"
       },
+      "ManagedRecoveryEntry": {
+        "properties": {
+          "destination": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "location": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "original": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "receipt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "root": {
+            "type": "string"
+          },
+          "staging": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "$ref": "#/definitions/ManagedRecoveryStatus"
+          }
+        },
+        "required": [
+          "root",
+          "status"
+        ],
+        "type": "object"
+      },
+      "ManagedRecoveryStatus": {
+        "enum": [
+          "pending",
+          "returned",
+          "quarantined",
+          "needs-attention"
+        ],
+        "type": "string"
+      },
       "ManagedRootMode": {
         "enum": [
           "observe",
@@ -871,6 +1468,12 @@ expression: "serde_json::to_string_pretty(&json).unwrap()"
       }
     },
     "properties": {
+      "recovery": {
+        "items": {
+          "$ref": "#/definitions/ManagedRecoveryEntry"
+        },
+        "type": "array"
+      },
       "roots": {
         "items": {
           "$ref": "#/definitions/ManagedRootReport"
@@ -882,6 +1485,113 @@ expression: "serde_json::to_string_pretty(&json).unwrap()"
       "roots"
     ],
     "title": "ManagedReport",
+    "type": "object"
+  },
+  "restoreCommandSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "properties": {
+      "receipt": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "receipt"
+    ],
+    "title": "ManagedRestoreCommand",
+    "type": "object"
+  },
+  "restoreReportSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "ManagedRecoveryEntry": {
+        "properties": {
+          "destination": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "location": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "original": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "receipt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "root": {
+            "type": "string"
+          },
+          "staging": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "$ref": "#/definitions/ManagedRecoveryStatus"
+          }
+        },
+        "required": [
+          "root",
+          "status"
+        ],
+        "type": "object"
+      },
+      "ManagedRecoveryStatus": {
+        "enum": [
+          "pending",
+          "returned",
+          "quarantined",
+          "needs-attention"
+        ],
+        "type": "string"
+      }
+    },
+    "properties": {
+      "receiptRemaining": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "recovery": {
+        "items": {
+          "$ref": "#/definitions/ManagedRecoveryEntry"
+        },
+        "type": "array"
+      },
+      "restored": {
+        "type": "string"
+      },
+      "warning": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "restored"
+    ],
+    "title": "ManagedRestoreReport",
     "type": "object"
   },
   "sessionCloseCommand": {

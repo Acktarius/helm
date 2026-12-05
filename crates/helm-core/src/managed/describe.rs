@@ -94,6 +94,14 @@ pub fn settings() -> Vec<SettingDescription> {
             None,
         ),
         (
+            "root.<id>.quarantine_days",
+            "Days to keep quarantined folders",
+            "Sets how long a folder must stay in quarantine before it can be purged.",
+            "Whole days including zero, or unset",
+            "Unset (purge disabled)",
+            Some("Zero lets you purge a folder as soon as it enters quarantine."),
+        ),
+        (
             "kind.id",
             "Folder type name",
             "Names a type of folder with its own keep period.",

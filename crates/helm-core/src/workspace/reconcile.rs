@@ -2020,6 +2020,8 @@ mod tests {
                 pending_cut: false,
                 dir_size_computed: false,
                 is_parent: false,
+                match_line: None,
+                match_column: None,
                 entry_token: None,
             },
             stamp: 1,

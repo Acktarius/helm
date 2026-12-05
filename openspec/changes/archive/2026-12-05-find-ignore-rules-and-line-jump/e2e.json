@@ -1,0 +1,12 @@
+{
+  "change": "find-ignore-rules-and-line-jump",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "End-to-end helm-cli product loop: temp Git repo with target/, *.log, !keep.log, and tracked matching file; helm-cli find with and without --skip-ignored verifies hit sets, coverage counts, target/ pruning, first-match line/column, viewer landing on that line, and line-aware editor argv launch",
+      "cmd": "cargo test -p helm-cli --test integration find_ignore_rules_and_line_jump:: --jobs 2 -- --test-threads=2",
+      "expect": "find_skip_ignored_and_line_jump_product_loop \\.\\.\\. ok",
+      "timeoutMs": 600000
+    }
+  ]
+}

@@ -1,4 +1,4 @@
-# 0170. Context menus target a row without changing marks
+# 0172. Context menus target a row without changing marks
 
 - **Status**: Accepted
 - **Date**: 2026-12-05

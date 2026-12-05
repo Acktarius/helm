@@ -690,6 +690,12 @@ fn parse_find_age(text: &str) -> Result<CliFindAge, String> {
 /// one-shot flag: use workspace `exec find.start` with `scope`.
 #[derive(Debug, Clone, Default, Args)]
 pub struct CliFindCriteria {
+    /// Skip entries ignored by Git in local worktrees.
+    #[arg(long)]
+    pub skip_ignored: bool,
+    /// Use this settings TOML file for Find.
+    #[arg(long, env = "HELM_SETTINGS_FILE", value_name = "PATH")]
+    pub settings_file: Option<PathBuf>,
     /// How `--name` parts match.
     #[arg(long, value_enum)]
     pub name_mode: Option<CliFindNameMode>,
@@ -758,6 +764,9 @@ impl CliFindCriteria {
     /// Put every given criterion on the `find.start` wire.
     fn apply(&self, args: &mut serde_json::Value) -> Result<(), CliError> {
         use serde_json::{json, Value};
+        if self.skip_ignored {
+            args["skip_git_ignored"] = json!(true);
+        }
         if let Some(mode) = self.name_mode {
             args["name_mode"] = json!(match mode {
                 CliFindNameMode::Text => "text",
@@ -4319,7 +4328,20 @@ fn run_find_with_output(
     let Some(first) = roots.first() else {
         return Err(CliError::Msg("find needs a --root".into()));
     };
-    let settings = settings_store_from_flag(None).ok();
+    let settings = match &criteria.settings_file {
+        Some(path) => {
+            if let Err(error) = std::fs::metadata(path) {
+                return Err(CliError::Msg(format!(
+                    "settings file {}: {error}",
+                    path.display()
+                )));
+            }
+            let store = settings_store_from_flag(Some(path.clone()))?;
+            store.load().map_err(helm_core::CoreError::from)?;
+            Some(store)
+        }
+        None => settings_store_from_flag(None).ok(),
+    };
     let (mut ws, ctx, _tab_id) = open_workspace_at_with_settings(first, settings.as_ref())?;
     output.configure_workspace(&mut ws)?;
     let mut args = serde_json::json!({ "name": name });
@@ -4417,7 +4439,7 @@ fn run_find_with_output(
         // page of skipped entries with their reasons.
         QueryResult::Find(find) => Ok(format!(
             "{}total: {}\nscanned: {}\noutcome: {}\n{}{}{}{}{}",
-            format_window(&find.window),
+            format_find_window(&find.window),
             find.window.total,
             find.scanned,
             find_outcome_name(find.outcome),
@@ -8779,7 +8801,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
          ui.fn_bar_hidden={} ui.command_dock={} ui.density={} ui.icon_size={} ui.cursor_style={} \
          ui.selection_style={} ui.selection_opacity={} ui.column_widths={} \
          keymap.preset={} keymap.quick_search={} tools.editor={:?} tools.shell={:?} tools.terminal={:?} \
-         tools.open_created_file_in_editor={} \
+         tools.open_created_file_in_editor={} tools.editor_line_args={} \
          viewer.default_mode={} viewer.wrap_f3={} viewer.wrap_quick_view={} \
          viewer.maximized_f3={} \
          panel.show_hidden={} panel.sort_key={} \
@@ -8812,6 +8834,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
         snapshot.tools.shell.as_deref().unwrap_or(""),
         snapshot.tools.terminal.as_deref().unwrap_or(""),
         snapshot.tools.open_created_file_in_editor,
+        serde_json::json!(snapshot.tools.editor_line_args),
         viewer_default_mode_str(snapshot.viewer.default_mode),
         snapshot.viewer.wrap_f3,
         snapshot.viewer.wrap_quick_view,
@@ -8868,7 +8891,7 @@ fn svn_enabled(ws: &mut Workspace, ctx: &DispatchContext) -> Result<bool, CliErr
 const SETTINGS_FIELD_NAMES: &str =
     "ui.theme, ui.first_run_seen, ui.pane_split_percent, ui.fn_bar_hidden, ui.command_dock, ui.density, \
      ui.icon_size, ui.cursor_style, ui.selection_style, ui.selection_opacity, ui.column_widths, \
-     keymap.preset, keymap.quick_search, tools.editor, tools.shell, tools.terminal, tools.editor_rules, tools.open_created_file_in_editor, viewer.default_mode, viewer.wrap_f3, viewer.wrap_quick_view, \
+     keymap.preset, keymap.quick_search, tools.editor, tools.shell, tools.terminal, tools.editor_rules, tools.editor_line_args, tools.open_created_file_in_editor, viewer.default_mode, viewer.wrap_f3, viewer.wrap_quick_view, \
      viewer.maximized_f3, \
      panel.show_hidden, panel.sort_key, panel.sort_direction, safety.confirm_permanent_delete, safety.confirm_trash, \
      find.record_recent_searches, find.use_system_index, favorites.record_health, navigation.record_recent_folders, \
@@ -9006,6 +9029,7 @@ fn settings_update_command(field: &str, value: &str) -> Result<Command, CliError
     let mut quick_search = None;
     let mut editor = None;
     let mut editor_rules = None;
+    let mut editor_line_args = None;
     let mut open_created_file_in_editor = None;
     let mut default_mode = None;
     let mut wrap_f3 = None;
@@ -9090,6 +9114,18 @@ fn settings_update_command(field: &str, value: &str) -> Result<Command, CliError
         "tools.shell" => shell = Some(value.to_owned()),
         "tools.terminal" => terminal = Some(value.to_owned()),
         "tools.editor" => editor = Some(value.to_owned()),
+        "tools.editor_line_args" => {
+            let args = if value == "unset" {
+                None
+            } else {
+                serde_json::from_str::<Option<Vec<String>>>(value).map_err(|err| {
+                    CliError::Msg(format!(
+                        "{field} expects a JSON array of strings or null to clear it ({err})"
+                    ))
+                })?
+            };
+            editor_line_args = Some(args);
+        }
         "tools.editor_rules" => {
             let parsed: Vec<helm_api::EditorRuleSnapshot> =
                 serde_json::from_str(value).map_err(|err| {
@@ -9148,10 +9184,13 @@ fn settings_update_command(field: &str, value: &str) -> Result<Command, CliError
         pane_split_percent,
         column_widths,
         fn_bar_hidden,
-        dock: Box::new(helm_api::CmdlineSettingsUpdate {
-            command_dock,
-            shell,
-            terminal,
+        dock: Box::new(helm_api::SettingsUpdateExtras {
+            cmdline: helm_api::CmdlineSettingsUpdate {
+                command_dock,
+                shell,
+                terminal,
+            },
+            editor_line_args,
         }),
         preset,
         editor,
@@ -10375,6 +10414,8 @@ fn newest_file_bench_rows(entries: usize) -> (Vec<helm_api::Row>, Option<String>
                 pending_cut: false,
                 dir_size_computed: false,
                 is_parent: false,
+                match_line: None,
+                match_column: None,
                 entry_token: None,
             }
         })
@@ -10545,6 +10586,23 @@ fn find_outcome_name(outcome: helm_api::FindOutcome) -> &'static str {
         helm_api::FindOutcome::CompleteFromIndex => "complete_from_index",
         helm_api::FindOutcome::Failed => "failed",
     }
+}
+
+fn format_find_window(window: &WindowResult) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::new();
+    for row in window.rows.iter().filter(|row| !row.is_parent) {
+        out.push_str(&row.name);
+        if let Some(line) = row.match_line {
+            let _ = write!(out, "\t{line}");
+            if let Some(column) = row.match_column {
+                let _ = write!(out, ":{column}");
+            }
+        }
+        out.push('\n');
+    }
+    out
 }
 
 fn format_window(window: &WindowResult) -> String {
@@ -15916,6 +15974,8 @@ mod tests {
             pending_cut: false,
             dir_size_computed: false,
             is_parent,
+            match_line: None,
+            match_column: None,
             entry_token: None,
         }
     }
@@ -16032,5 +16092,7 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod find_ignore_cli_tests;
 #[cfg(test)]
 mod find_index_cli_tests;

@@ -771,6 +771,11 @@ impl VfsProvider for MountedProvider {
         provider.capture_relocation_identity(&relative)
     }
 
+    fn inspect_relocation_identity(&self, path: &VPath, recorded: &str) -> Result<String> {
+        let (provider, relative) = self.route(path)?;
+        provider.inspect_relocation_identity(&relative, recorded)
+    }
+
     fn mutation_proof_matches(
         &self,
         path: &VPath,
@@ -902,6 +907,27 @@ impl VfsProvider for MountedProvider {
             identity,
             guard_tag,
         )
+    }
+
+    fn capture_directory_relocation_identity(&self, path: &VPath) -> Result<String> {
+        let (provider, relative) = self.route(path)?;
+        provider.capture_directory_relocation_identity(&relative)
+    }
+
+    fn relocate_checked_directory(
+        &self,
+        from: &VPath,
+        to: &VPath,
+        identity: &str,
+        parent: &helm_platform::folder_identity::FolderIdentity,
+        guard_tag: &crate::provider::UndoBackupTag,
+    ) -> Result<crate::provider::GuardedRelocationOutcome> {
+        let (source, from) = self.route(from)?;
+        let (destination, to) = self.route(to)?;
+        if !Arc::ptr_eq(&source, &destination) {
+            return crate::provider::unsupported("relocate_checked_directory");
+        }
+        source.relocate_checked_directory(&from, &to, identity, parent, guard_tag)
     }
 
     fn supports_guarded_relocation(&self, from: &VPath, to: &VPath) -> bool {

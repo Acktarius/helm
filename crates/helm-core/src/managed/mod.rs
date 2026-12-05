@@ -9,6 +9,11 @@ mod plan_file_tests;
 #[cfg(test)]
 mod plan_tests;
 mod profiles;
+mod quarantine;
+mod quarantine_actions;
+mod quarantine_purge;
+mod quarantine_recovery;
+mod quarantine_store;
 mod report;
 mod sessions;
 #[cfg(test)]
@@ -20,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use chrono::{DateTime, Utc};
-use helm_api::{ManagedConfigEdit, ManagedReport, ManagedReportQuery};
+use helm_api::{ManagedConfigEdit, ManagedRecoveryEntry, ManagedReport, ManagedReportQuery};
 use helm_platform::folder_identity::{
     FolderIdentity, FolderIdentityPort, IdentityCancelToken, IdentityCapture, OsFolderIdentity,
 };
@@ -35,6 +40,7 @@ pub use actions::ActionResult;
 pub use config::{Config as EffectiveConfig, Documents as ConfigDocuments};
 pub use describe::{settings, SettingDescription};
 pub use helm_api::{ManagedPlan as CleanupPlan, ManagedPlannedFolder as PlannedFolder};
+pub use quarantine::ManagedApplyCheckpoint;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ManagedError {
@@ -60,6 +66,16 @@ pub enum ManagedError {
     PlanExpiry,
     #[error("Could not encode the cleanup plan. {0}")]
     PlanEncoding(#[source] serde_json::Error),
+    #[error("{}: {reason}. Prepare a new plan with helm-cli managed plan --out.", path.display())]
+    InvalidPlan { path: PathBuf, reason: String },
+    #[error("{0}")]
+    Quarantine(String),
+    #[error("{source}")]
+    AfterRecovery {
+        #[source]
+        source: Box<ManagedError>,
+        recovery: Vec<ManagedRecoveryEntry>,
+    },
 }
 
 impl ManagedError {
@@ -68,6 +84,17 @@ impl ManagedError {
             path: path.into(),
             operation,
             source,
+        }
+    }
+
+    fn after_recovery(self, recovery: Vec<ManagedRecoveryEntry>) -> Self {
+        if recovery.is_empty() {
+            self
+        } else {
+            Self::AfterRecovery {
+                source: Box::new(self),
+                recovery,
+            }
         }
     }
 }
@@ -147,7 +174,10 @@ impl ManagedStore {
                 )
             })
             .collect();
-        Ok(ManagedReport { roots })
+        let config_dir = plan_file::canonicalize(&self.dir).unwrap_or_else(|_| self.dir.clone());
+        let recovery =
+            quarantine_recovery::inspect_pending(&effective, &config_dir, query.root.as_deref());
+        Ok(ManagedReport { roots, recovery })
     }
 
     fn check_root(&self, config: &Config, id: Option<&str>) -> Result<(), ManagedError> {

@@ -57,6 +57,7 @@ Every store command accepts `--store PATH` (or `--settings-store`, `--keymap-sto
 | "Show hidden files" | `helm-cli settings set panel.show_hidden true` (new tabs; `Ctrl+H` toggles the current one) |
 | "Sort by newest first" | `settings set panel.sort_key mtime` and `settings set panel.sort_direction desc` |
 | "Open files in VS Code" | `helm-cli settings set tools.editor code` (one executable, no shell syntax) |
+| "Open Find hits at their match in VS Code" | `helm-cli settings set tools.editor_line_args '["--goto","{path}:{line}:{column}"]' --json --dry-run` |
 | "Make Ctrl+F do what it does in Total Commander" | `helm-cli keymap preset vanilla-tc` |
 | "Bind a key to a command" | `keymap preview <CHORD> <COMMAND>` to see what it displaces, confirm, then `keymap set` |
 | "Undo my key changes" | `helm-cli keymap reset` (all) or `keymap reset --chord <CHORD>` |
@@ -65,6 +66,14 @@ Every store command accepts `--store PATH` (or `--settings-store`, `--keymap-sto
 | "Show my Git changes" | `helm-cli settings set vcs.git true`, then the person opens **Git Changes** from the toolbar **Tools** menu (Version control). Refused with `Git is unavailable` when Git is not installed: say so and suggest installing Git and restarting Helm. Undo with `vcs.git false` |
 | "Dim ignored Git files" | `helm-cli settings set vcs.git_dim_ignored true`. If Helm says `Needs Git integration`, enable `vcs.git` first. The desktop control is **Settings → Version control → Dim ignored files**. Undo with `helm-cli settings set vcs.git_dim_ignored false` |
 | "Show my SVN changes" | `helm-cli settings set vcs.svn true`, then have the person open **Tools → Version control → SVN Changes**. If the command reports `SVN is unavailable`, install the SVN command-line client and restart Helm. Turn it off with `helm-cli settings set vcs.svn false` |
+
+The editor line setting passes each array item as one argument. Use `{path}`
+for the file, `{line}` for the one-based line and `{column}` for the one-based
+column, which defaults to 1. Helm appends the file path if no template includes
+`{path}`. Use a nonempty JSON array of nonempty strings with no control characters.
+The three placeholders above are the supported names. Drop `--dry-run` to save.
+Set the value to `null` to restore ordinary file opening. In TOML, omit the key
+to leave the setting unset.
 
 The full list of fields, values and defaults is in [running-helm.md](running-helm.md)
 § Settings fields.
@@ -109,12 +118,26 @@ planning checks. **Keep** (`keep`) means it should stay in place.
 **Report only** (`report-only`) means Helm lacks a valid folder note tied to
 that path. Review the reasons before suggesting any cleanup.
 
+Run `helm-cli managed purge --json` to preview quarantine cleanup. Confirm
+permanent deletion with `--yes` or send eligible folders to the system trash
+with `--trash`. The report counts logical regular-file bytes removed, so the
+volume's free-space change may differ for sparse files and hard links. Sending
+folders to trash reports zero bytes freed.
+
+Run `helm-cli managed recover --json` to reconcile an interrupted apply and
+show where the folder ended up. Recovery can run after the saved plan expires.
+`managed report --json` shows pending locations and keeps their receipts on
+disk. Apply, restore and confirmed purge also check for interrupted applies
+before changing folders. A purge run leaves any folder it just recovered in
+quarantine for you to review before a later purge.
+
 | The person says | Do |
 | --- | --- |
 | “Watch this location” | `managed config add-root ID --path PATH --mode observe` |
 | “Create scratch folders here” | Add the location with `--mode allocate`, or use `managed config set root.ID.mode allocate` |
 | “Leave the location available on my other machines” | `managed config set paths.ID unset` |
 | “Stop managing this location” | `managed config remove-root ID` |
+| “Keep quarantined folders for seven days” | `managed config set root.ID.quarantine_days 7 --dry-run --json` previews the change. Remove `--dry-run` to save it. Set the value to `unset` to disable purge or `0` to make quarantined folders eligible immediately. |
 | “Keep benchmark folders for three days” | `managed config add-kind bench --retain-days 3` |
 | “Reset the Scratch lifetime” | `managed config remove-kind scratch` removes its override |
 | “Keep this folder forever” | `managed pin PATH`, reversed with `managed unpin PATH` |

@@ -843,32 +843,51 @@ fn resolve_native(
     })
 }
 
+/// Capture the native folder identity using an already bound directory handle.
+pub fn capture_open_directory(
+    file: &std::fs::File,
+    cancel: &IdentityCancelToken,
+) -> Result<IdentityCapture, IdentityError> {
+    capture_with(cancel, |control| {
+        control.call(|| file.try_clone().map(Into::into))
+    })
+}
+
+fn capture_with(
+    cancel: &IdentityCancelToken,
+    open: impl FnOnce(&Control<'_>) -> Result<OwnedFd, Failure>,
+) -> Result<IdentityCapture, IdentityError> {
+    let control = Control {
+        cancel,
+        budget: None,
+    };
+    let result = (|| {
+        control.check()?;
+        let opened = open(&control)?;
+        let identity = identity_fd(&opened, &control)?;
+        control.check()?;
+        Ok(identity)
+    })();
+    match result {
+        Ok(identity) => Ok(IdentityCapture::Captured(identity)),
+        Err(Failure::Unsupported(reason)) => Ok(IdentityCapture::Unsupported(reason)),
+        Err(Failure::Io(ErrorKind::NotADirectory)) => Ok(IdentityCapture::Unsupported(
+            IdentityUnsupported::NotAFolder,
+        )),
+        Err(Failure::Io(kind)) => Err(IdentityError::Io(kind)),
+        Err(Failure::Stop(_)) => Err(IdentityError::Cancelled),
+    }
+}
+
 impl FolderIdentityPort for OsFolderIdentity {
     fn capture(
         &self,
         path: &Path,
         cancel: &IdentityCancelToken,
     ) -> Result<IdentityCapture, IdentityError> {
-        let control = Control {
-            cancel,
-            budget: None,
-        };
-        let result = (|| {
-            control.check()?;
-            let opened = open_absolute(path, &control)?;
-            let identity = identity_fd(&opened.fd, &control)?;
-            control.check()?;
-            Ok(identity)
-        })();
-        match result {
-            Ok(identity) => Ok(IdentityCapture::Captured(identity)),
-            Err(Failure::Unsupported(reason)) => Ok(IdentityCapture::Unsupported(reason)),
-            Err(Failure::Io(ErrorKind::NotADirectory)) => Ok(IdentityCapture::Unsupported(
-                IdentityUnsupported::NotAFolder,
-            )),
-            Err(Failure::Io(kind)) => Err(IdentityError::Io(kind)),
-            Err(Failure::Stop(_)) => Err(IdentityError::Cancelled),
-        }
+        capture_with(cancel, |control| {
+            open_absolute(path, control).map(|opened| opened.fd)
+        })
     }
 
     fn resolve(

@@ -21,3 +21,7 @@ A reviewed plan is only useful if Helm can carry it out without risking data: un
 - `helm-core`: apply executor on `operation-engine` and `operation-undo`; purge through `vfs-write` and `os-trash`.
 - `helm-api`: additive apply, restore and purge commands and job events (snapshot update).
 - `helm-cli`: `managed apply`, `restore`, `purge`.
+
+## Decision record
+
+[ADR-0170](../../../../docs/adr/0170-move-managed-folders-through-recoverable-quarantine.md) records the quarantine, recovery, and purge design.

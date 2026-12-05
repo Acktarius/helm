@@ -1,0 +1,12 @@
+{
+  "change": "managed-folder-quarantine",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "Plan, apply, restore and purge managed folders through helm-cli",
+      "cmd": "cargo test -p helm-cli --test integration managed_apply::plan_apply_restore_and_purge --jobs 2 -- --exact --test-threads=2",
+      "expect": "managed_apply::plan_apply_restore_and_purge \\.\\.\\. ok",
+      "timeoutMs": 600000
+    }
+  ]
+}

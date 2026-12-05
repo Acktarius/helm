@@ -4915,7 +4915,7 @@ expression: rendered
           ],
           "properties": {
             "UpdateSettings": {
-              "description": "Optional dock settings in the existing settings update command.",
+              "description": "Boxed fields of `UpdateSettings`, flattened into the command on the wire.",
               "type": "object",
               "properties": {
                 "column_widths": {
@@ -4983,6 +4983,16 @@ expression: rendered
                     "string",
                     "null"
                   ]
+                },
+                "editor_line_args": {
+                  "description": "Omit to keep the current template, send null to clear it.",
+                  "type": [
+                    "array",
+                    "null"
+                  ],
+                  "items": {
+                    "type": "string"
+                  }
                 },
                 "editor_rules": {
                   "description": "`[[tools.editor_rules]]` — ordered per-extension F4 editor overrides.",
@@ -11822,6 +11832,13 @@ expression: rendered
           "format": "uint64",
           "minimum": 0.0
         },
+        "skipped_git_ignored": {
+          "description": "Entries excluded by Git ignore rules, including pruned directories.",
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
         "skipped_invalid_encoding": {
           "description": "Content candidates that were read but are not valid UTF-8 (content search covers UTF-8 text; the whole file is validated as it is read): skipped unless a `contains`/`regex` match was found first — never a `not_contains` hit. Incomplete coverage.",
           "default": 0,
@@ -12035,6 +12052,10 @@ expression: rendered
           "format": "uint64",
           "minimum": 0.0
         },
+        "skip_git_ignored": {
+          "description": "Whether to skip entries ignored by Git in local worktrees.",
+          "type": "boolean"
+        },
         "target": {
           "description": "Entry kind.",
           "allOf": [
@@ -12049,6 +12070,36 @@ expression: rendered
     "FindCriteriaProblem": {
       "description": "What is wrong with one `find.start` criterion — the `problem` of [`ApiErrorKind::InvalidFindCriteria`], whose `field` names the argument (`name_mode`, `roots[2].path`, `modified.timezone`, …).",
       "oneOf": [
+        {
+          "description": "Git integration is disabled in Helm's settings.",
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "git_disabled"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Helm cannot find an installed Git executable.",
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "git_not_installed"
+              ]
+            }
+          }
+        },
         {
           "description": "The value is malformed (bad date, empty pattern, path separator in a basename pattern, remote identity that does not match the path, …).",
           "type": "object",
@@ -12208,6 +12259,39 @@ expression: rendered
           "minimum": 0.0
         }
       }
+    },
+    "FindGitIgnoreCoverage": {
+      "description": "How the Git ignore criterion applied to a submitted Find root.",
+      "oneOf": [
+        {
+          "description": "Git ignore rules applied.",
+          "type": "string",
+          "enum": [
+            "applied"
+          ]
+        },
+        {
+          "description": "This local folder is outside a Git worktree.",
+          "type": "string",
+          "enum": [
+            "outside_worktree"
+          ]
+        },
+        {
+          "description": "This provider has no local worktree path.",
+          "type": "string",
+          "enum": [
+            "non_local"
+          ]
+        },
+        {
+          "description": "Git could not evaluate ignore rules for some or all of this root.",
+          "type": "string",
+          "enum": [
+            "unavailable"
+          ]
+        }
+      ]
     },
     "FindHidden": {
       "description": "Whether hidden entries take part in a find.",
@@ -13247,6 +13331,10 @@ expression: rendered
           "format": "uint64",
           "minimum": 0.0
         },
+        "skip_git_ignored": {
+          "description": "Whether Find skipped entries ignored by Git in local worktrees.",
+          "type": "boolean"
+        },
         "target": {
           "description": "Entry-kind restriction.",
           "allOf": [
@@ -13377,6 +13465,7 @@ expression: rendered
             "skipped_archives_encrypted": 0,
             "skipped_archives_truncated": 0,
             "skipped_binary": 0,
+            "skipped_git_ignored": 0,
             "skipped_invalid_encoding": 0,
             "skipped_listing_failures": 0,
             "skipped_over_limit": 0,
@@ -13492,6 +13581,23 @@ expression: rendered
         },
         "is_symlink": {
           "type": "boolean"
+        },
+        "match_column": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "match_line": {
+          "description": "One-based line and scalar column of the first positive content match.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
         },
         "mtime": {
           "default": null,
@@ -13794,6 +13900,17 @@ expression: rendered
             }
           ]
         },
+        "git_ignore": {
+          "description": "Whether the requested Git ignore criterion could be applied.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FindGitIgnoreCoverage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "source": {
           "description": "How this root was searched.",
           "default": {
@@ -13873,6 +13990,13 @@ expression: rendered
     "FindSkipReason": {
       "description": "Why an entry a find could not judge was skipped ([`FindSkippedEntry::reason`]). Every reason is incomplete coverage — intentional exclusions are never listed as skips.",
       "oneOf": [
+        {
+          "description": "Git ignore rules could not be checked for a directory.",
+          "type": "string",
+          "enum": [
+            "git_ignore_unavailable"
+          ]
+        },
         {
           "description": "Every other criterion kept it, but a date criterion cannot judge an entry without a modified time ([`FindCoverage::skipped_unknown_metadata`]).",
           "type": "string",
@@ -14119,6 +14243,7 @@ expression: rendered
             "skipped_archives_encrypted": 0,
             "skipped_archives_truncated": 0,
             "skipped_binary": 0,
+            "skipped_git_ignored": 0,
             "skipped_invalid_encoding": 0,
             "skipped_listing_failures": 0,
             "skipped_over_limit": 0,
@@ -25448,6 +25573,23 @@ expression: rendered
           "description": "Whether the entry itself is a symlink (not whether its target is a dir — a symlink-to-dir is `is_symlink: true`, `is_dir: false`).",
           "type": "boolean"
         },
+        "match_column": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "match_line": {
+          "description": "One-based line and scalar column for a positive Find content hit.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
         "mtime": {
           "description": "Unix epoch seconds; `None` when the provider has no mtime.",
           "type": [
@@ -27262,6 +27404,16 @@ expression: rendered
         "editor": {
           "description": "External editor executable path/name plus optional fixed arguments; empty means automatic resolution through `VISUAL`, `EDITOR`, then the supported platform default.",
           "type": "string"
+        },
+        "editor_line_args": {
+          "description": "Argument templates for opening a file at a known line.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
         },
         "editor_rules": {
           "description": "Ordered per-extension overrides evaluated before the default `editor`.",

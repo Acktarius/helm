@@ -102,17 +102,67 @@ impl ResolvedEditorCommand {
     }
 
     fn for_file(&self, file: &Path) -> EditorInvocation {
-        let mut args = Vec::with_capacity(self.fixed_args.len() + 1);
+        self.with_target_args(file, Vec::new(), false)
+    }
+
+    /// Expand the configured line templates into OS-native arguments. With
+    /// no templates, use the normal path argument. Columns default to one.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first invalid placeholder in the templates.
+    pub fn for_line(
+        &self,
+        file: &Path,
+        line: u64,
+        column: Option<u64>,
+        templates: Option<&[String]>,
+    ) -> Result<EditorInvocation, InvalidLinePlaceholder> {
+        let Some(templates) = templates else {
+            return Ok(self.for_file(file));
+        };
+        let line = line.to_string();
+        let column = column.unwrap_or(1).to_string();
+        let mut includes_path = false;
+        let line_args = templates
+            .iter()
+            .map(|template| -> Result<_, InvalidLinePlaceholder> {
+                let mut expanded = OsString::new();
+                parse_line_arg(template, |part| match part {
+                    LineArgPart::Literal(text) => expanded.push(text),
+                    LineArgPart::Path => {
+                        expanded.push(file.as_os_str());
+                        includes_path = true;
+                    }
+                    LineArgPart::Line => expanded.push(&line),
+                    LineArgPart::Column => expanded.push(&column),
+                })?;
+                Ok(expanded)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(self.with_target_args(file, line_args, includes_path))
+    }
+
+    fn with_target_args(
+        &self,
+        file: &Path,
+        line_args: Vec<OsString>,
+        template_includes_path: bool,
+    ) -> EditorInvocation {
+        let mut args = Vec::with_capacity(self.fixed_args.len() + line_args.len() + 1);
         let mut substituted = false;
         for arg in &self.fixed_args {
             if arg.to_str() == Some("{file}") {
-                args.push(file.as_os_str().to_owned());
-                substituted = true;
+                if !template_includes_path {
+                    args.push(file.as_os_str().to_owned());
+                    substituted = true;
+                }
             } else {
                 args.push(arg.clone());
             }
         }
-        if !substituted {
+        args.extend(line_args);
+        if !substituted && !template_includes_path {
             args.push(file.as_os_str().to_owned());
         }
         EditorInvocation {
@@ -120,6 +170,55 @@ impl ResolvedEditorCommand {
             args,
         }
     }
+}
+
+/// An unknown or malformed placeholder in an editor line argument.
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+#[error("invalid editor line placeholder `{token}` (expected {{path}}, {{line}}, or {{column}})")]
+pub struct InvalidLinePlaceholder {
+    /// The offending placeholder or unmatched brace.
+    pub token: String,
+}
+
+/// Check the placeholders in one editor line argument.
+///
+/// # Errors
+///
+/// Returns the first unknown placeholder or unmatched brace.
+pub fn validate_line_arg(template: &str) -> Result<(), InvalidLinePlaceholder> {
+    parse_line_arg(template, |_| {})
+}
+
+enum LineArgPart<'a> {
+    Literal(&'a str),
+    Path,
+    Line,
+    Column,
+}
+
+fn parse_line_arg(
+    mut template: &str,
+    mut visit: impl FnMut(LineArgPart<'_>),
+) -> Result<(), InvalidLinePlaceholder> {
+    while let Some(brace) = template.find(['{', '}']) {
+        let (prefix, rest) = template.split_at(brace);
+        visit(LineArgPart::Literal(prefix));
+        let end = rest.find('}').map_or(rest.len(), |close| close + 1);
+        let (token, tail) = rest.split_at(end);
+        visit(match token {
+            "{path}" => LineArgPart::Path,
+            "{line}" => LineArgPart::Line,
+            "{column}" => LineArgPart::Column,
+            _ => {
+                return Err(InvalidLinePlaceholder {
+                    token: token.to_owned(),
+                })
+            }
+        });
+        template = tail;
+    }
+    visit(LineArgPart::Literal(template));
+    Ok(())
 }
 
 /// Where an effective editor command came from during resolution.
@@ -206,7 +305,17 @@ pub trait EditorLauncher: Send + Sync {
     /// # Errors
     ///
     /// Typed [`EditorError`] variants for spawn failure or refusal.
-    fn launch(&self, editor: &ResolvedEditorCommand, file: &Path) -> Result<(), EditorError>;
+    fn launch(&self, editor: &ResolvedEditorCommand, file: &Path) -> Result<(), EditorError> {
+        self.launch_invocation(editor.for_file(file), file)
+    }
+
+    /// Start an invocation whose complete argument vector is already assembled.
+    /// `file` identifies the requested target for diagnostics.
+    fn launch_invocation(
+        &self,
+        invocation: EditorInvocation,
+        file: &Path,
+    ) -> Result<(), EditorError>;
 }
 
 /// Production editor launcher: detached `std::process::Command` spawn.
@@ -224,17 +333,16 @@ impl OsEditorLauncher {
 }
 
 impl EditorLauncher for OsEditorLauncher {
-    fn launch(&self, editor: &ResolvedEditorCommand, file: &Path) -> Result<(), EditorError> {
-        let invocation = editor.for_file(file);
-        spawn_detached_editor(&invocation, editor, file)
+    fn launch_invocation(
+        &self,
+        invocation: EditorInvocation,
+        file: &Path,
+    ) -> Result<(), EditorError> {
+        spawn_detached_editor(&invocation, file)
     }
 }
 
-fn spawn_detached_editor(
-    invocation: &EditorInvocation,
-    editor: &ResolvedEditorCommand,
-    file: &Path,
-) -> Result<(), EditorError> {
+fn spawn_detached_editor(invocation: &EditorInvocation, file: &Path) -> Result<(), EditorError> {
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
@@ -260,7 +368,7 @@ fn spawn_detached_editor(
             .spawn()
             .map(|_| ())
             .map_err(|err| EditorError::Spawn {
-                editor: editor.program.display().to_string(),
+                editor: invocation.program.display().to_string(),
                 file: file.display().to_string(),
                 reason: err.to_string(),
             })
@@ -274,7 +382,7 @@ fn spawn_detached_editor(
             .spawn()
             .map(|_| ())
             .map_err(|err| EditorError::Spawn {
-                editor: editor.program.display().to_string(),
+                editor: invocation.program.display().to_string(),
                 file: file.display().to_string(),
                 reason: err.to_string(),
             })
@@ -324,7 +432,11 @@ impl FakeEditor {
 }
 
 impl EditorLauncher for FakeEditor {
-    fn launch(&self, editor: &ResolvedEditorCommand, file: &Path) -> Result<(), EditorError> {
+    fn launch_invocation(
+        &self,
+        invocation: EditorInvocation,
+        file: &Path,
+    ) -> Result<(), EditorError> {
         let mut guard = self
             .inner
             .lock()
@@ -337,7 +449,7 @@ impl EditorLauncher for FakeEditor {
             });
         }
 
-        guard.launched.push(editor.for_file(file));
+        guard.launched.push(invocation);
         Ok(())
     }
 }
@@ -1116,6 +1228,65 @@ mod tests {
         }
     }
 
+    #[test]
+    fn line_jump_tests_argv_forms_preserve_spaces_and_fixed_arguments() {
+        let file = Path::new("folder with spaces/example.txt");
+        let before = "first\nsecond\né ";
+        let line = before.lines().count() as u64;
+        let column = before.lines().last().unwrap().chars().count() as u64 + 1;
+        let editor = resolved("editor", &["--fixed", "{file}"]);
+        let path = file.to_str().unwrap();
+        let goto = format!("{path}:{line}:{column}");
+        let npp_line = format!("-n{line}");
+        let npp_column = format!("-c{column}");
+        let vim_line = format!("+{line}");
+        for (templates, expected) in [
+            (
+                vec!["--goto", "{path}:{line}:{column}"],
+                vec!["--fixed", "--goto", goto.as_str()],
+            ),
+            (
+                vec!["-n{line}", "-c{column}", "{path}"],
+                vec!["--fixed", npp_line.as_str(), npp_column.as_str(), path],
+            ),
+            (
+                vec!["+{line}", "{path}"],
+                vec!["--fixed", vim_line.as_str(), path],
+            ),
+        ] {
+            let templates = templates.into_iter().map(str::to_owned).collect::<Vec<_>>();
+            assert_eq!(
+                editor
+                    .for_line(file, line, Some(column), Some(&templates))
+                    .unwrap(),
+                invocation("editor", &expected),
+            );
+        }
+        assert_eq!(
+            editor.for_line(file, line, Some(column), None).unwrap(),
+            invocation("editor", &["--fixed", path]),
+        );
+        assert_eq!(
+            resolved("editor", &["--fixed"])
+                .for_line(file, line, None, Some(&["+{line}".into()]))
+                .unwrap(),
+            invocation("editor", &["--fixed", &vim_line, path]),
+        );
+    }
+
+    #[test]
+    fn line_jump_tests_argv_expansion_rejects_misspelled_placeholder() {
+        let editor = resolved("editor", &[]);
+        let args = ["--goto".into(), "{path}:{lien}:{column}".into()];
+        let error = editor
+            .for_line(Path::new("notes.txt"), 2, None, Some(&args))
+            .unwrap_err();
+        assert_eq!(error.token, "{lien}");
+        for expected in ["{lien}", "{path}", "{line}", "{column}"] {
+            assert!(error.to_string().contains(expected));
+        }
+    }
+
     /// Successful Fake launch must record the editor program and file path.
     #[test]
     fn fake_editor_records_launch_invocation() {
@@ -1198,9 +1369,9 @@ mod tests {
         struct RefuseAll;
 
         impl EditorLauncher for RefuseAll {
-            fn launch(
+            fn launch_invocation(
                 &self,
-                _editor: &ResolvedEditorCommand,
+                _invocation: EditorInvocation,
                 file: &Path,
             ) -> Result<(), EditorError> {
                 Err(EditorError::Refused {

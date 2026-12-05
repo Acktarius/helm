@@ -136,7 +136,7 @@ impl Workspace {
             .rescan_tabs(tabs.into_iter().flatten());
     }
 
-    fn git_enabled(&mut self) -> bool {
+    pub(super) fn git_enabled(&mut self) -> bool {
         self.refresh_git_settings().git
     }
 

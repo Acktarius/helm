@@ -499,6 +499,12 @@ every assertion about orphans is trivially true of a completed copy. Progress is
 whole megabytes, so `N` lands at the same point of the same item on every machine. See
 `apps/helm-cli/tests/crash_recovery.rs`.
 
+The managed apply subprocess fixture uses `HELM_ABORT_MANAGED_APPLY_AT` in
+builds with `dev-fixtures`. Use `intent-synced`, `before-rename` or
+`after-rename` in an isolated test configuration to stop at the corresponding
+move boundary. `apps/helm-cli/tests/managed_apply.rs` checks the resulting
+folder and receipt in a fresh CLI process.
+
 ### Global undo
 
 `file.undo` is one durable, workspace-global step. The latest completed
@@ -592,6 +598,7 @@ executable path/name and is not shell-parsed,
 | `keymap.preset` | `helm-default` \| `vanilla-tc` | `helm-default` | Keymap composition's preset layer |
 | `keymap.quick_search` | `typing` \| `ctrl_alt` \| `off` | `typing` | Filename type-to-jump in desktop and TUI file lists |
 | `tools.editor` | executable path/name; empty means automatic resolution | empty string (`""`) | `resolve_editor_command()`: attached setting, `VISUAL`, `EDITOR`, then Windows `notepad.exe`, macOS `open -e`, or Linux `xdg-open` — **not** consulted by `helm-cli edit` (see the note in §2) |
+| `tools.editor_line_args` | nonempty JSON array of argument strings, or `null` to clear | unset | Opens a Find hit at its match in an attached workspace. Each item expands into one argument. See [External editor](#external-editor-phase-6-slice-6d--clicore) |
 | `viewer.default_mode` | `auto` \| `text` \| `hex` | `auto` | `view.open`'s mode, only when the command's own call omits one (an explicit mode always wins) — **not** consulted by `helm-cli view` (see the note in §2) |
 | `viewer.wrap_f3` | `true` \| `false` | `false` | Default line wrapping for the F3 viewer |
 | `viewer.wrap_quick_view` | `true` \| `false` | `false` | Default line wrapping for quick view |
@@ -857,6 +864,8 @@ must be moved aside before adoption.
 the user pin. A `.keep` file and a producer pin are shown separately in the
 report.
 
+#### Review and apply cleanup
+
 Use `managed plan` to preview cleanup. It shows which folders Helm could set
 aside, which it would keep, and which it can only report on. Each folder comes
 with reasons. Pass `--root ID` to check one managed location, or omit it to
@@ -864,9 +873,59 @@ check all active locations. `--out FILE` saves a plan outside the managed
 folders. The plan expires after an hour. `--json` prints the plan as JSON.
 The preview leaves your managed folders untouched.
 
+Run these commands from outside the managed location. Review the saved plan
+before applying it.
+
 ```powershell
 helm-cli managed plan --root scratch --out .\cleanup-plan.json --json
+helm-cli managed apply .\cleanup-plan.json --json
 ```
+
+Apply checks the saved plan and rechecks every folder before moving it. Save
+a new plan if it expires, the file changes, or the managed settings change.
+Apply skips folders that are busy, pinned, linked, or no longer safe to move
+and reports the reason. On Linux and macOS, open-file detection is best effort
+and uses signals such as a process working in the folder or recent changes.
+
+Folders that pass go into `.helm-quarantine` inside the same managed location.
+The apply report gives each move's job ID, destination, and receipt path. The
+move frees zero bytes. To undo the latest eligible completed queue operation,
+pass the reported queue directory to `helm-cli undo --queue QUEUE_PATH`.
+
+#### Restore or purge
+
+To restore a specific folder, pass its receipt to
+`helm-cli managed restore RECEIPT_PATH --json`. Helm moves the folder back to
+its original path. If that path is occupied, Helm names it and leaves the
+folder in quarantine.
+
+Before purging from a managed location, set how many days its folders should
+stay in quarantine. The default `unset` disables purge for that location.
+`0` lets newly quarantined folders qualify immediately.
+
+```powershell
+helm-cli managed config set root.scratch.quarantine_days 7 --dry-run --json
+helm-cli managed config set root.scratch.quarantine_days 7
+helm-cli managed purge --root scratch --json
+```
+
+Purge previews eligible folders by default. After reviewing the preview, add
+`--yes` for permanent deletion or `--trash` to send eligible folders to the
+system trash. The flags are mutually exclusive. `eligibleBytes` counts the
+logical sizes of regular files in eligible folders. `freedBytes` counts the
+logical sizes of the files permanently removed. Changes in free disk space
+can differ for sparse files and hard links. Sending files to trash reports
+zero bytes freed. Space can be reclaimed when the trash is emptied.
+
+#### Recover an interrupted apply
+
+`helm-cli managed report --json` shows pending moves and any verified current
+locations. Use `helm-cli managed recover --root scratch --json` to reconcile
+them, even after the plan expires. Helm reports where each recovered folder
+ended up and leaves unresolved records available for inspection. Apply,
+restore, and confirmed purge also reconcile interrupted applies at startup.
+A purge run leaves any folder it just recovered in quarantine for you to
+review before a later purge.
 
 All commands accept `--config-dir PATH` and `--json`. Settings changes, folder
 creation, adoption and pins accept `--dry-run`. The two settings files are
@@ -2437,8 +2496,20 @@ entries with their reasons — see "Skip details and truthful coverage"):
 ```bash
 helm-cli find --root /path/to/tree --name target.txt
 helm-cli find --root /path/to/tree --name '' --content FIND_NEEDLE
+helm-cli find --root . --content FIND_NEEDLE --skip-ignored --settings-file ./settings.toml --json
 helm-cli keymap resolve 'Alt+F7'   # → find.start
 ```
+
+`--settings-file PATH` picks the settings file for the one-shot search. Set
+`[vcs] git = true` in that file to use `--skip-ignored`, and make sure Git is
+installed. The flag is opt-in. Find prunes ignored folders before listing them,
+keeps tracked files, and counts skipped entries in `coverage.skipped_git_ignored`.
+It searches roots outside local Git worktrees normally and reports why Git ignore
+rules did not apply for those roots in `coverage.roots[].git_ignore`.
+
+Content hits with a match position show a tab followed by `line:column` in text
+output. With `--json`, read `window.rows[].match_line` and `match_column`. Both
+positions are one-based and identify the first match in the file.
 
 **Typed criteria (workspace-find-redesign 6.1).** `find.start` takes one typed
 criteria model; the original arguments keep their meaning and the new ones are
@@ -2458,6 +2529,7 @@ optional. One-shot flags and their `find.start` fields:
 | `--hidden include\|exclude` | `hidden` | `include` is today's behavior |
 | `--exclude-file PAT` / `--exclude-folder PAT` (repeatable, ≤ 64 each) | `exclude_files` / `exclude_folders` | one basename wildcard each, ≤ 255 bytes, no `/`, `\` or `;` |
 | `--exclude-common-project` | adds `.git`, `node_modules`, `target` to `exclude_folders` | opt-in preset (`helm_api::FIND_COMMON_PROJECT_EXCLUDED_FOLDERS`); the submitted query lists them |
+| `--skip-ignored` | `skip_git_ignored` | opt in to Git ignore rules for local Git worktrees |
 
 Workspace-only: `scope` (`current_pane` default, `both_panes`,
 `selected_folders`, `custom` with `roots: [{"path": …, "remote"?: …}]`). Scope
@@ -2973,6 +3045,24 @@ default listed above.
 exec file.edit {"path":"/abs/or/vpath/notes.txt"}
 # or {} / omit path → active-pane cursor file
 ```
+
+To open a Find hit at its matching line, set `[tools] editor_line_args` in the
+workspace settings file (`helm-cli workspace --settings-store PATH`). For VS Code
+with `tools.editor` set to `code`, preview the configuration with
+
+```bash
+helm-cli settings --store PATH set tools.editor_line_args '["--goto","{path}:{line}:{column}"]' --json --dry-run
+```
+
+Remove `--dry-run` to save. Each template is one process argument. `{path}` is
+the native file path, `{line}` and `{column}` are one-based, and a missing column
+uses `1`. Helm appends the file path if no template includes `{path}`. Set the
+value to `null` to clear the configuration and open files in the usual way.
+
+In a workspace, `exec view.open` and `exec file.edit` use the selected match in
+a pane populated by `find.feed_to_listbox`. They also accept a `find_session`
+and `find_hit` pair to address a specific hit. `query view` shows the viewer's
+window at the match and reports the target in `viewer_navigation`.
 
 Product loop (until archive):
 `openspec/changes/archive/2026-08-02-phase-6-external-editor/scripts/e2e-external-editor.sh`

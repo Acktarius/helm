@@ -35,6 +35,8 @@ fn parent_row() -> Row {
         pending_cut: false,
         dir_size_computed: false,
         is_parent: true,
+        match_line: None,
+        match_column: None,
         entry_token: None,
     }
 }

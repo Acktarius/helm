@@ -1,7 +1,8 @@
 //! Find session, query types, and recursive walk worker.
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
-use std::io::{Cursor, Read};
+use std::io::{self, Cursor, Read};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -9,17 +10,17 @@ use std::time::{Duration, Instant};
 
 use helm_api::{
     ApiError, EnumerationPhase as ApiEnumerationPhase, FindCoverage, FindCriteriaProblem,
-    FindOutcome, FindQueryInfo, FindQueryText, FindResultsPage, FindRootState, FindRootStatus,
-    FindSkipReason, FindSkippedEntry, FindSkippedPage, FindStatus, Row, WindowResult,
-    FIND_ARCHIVE_DEPTH_DEFAULT, FIND_ARCHIVE_MAX_EXPANSION_RATIO,
+    FindGitIgnoreCoverage, FindOutcome, FindQueryInfo, FindQueryText, FindResultsPage,
+    FindRootState, FindRootStatus, FindSkipReason, FindSkippedEntry, FindSkippedPage, FindStatus,
+    Row, WindowResult, FIND_ARCHIVE_DEPTH_DEFAULT, FIND_ARCHIVE_MAX_EXPANSION_RATIO,
     FIND_ARCHIVE_MEMBER_SCAN_LIMIT_BYTES, FIND_ARCHIVE_SCAN_LIMIT_BYTES,
     FIND_CONTENT_SCAN_LIMIT_BYTES, FIND_SKIPPED_PAGE_MAX, FIND_SKIPPED_RETAINED_MAX,
 };
 use helm_vfs::{
     inspect_archive_bytes, inspect_archive_from_provider, is_archive_extension, sniff_archive,
     sniff_archive_bytes, ArchiveInspectLimits, ArchiveInspectOutcome, ArchiveKind,
-    ArchiveMemberInfo, ArchiveVisitor, DirEntry, FileType, ListOptions, MemberAction, Metadata,
-    TargetKind, VPath, VfsError, VfsName, VfsProvider,
+    ArchiveMemberInfo, ArchiveVisitor, DirEntry, FileType, ListOptions, ListingStream,
+    MemberAction, Metadata, TargetKind, VPath, VfsError, VfsName, VfsProvider,
 };
 
 use crate::clock::{Clock, SystemClock};
@@ -28,10 +29,12 @@ use crate::listing_deadline::{EnumerationPhase, ListingDeadlinePolicy};
 use crate::name_filter::{BasenameExclusions, FindNameMatcher};
 
 use super::extension_groups::has_extension;
+use super::git_ignore::{require_git, GitDirectory, GitIgnoreBackend, GitIgnoreSearch, SystemGit};
 use super::results::ResultView;
 
 use super::content::{
-    content_scan, content_scan_reader, ContentMatchOptions, ContentMatcher, ContentScan,
+    content_scan, content_scan_reader, ContentMatchOptions, ContentMatcher, ContentPosition,
+    ContentScan,
 };
 use super::preview::{preview_hit, PreviewSource};
 
@@ -59,6 +62,8 @@ pub enum FindTarget {
 /// restriction, and `search_archives = false`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FindFilters {
+    /// Skip entries ignored by Git in local worktrees.
+    pub skip_git_ignored: bool,
     /// Case-sensitive name matching (default: insensitive) — and content
     /// matching too, unless [`Self::content_case_sensitive`] says otherwise.
     pub case_sensitive: bool,
@@ -126,6 +131,7 @@ impl Default for FindFilters {
     fn default() -> Self {
         Self {
             case_sensitive: false,
+            skip_git_ignored: false,
             regex: false,
             name_mode: helm_api::FindNameMode::default(),
             name_target: helm_api::FindNameTarget::default(),
@@ -256,6 +262,8 @@ pub struct FindHit {
     pub is_symlink: bool,
     pub is_hidden: bool,
     pub mtime: Option<i64>,
+    pub match_line: Option<u64>,
+    pub match_column: Option<u64>,
 }
 
 impl FindHit {
@@ -268,7 +276,14 @@ impl FindHit {
             is_symlink: entry.metadata.is_symlink(),
             is_hidden: entry.metadata.is_hidden,
             mtime: entry.metadata.mtime,
+            match_line: None,
+            match_column: None,
         }
+    }
+
+    fn record_position(&mut self, position: Option<ContentPosition>) {
+        self.match_line = position.map(|pos| pos.line);
+        self.match_column = position.map(|pos| pos.column);
     }
 
     fn to_row(&self) -> Row {
@@ -280,6 +295,8 @@ impl FindHit {
             is_symlink: self.is_symlink,
             is_hidden: self.is_hidden,
             mtime: self.mtime,
+            match_line: self.match_line,
+            match_column: self.match_column,
             selected: false,
             // A find hit is not a row of any tab's own listing, so no owned
             // Cut offer can name it — see `Row::pending_cut`.
@@ -307,6 +324,7 @@ struct Shared {
     /// hidden) — [`FindCoverage`]'s counters.
     excluded_folders: AtomicU64,
     excluded_files: AtomicU64,
+    skipped_git_ignored: AtomicU64,
     /// Entries kept by every other criterion but lacking metadata one needs
     /// (no mtime under a date criterion) — skipped, not judged.
     skipped_unknown_metadata: AtomicU64,
@@ -506,7 +524,7 @@ impl Shared {
                 FindSkipReason::ArchiveCorrupt => Some(&self.skipped_archives_corrupt),
                 FindSkipReason::ArchiveTruncated => Some(&self.skipped_archives_truncated),
                 // Counted by its root's `failed` status.
-                FindSkipReason::RootFailed => None,
+                FindSkipReason::RootFailed | FindSkipReason::GitIgnoreUnavailable => None,
             };
             if let Some(counter) = counter {
                 counter.fetch_add(1, Ordering::SeqCst);
@@ -581,6 +599,7 @@ struct RootSlot {
     duplicate_of: Option<u32>,
     source: helm_api::FindSource,
     fallback_reason: Option<helm_api::FindIndexFallbackReason>,
+    git_ignore: Option<FindGitIgnoreCoverage>,
     /// Something under the root could not be listed or read.
     partial: bool,
 }
@@ -591,6 +610,7 @@ impl RootSlot {
             state: self.state,
             source: self.source.clone(),
             fallback_reason: self.fallback_reason,
+            git_ignore: self.git_ignore,
             failure: self.failure.clone().map(ApiError::from),
             duplicate_of: self.duplicate_of,
         }
@@ -649,6 +669,7 @@ fn plan_roots(roots: &[VPath], provider: &dyn VfsProvider) -> RootPlan {
             duplicate_of,
             source: helm_api::FindSource::Walk,
             fallback_reason: None,
+            git_ignore: None,
             partial: false,
         });
     }
@@ -804,13 +825,25 @@ impl FindSession {
         clock: Arc<dyn Clock>,
         policy: ListingDeadlinePolicy,
     ) -> Result<Self> {
-        Self::start_search(provider, query, options, clock, policy, Vec::new())
+        if query.filters.skip_git_ignored {
+            require_git(true, &SystemGit)?;
+        }
+        Self::start_search(
+            provider,
+            query,
+            options,
+            clock,
+            policy,
+            Vec::new(),
+            Arc::new(SystemGit),
+        )
     }
 
     pub(crate) fn start_with_index(
         provider: Arc<dyn VfsProvider + Send + Sync>,
         query: FindQuery,
         roots: Vec<RootChoice>,
+        git: Arc<dyn GitIgnoreBackend>,
     ) -> Result<Self> {
         Self::start_search(
             provider,
@@ -819,6 +852,7 @@ impl FindSession {
             Arc::new(SystemClock),
             default_find_deadline_policy(),
             roots,
+            git,
         )
     }
 
@@ -829,6 +863,7 @@ impl FindSession {
         clock: Arc<dyn Clock>,
         policy: ListingDeadlinePolicy,
         roots: Vec<RootChoice>,
+        git: Arc<dyn GitIgnoreBackend>,
     ) -> Result<Self> {
         // Compile the name matcher BEFORE spawning: an invalid regex pattern
         // fails `start` instead of running a walk that can never match.
@@ -900,6 +935,7 @@ impl FindSession {
             scanned: AtomicU64::new(0),
             excluded_folders: AtomicU64::new(0),
             excluded_files: AtomicU64::new(0),
+            skipped_git_ignored: AtomicU64::new(0),
             skipped_unknown_metadata: AtomicU64::new(0),
             skipped_unreadable: AtomicU64::new(0),
             skipped_invalid_encoding: AtomicU64::new(0),
@@ -941,6 +977,10 @@ impl FindSession {
         let context = Arc::new(WalkContext {
             shared: Arc::clone(&shared),
             provider,
+            git_ignore: query
+                .filters
+                .skip_git_ignored
+                .then(|| GitIgnoreSearch::new(git)),
             filters: query.filters,
             root_paths: query.roots,
             root_choices: roots,
@@ -1089,6 +1129,7 @@ impl FindSession {
             roots,
             excluded_folders: self.shared.excluded_folders.load(Ordering::SeqCst),
             excluded_files: self.shared.excluded_files.load(Ordering::SeqCst),
+            skipped_git_ignored: shared.skipped_git_ignored.load(Ordering::SeqCst),
             skipped_unknown_metadata: self.shared.skipped_unknown_metadata.load(Ordering::SeqCst),
             skipped_unreadable: self.shared.skipped_unreadable.load(Ordering::SeqCst),
             skipped_invalid_encoding: self.shared.skipped_invalid_encoding.load(Ordering::SeqCst),
@@ -1383,11 +1424,15 @@ struct DirTask {
     depth: u32,
     /// Submission index of the root this directory belongs to.
     root: usize,
+    /// The worktree the parent directory used when deciding which children to walk.
+    git_worktree: Option<Arc<PathBuf>>,
 }
 
 /// One listed directory, waiting for its turn to publish.
 #[derive(Default)]
 struct DirOutcome {
+    git_worktree: Option<Arc<PathBuf>>,
+    git_ignored: u64,
     /// Entries that passed the filters, in listing order. A content
     /// candidate stays `Some` until its scan rules it out.
     hits: Vec<Option<FindHit>>,
@@ -1454,6 +1499,7 @@ impl Walk {
     ) -> Self {
         Self {
             dirs: VecDeque::from([DirTask {
+                git_worktree: None,
                 seq: 0,
                 dir: root,
                 depth: 0,
@@ -1510,6 +1556,9 @@ impl Walk {
                 break;
             }
             let outcome = next.remove();
+            shared
+                .skipped_git_ignored
+                .fetch_add(outcome.git_ignored, Ordering::SeqCst);
             shared.record_skips(outcome.skips);
             shared.push_hits(outcome.hits.into_iter().flatten());
             for (dir, depth) in outcome.subdirs {
@@ -1518,6 +1567,7 @@ impl Walk {
                     dir,
                     depth,
                     root: self.current_root,
+                    git_worktree: outcome.git_worktree.clone(),
                 });
                 self.next_seq += 1;
             }
@@ -1534,6 +1584,7 @@ impl Walk {
                         dir,
                         depth: 0,
                         root: index,
+                        git_worktree: None,
                     });
                     self.next_seq += 1;
                 }
@@ -1600,6 +1651,7 @@ struct WalkContext {
     shared: Arc<Shared>,
     provider: Arc<dyn VfsProvider + Send + Sync>,
     filters: FindFilters,
+    git_ignore: Option<GitIgnoreSearch>,
     /// Every submitted root, by submission index — the base a
     /// `relative_path` name target is taken from.
     root_paths: Vec<VPath>,
@@ -1781,9 +1833,14 @@ fn walk_worker(context: &Arc<WalkContext>) {
                     return;
                 }
                 if let Some(outcome) = walk.outcomes.get_mut(&seq) {
-                    if !matches!(verdict, ScanVerdict::Hit) {
-                        if let Some(hit) = outcome.hits.get_mut(slot) {
-                            *hit = None;
+                    if let Some(hit) = outcome.hits.get_mut(slot) {
+                        match &verdict {
+                            ScanVerdict::Hit(position) => {
+                                if let Some(hit) = hit {
+                                    hit.record_position(*position);
+                                }
+                            }
+                            ScanVerdict::Miss | ScanVerdict::Skip(..) => *hit = None,
                         }
                     }
                     if let ScanVerdict::Skip(reason, failure) = verdict {
@@ -1813,6 +1870,91 @@ fn spawn_worker(context: &Arc<WalkContext>) {
     }
 }
 
+fn list_with_git(
+    context: &WalkContext,
+    search: &GitIgnoreSearch,
+    task: &DirTask,
+    opts: ListOptions,
+    outcome: &mut DirOutcome,
+) -> Result<ListingStream> {
+    let shared = &context.shared;
+    let root = task.depth == 0;
+    let route = match search.directory(
+        context.provider.as_ref(),
+        &task.dir,
+        task.git_worktree.as_deref().map(PathBuf::as_path),
+        root,
+        &shared.cancel,
+    ) {
+        Ok(route) => route,
+        Err(error) => return Ok(git_listing_failed(shared, task, outcome, error)),
+    };
+    if root {
+        let coverage = match &route {
+            GitDirectory::Active { .. } => FindGitIgnoreCoverage::Applied,
+            GitDirectory::Inactive(reason) => *reason,
+        };
+        if let Some(slot) = lock_or_recover(&shared.roots).get_mut(task.root) {
+            slot.git_ignore = Some(coverage);
+        }
+    }
+    let GitDirectory::Active { worktree, relative } = route else {
+        return Ok(context.provider.list(&task.dir, opts)?);
+    };
+    // Explicit roots do not pass through a parent's batch. Check an explicitly
+    // submitted subdirectory before opening its listing, too.
+    if root && !relative.as_os_str().is_empty() {
+        match search.check(&worktree, &[relative.as_path()], &shared.cancel) {
+            Ok(decisions) if decisions.as_slice() == [true] => {
+                outcome.git_ignored = 1;
+                return Ok(ListingStream::from_entries(Vec::new()));
+            }
+            Ok(_) => {}
+            Err(error) => return Ok(git_listing_failed(shared, task, outcome, error)),
+        }
+    }
+    let listing = context.provider.list(&task.dir, opts)?;
+    match search.filter_listing(&worktree, &relative, listing, &shared.cancel) {
+        Ok((listing, skipped)) => {
+            outcome.git_worktree = Some(Arc::new(worktree));
+            outcome.git_ignored = skipped;
+            shared.scanned.fetch_add(skipped, Ordering::SeqCst);
+            Ok(listing)
+        }
+        Err(error) => Ok(git_listing_failed(shared, task, outcome, error)),
+    }
+}
+
+fn git_listing_failed(
+    shared: &Shared,
+    task: &DirTask,
+    outcome: &mut DirOutcome,
+    error: io::Error,
+) -> ListingStream {
+    if !shared.cancelled() {
+        let failure = CoreError::from(VfsError::Io {
+            message: format!(
+                "Git ignore rules could not be checked for {}: {error}",
+                task.dir.display()
+            ),
+        });
+        if let Some(slot) = lock_or_recover(&shared.roots).get_mut(task.root) {
+            slot.git_ignore = Some(FindGitIgnoreCoverage::Unavailable);
+            slot.partial = true;
+            slot.failure.get_or_insert_with(|| failure.clone());
+        }
+        shared.record_error(failure.clone());
+        outcome.skips.push(Skip::new(
+            shared,
+            (0, 0),
+            || task.dir.clone(),
+            FindSkipReason::GitIgnoreUnavailable,
+            Some(failure),
+        ));
+    }
+    ListingStream::from_entries(Vec::new())
+}
+
 /// List one directory with at most `spare` helper threads: count its
 /// entries, apply every filter but content, and return content candidates
 /// to scan as `(hit slot, path)`.
@@ -1826,8 +1968,11 @@ fn list_dir(
     let opts = ListOptions {
         max_workers: Some(spare),
     };
-    let stream = context.provider.list(&task.dir, opts)?;
     let mut outcome = DirOutcome::default();
+    let stream = match &context.git_ignore {
+        Some(search) => list_with_git(context, search, task, opts, &mut outcome)?,
+        None => context.provider.list(&task.dir, opts)?,
+    };
     let mut scans = Vec::new();
     // `relative_path` target: this directory's path below its root, built
     // once per directory; each entry's relative path reuses one buffer.
@@ -2437,12 +2582,12 @@ fn scan_archive_member_content(
         Err(err) => {
             unreadable_members.push((slot, member_path, err));
         }
-        Ok(ContentScan::Matched) if negated => {}
-        Ok(ContentScan::Matched) => {
+        Ok(ContentScan::Matched(_)) if negated => {}
+        Ok(ContentScan::Matched(position)) => {
             let entry = archive_member_entry(info);
-            outcome
-                .hits
-                .push(Some(FindHit::from_entry(member_path, &entry)));
+            let mut hit = FindHit::from_entry(member_path, &entry);
+            hit.record_position(Some(position));
+            outcome.hits.push(Some(hit));
         }
         Ok(ContentScan::NotFound) if negated => {
             let entry = archive_member_entry(info);
@@ -2544,7 +2689,7 @@ fn record_archive_inspect_outcome(
 
 /// What a content scan made of one candidate.
 enum ScanVerdict {
-    Hit,
+    Hit(Option<ContentPosition>),
     Miss,
     /// Not judged: why, and the provider's error when there is one.
     Skip(FindSkipReason, Option<CoreError>),
@@ -2564,7 +2709,7 @@ enum ScanVerdict {
 /// cancelled scan is simply not a hit (the walk is stopping).
 fn scan_file(context: &WalkContext, path: &VPath) -> ScanVerdict {
     let Some(matcher) = &context.content_matcher else {
-        return ScanVerdict::Hit;
+        return ScanVerdict::Hit(None);
     };
     let negated = context.filters.content_negated;
     context.shared.content_reads.fetch_add(1, Ordering::SeqCst);
@@ -2583,9 +2728,9 @@ fn scan_file(context: &WalkContext, path: &VPath) -> ScanVerdict {
         });
     match scan {
         Err(err) => ScanVerdict::Skip(FindSkipReason::Unreadable, Some(err)),
-        Ok(ContentScan::Matched) if negated => ScanVerdict::Miss,
-        Ok(ContentScan::Matched) => ScanVerdict::Hit,
-        Ok(ContentScan::NotFound) if negated => ScanVerdict::Hit,
+        Ok(ContentScan::Matched(_)) if negated => ScanVerdict::Miss,
+        Ok(ContentScan::Matched(position)) => ScanVerdict::Hit(Some(position)),
+        Ok(ContentScan::NotFound) if negated => ScanVerdict::Hit(None),
         Ok(ContentScan::NotFound | ContentScan::Cancelled) => ScanVerdict::Miss,
         Ok(ContentScan::InvalidEncoding) => {
             ScanVerdict::Skip(FindSkipReason::InvalidEncoding, None)

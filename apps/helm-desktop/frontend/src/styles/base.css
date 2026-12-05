@@ -2462,6 +2462,12 @@ img.row__icon {
   font-variant-numeric: tabular-nums;
 }
 
+.row__match-position {
+  flex: none;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
 /* A fed pane's row (workspace-find-redesign 4.3): the hit's file name
    instead of the core row's full path cut off from the right; its folder is
    in the Location column (UX-10). The name truncates in the middle and keeps

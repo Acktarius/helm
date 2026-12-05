@@ -87,6 +87,11 @@ pub(super) fn root_entries(
     for entry in entries {
         match entry {
             Ok(entry)
+                if entry
+                    .name
+                    .as_os_str()
+                    .eq_ignore_ascii_case(super::quarantine_store::QUARANTINE_DIRECTORY) => {}
+            Ok(entry)
                 if matches!(
                     entry.metadata.file_type,
                     FileType::Dir

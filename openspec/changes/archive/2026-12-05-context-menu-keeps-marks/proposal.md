@@ -34,4 +34,4 @@ None.
 
 ## Decision record
 
-This change is recorded as ADR-0170 (docs/adr/0170-context-menus-target-a-row-without-changing-marks.md).
+This change is recorded as ADR-0172 (docs/adr/0172-context-menus-target-a-row-without-changing-marks.md).

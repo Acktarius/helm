@@ -145,6 +145,8 @@ fn archive_search_status_line_reports_archive_coverage_skips() {
                 path: "/work/bundle.zip/conf/app.toml".into(),
                 size: 12,
                 mtime: None,
+                match_line: None,
+                match_column: None,
                 is_dir: false,
                 is_hidden: false,
                 is_symlink: false,
