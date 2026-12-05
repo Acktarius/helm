@@ -755,7 +755,8 @@ impl Workspace {
     }
 
     pub fn hide_folder_tree_view(&mut self, view: crate::folder_tree::TreeViewId) {
-        if self.folder_tree_focus == Some(view) {
+        let was_focused = self.folder_tree_focus == Some(view);
+        if was_focused {
             self.folder_tree_focus = None;
         }
         if self
@@ -764,6 +765,9 @@ impl Workspace {
             .is_some_and(|tree| tree.hide_view(view) && !tree.has_provider_workers())
         {
             self.folder_tree = None;
+        }
+        if was_focused {
+            self.set_folder_tree_focus(self.active_tab_tree());
         }
     }
 
@@ -1284,11 +1288,13 @@ impl Workspace {
 
     /// Set the active side directly.
     pub fn set_active_side(&mut self, side: PaneSide) {
-        self.unfocus_folder_tree();
         if self.active_side != side {
+            self.set_folder_tree_focus(None);
             self.active_side = side;
             self.sync_folder_tree_follow();
             self.mark_session_dirty();
+        } else {
+            self.set_folder_tree_focus(self.active_tab_tree());
         }
     }
 
@@ -1818,3 +1824,7 @@ mod tests {
 mod find_index_tests;
 #[cfg(test)]
 mod find_index_worker_tests;
+
+#[cfg(test)]
+#[path = "tree_focus_tests.rs"]
+mod tree_focus_tests;

@@ -12,7 +12,7 @@
  */
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
-import type { Event as CoreEvent, PaneSide } from "./generated/api";
+import type { Event as CoreEvent, FolderTreeView, PaneSide } from "./generated/api";
 
 /** Must match `EVENT_CHANNEL` in `src/events.rs`. */
 const CHANNEL = "helm://listing";
@@ -103,6 +103,7 @@ export interface CoreEventHandlers {
   /** Space-usage invalidation; carries only a generation address. */
   onSpaceUsage?: (generation: number) => void;
   onCmdlineRun?: (run: number, generation: number) => void;
+  onFolderTree?: (view: FolderTreeView, generation: number) => void;
 }
 
 /**
@@ -159,7 +160,19 @@ export function routeCoreEvent(event: CoreEvent, handlers: CoreEventHandlers): v
     handlers.onCmdlineRun?.(run, generation);
     return;
   }
+  if ("FolderTreeChanged" in event) {
+    const { view, generation } = event.FolderTreeChanged;
+    handlers.onFolderTree?.(view, generation);
+    return;
+  }
   event satisfies never;
+}
+
+export function onFolderTreeChanged(callback: NonNullable<CoreEventHandlers["onFolderTree"]>): Promise<UnlistenFn> {
+  const ignore = () => undefined;
+  return listen<CoreEvent>(CHANNEL, ({ payload }) => {
+    routeCoreEvent(payload, { onListing: ignore, onJob: ignore, onLocations: ignore, onFolderTree: callback });
+  });
 }
 
 /**

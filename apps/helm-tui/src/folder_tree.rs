@@ -278,7 +278,7 @@ impl App {
         if let Some(side) = in_place {
             let target = if in_tab { side.other() } else { side };
             let hint = if !focused {
-                "Tree unfocused"
+                "Inactive pane"
             } else if target == PaneSide::Left {
                 "Enter opens in Left"
             } else {

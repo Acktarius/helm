@@ -54,7 +54,7 @@ Every store command accepts `--store PATH` (or `--settings-store`, `--keymap-sto
 | --------------- | -- |
 | "Make it dark / light" | `helm-cli settings set ui.theme night-helm` (or `light`, `dark`, `system`) |
 | "Rows are too small" | `helm-cli settings set ui.density comfortable`, and maybe `ui.icon_size large` |
-| "Show a folder tree beside my panes" | Set `ui.folder_tree` to `shared` for one tree for both panes or `per_pane` for a tree beside each pane. Set it to `off` to hide the panels. The tree shows the current drive or connection and reads folders as you open them. |
+| "Show a folder tree beside my panes" | Set `ui.folder_tree` to `shared` for one tree for both panes or `per_pane` for a tree beside each pane. Set it to `off` to hide the panels. In desktop use **Settings → Appearance → Folder tree** or **Cycle Folder Tree Layout** in the command palette. **Reset to default** selects Off. |
 | "Show hidden files" | `helm-cli settings set panel.show_hidden true` (new tabs; `Ctrl+H` toggles the current one) |
 | "Sort by newest first" | `settings set panel.sort_key mtime` and `settings set panel.sort_direction desc` |
 | "Open files in VS Code" | `helm-cli settings set tools.editor code` (one executable, no shell syntax) |

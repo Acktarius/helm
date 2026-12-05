@@ -55,6 +55,7 @@ const CONTRACT_CONTROLS: readonly {
   { id: "appearance.cursor-style", section: "appearance", label: "Active row" },
   { id: "appearance.selection-style", section: "appearance", label: "Selected rows" },
   { id: "appearance.selection-opacity", section: "appearance", label: "Selection opacity" },
+  { id: "ui.folder_tree", section: "appearance", label: "Folder tree" },
   { id: "keymap.preset", section: "keymap", label: "Keymap preset" },
   { id: "keymap.quick_search", section: "keymap", label: "Find filenames by typing" },
   { id: "keymap.commands", section: "keymap", label: "Filter commands" },

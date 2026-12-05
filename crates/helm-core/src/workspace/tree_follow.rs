@@ -39,11 +39,7 @@ impl Workspace {
     }
 
     pub(super) fn sync_folder_tree_follow(&mut self) {
-        if let Some(TreeViewId::Tab(tab)) = self.folder_tree_focus {
-            if self.column(self.active_side()).active().id() != tab {
-                self.unfocus_folder_tree();
-            }
-        }
+        self.sync_folder_tree_focus();
         let Some(tree) = self.folder_tree.as_ref() else {
             return;
         };
@@ -72,6 +68,28 @@ impl Workspace {
                 }
             }
         }
+    }
+
+    pub(super) fn sync_folder_tree_focus(&mut self) {
+        let tab_tree = self.active_tab_tree();
+        // A focused panel may keep focus on its current tab. Activating a
+        // different tab that shows its own tree puts focus in the pane.
+        let focus = match self.folder_tree_focus {
+            Some(view @ (TreeViewId::Shared | TreeViewId::Side(_))) => {
+                let same_tab = self
+                    .folder_tree
+                    .as_ref()
+                    .and_then(|tree| tree.view(view))
+                    .is_some_and(|view| view.tab == self.column(self.active_side()).active().id());
+                if same_tab {
+                    Some(view)
+                } else {
+                    tab_tree.or(Some(view))
+                }
+            }
+            _ => tab_tree,
+        };
+        self.set_folder_tree_focus(focus);
     }
 
     pub(super) fn reconcile_folder_tree(&mut self) {

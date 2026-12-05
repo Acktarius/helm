@@ -13,6 +13,7 @@ import {
 } from "./settings";
 
 import { INDEX_SETTING_HELP, INDEX_SETTING_LABEL } from "./findIndex";
+import { FOLDER_TREE_HELP, FOLDER_TREE_LABEL } from "./folderTreeSetting";
 
 export interface SettingsSearchEntry {
   /** Stable control target id. The destination control carries data-setting-id={id}. */
@@ -69,6 +70,13 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     label: "Selection opacity",
     description: "Strength of the selection highlight fill color.",
     keywords: ["selection", "selected", "opacity", "transparency", "alpha", "color", "tint"],
+  },
+  {
+    id: "ui.folder_tree",
+    section: "appearance",
+    label: FOLDER_TREE_LABEL,
+    description: FOLDER_TREE_HELP,
+    keywords: ["tree", "sidebar", "navigation pane", "directory tree", "ui.folder_tree"],
   },
   {
     id: "keymap.preset",

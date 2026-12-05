@@ -31721,3 +31721,7 @@ mod find_index_tui_tests;
 #[cfg(test)]
 #[path = "folder_tree_tui_tests.rs"]
 mod folder_tree_tui_tests;
+
+#[cfg(test)]
+#[path = "folder_tree_tui_focus_tests.rs"]
+mod folder_tree_tui_focus_tests;

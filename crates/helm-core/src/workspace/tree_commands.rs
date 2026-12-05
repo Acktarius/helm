@@ -23,7 +23,7 @@ pub(super) fn attach(registry: &mut Registry<Workspace>) -> Result<()> {
         ws.toggle_in_pane_tree()
     })?;
     registry.attach_handler(CommandId::new("tree.focus"), |ws, NoArgs| {
-        let view = ws.panel_tree_view();
+        let view = ws.active_tab_tree().unwrap_or_else(|| ws.panel_tree_view());
         ws.focus_folder_tree(view)
     })?;
     registry.attach_handler(CommandId::new("tree.unfocus"), |ws, NoArgs| {
@@ -99,13 +99,18 @@ impl Workspace {
                 self.hide_folder_tree_view(TreeViewId::Side(side));
             }
         }
-        if keep_focus && layout != FolderTreeLayout::Off {
-            self.folder_tree_focus = Some(self.panel_tree_view());
+        if keep_focus && layout != FolderTreeLayout::Off && self.active_tab_tree().is_none() {
+            self.set_folder_tree_focus(Some(self.panel_tree_view()));
         }
     }
 
     pub fn focused_folder_tree(&self) -> Option<TreeViewId> {
         self.folder_tree_focus
+    }
+
+    pub(super) fn active_tab_tree(&self) -> Option<TreeViewId> {
+        let view = TreeViewId::Tab(self.column(self.active_side()).active().id());
+        self.folder_tree.as_ref()?.view(view).map(|_| view)
     }
 
     fn panel_tree_view(&self) -> TreeViewId {
@@ -116,26 +121,36 @@ impl Workspace {
     }
 
     fn focus_folder_tree(&mut self, view: TreeViewId) -> Result<()> {
-        if self.folder_tree_focus != Some(view) {
-            self.unfocus_folder_tree();
-        }
         self.show_following_folder_tree(view)
             .ok_or(CoreError::FolderTargetStale)?;
-        self.folder_tree_focus = Some(view);
-        if let Some(tree) = self.folder_tree.as_ref() {
-            tree.invalidate_view(view);
-        }
+        self.set_folder_tree_focus(Some(view));
         Ok(())
     }
 
-    pub(crate) fn unfocus_folder_tree(&mut self) {
-        let Some(view) = self.folder_tree_focus.take() else {
+    pub(super) fn set_folder_tree_focus(&mut self, focus: Option<TreeViewId>) {
+        let previous = std::mem::replace(&mut self.folder_tree_focus, focus);
+        if previous == focus {
             return;
-        };
-        if view == TreeViewId::Shared && self.folder_tree_layout == FolderTreeLayout::Off {
+        }
+        if previous == Some(TreeViewId::Shared) && self.folder_tree_layout == FolderTreeLayout::Off
+        {
             self.hide_folder_tree_view(TreeViewId::Shared);
-        } else if let Some(tree) = self.folder_tree.as_ref() {
-            tree.invalidate_view(view);
+        }
+        if let Some(tree) = self.folder_tree.as_ref() {
+            for view in previous.into_iter().chain(focus) {
+                if tree.view(view).is_some() {
+                    tree.invalidate_view(view);
+                }
+            }
+        }
+    }
+
+    fn unfocus_folder_tree(&mut self) {
+        if matches!(self.folder_tree_focus, Some(TreeViewId::Tab(_))) {
+            self.set_folder_tree_focus(None);
+            self.set_active_side(self.active_side().other());
+        } else {
+            self.set_folder_tree_focus(self.active_tab_tree());
         }
     }
 

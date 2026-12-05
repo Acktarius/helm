@@ -7,6 +7,7 @@
  * the viewer autorun still asserts with.
  */
 import type { PaneSide } from "../generated/api";
+import { focusInPaneTree } from "../panel/activePaneFocus";
 import { focusCatalogue } from "../panel/catalogueKeys";
 import { paneRowsTestId } from "../panel/paneTestIds";
 
@@ -46,6 +47,7 @@ export async function dismissViewer(deps: {
  * a quiet no-op rather than a lost caret.
  */
 export function focusPaneRows(side: PaneSide, root: ParentNode = document): void {
+  if (focusInPaneTree(root, side)) return;
   const el = root.querySelector<HTMLElement>(
     `[data-testid="${paneRowsTestId(side)}"]`,
   );
