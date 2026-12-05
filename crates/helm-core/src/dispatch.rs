@@ -770,6 +770,16 @@ fn handle_command_core(
                 .ok_or(CoreError::UnknownJob(job))?;
             Ok(None)
         }
+        Command::ClearHistory => {
+            engine(workspace)?.clear_history().map_err(from_ops)?;
+            Ok(None)
+        }
+        Command::DismissHistoryJob { job } => {
+            engine(workspace)?
+                .dismiss_history_job(job)
+                .map_err(from_ops)?;
+            Ok(None)
+        }
         Command::StopRecoveryAttempt {
             path,
             attempt,

@@ -1070,6 +1070,15 @@ pub enum Command {
         job: JobId,
         version: u64,
     },
+    /// Remove every finished operation from History (and durably from the
+    /// queue journal). Active, paused, and awaiting-decision jobs stay
+    /// untouched, and the global Undo slot remains available.
+    ClearHistory,
+    /// Remove one finished operation from History (and durably from the queue
+    /// journal). Refuses unknown or still-active jobs.
+    DismissHistoryJob {
+        job: JobId,
+    },
     /// Stop the provider-owned retry attempt at `attempt`, addressed by
     /// attempt id — never job-scoped (`remote-connect` spec: "Stop retrying
     /// SHALL address that attempt... UI and job observers MUST NOT start

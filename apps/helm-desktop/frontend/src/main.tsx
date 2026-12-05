@@ -4882,6 +4882,10 @@ function App(props: AppProps) {
     // pickers, the autoruns. Counting a chord execution on both paths is
     // harmless: the gate compares marks for *change*, never for magnitude.
     confirmDeleteGate.noteExecution();
+    if (id === "queue.clear_history") {
+      void queue.syncAfterHistoryCleared().catch(() => {});
+      return;
+    }
     if (id.startsWith("tree.")) {
       if (id === "tree.panel_cycle") void refreshShellSettings();
       if (id === "tree.open") void refetch();
@@ -6744,6 +6748,16 @@ function App(props: AppProps) {
           void queue.openDetails(jobId);
         }}
         onClose={() => queue.closePanel()}
+        onClearHistory={() => {
+          void queue.clearHistory().catch((err) => {
+            setMessage(err instanceof Error ? err.message : String(err));
+          });
+        }}
+        onDismissHistoryJob={(jobId) => {
+          void queue.dismissHistoryJob(jobId).catch((err) => {
+            setMessage(err instanceof Error ? err.message : String(err));
+          });
+        }}
         undo={queue.undo()}
         onUndo={() => {
           void queue.runUndo().catch((err) => {

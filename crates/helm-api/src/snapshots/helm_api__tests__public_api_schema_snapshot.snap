@@ -4896,6 +4896,36 @@ expression: rendered
           "additionalProperties": false
         },
         {
+          "description": "Remove every finished operation from History (and durably from the queue journal). Active, paused, and awaiting-decision jobs stay untouched, and the global Undo slot remains available.",
+          "type": "string",
+          "enum": [
+            "ClearHistory"
+          ]
+        },
+        {
+          "description": "Remove one finished operation from History (and durably from the queue journal). Refuses unknown or still-active jobs.",
+          "type": "object",
+          "required": [
+            "DismissHistoryJob"
+          ],
+          "properties": {
+            "DismissHistoryJob": {
+              "type": "object",
+              "required": [
+                "job"
+              ],
+              "properties": {
+                "job": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "Stop the provider-owned retry attempt at `attempt`, addressed by attempt id — never job-scoped (`remote-connect` spec: \"Stop retrying SHALL address that attempt... UI and job observers MUST NOT start competing retry loops\"; contrast [`Self::CancelJob`], which stays job-scoped). `path` is any route currently addressing the same mount — ordinarily the exact `path` a [`RecoveryTabSnapshot`] row just reported, which is what routes this to the right provider.\n\nAnswers [`QueryResult::RecoveryStop`] with the attempt's real settled outcome (stopped / already reconnected / already exhausted / already stopped / unknown-or-stale — never a bare success) plus the bounded window of jobs and other tabs it affects — the disclosure IS the default-64/max-128 window (queue-ui spec: \"Stop retrying SHALL disclose its shared-job scope\").",
           "type": "object",
           "required": [

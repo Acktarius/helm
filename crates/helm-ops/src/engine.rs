@@ -2110,6 +2110,7 @@ impl JobRecord {
         } else {
             JobState::Failed
         };
+        let failure_count = failures.len() as u64;
         Self {
             reviewed: None,
             pending_failures: job.pending_failures.clone(),
@@ -2134,9 +2135,12 @@ impl JobRecord {
             },
             failures,
             skipped: job.skipped,
-            // Session-scoped and never journaled — see the field's own docs.
-            // A restart always starts here, whatever was acknowledged before it.
-            acknowledged_issue_version: None,
+            // Restore durable acknowledgement from format-10 journals (clamped
+            // to recorded failures so a corrupt record cannot silence future
+            // ones); legacy journals recover `None`.
+            acknowledged_issue_version: job
+                .acknowledged_issue_version
+                .map(|version| version.min(failure_count)),
             failure_items: Vec::new(),
             parked_on: if job.pending_failures.is_empty() {
                 job.parked.as_ref().map(|(_, question)| question.clone())
@@ -2170,13 +2174,9 @@ impl JobRecord {
             // returns; a fresh submission always starts `None` and gets its
             // real one from `Shared::note_order`.
             terminal_sequence: None,
-            // Same honesty rule, same reason: the old journal recorded no
-            // wall-clock finish moment either, and the best-effort
-            // `terminal_sequence` stamped right after this returns is an
-            // order, not a time — there is nothing to derive a real
-            // timestamp from without inventing one (see this field's own
-            // docs on `JobRecord`).
-            finish_time: None,
+            // Restore the journaled settlement time when present; legacy
+            // journals without one honestly keep `None` ("Time unavailable").
+            finish_time: job.finish_time,
             // A crash cannot leave a job mid-finalize durably — that window
             // exists only inside one live worker call and is never journaled.
             finalizing: false,
@@ -2388,7 +2388,10 @@ fn validated_provider_identity(
 /// background if it has grown enough ([`Journal::begin_compaction`]) — never
 /// on the path that settles the job.
 fn journal_terminal(shared: &Arc<Shared>, id: u64, state: JobState) -> Result<()> {
-    let written = journal_write(shared, |journal| journal.terminal(JobId::new(id), state));
+    let finished_at = crate::journal::system_time_to_unix_secs(shared.clock.wall_now());
+    let written = journal_write(shared, |journal| {
+        journal.terminal(JobId::new(id), state, finished_at)
+    });
     let snapshot = lock(&shared.journal)
         .as_mut()
         .and_then(Journal::begin_compaction);
@@ -4734,33 +4737,156 @@ impl Engine {
         Some(unreviewed_issues(record))
     }
 
-    /// Record that this engine session has seen `id`'s issues as of
-    /// `version` — the failure count [`Self::failures`] reported when the
-    /// caller looked (`design.md` decision 4: "Viewing Issues sends
-    /// acknowledgement for the version actually displayed").
+    /// Record that the user has seen `id`'s terminal issues as of `version` —
+    /// the failure count [`Self::failures`] reported when the caller looked
+    /// (`design.md` decision 4: "Viewing Issues sends acknowledgement for the
+    /// version actually displayed").
     ///
-    /// `None` for an unknown job. Otherwise always `Some(())`: acknowledging
-    /// a version this job has not reached yet, or one it has long since
-    /// passed, is not an error — it just does or does not clear the
-    /// unreviewed flag, per the clamp below.
-    ///
-    /// Never touches `failures`, `state`, `control`, recovery or cancellation
-    /// — the one thing this changes is whether [`Self::has_unreviewed_issues`]
-    /// and [`Self::queue_summary`]'s featured selection still count this job
-    /// as needing a look. No lock beyond the one already held, no `touch`,
-    /// no event: acknowledgement is not an observable state change by the
-    /// crate's own event contract (`engine.rs` module docs), only a read-side
-    /// fact about this session.
+    /// Persisted to the journal when attached so reviewed failures stay
+    /// acknowledged across restarts, while unreviewed failures from a crash
+    /// still surface until looked at. Never lowers an existing acknowledgement
+    /// version, and never touches `failures`, `state`, `control`, recovery or
+    /// cancellation.
     pub fn acknowledge_issues(&self, id: JobId, version: u64) -> Option<()> {
-        let mut jobs = lock(&self.shared.jobs);
-        let record = jobs.get_mut(&id.get())?;
-        // Clamped to what this job has actually recorded: a version ahead of
-        // `failures.len()` cannot pre-silence a failure that has not
-        // happened yet (the "acknowledging a stale/future version" scenario
-        // stays honest either direction).
-        let clamped = version.min(record.failures.len() as u64);
-        record.acknowledged_issue_version = Some(clamped);
+        let to_persist = {
+            let mut jobs = lock(&self.shared.jobs);
+            let record = jobs.get_mut(&id.get())?;
+            // Clamped to what this job has actually recorded: a version ahead of
+            // `failures.len()` cannot pre-silence a failure that has not
+            // happened yet (the "acknowledging a stale/future version" scenario
+            // stays honest either direction).
+            let clamped = version.min(record.failures.len() as u64);
+            let next = record
+                .acknowledged_issue_version
+                .map_or(clamped, |prev| prev.max(clamped));
+            let changed = record.acknowledged_issue_version != Some(next);
+            record.acknowledged_issue_version = Some(next);
+            (changed && next > 0).then_some(next)
+        };
+        if let Some(version) = to_persist {
+            let _ = journal_write(&self.shared, |journal| {
+                journal.issues_acknowledged(id, version)
+            });
+        }
         Some(())
+    }
+
+    /// Remove one finished job from History (and durably from the journal).
+    ///
+    /// Refuses unknown or still-active jobs. Never disturbs the global Undo
+    /// slot or any active/paused/parked work.
+    pub fn dismiss_history_job(&self, id: JobId) -> Result<()> {
+        {
+            let jobs = lock(&self.shared.jobs);
+            let Some(record) = jobs.get(&id.get()) else {
+                return Err(OpsError::InvalidRequest {
+                    message: format!("unknown job {id}"),
+                });
+            };
+            if !record.state.is_terminal() {
+                return Err(OpsError::InvalidRequest {
+                    message: format!(
+                        "job {id} is still active ({:?}) and cannot be removed from history",
+                        record.state
+                    ),
+                });
+            }
+        }
+        journal_write(&self.shared, |journal| {
+            journal.history_dismissed(&[id.get()])
+        })?;
+        let removed_gen = {
+            let mut jobs = lock(&self.shared.jobs);
+            let removable = jobs
+                .get(&id.get())
+                .is_some_and(|record| record.state.is_terminal());
+            if !removable {
+                return Err(OpsError::InvalidRequest {
+                    message: format!("job {id} is no longer removable from history"),
+                });
+            }
+            if let Some(removed) = jobs.remove(&id.get()) {
+                let dropped_rows = removed.file_outcome_rows.len() as u64;
+                if dropped_rows > 0 {
+                    let _ = self.shared.total_outcome_rows.fetch_update(
+                        Ordering::Relaxed,
+                        Ordering::Relaxed,
+                        |current| Some(current.saturating_sub(dropped_rows)),
+                    );
+                }
+                self.shared.bump_order();
+                Some(removed.generation.saturating_add(1))
+            } else {
+                None
+            }
+        };
+        if let Some(generation) = removed_gen {
+            self.emit(JobEvent {
+                job: id,
+                generation,
+            });
+            self.shared.changed.notify_all();
+        }
+        Ok(())
+    }
+
+    /// Remove every finished job from History (and durably from the journal),
+    /// returning how many jobs were cleared.
+    ///
+    /// Active, queued, paused, and awaiting-decision jobs are untouched, and
+    /// the global Undo slot stays intact.
+    pub fn clear_history(&self) -> Result<u64> {
+        let terminal_ids: Vec<u64> = {
+            let jobs = lock(&self.shared.jobs);
+            jobs.iter()
+                .filter(|(_, record)| record.state.is_terminal())
+                .map(|(&id, _)| id)
+                .collect()
+        };
+        if terminal_ids.is_empty() {
+            return Ok(0);
+        }
+        journal_write(&self.shared, |journal| {
+            journal.history_dismissed(&terminal_ids)
+        })?;
+        let (removed, last_event) = {
+            let mut jobs = lock(&self.shared.jobs);
+            let mut removed = 0u64;
+            let mut dropped_rows = 0u64;
+            let mut last_event = None;
+            for id in terminal_ids {
+                if jobs
+                    .get(&id)
+                    .is_some_and(|record| record.state.is_terminal())
+                {
+                    if let Some(record) = jobs.remove(&id) {
+                        removed += 1;
+                        dropped_rows =
+                            dropped_rows.saturating_add(record.file_outcome_rows.len() as u64);
+                        last_event = Some(JobEvent {
+                            job: JobId::new(id),
+                            generation: record.generation.saturating_add(1),
+                        });
+                    }
+                }
+            }
+            if dropped_rows > 0 {
+                let _ = self.shared.total_outcome_rows.fetch_update(
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                    |current| Some(current.saturating_sub(dropped_rows)),
+                );
+            }
+            if removed > 0 {
+                self.shared.bump_order();
+            }
+            (removed, last_event)
+        };
+        if let Some(event) = last_event {
+            self.emit(event);
+            self.shared.changed.notify_all();
+        }
+        Ok(removed)
     }
 
     /// Bounded exact pending failures, in deterministic identity order.
@@ -8016,6 +8142,8 @@ mod samples_capacity_tests {
             undo_unavailable_reasons: Vec::new(),
             reverse_items: Vec::new(),
             retired: None,
+            acknowledged_issue_version: None,
+            finish_time: None,
         });
         assert_eq!(
             record.samples.capacity(),

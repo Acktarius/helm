@@ -911,6 +911,13 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Category::File,
             None,
         ),
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("queue.clear_history"),
+            "Clear Operations History",
+            Category::File,
+            None,
+        )
+        .with_description("Remove all finished operations from History without affecting active work or Undo."),
         // --- Locations (Phase 5 Tier 1) ---------------------------------
         // Product path for Alt+F1/F2 drive selection: list mounts, then open
         // one into a pane. Frontends render the menu; `panel.drive_menu` is

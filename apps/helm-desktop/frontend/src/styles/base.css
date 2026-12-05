@@ -4424,11 +4424,30 @@ img.row__icon {
   color: var(--action);
 }
 
+.job-panel__header-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: var(--space-2);
+  margin-inline-start: auto;
+}
+
+.job-panel__clear-confirm {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.job-panel__clear-prompt {
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
 .job-panel__attention-summary {
   display: flex;
   align-items: center;
   gap: var(--space-1);
-  margin-inline-start: auto;
   min-height: var(--control-height);
   padding: var(--space-1) var(--space-2);
   border: 1px solid var(--attention);
@@ -4786,6 +4805,41 @@ img.row__icon {
   /* Task 4.4: "its own controls stay aligned right" at every width — hugs
      the row's trailing edge whichever flex line it lands on after wrap. */
   margin-inline-start: auto;
+}
+
+.job-panel__actions--history {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.job-panel__dismiss-btn {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  margin: 0;
+  min-height: var(--control-height);
+  min-width: var(--control-height);
+  padding: var(--space-1);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition:
+    background-color var(--motion-fast) var(--ease-out),
+    color var(--motion-fast) var(--ease-out);
+}
+
+.job-panel__dismiss-btn:hover,
+.job-panel__dismiss-btn:focus-visible {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.job-panel__dismiss-btn svg {
+  width: var(--chrome-icon);
+  height: var(--chrome-icon);
 }
 
 .job-panel__btn {

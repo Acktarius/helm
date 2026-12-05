@@ -1982,6 +1982,21 @@ pub enum QueueAction {
         #[command(flatten)]
         at: QueueLocation,
     },
+    /// Remove every finished job from Operations History.
+    ///
+    /// Active, paused, queued, and parked jobs stay untouched, as does the
+    /// global Undo slot.
+    ClearHistory {
+        #[command(flatten)]
+        at: QueueLocation,
+    },
+    /// Remove one finished job from Operations History.
+    Dismiss {
+        /// Numeric id of the finished job to remove from history.
+        job: u64,
+        #[command(flatten)]
+        at: QueueLocation,
+    },
 }
 
 /// `helm-cli keymap` subcommands (tasks 8.1-8.4).
@@ -11948,6 +11963,40 @@ impl QueueSession {
         }
         Ok(report)
     }
+
+    /// Read the authoritative queue summary (`active_total`, `history_total`,
+    /// `unreviewed_issue_total`, and state counts).
+    pub fn queue_summary(&mut self) -> Result<helm_api::QueueSummary, CliError> {
+        match self.ask(Query::QueueSummary)? {
+            QueryResult::QueueSummary(summary) => Ok(summary),
+            other => unreachable!(
+                "Query::QueueSummary always answers with QueryResult::QueueSummary, got {other:?}"
+            ),
+        }
+    }
+
+    /// Mark a terminal job's recorded issues as reviewed, durably across
+    /// restarts.
+    pub fn acknowledge_issues(&mut self, id: JobId, version: u64) -> Result<(), CliError> {
+        self.send(Command::AcknowledgeIssues { job: id, version })?;
+        Ok(())
+    }
+
+    /// Remove every terminal job from Operations History without touching
+    /// active/paused/parked jobs or the global Undo slot.
+    pub fn clear_history(&mut self) -> Result<String, CliError> {
+        let before = self.queue_summary()?.history_total;
+        self.send(Command::ClearHistory)?;
+        let after = self.queue_summary()?.history_total;
+        let cleared = before.saturating_sub(after);
+        Ok(format!("cleared={cleared} history_remaining={after}\n"))
+    }
+
+    /// Remove one terminal job from Operations History.
+    pub fn dismiss_history_job(&mut self, id: JobId) -> Result<String, CliError> {
+        self.send(Command::DismissHistoryJob { job: id })?;
+        Ok(format!("dismissed job={}\n", id.get()))
+    }
 }
 
 /// One job as a single stable, greppable line — the format `queue list` prints
@@ -12421,6 +12470,10 @@ pub fn run_queue(action: QueueAction) -> Result<String, CliError> {
             generation,
         ),
         QueueAction::Recover { resume, at } => QueueSession::open(Some(&at.queue))?.recover(resume),
+        QueueAction::ClearHistory { at } => QueueSession::open(Some(&at.queue))?.clear_history(),
+        QueueAction::Dismiss { job, at } => {
+            QueueSession::open(Some(&at.queue))?.dismiss_history_job(JobId::new(job))
+        }
     }
 }
 
