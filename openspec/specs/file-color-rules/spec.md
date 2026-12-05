@@ -1,7 +1,7 @@
 # file-color-rules Specification
 
 ## Purpose
-TBD - created by archiving change file-color-rules. Update Purpose after archive.
+Let users colour file names by ordered rules (name, kind, hidden, attributes, size, age). Core evaluates the rules once per listing window and returns a theme-owned semantic slot per row, so every frontend shows the same colours without extra I/O or raw RGB values.
 
 ## Requirements
 
