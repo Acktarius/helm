@@ -37,7 +37,7 @@ use std::path::{Path, PathBuf};
 use helm_api::JobId;
 use serde::{Deserialize, Serialize};
 
-use crate::error::{OpsError, Result};
+use crate::error::{OpsError, Result, RetentionError};
 use helm_api::{ConflictDecision, ConflictPolicy, ErrorPolicy, JobState};
 
 use crate::job::{ItemAction, JobRequest, PlanItem};
@@ -1270,6 +1270,69 @@ pub struct Journal {
     /// A background compaction holds a snapshot of this file
     /// ([`Self::begin_compaction`]); no second one starts meanwhile.
     compacting: bool,
+    retention: RetentionPolicy,
+}
+
+/// Limits on finished jobs kept in History. `None` means no age limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RetentionPolicy {
+    keep_jobs: u32,
+    keep_days: Option<u32>,
+}
+
+/// A History retention limit outside the supported range.
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum RetentionPolicyError {
+    #[error("History job limit {0} is outside 10..=100000")]
+    KeepJobs(u32),
+    #[error("History age limit {0} is outside 1..=3650 days (use no age limit to keep all ages)")]
+    KeepDays(u32),
+}
+
+impl RetentionPolicy {
+    pub const DEFAULT: Self = Self {
+        keep_jobs: 1_000,
+        keep_days: Some(90),
+    };
+
+    pub fn new(
+        keep_jobs: u32,
+        keep_days: Option<u32>,
+    ) -> std::result::Result<Self, RetentionPolicyError> {
+        if !(10..=100_000).contains(&keep_jobs) {
+            return Err(RetentionPolicyError::KeepJobs(keep_jobs));
+        }
+        if let Some(days) = keep_days {
+            if !(1..=3_650).contains(&days) {
+                return Err(RetentionPolicyError::KeepDays(days));
+            }
+        }
+        Ok(Self {
+            keep_jobs,
+            keep_days,
+        })
+    }
+
+    fn is_expired(self, finished_at: Option<u64>, now: Option<u64>) -> bool {
+        match (self.keep_days, finished_at, now) {
+            (Some(days), Some(finished_at), Some(now)) => {
+                now.saturating_sub(finished_at) >= u64::from(days) * 86_400
+            }
+            _ => false,
+        }
+    }
+}
+
+impl Default for RetentionPolicy {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// What the engine currently exposes for a job during a retention change.
+pub(crate) enum LiveHistoryJob {
+    Active,
+    Finished(Option<u64>),
 }
 
 /// Below this a journal is never compacted: rewriting it would cost more
@@ -1390,34 +1453,72 @@ impl Journal {
     /// journal this build cannot understand is refused without being written
     /// to.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
-        Self::open_at(path, current_unix_secs())
+        Self::open_with(path, RetentionPolicy::DEFAULT)
+    }
+
+    /// Count visible finished jobs this policy would drop from the on-disk
+    /// queue. Reading the journal does not open an engine or change the file.
+    pub fn preview_history_retention(
+        path: impl AsRef<Path>,
+        policy: RetentionPolicy,
+    ) -> std::result::Result<u64, RetentionError> {
+        let records = read_records(path.as_ref(), None)?.records;
+        let plan = compacted(
+            &records,
+            policy,
+            current_unix_secs(),
+            CompactionReason::Retention {
+                jobs: &BTreeMap::new(),
+                dry_run: true,
+            },
+        )
+        .ok_or(RetentionError::Busy)?;
+        Ok(plan.removed.len() as u64)
+    }
+
+    /// Open with the host's History retention policy.
+    pub fn open_with(path: impl AsRef<Path>, policy: RetentionPolicy) -> Result<Self> {
+        Self::open_with_at(path, policy, current_unix_secs())
     }
 
     /// Open `path` evaluating history age retention against `now_unix_secs`
-    /// (seconds since `UNIX_EPOCH`). Used by [`Self::open`] and deterministic
-    /// retention tests.
+    /// (seconds since `UNIX_EPOCH`) with the default policy.
     pub fn open_at(path: impl AsRef<Path>, now_unix_secs: Option<u64>) -> Result<Self> {
+        Self::open_with_at(path, RetentionPolicy::DEFAULT, now_unix_secs)
+    }
+
+    /// Open with a policy and an explicit time for evaluating age limits.
+    pub fn open_with_at(
+        path: impl AsRef<Path>,
+        policy: RetentionPolicy,
+        now_unix_secs: Option<u64>,
+    ) -> Result<Self> {
         let path = path.as_ref().to_path_buf();
         // A compaction a crash interrupted before its rename: the journal
         // itself is intact, the half-written copy is not.
         let _ = std::fs::remove_file(compact_temp_path(&path));
         let mut read = read_records(&path, None)?;
-        if should_auto_compact_on_open(&read, now_unix_secs) {
+        if let Some(records) = compacted(
+            &read.records,
+            policy,
+            now_unix_secs,
+            CompactionReason::Open(read.valid_bytes),
+        )
+        .and_then(|plan| plan.records)
+        {
             // Best effort: a journal that cannot be rewritten (a full disk is
             // the likely reason) still opens exactly as it was.
-            if let Some(records) = compacted(&read.records, now_unix_secs) {
-                let written = write_compact_copy(&path, &records, false)
-                    .and_then(|(file, len)| publish_compact_copy(&path).map(|()| (file, len)));
-                if let Ok((file, len)) = written {
-                    drop(file);
-                    read = ReadRecords {
-                        format_version: records_format(&records),
-                        records,
-                        valid_bytes: len,
-                        discarded_tail: false,
-                        needs_separator: false,
-                    };
-                }
+            let written = write_compact_copy(&path, &records, false)
+                .and_then(|(file, len)| publish_compact_copy(&path).map(|()| (file, len)));
+            if let Ok((file, len)) = written {
+                drop(file);
+                read = ReadRecords {
+                    format_version: records_format(&records),
+                    records,
+                    valid_bytes: len,
+                    discarded_tail: false,
+                    needs_separator: false,
+                };
             }
         }
         let existed = path.exists();
@@ -1448,6 +1549,7 @@ impl Journal {
             unsynced_moves: 0,
             compacted_len: read.valid_bytes,
             compacting: false,
+            retention: policy,
         };
         if read.needs_separator {
             journal
@@ -1492,18 +1594,33 @@ impl Journal {
     pub fn compact_at(&mut self, now_unix_secs: Option<u64>) -> Result<bool> {
         self.sync()?;
         let read = read_records(&self.path, None)?;
-        let Some(records) = compacted(&read.records, now_unix_secs) else {
+        let Some(records) = compacted(
+            &read.records,
+            self.retention,
+            now_unix_secs,
+            CompactionReason::Explicit,
+        )
+        .and_then(|plan| plan.records) else {
             self.compacted_len = read.valid_bytes;
             return Ok(false);
         };
-        let (file, len) = write_compact_copy(&self.path, &records, false)?;
+        self.replace_with_compacted(&records)?;
+        Ok(true)
+    }
+
+    fn replace_with_compacted(&mut self, records: &[Record]) -> Result<()> {
+        let (file, len) = write_compact_copy(&self.path, records, false)?;
         publish_compact_copy(&self.path)?;
         // The copy's handle followed it through the rename: it is the
         // journal's append handle now.
         self.file = file;
-        self.format = records_format(&records);
+        self.format = records_format(records);
         self.compacted_len = len;
-        Ok(true)
+        Ok(())
+    }
+
+    pub(crate) fn is_compacting(&self) -> bool {
+        self.compacting
     }
 
     /// Claim a background compaction once the file has grown past
@@ -1528,6 +1645,7 @@ impl Journal {
         Some(CompactionSnapshot {
             path: self.path.clone(),
             len,
+            retention: self.retention,
         })
     }
 
@@ -3584,18 +3702,6 @@ fn fold(records: Vec<Record>) -> Recovered {
     }
 }
 
-/// How many finished jobs keep a History summary through compaction.
-const RETAINED_FINISHED_JOBS: usize = 50;
-
-/// Finished jobs past this age (14 days) are automatically pruned during
-/// journal open and compaction so small-job history does not accumulate forever.
-pub const HISTORY_RETENTION_MAX_AGE_SECS: u64 = 14 * 24 * 60 * 60;
-
-/// When an uncompacted journal accumulates at least this many finished jobs,
-/// opening it automatically compacts down to [`RETAINED_FINISHED_JOBS`] even
-/// if the file is still well below [`COMPACT_MIN_BYTES`].
-const AUTO_COMPACT_FINISHED_THRESHOLD: usize = 100;
-
 pub(crate) fn system_time_to_unix_secs(time: std::time::SystemTime) -> Option<u64> {
     time.duration_since(std::time::UNIX_EPOCH)
         .ok()
@@ -3608,59 +3714,6 @@ fn unix_secs_to_system_time(secs: u64) -> std::time::SystemTime {
 
 fn current_unix_secs() -> Option<u64> {
     system_time_to_unix_secs(std::time::SystemTime::now())
-}
-
-fn should_auto_compact_on_open(read: &ReadRecords, now_unix_secs: Option<u64>) -> bool {
-    if read.valid_bytes >= COMPACT_MIN_BYTES {
-        return true;
-    }
-    let mut finished_count = 0usize;
-    let mut has_live_dismissed = false;
-    let mut finished_jobs = BTreeSet::new();
-    let mut dismissed_jobs = BTreeSet::new();
-    for record in &read.records {
-        match record {
-            Record::Terminal {
-                job,
-                finished_at_unix_secs,
-                ..
-            }
-            | Record::Retired {
-                job,
-                finished_at_unix_secs,
-                ..
-            } => {
-                if finished_jobs.insert(*job) {
-                    finished_count += 1;
-                }
-                if let (Some(now), Some(ts)) = (now_unix_secs, finished_at_unix_secs) {
-                    if now.saturating_sub(*ts) >= HISTORY_RETENTION_MAX_AGE_SECS {
-                        return true;
-                    }
-                }
-            }
-            Record::FailureResolved {
-                job,
-                decision: helm_api::FailureDecision::Abort,
-                ..
-            } if finished_jobs.insert(*job) => {
-                finished_count += 1;
-            }
-            Record::HistoryDismissed { jobs } => {
-                for job in jobs {
-                    dismissed_jobs.insert(*job);
-                }
-            }
-            _ => {}
-        }
-    }
-    if finished_count >= AUTO_COMPACT_FINISHED_THRESHOLD {
-        return true;
-    }
-    if !dismissed_jobs.is_empty() && dismissed_jobs.iter().any(|job| finished_jobs.contains(job)) {
-        has_live_dismissed = true;
-    }
-    has_live_dismissed
 }
 
 impl Record {
@@ -3702,21 +3755,70 @@ impl Record {
     }
 }
 
+/// Run the same retention selection against a journal and the live job table.
+/// The live table can include jobs a background compaction already pruned
+/// from disk, or work whose terminal record landed before it finished in memory.
+pub(crate) fn apply_history_retention(
+    journal: Option<&mut Journal>,
+    policy: RetentionPolicy,
+    now: Option<u64>,
+    jobs: &BTreeMap<u64, LiveHistoryJob>,
+    dry_run: bool,
+) -> std::result::Result<Vec<u64>, RetentionError> {
+    let records = match &journal {
+        Some(journal) => read_records(&journal.path, None)?.records,
+        None => Vec::new(),
+    };
+    let plan = compacted(
+        &records,
+        policy,
+        now,
+        CompactionReason::Retention { jobs, dry_run },
+    )
+    .ok_or(RetentionError::Busy)?;
+    if let Some(journal) = journal.filter(|_| !dry_run) {
+        if let Some(records) = plan.records {
+            journal.replace_with_compacted(&records)?;
+        }
+        journal.retention = policy;
+    }
+    Ok(plan.removed)
+}
+
+enum CompactionReason<'a> {
+    Open(u64),
+    Explicit,
+    Retention {
+        jobs: &'a BTreeMap<u64, LiveHistoryJob>,
+        dry_run: bool,
+    },
+}
+
+struct Compaction {
+    records: Option<Vec<Record>>,
+    removed: Vec<u64>,
+}
+
 /// The journal `records` describe, without what finished jobs no longer
-/// need. `None` when there is nothing to drop, or while an undo is being
+/// need. `None` when compaction is skipped on open or while an undo is being
 /// submitted (its reverse job must stay exactly as recorded).
 ///
 /// - A job that has not finished keeps every record, verbatim and in order,
 ///   so it replays exactly as before — plan, checkpoints, in-flight tags.
 /// - So does every job an overwrite backup still pending cleanup depends on:
 ///   its source job, and while any backup is pending, every undo job.
-/// - The newest [`RETAINED_FINISHED_JOBS`] non-dismissed, non-expired finished
+/// - The newest `policy.keep_jobs` non-dismissed, non-expired finished
 ///   jobs become one [`Record::Retired`] each, with any saved failure details.
 /// - Older, dismissed, or age-expired finished jobs are dropped. A watermark
 ///   preserves the highest job id when needed so future job ids never regress.
 /// - The undo slot and pending backups are re-emitted from their final
 ///   state: the same fold, fewer records.
-fn compacted(records: &[Record], now_unix_secs: Option<u64>) -> Option<Vec<Record>> {
+fn compacted(
+    records: &[Record],
+    policy: RetentionPolicy,
+    now_unix_secs: Option<u64>,
+    reason: CompactionReason<'_>,
+) -> Option<Compaction> {
     let global = fold(
         records
             .iter()
@@ -3746,6 +3848,7 @@ fn compacted(records: &[Record], now_unix_secs: Option<u64>) -> Option<Vec<Recor
             Record::Submitted { job, .. } => {
                 max_seen_id = max_seen_id.max(*job);
                 finished.insert(*job, false);
+                finished_at.remove(job);
                 if last_submitted.insert(*job, at).is_some() {
                     resubmitted.insert(*job);
                 }
@@ -3807,6 +3910,24 @@ fn compacted(records: &[Record], now_unix_secs: Option<u64>) -> Option<Vec<Recor
         }
     }
 
+    if let CompactionReason::Retention { jobs, .. } = reason {
+        for (&id, state) in jobs {
+            match state {
+                LiveHistoryJob::Active => {
+                    finished.insert(id, false);
+                }
+                LiveHistoryJob::Finished(at) => {
+                    if let std::collections::btree_map::Entry::Vacant(entry) = finished.entry(id) {
+                        entry.insert(true);
+                        if let Some(at) = at {
+                            finished_at.insert(id, *at);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     let mut pinned: BTreeSet<u64> = finished
         .iter()
         .filter(|(_, done)| !**done)
@@ -3824,25 +3945,43 @@ fn compacted(records: &[Record], now_unix_secs: Option<u64>) -> Option<Vec<Recor
         pinned.extend(&reverse_jobs);
     }
 
-    let is_expired = |job: u64| {
-        now_unix_secs.is_some_and(|now| {
-            finished_at
-                .get(&job)
-                .is_some_and(|&ts| now.saturating_sub(ts) >= HISTORY_RETENTION_MAX_AGE_SECS)
-        })
-    };
+    let is_expired = |job: u64| policy.is_expired(finished_at.get(&job).copied(), now_unix_secs);
+
+    let keep_jobs = policy.keep_jobs as usize;
+    if let CompactionReason::Open(bytes) = reason {
+        if bytes < COMPACT_MIN_BYTES
+            && finished.values().filter(|&&done| done).count() <= keep_jobs
+            && !finished.iter().any(|(&job, &done)| {
+                done && (dismissed.contains(&job) || (!pinned.contains(&job) && is_expired(job)))
+            })
+        {
+            return None;
+        }
+    }
 
     let retained: BTreeSet<u64> = finished
         .keys()
         .rev()
         .filter(|job| !pinned.contains(job) && !dismissed.contains(job) && !is_expired(**job))
-        .take(RETAINED_FINISHED_JOBS)
+        .take(keep_jobs)
         .copied()
         .collect();
-    let dropped = finished
+    let removed: Vec<u64> = finished
         .keys()
-        .any(|job| !pinned.contains(job) && !retained.contains(job));
+        .filter(|job| !pinned.contains(job) && !retained.contains(job))
+        .copied()
+        .collect();
+    if matches!(reason, CompactionReason::Retention { dry_run: true, .. }) {
+        return Some(Compaction {
+            records: None,
+            removed: removed
+                .into_iter()
+                .filter(|job| !dismissed.contains(job))
+                .collect(),
+        });
+    }
 
+    let has_records = |job: &u64| last_submitted.contains_key(job) || already_retired.contains(job);
     let mut out_dismissed_set: BTreeSet<u64> = pinned
         .iter()
         .filter(|job| dismissed.contains(job))
@@ -3851,6 +3990,7 @@ fn compacted(records: &[Record], now_unix_secs: Option<u64>) -> Option<Vec<Recor
     let out_max_job = pinned
         .iter()
         .chain(retained.iter())
+        .filter(|job| has_records(job))
         .copied()
         .max()
         .unwrap_or(0);
@@ -3864,13 +4004,16 @@ fn compacted(records: &[Record], now_unix_secs: Option<u64>) -> Option<Vec<Recor
         _ => false,
     };
 
-    if !dropped
+    if !removed.iter().any(has_records)
         && resubmitted.is_disjoint(&pinned)
         && retained.iter().all(|job| already_retired.contains(job))
         && retained.iter().all(|job| !ack_after_retired.contains(job))
         && dismissed_unchanged
     {
-        return None;
+        return Some(Compaction {
+            records: None,
+            removed,
+        });
     }
 
     let mut out = vec![Record::Version(RETIRED_FORMAT_VERSION)];
@@ -3967,7 +4110,10 @@ fn compacted(records: &[Record], now_unix_secs: Option<u64>) -> Option<Vec<Recor
         format = DECISION_FORMAT_VERSION;
     }
     out[0] = Record::Version(format);
-    Some(out)
+    Some(Compaction {
+        records: Some(out),
+        removed,
+    })
 }
 
 fn undo_ready_records(receipt: UndoReceipt) -> [Record; 2] {
@@ -4070,6 +4216,7 @@ fn compact_temp_path(path: &Path) -> PathBuf {
 pub(crate) struct CompactionSnapshot {
     path: PathBuf,
     len: u64,
+    retention: RetentionPolicy,
 }
 
 /// A written, synced compacted copy not yet in place
@@ -4086,7 +4233,13 @@ impl CompactionSnapshot {
     /// lock; `Ok(None)` when there is nothing to drop.
     pub(crate) fn prepare(self) -> Result<Option<PreparedCompaction>> {
         let read = read_records(&self.path, Some(self.len))?;
-        let Some(records) = compacted(&read.records, current_unix_secs()) else {
+        let Some(records) = compacted(
+            &read.records,
+            self.retention,
+            current_unix_secs(),
+            CompactionReason::Explicit,
+        )
+        .and_then(|plan| plan.records) else {
             return Ok(None);
         };
         let (copy, len) = write_compact_copy(&self.path, &records, true)?;
@@ -4817,6 +4970,7 @@ mod phase3_plan_write_tests {
         let snapshot = CompactionSnapshot {
             path: path.clone(),
             len: journal.file.metadata().expect("metadata").len(),
+            retention: journal.retention,
         };
         let prepared = snapshot
             .prepare()

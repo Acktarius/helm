@@ -73,6 +73,7 @@ mod git_markers_ls;
 mod git_status_badges;
 mod help_command;
 mod history_cleanup;
+mod history_retention;
 mod hotlist_persistence;
 mod keymap_admin;
 mod keymap_resolve;

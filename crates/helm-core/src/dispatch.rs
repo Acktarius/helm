@@ -248,14 +248,6 @@ fn handle_command_api(
     {
         return Err(CoreError::FileCommandInFolderTree.into());
     }
-    if let Some(prepared) = workspace
-        .prepare_favorite_health_settings(&cmd)
-        .map_err(ApiError::from)?
-    {
-        return workspace
-            .finish_favorite_health_settings(prepared.perform())
-            .map_err(ApiError::from);
-    }
     let binding_chord = if let Command::Execute { binding_chord, .. } = &cmd {
         normalize_binding_chord(binding_chord.as_deref()).map_err(ApiError::from)?
     } else {
@@ -790,89 +782,11 @@ fn handle_command_core(
                 .map(|result| Some(QueryResult::RecoveryStop(result)))
         }
 
-        // Settings ride on the store handle injected into the workspace (the
-        // same pattern as the connections store). The update is
-        // all-or-nothing: every named field is validated before anything is
-        // saved, so a refused update leaves the stored settings untouched.
-        // The validate-apply-save logic itself lives in
-        // [`Workspace::update_settings`] — `ui.theme_cycle`'s registry
-        // handler writes through that same path rather than duplicating it.
-        Command::UpdateSettings {
-            quick_search,
-            record_health: _,
-            theme,
-            first_run_seen,
-            pane_split_percent,
-            column_widths,
-            fn_bar_hidden,
-            dock,
-            preset,
-            editor,
-            editor_rules,
-            open_created_file_in_editor,
-            default_mode,
-            wrap_f3,
-            wrap_quick_view,
-            maximized_f3,
-            show_hidden,
-            sort_key,
-            sort_direction,
-            confirm_permanent_delete,
-            confirm_trash,
-            density,
-            icon_size,
-            cursor_style,
-            selection_style,
-            selection_opacity,
-            record_recent_searches,
-            use_system_index,
-            record_recent_folders,
-            folder_suggestions,
-            suggest_network_folders,
-            suggest_removable_folders,
-            suggestion_exclusions,
-            project_places,
-        } => {
-            let report = workspace.update_settings(
-                quick_search,
-                theme,
-                first_run_seen,
-                pane_split_percent,
-                column_widths,
-                fn_bar_hidden,
-                preset,
-                editor,
-                editor_rules,
-                open_created_file_in_editor,
-                default_mode,
-                wrap_f3,
-                wrap_quick_view,
-                maximized_f3,
-                show_hidden,
-                sort_key,
-                sort_direction,
-                confirm_permanent_delete,
-                density,
-                icon_size,
-                cursor_style,
-                selection_style,
-                selection_opacity,
-                confirm_trash,
-                record_recent_searches,
-                use_system_index,
-                record_recent_folders,
-                folder_suggestions,
-                suggest_network_folders,
-                suggest_removable_folders,
-                suggestion_exclusions,
-                project_places,
-                dock,
-            )?;
-            Ok(report.map(|report| QueryResult::SuggestionSettingsUpdated {
-                disabled: report.disabled,
-                purge: report.purge,
-                fresh: report.fresh,
-            }))
+        command @ Command::UpdateSettings { .. } => {
+            let Some(prepared) = workspace.prepare_favorite_health_settings(&command)? else {
+                return Ok(None);
+            };
+            workspace.finish_favorite_health_settings(prepared.perform())
         }
 
         Command::SetFolderTreeLayout { layout } => {
@@ -2392,6 +2306,10 @@ impl crate::Settings {
 /// types the snapshot side carries.
 fn to_api_settings_snapshot(settings: &crate::Settings) -> helm_api::SettingsSnapshot {
     helm_api::SettingsSnapshot {
+        history: helm_api::HistorySettingsSnapshot {
+            keep_days: settings.history.keep_days,
+            keep_jobs: settings.history.keep_jobs,
+        },
         favorites: helm_api::FavoritesSettingsSnapshot {
             record_health: settings.favorites.record_health,
         },
@@ -8141,6 +8059,9 @@ mod dispatch_tests {
             suggest_removable_folders: None,
             suggestion_exclusions: None,
             project_places: None,
+            history_keep_days: None,
+            history_keep_jobs: None,
+            dry_run: None,
         }
     }
 
@@ -8192,6 +8113,7 @@ mod dispatch_tests {
         confirm_trash: bool,
     ) -> helm_api::SettingsSnapshot {
         helm_api::SettingsSnapshot {
+            history: Default::default(),
             favorites: helm_api::FavoritesSettingsSnapshot::default(),
             ui: helm_api::UiSettingsSnapshot {
                 folder_tree: helm_api::FolderTreeLayout::Off,
@@ -8464,6 +8386,9 @@ mod dispatch_tests {
                 suggest_removable_folders: None,
                 suggestion_exclusions: None,
                 project_places: None,
+                history_keep_days: None,
+                history_keep_jobs: None,
+                dry_run: None,
             },
         )
         .expect("valid pane split must update");
@@ -8573,6 +8498,9 @@ mod dispatch_tests {
                 suggest_removable_folders: None,
                 suggestion_exclusions: None,
                 project_places: None,
+                history_keep_days: None,
+                history_keep_jobs: None,
+                dry_run: None,
             },
         )
         .expect("update naming every new field must succeed");
@@ -8675,6 +8603,9 @@ mod dispatch_tests {
                 suggest_removable_folders: None,
                 suggestion_exclusions: None,
                 project_places: None,
+                history_keep_days: None,
+                history_keep_jobs: None,
+                dry_run: None,
             },
         )
         .expect("update quick-view wrap only");
@@ -8728,6 +8659,9 @@ mod dispatch_tests {
                 suggest_removable_folders: None,
                 suggestion_exclusions: None,
                 project_places: None,
+                history_keep_days: None,
+                history_keep_jobs: None,
+                dry_run: None,
             },
         )
         .expect_err("blocked temp path must refuse save");
@@ -8803,6 +8737,9 @@ mod dispatch_tests {
                 suggest_removable_folders: None,
                 suggestion_exclusions: None,
                 project_places: None,
+                history_keep_days: None,
+                history_keep_jobs: None,
+                dry_run: None,
             },
         )
         .expect("update maximized_f3 only");
@@ -8859,6 +8796,9 @@ mod dispatch_tests {
                 suggest_removable_folders: None,
                 suggestion_exclusions: None,
                 project_places: None,
+                history_keep_days: None,
+                history_keep_jobs: None,
+                dry_run: None,
             },
         )
         .expect_err("blocked temp path must refuse save");
@@ -8936,6 +8876,9 @@ mod dispatch_tests {
                 suggest_removable_folders: None,
                 suggestion_exclusions: None,
                 project_places: None,
+                history_keep_days: None,
+                history_keep_jobs: None,
+                dry_run: None,
             },
         )
         .expect_err("an out-of-set sort_key must refuse the whole update");
@@ -8998,6 +8941,9 @@ mod dispatch_tests {
                     suggest_removable_folders: None,
                     suggestion_exclusions: None,
                     project_places: None,
+                    history_keep_days: None,
+                    history_keep_jobs: None,
+                    dry_run: None,
                 },
                 "keymap.preset",
             ),
@@ -9037,6 +8983,9 @@ mod dispatch_tests {
                     suggest_removable_folders: None,
                     suggestion_exclusions: None,
                     project_places: None,
+                    history_keep_days: None,
+                    history_keep_jobs: None,
+                    dry_run: None,
                 },
                 "viewer.default_mode",
             ),
@@ -9076,6 +9025,9 @@ mod dispatch_tests {
                     suggest_removable_folders: None,
                     suggestion_exclusions: None,
                     project_places: None,
+                    history_keep_days: None,
+                    history_keep_jobs: None,
+                    dry_run: None,
                 },
                 "panel.sort_key",
             ),
@@ -9115,6 +9067,9 @@ mod dispatch_tests {
                     suggest_removable_folders: None,
                     suggestion_exclusions: None,
                     project_places: None,
+                    history_keep_days: None,
+                    history_keep_jobs: None,
+                    dry_run: None,
                 },
                 "panel.sort_direction",
             ),

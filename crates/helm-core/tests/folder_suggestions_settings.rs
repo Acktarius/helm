@@ -261,6 +261,9 @@ fn try_update(
             suggest_removable_folders,
             suggestion_exclusions: suggestion_exclusions.map(Vec::into_boxed_slice),
             project_places: None,
+            history_keep_days: None,
+            history_keep_jobs: None,
+            dry_run: None,
         },
     )
 }

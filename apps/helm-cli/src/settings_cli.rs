@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use clap::Args;
-use helm_api::{ApiError, ApiErrorKind, Command};
+use helm_api::{ApiError, ApiErrorKind, Command, QueryResult};
 use helm_core::{handle_command, CoreError, SavedSearchStore, Settings};
 use serde_json::{json, Value};
 
@@ -77,19 +77,31 @@ pub(super) fn set(
         let (before, after) = settings_store_from_flag(store)?
             .preview_update(command)
             .map_err(|error| output.refusal(error.into()))?;
+        let removed = matches!(field, "history.keep_days" | "history.keep_jobs")
+            .then(|| preview_history_retention(&after))
+            .transpose()
+            .map_err(|error| output.refusal(error.into()))?;
         let before = output.field_value(&before, field)?;
         let after = output.field_value(&after, field)?;
         if output.json {
-            return Ok(format!(
-                "{}\n",
-                json!({"field": field, "before": before, "value": after, "dry_run": true})
-            ));
+            let mut result =
+                json!({"field": field, "before": before, "value": after, "dry_run": true});
+            if let Some(removed) = removed {
+                result["removed"] = json!(removed);
+            }
+            return Ok(format!("{result}\n"));
         }
-        return Ok(format!(
+        let mut text = format!(
             "would set: {field}={} -> {}\n",
             before.as_str().unwrap_or(&before.to_string()),
             after.as_str().unwrap_or(&after.to_string())
-        ));
+        );
+        if let Some(removed) = removed {
+            text.push_str(&format!(
+                "would remove {removed} finished jobs from History\n"
+            ));
+        }
+        return Ok(text);
     }
 
     let (mut ws, ctx, _root) = open_settings_workspace(store)?;
@@ -135,9 +147,13 @@ pub(super) fn set(
     };
     let result =
         handle_command(&mut ws, &ctx.registry, command).map_err(|error| output.refusal(error));
-    let transition = match transition {
+    let result = match transition {
         Some(transition) => transition.finish(result)?,
         None => result?,
+    };
+    let (history, suggestions) = match result {
+        Some(QueryResult::HistorySettingsUpdated(history)) => (Some(history), None),
+        other => (None, other),
     };
     if output.json {
         let settings = ws
@@ -147,8 +163,14 @@ pub(super) fn set(
             .map_err(|error| output.refusal(ApiError::from(CoreError::from(error))))?;
         let value = output.field_value(&settings, field)?;
         let mut result = json!({"field": field, "value": value, "dry_run": false});
-        if let Some(transition) = transition {
-            result["suggestions"] = json!(transition);
+        if let Some(suggestions) = suggestions {
+            result["suggestions"] = json!(suggestions);
+        }
+        if let Some(history) = history {
+            result["apply_on_next_open"] = json!(history.apply_on_next_open);
+            if let Some(removed) = history.removed {
+                result["removed"] = json!(removed);
+            }
         }
         if clear_recent_searches {
             result["recent_searches_cleared"] = json!(true);
@@ -156,13 +178,31 @@ pub(super) fn set(
         return Ok(format!("{result}\n"));
     }
     let mut text = format!("set: {field}={value}\n");
-    if let Some(transition) = transition {
-        text.push_str(&json_record("suggestions", &transition)?);
+    if let Some(suggestions) = suggestions {
+        text.push_str(&json_record("suggestions", &suggestions)?);
+    }
+    if let Some(history) = history {
+        if history.apply_on_next_open {
+            text.push_str("History retention applies on the next queue open.\n");
+        } else if let Some(removed) = history.removed {
+            text.push_str(&format!("removed {removed} finished jobs from History\n"));
+        }
     }
     if clear_recent_searches {
         text.push_str("note: recent searches cleared\n");
     }
     Ok(text)
+}
+
+fn preview_history_retention(settings: &Settings) -> Result<u64, CoreError> {
+    let policy = settings.history.retention_policy()?;
+    let dir = match std::env::var_os("HELM_QUEUE_DIR").filter(|value| !value.is_empty()) {
+        Some(dir) => PathBuf::from(dir),
+        None => helm_platform::paths::default_queue_dir()
+            .map_err(|error| CoreError::Ops(error.to_string()))?,
+    };
+    helm_ops::Journal::preview_history_retention(dir.join("queue.jsonl"), policy)
+        .map_err(|error| CoreError::Ops(format!("could not preview History retention: {error}")))
 }
 
 impl SettingsOutput {

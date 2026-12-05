@@ -28,7 +28,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock, TryLockError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -36,7 +36,7 @@ use helm_api::JobId;
 use helm_platform::trash::{OsTrash, Trash};
 use helm_vfs::{StagingTag, UndoBackupTag, VPath, VfsError, VfsProvider};
 
-use crate::error::{OpsError, Result};
+use crate::error::{OpsError, Result, RetentionError};
 use helm_api::{
     ConflictDecision, ConflictDecisions, ConflictPolicy, DecisionAvailability, FailureDecisions,
     JobState, ParkedDecisions,
@@ -44,7 +44,8 @@ use helm_api::{
 
 use crate::job::{JobRequest, JobSpec, PlanItem};
 use crate::journal::{
-    BackupState, FailedItemRecord, ItemOutcome, Journal, RecoveredBackup, RecoveredUndo,
+    apply_history_retention, system_time_to_unix_secs, BackupState, FailedItemRecord, ItemOutcome,
+    Journal, LiveHistoryJob, RecoveredBackup, RecoveredUndo, RetentionPolicy,
     FAILED_ITEMS_RECORDED_MAX,
 };
 use crate::runner::{
@@ -2348,6 +2349,18 @@ struct TerminalFinalizationGate {
     release: std::sync::mpsc::Receiver<()>,
 }
 
+/// Number of finished jobs removed, or that a dry run would remove.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RetentionOutcome {
+    pub removed: u64,
+}
+
+struct HistoryRemoval {
+    removed: u64,
+    last_event: Option<JobEvent>,
+    original_events: Vec<JobEvent>,
+}
+
 struct Shared {
     provider: Arc<dyn VfsProvider + Send + Sync>,
     provider_identity: Option<ProviderIdentity>,
@@ -2372,6 +2385,7 @@ struct Shared {
     /// milliseconds, and holding the queue lock across one would make every
     /// query wait on a disk.
     journal: Mutex<Option<Journal>>,
+    compaction_finished: Condvar,
     /// Exact obsolete backups still awaiting a durable cleanup completion.
     pending_backup_cleanups: Mutex<Vec<BackupOwnership>>,
     /// Last actionable refusal for each pending cleanup.
@@ -2380,6 +2394,9 @@ struct Shared {
     known_backups: Mutex<Vec<RecoveredBackup>>,
     /// Durable slot payload. Active jobs are overlaid as [`EngineUndoStatus::Busy`].
     undo_slot: Mutex<RecoveredUndo>,
+    /// Retention can run concurrently with normal submissions, but must
+    /// refuse while undo preflights and commits its reverse job.
+    undo_submission: RwLock<()>,
     /// Serializes ordinary and undo submission through their active-state check.
     submission_lock: Mutex<()>,
     /// Serializes durable collision publication/answers and cancellation without
@@ -2518,11 +2535,13 @@ fn journal_terminal_after_failures(
                 if let Some(journal) = lock(&worker.journal).as_mut() {
                     journal.finish_compaction(prepared);
                 }
+                worker.compaction_finished.notify_all();
             });
         if spawned.is_err() {
             if let Some(journal) = lock(&shared.journal).as_mut() {
                 journal.finish_compaction(Ok(None));
             }
+            shared.compaction_finished.notify_all();
         }
     }
     Ok(())
@@ -3391,10 +3410,12 @@ impl Engine {
                 sink: Box::new(sink),
                 max_concurrent: 1,
                 journal: Mutex::new(None),
+                compaction_finished: Condvar::new(),
                 pending_backup_cleanups: Mutex::new(Vec::new()),
                 backup_cleanup_failures: Mutex::new(Vec::new()),
                 known_backups: Mutex::new(Vec::new()),
                 undo_slot: Mutex::new(RecoveredUndo::Empty),
+                undo_submission: RwLock::new(()),
                 submission_lock: Mutex::new(()),
                 decision_lock: Mutex::new(()),
                 #[cfg(feature = "test-support")]
@@ -3506,10 +3527,12 @@ impl Engine {
                 sink: Box::new(sink),
                 max_concurrent: 1,
                 journal: Mutex::new(Some(journal)),
+                compaction_finished: Condvar::new(),
                 pending_backup_cleanups: Mutex::new(recovered.pending_backup_cleanups),
                 backup_cleanup_failures: Mutex::new(Vec::new()),
                 known_backups: Mutex::new(recovered.pending_backups),
                 undo_slot: Mutex::new(recovered.undo),
+                undo_submission: RwLock::new(()),
                 submission_lock: Mutex::new(()),
                 decision_lock: Mutex::new(()),
                 #[cfg(feature = "test-support")]
@@ -3752,6 +3775,11 @@ impl Engine {
     /// Consume the ready slot and submit its complete inverse as one durable queue job.
     pub fn submit_undo(&self) -> Result<JobId> {
         let _submission = lock(&self.shared.submission_lock);
+        let undo_submission = self
+            .shared
+            .undo_submission
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
         if lock(&self.shared.jobs)
             .values()
             .any(|record| record.running || !record.state.is_terminal())
@@ -3828,6 +3856,7 @@ impl Engine {
             *slot = RecoveredUndo::Spent(receipt);
         }
         drop(slot);
+        drop(undo_submission);
 
         self.emit(JobEvent {
             job: id,
@@ -4990,6 +5019,70 @@ impl Engine {
         journal_write(&self.shared, |journal| {
             journal.history_dismissed(&terminal_ids)
         })?;
+        let removal = self.remove_history_jobs(terminal_ids);
+        Ok(self.publish_history_removal(removal))
+    }
+
+    /// Preview or apply a retention policy to finished jobs. A preview
+    /// leaves both the open journal and the live History untouched.
+    pub fn set_history_retention(
+        &self,
+        policy: RetentionPolicy,
+        dry_run: bool,
+    ) -> std::result::Result<RetentionOutcome, RetentionError> {
+        let (undo_guard, mut journal) = loop {
+            let undo_guard = match self.shared.undo_submission.try_read() {
+                Ok(guard) => guard,
+                Err(TryLockError::Poisoned(err)) => err.into_inner(),
+                Err(TryLockError::WouldBlock) => return Err(RetentionError::Busy),
+            };
+            let journal = lock(&self.shared.journal);
+            if dry_run || !journal.as_ref().is_some_and(Journal::is_compacting) {
+                break (undo_guard, journal);
+            }
+            // The background worker owns the adjacent compacted copy until
+            // it finishes. Let it publish before preparing another one.
+            drop(undo_guard);
+            drop(
+                self.shared
+                    .compaction_finished
+                    .wait_while(journal, |journal| {
+                        journal.as_ref().is_some_and(Journal::is_compacting)
+                    })
+                    .unwrap_or_else(PoisonError::into_inner),
+            );
+        };
+        let live_jobs: BTreeMap<_, _> = lock(&self.shared.jobs)
+            .iter()
+            .map(|(&id, record)| {
+                let job = if record.running || !record.state.is_terminal() {
+                    LiveHistoryJob::Active
+                } else {
+                    LiveHistoryJob::Finished(record.finish_time.and_then(system_time_to_unix_secs))
+                };
+                (id, job)
+            })
+            .collect();
+        let now = system_time_to_unix_secs(self.shared.clock.wall_now());
+        let removed = apply_history_retention(journal.as_mut(), policy, now, &live_jobs, dry_run)?;
+        if dry_run {
+            let count = removed
+                .iter()
+                .filter(|id| live_jobs.contains_key(id))
+                .count();
+            return Ok(RetentionOutcome {
+                removed: count as u64,
+            });
+        }
+        let removal = self.remove_history_jobs(removed);
+        drop(journal);
+        drop(undo_guard);
+        Ok(RetentionOutcome {
+            removed: self.publish_history_removal(removal),
+        })
+    }
+
+    fn remove_history_jobs(&self, terminal_ids: Vec<u64>) -> HistoryRemoval {
         let (removed, last_event, original_events) = {
             let mut jobs = lock(&self.shared.jobs);
             let mut removed = 0u64;
@@ -5033,14 +5126,22 @@ impl Engine {
                 .collect();
             (removed, last_event, original_events)
         };
-        for event in original_events {
+        HistoryRemoval {
+            removed,
+            last_event,
+            original_events,
+        }
+    }
+
+    fn publish_history_removal(&self, removal: HistoryRemoval) -> u64 {
+        for event in removal.original_events {
             self.emit(event);
         }
-        if let Some(event) = last_event {
+        if let Some(event) = removal.last_event {
             self.emit(event);
             self.shared.changed.notify_all();
         }
-        Ok(removed)
+        removal.removed
     }
 
     /// Bounded exact pending failures, in deterministic identity order.

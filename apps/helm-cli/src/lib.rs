@@ -2201,7 +2201,8 @@ pub enum SettingsAction {
         /// `viewer.default_mode`, `panel.show_hidden`, `panel.sort_key`,
         /// `panel.sort_direction`, `safety.confirm_permanent_delete`,
         /// `find.record_recent_searches` (turning it off clears the
-        /// recent-searches history), or `find.use_system_index` (off or auto).
+        /// recent-searches history), `find.use_system_index` (off or auto),
+        /// `history.keep_days` (0 through 3650), or `history.keep_jobs` (10 through 100000).
         field: String,
         /// New value: for the enumerated fields (`ui.theme`,
         /// `keymap.preset`, `viewer.default_mode`, `panel.sort_key`,
@@ -2214,6 +2215,7 @@ pub enum SettingsAction {
         /// in CSS pixels (each 24 through 640); the booleans (`ui.first_run_seen`,
         /// `panel.show_hidden`, `safety.confirm_permanent_delete`) are exactly
         /// `true`/`false`.
+        #[arg(allow_negative_numbers = true)]
         value: String,
     },
 }
@@ -8935,7 +8937,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
          find.record_recent_searches={} find.use_system_index={} favorites.record_health={} navigation.record_recent_folders={} \
          navigation.folder_suggestions={} navigation.suggest_network_folders={} \
          navigation.suggest_removable_folders={} navigation.suggestion_exclusions={:?} \
-         navigation.project_places={} vcs.git={} vcs.git_dim_ignored={} vcs.svn={}\n",
+         navigation.project_places={} history.keep_days={} history.keep_jobs={} vcs.git={} vcs.git_dim_ignored={} vcs.svn={}\n",
         theme_choice_str(snapshot.ui.theme),
         snapshot.ui.first_run_seen,
         snapshot.ui.pane_split_percent,
@@ -8983,6 +8985,8 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
         snapshot.navigation.suggest_removable_folders,
         snapshot.navigation.suggestion_exclusions,
         snapshot.navigation.project_places,
+        snapshot.history.keep_days,
+        snapshot.history.keep_jobs,
         git_enabled,
         git_dim_ignored,
         svn_enabled(&mut ws, &ctx)?,
@@ -9024,7 +9028,7 @@ const SETTINGS_FIELD_NAMES: &str =
      find.record_recent_searches, find.use_system_index, favorites.record_health, navigation.record_recent_folders, \
      navigation.folder_suggestions, navigation.suggest_network_folders, \
      navigation.suggest_removable_folders, navigation.suggestion_exclusions, \
-     navigation.project_places, vcs.git, vcs.git_dim_ignored, vcs.svn";
+     navigation.project_places, history.keep_days, history.keep_jobs, vcs.git, vcs.git_dim_ignored, vcs.svn";
 
 /// Parse a settings boolean value strictly (`true`/`false`), naming `field`
 /// on refusal. Shared by every boolean settings field rather than repeating
@@ -9134,6 +9138,17 @@ fn run_settings_set_with_suggestions(
     )
 }
 
+fn parse_history_limit(field: &str, value: &str, expected: &str) -> Result<u32, CliError> {
+    value.parse().map_err(|_| {
+        helm_core::CoreError::SettingsInvalidChoice {
+            key: field.to_owned(),
+            value: value.to_owned(),
+            expected: expected.to_owned(),
+        }
+        .into()
+    })
+}
+
 fn settings_update_command(field: &str, value: &str) -> Result<Command, CliError> {
     if field == "ui.folder_tree" {
         let layout =
@@ -9186,6 +9201,8 @@ fn settings_update_command(field: &str, value: &str) -> Result<Command, CliError
     let mut suggest_removable_folders = None;
     let mut suggestion_exclusions = None;
     let mut project_places = None;
+    let mut history_keep_days = None;
+    let mut history_keep_jobs = None;
 
     match field {
         "ui.theme" => theme = Some(value.to_owned()),
@@ -9302,6 +9319,12 @@ fn settings_update_command(field: &str, value: &str) -> Result<Command, CliError
             suggestion_exclusions = Some(parse_suggestion_exclusions_value(value)?)
         }
         "navigation.project_places" => project_places = Some(parse_settings_bool(field, value)?),
+        "history.keep_days" => {
+            history_keep_days = Some(parse_history_limit(field, value, "0..=3650")?)
+        }
+        "history.keep_jobs" => {
+            history_keep_jobs = Some(parse_history_limit(field, value, "10..=100000")?)
+        }
         other => {
             return Err(CliError::Msg(format!(
                 "unknown settings field `{other}` (valid fields: {SETTINGS_FIELD_NAMES})"
@@ -9351,6 +9374,9 @@ fn settings_update_command(field: &str, value: &str) -> Result<Command, CliError
         suggest_removable_folders,
         suggestion_exclusions: suggestion_exclusions.map(Vec::into_boxed_slice),
         project_places,
+        history_keep_days,
+        history_keep_jobs,
+        dry_run: None,
     })
 }
 
@@ -10849,7 +10875,15 @@ fn open_engine(
     workspace: &Workspace,
     trash: Option<Arc<dyn helm_platform::trash::Trash>>,
 ) -> Result<helm_ops::Engine, CliError> {
-    let journal = helm_ops::Journal::open(dir.join("queue.jsonl"))
+    let policy = match workspace.settings_store() {
+        Some(store) => store.load_history_retention(),
+        // One-shot commands that did not attach a settings store use the
+        // platform settings, just like the CLI's settings command.
+        None => helm_core::SettingsStore::open_default()
+            .and_then(|store| store.load_history_retention()),
+    }
+    .unwrap_or(helm_ops::RetentionPolicy::DEFAULT);
+    let journal = helm_ops::Journal::open_with(dir.join("queue.jsonl"), policy)
         .map_err(|err| CliError::Msg(err.to_string()))?;
     let provider = workspace.vfs_provider();
     let provider_identity = provider.stable_undo_identity();
@@ -13751,6 +13785,9 @@ mod tests {
                 suggest_removable_folders: None,
                 suggestion_exclusions: None,
                 project_places: None,
+                history_keep_days: None,
+                history_keep_jobs: None,
+                dry_run: None,
             },
         )
         .expect("settings update must succeed");

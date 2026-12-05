@@ -10,12 +10,11 @@ use std::sync::Arc;
 use helm_api::JobId;
 use helm_ops::{
     ConflictPolicy, Engine, EngineUndoStatus, FileOutcomeRow, JobRequest, JobSpec, JobState,
-    Journal, ProviderIdentity,
+    Journal, ProviderIdentity, RetentionPolicy,
 };
 use helm_testkit::FakeVfs;
 use helm_vfs::{VPath, VfsProvider};
 
-/// Must match `RETAINED_FINISHED_JOBS` in `src/journal.rs`.
 const RETAINED: usize = 50;
 
 fn vp(path: &str) -> VPath {
@@ -51,6 +50,11 @@ fn compact(path: &Path) -> bool {
         .expect("open journal")
         .compact()
         .expect("compact")
+}
+
+fn open_with_count_limit(path: &Path) {
+    let policy = RetentionPolicy::new(RETAINED as u32, None).expect("valid policy");
+    Journal::open_with(path, policy).expect("open and compact journal");
 }
 
 /// `creates` finished CreateFile jobs, then a finished three-file copy.
@@ -107,10 +111,7 @@ fn finished_jobs_become_summaries_and_the_oldest_are_dropped() {
     let before = snapshot(&engine(&vfs, &path), kept);
     let len_before = std::fs::metadata(&path).expect("journal").len();
 
-    assert!(
-        compact(&path),
-        "sixty-one finished jobs leave something to drop"
-    );
+    open_with_count_limit(&path);
     assert!(std::fs::metadata(&path).expect("journal").len() < len_before);
 
     let reopened = engine(&vfs, &path);
@@ -172,7 +173,7 @@ fn unfinished_jobs_and_the_undo_slot_survive_compaction_exactly() {
     ids.push(parked);
 
     let before = snapshot(&engine(&vfs, &path), &ids[ids.len() - RETAINED - 1..]);
-    assert!(compact(&path));
+    open_with_count_limit(&path);
     let reopened = engine(&vfs, &path);
     assert_eq!(
         snapshot(&reopened, &ids[ids.len() - RETAINED - 1..]),
@@ -209,7 +210,7 @@ fn a_compacted_journal_compacts_to_itself() {
     let path = dir.path().join("queue.jsonl");
     let vfs = fixture();
     finished_history(&vfs, &path, RETAINED + 2);
-    assert!(compact(&path));
+    open_with_count_limit(&path);
     let once = std::fs::read(&path).expect("journal");
     assert!(!compact(&path), "nothing left to drop");
     assert_eq!(std::fs::read(&path).expect("journal"), once);

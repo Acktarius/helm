@@ -2378,6 +2378,9 @@ impl Workspace {
             suggest_removable_folders,
             suggestion_exclusions,
             project_places,
+            history_keep_days: None,
+            history_keep_jobs: None,
+            dry_run: None,
             dock,
         };
         super::health_settings::merge(&mut settings, command)?;

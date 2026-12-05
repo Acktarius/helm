@@ -51,10 +51,10 @@ pub use engine::{
     FileOutcomeResult, FileOutcomeRow, FileOutcomeWindow, FileOutcomes, ItemFailure, JobEvent,
     JobSummary, JobUndoFacts, MutationTarget, Observation, PendingFailure, Phase,
     PreparedDeferredSubmission, Progress, QueueStateCounts, QueueSummary, QueueView, QueueWindow,
-    RetryProof, RouteSummary, SourceSummary, SystemClock, Timing, WorkTotal, WorkUnit,
-    MAX_FILE_OUTCOMES_PER_ENGINE, MAX_FILE_OUTCOMES_PER_JOB, MAX_FILE_OUTCOME_WINDOW,
+    RetentionOutcome, RetryProof, RouteSummary, SourceSummary, SystemClock, Timing, WorkTotal,
+    WorkUnit, MAX_FILE_OUTCOMES_PER_ENGINE, MAX_FILE_OUTCOMES_PER_JOB, MAX_FILE_OUTCOME_WINDOW,
 };
-pub use error::{OpsError, Result, UndoSubmitError};
+pub use error::{OpsError, Result, RetentionError, UndoSubmitError};
 pub use helm_api::{
     ConflictDecision, ConflictDecisions, ConflictPolicy, DecisionAvailability, ErrorPolicy,
     FailureDecision, FailureDecisions, JobState, ParkedDecisions,
@@ -64,7 +64,7 @@ pub use job::{
 };
 pub use journal::{
     replay, BackupState, Journal, Recovered, RecoveredBackup, RecoveredJob, RecoveredUndo,
-    RetiredTotals, HISTORY_RETENTION_MAX_AGE_SECS,
+    RetentionPolicy, RetentionPolicyError, RetiredTotals,
 };
 pub use plan::{scan, scan_until};
 pub use reverse::{

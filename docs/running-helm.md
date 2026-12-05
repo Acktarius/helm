@@ -611,6 +611,8 @@ executable path/name and is not shell-parsed,
 | `safety.confirm_trash` | `true` \| `false` | `true` | Whether `file.trash` (`F8` / `Delete`) requires confirmation before it proceeds, governed independently of `confirm_permanent_delete` (§2's "`trash` asks too" note; §4's `file.trash` row). |
 | `find.record_recent_searches` | `true` \| `false` | `false` | Record each successful `find.start` in the recent-searches history (≤ 10, newest first — "Recent searches" under Find files). Off by default because criteria can hold private content text; setting it to `false` clears the history first (pass `settings --saved-searches-store PATH` when the saved searches are not at the default path) |
 | `find.use_system_index` | `off` \| `auto` | `off` | Default search method for Find when a search does not pass `--index`. `auto` answers name searches from the OS file index (Everything 1.4 on Windows, Spotlight on macOS, plocate/mlocate on Linux) for covered local folders and searches folders otherwise; every hit is checked on disk. `require` is a per-search choice only (`find --index require`) and is refused here |
+| `history.keep_days` | integer from 0 to 3650 | `90` | Remove finished jobs older than this many days from History. Use `0` for no age limit |
+| `history.keep_jobs` | integer from 10 to 100,000 | `1000` | Keep the newest finished jobs in History up to this limit, plus jobs still needed for pending backup cleanup |
 | `navigation.record_recent_folders` | `true` \| `false` | `true` | Record at most 200 successful explicit folder visits in this workspace session. Disabling clears recents; favorites and per-tab navigation history are unchanged. Also turns folder suggestions off and deletes their file |
 | `navigation.project_places` | `true` \| `false` | `true` | Discover `.helm/places.toml` in local folders. Changes apply immediately and persist; off clears the cache, stops automatic discovery and hides Project results. Explicit `project-places list` / `check` remain available |
 | `navigation.folder_suggestions` | `true` \| `false`, or omit the key | compiled default `false` (measurement gate failed; opt-in) | Learn folders into `folder-suggestions.toml`. Omitted means the compiled default; an explicit `false` stays false if the default ever changes. Effective only when `record_recent_folders` is also true; turning either off deletes the suggestions file, its backup and temporary siblings |
@@ -620,6 +622,11 @@ executable path/name and is not shell-parsed,
 | `vcs.git` | `true` \| `false` | `false` | Allow Helm to run Git for [Git Changes](#git-changes). `true` is refused with `Git is unavailable` when no `git` executable is on `PATH`; `false` always succeeds and discards in-flight scans |
 | `vcs.git_dim_ignored` | `true` \| `false` | `false` | Use a muted text colour for files Git ignores. Turn on `vcs.git` before changing this setting |
 | `vcs.svn` | `true` \| `false` | `false` | Allow Helm to run SVN for [SVN Changes](#svn-changes). Enabling requires `svn` on `PATH`. Disabling cancels in-flight scans and server checks and discards their results |
+
+A History retention dry run prints how many finished jobs the proposed policy
+would remove from the platform queue. Set `HELM_QUEUE_DIR` when previewing a
+custom queue. With `--json`, read the `removed` field. A CLI save takes
+effect on the next queue open.
 
 ```bash
 helm-cli settings --store /tmp/demo-settings.toml set ui.pane_split_percent 63

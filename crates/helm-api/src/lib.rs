@@ -513,7 +513,8 @@
 //! `folders.forget_suggestion` answers [`QueryResult::ForgetSuggestion`] and
 //! `folders.clear_suggestions` answers [`QueryResult::ClearSuggestions`].
 //! Suggestion-control changes through `UpdateSettings` answer
-//! [`QueryResult::SuggestionSettingsUpdated`]; unrelated updates keep no payload.
+//! [`QueryResult::SuggestionSettingsUpdated`] with a History outcome when both change.
+//! History-only retention changes answer [`QueryResult::HistorySettingsUpdated`].
 //! Until a suggestions store is attached, the observation is `not_attached`
 //! and those commands answer [`ApiErrorKind::SuggestionsStoreInactive`].
 //!
@@ -839,6 +840,10 @@ pub enum Category {
 /// keybinding acts on. A frontend that wants to act on a specific,
 /// possibly-inactive tab first switches to it (`Execute` with a
 /// tab/pane-switching command id), then dispatches.
+// ponytail: `UpdateSettings` is the large variant (a flat list of optional
+// fields). A command is built once per call and moved, never stored in bulk;
+// boxing it would change every constructor for no measurable gain.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum Command {
     /// Save the folder tree layout and apply it to the open workspace.
@@ -1249,6 +1254,15 @@ pub enum Command {
         /// untouched. `false` stops discovery and clears the session cache.
         #[serde(default)]
         project_places: Option<bool>,
+        /// Days of History to keep. Zero disables the age limit.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        history_keep_days: Option<u32>,
+        /// Maximum number of finished jobs to keep in History.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        history_keep_jobs: Option<u32>,
+        /// Preview a History change by counting removals without saving settings.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dry_run: Option<bool>,
     },
 
     // ---------------------------------------------------------- session ---
@@ -2636,7 +2650,12 @@ pub enum QueryResult {
         disabled: Option<SuggestionSettingsTransition>,
         purge: Option<ExclusionPurgeOutcome>,
         fresh: bool,
+        /// History outcome when the same command also changed retention.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        history: Option<HistorySettingsUpdate>,
     },
+    /// A saved or previewed History retention change.
+    HistorySettingsUpdated(HistorySettingsUpdate),
     FolderQuickMenu(FolderQuickMenu),
     FolderContext(FolderOpenContext),
     /// Answers [`Query::PlaceAvailability`].
@@ -7474,6 +7493,43 @@ pub struct SettingsSnapshot {
     /// still carries it.
     #[serde(default)]
     pub find: FindSettingsSnapshot,
+    /// History retention. Older snapshots deserialize with the shipped defaults.
+    #[serde(default)]
+    pub history: HistorySettingsSnapshot,
+}
+
+/// The settings that bound finished jobs in History.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct HistorySettingsSnapshot {
+    /// Days to keep. Zero disables the age limit.
+    pub keep_days: u32,
+    /// Maximum finished jobs to keep.
+    pub keep_jobs: u32,
+}
+
+impl Default for HistorySettingsSnapshot {
+    fn default() -> Self {
+        Self {
+            keep_days: 90,
+            keep_jobs: 1_000,
+        }
+    }
+}
+
+/// The effect of applying or previewing a History settings change.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HistorySettingsUpdate {
+    /// Finished jobs removed, or the number that would be removed in a dry run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed: Option<u64>,
+    /// The saved retention policy will take effect the next time History opens.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub apply_on_next_open: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 /// Favorite health recording, additive in settings schema version 1.
@@ -10345,6 +10401,7 @@ quick_search: None,
             }),
             query_result_job_queued: QueryResult::JobQueued(JobId::new(5)),
             query_result_settings: QueryResult::Settings(SettingsSnapshot {
+                history: Default::default(),
                 favorites: FavoritesSettingsSnapshot::default(),
                 navigation: NavigationSettingsSnapshot::default(),
                 ui: UiSettingsSnapshot {
@@ -11318,6 +11375,9 @@ quick_search: None,
                 suggest_removable_folders: None,
                 suggestion_exclusions: None,
                 project_places: None,
+                history_keep_days: None,
+                history_keep_jobs: None,
+                dry_run: None,
             }
         );
 
@@ -11356,6 +11416,9 @@ quick_search: None,
             suggest_removable_folders: None,
             suggestion_exclusions: None,
             project_places: None,
+            history_keep_days: None,
+            history_keep_jobs: None,
+            dry_run: None,
         };
         let value = serde_json::to_value(&partial).expect("serialize");
         assert_eq!(
@@ -11441,6 +11504,9 @@ quick_search: None,
             suggest_removable_folders: None,
             suggestion_exclusions: None,
             project_places: None,
+            history_keep_days: None,
+            history_keep_jobs: None,
+            dry_run: None,
         };
         let value = serde_json::to_value(&full).expect("serialize");
         assert_eq!(
@@ -11601,6 +11667,9 @@ quick_search: None,
             suggest_removable_folders: None,
             suggestion_exclusions: None,
             project_places: None,
+            history_keep_days: None,
+            history_keep_jobs: None,
+            dry_run: None,
         };
         let value = serde_json::to_value(&command).expect("serialize update");
         assert_eq!(
@@ -11651,6 +11720,7 @@ quick_search: None,
     #[test]
     fn settings_query_result_round_trips_theme_and_first_run() {
         let result = QueryResult::Settings(SettingsSnapshot {
+            history: Default::default(),
             favorites: FavoritesSettingsSnapshot::default(),
             navigation: NavigationSettingsSnapshot::default(),
             ui: UiSettingsSnapshot {
@@ -11739,6 +11809,7 @@ quick_search: None,
     #[test]
     fn settings_snapshot_new_sections_round_trip() {
         let snapshot = SettingsSnapshot {
+            history: Default::default(),
             favorites: FavoritesSettingsSnapshot::default(),
             navigation: NavigationSettingsSnapshot::default(),
             ui: UiSettingsSnapshot {

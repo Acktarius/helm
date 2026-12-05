@@ -1,6 +1,7 @@
 use super::Workspace;
 use crate::{CoreError, Result, Settings};
-use helm_api::{Command, QueryResult};
+use helm_api::{Command, HistorySettingsUpdate, QueryResult};
+use helm_ops::{Engine, RetentionError, RetentionPolicy};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
@@ -75,6 +76,9 @@ pub(super) fn merge(settings: &mut Settings, command: Command) -> Result<()> {
         suggest_removable_folders,
         suggestion_exclusions,
         project_places,
+        history_keep_days,
+        history_keep_jobs,
+        dry_run: _,
     } = command
     else {
         return Ok(());
@@ -216,6 +220,13 @@ pub(super) fn merge(settings: &mut Settings, command: Command) -> Result<()> {
     if let Some(enabled) = record_health {
         settings.favorites.record_health = enabled;
     }
+    if let Some(days) = history_keep_days {
+        settings.history.keep_days = days;
+    }
+    if let Some(jobs) = history_keep_jobs {
+        settings.history.keep_jobs = jobs;
+    }
+    settings.history.retention_policy()?;
     Ok(())
 }
 
@@ -253,6 +264,7 @@ impl SettingsPublications {
 pub struct PreparedFavoriteHealthSettings {
     command: Command,
     store: crate::SettingsStore,
+    history_engine: Option<Arc<Engine>>,
     searches: Option<crate::SavedSearchStore>,
     suggestions: Arc<super::suggestions::SuggestionsState>,
     writer: Option<crate::favorite_health_recorder::FavoriteHealthFlushHandle>,
@@ -299,11 +311,25 @@ impl PreparedFavoriteHealthSettings {
             let Command::UpdateSettings {
                 record_health,
                 record_recent_searches,
+                history_keep_days,
+                history_keep_jobs,
+                dry_run,
                 ..
             } = self.command
             else {
                 return Ok(None);
             };
+            let history_policy = (history_keep_days.is_some() || history_keep_jobs.is_some())
+                .then(|| settings.history.retention_policy())
+                .transpose()?;
+            if dry_run == Some(true) {
+                let policy = history_policy.ok_or_else(|| CoreError::InvalidArguments {
+                    id: "settings.set".to_owned(),
+                    message: "a History dry run requires a History retention setting".to_owned(),
+                })?;
+                let outcome = update_history(self.history_engine.as_deref(), policy, true)?;
+                return Ok(Some(QueryResult::HistorySettingsUpdated(outcome)));
+            }
             if record_recent_searches == Some(false) {
                 if let Some(store) = self.searches {
                     store.clear_recent()?;
@@ -350,6 +376,9 @@ impl PreparedFavoriteHealthSettings {
                 return Err(error.into());
             }
             outcome.publication = self.publications.publish(settings.clone());
+            let history = history_policy
+                .map(|policy| update_history(self.history_engine.as_deref(), policy, false))
+                .transpose();
             let report = if let Some(report) = before_save {
                 Some(report)
             } else if changed {
@@ -397,27 +426,71 @@ impl PreparedFavoriteHealthSettings {
                     self.permission.store(true, Ordering::Release);
                 }
             }
-            Ok(report.map(|report| QueryResult::SuggestionSettingsUpdated {
-                disabled: report.disabled,
-                purge: report.purge,
-                fresh: report.fresh,
-            }))
+            let history = history?;
+            Ok(match report {
+                Some(report) => Some(QueryResult::SuggestionSettingsUpdated {
+                    disabled: report.disabled,
+                    purge: report.purge,
+                    fresh: report.fresh,
+                    history,
+                }),
+                None => history.map(QueryResult::HistorySettingsUpdated),
+            })
         })();
         outcome
     }
 }
+fn update_history(
+    engine: Option<&Engine>,
+    policy: RetentionPolicy,
+    dry_run: bool,
+) -> Result<HistorySettingsUpdate> {
+    if dry_run && engine.is_none() {
+        return Err(CoreError::NoEngine);
+    }
+    let outcome = match engine
+        .map(|engine| engine.set_history_retention(policy, dry_run))
+        .transpose()
+    {
+        Ok(outcome) => outcome,
+        Err(RetentionError::Busy) if !dry_run => None,
+        Err(error) if dry_run => {
+            return Err(CoreError::Ops(format!(
+                "could not preview History retention: {error}"
+            )));
+        }
+        Err(error) => {
+            return Err(CoreError::Ops(format!(
+                "History settings were saved, but retention could not be applied: {error}"
+            )));
+        }
+    };
+    Ok(HistorySettingsUpdate {
+        apply_on_next_open: outcome.is_none(),
+        removed: outcome.map(|outcome| outcome.removed),
+    })
+}
+
 impl Workspace {
     pub fn prepare_favorite_health_settings(
         &mut self,
         command: &Command,
     ) -> Result<Option<PreparedFavoriteHealthSettings>> {
-        let Command::UpdateSettings { record_health, .. } = command else {
+        let Command::UpdateSettings {
+            record_health,
+            dry_run,
+            ..
+        } = command
+        else {
             return Ok(None);
         };
+        let record_health = record_health.filter(|_| *dry_run != Some(true));
         // Validate supplied values before changing even the local permission.
         merge(&mut Settings::default(), command.clone())?;
         let store = crate::dispatch::settings_store(self)?.clone();
-        let permission = if *record_health == Some(false) {
+        let permission = if *dry_run == Some(true) {
+            Arc::new(AtomicBool::new(true))
+        } else if record_health == Some(false) {
             self.favorite_health.suppress_health()
         } else {
             self.favorite_health
@@ -433,6 +506,7 @@ impl Workspace {
         Ok(Some(PreparedFavoriteHealthSettings {
             command: command.clone(),
             store,
+            history_engine: self.engine().cloned(),
             searches: self.saved_search_store.clone(),
             suggestions: self.suggestions.clone(),
             writer: self.favorite_health_flush_handle(),

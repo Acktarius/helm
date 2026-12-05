@@ -63,6 +63,7 @@ Every store command accepts `--store PATH` (or `--settings-store`, `--keymap-sto
 | "Bind a key to a command" | `keymap preview <CHORD> <COMMAND>` to see what it displaces, confirm, then `keymap set` |
 | "Undo my key changes" | `helm-cli keymap reset` (all) or `keymap reset --chord <CHORD>` |
 | "Stop asking before deleting" | Explain the risk first. Only on an explicit yes: `settings set safety.confirm_permanent_delete false` |
+| "Keep fewer operations in History" | Read `history.keep_days` and `history.keep_jobs` with `helm-cli settings get <field> --json`. Preview a lower limit before saving. See [Operations History retention](#operations-history-retention). |
 | "Don't remember my searches" | `helm-cli settings set find.record_recent_searches false` (clears the history) |
 | "Show my Git changes" | `helm-cli settings set vcs.git true`, then the person opens **Git Changes** from the toolbar **Tools** menu (Version control). Refused with `Git is unavailable` when Git is not installed: say so and suggest installing Git and restarting Helm. Undo with `vcs.git false` |
 | "Dim ignored Git files" | `helm-cli settings set vcs.git_dim_ignored true`. If Helm says `Needs Git integration`, enable `vcs.git` first. The desktop control is **Settings → Version control → Dim ignored files**. Undo with `helm-cli settings set vcs.git_dim_ignored false` |
@@ -78,6 +79,21 @@ to leave the setting unset.
 
 The full list of fields, values and defaults is in [running-helm.md](running-helm.md)
 § Settings fields.
+
+## Operations History retention
+
+`history.keep_days` accepts whole days from 0 to 3650 and defaults to 90.
+Use 0 for no age limit. `history.keep_jobs` accepts 10 to 100,000 finished
+jobs and defaults to 1,000. Both limits apply when Helm opens the queue.
+
+Preview with `helm-cli settings set history.keep_jobs 100 --dry-run --json`.
+The `removed` count shows how many finished jobs would leave History.
+The preview reads the platform queue by default. Set `HELM_QUEUE_DIR` to
+the directory passed to `--queue` when previewing a custom queue.
+
+Drop `--dry-run` to save. A successful CLI save reports
+`"apply_on_next_open": true`. The next queue open applies the policy and
+keeps jobs needed for pending backup cleanup.
 
 ## Reading and previewing settings
 

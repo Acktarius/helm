@@ -11,7 +11,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use helm_api::JobId;
 use helm_ops::{
     Clock, ConflictPolicy, Engine, EngineUndoStatus, JobRequest, JobSpec, JobState, Journal,
-    ProviderIdentity, QueueView, HISTORY_RETENTION_MAX_AGE_SECS,
+    ProviderIdentity, QueueView, RetentionPolicy,
 };
 use helm_testkit::{FakeVfs, FaultRule, OpKind};
 use helm_vfs::{VPath, VfsError};
@@ -313,11 +313,16 @@ fn age_retention_automatically_prunes_expired_finished_jobs_on_open() {
 
     // Open at t0 + 15 days: old_id is 15 days old (>= 14 days, pruned),
     // recent_id is 5 days old (kept with its real finish_time intact).
-    let reopened = open_engine(
-        &vfs,
-        &path,
-        Some(t0 + HISTORY_RETENTION_MAX_AGE_SECS + 86_400),
-    );
+    let policy = RetentionPolicy::new(50, Some(14)).expect("valid policy");
+    let journal =
+        Journal::open_with_at(&path, policy, Some(t0 + 15 * 86_400)).expect("open journal");
+    let reopened = Engine::open_with_provider_identity(
+        Arc::clone(&vfs) as Arc<_>,
+        ProviderIdentity::new("fake:history-lifecycle"),
+        journal,
+        |_| {},
+    )
+    .expect("open engine");
     assert!(reopened.job(old_id).is_none(), "expired job must be pruned");
     let kept = reopened.job(recent_id).expect("recent job must survive");
     assert_eq!(
@@ -328,7 +333,7 @@ fn age_retention_automatically_prunes_expired_finished_jobs_on_open() {
 }
 
 #[test]
-fn count_retention_automatically_compacts_small_jobs_on_open_past_threshold() {
+fn count_retention_automatically_compacts_small_jobs_on_open() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("queue.jsonl");
     let vfs = fixture();
@@ -348,11 +353,19 @@ fn count_retention_automatically_compacts_small_jobs_on_open_past_threshold() {
         }
     }
 
-    // Even though the file is tiny (< 32 MiB), opening with >= 100 finished
-    // jobs compacts history automatically down to the 50 newest jobs.
+    // The count limit applies even to a journal below the size threshold.
     assert!(std::fs::metadata(&path).expect("meta").len() < 32 * 1024 * 1024);
-    let reopened = open_engine(&vfs, &path, None);
-    assert_eq!(reopened.queue_summary().history_total, 50);
+    let keep_jobs = 50;
+    let policy = RetentionPolicy::new(keep_jobs, None).expect("valid policy");
+    let journal = Journal::open_with_at(&path, policy, None).expect("open journal");
+    let reopened = Engine::open_with_provider_identity(
+        Arc::clone(&vfs) as Arc<_>,
+        ProviderIdentity::new("fake:history-lifecycle"),
+        journal,
+        |_| {},
+    )
+    .expect("open engine");
+    assert_eq!(reopened.queue_summary().history_total, u64::from(keep_jobs));
 }
 
 #[test]

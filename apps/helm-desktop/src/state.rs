@@ -865,8 +865,12 @@ impl Drop for ShellState {
 /// engine shares the workspace mount table (task 1.4), and
 /// [`Workspace::job_event_sink`] so `JobUpdated` reaches the existing pump.
 fn attach_queue_engine(workspace: &mut Workspace, dir: &Path) -> Result<(), String> {
-    let journal =
-        helm_ops::Journal::open(dir.join("queue.jsonl")).map_err(|err| err.to_string())?;
+    let policy = workspace
+        .settings_store()
+        .and_then(|store| store.load_history_retention().ok())
+        .unwrap_or(helm_ops::RetentionPolicy::DEFAULT);
+    let journal = helm_ops::Journal::open_with(dir.join("queue.jsonl"), policy)
+        .map_err(|err| err.to_string())?;
     let provider = workspace.vfs_provider();
     let provider_identity = provider.stable_undo_identity();
     let sink = workspace.job_event_sink();
@@ -1205,6 +1209,9 @@ mod tests {
                 suggest_removable_folders: None,
                 suggestion_exclusions: None,
                 project_places: None,
+                history_keep_days: None,
+                history_keep_jobs: None,
+                dry_run: None,
             },
         )
         .expect("settings update must succeed");
