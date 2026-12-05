@@ -65,7 +65,8 @@
 //! unbind removes shipped/lower-layer picker bindings, then explicit picker
 //! rows layer above it. Retaining that row alongside a mask preserves a
 //! global unbind when a picker action is rebound onto the same chord.
-//! `UnbindKey` itself removes explicit rows in both scopes before masking.
+//! `scope = "tree"` on a binding limits it to folder tree focus.
+//! A shared unbind also removes lower-layer tree bindings for the chord.
 
 use std::collections::{HashMap, HashSet};
 
@@ -92,7 +93,17 @@ struct RawBinding {
     chord: String,
     command: String,
     #[serde(default)]
+    scope: BindingScope,
+    #[serde(default)]
     args: Option<toml::Value>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum BindingScope {
+    #[default]
+    Pane,
+    Tree,
 }
 
 #[derive(Debug, Deserialize)]
@@ -121,6 +132,7 @@ pub fn load(source: &str, commands: &[CommandMeta]) -> Result<Keymap> {
 
     let mut bindings = HashMap::with_capacity(doc.binding.len());
     let mut picker_bindings = HashMap::new();
+    let mut tree_bindings = HashMap::new();
     for (index, raw) in doc.binding.into_iter().enumerate() {
         let position = index + 1;
 
@@ -137,6 +149,12 @@ pub fn load(source: &str, commands: &[CommandMeta]) -> Result<Keymap> {
         })?;
 
         let picker = super::picker::is_picker_action(&raw.command);
+        if picker && matches!(raw.scope, BindingScope::Tree) {
+            return Err(CoreError::KeymapSyntax(format!(
+                "binding #{position} (chord `{}`): picker commands cannot use tree scope",
+                raw.chord
+            )));
+        }
         if !picker && !known.contains(raw.command.as_str()) {
             return Err(CoreError::KeymapUnknownCommand {
                 binding: position,
@@ -189,6 +207,8 @@ pub fn load(source: &str, commands: &[CommandMeta]) -> Result<Keymap> {
         }
         let target = if picker {
             &mut picker_bindings
+        } else if matches!(raw.scope, BindingScope::Tree) {
+            &mut tree_bindings
         } else {
             &mut bindings
         };
@@ -227,7 +247,9 @@ pub fn load(source: &str, commands: &[CommandMeta]) -> Result<Keymap> {
         bindings.remove(sequence);
     }
 
-    let keymap = Keymap::from_bindings(bindings, masked).with_picker_bindings(picker_bindings);
+    let keymap = Keymap::from_bindings(bindings, masked)
+        .with_picker_bindings(picker_bindings)
+        .with_tree_bindings(tree_bindings);
     // A malformed scoped layer follows the same skipped-layer policy as any
     // other invalid user document. Global binding/mask precedence is unchanged.
     super::picker::compose_picker(&keymap, super::KeymapVariant::Base)?;

@@ -189,7 +189,7 @@ An unknown explicit id MUST return a typed error without changing either column 
 - **THEN** a typed unknown-tab error is returned and active side and tabs remain unchanged
 
 ### Requirement: Workspace event bus republishes tagged events
-Because `ListingSession` exposes a single-subscriber event channel, the workspace SHALL own one event bus, pump each tab's session events, and republish them tagged with the originating pane and tab. The bus SHALL also carry the operation engine's job events, so that a consumer has **one** stream to follow and one place to resume from.
+Because `ListingSession` exposes a single-subscriber event channel, the workspace SHALL own one event bus, pump each tab's session events, and republish them tagged with the originating pane and tab. The bus SHALL also carry the operation engine's job events and the folder tree's `FolderTreeChanged` invalidations tagged with their tree view, so that a consumer has **one** stream to follow and one place to resume from.
 
 Subscription SHALL yield an **owned handle that can be moved to another thread** and that does not borrow the workspace. A consumer SHALL be able to hold the workspace shared and pump events concurrently.
 
@@ -214,6 +214,10 @@ The previous shape returned a borrowed, non-`Sync`, non-cloneable receiver, whic
 #### Scenario: Job events share the stream
 - **WHEN** an operation job changes state while a listing update also occurs
 - **THEN** both reach the same subscription, in one ordered stream
+
+#### Scenario: Tree invalidations share the stream
+- **WHEN** a folder tree node finishes loading while a listing update also occurs
+- **THEN** both reach the same subscription, the tree event tagged with its view and new generation
 
 ### Requirement: Directory hotlist
 The workspace SHALL maintain an ordered collection of stable-ID directory favorites loaded from an attached `HotlistStore`. `Query::Hotlist` SHALL expose paged ordered entries and store revision. Commands SHALL persist a captured folder immediately and navigate an explicitly addressed pane/tab to a favorite by ID. Omitted capture arguments SHALL resolve the active tab once at dispatch. Labels SHALL NOT be identity: adding the same name at another target SHALL retain both records; adding an existing typed target SHALL reveal its existing record without replacement. Legacy name-based `hotlist.go` SHALL work only for an unambiguous label and SHALL report ambiguity otherwise. `hotlist.add` MUST report success only after durable success; without a store or on failure it MUST leave the live list unchanged and return a typed error. Non-folder routes without durable identity SHALL refuse new favorites rather than saving stale underlying paths.
@@ -279,7 +283,7 @@ The engine SHALL NOT be given access to the workspace. It receives a plan and re
 - **THEN** the tab path is unchanged and no error is raised
 
 ### Requirement: Parent out of archive root unmounts when unused
-When the parent command navigates from an archive mount root to the archive’s parent directory, the workspace SHALL unmount that archive prefix if no tab’s current path remains under it.
+When the parent command navigates from an archive mount root to the archive’s parent directory, the workspace SHALL unmount that archive prefix if no tab’s current path remains under it. Folder tree nodes under the archive SHALL NOT count as a use: when the mount is removed, the tree store SHALL drop those nodes and every view SHALL stop showing them.
 
 #### Scenario: Parent from archive root unmounts
 - **WHEN** a single tab is at a mounted archive root and parent executes
@@ -288,6 +292,10 @@ When the parent command navigates from an archive mount root to the archive’s 
 #### Scenario: Nested leave keeps outer mount
 - **WHEN** a tab leaves an inner archive mount while another path still uses the outer archive mount
 - **THEN** the outer mount remains registered
+
+#### Scenario: Tree nodes do not keep an archive mounted
+- **WHEN** a shared tree shows expanded folders inside `/data/backup.zip` and the only tab in that archive goes to its parent
+- **THEN** the archive mount is removed, the tree no longer shows `backup.zip` or its folders, and no list call reaches the archive provider afterwards
 
 ### Requirement: Enter mounts sevenz archives
 `nav.enter` (and open-in-other-pane when the source cursor is on an archive) SHALL treat a valid `.7z` file under the cursor as enterable: sniff magic, mount the sevenz provider on the shared mount table at the archive’s absolute `VPath`, and navigate to that mount root.

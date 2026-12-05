@@ -35,11 +35,11 @@ A node's subfolders SHALL be read only when (a) the node is expanded by a comman
 - **THEN** only the subfolder and the directory link become nodes, and no metadata call is made for the other link
 
 ### Requirement: Node loads are scheduled, bounded and cancellable
-The store SHALL run at most 4 node loads at a time per workspace and at most 2 per serving mount. Expand and reload of the node under a tree cursor SHALL start before reveal loads, and reveal loads before other queued loads. Collapsing a node whose load is queued or running SHALL cancel that load, and a reveal load SHALL be cancelled when the followed folder no longer lies under the node. A cancelled load SHALL leave the node `not_loaded` and record no error. Node loads MUST NOT run on, wait for, or delay any pane's listing session.
+The store SHALL run at most 4 node loads at a time per workspace and at most 2 per serving mount. Expand and reload of the node under a tree cursor SHALL start before reveal loads, and reveal loads before other queued loads. Collapsing a node whose load is queued or running SHALL cancel that load, and a reveal load SHALL be cancelled when the followed folder no longer lies under the node. A cancelled load SHALL leave the node `not_loaded` and record no error. A provider call that a cancelled load already started SHALL keep counting toward both limits until it returns, so cancelling never lets more provider calls run than the limits allow. Node loads MUST NOT run on, wait for, or delay any pane's listing session.
 
 #### Scenario: Collapse cancels a stalled load
 - **WHEN** a node's provider stalls past the stall threshold on the test clock and the node is collapsed
-- **THEN** the load is cancelled, the node reports `not_loaded` with no error, and its load slot is free
+- **THEN** the load is cancelled and the node reports `not_loaded` with no error; the stalled provider call holds its slot until it returns, and the next queued load starts after that
 
 #### Scenario: Concurrency stays bounded
 - **WHEN** ten nodes on one mount are expanded while their provider is delayed
@@ -50,7 +50,7 @@ The store SHALL run at most 4 node loads at a time per workspace and at most 2 p
 - **THEN** the pane's listing session opens and lands batches exactly as it does with the tree off
 
 ### Requirement: Tree memory and windows are bounded
-The store SHALL keep at most 10,000 subfolders per node, choosing the first 10,000 in tree order while streaming, and SHALL report the node as `truncated` with the omitted count. The store SHALL hold at most 100,000 loaded nodes per workspace; beyond that it SHALL evict, least recently used first, collapsed branches that no view displays and that lie on no reveal path. An evicted node SHALL return to `not_loaded` and load again on its next expand. A tree window query SHALL return at most 256 rows.
+The store SHALL keep at most 10,000 subfolders per node, choosing the first 10,000 in tree order while streaming, and SHALL report the node as `truncated` with the omitted count. The store SHALL hold at most 100,000 retained tree nodes per workspace, counting each loaded node and each subfolder row it keeps; beyond that it SHALL evict, least recently used first, collapsed branches that no view displays and that lie on no reveal path. An evicted node SHALL return to `not_loaded` and load again on its next expand. When displayed and reveal-path nodes leave too little room for a finished load, the node SHALL keep the subfolders that fit in tree order and report `truncated` with the omitted count. A tree window query SHALL return at most 256 rows.
 
 #### Scenario: Huge folder is truncated with a count
 - **WHEN** a folder with 12,000 subfolders is expanded
@@ -80,7 +80,7 @@ Every node SHALL report one state: `not_loaded`, `loading` with phase `streaming
 - **THEN** the node reports `no_subfolders`
 
 ### Requirement: The tree is rooted at the followed location and follows its folder
-A view's root SHALL be the place the followed tab's breadcrumb trail starts, decided from the cached Location registry without probing. A shared view SHALL follow the active pane's active tab, a side view its own pane's active tab, and a tab view its own tab. When the followed folder changes, the view SHALL reveal it by expanding the root and its ancestors and moving the tree cursor to it. When the followed route is inside an opened archive, the archive file SHALL appear as a node on the reveal path only, with children read through the existing archive mount. A followed route that is not a folder route (for example the network catalogue) SHALL show a typed `no_folder_tree` state. Ancestors of the followed folder SHALL be shown even when hidden; other hidden folders SHALL be shown only when the followed tab shows hidden entries. Children SHALL be ordered by the listing engine's natural, case-insensitive name order.
+A view's root SHALL be the place the followed tab's breadcrumb trail starts, decided from the cached Location registry without probing: a Network or Remote Location's root when one covers the route, otherwise the enclosing mount's root. Where the breadcrumb's first entry is not a listable folder (the Windows drive list `/`), the root SHALL be the followed route's drive. A shared view SHALL follow the active pane's active tab, a side view its own pane's active tab, and a tab view its own tab. When the followed folder changes, the view SHALL reveal it by expanding the root and its ancestors and moving the tree cursor to it. When the followed route is inside an opened archive, the archive file SHALL appear as a node on the reveal path only, with children read through the existing archive mount. A followed route that is not a folder route (for example the network catalogue) SHALL show a typed `no_folder_tree` state. Ancestors of the followed folder SHALL be shown even when hidden; other hidden folders SHALL be shown only when the followed tab shows hidden entries. Children SHALL be ordered by the listing engine's natural, case-insensitive name order.
 
 #### Scenario: Shared tree follows the active pane
 - **WHEN** the left pane is in `C:\work` and the right pane in `D:\media`, and the active pane switches from left to right

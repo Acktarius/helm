@@ -403,6 +403,9 @@ impl Workspace {
             saved_search_store: None,
             recent_record_error: None,
             mounts,
+            folder_tree: None,
+            folder_tree_layout: super::FolderTreeLayout::Off,
+            folder_tree_focus: None,
             bus,
             engine: None,
             next_tab_id,
@@ -1274,7 +1277,7 @@ fn unavailable_restored_tab(
 /// rather than duplicated as a second, incompatible taxonomy; the typed
 /// [`helm_vfs::VfsError`] variants below are classified directly and never
 /// go through message matching at all.
-pub(super) fn classify_unavailable_cause(err: &CoreError) -> helm_api::UnavailableCause {
+pub(crate) fn classify_unavailable_cause(err: &CoreError) -> helm_api::UnavailableCause {
     use helm_api::UnavailableCause;
     use helm_vfs::VfsError;
     match err {

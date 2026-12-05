@@ -1,6 +1,6 @@
 # 0106. Core owns the whole-selection contract
 
-- **Status**: Accepted; context-menu row targeting amended by [ADR-0172](0172-context-menus-target-a-row-without-changing-marks.md) (a right-click no longer replaces the marks)
+- **Status**: Accepted; context-menu row targeting amended by [ADR-0173](0173-context-menus-target-a-row-without-changing-marks.md) (a right-click no longer replaces the marks)
 - **Date**: 2026-09-10
 - **Area**: Selection model / frontend API / file panel
 - **Related**: ADR-0010; ADR-0017; ADR-0070; ADR-0088; ADR-0102; `openspec/changes/archive/2026-09-09-pane-selection-contract/`; `openspec/specs/selection-model/spec.md`; `openspec/specs/frontend-api/spec.md`; `openspec/specs/file-panel/spec.md`; `openspec/specs/keymap/spec.md`

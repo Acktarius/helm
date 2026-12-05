@@ -1014,6 +1014,7 @@ impl Workspace {
         self.reconcile_pending_create_edits();
         self.resolve_pending_cursor_continuity();
         self.rescan_watchless_tabs_for_settled_jobs();
+        self.reconcile_folder_tree();
         if self.operation_captures.is_empty() {
             return Vec::new();
         }

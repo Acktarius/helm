@@ -531,6 +531,14 @@ fn paint_details(
     if let Some(description) = &command.description {
         lines.push(description.clone());
     }
+    if command.id.starts_with("tree.") {
+        lines.extend([
+            "+ Collapsed  - Expanded  . No subfolders  ? Not loaded".into(),
+            "~ Streaming  : Slow  # Stalled (Left collapses and cancels)".into(),
+            "! Failed  x Unavailable  %count Omitted".into(),
+            "A leading > marks the cursor. * marks the current folder.".into(),
+        ]);
+    }
     for chord in &command.bindings {
         let target = command
             .binding_details

@@ -591,6 +591,7 @@ executable path/name and is not shell-parsed,
 | --- | --- | --- | --- |
 | `ui.theme` | `system` \| `dark` \| `light` \| `night-helm` | `system` | Desktop theme; `light` and `night-helm` are the measured Daylight/Night Helm targets (ADR-0099), shown in Appearance as Daylight / Night Helm |
 | `ui.density` | `compact` \| `default` \| `comfortable` | `default` | Desktop row height — 22/27/33px (workspace-pane-redesign denser defaults; the three IDs are unchanged from ADR-0072), independent of icon size |
+| `ui.folder_tree` | `off` \| `shared` \| `per_pane` | `off` | Shows one folder tree for both panes or a tree beside each pane. Helm reads the ancestors needed to reveal the current folder and loads the other branches on demand. |
 | `ui.icon_size` | `small` \| `medium` \| `large` | `medium` | Desktop row icons (12/14/20px), clamped independently of density |
 | `ui.first_run_seen` | `true` \| `false` | `false` | First-run keymap intro |
 | `ui.pane_split_percent` | integer, inclusive `25`–`75` | `50` | Desktop pane geometry; persisted when a splitter interaction completes (drag, keyboard, or a double-click reset to 50) |
@@ -1028,6 +1029,8 @@ For Open With, read the bounded installed application choices, then submit `comm
 | `navigate <JSON-encoded VPathRepr string>` | Dispatch typed `Command::Navigate`; pass a parsed breadcrumb `target` back with JSON string encoding |
 | `wait` | Wait for all open-tab listings to complete |
 | `wait-usage` | Wait for the active space-usage scan (if any) to settle |
+| `wait-tree` | Wait for queued and running folder-tree loads to settle across the workspace |
+| `query tree <shared\|left\|right\|tab:ID> [--offset N] [--len N]` | Print one `tree: <json>` window of visible nodes. The offset defaults to 0 and the length to 256, the maximum. Use `--len 0` for counts and view state only. See [Folder tree](#folder-tree). |
 | `query window <pane>` | Print legacy `name\tsize` rows plus one `window: <json>` summary with exact `total`, `offset`, `row_count`, and `complete` fields from the same fresh result (and an optional `usage` object when a space-usage scan covers the folder). On a directory with a parent, the first line is the parent entry `..\t0\tparent` (third field `parent`). `total` counts content only; `row_count` counts the printed rows including that line. Window indices (`cursor.to`, `select.toggle_at`, …) are view indices where 0 is the parent entry |
 | `query pane-chrome <left|right>` | Print one `pane-chrome: <json>` object with side/path/provider/sort/filter, typed breadcrumbs and `saved_folder` (saved, unavailable or null; no rows or total) |
 | `query favorites-quick-menu <left|right>` | Capture the named pane/tab once and print its bounded cached `folder-quick-menu: <json>` without changing the active pane |
@@ -1128,6 +1131,47 @@ prepared off-lock without changing the queue; confirmation durably records the
 accepted intent before returning its job id. Storage scanning and plan
 journaling then run in the job's Preparing phase.
 Recorded sources and other paths without that proof retain fresh confirmation checks.
+
+### Folder tree
+
+Use `shared` for the shared tree, `left` or `right` for a per-pane tree, and
+`tab:ID` for an in-pane tree, using the tab ID from `query-api "Workspace"`.
+`wait-tree` waits for queued and running tree reads. Query the tree afterward to
+see each node's state. The JSON window includes `total`, `generation`,
+`cursor_index` and `pending_loads` along with the rows. A metadata-only query
+(`--len 0`) gives you the cursor index to use as an offset in a follow-up read.
+The typed `FolderTree` query returns the same window. On `FolderTreeChanged`,
+read a fresh window for the event's view.
+
+Start in a scratch directory with one visible subfolder named `child`. This
+example saves the shared layout in a scratch settings file.
+
+```bash
+helm-cli workspace --root . --settings-store tree-settings.toml --no-auto-reconnect
+```
+
+Send these directives to the same session and close stdin when done.
+
+```text
+command {"SetFolderTreeLayout":{"layout":"shared"}}
+wait-tree
+exec tree.expand {"view":"shared"}
+wait-tree
+query tree shared --offset 0 --len 1
+query tree shared --len 0
+exec tree.cursor {"view":"shared","move":"down"}
+exec tree.open {"view":"shared","target":"other"}
+query path right
+```
+
+The first query returns the root row. The second returns no rows and has
+`pending_loads: 0`. After the cursor moves down from the followed folder,
+`query path right` prints the path to `child`. Node actions can also take a
+`path` from a tree row or its opaque ID in the `node` argument. When you
+omit both, they use the addressed view's cursor.
+
+See the [user guide](user-guide.md#folder-tree) for keyboard controls, refresh
+behavior and platform limits.
 
 ### Durable folder suggestions
 
@@ -3686,6 +3730,15 @@ cargo run --release -p helm-cli --features dev-fixtures -- bench --check
 Generates a 100 000-entry tree and measures enumerate, re-sort, and filter-keystroke against the
 budgets in [ARCHITECTURE.md](ARCHITECTURE.md) §3. `--check` exits non-zero if a budget is
 breached, scaled by `HELM_BENCH_MULTIPLIER` (CI uses `3`, because shared runners are noisy).
+
+```bash
+helm-cli bench --folder-tree
+```
+
+Measures a wide tree expansion, a deep reveal and a 256-row window. It also
+compares pane listing with the tree off and shared. Debug builds can exercise
+the benchmark. Use a release build for timings; results are in
+[benchmarks.md](benchmarks.md#folder-tree).
 
 ⚠️ **Measure on a quiet machine.** Background load easily doubles these numbers — see
 [benchmarks.md](benchmarks.md) for the methodology, and note that the strict budgets currently

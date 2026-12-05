@@ -8,7 +8,7 @@ The in-flight `branch-view` change is a different thing: it flattens every desce
 
 - **Core-owned folder tree.** `helm-core` owns one workspace tree store (the folders loaded so far, keyed by serving mount and path) and a light view state per visible tree (expanded nodes, tree cursor, which pane it follows). Frontends read it through bounded windows of visible rows, as they read listings.
 - **Loads only on demand.** A node's subfolders load only when that node is expanded, or when it is an ancestor of the followed pane's folder and must be shown. Siblings, the current folder's own subfolders and anything deeper are never read ahead. Each load is an ordinary cancellable listing session with the existing slow/stalled deadlines; it never touches the pane's listing path. With the tree off, Helm does no tree work at all.
-- **Bounded.** At most 10,000 subfolders kept per node (the rest reported as a count with "open in pane"), at most 100,000 loaded nodes per workspace with least-recently-used eviction of collapsed branches, at most 4 concurrent node loads (2 per serving mount), windows of at most 256 rows.
+- **Bounded.** At most 10,000 subfolders kept per node (the rest reported as a count with "open in pane"), at most 100,000 retained tree nodes per workspace (each loaded folder and each subfolder row it keeps) with least-recently-used eviction of collapsed branches, at most 4 concurrent node loads (2 per serving mount), windows of at most 256 rows.
 - **Any provider.** Works on local disks, OS-mounted shares, SFTP and other remote providers, and archives the pane has already opened. Each node reports loading, slow, stalled, failed or unavailable with a typed reason. The tree never connects, mounts an archive or starts its own retry; it lists only through mounts that already exist and never keeps an archive mounted.
 - **Follows the pane.** The tree is rooted where the pane's breadcrumb trail starts (the drive, filesystem root, share or connection) and reveals the followed pane's folder whenever it changes. Moving the tree cursor does not navigate; `Enter` opens the node in the followed pane, `Shift+Enter` in the other pane, through shared folder activation.
 - **Three presentations of one model, matching TC:** a tree panel with layout `off` / `shared` / `per_pane` (`Ctrl+Shift+F8` cycles, persisted as the `ui.folder_tree` setting); an in-pane tree on the active tab (`Ctrl+F8`, opens nodes in the other pane like TC); `Alt+F10` focuses the tree, showing a temporary one when the layout is off (TC's tree dialog).
@@ -41,3 +41,7 @@ The in-flight `branch-view` change is a different thing: it flattens every desce
 - `apps/helm-tui`: tree rendering and narrow-terminal fallback.
 - No new dependency (`docs/tech-stack.md` unchanged). An ADR records the store/view split and the no-watcher refresh policy at archive.
 - Docs: `docs/user-guide.md`, `docs/tc-migration.md`, `docs/running-helm.md`, `docs/ARCHITECTURE.md` §7.1, `docs/agent-settings-guide.md`, `docs/settings-ux.md` quick check, `docs/roadmap.md` §8 status.
+
+## Decision record
+
+This change is recorded as ADR-0172 (docs/adr/0172-folder-tree-one-store-many-views-no-watchers.md).

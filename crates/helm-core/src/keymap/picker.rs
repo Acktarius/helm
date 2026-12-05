@@ -34,6 +34,7 @@ pub(crate) fn audit_sequence(sequence: &[Chord]) -> Result<()> {
         let modifiers = chord.modifiers;
         let reserved = match chord.key {
             Key::Enter
+            | Key::Escape
             | Key::Tab
             | Key::Backspace
             | Key::Insert

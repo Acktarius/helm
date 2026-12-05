@@ -38,7 +38,7 @@ Helm's data directory:
 
 | File | Holds | Change it with |
 | ---- | ----- | -------------- |
-| `settings.toml` | Theme, density, icon size, sorting, viewer, confirmations, navigation, privacy | `helm-cli settings set <FIELD> <VALUE>` |
+| `settings.toml` | Theme, density, icon size, folder tree, sorting, viewer, confirmations, navigation, privacy | `helm-cli settings set <FIELD> <VALUE>` |
 | `keymap.toml` | Key binding overrides on top of the preset | `helm-cli keymap set/unset/reset/preset` |
 | `hotlist.toml` | Favorites, pairs, groups | Desktop Favorites, `helm-cli hotlist import/export` |
 | `connections.toml` | Saved remote connections (no passwords) | `helm-cli connections save/delete` |
@@ -54,6 +54,7 @@ Every store command accepts `--store PATH` (or `--settings-store`, `--keymap-sto
 | --------------- | -- |
 | "Make it dark / light" | `helm-cli settings set ui.theme night-helm` (or `light`, `dark`, `system`) |
 | "Rows are too small" | `helm-cli settings set ui.density comfortable`, and maybe `ui.icon_size large` |
+| "Show a folder tree beside my panes" | Preview with `helm-cli settings set ui.folder_tree shared --dry-run --json`, then apply with `helm-cli settings set ui.folder_tree shared --json` when approved. Use `per_pane` for one tree beside each pane or `off` to hide the panels. In desktop, use **Settings → Appearance → Folder tree**. **Reset to default** selects **Off**. **Cycle Folder Tree Layout** in Commands also saves the choice. See [Folder tree](user-guide.md#folder-tree). |
 | "Show hidden files" | `helm-cli settings set panel.show_hidden true` (new tabs; `Ctrl+H` toggles the current one) |
 | "Sort by newest first" | `settings set panel.sort_key mtime` and `settings set panel.sort_direction desc` |
 | "Open files in VS Code" | `helm-cli settings set tools.editor code` (one executable, no shell syntax) |
@@ -81,6 +82,7 @@ The full list of fields, values and defaults is in [running-helm.md](running-hel
 ## Reading and previewing settings
 
 - `helm-cli settings show --json` prints the settings snapshot (plus `vcs`).
+- `helm-cli settings get ui.folder_tree --json` reads one setting as `{"field", "value"}`.
 - Preview a change first: `helm-cli settings set <field> <value> --dry-run --json`
   prints `{"field", "before", "value", "dry_run": true}` and writes nothing.
 - A real `settings set <field> <value> --json` prints `{"field", "value", "dry_run": false}`,

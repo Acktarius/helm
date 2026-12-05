@@ -2302,7 +2302,8 @@ mod tests {
             | TaggedEvent::ProjectPlacesChanged { .. }
             | TaggedEvent::CmdlineRunUpdated { .. }
             | TaggedEvent::GitMarkersChanged { .. }
-            | TaggedEvent::SpaceUsageChanged { .. } => false,
+            | TaggedEvent::SpaceUsageChanged { .. }
+            | TaggedEvent::FolderTreeChanged { .. } => false,
         };
         match poll_for_tagged_event(events, within, POLL_TICK, matches)? {
             TaggedEvent::Listing {
@@ -2318,7 +2319,8 @@ mod tests {
             | TaggedEvent::ProjectPlacesChanged { .. }
             | TaggedEvent::CmdlineRunUpdated { .. }
             | TaggedEvent::GitMarkersChanged { .. }
-            | TaggedEvent::SpaceUsageChanged { .. } => None,
+            | TaggedEvent::SpaceUsageChanged { .. }
+            | TaggedEvent::FolderTreeChanged { .. } => None,
         }
     }
 

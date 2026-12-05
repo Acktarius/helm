@@ -603,9 +603,23 @@ struct RescanState {
 /// `apply_watch_batch` handles `Rescan` or mutates the table.
 pub(crate) type WatchBatchObserver = Arc<dyn Fn(&[WatchEvent]) + Send + Sync>;
 
+type EnumerationBatchSink = Arc<dyn Fn(&mut Vec<DirEntry>) + Send + Sync>;
+type TreeEnumerationObserver = Box<dyn Fn(TreeEnumerationUpdate) + Send + Sync>;
+
+pub(crate) enum TreeEnumerationUpdate {
+    LoadingPhaseChanged,
+    CancelledWorkerReleased,
+    Finished,
+}
+
+static NEXT_FOLDER_ROWS_REVISION: AtomicU64 = AtomicU64::new(1);
+
 /// State shared between a [`ListingSession`] handle and its worker thread(s).
 struct Shared {
+    batch_sink: Option<EnumerationBatchSink>,
+    tree_observer: Option<TreeEnumerationObserver>,
     source_id: u64,
+    folder_rows_revision: AtomicU64,
     initial_outcome: Arc<OnceLock<(u64, EnumerationTerminal)>>,
     table: Mutex<ListingTable>,
     identity_probes: Mutex<HashMap<(u64, EntryId, u64, u64), bool>>,
@@ -698,6 +712,15 @@ struct Shared {
 }
 
 impl Shared {
+    /// Publish the revision after changing the complete snapshot, while still
+    /// holding the table lock. Readers check it before locking to read the rows.
+    fn advance_folder_rows(&self) {
+        self.folder_rows_revision.store(
+            NEXT_FOLDER_ROWS_REVISION.fetch_add(1, Ordering::Relaxed),
+            Ordering::Release,
+        );
+    }
+
     fn discard_refresh_entries(&self) {
         if self.cached_refresh {
             if let Some(entries) = lock_or_recover(&self.refresh_entries).as_mut() {
@@ -739,6 +762,12 @@ impl Shared {
 
     fn set_phase(&self, phase: EnumerationPhase) {
         self.phase.store(phase as u8, Ordering::SeqCst);
+    }
+
+    fn notify_tree(&self, update: TreeEnumerationUpdate) {
+        if let Some(observer) = &self.tree_observer {
+            observer(update);
+        }
     }
 
     /// Mark enumeration failed with `err`, complete the session, and notify.
@@ -918,10 +947,21 @@ fn new_shared() -> Arc<Shared> {
 }
 
 fn new_shared_with_cache(cache: Option<ListingTable>) -> Arc<Shared> {
+    new_shared_with_sink(cache, None, None)
+}
+
+fn new_shared_with_sink(
+    cache: Option<ListingTable>,
+    batch_sink: Option<EnumerationBatchSink>,
+    tree_observer: Option<TreeEnumerationObserver>,
+) -> Arc<Shared> {
     let cached_refresh = cache.is_some();
     let (event_tx, event_rx) = mpsc::channel();
     Arc::new(Shared {
+        batch_sink,
+        tree_observer,
         source_id: next_source_id(),
+        folder_rows_revision: AtomicU64::new(0),
         initial_outcome: Arc::new(OnceLock::new()),
         table: Mutex::new(cache.unwrap_or_else(ListingTable::empty)),
         identity_probes: Mutex::new(HashMap::new()),
@@ -1046,8 +1086,51 @@ impl ListingSession {
         clock: Arc<dyn Clock>,
         policy: ListingDeadlinePolicy,
     ) -> Result<Self> {
+        Self::open_with_batch_sink(provider, path, clock, policy, None)
+    }
+
+    /// Use the ordinary listing worker and deadlines with a different batch consumer.
+    pub(crate) fn open_with_batch_sink(
+        provider: Arc<dyn VfsProvider + Send + Sync>,
+        path: VPath,
+        clock: Arc<dyn Clock>,
+        policy: ListingDeadlinePolicy,
+        batch_sink: Option<EnumerationBatchSink>,
+    ) -> Result<Self> {
+        Self::open_enumeration(provider, path, clock, policy, batch_sink, None, None)
+    }
+
+    pub(crate) fn open_tree_enumeration(
+        provider: Arc<dyn VfsProvider + Send + Sync>,
+        path: VPath,
+        clock: Arc<dyn Clock>,
+        policy: ListingDeadlinePolicy,
+        batch_sink: EnumerationBatchSink,
+        provider_worker: Arc<()>,
+        observer: Option<TreeEnumerationObserver>,
+    ) -> Result<Self> {
+        Self::open_enumeration(
+            provider,
+            path,
+            clock,
+            policy,
+            Some(batch_sink),
+            Some(provider_worker),
+            observer,
+        )
+    }
+
+    fn open_enumeration(
+        provider: Arc<dyn VfsProvider + Send + Sync>,
+        path: VPath,
+        clock: Arc<dyn Clock>,
+        policy: ListingDeadlinePolicy,
+        batch_sink: Option<EnumerationBatchSink>,
+        provider_worker: Option<Arc<()>>,
+        tree_observer: Option<TreeEnumerationObserver>,
+    ) -> Result<Self> {
         let provider_ref = Arc::downgrade(&provider);
-        let shared = new_shared();
+        let shared = new_shared_with_sink(None, batch_sink, tree_observer);
         let worker_shared = Arc::clone(&shared);
         let worker_path = path.clone();
         thread::spawn(move || {
@@ -1057,7 +1140,9 @@ impl ListingSession {
                 worker_path,
                 clock.as_ref(),
                 policy,
+                provider_worker,
             );
+            worker_shared.notify_tree(TreeEnumerationUpdate::Finished);
         });
         Ok(Self {
             shared,
@@ -1187,6 +1272,7 @@ impl ListingSession {
                 worker_path,
                 enum_clock.as_ref(),
                 policy,
+                None,
             );
         });
 
@@ -2713,6 +2799,47 @@ impl ListingSession {
         )
     }
 
+    /// Visit a complete raw folder snapshot when its revision is newer.
+    pub(crate) fn visit_updated_folders(
+        &self,
+        since: u64,
+        provider: &Arc<dyn VfsProvider + Send + Sync>,
+        relative: &VPath,
+        visit: impl FnMut(&VfsName, &str, bool, bool),
+    ) -> Option<u64> {
+        if self.folder_revision_for(provider, relative) <= since {
+            return None;
+        }
+        let table = lock_or_recover(&self.shared.table);
+        let revision = self.shared.folder_rows_revision.load(Ordering::Relaxed);
+        table.visit_folders(visit);
+        Some(revision)
+    }
+
+    pub(crate) fn serving_provider(&self) -> Option<Arc<dyn VfsProvider + Send + Sync>> {
+        self.provider.upgrade()
+    }
+
+    pub(crate) fn folder_revision_for(
+        &self,
+        provider: &Arc<dyn VfsProvider + Send + Sync>,
+        relative: &VPath,
+    ) -> u64 {
+        if self.path == *relative
+            && self
+                .serving_provider()
+                .is_some_and(|live| Arc::ptr_eq(&live, provider))
+        {
+            self.shared.folder_rows_revision.load(Ordering::Acquire)
+        } else {
+            0
+        }
+    }
+
+    pub(crate) fn folder_rows_watermark() -> u64 {
+        NEXT_FOLDER_ROWS_REVISION.load(Ordering::Acquire) - 1
+    }
+
     /// Monotonically increasing counter, bumped once per landed batch and
     /// once per view mutation (`set_sort`/`set_filter`/`clear_filter`).
     /// Callers poll this to detect "something changed" without re-reading
@@ -2950,20 +3077,39 @@ fn enumerate_worker(
     path: VPath,
     clock: &dyn Clock,
     policy: ListingDeadlinePolicy,
+    provider_worker: Option<Arc<()>>,
 ) {
     let started = clock.now();
     let (tx, rx) = mpsc::sync_channel(PUMP_QUEUE_DEPTH);
     let list_shared = Arc::clone(shared);
     thread::spawn(move || {
-        match provider.list(&path, ListOptions::default()) {
-            Ok(stream) => pump_loop(stream, &tx),
-            Err(err) => {
-                // Record Failed *before* dropping `tx`, so the batch side
-                // observing disconnect never treats a list failure as an
-                // empty successful directory.
-                list_shared.fail_enumeration(CoreError::from(err));
-                drop(tx);
+        let is_tree = provider_worker.is_some();
+        let error = if list_shared.cancel.load(Ordering::Acquire) {
+            None
+        } else {
+            let options = ListOptions::default();
+            let listing = if is_tree {
+                provider.list_without_recovery(&path, options)
+            } else {
+                provider.list(&path, options)
+            };
+            match listing {
+                Ok(stream) => {
+                    pump_loop(stream, &tx);
+                    None
+                }
+                Err(error) => Some(error),
             }
+        };
+        // Release the slot before any terminal notification can trigger scheduling.
+        drop(provider_worker);
+        if is_tree && list_shared.phase() == EnumerationPhase::Cancelled {
+            list_shared.notify_tree(TreeEnumerationUpdate::CancelledWorkerReleased);
+        }
+        if let Some(error) = error {
+            // Record failure before `tx` drops so the batch side cannot
+            // interpret disconnect as an empty successful listing.
+            list_shared.fail_enumeration(CoreError::from(error));
         }
     });
     batch_loop(shared, &rx, clock, policy, started);
@@ -3179,12 +3325,14 @@ fn apply_deadlines(
         ) {
             shared.set_phase(EnumerationPhase::Stalled);
             shared.bump_and_emit_locked(&table);
+            shared.notify_tree(TreeEnumerationUpdate::LoadingPhaseChanged);
         }
     } else if elapsed >= policy.slow_after {
         let table = lock_or_recover(&shared.table);
         if shared.phase() == EnumerationPhase::Streaming {
             shared.set_phase(EnumerationPhase::Slow);
             shared.bump_and_emit_locked(&table);
+            shared.notify_tree(TreeEnumerationUpdate::LoadingPhaseChanged);
         }
     }
 
@@ -3269,6 +3417,7 @@ fn finish(shared: &Arc<Shared>, buffer: &mut Vec<DirEntry>) {
     let initial = if lock_or_recover(&shared.errors).initial_partial {
         Err(FavoriteFailureEvidence::Unclassified)
     } else {
+        shared.advance_folder_rows();
         Ok(())
     };
     let _ = shared
@@ -3318,7 +3467,11 @@ fn land_batch(shared: &Arc<Shared>, buffer: &mut Vec<DirEntry>) {
         }
     }
     let mut table = lock_or_recover(&shared.table);
-    table.insert_batch(buffer.drain(..));
+    if let Some(sink) = &shared.batch_sink {
+        sink(buffer);
+    } else {
+        table.insert_batch(buffer.drain(..));
+    }
     // This is the enumeration's progress signal (Task 2.7) — every landed
     // batch resets the indicator/stall thresholds in `apply_deadlines`.
     shared.progress.fetch_add(1, Ordering::SeqCst);
@@ -3327,6 +3480,7 @@ fn land_batch(shared: &Arc<Shared>, buffer: &mut Vec<DirEntry>) {
         EnumerationPhase::Slow | EnumerationPhase::Stalled
     ) {
         shared.set_phase(EnumerationPhase::Streaming);
+        shared.notify_tree(TreeEnumerationUpdate::LoadingPhaseChanged);
     }
     shared.bump_and_emit_locked(&table);
 }
@@ -3606,6 +3760,9 @@ fn apply_watch_batch(
         } else {
             table.apply_patch_batch(removals, upserts);
         }
+        if shared.folder_rows_revision.load(Ordering::Relaxed) != 0 {
+            shared.advance_folder_rows();
+        }
         shared.bump_and_emit_locked(&table);
     }
 }
@@ -3718,6 +3875,7 @@ fn rescan(shared: &Arc<Shared>, provider: &(dyn VfsProvider + Send + Sync), watc
         Ok(entries) => {
             let mut table = lock_or_recover(&shared.table);
             table.reconcile(entries);
+            shared.advance_folder_rows();
             shared.bump_and_emit_locked(&table);
         }
         Err(err) => {

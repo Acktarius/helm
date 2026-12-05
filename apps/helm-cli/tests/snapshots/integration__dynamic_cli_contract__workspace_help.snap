@@ -1,6 +1,5 @@
 ---
 source: apps/helm-cli/tests/dynamic_cli_contract.rs
-assertion_line: 387
 expression: help
 ---
 Open one real workspace rooted at --root and drive it with newline-delimited directives from stdin.
@@ -18,9 +17,11 @@ Stdin grammar:
   input-edit <JSON FavoriteMutationArgs>   # Edit only; changed targets; native_variables: convert (default) or literal
   navigate <JSON-encoded VPathRepr string>
   wait                         # listings and viewer searches
+  wait-tree                    # wait for folder-tree loads to settle
   wait-git-markers <tab> <generation>   # block (30 s max) for a GitMarkersChanged on that tab newer than the generation
   flush-session
   query window <left|right>
+  query tree <shared|left|right|tab:ID> [--offset N] [--len N]
   query project-places <left|right>
   query pane-chrome <left|right>
   query favorites-quick-menu <left|right>

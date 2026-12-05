@@ -139,6 +139,11 @@ pub enum TaggedEvent {
     SpaceUsageChanged {
         generation: u64,
     },
+    /// Re-query the bounded tree window for this view.
+    FolderTreeChanged {
+        view: helm_api::FolderTreeView,
+        generation: u64,
+    },
     /// Re-query this tab's listing for its current Git decoration.
     GitMarkersChanged {
         tab: TabId,
@@ -159,7 +164,8 @@ impl TaggedEvent {
             | Self::DiffChanged { .. }
             | Self::SyncChanged { .. }
             | Self::GitMarkersChanged { .. }
-            | Self::SpaceUsageChanged { .. } => None,
+            | Self::SpaceUsageChanged { .. }
+            | Self::FolderTreeChanged { .. } => None,
             Self::ProjectPlacesChanged { pane, .. } => Some(*pane),
         }
     }
@@ -176,7 +182,8 @@ impl TaggedEvent {
             | Self::DiffChanged { .. }
             | Self::SyncChanged { .. }
             | Self::ProjectPlacesChanged { .. }
-            | Self::SpaceUsageChanged { .. } => None,
+            | Self::SpaceUsageChanged { .. }
+            | Self::FolderTreeChanged { .. } => None,
         }
     }
 }
@@ -208,6 +215,14 @@ impl EventSubscription {
     /// Block until the next event, or `None` once the workspace is gone.
     pub fn recv(&self) -> Option<TaggedEvent> {
         self.rx.recv().ok()
+    }
+
+    /// Wait up to `timeout` for the next event.
+    pub fn recv_timeout(
+        &self,
+        timeout: std::time::Duration,
+    ) -> Result<TaggedEvent, mpsc::RecvTimeoutError> {
+        self.rx.recv_timeout(timeout)
     }
 
     /// Take the next event if one is already waiting.
@@ -500,7 +515,8 @@ mod tests {
             }
             | TaggedEvent::CmdlineRunUpdated { generation, .. }
             | TaggedEvent::GitMarkersChanged { generation, .. }
-            | TaggedEvent::SpaceUsageChanged { generation } => *generation,
+            | TaggedEvent::SpaceUsageChanged { generation }
+            | TaggedEvent::FolderTreeChanged { generation, .. } => *generation,
         });
 
         assert_eq!(

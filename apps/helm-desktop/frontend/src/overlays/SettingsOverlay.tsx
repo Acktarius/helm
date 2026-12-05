@@ -15,6 +15,7 @@
 import { createSignal, For, Match, onMount, Show, Switch } from "solid-js";
 
 import { type PhosphorIconName } from "../icons/phosphor";
+import type { FolderTreeLayout } from "../generated/api";
 import { AppearanceSection } from "./AppearanceSection";
 import { Glyph } from "./Glyph";
 import { closeShellDialog } from "./dialog";
@@ -47,6 +48,8 @@ const SECTION_ICONS: Record<SettingsSectionId, PhosphorIconName> = {
 };
 
 export interface SettingsOverlayProps {
+  folderTree?: FolderTreeLayout;
+  onFolderTreeSaved?: (layout: FolderTreeLayout) => void;
   gitSettings?: VcsSectionProps["git"];
   onGitSettingChange?: (enabled: boolean) => Promise<void>;
   onGitDimIgnoredSettingChange?: (enabled: boolean) => Promise<void>;
@@ -357,7 +360,8 @@ export function SettingsOverlay(props: SettingsOverlayProps) {
               not read settings. */}
           <Switch>
               <Match when={activeSection() === "appearance"}>
-                <AppearanceSection trackWrite={(write) => saveTracker.track(write)} />
+                <AppearanceSection trackWrite={(write) => saveTracker.track(write)}
+                  folderTree={props.folderTree} onFolderTreeSaved={props.onFolderTreeSaved} />
               </Match>
             <Match when={activeSection() === "keymap"}>
               <KeymapSection

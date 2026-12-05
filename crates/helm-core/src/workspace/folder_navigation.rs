@@ -1934,6 +1934,41 @@ impl Workspace {
         })
     }
 
+    /// Activate a node already addressed to a live mount and tab. Tree routes
+    /// can include archives and unsaved connections, so they need no favorite.
+    pub(super) fn activate_captured_folder(
+        &mut self,
+        capture: &CapturedFolderPane,
+        target: &VPath,
+        routing_revision: u64,
+    ) -> Result<()> {
+        if self.mounts.routing_revision() != routing_revision {
+            return Err(CoreError::FolderTargetStale);
+        }
+        let index = self.captured_folder_index(capture)?;
+        let tab = self
+            .column(capture.pane)
+            .tab(index)
+            .ok_or(CoreError::FolderTargetStale)?;
+        if tab.file().is_ok_and(|file| file.path() == target) {
+            return Ok(());
+        }
+        let remote = self.remote_identity_at(target);
+        let session = self.prepare_folder_navigation(tab, target, HistoryMode::Push);
+        let index = self.captured_folder_index(capture)?;
+        if self.mounts.routing_revision() != routing_revision {
+            return Err(CoreError::FolderTargetStale);
+        }
+        self.install_folder_session(
+            (capture.pane, index),
+            target.clone(),
+            session?,
+            HistoryMode::Push,
+            remote,
+            None,
+        )
+    }
+
     fn navigate_admitted_folder(
         &mut self,
         args: FolderOpenArgs,

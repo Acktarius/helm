@@ -109,7 +109,7 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0103 | Help groups registry metadata for reading, and never re-files it in core | Accepted | 2026-09-08 |
 | 0104 | A dialog handoff is owned by the shell, not by either dialog | Accepted | 2026-09-08 |
 | 0105 | Transfer observation is engine-owned, Active stays ahead of History | Accepted | 2026-09-09 |
-| 0106 | Core owns the whole-selection contract | Accepted; amended by ADR-0172 | 2026-09-10 |
+| 0106 | Core owns the whole-selection contract | Accepted; amended by ADR-0173 | 2026-09-10 |
 | 0107 | Core reconciles operation intent against verified identities | Accepted | 2026-09-10 |
 | 0108 | Pane item activation is one shared `file.activate` command | Accepted | 2026-09-10 |
 | 0109 | Single rename is one captured inline edit intent | Accepted | 2026-09-11 |
@@ -175,4 +175,5 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | [0169](0169-git-markers-ride-listing-windows-as-optional-late-data.md) | Git markers ride listing windows as optional, late data | Accepted | 2026-12-04 |
 | [0170](0170-move-managed-folders-through-recoverable-quarantine.md) | Move managed folders through recoverable quarantine | Accepted | 2026-12-04 |
 | [0171](0171-find-git-ignore-and-line-jump.md) | Delegate Find ignore rules to installed Git and resolve hit jumps in core | Accepted | 2026-12-05 |
-| [0172](0172-context-menus-target-a-row-without-changing-marks.md) | Context menus target a row without changing marks | Accepted | 2026-12-05 |
+| [0172](0172-folder-tree-one-store-many-views-no-watchers.md) | Folder tree: one workspace store with light views, refreshed without OS watchers | Accepted | 2026-12-05 |
+| [0173](0173-context-menus-target-a-row-without-changing-marks.md) | Context menus target a row without changing marks | Accepted | 2026-12-05 |

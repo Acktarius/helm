@@ -258,6 +258,7 @@ The contract between core and any frontend, defined as types in `helm-api`:
 - **Commands** — imperative, fire-and-forget-or-await: `execute(command_id, args)`. Everything a user can do is a named command in the registry (`panel.switch`, `file.copy`, `tab.new`, `nav.parent`, …). Keybindings, menus, and the command palette are all just different ways to invoke the same registry.
 - **Queries** — synchronous-feeling reads: `query_window`, `query_job_status`, `query_session`, and one bounded global `UndoInfo` (`Empty`, `Busy`, `Ready`, or `Unavailable`). Small, bounded payloads only.
 - **Events** — subscriptions: listing invalidations, job progress, pane state changes, toasts/errors. `JobUpdated` invalidates both job and undo queries; consumers re-query and never derive undo state from the event payload.
+- **Folder tree** — `Query::FolderTree` returns up to 256 rows for a shared, side, or tab view, with the full visible row count. `FolderTreeChanged` carries only the view and generation on the workspace subscription. Consumers re-query the window. These variants and the typed `tree.*` arguments extend API v2 in the schema snapshot.
 
 Rules:
 
@@ -339,6 +340,9 @@ therefore mechanically enforced rather than aspirational.
 | `Shift+F6` | Rename in place (`F2` is a Helm alias, see §7.2) |
 | `F7` | New directory |
 | `F8` / `Del` | Delete (to trash; `Shift` = permanent) |
+| `Ctrl+F8` | Toggle the active tab's in-pane folder tree. Enter opens in the other pane. |
+| `Ctrl+Shift+F8` | Cycle the saved folder tree panel layout (off → shared → per pane → off). |
+| `Alt+F10` | Focus the active pane's tree. Show a temporary tree if no tree is shown for that pane. |
 | `Enter` | Open / enter directory or archive |
 | `Backspace` | Parent directory |
 | `Ctrl+\` | Root directory |

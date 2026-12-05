@@ -29,7 +29,7 @@ import type { DropTargetFeedback } from "./panel/dropTargetFeedback";
  */
 import { render } from "solid-js/web";
 import { createStore } from "solid-js/store";
-import { createEffect, createMemo, createResource, createRoot, createSignal, ErrorBoundary, For, Match, onCleanup, onMount, Show, Switch } from "solid-js";
+import { createEffect, createMemo, createResource, createRoot, createSignal, ErrorBoundary, For, Match, onCleanup, onMount, Show, Switch, type JSX } from "solid-js";
 
 import { hydratePaneCapacity, query, queueStatus, refreshPaneCapacity, CoreError } from "./api";
 import { coreCommands, dispatch, execute } from "./coreCommandGateway";
@@ -68,6 +68,7 @@ import {
 } from "./context-menu/contextMenuAutorun";
 import { autorunRequested, enableInstrumentationForAutorun, runAcceptance } from "./acceptance";
 import {
+  onFolderTreeChanged,
   onJobUpdated,
   onListingInvalidated,
   onLocationsChanged,
@@ -220,6 +221,9 @@ import {
 import { dismissViewer, focusPaneRows, VIEW_WINDOW_LEN } from "./overlays/viewer";
 import { routeCatalogueKey } from "./panel/catalogueKeys";
 import { FilePanel, type RowActivateTarget } from "./panel/FilePanel";
+import { FolderTree, treeViewAddress, type SubscribeFolderTree } from "./panel/FolderTree";
+import { FolderTreeColumn } from "./panel/FolderTreeColumn";
+import type { FolderTreeLayout } from "./generated/api";
 import { CataloguePanel, type OpenTarget } from "./panel/CataloguePanel.tsx";
 import { UnavailablePanel } from "./panel/UnavailablePanel";
 import { RecoveryBanner } from "./panel/RecoveryBanner";
@@ -270,7 +274,7 @@ import {
   persistColumnWidths,
 } from "./panel/columnWidths";
 import { paneDriveMenuTestId, paneRowsTestId, paneTestId } from "./panel/paneTestIds";
-import { createActivePaneFocus } from "./panel/activePaneFocus";
+import { createActivePaneFocus, focusInPaneTree } from "./panel/activePaneFocus";
 import {
   completePaneSplit as completePaneSplitPersistence,
   createPaneSplitPersistence,
@@ -395,6 +399,7 @@ import type {
 } from "./generated/api";
 import "./styles/tokens.css";
 import "./styles/base.css";
+import "./styles/folderTree.css";
 
 /**
  * Warning-triangle icon shared by the two shell-level failure states
@@ -496,6 +501,12 @@ function tabLabel(path: string): string {
 function Pane(props: {
   pane: PaneSnapshot;
   active: boolean;
+  treeColumn?: JSX.Element;
+  subscribeTree: SubscribeFolderTree;
+  onTreeAction: (id: string) => void;
+  onTreeError: (message: string) => void;
+  onTreeMenuOpenChange: (open: boolean) => void;
+  onTreeClosedWithFocus: () => void;
   revisionOf: (tab: number) => number;
   gitDimIgnored: boolean;
   capacityRevision: number;
@@ -601,6 +612,7 @@ function Pane(props: {
   onDrop: (request: DropRequest) => void;
 }) {
   const activeTab = () => props.pane.tabs.find((tab) => tab.tab === props.pane.active_tab);
+  const [treeTab, setTreeTab] = createSignal<number>();
   const isDragTarget = () => props.dragFeedback?.pane === props.pane.side;
 
   const dragRequest = (event: DragEvent): DropRequest | null => {
@@ -646,6 +658,8 @@ function Pane(props: {
   };
 
   return (
+    <div class="pane-with-tree">
+    {props.treeColumn}
     <section
       class="pane"
       data-active={String(props.active)}
@@ -808,6 +822,17 @@ function Pane(props: {
             fallback={
               <FilePanel
                 tab={fileTab().tab}
+                treeMode={treeTab() === fileTab().tab}
+                folderTree={
+                  <For each={[fileTab().tab]}>
+                    {tab => (
+                      <FolderTree view={{ tab }} side={props.pane.side} gateway={coreCommands} canFocus={props.active}
+                        subscribe={props.subscribeTree} onPresence={present => setTreeTab(present ? tab : undefined)}
+                        onMenuOpenChange={props.onTreeMenuOpenChange} onTemporaryClosedWithFocus={props.onTreeClosedWithFocus}
+                        onAction={props.onTreeAction} onError={props.onTreeError} />
+                    )}
+                  </For>
+                }
                 total={fileTab().total}
                 banner={recoveryBannerFor(fileTab().tab)}
                 incoming={props.incomingFor(fileTab().path)}
@@ -860,10 +885,12 @@ function Pane(props: {
         )}
       </Show>
     </section>
+    </div>
   );
 }
 
 interface AppProps {
+  initialFolderTree: FolderTreeLayout;
   /** Whether the boot-time `Query::Settings` snapshot says the first-run
    *  intro has not been dismissed yet — decided before mount (`shouldShowIntro`)
    *  so the dialog either exists or doesn't from the very first frame. */
@@ -879,6 +906,22 @@ interface AppProps {
 
 function App(props: AppProps) {
   const [workspace, { refetch }] = createResource(loadWorkspace);
+  const [folderTreeLayout, setFolderTreeLayout] = createSignal(props.initialFolderTree);
+  const [treeWidths, setTreeWidths] = createStore<Partial<Record<"shared" | PaneSide, number>>>({});
+  const [openTreeMenus, setOpenTreeMenus] = createSignal(0);
+  const treeMenuOpenChange = (open: boolean) => setOpenTreeMenus(count => count + (open ? 1 : -1));
+  const treeSubscribers = new Map<string, () => void>();
+  const subscribeTree: SubscribeFolderTree = (view, refresh) => {
+    const address = treeViewAddress(view);
+    treeSubscribers.set(address, refresh);
+    return () => { if (treeSubscribers.get(address) === refresh) treeSubscribers.delete(address); };
+  };
+  onMount(() => {
+    const listener = onFolderTreeChanged(view => treeSubscribers.get(treeViewAddress(view))?.());
+    onCleanup(() => {
+      void listener.then(unlisten => unlisten(), () => undefined);
+    });
+  });
   const [gitSettings, { refetch: refetchGitSettings }] = createResource(async () => {
     const result = await query("GitSettings").catch(() => undefined);
     return result && typeof result === "object" && "GitSettings" in result
@@ -966,6 +1009,7 @@ function App(props: AppProps) {
     try {
       const settings = await loadSettingsSnapshot();
       setFnBarHidden(fnBarHiddenFromSettings(settings));
+      setFolderTreeLayout(settings.ui.folder_tree ?? "off");
       setDockEnabled(settings.ui.command_dock ?? true);
       dock.refreshState(value => value + 1);
     } catch {
@@ -4809,6 +4853,16 @@ function App(props: AppProps) {
     helpLifecycle.close();
   }
 
+  function restoreTreeFocusToPane() {
+    const target = document.activeElement;
+    if (target !== document.body && !target?.closest(".folder-tree")) return;
+    focusPaneRows(resolveActiveSide());
+  }
+
+  function restoreTreeFocusAfterClose() {
+    void Promise.resolve(refetch()).then(restoreTreeFocusToPane);
+  }
+
   /**
    * Shared post-execute shell effects for chord resolve and palette confirm:
    * refresh classification, theme re-apply, and overlay routing.
@@ -4828,6 +4882,13 @@ function App(props: AppProps) {
     // pickers, the autoruns. Counting a chord execution on both paths is
     // harmless: the gate compares marks for *change*, never for magnitude.
     confirmDeleteGate.noteExecution();
+    if (id.startsWith("tree.")) {
+      if (id === "tree.panel_cycle") void refreshShellSettings();
+      if (id === "tree.open") void refetch();
+      if (id === "tree.focus") focusInPaneTree(document, resolveActiveSide());
+      if (id === "tree.unfocus") restoreTreeFocusAfterClose();
+      return;
+    }
     // The quick filter does nothing in a pane showing find results (core
     // keeps it a no-op over the overlay): say so rather than swallow the key
     // (workspace-find-redesign 4.5; sort and marks work there since UX-10).
@@ -5509,7 +5570,7 @@ function App(props: AppProps) {
     multiRenameOpen: multiRenameOpen(),
     connectionsOpen: connectionsOpen(),
     fileToolOpen: fileToolPurpose() != null,
-    contextMenuOpen: contextMenuIntent() != null,
+    contextMenuOpen: contextMenuIntent() != null || openTreeMenus() > 0,
     transferDetailsOpen: queue.detailsJobId() != null,
     transferRequestOpen: coreCommands.transfers.state() != null,
     conflictOpen: conflictQuestionOpen(focusedConflictJob()),
@@ -5537,6 +5598,7 @@ function App(props: AppProps) {
     if (
       activeCatalogueRouteKind() != null &&
       !shouldSuppressChords(overlayChordState()) &&
+      !(keyTarget instanceof HTMLElement && keyTarget.closest(".folder-tree")) &&
       !(keyTarget instanceof HTMLElement && keyTarget.closest("button, a, input, select, textarea, [contenteditable]") != null) &&
       routeCatalogueKey(resolveActiveSide(), event)
     ) {
@@ -6065,6 +6127,14 @@ function App(props: AppProps) {
         fallback={
           <Show when={workspace()} fallback={<div class="pane__body">opening…</div>}>
             {(ws) => (
+              <div class="tree-workspace">
+                <Show when={folderTreeLayout() !== "per_pane"}>
+                  <FolderTreeColumn view="shared" temporary={folderTreeLayout() === "off"} canFocus
+                    width={treeWidths.shared} onWidth={width => setTreeWidths("shared", width)}
+                    gateway={coreCommands} subscribe={subscribeTree}
+                    onMenuOpenChange={treeMenuOpenChange} onTemporaryClosedWithFocus={restoreTreeFocusAfterClose}
+                    onAction={handleExecutedCommand} onError={setMessage} />
+                </Show>
               <div
                 class="panes"
                 style={{
@@ -6073,6 +6143,20 @@ function App(props: AppProps) {
               >
                 <Pane
                   pane={ws().left}
+                  treeColumn={
+                    <Show when={folderTreeLayout() === "per_pane"}>
+                      <FolderTreeColumn view={{ side: "left" }} side="left" canFocus={ws().active_side === "left"}
+                        width={treeWidths.left} onWidth={width => setTreeWidths("left", width)}
+                        gateway={coreCommands} subscribe={subscribeTree}
+                        onMenuOpenChange={treeMenuOpenChange} onTemporaryClosedWithFocus={restoreTreeFocusAfterClose}
+                        onAction={handleExecutedCommand} onError={setMessage} />
+                    </Show>
+                  }
+                  subscribeTree={subscribeTree}
+                  onTreeAction={handleExecutedCommand}
+                  onTreeError={setMessage}
+                  onTreeMenuOpenChange={treeMenuOpenChange}
+                  onTreeClosedWithFocus={restoreTreeFocusAfterClose}
                   active={ws().left.side === ws().active_side}
                   revisionOf={(tab) => revisions[tab] ?? 0}
                   gitDimIgnored={gitSettings()?.enabled === true && gitSettings()?.dim_ignored === true}
@@ -6133,6 +6217,20 @@ function App(props: AppProps) {
                 />
                 <Pane
                   pane={ws().right}
+                  treeColumn={
+                    <Show when={folderTreeLayout() === "per_pane"}>
+                      <FolderTreeColumn view={{ side: "right" }} side="right" canFocus={ws().active_side === "right"}
+                        width={treeWidths.right} onWidth={width => setTreeWidths("right", width)}
+                        gateway={coreCommands} subscribe={subscribeTree}
+                        onMenuOpenChange={treeMenuOpenChange} onTemporaryClosedWithFocus={restoreTreeFocusAfterClose}
+                        onAction={handleExecutedCommand} onError={setMessage} />
+                    </Show>
+                  }
+                  subscribeTree={subscribeTree}
+                  onTreeAction={handleExecutedCommand}
+                  onTreeError={setMessage}
+                  onTreeMenuOpenChange={treeMenuOpenChange}
+                  onTreeClosedWithFocus={restoreTreeFocusAfterClose}
                   active={ws().right.side === ws().active_side}
                   revisionOf={(tab) => revisions[tab] ?? 0}
                   gitDimIgnored={gitSettings()?.enabled === true && gitSettings()?.dim_ignored === true}
@@ -6186,6 +6284,7 @@ function App(props: AppProps) {
                   onDragLeave={(pane) => dragDrop.leave(pane)}
                   onDrop={dropOnPane}
                 />
+              </div>
               </div>
             )}
           </Show>
@@ -6460,6 +6559,8 @@ function App(props: AppProps) {
       </Show>
       <Show when={settingsOpen()}>
         <SettingsOverlay
+          folderTree={folderTreeLayout()}
+          onFolderTreeSaved={setFolderTreeLayout}
           gitSettings={gitSettings()}
           onGitSettingChange={async (enabled) => {
             await coreCommands.dispatch({ SetGitEnabled: { enabled } });
@@ -6926,6 +7027,7 @@ void Promise.all([loadAndApplyTheme(), enableInstrumentationForAutorun()]).then(
         )}
       >
         <App
+          initialFolderTree={settings?.ui.folder_tree ?? "off"}
           initialShowIntro={settings != null && shouldShowIntro(settings)}
           initialPaneSplitPercent={paneSplitFromSettings(settings)}
           initialFnBarHidden={fnBarHiddenFromSettings(settings)}

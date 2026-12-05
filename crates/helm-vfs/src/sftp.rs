@@ -228,46 +228,49 @@ impl VfsProvider for SftpProvider {
         }
     }
 
-    fn list(&self, path: &VPath, _opts: ListOptions) -> Result<ListingStream> {
+    fn list(&self, path: &VPath, opts: ListOptions) -> Result<ListingStream> {
+        self.conn
+            .run_with_reconnect(|| self.list_without_recovery(path, opts.clone()))
+    }
+
+    fn list_without_recovery(&self, path: &VPath, _opts: ListOptions) -> Result<ListingStream> {
         refuse_staging_path(path)?;
         let remote = self.remote_path(path)?;
-        let entries = self.conn.run_with_reconnect(|| {
-            self.conn.runtime().block_on(async {
-                let guard = self.conn.lock().await?;
-                let state = SftpConnection::session_ref(&guard)?;
+        let entries = self.conn.runtime().block_on(async {
+            let guard = self.conn.lock().await?;
+            let state = SftpConnection::session_ref(&guard)?;
 
-                // Distinguish file vs missing vs directory before opendir.
-                let attrs = state
-                    .sftp
-                    .symlink_metadata(&remote)
-                    .await
-                    .map_err(|err| Self::map_sftp_err(err, path))?;
-                if !attrs.is_dir() {
-                    return Err(VfsError::NotADirectory {
-                        path: path.display(),
-                    });
+            // Distinguish file vs missing vs directory before opendir.
+            let attrs = state
+                .sftp
+                .symlink_metadata(&remote)
+                .await
+                .map_err(|err| Self::map_sftp_err(err, path))?;
+            if !attrs.is_dir() {
+                return Err(VfsError::NotADirectory {
+                    path: path.display(),
+                });
+            }
+
+            let read_dir = state
+                .sftp
+                .read_dir(&remote)
+                .await
+                .map_err(|err| Self::map_sftp_err(err, path))?;
+
+            let mut out = Vec::new();
+            for entry in read_dir {
+                let name = entry.file_name();
+                if is_staging_name(OsStr::new(&name)) {
+                    continue;
                 }
-
-                let read_dir = state
-                    .sftp
-                    .read_dir(&remote)
-                    .await
-                    .map_err(|err| Self::map_sftp_err(err, path))?;
-
-                let mut out = Vec::new();
-                for entry in read_dir {
-                    let name = entry.file_name();
-                    if is_staging_name(OsStr::new(&name)) {
-                        continue;
-                    }
-                    let meta = Self::map_meta(&entry.metadata(), &name);
-                    out.push(DirEntry {
-                        name: VfsName::from(name),
-                        metadata: meta,
-                    });
-                }
-                Ok(out)
-            })
+                let meta = Self::map_meta(&entry.metadata(), &name);
+                out.push(DirEntry {
+                    name: VfsName::from(name),
+                    metadata: meta,
+                });
+            }
+            Ok(out)
         })?;
         Ok(ListingStream::from_entries(entries))
     }

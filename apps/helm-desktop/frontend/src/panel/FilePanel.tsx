@@ -216,6 +216,8 @@ export interface RowActivateTarget {
 }
 
 export interface FilePanelProps {
+  treeMode?: boolean;
+  folderTree?: JSX.Element;
   /** Which tab's rows to show — opaque, per ADR-0010. */
   tab: number;
   /** Entry count for this tab, so the scroller can be sized before any fetch. */
@@ -1534,7 +1536,7 @@ export function FilePanel(props: FilePanelProps) {
   }
 
   return (
-    <div class="panel" classList={{ "panel--fed": fedPane() }}>
+    <div class="panel" classList={{ "panel--fed": fedPane(), "panel--folder-tree": props.treeMode }}>
       {/* Fed find results are not a folder: the pane gets its own search
           strip under the tab bar — the accent chip names what produced the
           results, with Edit search and Close results beside it and the
@@ -2309,6 +2311,7 @@ export function FilePanel(props: FilePanelProps) {
             </p>
           )}
         </Show>
+        {props.folderTree}
       </div>
       <footer class="panel__footer" data-testid={paneFooterTestId(props.side)}>
         <span class="panel__footer-summary" data-testid={`pane-${props.side}-summary`}>

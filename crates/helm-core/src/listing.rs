@@ -60,7 +60,7 @@ impl EntryId {
 
 /// Hand-rolled bitflags for entry attributes (dir / symlink / hidden).
 ///
-/// Three bits fit comfortably in a `u8`; a `bitflags`-style dependency isn't
+/// The flags fit comfortably in a `u8`; a `bitflags`-style dependency isn't
 /// warranted for this. Not `pub` fields — go through the accessors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct EntryFlags(u8);
@@ -69,6 +69,7 @@ impl EntryFlags {
     const DIR: u8 = 1 << 0;
     const SYMLINK: u8 = 1 << 1;
     const HIDDEN: u8 = 1 << 2;
+    const DIRECTORY_LINK: u8 = 1 << 3;
 
     fn new(is_dir: bool, is_symlink: bool, is_hidden: bool) -> Self {
         let mut bits = 0u8;
@@ -95,11 +96,24 @@ impl EntryFlags {
     pub fn is_hidden(self) -> bool {
         self.0 & Self::HIDDEN != 0
     }
+
+    fn is_tree_folder(self) -> bool {
+        self.0 & (Self::DIR | Self::DIRECTORY_LINK) != 0
+    }
 }
 
 impl From<&Metadata> for EntryFlags {
     fn from(metadata: &Metadata) -> Self {
-        Self::new(metadata.is_dir(), metadata.is_symlink(), metadata.is_hidden)
+        let mut flags = Self::new(metadata.is_dir(), metadata.is_symlink(), metadata.is_hidden);
+        if matches!(
+            metadata.file_type,
+            FileType::Symlink {
+                target: Some(helm_vfs::TargetKind::Dir)
+            }
+        ) {
+            flags.0 |= Self::DIRECTORY_LINK;
+        }
+        flags
     }
 }
 
@@ -452,6 +466,20 @@ pub struct ListingTableDiagSizes {
 }
 
 impl ListingTable {
+    /// Visit the raw folder rows, independent of the pane's filter, sort or hidden setting.
+    pub(crate) fn visit_folders(&self, mut visit: impl FnMut(&VfsName, &str, bool, bool)) {
+        for (index, &flags) in self.columns.flags.iter().enumerate() {
+            if self.columns.occupied[index] && flags.is_tree_folder() {
+                visit(
+                    &self.columns.raw_names[index],
+                    &self.columns.casefolded[index],
+                    flags.is_hidden(),
+                    flags.is_symlink(),
+                );
+            }
+        }
+    }
+
     /// Build an empty table (default sort, no filter). `pub(crate)` so
     /// [`crate::session::ListingSession`] can start from an empty table and
     /// land the provider stream into it batch-by-batch, without going

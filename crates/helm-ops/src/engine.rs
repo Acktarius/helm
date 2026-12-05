@@ -1005,6 +1005,24 @@ fn record_may_mutate_target(record: &JobRecord, target: MutationTarget<'_>) -> b
         })
 }
 
+fn record_may_mutate_folders(record: &JobRecord, target: MutationTarget<'_>) -> bool {
+    if matches!(
+        record.spec.request,
+        crate::JobRequest::Undo { .. } | crate::JobRequest::Trash { .. }
+    ) {
+        // These plans identify the affected paths without their entry kind.
+        return record_may_mutate_target(record, target);
+    }
+    record.items.iter().any(|item| {
+        (item.action().makes_directory() || item.is_directory_step())
+            && (entry_affects_target(item.target(), target)
+                || (item.action() == crate::ItemAction::MoveEntry
+                    && item
+                        .source()
+                        .is_some_and(|source| entry_affects_target(source, target))))
+    })
+}
+
 /// Semantic undo facts captured from items that actually mutated storage.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct JobUndoFacts {
@@ -4652,6 +4670,24 @@ impl Engine {
         since: u64,
         targets: &[MutationTarget<'_>],
     ) -> (Vec<usize>, u64) {
+        self.settled_targets_matching(since, targets, record_may_mutate_target)
+    }
+
+    /// Like `settled_mutated_targets`, restricted to plans that affect folder rows.
+    pub fn settled_folder_mutations(
+        &self,
+        since: u64,
+        targets: &[MutationTarget<'_>],
+    ) -> (Vec<usize>, u64) {
+        self.settled_targets_matching(since, targets, record_may_mutate_folders)
+    }
+
+    fn settled_targets_matching(
+        &self,
+        since: u64,
+        targets: &[MutationTarget<'_>],
+        affects: impl Fn(&JobRecord, MutationTarget<'_>) -> bool,
+    ) -> (Vec<usize>, u64) {
         let current = self.shared.next_terminal_seq.load(Ordering::Acquire);
         if current <= since {
             return (Vec::new(), since);
@@ -4670,7 +4706,7 @@ impl Engine {
                 continue;
             }
             for (idx, target) in targets.iter().enumerate() {
-                if !matched[idx] && record_may_mutate_target(record, *target) {
+                if !matched[idx] && affects(record, *target) {
                     matched[idx] = true;
                 }
             }

@@ -31,6 +31,8 @@ pane_split_percent = 50
 fn_bar_hidden = false
 # Show the Command Dock row. When false, the focus shortcut still reveals it.
 command_dock = true
+# Show one folder tree for both panes or a tree beside each pane.
+folder_tree = "off"           # off | shared | per_pane
 density = "default"           # compact | default | comfortable
 # Row-icon size, independent of density: the icon is clamped inside
 # whatever row box the density picked, so this never changes row height.

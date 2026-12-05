@@ -21,6 +21,7 @@ expression: rendered
     "favorite_commands",
     "favorites_interchange",
     "find_alias_expectation",
+    "folder_tree_commands",
     "job_submission",
     "path",
     "project_places_contracts",
@@ -146,6 +147,9 @@ expression: rendered
           "$ref": "#/definitions/FindAliasExpectation"
         }
       ]
+    },
+    "folder_tree_commands": {
+      "$ref": "#/definitions/FolderTreeCommandContracts"
     },
     "job_submission": {
       "$ref": "#/definitions/JobSubmission"
@@ -4017,6 +4021,27 @@ expression: rendered
             "RefreshSvnChanges",
             "CheckSvnServer"
           ]
+        },
+        {
+          "description": "Save the folder tree layout and apply it to the open workspace.",
+          "type": "object",
+          "required": [
+            "SetFolderTreeLayout"
+          ],
+          "properties": {
+            "SetFolderTreeLayout": {
+              "type": "object",
+              "required": [
+                "layout"
+              ],
+              "properties": {
+                "layout": {
+                  "$ref": "#/definitions/FolderTreeLayout"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
         },
         {
           "description": "Refresh Git status for worktrees visible when the app regains focus.",
@@ -8297,6 +8322,33 @@ expression: rendered
     "Event": {
       "description": "Subscription events pushed from core to frontends.\n\nEvery variant is strictly invalidation-shaped: it carries only the address of queryable state and, where needed, a monotonic generation. Listing variants name a pane/tab; global state must not invent either. No event carries data a consumer could not recover by re-issuing its matching query, which is what keeps a missed event recoverable (ADR-0004) — see `helm_core::dispatch`'s event-recovery tests.",
       "oneOf": [
+        {
+          "description": "Re-query the view's bounded folder tree window.",
+          "type": "object",
+          "required": [
+            "FolderTreeChanged"
+          ],
+          "properties": {
+            "FolderTreeChanged": {
+              "type": "object",
+              "required": [
+                "generation",
+                "view"
+              ],
+              "properties": {
+                "generation": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "view": {
+                  "$ref": "#/definitions/FolderTreeView"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
         {
           "description": "Re-query the pane's project state; never carries project entries.",
           "type": "object",
@@ -16341,6 +16393,407 @@ expression: rendered
       },
       "additionalProperties": false
     },
+    "FolderTreeCommandContracts": {
+      "description": "Typed arguments dispatched through the corresponding `tree.*` command IDs.",
+      "type": "object",
+      "required": [
+        "cursor",
+        "node",
+        "open"
+      ],
+      "properties": {
+        "cursor": {
+          "$ref": "#/definitions/TreeCursorArgs"
+        },
+        "node": {
+          "$ref": "#/definitions/TreeNodeArgs"
+        },
+        "open": {
+          "$ref": "#/definitions/TreeOpenArgs"
+        }
+      }
+    },
+    "FolderTreeLayout": {
+      "description": "Placement of the persistent folder tree panels.",
+      "type": "string",
+      "enum": [
+        "off",
+        "shared",
+        "per_pane"
+      ]
+    },
+    "FolderTreeLoadingPhase": {
+      "type": "string",
+      "enum": [
+        "streaming",
+        "slow",
+        "stalled"
+      ]
+    },
+    "FolderTreeNodeKind": {
+      "type": "string",
+      "enum": [
+        "folder",
+        "archive",
+        "link"
+      ]
+    },
+    "FolderTreeNodeState": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "not_loaded"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "phase"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "loading"
+              ]
+            },
+            "phase": {
+              "$ref": "#/definitions/FolderTreeLoadingPhase"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "expanded"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "collapsed"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "no_subfolders"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "omitted"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "truncated"
+              ]
+            },
+            "omitted": {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0.0
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "error",
+            "kind"
+          ],
+          "properties": {
+            "error": {
+              "$ref": "#/definitions/ApiError"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "failed"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "reason"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "unavailable"
+              ]
+            },
+            "reason": {
+              "$ref": "#/definitions/FolderTreeUnavailableReason"
+            }
+          }
+        }
+      ]
+    },
+    "FolderTreeResult": {
+      "type": "object",
+      "required": [
+        "focused",
+        "followed_pane",
+        "followed_tab",
+        "generation",
+        "pending_loads",
+        "root_label",
+        "root_path",
+        "rows",
+        "status",
+        "total"
+      ],
+      "properties": {
+        "cursor_index": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "focused": {
+          "type": "boolean"
+        },
+        "followed_pane": {
+          "$ref": "#/definitions/PaneSide"
+        },
+        "followed_tab": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "generation": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "pending_loads": {
+          "description": "Queued and running node loads across the workspace's shared store.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "root_label": {
+          "type": "string"
+        },
+        "root_path": {
+          "description": "Virtual route to the tree's root folder.",
+          "type": "string"
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FolderTreeRow"
+          },
+          "maxItems": 256
+        },
+        "status": {
+          "$ref": "#/definitions/FolderTreeStatus"
+        },
+        "total": {
+          "description": "Total visible rows, including those outside the requested window.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        }
+      }
+    },
+    "FolderTreeRow": {
+      "type": "object",
+      "required": [
+        "depth",
+        "has_cursor",
+        "is_expanded",
+        "is_followed",
+        "is_hidden",
+        "kind",
+        "name",
+        "node_id",
+        "path",
+        "state"
+      ],
+      "properties": {
+        "depth": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "has_cursor": {
+          "type": "boolean"
+        },
+        "is_expanded": {
+          "type": "boolean"
+        },
+        "is_followed": {
+          "type": "boolean"
+        },
+        "is_hidden": {
+          "type": "boolean"
+        },
+        "kind": {
+          "$ref": "#/definitions/FolderTreeNodeKind"
+        },
+        "name": {
+          "type": "string"
+        },
+        "node_id": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/definitions/FolderTreeNodeState"
+        }
+      }
+    },
+    "FolderTreeStatus": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "folder",
+            "no_folder_tree"
+          ]
+        },
+        {
+          "type": "object",
+          "required": [
+            "unavailable"
+          ],
+          "properties": {
+            "unavailable": {
+              "type": "object",
+              "required": [
+                "cause"
+              ],
+              "properties": {
+                "cause": {
+                  "$ref": "#/definitions/UnavailableCause"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "FolderTreeUnavailableReason": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "mount_removed"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "error",
+            "kind"
+          ],
+          "properties": {
+            "error": {
+              "$ref": "#/definitions/ApiError"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "provider_unavailable"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "FolderTreeView": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "shared"
+          ]
+        },
+        {
+          "type": "object",
+          "required": [
+            "side"
+          ],
+          "properties": {
+            "side": {
+              "$ref": "#/definitions/PaneSide"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "tab"
+          ],
+          "properties": {
+            "tab": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
     "FolderWorkStatus": {
       "type": "string",
       "enum": [
@@ -20669,6 +21122,38 @@ expression: rendered
         {
           "type": "object",
           "required": [
+            "FolderTree"
+          ],
+          "properties": {
+            "FolderTree": {
+              "type": "object",
+              "required": [
+                "len",
+                "offset",
+                "view"
+              ],
+              "properties": {
+                "len": {
+                  "type": "integer",
+                  "format": "uint",
+                  "minimum": 0.0
+                },
+                "offset": {
+                  "type": "integer",
+                  "format": "uint",
+                  "minimum": 0.0
+                },
+                "view": {
+                  "$ref": "#/definitions/FolderTreeView"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
             "GitChanges"
           ],
           "properties": {
@@ -22848,6 +23333,18 @@ expression: rendered
     "QueryResult": {
       "description": "The answer to a [`Query`] — one variant per `Query` case, so a transport that carries \"the response to whatever was asked\" has a single result type to serialize.",
       "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "FolderTree"
+          ],
+          "properties": {
+            "FolderTree": {
+              "$ref": "#/definitions/FolderTreeResult"
+            }
+          },
+          "additionalProperties": false
+        },
         {
           "type": "object",
           "required": [
@@ -27645,6 +28142,119 @@ expression: rendered
         }
       }
     },
+    "TreeCursorArgs": {
+      "type": "object",
+      "required": [
+        "move"
+      ],
+      "properties": {
+        "move": {
+          "$ref": "#/definitions/TreeCursorMove"
+        },
+        "rows": {
+          "description": "Number of visible rows to move for a page step.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "view": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "TreeCursorMove": {
+      "type": "string",
+      "enum": [
+        "up",
+        "down",
+        "home",
+        "end",
+        "page_up",
+        "page_down",
+        "parent"
+      ]
+    },
+    "TreeNodeArgs": {
+      "type": "object",
+      "properties": {
+        "node": {
+          "description": "Opaque id from a row in the addressed view.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "Absolute virtual path of a node in the addressed view.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "view": {
+          "description": "`shared`, `left`, `right` or `tab:ID`. Defaults to the focused view.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "TreeOpenArgs": {
+      "type": "object",
+      "properties": {
+        "node": {
+          "description": "Opaque id from a row in the addressed view.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "Absolute virtual path of a node in the addressed view.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "target": {
+          "default": "default",
+          "allOf": [
+            {
+              "$ref": "#/definitions/TreeOpenTarget"
+            }
+          ]
+        },
+        "view": {
+          "description": "`shared`, `left`, `right` or `tab:ID`. Defaults to the focused view.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "TreeOpenTarget": {
+      "type": "string",
+      "enum": [
+        "default",
+        "other"
+      ]
+    },
     "UiSettingsSnapshot": {
       "description": "The `[ui]` settings section, on the wire — part of [`SettingsSnapshot`].",
       "type": "object",
@@ -27695,6 +28305,15 @@ expression: rendered
           "description": "Hide the bottom function-key bar; default `false` (bar visible).\n\nDefaulting this additive field keeps older serialized snapshots valid input while every newly produced snapshot still carries the value.",
           "default": false,
           "type": "boolean"
+        },
+        "folder_tree": {
+          "description": "Which folder tree panels are shown beside the panes.",
+          "default": "off",
+          "allOf": [
+            {
+              "$ref": "#/definitions/FolderTreeLayout"
+            }
+          ]
         },
         "icon_size": {
           "description": "Row-icon size; default `medium`. Independent of [`Self::density`].\n\nDefaulting this additive field keeps older serialized snapshots valid input while every newly produced snapshot still carries the value.",
