@@ -1,5 +1,5 @@
 import { crumbLabel, displayPath, pathHost } from "../nativePath";
-import { fileSourceOf, registerFileSource } from "./fileSource";
+import { fileSourceOf, registerFileSource, registerVisibleFileWindow } from "./fileSource";
 /**
  * The virtualized file panel.
  *
@@ -679,6 +679,24 @@ export function FilePanel(props: FilePanelProps) {
   const chromeIdentity = createMemo(() => props.chromeIdentity);
   createEffect(on(chromeIdentity, () =>
     void sortOrchestrator.fetch(windowFor(currentViewport(), listingTotal())), { defer: true }));
+  createEffect(on([tabIdentity, chromeIdentity, window_], ([, , window], previous) => {
+    // Navigation also invalidates a deadline when the previous rows are
+    // still visible while the next window is in flight.
+    const deadline = window?.file_colors_recheck_at;
+    if (deadline == null || window === previous?.[2]) return;
+
+    const due = Math.max(Date.now() + 60_000, deadline * 1000);
+    let timer: ReturnType<typeof setTimeout>;
+    function schedule() {
+      // Web timers take a signed 32-bit delay. Long age rules can exceed it.
+      timer = setTimeout(() => {
+        if (Date.now() < due) schedule();
+        else void fetchWindow(true);
+      }, Math.min(due - Date.now(), 2_147_483_647));
+    }
+    schedule();
+    onCleanup(() => clearTimeout(timer));
+  }));
   createFilePanelForcedRefreshEffect(() => props.revision, () => props.total, () => void fetchWindow(true));
   createEffect(on(capacityRevision, async (revision) => {
     try {
@@ -1110,6 +1128,31 @@ export function FilePanel(props: FilePanelProps) {
   });
   onMount(() => {
     onCleanup(registerFileSource(props.side, () => fileSourceOf(props.side, props.tab, window_()), initialReading));
+    onCleanup(registerVisibleFileWindow(props.side, () => {
+      const rendered = window_();
+      const ch = chrome();
+      if (rendered == null || ch == null || initialReading()) return null;
+      const viewport = currentViewport();
+      const rowPx = viewport.rowHeightPx > 0 ? viewport.rowHeightPx : rowHeight();
+      const heldOffset = held()?.offset ?? 0;
+      const first = viewport.heightPx > 0
+        ? Math.max(0, Math.floor(viewport.scrollTopPx / rowPx))
+        : heldOffset;
+      const visible = viewport.heightPx > 0
+        ? Math.ceil(viewport.heightPx / rowPx) + 1
+        : Math.max(rendered.rows.length, 20);
+      const total = listingTotal();
+      const offset = total > 0 ? Math.min(first, Math.max(0, total - 1)) : 0;
+      return {
+        tab: props.tab,
+        path: ch.path,
+        generation: rendered.generation,
+        git: rendered.git,
+        heldOffset,
+        offset,
+        len: Math.max(1, Math.min(visible, 200)),
+      };
+    }));
     publish();
     // A resize keeps a visible cursor row visible and re-reads the window the
     // new height needs (`pane-mouse-actions`). The scroller's own size is the
@@ -1899,6 +1942,7 @@ export function FilePanel(props: FilePanelProps) {
                         id={option().id}
                         aria-label={entry().row.name}
                         title={entry().row.name}
+                        data-file-color={isParentRow(entry().row) ? undefined : entry().row.file_color?.slot}
                         /* The parent row's name is `..`; say what it is. */
                         aria-description={isParentRow(entry().row) ? "Parent folder" : undefined}
                         data-rename-row={

@@ -79,6 +79,13 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     keywords: ["tree", "sidebar", "navigation pane", "directory tree", "ui.folder_tree"],
   },
   {
+    id: "file-colors",
+    section: "file-colors",
+    label: "File colours",
+    description: "Colour file names and extensions with rules.",
+    keywords: ["colour", "color", "highlight", "colour by file type", "file-colors"],
+  },
+  {
     id: "keymap.preset",
     section: "keymap",
     label: "Keymap preset",

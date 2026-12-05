@@ -68,6 +68,7 @@ import {
 } from "./context-menu/contextMenuAutorun";
 import { autorunRequested, enableInstrumentationForAutorun, runAcceptance } from "./acceptance";
 import {
+  onFileColorsChanged,
   onFolderTreeChanged,
   onJobUpdated,
   onListingInvalidated,
@@ -235,6 +236,7 @@ import {
   visibleStopOutcome,
   type StopOutcomeLine,
 } from "./panel/recoveryPane";
+import { createDesktopRecoveryPoll } from "./panel/liveRecoveryPoll";
 import { restoreSummaryText, summarizeRestore } from "./overlays/restoreSummary";
 import { MountChoiceOverlay } from "./overlays/MountChoiceOverlay";
 import { ambiguousMountCandidates } from "./overlays/mountChoice";
@@ -1519,18 +1521,7 @@ function App(props: AppProps) {
     }
   }
 
-  /**
-   * While any tab is genuinely mid-retry, re-read the retry observation on a
-   * slow poll: core documents that a live retry's stage/next-retry fields
-   * move WITHOUT a recovery generation bump, so events alone would leave the
-   * N13 banner's hint stale. This only re-reads state — it never starts,
-   * schedules or counts down a retry; the provider is the one retry owner.
-   */
-  createEffect(() => {
-    if (!recoveryRows().some((row) => liveRetryFor(row) != null)) return;
-    const timer = setInterval(() => void refreshRecoverySnapshot(), 2000);
-    onCleanup(() => clearInterval(timer));
-  });
+  createDesktopRecoveryPoll(workspace, recoveryRows, refreshRecoverySnapshot);
 
   /** The recovery half of the pane shell — a getter surface, like `catalogueShell`. */
   const recoveryShell = {
@@ -6029,14 +6020,15 @@ function App(props: AppProps) {
     // visible tabs so active Size cells, share bars, and footers refresh.
     let disposedSpaceUsageListener = false;
     let unlistenSpaceUsage: (() => void) | undefined;
-    void onSpaceUsageChanged(() => {
+    const refreshVisibleWindows = () => {
       recordEvent();
       const ws = workspace();
       if (ws) {
         setStale(ws.left.active_tab, (n) => n + 1);
         setStale(ws.right.active_tab, (n) => n + 1);
       }
-    }).then((unlisten) => {
+    };
+    void onSpaceUsageChanged(refreshVisibleWindows).then((unlisten) => {
       if (disposedSpaceUsageListener) unlisten();
       else unlistenSpaceUsage = unlisten;
     });
@@ -6044,6 +6036,8 @@ function App(props: AppProps) {
       disposedSpaceUsageListener = true;
       unlistenSpaceUsage?.();
     });
+    const fileColorsListener = onFileColorsChanged(refreshVisibleWindows);
+    onCleanup(() => { void fileColorsListener.then(unlisten => unlisten()).catch(() => undefined); });
 
     // Initial reads: tabs restored Unavailable at startup are already facts
     // before any event, and the restore report is what drives the count
@@ -6559,6 +6553,7 @@ function App(props: AppProps) {
       </Show>
       <Show when={settingsOpen()}>
         <SettingsOverlay
+          activeSide={workspace()?.active_side}
           folderTree={folderTreeLayout()}
           onFolderTreeSaved={setFolderTreeLayout}
           gitSettings={gitSettings()}

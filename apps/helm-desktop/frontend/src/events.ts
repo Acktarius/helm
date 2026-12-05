@@ -170,7 +170,15 @@ export function routeCoreEvent(event: CoreEvent, handlers: CoreEventHandlers): v
     handlers.onFolderTree?.(view, generation);
     return;
   }
+  if ("FileColorsChanged" in event) return;
   event satisfies never;
+}
+
+/** File colours are global. Re-query the visible listing windows on change. */
+export function onFileColorsChanged(callback: () => void): Promise<UnlistenFn> {
+  return listen<CoreEvent>(CHANNEL, ({ payload }) => {
+    if ("FileColorsChanged" in payload) callback();
+  });
 }
 
 export function onFolderTreeChanged(callback: NonNullable<CoreEventHandlers["onFolderTree"]>): Promise<UnlistenFn> {
