@@ -227,13 +227,17 @@ it("shows node badges and keeps the full cursor detail outside the fixed-height 
   ]);
   const badge = (index: number) => f.items()[index]!.querySelector(".folder-tree__status")?.textContent ?? "";
   expect(badge(0)).toBe("");
+  const description = (index: number) =>
+    document.getElementById(f.items()[index]!.getAttribute("aria-describedby") ?? "")?.textContent;
+  expect(description(0)).toBe("Not loaded");
+  expect(description(9)).toBeUndefined();
   expect(badge(5)).toBe("No subfolders");
   expect(f.items()[1]!.dataset.kind).toBe("link");
   expect(f.items()[6]!.dataset.kind).toBe("archive");
   expect(f.items()[6]!.hasAttribute("data-hidden")).toBe(true);
   const detail = () => f.host.querySelector(".folder-tree__detail")?.textContent;
   expect(detail()).toContain("Collapse to cancel");
-  for (const [cursor, expected] of [[3, "Taking longer…"], [6, "12 more subfolders"], [7, "Permission denied"], [8, "The location is no longer mounted."]] as const) {
+  for (const [cursor, expected] of [[0, "Not loaded"], [3, "Taking longer…"], [6, "12 more subfolders"], [7, "Permission denied"], [8, "The location is no longer mounted."]] as const) {
     f.setCursor(cursor);
     f.refresh();
     await vi.waitFor(() => expect(detail()).toContain(expected));

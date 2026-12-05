@@ -19,6 +19,7 @@ use helm_vfs::{
 
 use crate::listing::natural_cmp;
 use crate::listing_deadline::classify_listing_budget;
+use crate::session::TreeEnumerationUpdate;
 use crate::workspace::TaggedEvent;
 use crate::{
     Clock, CoreError, EnumerationPhase, ListingBudgets, ListingSession, Location, PaneSide, TabId,
@@ -1404,15 +1405,31 @@ impl FolderTree {
         self.provider_workers
             .insert(key.clone(), Arc::downgrade(&worker));
         let reported = Arc::new(AtomicBool::new(false));
-        let on_finished = self.events.as_ref().map(|events| {
+        let observer = self.events.as_ref().map(|events| {
             let events = Arc::downgrade(events);
             let reported = Arc::downgrade(&reported);
-            let notify = move || {
-                if let (Some(events), Some(reported)) = (events.upgrade(), reported.upgrade()) {
-                    events.complete_load(&reported);
+            let notify = move |update| {
+                let Some(events) = events.upgrade() else {
+                    return;
+                };
+                match update {
+                    TreeEnumerationUpdate::LoadingPhaseChanged => {
+                        if reported
+                            .upgrade()
+                            .is_some_and(|reported| !reported.load(AtomicOrdering::Relaxed))
+                        {
+                            events.invalidate_all();
+                        }
+                    }
+                    TreeEnumerationUpdate::CancelledWorkerReleased => events.invalidate_all(),
+                    TreeEnumerationUpdate::Finished => {
+                        if let Some(reported) = reported.upgrade() {
+                            events.complete_load(&reported);
+                        }
+                    }
                 }
             };
-            Box::new(notify) as Box<dyn FnOnce() + Send>
+            Box::new(notify) as Box<dyn Fn(TreeEnumerationUpdate) + Send + Sync>
         });
         let result = ListingSession::open_tree_enumeration(
             provider,
@@ -1421,7 +1438,7 @@ impl FolderTree {
             policy,
             sink,
             worker,
-            on_finished,
+            observer,
         );
         match result {
             Ok(session) => {

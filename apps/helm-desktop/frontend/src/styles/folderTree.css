@@ -161,6 +161,7 @@
 }
 
 .folder-tree__expander svg { width: .75rem; height: .75rem; }
+.folder-tree__row[data-state="not_loaded"] .folder-tree__expander { opacity: .82; }
 .folder-tree__row[aria-expanded="true"] .folder-tree__expander svg { rotate: 90deg; }
 .folder-tree__name,
 .folder-tree__status {

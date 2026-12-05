@@ -156,10 +156,6 @@ impl Workspace {
 
     fn toggle_in_pane_tree(&mut self) -> Result<()> {
         let tab = self.column(self.active_side()).active();
-        if tab.find_view().is_some() {
-            return Err(CoreError::FolderTreeOverFindResults);
-        }
-        tab.file()?;
         let view = TreeViewId::Tab(tab.id());
         if self
             .folder_tree
@@ -167,10 +163,13 @@ impl Workspace {
             .is_some_and(|tree| tree.view(view).is_some())
         {
             self.hide_folder_tree_view(view);
-        } else {
-            self.focus_folder_tree(view)?;
+            return Ok(());
         }
-        Ok(())
+        if tab.find_view().is_some() {
+            return Err(CoreError::FolderTreeOverFindResults);
+        }
+        tab.file()?;
+        self.focus_folder_tree(view)
     }
 
     fn command_tree(

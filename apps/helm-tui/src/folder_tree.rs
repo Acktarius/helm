@@ -286,7 +286,7 @@ impl App {
             };
             frame.render_widget(
                 Paragraph::new(hint).style(theme.muted),
-                Rect::new(area.x, area.bottom() - 1, area.width, 1),
+                Rect::new(area.x, area.bottom().saturating_sub(1), area.width, 1),
             );
         } else {
             frame.render_widget(

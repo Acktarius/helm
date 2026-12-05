@@ -61,6 +61,7 @@ function unavailableReason(state: Extract<FolderTreeRow["state"], { kind: "unava
 function nodeDetails(row: FolderTreeRow): string {
   const state = row.state;
   const details = [row.kind === "archive" && "Mounted archive", row.kind === "link" && "Folder link", row.is_hidden && "Hidden folder"];
+  if (state.kind === "not_loaded") details.push("Not loaded");
   if (state.kind === "loading" && state.phase === "slow") details.push("Taking longer…");
   if (state.kind === "loading" && state.phase === "stalled") details.push("Collapse to cancel");
   if (state.kind === "truncated") details.push(`${state.omitted.toLocaleString()} more subfolders`);
@@ -291,7 +292,8 @@ export function FolderTree(props: FolderTreeProps) {
                   const nameId = createUniqueId();
                   const statusId = createUniqueId();
                   const details = () => nodeDetails(row());
-                  const state = () => nodeState(row());
+                  const badge = () => nodeState(row()) ||
+                    (row().kind === "archive" ? "Archive" : row().kind === "link" ? "Link" : row().is_hidden ? "Hidden" : "");
                   const cancel = () => row().state.kind === "loading";
                   const open = () => void run("tree.open", row().node_id, "default");
                   return (
@@ -300,7 +302,7 @@ export function FolderTree(props: FolderTreeProps) {
                       role="treeitem"
                       aria-level={row().depth + 1}
                       aria-labelledby={nameId}
-                      aria-describedby={state() || details() ? statusId : undefined}
+                      aria-describedby={badge() || details() ? statusId : undefined}
                       aria-expanded={canExpand(row()) ? row().is_expanded : undefined}
                       aria-current={row().is_followed ? "location" : undefined}
                       aria-selected={row().has_cursor}
@@ -340,10 +342,14 @@ export function FolderTree(props: FolderTreeProps) {
                         title={displayPath(row().path)} disabled={row().state.kind === "unavailable"}
                         onMouseDown={event => event.preventDefault()} onClick={open}
                       >{row().name}</button>
-                      <Show when={state() || details()}>
-                        <span id={statusId} class="folder-tree__status" title={details() || state()}>
+                      <Show when={badge()} fallback={
+                        <Show when={details()}>
+                          <span id={statusId} class="folder-tree__description">{details()}</span>
+                        </Show>
+                      }>
+                        <span id={statusId} class="folder-tree__status" title={details() || badge()}>
                           <span class="folder-tree__state-icon" aria-hidden="true" />
-                          {state() || (row().kind === "archive" ? "Archive" : row().kind === "link" ? "Link" : "Hidden")}
+                          {badge()}
                           <Show when={details()}><span class="folder-tree__description">{details()}</span></Show>
                         </span>
                       </Show>

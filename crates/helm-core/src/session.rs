@@ -602,11 +602,20 @@ struct RescanState {
 pub(crate) type WatchBatchObserver = Arc<dyn Fn(&[WatchEvent]) + Send + Sync>;
 
 type EnumerationBatchSink = Arc<dyn Fn(&mut Vec<DirEntry>) + Send + Sync>;
+type TreeEnumerationObserver = Box<dyn Fn(TreeEnumerationUpdate) + Send + Sync>;
+
+pub(crate) enum TreeEnumerationUpdate {
+    LoadingPhaseChanged,
+    CancelledWorkerReleased,
+    Finished,
+}
+
 static NEXT_FOLDER_ROWS_REVISION: AtomicU64 = AtomicU64::new(1);
 
 /// State shared between a [`ListingSession`] handle and its worker thread(s).
 struct Shared {
     batch_sink: Option<EnumerationBatchSink>,
+    tree_observer: Option<TreeEnumerationObserver>,
     source_id: u64,
     folder_rows_revision: AtomicU64,
     initial_outcome: Arc<OnceLock<(u64, EnumerationTerminal)>>,
@@ -701,7 +710,8 @@ struct Shared {
 }
 
 impl Shared {
-    /// Call under the table lock, once a complete folder snapshot has changed.
+    /// Publish the revision after changing the complete snapshot, while still
+    /// holding the table lock. Readers check it before locking to read the rows.
     fn advance_folder_rows(&self) {
         self.folder_rows_revision.store(
             NEXT_FOLDER_ROWS_REVISION.fetch_add(1, Ordering::Relaxed),
@@ -750,6 +760,12 @@ impl Shared {
 
     fn set_phase(&self, phase: EnumerationPhase) {
         self.phase.store(phase as u8, Ordering::SeqCst);
+    }
+
+    fn notify_tree(&self, update: TreeEnumerationUpdate) {
+        if let Some(observer) = &self.tree_observer {
+            observer(update);
+        }
     }
 
     /// Mark enumeration failed with `err`, complete the session, and notify.
@@ -929,17 +945,19 @@ fn new_shared() -> Arc<Shared> {
 }
 
 fn new_shared_with_cache(cache: Option<ListingTable>) -> Arc<Shared> {
-    new_shared_with_sink(cache, None)
+    new_shared_with_sink(cache, None, None)
 }
 
 fn new_shared_with_sink(
     cache: Option<ListingTable>,
     batch_sink: Option<EnumerationBatchSink>,
+    tree_observer: Option<TreeEnumerationObserver>,
 ) -> Arc<Shared> {
     let cached_refresh = cache.is_some();
     let (event_tx, event_rx) = mpsc::channel();
     Arc::new(Shared {
         batch_sink,
+        tree_observer,
         source_id: next_source_id(),
         folder_rows_revision: AtomicU64::new(0),
         initial_outcome: Arc::new(OnceLock::new()),
@@ -1087,7 +1105,7 @@ impl ListingSession {
         policy: ListingDeadlinePolicy,
         batch_sink: EnumerationBatchSink,
         provider_worker: Arc<()>,
-        on_finished: Option<Box<dyn FnOnce() + Send>>,
+        observer: Option<TreeEnumerationObserver>,
     ) -> Result<Self> {
         Self::open_enumeration(
             provider,
@@ -1096,7 +1114,7 @@ impl ListingSession {
             policy,
             Some(batch_sink),
             Some(provider_worker),
-            on_finished,
+            observer,
         )
     }
 
@@ -1107,10 +1125,10 @@ impl ListingSession {
         policy: ListingDeadlinePolicy,
         batch_sink: Option<EnumerationBatchSink>,
         provider_worker: Option<Arc<()>>,
-        on_finished: Option<Box<dyn FnOnce() + Send>>,
+        tree_observer: Option<TreeEnumerationObserver>,
     ) -> Result<Self> {
         let provider_ref = Arc::downgrade(&provider);
-        let shared = new_shared_with_sink(None, batch_sink);
+        let shared = new_shared_with_sink(None, batch_sink, tree_observer);
         let worker_shared = Arc::clone(&shared);
         let worker_path = path.clone();
         thread::spawn(move || {
@@ -1122,9 +1140,7 @@ impl ListingSession {
                 policy,
                 provider_worker,
             );
-            if let Some(on_finished) = on_finished {
-                on_finished();
-            }
+            worker_shared.notify_tree(TreeEnumerationUpdate::Finished);
         });
         Ok(Self {
             shared,
@@ -3023,26 +3039,34 @@ fn enumerate_worker(
     let (tx, rx) = mpsc::sync_channel(PUMP_QUEUE_DEPTH);
     let list_shared = Arc::clone(shared);
     thread::spawn(move || {
-        if list_shared.cancel.load(Ordering::Acquire) {
-            return;
-        }
-        let options = ListOptions::default();
-        let listing = if provider_worker.is_some() {
-            provider.list_without_recovery(&path, options)
+        let is_tree = provider_worker.is_some();
+        let error = if list_shared.cancel.load(Ordering::Acquire) {
+            None
         } else {
-            provider.list(&path, options)
-        };
-        match listing {
-            Ok(stream) => pump_loop(stream, &tx),
-            Err(err) => {
-                // Record Failed *before* dropping `tx`, so the batch side
-                // observing disconnect never treats a list failure as an
-                // empty successful directory.
-                list_shared.fail_enumeration(CoreError::from(err));
-                drop(tx);
+            let options = ListOptions::default();
+            let listing = if is_tree {
+                provider.list_without_recovery(&path, options)
+            } else {
+                provider.list(&path, options)
+            };
+            match listing {
+                Ok(stream) => {
+                    pump_loop(stream, &tx);
+                    None
+                }
+                Err(error) => Some(error),
             }
-        }
+        };
+        // Release the slot before any terminal notification can trigger scheduling.
         drop(provider_worker);
+        if is_tree && list_shared.phase() == EnumerationPhase::Cancelled {
+            list_shared.notify_tree(TreeEnumerationUpdate::CancelledWorkerReleased);
+        }
+        if let Some(error) = error {
+            // Record failure before `tx` drops so the batch side cannot
+            // interpret disconnect as an empty successful listing.
+            list_shared.fail_enumeration(CoreError::from(error));
+        }
     });
     batch_loop(shared, &rx, clock, policy, started);
 }
@@ -3257,12 +3281,14 @@ fn apply_deadlines(
         ) {
             shared.set_phase(EnumerationPhase::Stalled);
             shared.bump_and_emit_locked(&table);
+            shared.notify_tree(TreeEnumerationUpdate::LoadingPhaseChanged);
         }
     } else if elapsed >= policy.slow_after {
         let table = lock_or_recover(&shared.table);
         if shared.phase() == EnumerationPhase::Streaming {
             shared.set_phase(EnumerationPhase::Slow);
             shared.bump_and_emit_locked(&table);
+            shared.notify_tree(TreeEnumerationUpdate::LoadingPhaseChanged);
         }
     }
 
@@ -3410,6 +3436,7 @@ fn land_batch(shared: &Arc<Shared>, buffer: &mut Vec<DirEntry>) {
         EnumerationPhase::Slow | EnumerationPhase::Stalled
     ) {
         shared.set_phase(EnumerationPhase::Streaming);
+        shared.notify_tree(TreeEnumerationUpdate::LoadingPhaseChanged);
     }
     shared.bump_and_emit_locked(&table);
 }

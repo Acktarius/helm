@@ -179,6 +179,25 @@ fn panel_cycle_and_pane_toggle_keep_the_saved_tab() {
 }
 
 #[test]
+fn pane_toggle_hides_tree_after_tab_leaves_file_route() {
+    let (mut ws, _, registry) = fixture();
+    let tab = TreeViewId::Tab(ws.column(PaneSide::Left).active().id());
+    execute(&mut ws, &registry, "tree.pane_toggle", Value::Null);
+    assert!(settled(&mut ws).view(tab).is_some());
+
+    execute(
+        &mut ws,
+        &registry,
+        "locations.browse_network",
+        json!({"pane":"left"}),
+    );
+    assert!(ws.column(PaneSide::Left).active().file().is_err());
+    assert!(settled(&mut ws).view(tab).is_some());
+    execute(&mut ws, &registry, "tree.pane_toggle", Value::Null);
+    assert!(ws.folder_tree_mut().is_none());
+}
+
+#[test]
 fn find_results_refuse_pane_toggle_and_keep_the_rows() {
     let (mut ws, _, registry) = fixture();
     execute(

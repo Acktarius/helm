@@ -4,14 +4,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use helm_api::{
-    Command, Event, FolderTreeLayout, FolderTreeNodeKind, FolderTreeNodeState, FolderTreeResult,
-    FolderTreeStatus, FolderTreeView, Query, QueryResult,
+    Command, Event, FolderTreeLayout, FolderTreeLoadingPhase, FolderTreeNodeKind,
+    FolderTreeNodeState, FolderTreeResult, FolderTreeStatus, FolderTreeView, Query, QueryResult,
 };
 use helm_core::{
     build_registry, default_keymap, handle_command, handle_query, to_api_event, EventSubscription,
-    Keymap, PaneSide, Registry, Workspace,
+    Keymap, ListingBudgets, PaneSide, Registry, Workspace,
 };
-use helm_testkit::{FakeVfs, FaultRule, OpKind};
+use helm_testkit::{FakeVfs, FaultRule, HangGate, OpKind};
 use helm_vfs::{MountTable, ProviderKind, VPath};
 use serde_json::{json, Value};
 
@@ -40,10 +40,16 @@ struct Fixture {
 
 impl Fixture {
     fn new(provider: FakeVfs) -> Self {
+        Self::at(provider, "/work")
+    }
+
+    fn at(provider: FakeVfs, left: &str) -> Self {
+        let clock = Arc::new(provider.clock());
         let mut mounts = MountTable::new();
         mounts.mount(VPath::root(), Arc::new(provider));
         Self {
-            workspace: Workspace::new(mounts, path("/work"), path("/other")).unwrap(),
+            workspace: Workspace::new_with_clock(mounts, path(left), path("/other"), clock)
+                .unwrap(),
             registry: build_registry().unwrap(),
             keymap: default_keymap().unwrap(),
         }
@@ -81,6 +87,152 @@ impl Fixture {
             (window.pending_loads == 0).then_some(window)
         })
     }
+}
+
+struct GatedList(HangGate);
+
+impl GatedList {
+    fn schedule(provider: &FakeVfs, target: &str) -> Self {
+        let (rule, gate) = FaultRule::hang(OpKind::List);
+        provider.schedule(rule.on_path(&path(target)));
+        Self(gate)
+    }
+
+    fn wait_until_entered(&self) {
+        assert!(
+            self.0.wait_until_entered(TIMEOUT),
+            "list did not enter its gate"
+        );
+    }
+}
+
+impl Drop for GatedList {
+    fn drop(&mut self) {
+        self.0.release();
+    }
+}
+
+fn next_tree_change(events: &EventSubscription, after: u64) -> u64 {
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let event = events.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+        assert!(
+            event.is_ok(),
+            "expected FolderTreeChanged on the workspace subscription"
+        );
+        let event = event.unwrap();
+        if let Some(Event::FolderTreeChanged {
+            view: FolderTreeView::Shared,
+            generation,
+        }) = to_api_event(event)
+        {
+            if generation > after {
+                return generation;
+            }
+        }
+    }
+}
+
+fn assert_loading_phase(window: &FolderTreeResult, target: &str, phase: FolderTreeLoadingPhase) {
+    let row = window
+        .rows
+        .iter()
+        .find(|row| row.path.as_str() == target)
+        .unwrap();
+    assert_eq!(row.state, FolderTreeNodeState::Loading { phase });
+}
+
+#[test]
+fn folder_tree_api_publishes_deadline_phase_changes() {
+    let provider = FakeVfs::builder().dir("/other").dir("/work").build();
+    let clock = provider.clock();
+    let gate = GatedList::schedule(&provider, "/work");
+    let mut fixture = Fixture::at(provider, "/other");
+    fixture
+        .workspace
+        .set_folder_tree_layout(FolderTreeLayout::Shared);
+    let view = FolderTreeView::Shared;
+    fixture.settled(view, 100);
+    let events = fixture.workspace.subscribe();
+
+    fixture.exec("tree.expand", json!({"view":"shared","path":"/work"}));
+    gate.wait_until_entered();
+    let loading = fixture.window(view, 0, 100);
+    assert_loading_phase(&loading, "/work", FolderTreeLoadingPhase::Streaming);
+    let policy = ListingBudgets::default().local;
+
+    clock.advance(policy.slow_after);
+    let slow = next_tree_change(&events, loading.generation);
+    clock.advance(policy.stall_after - policy.slow_after);
+    let stalled = next_tree_change(&events, slow);
+    let window = fixture.window(view, 0, 100);
+    assert_eq!(window.generation, stalled);
+    assert_loading_phase(&window, "/work", FolderTreeLoadingPhase::Stalled);
+}
+
+#[test]
+fn folder_tree_api_wakes_queued_load_after_cancelled_provider_releases_slot() {
+    let provider = FakeVfs::builder()
+        .dir("/other")
+        .dir("/first")
+        .dir("/second")
+        .dir("/queued")
+        .dir("/queued/child")
+        .build();
+    let clock = provider.clock();
+    let first = GatedList::schedule(&provider, "/first");
+    let second = GatedList::schedule(&provider, "/second");
+    let queued = GatedList::schedule(&provider, "/queued");
+    let mut fixture = Fixture::at(provider, "/other");
+    fixture
+        .workspace
+        .set_folder_tree_layout(FolderTreeLayout::Shared);
+    let view = FolderTreeView::Shared;
+    fixture.settled(view, 100);
+
+    for path in ["/first", "/second", "/queued"] {
+        fixture.exec("tree.expand", json!({"view":"shared","path":path}));
+    }
+    first.wait_until_entered();
+    second.wait_until_entered();
+    clock.advance(ListingBudgets::default().local.stall_after);
+    until(|| {
+        let window = fixture.window(view, 0, 100);
+        let stalled = FolderTreeNodeState::Loading {
+            phase: FolderTreeLoadingPhase::Stalled,
+        };
+        (window
+            .rows
+            .iter()
+            .filter(|row| row.state == stalled)
+            .count()
+            == 2)
+            .then_some(())
+    });
+
+    fixture.exec("tree.collapse", json!({"view":"shared","path":"/first"}));
+    let waiting = fixture.window(view, 0, 100);
+    assert_eq!(waiting.pending_loads, 2);
+    assert_eq!(
+        queued.0.waiting(),
+        0,
+        "cancelled provider still holds its slot"
+    );
+    let events = fixture.workspace.subscribe();
+    first.0.release();
+    let released = next_tree_change(&events, waiting.generation);
+
+    // The subscriber's first query after release starts the queued load.
+    fixture.window(view, 0, 100);
+    queued.wait_until_entered();
+    queued.0.release();
+    next_tree_change(&events, released);
+    let loaded = fixture.window(view, 0, 100);
+    assert_eq!(loaded.pending_loads, 1, "the second provider stays blocked");
+    assert!(loaded
+        .rows
+        .iter()
+        .any(|row| row.path.as_str() == "/queued/child"));
 }
 
 fn next_matching(events: &EventSubscription, mut matches: impl FnMut(&Event) -> bool) -> Event {
