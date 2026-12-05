@@ -1,4 +1,7 @@
 //! Helm frontend API types (commands, queries, events) — v2.
+//! Copy and move options, transfer settings, and bounded verification and
+//! throttle observations extend API v2. Strict enum decoders need the new
+//! command, query, result, refusal and file outcome variants.
 //!
 //! Versioned Command / Query / Event contract for all frontends.
 //!
@@ -921,6 +924,8 @@ pub enum Command {
     /// URLs, relative paths, stale destinations and oversized batches refuse
     /// before submission. The worker checks existence and permissions.
     ImportFiles {
+        #[serde(default, skip_serializing_if = "TransferOptions::is_default")]
+        options: TransferOptions,
         destination: FileDestination,
         sources: Vec<String>,
         intent: FileTransferIntent,
@@ -1000,11 +1005,18 @@ pub enum Command {
     /// Revalidate the displayed destination against a captured chosen set and
     /// submit exactly one interactive job. A refused confirmation creates none.
     ConfirmTransfer {
+        #[serde(default, skip_serializing_if = "TransferOptions::is_default")]
+        options: TransferOptions,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         alias_expectation: Option<AliasPathExpectation>,
         capture: u64,
         destination: String,
         interpretation: TransferInterpretation,
+    },
+    /// Change the speed limit of an unfinished transfer. None turns it off.
+    SetJobSpeedLimit {
+        job: JobId,
+        limit: Option<u64>,
     },
     /// Ask a running job to stop at the next boundary. Resumable.
     PauseJob {
@@ -1783,6 +1795,12 @@ pub enum Query {
     },
     /// Hydrated folder-picker shortcuts, independent of folder-store health.
     FolderPickerBindings,
+    /// Interpret a transfer filter without reading the filesystem.
+    ParseTransferFilter {
+        text: String,
+        #[serde(default)]
+        match_case: bool,
+    },
     /// Replaces the workspace's one retained transfer capture. No provider I/O.
     PrepareTransfer {
         operation: TransferOperation,
@@ -2590,6 +2608,7 @@ pub enum QueryResult {
     BindingPreview(BindingPreview),
     FolderPickerBindings(FolderPickerBindings),
     TransferDraft(TransferDraft),
+    TransferFilter(TransferFilter),
     TransferValidation(TransferValidation),
     TransferConfirmation(TransferConfirmation),
     TransferReleased {
@@ -6435,6 +6454,119 @@ impl ConflictDecision {
     }
 }
 
+/// Optional overrides for a copy or move.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TransferOptions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<TransferFilter>,
+    /// None uses the saved default. Some(false) explicitly disables verification.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verify: Option<bool>,
+    /// Bytes per second. None means no per-job limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed_limit: Option<u64>,
+}
+
+impl TransferOptions {
+    fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
+/// Three bounded lists of basename patterns.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(try_from = "UnvalidatedTransferFilter")]
+pub struct TransferFilter {
+    #[serde(default)]
+    #[schemars(length(max = 64))]
+    pub include: Vec<String>,
+    #[serde(default)]
+    #[schemars(length(max = 64))]
+    pub exclude_files: Vec<String>,
+    #[serde(default)]
+    #[schemars(length(max = 64))]
+    pub exclude_folders: Vec<String>,
+    #[serde(default)]
+    pub match_case: bool,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct UnvalidatedTransferFilter {
+    include: Vec<String>,
+    exclude_files: Vec<String>,
+    exclude_folders: Vec<String>,
+    match_case: bool,
+}
+
+impl TryFrom<UnvalidatedTransferFilter> for TransferFilter {
+    type Error = String;
+
+    fn try_from(filter: UnvalidatedTransferFilter) -> Result<Self, Self::Error> {
+        for (field, patterns) in [
+            ("include", &filter.include),
+            ("exclude_files", &filter.exclude_files),
+            ("exclude_folders", &filter.exclude_folders),
+        ] {
+            if patterns.len() > FIND_MAX_EXCLUDE_PATTERNS {
+                return Err(format!(
+                    "{field}[{FIND_MAX_EXCLUDE_PATTERNS}]: at most {FIND_MAX_EXCLUDE_PATTERNS} patterns are allowed"
+                ));
+            }
+            for (index, pattern) in patterns.iter().enumerate() {
+                if pattern.len() > FIND_EXCLUDE_PATTERN_MAX_BYTES {
+                    return Err(format!(
+                        "{field}[{index}]: pattern exceeds {FIND_EXCLUDE_PATTERN_MAX_BYTES} bytes"
+                    ));
+                }
+                if pattern.trim().is_empty() || pattern.contains(['/', '\\', ';']) {
+                    return Err(format!(
+                        "{field}[{index}]: pattern must be a non-blank basename without separators or semicolons"
+                    ));
+                }
+            }
+        }
+        Ok(Self {
+            include: filter.include,
+            exclude_files: filter.exclude_files,
+            exclude_folders: filter.exclude_folders,
+            match_case: filter.match_case,
+        })
+    }
+}
+
+/// Filter counts report scan decisions, separately from skipped work and failures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FilterCounts {
+    pub files_excluded: u64,
+    pub folders_pruned: u64,
+    pub folders_not_created: u64,
+}
+
+/// Bounded transfer facts for queue entries.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TransferSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<TransferFilter>,
+    #[serde(default)]
+    pub filter_matched_nothing: bool,
+    #[serde(flatten)]
+    pub progress: TransferCounts,
+}
+
+/// Copy and move outcomes available while running and after settlement.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TransferCounts {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter_counts: Option<FilterCounts>,
+    #[serde(default)]
+    pub source_folders_kept: u64,
+    #[serde(default)]
+    pub verified_files: u64,
+    #[serde(default)]
+    pub verify_failed_files: u64,
+}
+
 /// What a caller is asking the queue to do.
 ///
 /// One variant per thing a person can mean. A move's destination is a
@@ -6444,20 +6576,28 @@ pub enum JobSubmission {
     Copy {
         sources: Vec<VPathRepr>,
         destination: VPathRepr,
+        #[serde(default, skip_serializing_if = "TransferOptions::is_default")]
+        options: TransferOptions,
     },
     Move {
         sources: Vec<VPathRepr>,
         destination: VPathRepr,
+        #[serde(default, skip_serializing_if = "TransferOptions::is_default")]
+        options: TransferOptions,
     },
     /// Copy one source to this exact path, with strict no-replace publication.
     CopyTo {
         source: VPathRepr,
         target: VPathRepr,
+        #[serde(default, skip_serializing_if = "TransferOptions::is_default")]
+        options: TransferOptions,
     },
     /// Move one source to this exact path, retaining the move operation kind.
     MoveTo {
         source: VPathRepr,
         target: VPathRepr,
+        #[serde(default, skip_serializing_if = "TransferOptions::is_default")]
+        options: TransferOptions,
     },
     Delete {
         targets: Vec<VPathRepr>,
@@ -6532,6 +6672,8 @@ pub struct JobConflict {
 /// failures themselves come through [`Query::JobErrors`], which is windowed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct JobInfo {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transfer: Option<TransferSummary>,
     pub id: JobId,
     /// A short label — `"copy"`, `"move"` — for a queue listing.
     pub verb: String,
@@ -6573,6 +6715,8 @@ pub struct JobFailure {
     pub target: VPathRepr,
     pub reason: String,
     pub origin: FailureOrigin,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<ItemFailureKind>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -6629,6 +6773,16 @@ impl JobInfo {
 pub struct JobError {
     pub path: VPathRepr,
     pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<ItemFailureKind>,
+}
+
+/// Typed verification failures reported alongside the human-readable reason.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ItemFailureKind {
+    VerifyMismatch,
+    VerifyUnreadable,
 }
 
 /// A bounded window over a job's recorded failures, with the total beside it
@@ -6817,6 +6971,15 @@ pub struct CurrentItem {
     pub path: VPathRepr,
     pub total: WorkTotal,
     pub transferred: WorkTotal,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification: Option<VerificationProgress>,
+}
+
+/// Bytes read back from the staged destination during verification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct VerificationProgress {
+    pub bytes_read: u64,
+    pub total_bytes: u64,
 }
 
 /// File outcomes, counted separately from plan-item counters — wire mirror
@@ -6885,6 +7048,17 @@ pub struct Timing {
 /// not a fact to render.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Observation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transfer: Option<TransferCounts>,
+    /// Configured and effective transfer budgets, in bytes per second.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_speed_limit: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub global_speed_limit: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_speed_limit: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_for_speed_limit: Option<bool>,
     pub route: RouteSummary,
     pub phase: Phase,
     pub unit: WorkUnit,
@@ -6922,6 +7096,10 @@ pub enum FileOutcomeResult {
     Succeeded,
     Skipped,
     Failed,
+    #[serde(rename = "verified")]
+    Verified,
+    #[serde(rename = "verify_failed")]
+    VerifyFailed,
 }
 
 /// One row of a [`FileOutcomeWindow`] — wire mirror of
@@ -6957,6 +7135,12 @@ pub enum FileOutcomeRow {
         result: FileOutcomeResult,
         transferred: WorkTotal,
         total: WorkTotal,
+    },
+    /// The staged destination is being read back before publication.
+    #[serde(rename = "verifying")]
+    Verifying {
+        path: VPathRepr,
+        readback: VerificationProgress,
     },
     /// A settled position whose row detail is no longer retained — evicted,
     /// or (for a job recovered from the journal) never captured in this
@@ -7297,6 +7481,8 @@ pub struct EditorRuleSnapshot {
 /// Boxed fields of `UpdateSettings`, flattened into the command on the wire.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SettingsUpdateExtras {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transfer: Option<TransferSettingsUpdate>,
     #[serde(flatten)]
     pub cmdline: CmdlineSettingsUpdate,
     /// Omit to keep the current template, send null to clear it.
@@ -7311,6 +7497,26 @@ pub struct SettingsUpdateExtras {
 fn present_editor_line_args<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<Option<Vec<String>>>, D::Error> {
+    Option::deserialize(deserializer).map(Some)
+}
+
+/// A partial update to the transfer defaults.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TransferSettingsUpdate {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verify: Option<bool>,
+    /// Omit to keep the current value, send null to turn the limit off.
+    #[serde(
+        default,
+        deserialize_with = "present_transfer_speed_limit",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub speed_limit: Option<Option<u64>>,
+}
+
+fn present_transfer_speed_limit<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<u64>>, D::Error> {
     Option::deserialize(deserializer).map(Some)
 }
 
@@ -7450,6 +7656,8 @@ pub struct SafetySettingsSnapshot {
 /// by the settings store, so there is no invalid-value case to preserve.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SettingsSnapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transfer: Option<TransferSettingsSnapshot>,
     #[serde(default)]
     pub favorites: FavoritesSettingsSnapshot,
     #[serde(default)]
@@ -7465,6 +7673,14 @@ pub struct SettingsSnapshot {
     /// still carries it.
     #[serde(default)]
     pub find: FindSettingsSnapshot,
+}
+
+/// Saved copy and move defaults.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TransferSettingsSnapshot {
+    #[serde(default)]
+    pub verify: bool,
+    pub speed_limit: Option<u64>,
 }
 
 /// Favorite health recording, additive in settings schema version 1.
@@ -7614,6 +7830,14 @@ pub struct PresentedHostKey {
     pub fingerprint: String,
 }
 
+/// Why the single-line transfer filter could not be parsed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TransferFilterProblem {
+    ExtraSeparator,
+    UnclosedQuote,
+}
+
 /// Machine-readable classification of an [`ApiError`].
 ///
 /// Maps 1:1 onto `helm_core::CoreError`'s variants (see that crate's
@@ -7622,6 +7846,29 @@ pub struct PresentedHostKey {
 /// every failure into one stringly-typed variant.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 pub enum ApiErrorKind {
+    InvalidTransferPattern {
+        field: String,
+        index: usize,
+    },
+    /// The text parser could not interpret this item.
+    InvalidTransferFilter {
+        index: usize,
+        problem: TransferFilterProblem,
+    },
+    InvalidTransferSpeedLimit {
+        limit: u64,
+        min: u64,
+        max: u64,
+    },
+    TerminalTransferSpeedLimit {
+        job: JobId,
+    },
+    NotTransferJob {
+        job: JobId,
+    },
+    #[serde(rename = "verify_unavailable")]
+    VerifyUnavailable,
+    TransferOptionsUnavailable,
     /// Requires explicit confirmation to run outside Helm Undo.
     CmdlineConfirmationRequired {
         pattern: String,
@@ -10190,6 +10437,7 @@ quick_search: None,
                 args: Value::Null,
             }),
             query_result_jobs: QueryResult::Jobs(vec![JobInfo {
+                transfer: None,
                 id: JobId::new(3),
                 verb: "copy".into(),
                 state: JobState::Running,
@@ -10211,6 +10459,7 @@ quick_search: None,
                 finish_time: None,
             }]),
             query_result_job: QueryResult::Job(Some(JobInfo {
+                transfer: None,
                 id: JobId::new(4),
                 verb: "move".into(),
                 state: JobState::AwaitingDecision,
@@ -10237,6 +10486,7 @@ quick_search: None,
             })),
             query_result_job_errors: QueryResult::JobErrors(JobErrorWindow {
                 errors: vec![JobError {
+                    kind: None,
                     path: VPathRepr::from("/dst/b.txt"),
                     reason: "permission denied".into(),
                 }],
@@ -10244,6 +10494,7 @@ quick_search: None,
             }),
             query_result_queue_window: QueryResult::QueueWindow(QueueWindow {
                 jobs: vec![JobInfo {
+                    transfer: None,
                     id: JobId::new(6),
                     verb: "copy".into(),
                     state: JobState::Running,
@@ -10285,6 +10536,11 @@ quick_search: None,
                 order_generation: 2,
             }),
             query_result_transfer_detail: QueryResult::TransferDetail(Observation {
+                transfer: None,
+                job_speed_limit: None,
+                global_speed_limit: None,
+                effective_speed_limit: None,
+                waiting_for_speed_limit: None,
                 route: RouteSummary::Transfer {
                     sources: SourceSummary {
                         count: 2,
@@ -10296,6 +10552,7 @@ quick_search: None,
                 unit: WorkUnit::Bytes,
                 total: WorkTotal::Known(4096),
                 current_item: Some(CurrentItem {
+                    verification: None,
                     path: VPathRepr::from("/src/a.txt"),
                     total: WorkTotal::Known(2048),
                     transferred: WorkTotal::Known(512),
@@ -10336,6 +10593,7 @@ quick_search: None,
             }),
             query_result_job_queued: QueryResult::JobQueued(JobId::new(5)),
             query_result_settings: QueryResult::Settings(SettingsSnapshot {
+                transfer: None,
                 favorites: FavoritesSettingsSnapshot::default(),
                 navigation: NavigationSettingsSnapshot::default(),
                 ui: UiSettingsSnapshot {
@@ -10827,6 +11085,7 @@ quick_search: None,
             query_result_connection_attempt_subscribers:
                 QueryResult::ConnectionAttemptSubscribers { subscribers: 2 },
             job_submission: JobSubmission::Copy {
+                options: Default::default(),
                 sources: vec![VPathRepr::from("/a.txt")],
                 destination: VPathRepr::from("/dst"),
             },
@@ -11004,6 +11263,7 @@ quick_search: None,
     #[test]
     fn everything_a_job_event_omits_is_present_in_the_query_result() {
         let info = JobInfo {
+            transfer: None,
             id: JobId::new(42),
             verb: "copy".into(),
             state: JobState::Running,
@@ -11046,6 +11306,7 @@ quick_search: None,
     #[test]
     fn a_job_that_only_skipped_is_a_clean_outcome_but_not_a_clean_success() {
         let job = |state: JobState, failure_count: u64, skipped: u64| JobInfo {
+            transfer: None,
             id: JobId::new(1),
             verb: "copy".to_owned(),
             state,
@@ -11124,6 +11385,7 @@ quick_search: None,
     #[test]
     fn the_whole_conflict_protocol_is_plain_data() {
         let asked = QueryResult::Job(Some(JobInfo {
+            transfer: None,
             id: JobId::new(1),
             verb: "copy".into(),
             state: JobState::AwaitingDecision,
@@ -11642,6 +11904,7 @@ quick_search: None,
     #[test]
     fn settings_query_result_round_trips_theme_and_first_run() {
         let result = QueryResult::Settings(SettingsSnapshot {
+            transfer: None,
             favorites: FavoritesSettingsSnapshot::default(),
             navigation: NavigationSettingsSnapshot::default(),
             ui: UiSettingsSnapshot {
@@ -11730,6 +11993,7 @@ quick_search: None,
     #[test]
     fn settings_snapshot_new_sections_round_trip() {
         let snapshot = SettingsSnapshot {
+            transfer: None,
             favorites: FavoritesSettingsSnapshot::default(),
             navigation: NavigationSettingsSnapshot::default(),
             ui: UiSettingsSnapshot {

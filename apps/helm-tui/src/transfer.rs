@@ -203,6 +203,13 @@ pub(crate) fn file_row(index: u64, row: &FileOutcomeRow) -> String {
             amount(*total),
             path.as_str()
         ),
+        FileOutcomeRow::Verifying { path, readback } => format!(
+            "{} Verifying | {} / {} bytes | {}",
+            index + 1,
+            readback.bytes_read,
+            readback.total_bytes,
+            path.as_str(),
+        ),
         FileOutcomeRow::Settled {
             path,
             result,

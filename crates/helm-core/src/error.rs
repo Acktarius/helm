@@ -409,6 +409,14 @@ pub enum CoreError {
     /// The operation engine refused the request.
     #[error("operation engine: {0}")]
     Ops(String),
+    #[error("{reason}")]
+    Transfer {
+        kind: Box<helm_api::ApiErrorKind>,
+        reason: String,
+        target: Option<String>,
+    },
+    #[error("transfer options are not available through this entry point yet")]
+    TransferOptionsUnavailable,
     /// `select.restore_previous` (change `pane-operation-reconciliation`,
     /// `selection-model`'s "Previous copy selection can be explicitly
     /// restored") found nothing it could safely restore: no snapshot exists
@@ -1696,6 +1704,8 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Some("select an entry, or move the cursor onto one"),
         ),
         CoreError::Ops(_) => (Kind::Ops, None, None),
+        CoreError::Transfer { kind, target, .. } => (kind.as_ref().clone(), target.clone(), None),
+        CoreError::TransferOptionsUnavailable => (Kind::TransferOptionsUnavailable, None, None),
         // Its own kind, not the generic refusal it borrowed while none
         // existed (task 2.4). Never `ContextScopeStale`: that kind tells a
         // frontend to re-prepare a context-menu scope, which is not the

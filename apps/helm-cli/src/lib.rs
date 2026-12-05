@@ -9302,6 +9302,7 @@ fn settings_update_command(field: &str, value: &str) -> Result<Command, CliError
         column_widths,
         fn_bar_hidden,
         dock: Box::new(helm_api::SettingsUpdateExtras {
+            transfer: None,
             cmdline: helm_api::CmdlineSettingsUpdate {
                 command_dock,
                 shell,
@@ -11486,6 +11487,7 @@ impl QueueSession {
         wait: bool,
     ) -> Result<JobId, CliError> {
         let submission = JobSubmission::Copy {
+            options: Default::default(),
             sources: wire_paths(sources)?,
             destination: wire_path(destination)?,
         };
@@ -11501,6 +11503,7 @@ impl QueueSession {
         wait: bool,
     ) -> Result<JobId, CliError> {
         let submission = JobSubmission::Move {
+            options: Default::default(),
             sources: wire_paths(sources)?,
             destination: wire_path(destination)?,
         };
@@ -16131,6 +16134,11 @@ mod tests {
 
     fn sample_observation(waiting: Option<helm_api::ProviderRecoveryRef>) -> Observation {
         Observation {
+            transfer: None,
+            job_speed_limit: None,
+            global_speed_limit: None,
+            effective_speed_limit: None,
+            waiting_for_speed_limit: None,
             route: helm_api::RouteSummary::Transfer {
                 sources: helm_api::SourceSummary {
                     count: 1,

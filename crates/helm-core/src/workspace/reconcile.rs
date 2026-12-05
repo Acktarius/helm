@@ -1902,6 +1902,7 @@ mod tests {
             &registry,
             Command::SubmitJob {
                 submission: JobSubmission::Move {
+                    options: Default::default(),
                     sources: vec!["/src/a".into(), "/src/b".into()],
                     destination: "/dst".into(),
                 },

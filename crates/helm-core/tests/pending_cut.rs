@@ -281,6 +281,7 @@ impl Fixture {
             row: None,
         };
         Command::ImportFiles {
+            options: Default::default(),
             destination,
             sources: names
                 .iter()
@@ -304,6 +305,7 @@ impl Fixture {
     fn copy_out(&self, names: &[&str]) -> Command {
         Command::SubmitJob {
             submission: JobSubmission::Copy {
+                options: Default::default(),
                 sources: names
                     .iter()
                     .map(|name| repr(&self.src().join(name)))

@@ -980,6 +980,8 @@ expression: rendered
         {
           "type": "string",
           "enum": [
+            "verify_unavailable",
+            "TransferOptionsUnavailable",
             "ProjectPlaceStale",
             "ProjectPlacesDisabled",
             "ProjectPlacesUnsupportedRoute",
@@ -990,6 +992,137 @@ expression: rendered
             "FolderTargetStale",
             "TransferCaptureBusy"
           ]
+        },
+        {
+          "type": "object",
+          "required": [
+            "InvalidTransferPattern"
+          ],
+          "properties": {
+            "InvalidTransferPattern": {
+              "type": "object",
+              "required": [
+                "field",
+                "index"
+              ],
+              "properties": {
+                "field": {
+                  "type": "string"
+                },
+                "index": {
+                  "type": "integer",
+                  "format": "uint",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "The text parser could not interpret this item.",
+          "type": "object",
+          "required": [
+            "InvalidTransferFilter"
+          ],
+          "properties": {
+            "InvalidTransferFilter": {
+              "type": "object",
+              "required": [
+                "index",
+                "problem"
+              ],
+              "properties": {
+                "index": {
+                  "type": "integer",
+                  "format": "uint",
+                  "minimum": 0.0
+                },
+                "problem": {
+                  "$ref": "#/definitions/TransferFilterProblem"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "InvalidTransferSpeedLimit"
+          ],
+          "properties": {
+            "InvalidTransferSpeedLimit": {
+              "type": "object",
+              "required": [
+                "limit",
+                "max",
+                "min"
+              ],
+              "properties": {
+                "limit": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "max": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "min": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "TerminalTransferSpeedLimit"
+          ],
+          "properties": {
+            "TerminalTransferSpeedLimit": {
+              "type": "object",
+              "required": [
+                "job"
+              ],
+              "properties": {
+                "job": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "NotTransferJob"
+          ],
+          "properties": {
+            "NotTransferJob": {
+              "type": "object",
+              "required": [
+                "job"
+              ],
+              "properties": {
+                "job": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
         },
         {
           "description": "Requires explicit confirmation to run outside Helm Undo.",
@@ -4444,6 +4577,9 @@ expression: rendered
                 "intent": {
                   "$ref": "#/definitions/FileTransferIntent"
                 },
+                "options": {
+                  "$ref": "#/definitions/TransferOptions"
+                },
                 "sources": {
                   "type": "array",
                   "items": {
@@ -4680,6 +4816,40 @@ expression: rendered
                 },
                 "interpretation": {
                   "$ref": "#/definitions/TransferInterpretation"
+                },
+                "options": {
+                  "$ref": "#/definitions/TransferOptions"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Change the speed limit of an unfinished transfer. None turns it off.",
+          "type": "object",
+          "required": [
+            "SetJobSpeedLimit"
+          ],
+          "properties": {
+            "SetJobSpeedLimit": {
+              "type": "object",
+              "required": [
+                "job"
+              ],
+              "properties": {
+                "job": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "limit": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "uint64",
+                  "minimum": 0.0
                 }
               }
             }
@@ -5221,6 +5391,16 @@ expression: rendered
                   "type": [
                     "string",
                     "null"
+                  ]
+                },
+                "transfer": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/definitions/TransferSettingsUpdate"
+                    },
+                    {
+                      "type": "null"
+                    }
                   ]
                 },
                 "use_system_index": {
@@ -6325,6 +6505,16 @@ expression: rendered
         },
         "transferred": {
           "$ref": "#/definitions/WorkTotal"
+        },
+        "verification": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/VerificationProgress"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       }
     },
@@ -11449,7 +11639,9 @@ expression: rendered
       "enum": [
         "Succeeded",
         "Skipped",
-        "Failed"
+        "Failed",
+        "verified",
+        "verify_failed"
       ]
     },
     "FileOutcomeRow": {
@@ -11507,6 +11699,31 @@ expression: rendered
                 },
                 "transferred": {
                   "$ref": "#/definitions/WorkTotal"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "The staged destination is being read back before publication.",
+          "type": "object",
+          "required": [
+            "verifying"
+          ],
+          "properties": {
+            "verifying": {
+              "type": "object",
+              "required": [
+                "path",
+                "readback"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "readback": {
+                  "$ref": "#/definitions/VerificationProgress"
                 }
               }
             }
@@ -11725,6 +11942,32 @@ expression: rendered
         "Copy",
         "Move"
       ]
+    },
+    "FilterCounts": {
+      "description": "Filter counts report scan decisions, separately from skipped work and failures.",
+      "type": "object",
+      "required": [
+        "files_excluded",
+        "folders_not_created",
+        "folders_pruned"
+      ],
+      "properties": {
+        "files_excluded": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "folders_not_created": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "folders_pruned": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
     },
     "FindAgeUnit": {
       "description": "Unit of a relative age in [`FindModified`].",
@@ -17950,6 +18193,14 @@ expression: rendered
         "invalid_component"
       ]
     },
+    "ItemFailureKind": {
+      "description": "Typed verification failures reported alongside the human-readable reason.",
+      "type": "string",
+      "enum": [
+        "verify_mismatch",
+        "verify_unreadable"
+      ]
+    },
     "JobConflict": {
       "description": "The collision a job is parked on.",
       "type": "object",
@@ -18014,6 +18265,16 @@ expression: rendered
         "reason"
       ],
       "properties": {
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ItemFailureKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "path": {
           "type": "string"
         },
@@ -18052,6 +18313,16 @@ expression: rendered
         "target"
       ],
       "properties": {
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ItemFailureKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "origin": {
           "$ref": "#/definitions/FailureOrigin"
         },
@@ -18164,6 +18435,16 @@ expression: rendered
         "state": {
           "$ref": "#/definitions/JobState"
         },
+        "transfer": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/TransferSummary"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "verb": {
           "description": "A short label — `\"copy\"`, `\"move\"` — for a queue listing.",
           "type": "string"
@@ -18245,6 +18526,9 @@ expression: rendered
                 "destination": {
                   "type": "string"
                 },
+                "options": {
+                  "$ref": "#/definitions/TransferOptions"
+                },
                 "sources": {
                   "type": "array",
                   "items": {
@@ -18272,6 +18556,9 @@ expression: rendered
                 "destination": {
                   "type": "string"
                 },
+                "options": {
+                  "$ref": "#/definitions/TransferOptions"
+                },
                 "sources": {
                   "type": "array",
                   "items": {
@@ -18297,6 +18584,9 @@ expression: rendered
                 "target"
               ],
               "properties": {
+                "options": {
+                  "$ref": "#/definitions/TransferOptions"
+                },
                 "source": {
                   "type": "string"
                 },
@@ -18322,6 +18612,9 @@ expression: rendered
                 "target"
               ],
               "properties": {
+                "options": {
+                  "$ref": "#/definitions/TransferOptions"
+                },
                 "source": {
                   "type": "string"
                 },
@@ -19622,12 +19915,37 @@ expression: rendered
             }
           ]
         },
+        "effective_speed_limit": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
         "file_outcomes": {
           "$ref": "#/definitions/FileOutcomes"
         },
         "generation": {
           "description": "The same authoritative counter [`JobInfo::generation`] reports for this job, sourced from `helm_ops::Observation::generation` — the identical field `JobSummary::generation` (which `JobInfo::generation` mirrors) is read from, at the same moment. A caller reading both a queue row and this snapshot for the same job compares the two generations to know whether they describe the same state, and discards a reply whose generation is older than one it already holds instead of mixing an out-of-order snapshot into a newer view (task 3.2, `workspace-operations-redesign`).",
           "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "global_speed_limit": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "job_speed_limit": {
+          "description": "Configured and effective transfer budgets, in bytes per second.",
+          "type": [
+            "integer",
+            "null"
+          ],
           "format": "uint64",
           "minimum": 0.0
         },
@@ -19643,6 +19961,16 @@ expression: rendered
         "total": {
           "$ref": "#/definitions/WorkTotal"
         },
+        "transfer": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/TransferCounts"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "unit": {
           "$ref": "#/definitions/WorkUnit"
         },
@@ -19655,6 +19983,12 @@ expression: rendered
             {
               "type": "null"
             }
+          ]
+        },
+        "waiting_for_speed_limit": {
+          "type": [
+            "boolean",
+            "null"
           ]
         }
       }
@@ -21523,6 +21857,31 @@ expression: rendered
           "enum": [
             "FolderPickerBindings"
           ]
+        },
+        {
+          "description": "Interpret a transfer filter without reading the filesystem.",
+          "type": "object",
+          "required": [
+            "ParseTransferFilter"
+          ],
+          "properties": {
+            "ParseTransferFilter": {
+              "type": "object",
+              "required": [
+                "text"
+              ],
+              "properties": {
+                "match_case": {
+                  "default": false,
+                  "type": "boolean"
+                },
+                "text": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
         },
         {
           "description": "Replaces the workspace's one retained transfer capture. No provider I/O.",
@@ -23611,6 +23970,18 @@ expression: rendered
           "properties": {
             "TransferDraft": {
               "$ref": "#/definitions/TransferDraft"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "TransferFilter"
+          ],
+          "properties": {
+            "TransferFilter": {
+              "$ref": "#/definitions/TransferFilter"
             }
           },
           "additionalProperties": false
@@ -26663,6 +27034,16 @@ expression: rendered
         "tools": {
           "$ref": "#/definitions/ToolsSettingsSnapshot"
         },
+        "transfer": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/TransferSettingsSnapshot"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "ui": {
           "$ref": "#/definitions/UiSettingsSnapshot"
         },
@@ -27961,6 +28342,40 @@ expression: rendered
         }
       }
     },
+    "TransferCounts": {
+      "description": "Copy and move outcomes available while running and after settlement.",
+      "type": "object",
+      "properties": {
+        "filter_counts": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FilterCounts"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source_folders_kept": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "verified_files": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "verify_failed_files": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
     "TransferDraft": {
       "type": "object",
       "required": [
@@ -28006,6 +28421,48 @@ expression: rendered
         }
       }
     },
+    "TransferFilter": {
+      "description": "Three bounded lists of basename patterns.",
+      "type": "object",
+      "properties": {
+        "exclude_files": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 64
+        },
+        "exclude_folders": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 64
+        },
+        "include": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 64
+        },
+        "match_case": {
+          "default": false,
+          "type": "boolean"
+        }
+      }
+    },
+    "TransferFilterProblem": {
+      "description": "Why the single-line transfer filter could not be parsed.",
+      "type": "string",
+      "enum": [
+        "extra_separator",
+        "unclosed_quote"
+      ]
+    },
     "TransferInterpretation": {
       "type": "string",
       "enum": [
@@ -28020,6 +28477,38 @@ expression: rendered
         "Copy",
         "Move"
       ]
+    },
+    "TransferOptions": {
+      "description": "Optional overrides for a copy or move.",
+      "type": "object",
+      "properties": {
+        "filter": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/TransferFilter"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "speed_limit": {
+          "description": "Bytes per second. None means no per-job limit.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "verify": {
+          "description": "None uses the saved default. Some(false) explicitly disables verification.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      }
     },
     "TransferRefusal": {
       "oneOf": [
@@ -28048,6 +28537,45 @@ expression: rendered
           ]
         }
       ]
+    },
+    "TransferSettingsSnapshot": {
+      "description": "Saved copy and move defaults.",
+      "type": "object",
+      "properties": {
+        "speed_limit": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "verify": {
+          "default": false,
+          "type": "boolean"
+        }
+      }
+    },
+    "TransferSettingsUpdate": {
+      "description": "A partial update to the transfer defaults.",
+      "type": "object",
+      "properties": {
+        "speed_limit": {
+          "description": "Omit to keep the current value, send null to turn the limit off.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "verify": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      }
     },
     "TransferSourceOrigin": {
       "oneOf": [
@@ -28086,6 +28614,54 @@ expression: rendered
           "additionalProperties": false
         }
       ]
+    },
+    "TransferSummary": {
+      "description": "Bounded transfer facts for queue entries.",
+      "type": "object",
+      "properties": {
+        "filter": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/TransferFilter"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "filter_counts": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FilterCounts"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "filter_matched_nothing": {
+          "default": false,
+          "type": "boolean"
+        },
+        "source_folders_kept": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "verified_files": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "verify_failed_files": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
     },
     "TransferValidation": {
       "type": "object",
@@ -28744,6 +29320,26 @@ expression: rendered
           "description": "Total direct subfolders discovered in this folder.",
           "type": "integer",
           "format": "uint32",
+          "minimum": 0.0
+        }
+      }
+    },
+    "VerificationProgress": {
+      "description": "Bytes read back from the staged destination during verification.",
+      "type": "object",
+      "required": [
+        "bytes_read",
+        "total_bytes"
+      ],
+      "properties": {
+        "bytes_read": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "total_bytes": {
+          "type": "integer",
+          "format": "uint64",
           "minimum": 0.0
         }
       }

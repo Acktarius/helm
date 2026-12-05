@@ -650,6 +650,7 @@ fn handle_command_core(
         // submitted a copy and got `Ok` back would have every reason to
         // believe files were moving.
         Command::ImportFiles {
+            options,
             destination,
             sources,
             intent,
@@ -666,7 +667,9 @@ fn handle_command_core(
             // request is still ours and recorded below with the id the engine
             // answered — the same two-step, for the same reason.
             let pastes_cut_offer = workspace.request_pastes_cut_offer(&request);
-            let spec = helm_ops::JobSpec::new(request, conflict).with_error_policy(error);
+            let spec = helm_ops::JobSpec::new(request, conflict)
+                .with_error_policy(error)
+                .with_transfer_options(to_ops_transfer_options(&options));
             let id = engine(workspace)?
                 .clone()
                 .submit_deferred(spec)
@@ -686,24 +689,43 @@ fn handle_command_core(
             // never defaulted — `ConflictPolicy` deliberately has no
             // `Default`, because `ARCHITECTURE.md` §5.4's "a job never
             // silently overwrites" is exactly what a default erodes (8.8).
+            let options = match &submission {
+                JobSubmission::Copy { options, .. }
+                | JobSubmission::Move { options, .. }
+                | JobSubmission::CopyTo { options, .. }
+                | JobSubmission::MoveTo { options, .. } => to_ops_transfer_options(options),
+                _ => helm_ops::TransferOptions::default(),
+            };
             let request = to_job_request(submission)?;
             // Same capture seam as `Command::ImportFiles` above.
             let capture = workspace.plan_operation_capture(&request);
-            let spec = helm_ops::JobSpec::new(request, conflict).with_error_policy(error);
+            let spec = helm_ops::JobSpec::new(request, conflict)
+                .with_error_policy(error)
+                .with_transfer_options(options);
             let id = engine(workspace)?.clone().submit(spec).map_err(from_ops)?;
             workspace.record_operation_capture(id, capture);
             Ok(Some(QueryResult::JobQueued(id)))
+        }
+        Command::SetJobSpeedLimit { job, limit } => {
+            engine(workspace)?
+                .set_job_speed_limit(job, limit)
+                .map_err(from_ops)?;
+            Ok(None)
         }
         Command::PauseJob { job } => {
             engine(workspace)?.pause(job).map_err(from_ops)?;
             Ok(None)
         }
         Command::ConfirmTransfer {
+            options,
             alias_expectation,
             capture,
             destination,
             interpretation,
         } => {
+            if options != helm_api::TransferOptions::default() {
+                return Err(CoreError::TransferOptionsUnavailable);
+            }
             let outcome = workspace
                 .prepare_transfer_confirmation(capture, destination, alias_expectation)?
                 .perform();
@@ -823,6 +845,9 @@ fn handle_command_core(
             suggestion_exclusions,
             project_places,
         } => {
+            if dock.transfer.is_some() {
+                return Err(CoreError::TransferOptionsUnavailable);
+            }
             let report = workspace.update_settings(
                 quick_search,
                 theme,
@@ -1056,10 +1081,45 @@ fn engine(workspace: &Workspace) -> Result<&std::sync::Arc<helm_ops::Engine>> {
 /// [`to_core_sort_key`]. Two copies of this would be two answers to "what does
 /// a failed copy look like on the wire", differing by which door it came in.
 pub(crate) fn from_ops(err: helm_ops::OpsError) -> CoreError {
-    match err {
-        helm_ops::OpsError::Vfs(inner) => CoreError::Vfs(inner),
-        helm_ops::OpsError::Undo(inner) => from_undo_submit(inner),
-        other => CoreError::Ops(other.to_string()),
+    use helm_api::ApiErrorKind as Kind;
+    use helm_ops::OpsError;
+
+    let (kind, target) = match &err {
+        OpsError::InvalidTransferPattern { field, index, .. } => (
+            Kind::InvalidTransferPattern {
+                field: (*field).to_owned(),
+                index: *index,
+            },
+            None,
+        ),
+        OpsError::InvalidTransferSpeedLimit { limit } => (
+            Kind::InvalidTransferSpeedLimit {
+                limit: *limit,
+                min: helm_ops::MIN_TRANSFER_SPEED_LIMIT,
+                max: helm_ops::MAX_TRANSFER_SPEED_LIMIT,
+            },
+            None,
+        ),
+        OpsError::TerminalTransferSpeedLimit { job } => {
+            (Kind::TerminalTransferSpeedLimit { job: *job }, None)
+        }
+        OpsError::NotTransferJob { job } => (Kind::NotTransferJob { job: *job }, None),
+        OpsError::SpeedLimitJobNotFound { job } => return CoreError::UnknownJob(*job),
+        OpsError::VerifyUnavailable { destination } => {
+            (Kind::VerifyUnavailable, Some(destination.to_string()))
+        }
+        _ => {
+            return match err {
+                OpsError::Vfs(inner) => CoreError::Vfs(inner),
+                OpsError::Undo(inner) => from_undo_submit(inner),
+                other => CoreError::Ops(other.to_string()),
+            }
+        }
+    };
+    CoreError::Transfer {
+        kind: Box::new(kind),
+        target,
+        reason: err.to_string(),
     }
 }
 
@@ -1261,6 +1321,7 @@ fn handle_query_core(
                 .release_dropped_favorite(token);
             Ok(QueryResult::DroppedFavoriteReleased { token })
         }
+        Query::ParseTransferFilter { .. } => Err(CoreError::TransferOptionsUnavailable),
         Query::PrepareTransfer { operation } => workspace
             .ok_or(CoreError::NoWorkspace)?
             .prepare_transfer(operation)
@@ -2382,6 +2443,7 @@ impl crate::Settings {
 /// types the snapshot side carries.
 fn to_api_settings_snapshot(settings: &crate::Settings) -> helm_api::SettingsSnapshot {
     helm_api::SettingsSnapshot {
+        transfer: None,
         favorites: helm_api::FavoritesSettingsSnapshot {
             record_health: settings.favorites.record_health,
         },
@@ -3768,6 +3830,7 @@ fn to_job_request(submission: JobSubmission) -> Result<helm_ops::JobRequest> {
         JobSubmission::Copy {
             sources,
             destination,
+            ..
         } => helm_ops::JobRequest::Copy {
             sources: to_vpaths(&sources)?,
             destination: VPath::parse(destination.as_str())?,
@@ -3775,6 +3838,7 @@ fn to_job_request(submission: JobSubmission) -> Result<helm_ops::JobRequest> {
         JobSubmission::Move {
             sources,
             destination,
+            ..
         } => helm_ops::JobRequest::Move {
             sources: to_vpaths(&sources)?,
             destination: VPath::parse(destination.as_str())?,
@@ -3783,11 +3847,11 @@ fn to_job_request(submission: JobSubmission) -> Result<helm_ops::JobRequest> {
             targets: to_vpaths(&targets)?,
             recursive,
         },
-        JobSubmission::CopyTo { source, target } => helm_ops::JobRequest::CopyTo {
+        JobSubmission::CopyTo { source, target, .. } => helm_ops::JobRequest::CopyTo {
             source: VPath::parse(source.as_str())?,
             target: VPath::parse(target.as_str())?,
         },
-        JobSubmission::MoveTo { source, target } => helm_ops::JobRequest::MoveTo {
+        JobSubmission::MoveTo { source, target, .. } => helm_ops::JobRequest::MoveTo {
             source: VPath::parse(source.as_str())?,
             target: VPath::parse(target.as_str())?,
         },
@@ -3805,6 +3869,30 @@ fn to_job_request(submission: JobSubmission) -> Result<helm_ops::JobRequest> {
             path: VPath::parse(path.as_str())?,
         },
     })
+}
+
+fn to_ops_transfer_options(options: &helm_api::TransferOptions) -> helm_ops::TransferOptions {
+    helm_ops::TransferOptions {
+        filter: options
+            .filter
+            .as_ref()
+            .map(|filter| helm_ops::TransferFilter {
+                include: filter.include.clone(),
+                exclude_files: filter.exclude_files.clone(),
+                exclude_folders: filter.exclude_folders.clone(),
+                match_case: filter.match_case,
+            }),
+        verify: options.verify.unwrap_or_default(),
+        speed_limit: options.speed_limit,
+    }
+}
+
+fn to_api_filter_counts(counts: helm_ops::FilterCounts) -> helm_api::FilterCounts {
+    helm_api::FilterCounts {
+        files_excluded: counts.files_excluded,
+        folders_pruned: counts.folders_pruned,
+        folders_not_created: counts.folders_not_created,
+    }
 }
 
 /// Parse every path in a submission's list, failing on the first bad one.
@@ -3825,6 +3913,23 @@ fn to_vpaths(paths: &[VPathRepr]) -> Result<Vec<VPath>> {
 /// Unix epoch — see [`to_api_finish_time`].
 fn to_api_job_info(summary: &helm_ops::JobSummary) -> JobInfo {
     JobInfo {
+        transfer: matches!(summary.verb, "copy" | "move").then(|| helm_api::TransferSummary {
+            filter: summary.transfer_options.filter.as_ref().map(|filter| {
+                helm_api::TransferFilter {
+                    include: filter.include.clone(),
+                    exclude_files: filter.exclude_files.clone(),
+                    exclude_folders: filter.exclude_folders.clone(),
+                    match_case: filter.match_case,
+                }
+            }),
+            filter_matched_nothing: summary.filter_matched_nothing,
+            progress: helm_api::TransferCounts {
+                filter_counts: summary.filter_counts.map(to_api_filter_counts),
+                source_folders_kept: summary.source_folders_kept,
+                verified_files: summary.verified_files,
+                verify_failed_files: summary.verify_failed_files,
+            },
+        }),
         id: summary.id,
         verb: summary.verb.to_owned(),
         state: summary.state,
@@ -3837,6 +3942,10 @@ fn to_api_job_info(summary: &helm_ops::JobSummary) -> JobInfo {
             .parked_failure
             .as_ref()
             .map(|failure| helm_api::JobFailure {
+                kind: failure
+                    .verification_error()
+                    .as_ref()
+                    .and_then(to_api_item_failure_kind),
                 source: failure.source.clone().map(VPathRepr::from),
                 target: VPathRepr::from(failure.target.clone()),
                 reason: failure.reason.clone(),
@@ -3939,14 +4048,24 @@ fn to_api_job_error_window(window: &helm_ops::FailureWindow) -> JobErrorWindow {
 
 /// One recorded failure, on the wire.
 ///
-/// The engine's [`helm_vfs::VfsError`] becomes its rendered message: a
-/// frontend showing a failed item shows text, and the typed variant is not
-/// something `helm-api` carries (its error type is `ApiError`, which describes
-/// a refused *call*, not an item inside a job that continued past it).
+/// Every failure has display text. Verification failures also have a typed kind.
 fn to_api_job_error(failure: &helm_ops::ItemFailure) -> JobError {
     JobError {
+        kind: to_api_item_failure_kind(&failure.error),
         path: VPathRepr::from(failure.path.as_str()),
         reason: failure.error.to_string(),
+    }
+}
+
+fn to_api_item_failure_kind(error: &helm_vfs::VfsError) -> Option<helm_api::ItemFailureKind> {
+    match error {
+        helm_vfs::VfsError::VerifyMismatch { .. } => {
+            Some(helm_api::ItemFailureKind::VerifyMismatch)
+        }
+        helm_vfs::VfsError::VerifyUnreadable { .. } => {
+            Some(helm_api::ItemFailureKind::VerifyUnreadable)
+        }
+        _ => None,
     }
 }
 
@@ -4067,9 +4186,19 @@ fn to_api_work_total(total: helm_ops::WorkTotal) -> ApiWorkTotal {
 
 fn to_api_current_item(item: &helm_ops::CurrentItem) -> ApiCurrentItem {
     ApiCurrentItem {
+        verification: item.verification.map(to_api_verification_progress),
         path: VPathRepr::from(item.path.as_str()),
         total: to_api_work_total(item.total),
         transferred: to_api_work_total(item.transferred),
+    }
+}
+
+fn to_api_verification_progress(
+    progress: helm_ops::VerificationProgress,
+) -> helm_api::VerificationProgress {
+    helm_api::VerificationProgress {
+        bytes_read: progress.bytes_read,
+        total_bytes: progress.total_bytes,
     }
 }
 
@@ -4111,6 +4240,20 @@ fn to_api_timing(timing: helm_ops::Timing) -> ApiTiming {
 /// [`ApiObservation`] — the bounded answer to `Query::TransferDetail`.
 fn to_api_observation(observation: &helm_ops::Observation) -> ApiObservation {
     ApiObservation {
+        transfer: observation
+            .is_copy_or_move
+            .then(|| helm_api::TransferCounts {
+                filter_counts: observation.filter_counts.map(to_api_filter_counts),
+                source_folders_kept: observation.source_folders_kept,
+                verified_files: observation.verified_files,
+                verify_failed_files: observation.verify_failed_files,
+            }),
+        job_speed_limit: observation.job_speed_limit,
+        global_speed_limit: observation.global_speed_limit,
+        effective_speed_limit: observation.effective_speed_limit,
+        waiting_for_speed_limit: observation
+            .is_copy_or_move
+            .then_some(observation.waiting_for_speed_limit),
         route: to_api_route_summary(&observation.route),
         phase: to_api_phase(observation.phase),
         unit: to_api_work_unit(observation.unit),
@@ -4146,13 +4289,11 @@ fn to_api_provider_recovery_ref(
 
 fn to_api_file_outcome_result(result: helm_ops::FileOutcomeResult) -> ApiFileOutcomeResult {
     match result {
-        helm_ops::FileOutcomeResult::Succeeded | helm_ops::FileOutcomeResult::Verified => {
-            ApiFileOutcomeResult::Succeeded
-        }
+        helm_ops::FileOutcomeResult::Succeeded => ApiFileOutcomeResult::Succeeded,
+        helm_ops::FileOutcomeResult::Verified => ApiFileOutcomeResult::Verified,
         helm_ops::FileOutcomeResult::Skipped => ApiFileOutcomeResult::Skipped,
-        helm_ops::FileOutcomeResult::Failed | helm_ops::FileOutcomeResult::VerifyFailed => {
-            ApiFileOutcomeResult::Failed
-        }
+        helm_ops::FileOutcomeResult::Failed => ApiFileOutcomeResult::Failed,
+        helm_ops::FileOutcomeResult::VerifyFailed => ApiFileOutcomeResult::VerifyFailed,
     }
 }
 
@@ -4173,9 +4314,9 @@ fn to_api_file_outcome_row(row: &helm_ops::FileOutcomeRow) -> ApiFileOutcomeRow 
             transferred: to_api_work_total(*transferred),
             total: to_api_work_total(*total),
         },
-        helm_ops::FileOutcomeRow::Verifying { path, readback } => ApiFileOutcomeRow::Pending {
+        helm_ops::FileOutcomeRow::Verifying { path, readback } => ApiFileOutcomeRow::Verifying {
             path: VPathRepr::from(path.as_str()),
-            total: ApiWorkTotal::Known(readback.total_bytes),
+            readback: to_api_verification_progress(*readback),
         },
         helm_ops::FileOutcomeRow::Expired => ApiFileOutcomeRow::Expired,
     }
@@ -8190,6 +8331,7 @@ mod dispatch_tests {
         confirm_trash: bool,
     ) -> helm_api::SettingsSnapshot {
         helm_api::SettingsSnapshot {
+            transfer: None,
             favorites: helm_api::FavoritesSettingsSnapshot::default(),
             ui: helm_api::UiSettingsSnapshot {
                 folder_tree: helm_api::FolderTreeLayout::Off,

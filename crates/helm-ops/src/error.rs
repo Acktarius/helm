@@ -57,6 +57,12 @@ pub enum OpsError {
     #[error("cannot change the speed limit of finished job {job}")]
     TerminalTransferSpeedLimit { job: helm_api::JobId },
 
+    #[error("no such job: {job}")]
+    SpeedLimitJobNotFound { job: helm_api::JobId },
+
+    #[error("{job} is not a copy or move")]
+    NotTransferJob { job: helm_api::JobId },
+
     #[error("verify_unavailable: {} does not support staged read-back", destination.display())]
     VerifyUnavailable { destination: helm_vfs::VPath },
 

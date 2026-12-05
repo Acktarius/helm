@@ -379,6 +379,7 @@ mod tests {
             panic!("workspace")
         };
         let command = helm_api::Command::ImportFiles {
+            options: Default::default(),
             destination: helm_api::FileDestination {
                 pane: helm_api::PaneSide::Left,
                 tab: workspace.left.active_tab,

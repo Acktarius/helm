@@ -309,6 +309,7 @@ impl Panes {
             &mut self.ws,
             &self.registry,
             helm_api::Command::ImportFiles {
+                options: Default::default(),
                 destination: helm_api::FileDestination {
                     pane: PaneSide::Right,
                     tab: self.right_tab,

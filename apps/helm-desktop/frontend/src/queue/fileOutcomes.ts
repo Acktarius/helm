@@ -29,6 +29,7 @@ function basename(path: string): string {
 function rowPath(row: FileOutcomeRow): string | undefined {
   if (row === "Expired") return undefined;
   if ("Pending" in row) return row.Pending.path;
+  if ("verifying" in row) return row.verifying.path;
   return row.Settled.path;
 }
 
@@ -39,13 +40,16 @@ export function fileOutcomeName(row: FileOutcomeRow): string {
 
 /** What a row is, decided once. Every per-row presentation below — the
  * state text, the glyph and the colour role — reads this instead of
- * re-deriving the same six cases, so a label and its icon cannot drift
+ * re-deriving the same cases, so a label and its icon cannot drift
  * apart. `transferring` is the one case that needs anything beyond the row:
  * a pending row is the file moving right now only when its own path matches
  * `Observation.current_item` (never another row's). */
 type FileOutcomeKind =
   | "expired"
   | "transferring"
+  | "verifying"
+  | "verified"
+  | "verify_failed"
   | "waiting"
   | "succeeded"
   | "skipped"
@@ -56,7 +60,11 @@ function fileOutcomeKind(row: FileOutcomeRow, opts: { currentPath?: string }): F
   if ("Pending" in row) {
     return opts.currentPath === row.Pending.path ? "transferring" : "waiting";
   }
+  if ("verifying" in row) return "verifying";
   switch (row.Settled.result) {
+    case "verified":
+    case "verify_failed":
+      return row.Settled.result;
     case "Succeeded":
       return "succeeded";
     case "Skipped":
@@ -80,6 +88,12 @@ export function fileOutcomeState(
 ): string {
   const kind = fileOutcomeKind(row, opts);
   switch (kind) {
+    case "verifying":
+      return "Verifying";
+    case "verified":
+      return "Verified";
+    case "verify_failed":
+      return "Verification failed";
     case "expired":
       return "Expired";
     case "waiting":
@@ -102,6 +116,9 @@ export type FileOutcomeIconTone = "default" | "muted" | "danger" | "active";
 const KIND_ICONS: Record<FileOutcomeKind, PhosphorIconName> = {
   expired: "close",
   transferring: "arrowClockwise",
+  verifying: "arrowClockwise",
+  verified: "checkCircle",
+  verify_failed: "warning",
   waiting: "pause",
   succeeded: "checkCircle",
   skipped: "info",
@@ -111,6 +128,9 @@ const KIND_ICONS: Record<FileOutcomeKind, PhosphorIconName> = {
 const KIND_TONES: Record<FileOutcomeKind, FileOutcomeIconTone> = {
   expired: "muted",
   transferring: "active",
+  verifying: "active",
+  verified: "default",
+  verify_failed: "danger",
   waiting: "muted",
   succeeded: "default",
   skipped: "muted",
@@ -151,6 +171,10 @@ export function fileOutcomeTransferred(row: FileOutcomeRow, current?: CurrentIte
     const isCurrent = current !== undefined && current.path === row.Pending.path;
     const transferred = isCurrent ? knownBytes(current.transferred) : 0;
     return bytesText(transferred, knownBytes(row.Pending.total));
+  }
+  if ("verifying" in row) {
+    const { bytes_read, total_bytes } = row.verifying.readback;
+    return bytesText(bytes_read, total_bytes);
   }
   return bytesText(knownBytes(row.Settled.transferred), knownBytes(row.Settled.total));
 }

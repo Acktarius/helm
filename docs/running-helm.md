@@ -3492,6 +3492,14 @@ only if that is the displayed interpretation. `TransferConfirmation.job` is
 the request with no job. The capture/validation/confirmation fields and path
 grammar are documented in [core-guide.md](core-guide.md#captured-copy-and-move-requests).
 
+**Transfer wire compatibility (API v2).** `Copy`, `Move`, `CopyTo`, `MoveTo`,
+`ConfirmTransfer` and `ImportFiles` accept optional transfer options. Omission
+preserves legacy request decoding. The saved verification setting supplies
+the default when no choice is sent. Settings, job summaries and transfer
+details also gained optional fields. Strict out-of-tree clients must update
+their decoders to handle the new command, query, result, refusal and file
+verification variants.
+
 ```bash
 mkdir -p /tmp/helm-fileops-demo/inbox /tmp/helm-fileops-demo/outbox
 printf 'aaa' > /tmp/helm-fileops-demo/inbox/alpha.txt

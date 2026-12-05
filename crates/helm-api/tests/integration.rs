@@ -34,6 +34,7 @@ mod selection_summary;
 mod smb_connection_info_contract;
 mod smb_mount_assistance_contract;
 mod transfer_contract;
+mod transfer_options_wire;
 mod undo_contract;
 mod viewer_search_contract;
 

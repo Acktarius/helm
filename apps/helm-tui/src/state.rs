@@ -355,12 +355,16 @@ impl ShellState {
             }
         }
         if let helm_api::Command::ConfirmTransfer {
+            options,
             alias_expectation,
             capture,
             destination,
             interpretation,
         } = command
         {
+            if options != helm_api::TransferOptions::default() {
+                return Err(helm_core::CoreError::TransferOptionsUnavailable.into());
+            }
             let prepared = self.with_pick_paths(
                 capture,
                 &[(

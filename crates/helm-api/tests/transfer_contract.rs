@@ -77,6 +77,7 @@ fn transfer_commands_results_and_question_facts_roundtrip_without_internal_autho
     );
     let _: Value = schema;
     let facts = helm_api::JobFailure {
+        kind: None,
         source: Some("/src/a".into()),
         target: "/out/a".into(),
         reason: "source read refused".into(),

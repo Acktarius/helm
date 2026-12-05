@@ -193,12 +193,16 @@ pub(crate) fn dispatch(state: &ShellState, command: Command) -> BridgeResult<Opt
         );
     }
     if let Command::ConfirmTransfer {
+        options,
         alias_expectation,
         capture,
         destination,
         interpretation,
     } = &command
     {
+        if options != &helm_api::TransferOptions::default() {
+            return Err(helm_core::CoreError::TransferOptionsUnavailable.into());
+        }
         let prepared = with_pick_paths(
             state,
             *capture,
@@ -568,12 +572,16 @@ pub(crate) async fn dispatch_async(
     command: Command,
 ) -> BridgeResult<Option<QueryResult>> {
     if let Command::ConfirmTransfer {
+        options,
         alias_expectation,
         capture,
         destination,
         interpretation,
     } = command
     {
+        if options != helm_api::TransferOptions::default() {
+            return Err(helm_core::CoreError::TransferOptionsUnavailable.into());
+        }
         let prepared = with_pick_paths(
             state,
             capture,

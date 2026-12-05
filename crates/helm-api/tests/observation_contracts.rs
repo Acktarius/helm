@@ -146,6 +146,11 @@ fn file_outcomes_split_known_true_and_false_round_trip_and_stay_distinct() {
 #[test]
 fn observation_with_absent_current_item_round_trips_as_explicit_null() {
     let observation = Observation {
+        transfer: None,
+        job_speed_limit: None,
+        global_speed_limit: None,
+        effective_speed_limit: None,
+        waiting_for_speed_limit: None,
         route: RouteSummary::Remove {
             targets: SourceSummary {
                 count: 2,
@@ -191,6 +196,11 @@ fn observation_with_absent_current_item_round_trips_as_explicit_null() {
 fn observation_generation_is_wire_visible_and_distinguishes_two_snapshots() {
     fn observation_with_generation(generation: u64) -> Observation {
         Observation {
+            transfer: None,
+            job_speed_limit: None,
+            global_speed_limit: None,
+            effective_speed_limit: None,
+            waiting_for_speed_limit: None,
             route: RouteSummary::Remove {
                 targets: SourceSummary {
                     count: 1,
@@ -242,6 +252,7 @@ fn current_item_with_unknown_transferred_round_trips() {
     // A cheap action (rename/trash/delete/mkdir/create-file) has no byte
     // stream — `transferred` is `Unknown`, never a fabricated zero.
     let item = CurrentItem {
+        verification: None,
         path: "/src/big.iso".into(),
         total: WorkTotal::Known(0),
         transferred: WorkTotal::Unknown,

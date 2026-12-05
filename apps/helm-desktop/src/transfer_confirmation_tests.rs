@@ -121,6 +121,7 @@ fn blocked_provider(asynchronous: bool) {
     let validation_state = state.clone();
     let validation = std::thread::spawn(move || {
         let command = Command::ConfirmTransfer {
+            options: Default::default(),
             alias_expectation: None,
             capture,
             destination: "/blocked".into(),

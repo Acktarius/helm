@@ -21491,6 +21491,7 @@ theme = \"dark\"
                 reg,
                 Command::SubmitJob {
                     submission: JobSubmission::Copy {
+                        options: Default::default(),
                         sources: vec![VPathRepr::from(source)],
                         destination: VPathRepr::from(destination),
                     },
@@ -25804,6 +25805,7 @@ theme = \"dark\"
             .shell
             .dispatch_command(Command::SubmitJob {
                 submission: JobSubmission::Copy {
+                    options: Default::default(),
                     sources: vec![VPathRepr::from(source.display())],
                     destination: VPathRepr::from("/dst"),
                 },
@@ -26040,6 +26042,7 @@ theme = \"dark\"
                 .shell
                 .dispatch_command(Command::SubmitJob {
                     submission: JobSubmission::Copy {
+                        options: Default::default(),
                         sources: names.iter().map(|name| VPathRepr::from(*name)).collect(),
                         destination: VPathRepr::from("/dst"),
                     },
@@ -27495,6 +27498,7 @@ theme = \"dark\"
                 .shell
                 .dispatch_command(Command::SubmitJob {
                     submission: JobSubmission::Copy {
+                        options: Default::default(),
                         sources: names
                             .iter()
                             .map(|name| path(&root.path().join(name)))
@@ -27767,6 +27771,7 @@ theme = \"dark\"
                 .shell
                 .dispatch_command(Command::SubmitJob {
                     submission: JobSubmission::Copy {
+                        options: Default::default(),
                         sources: names
                             .iter()
                             .map(|name| path(&root.path().join(name)))
@@ -27999,6 +28004,7 @@ theme = \"dark\"
         let fixture = fixture();
         let mut app = open_app(fixture.path());
         let failed = JobInfo {
+            transfer: None,
             id: JobId::new(76),
             verb: "copy".to_string(),
             state: JobState::Failed,
@@ -28016,6 +28022,7 @@ theme = \"dark\"
             finish_time: None,
         };
         let running = JobInfo {
+            transfer: None,
             id: JobId::new(77),
             state: JobState::Running,
             failure_count: 0,
@@ -28078,6 +28085,7 @@ theme = \"dark\"
         let fixture = fixture();
         let mut app = open_app(fixture.path());
         let job = JobInfo {
+            transfer: None,
             id: JobId::new(77),
             verb: "copy".to_string(),
             state: JobState::Running,
@@ -28133,6 +28141,7 @@ theme = \"dark\"
         let fixture = fixture();
         let mut app = open_app(fixture.path());
         let first = JobInfo {
+            transfer: None,
             id: JobId::new(91),
             verb: "copy".to_string(),
             state: JobState::Running,
@@ -28150,6 +28159,7 @@ theme = \"dark\"
             finish_time: None,
         };
         let second = JobInfo {
+            transfer: None,
             id: JobId::new(92),
             ..first.clone()
         };
@@ -28199,6 +28209,7 @@ theme = \"dark\"
         let fixture = fixture();
         let mut app = open_app(fixture.path());
         let replacement = JobInfo {
+            transfer: None,
             id: JobId::new(102),
             verb: "copy".to_string(),
             state: JobState::Completed,
@@ -30516,6 +30527,7 @@ theme = \"dark\"
                     reg,
                     Command::SubmitJob {
                         submission: helm_api::JobSubmission::Copy {
+                            options: Default::default(),
                             sources: names.iter().map(|n| path(&root.path().join(n))).collect(),
                             destination: path(&destination),
                         },
@@ -30647,6 +30659,7 @@ theme = \"dark\"
                     reg,
                     Command::SubmitJob {
                         submission: JobSubmission::Copy {
+                            options: Default::default(),
                             sources: names
                                 .iter()
                                 .map(|name| path(&root.path().join(name)))
@@ -30795,6 +30808,7 @@ theme = \"dark\"
                     reg,
                     Command::SubmitJob {
                         submission: JobSubmission::Copy {
+                            options: Default::default(),
                             sources: vec![VPathRepr::from(vpath_str(source))],
                             destination: VPathRepr::from(vpath_str(destination_dir)),
                         },
@@ -30908,6 +30922,7 @@ theme = \"dark\"
                     reg,
                     Command::SubmitJob {
                         submission: JobSubmission::Copy {
+                            options: Default::default(),
                             sources: vec![VPathRepr::from(vpath_str(source))],
                             destination: VPathRepr::from(vpath_str(destination_dir)),
                         },
@@ -31014,6 +31029,7 @@ theme = \"dark\"
                     reg,
                     Command::SubmitJob {
                         submission: JobSubmission::Copy {
+                            options: Default::default(),
                             sources: vec![VPathRepr::from(vpath_str(source))],
                             destination: VPathRepr::from(vpath_str(destination_dir)),
                         },
@@ -31284,6 +31300,7 @@ theme = \"dark\"
         let fixture = fixture();
         let mut app = open_app(fixture.path());
         let first = JobInfo {
+            transfer: None,
             id: JobId::new(91),
             verb: "copy".into(),
             state: JobState::Running,
@@ -31299,6 +31316,7 @@ theme = \"dark\"
             finish_time: None,
         };
         let second = JobInfo {
+            transfer: None,
             id: JobId::new(92),
             ..first.clone()
         };

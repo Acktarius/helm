@@ -105,6 +105,9 @@ pub(super) fn merge(settings: &mut Settings, command: Command) -> Result<()> {
     if let Some(fn_bar_hidden) = fn_bar_hidden {
         settings.ui.fn_bar_hidden = fn_bar_hidden;
     }
+    if dock.transfer.is_some() {
+        return Err(CoreError::TransferOptionsUnavailable);
+    }
     if let Some(visible) = dock.cmdline.command_dock {
         settings.ui.command_dock = visible;
     }

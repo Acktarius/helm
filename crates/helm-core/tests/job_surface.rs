@@ -129,6 +129,7 @@ fn three_collisions() -> Arc<FakeVfs> {
 
 fn copy_ten() -> JobSubmission {
     JobSubmission::Copy {
+        options: Default::default(),
         sources: (0..10).map(|n| rp(&format!("/src/f{n}.bin"))).collect(),
         destination: rp("/dst"),
     }
@@ -136,6 +137,7 @@ fn copy_ten() -> JobSubmission {
 
 fn copy_three() -> JobSubmission {
     JobSubmission::Copy {
+        options: Default::default(),
         sources: vec![rp("/a.txt"), rp("/b.txt"), rp("/c.txt")],
         destination: rp("/dst"),
     }
@@ -1159,6 +1161,7 @@ fn a_submission_with_an_unparseable_path_is_a_typed_error_and_queues_nothing() {
     let err = wire
         .send(Command::SubmitJob {
             submission: JobSubmission::Copy {
+                options: Default::default(),
                 sources: vec![rp("src/f0.bin")],
                 destination: rp("/dst"),
             },
@@ -1172,4 +1175,57 @@ fn a_submission_with_an_unparseable_path_is_a_typed_error_and_queues_nothing() {
         QueryResult::Jobs(jobs) => assert!(jobs.is_empty(), "a rejected submission queues nothing"),
         other => panic!("expected QueryResult::Jobs, got {other:?}"),
     }
+}
+
+#[test]
+fn transfer_wire_submission_filters_and_types_speed_limit_refusals() {
+    let vfs = ten_files();
+    let mut wire = Wire::with_engine(&vfs, Arc::clone(&vfs) as Arc<dyn VfsProvider + Send + Sync>);
+    let mut submission = copy_ten();
+    let JobSubmission::Copy {
+        options, sources, ..
+    } = &mut submission
+    else {
+        panic!("copy fixture");
+    };
+    let excluded = sources.len() as u64 - 1;
+    options.filter = Some(helm_api::TransferFilter {
+        include: vec!["f0.bin".into()],
+        ..Default::default()
+    });
+    let job = wire.submit(submission, ConflictPolicy::Fail);
+    until("filtered copy settles", || wire.state(job).is_terminal());
+    assert_eq!(names(&vfs, "/dst"), ["f0.bin"]);
+    let transfer = wire.job(job).transfer.expect("copy reports transfer facts");
+    assert_eq!(
+        transfer
+            .progress
+            .filter_counts
+            .expect("filter counts")
+            .files_excluded,
+        excluded
+    );
+
+    let terminal = wire
+        .send(Command::SetJobSpeedLimit { job, limit: None })
+        .expect_err("finished job refuses");
+    assert_eq!(
+        terminal.kind,
+        ApiErrorKind::TerminalTransferSpeedLimit { job }
+    );
+    let invalid = helm_ops::MIN_TRANSFER_SPEED_LIMIT - 1;
+    let out_of_range = wire
+        .send(Command::SetJobSpeedLimit {
+            job,
+            limit: Some(invalid),
+        })
+        .expect_err("rate below minimum refuses");
+    assert_eq!(
+        out_of_range.kind,
+        ApiErrorKind::InvalidTransferSpeedLimit {
+            limit: invalid,
+            min: helm_ops::MIN_TRANSFER_SPEED_LIMIT,
+            max: helm_ops::MAX_TRANSFER_SPEED_LIMIT,
+        }
+    );
 }

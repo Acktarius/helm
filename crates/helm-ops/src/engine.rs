@@ -213,6 +213,13 @@ pub(crate) struct ParkedVerifyFailure {
 }
 
 impl PendingFailure {
+    /// Verification classification for an observed failure.
+    pub fn verification_error(&self) -> Option<VfsError> {
+        self.verify_error
+            .as_ref()
+            .map(|error| error.kind.clone().into_error())
+    }
+
     fn bounded(&self) -> Self {
         // Display limits never change the durable evidence or action paths.
         let display_reason = |reason: &str| reason.chars().take(1024).collect::<String>();
@@ -225,7 +232,10 @@ impl PendingFailure {
             source: self.source.clone(),
             target: self.target.clone(),
             reason: display_reason(&self.reason),
-            verify_error: None,
+            verify_error: self.verify_error.as_ref().map(|error| ParkedVerifyFailure {
+                kind: error.kind.clone(),
+                retry_target: None,
+            }),
             scan_coverage: self
                 .scan_coverage
                 .iter()
@@ -848,6 +858,7 @@ pub struct Timing {
 /// at. See `Engine::observation`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Observation {
+    pub is_copy_or_move: bool,
     pub route: RouteSummary,
     pub phase: Phase,
     pub unit: WorkUnit,
@@ -4098,14 +4109,12 @@ impl Engine {
             let mut jobs = lock(&self.shared.jobs);
             let record = jobs
                 .get_mut(&job.get())
-                .ok_or_else(|| Self::unknown_job(job))?;
+                .ok_or(OpsError::SpeedLimitJobNotFound { job })?;
             if record.state.is_terminal() {
                 return Err(OpsError::TerminalTransferSpeedLimit { job });
             }
             if record.spec.request.transfer_destination().is_none() {
-                return Err(OpsError::InvalidRequest {
-                    message: format!("{job} is not a copy or move"),
-                });
+                return Err(OpsError::NotTransferJob { job });
             }
 
             if record.spec.transfer_options.speed_limit == limit {
@@ -4526,12 +4535,14 @@ impl Engine {
         let phase = phase(record);
         let total = work_total(record);
         let job_speed_limit = record.spec.transfer_options.speed_limit;
-        let global_speed_limit = record.spec.request.transfer_destination().and_then(|_| {
+        let transfer_destination = record.spec.request.transfer_destination();
+        let global_speed_limit = transfer_destination.and_then(|_| {
             lock(&self.shared.global_rate)
                 .as_ref()
                 .map(RateLimiter::limit)
         });
         Some(Observation {
+            is_copy_or_move: transfer_destination.is_some(),
             route: with_source_count(route_summary(&record.spec.request), record.source_count),
             phase,
             unit: record_unit(record),

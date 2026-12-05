@@ -31,6 +31,7 @@ fn submit(app: &App, source: &str) -> JobId {
         .shell
         .dispatch_command(Command::SubmitJob {
             submission: helm_api::JobSubmission::Copy {
+                options: Default::default(),
                 sources: vec![source.into()],
                 destination: "/out".into(),
             },
@@ -280,6 +281,7 @@ fn parked_failure_6_3_retry_uses_real_available_item_and_original_generation() {
         .shell
         .dispatch_command(Command::SubmitJob {
             submission: helm_api::JobSubmission::CopyTo {
+                options: Default::default(),
                 source: "/src/a".into(),
                 target: "/out/retried".into(),
             },
@@ -327,6 +329,7 @@ fn parked_usability_6_4_automatic_questions_leave_panes_and_other_jobs_usable() 
             .shell
             .dispatch_command(Command::SubmitJob {
                 submission: helm_api::JobSubmission::CopyTo {
+                    options: Default::default(),
                     source: "/src/a".into(),
                     target: "/out/other".into(),
                 },
@@ -421,6 +424,7 @@ fn parked_usability_6_4_stale_failure_and_narrow_available_controls() {
         .shell
         .dispatch_command(Command::SubmitJob {
             submission: helm_api::JobSubmission::Copy {
+                options: Default::default(),
                 sources: vec!["/missing-a".into(), "/missing-b".into()],
                 destination: "/out".into(),
             },

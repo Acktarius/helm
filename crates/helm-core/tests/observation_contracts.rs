@@ -238,6 +238,7 @@ impl Wire {
 
 fn copy_one(from: &str, to_dir: &str) -> JobSubmission {
     JobSubmission::Copy {
+        options: Default::default(),
         sources: vec![rp(from)],
         destination: rp(to_dir),
     }
@@ -406,6 +407,7 @@ fn file_outcome_window_distinguishes_an_expired_row_from_an_unknown_job() {
     let sources: Vec<VPathRepr> = (0..over_cap).map(|n| rp(&format!("/src{n}.bin"))).collect();
     let job = wire.submit(
         JobSubmission::Copy {
+            options: Default::default(),
             sources,
             destination: rp("/out"),
         },
@@ -837,6 +839,7 @@ fn acknowledging_a_stale_version_through_the_api_does_not_silence_a_newer_failur
     let mut wire = Wire::new(&vfs);
     let job = wire.submit(
         JobSubmission::Copy {
+            options: Default::default(),
             sources: vec![rp("/a.bin"), rp("/b.bin")],
             destination: rp("/out"),
         },

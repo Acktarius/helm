@@ -1180,6 +1180,7 @@ impl SettingsScreen {
             column_widths: None,
             fn_bar_hidden: None,
             dock: Box::new(helm_api::SettingsUpdateExtras {
+                transfer: None,
                 cmdline: CmdlineSettingsUpdate {
                     terminal: self.edits.terminal.clone(),
                     ..Default::default()

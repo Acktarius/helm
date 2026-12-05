@@ -229,6 +229,7 @@ impl Wire {
     fn copy(&mut self, names: &[&str], conflict: ConflictPolicy) -> JobId {
         self.submit(
             JobSubmission::Copy {
+                options: Default::default(),
                 sources: names.iter().map(|name| rp(&source(name))).collect(),
                 destination: rp(DEST_DIR),
             },
