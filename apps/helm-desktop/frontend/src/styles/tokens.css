@@ -208,6 +208,16 @@
   --match-active-text: var(--accent-ink);
   --entry-file: var(--text-primary);
   --entry-symlink: oklch(0.8 0.085 190);
+
+  --file-color-red: oklch(0.79834 0.11731 13.460);
+  --file-color-orange: oklch(0.82109 0.11132 50.012);
+  --file-color-yellow: oklch(0.87302 0.11022 101.562);
+  --file-color-green: oklch(0.83931 0.11368 144.133);
+  --file-color-teal: oklch(0.81337 0.09310 181.636);
+  --file-color-blue: oklch(0.80422 0.09990 255.694);
+  --file-color-purple: oklch(0.79803 0.11649 297.139);
+  --file-color-pink: oklch(0.81335 0.10519 341.222);
+  --file-color-muted: oklch(0.78430 0.02517 253.983);
   --entry-hidden: var(--text-secondary);
 
   /* Cursor and selection are different things and must never collapse into
@@ -409,6 +419,16 @@
   --match-active-text: var(--accent-ink);
   --entry-symlink: oklch(0.49 0.085 195);
 
+  --file-color-red: oklch(0.48008 0.15240 13.859);
+  --file-color-orange: oklch(0.51706 0.12856 42.023);
+  --file-color-yellow: oklch(0.46606 0.09357 96.548);
+  --file-color-green: oklch(0.46612 0.09186 150.776);
+  --file-color-teal: oklch(0.46464 0.07626 183.921);
+  --file-color-blue: oklch(0.45632 0.12524 256.746);
+  --file-color-purple: oklch(0.47066 0.14197 296.231);
+  --file-color-pink: oklch(0.48907 0.13482 343.751);
+  --file-color-muted: oklch(0.49522 0.03628 248.563);
+
   /* Corrected: the reference outline (231,130,30) measures 2.74:1 on the
      listing, under the 3:1 indicator floor. Darkened by the smallest step
      that reaches 3:1 on both surfaces it is drawn over (3.11:1 on base,
@@ -501,6 +521,16 @@
     --match-active-bg: var(--accent);
     --match-active-text: var(--accent-ink);
     --entry-symlink: oklch(0.49 0.085 195);
+
+    --file-color-red: oklch(0.48008 0.15240 13.859);
+    --file-color-orange: oklch(0.51706 0.12856 42.023);
+    --file-color-yellow: oklch(0.46606 0.09357 96.548);
+    --file-color-green: oklch(0.46612 0.09186 150.776);
+    --file-color-teal: oklch(0.46464 0.07626 183.921);
+    --file-color-blue: oklch(0.45632 0.12524 256.746);
+    --file-color-purple: oklch(0.47066 0.14197 296.231);
+    --file-color-pink: oklch(0.48907 0.13482 343.751);
+    --file-color-muted: oklch(0.49522 0.03628 248.563);
 
     /* Corrected: the reference outline (231,130,30) measures 2.74:1 on the
        listing, under the 3:1 indicator floor. Darkened by the smallest step
@@ -605,6 +635,16 @@
      read as "highlighted", distinct from the cooler keyword/string hues. */
   --syntax-number: oklch(0.82 0.12 85);
   --entry-symlink: oklch(0.82 0.09 190);
+
+  --file-color-red: oklch(0.79834 0.11731 13.460);
+  --file-color-orange: oklch(0.82109 0.11132 50.012);
+  --file-color-yellow: oklch(0.87302 0.11022 101.562);
+  --file-color-green: oklch(0.83931 0.11368 144.133);
+  --file-color-teal: oklch(0.81337 0.09310 181.636);
+  --file-color-blue: oklch(0.80422 0.09990 255.694);
+  --file-color-purple: oklch(0.79803 0.11649 297.139);
+  --file-color-pink: oklch(0.81335 0.10519 341.222);
+  --file-color-muted: oklch(0.78430 0.02517 253.983);
 
   --cursor-outline: oklch(0.6363 0.1275 69.4);
   --cursor-outline-inactive: oklch(0.53 0.05 258);

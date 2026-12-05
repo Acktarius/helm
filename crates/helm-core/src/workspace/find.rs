@@ -245,12 +245,7 @@ impl Workspace {
         // can never itself settle `EnumerationPhase::Failed` (see
         // `settle_lost_provider_tab`'s own doc comment) — the provider's own
         // retry handle is the only place that loss ever becomes observable.
-        self.settle_lost_provider_tab(tab);
-        // Coordinator review, task 4.1 follow-up: a retry that has NOT
-        // exhausted (so `settle_lost_provider_tab` just above left this tab
-        // alone) is still worth reporting — see
-        // `settle_retrying_live_tab`'s own doc comment.
-        self.settle_retrying_live_tab(tab);
+        self.poll_live_remote_recovery(tab);
         // After the ordinary epoch reconciliation above, never before it:
         // an operation that finished while the user was away clears the
         // marks it proved copied, and this poll is the earliest moment a

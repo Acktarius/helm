@@ -1426,6 +1426,13 @@ impl Workspace {
         })
     }
 
+    /// Whether this file tab has a background rescan still in flight.
+    pub fn tab_has_pending_rescan(&self, id: TabId) -> bool {
+        self.find_tab(id)
+            .and_then(|tab| tab.file().ok())
+            .is_some_and(|file| file.session().has_pending_rescan())
+    }
+
     /// A sink that republishes an engine's events onto this workspace's bus.
     ///
     /// Handed to [`helm_ops::Engine::new`] or `open` at construction, before

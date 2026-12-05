@@ -24,8 +24,8 @@
 
 ## 5. TUI
 
-- [ ] 5.1 Map slots to truecolor RGB (checked mapping from desktop roles) and named terminal colours, apply the shared precedence, render nothing extra in monochrome, and honour `file_colors_recheck_at` with one pending re-query per pane. Verify: `cargo test -p helm-tui` render tests for truecolor, named fallback, selection precedence and the stepped-clock recheck.
-- [ ] 5.2 Add the terminal File colours settings screen (list, enable/disable, reorder, delete, add/edit form, core validation, preview, explicit save, conflict, reload, broken-file handling). Verify: `cargo test -p helm-tui` plus a real-binary check that a rule saved in the TUI is reported by `helm-cli colors list`.
+- [x] 5.1 Map slots to truecolor RGB (checked mapping from desktop roles) and named terminal colours, apply the shared precedence, render nothing extra in monochrome, and honour `file_colors_recheck_at` with one pending re-query per pane. Verify: `cargo test -p helm-tui` render tests for truecolor, named fallback, selection precedence and the stepped-clock recheck.
+- [x] 5.2 Add the terminal File colours settings screen (list, enable/disable, reorder, delete, add/edit form, core validation, preview, explicit save, conflict, reload, broken-file handling). Verify: `cargo test -p helm-tui` plus a real-binary check that a rule saved in the TUI is reported by `helm-cli colors list`.
 
 ## 6. Docs and decision record
 

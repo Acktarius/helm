@@ -397,7 +397,7 @@ pub enum FeedOutcome {
 }
 
 /// Per-pane scroll + last window request (for overscan reuse later).
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Default)]
 struct PaneScroll {
     top: u64,
     /// Last observed listing total for this side. Lets the page keys clamp
@@ -408,6 +408,16 @@ struct PaneScroll {
     /// build_pane derive cursor TRAVEL direction (reveal margins follow it)
     /// without threading command ids through the render path.
     cursor: Option<u64>,
+    cached: std::cell::RefCell<Option<CachedPaneWindow>>,
+}
+
+#[derive(Debug)]
+struct CachedPaneWindow {
+    tab: TabSnapshot,
+    scroll_top: u64,
+    body_height: u16,
+    request: WindowRequest,
+    window: WindowResult,
 }
 
 #[derive(Debug, Clone)]
@@ -606,6 +616,7 @@ pub struct App {
     conflict_dialog: Option<ConflictDialog>,
     left_scroll: PaneScroll,
     right_scroll: PaneScroll,
+    live_frame_now: Option<i64>,
     /// Travel hint for the next reveal: cursor commands declare how the
     /// cursor moved (directional steps get context-row margins; page keys
     /// and absolute jumps keep bare visibility so a kept screen line is
@@ -640,6 +651,7 @@ pub struct App {
     palette: Option<PaletteState>,
     palette_needs_initial_refresh: bool,
     settings: Option<SettingsScreen>,
+    file_colors_settings: Option<file_color_settings::Screen>,
     git_view: Option<git_changes::GitView>,
     svn_view: Option<svn_changes::SvnView>,
     git_setting: Option<bool>,
@@ -779,6 +791,16 @@ impl PaneRender {
 
 impl App {
     pub fn new(shell: ShellState) -> Self {
+        let file_colors_notice =
+            shell.with_workspace(|ws, _, _| match ws.file_color_rules().status() {
+                helm_core::file_colors::FileColorLoadStatus::LoadFailed { path, .. } => {
+                    Some(format!(
+                "File colours could not load {}. Open File colours in Settings for details.",
+                path.display(),
+            ))
+                }
+                _ => None,
+            });
         let app = Self {
             filename_search_mode: std::cell::Cell::new(helm_api::QuickSearchMode::Typing),
             dynamic_work: None,
@@ -806,6 +828,7 @@ impl App {
             conflict_dialog: None,
             left_scroll: PaneScroll::default(),
             right_scroll: PaneScroll::default(),
+            live_frame_now: None,
             active_side: std::cell::Cell::new(PaneSide::Left),
             pending_travel: std::cell::Cell::new(None),
             page_rows: std::cell::Cell::new(1),
@@ -825,6 +848,7 @@ impl App {
             palette: None,
             palette_needs_initial_refresh: false,
             settings: None,
+            file_colors_settings: None,
             git_view: None,
             svn_view: None,
             git_setting: None,
@@ -852,7 +876,7 @@ impl App {
             pane_details: None,
             pane_cursor_names: [None, None],
             should_quit: false,
-            last_error: None,
+            last_error: file_colors_notice,
             name_prompt_open_in_editor: false,
             last_editor_notice_seq: 0,
             queue_jobs: Vec::new(),
@@ -905,10 +929,12 @@ impl App {
 
     /// Apply terminal geometry immediately, before the next event refresh.
     pub fn handle_focus_gained(&self) {
+        self.invalidate_pane_windows();
         let _ = self.shell.dispatch_command(helm_api::Command::AppFocused);
     }
 
     pub fn handle_resize(&mut self, width: u16, height: u16) {
+        self.invalidate_pane_windows();
         self.palette_size.set((width, height));
         self.favorites_height.set(height);
         if matches!(self.mode, UiMode::FolderQuickMenu) && (width < 24 || height < 8) {
@@ -999,9 +1025,14 @@ impl App {
                 }
                 ApiEvent::ListingInvalidated { .. }
                 | ApiEvent::ListingUpdated { .. }
-                | ApiEvent::FileColorsChanged { .. }
-                | ApiEvent::GitMarkersChanged { .. } => {
+                | ApiEvent::FileColorsChanged { .. } => {
                     saw_listing = true;
+                }
+                ApiEvent::GitMarkersChanged { tab, .. } => {
+                    saw_listing = true;
+                    if let Some(editor) = &mut self.file_colors_settings {
+                        editor.refresh_git_markers(&self.shell, tab);
+                    }
                 }
                 ApiEvent::LocationsChanged { .. } => {
                     // Invalidation only; visible routes read their shared
@@ -1061,6 +1092,9 @@ impl App {
         }
         if comparison_changed {
             self.refresh_comparison();
+        }
+        if saw_listing || saw_job {
+            self.invalidate_pane_windows();
         }
         if project_changed {
             if let Err(error) = self.refresh_favorites_search() {
@@ -2769,6 +2803,12 @@ impl App {
 
     fn handle_settings_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
         use crossterm::event::{KeyCode, KeyModifiers};
+        if let Some(editor) = self.file_colors_settings.as_mut() {
+            if editor.handle_key(event, &self.shell) {
+                self.file_colors_settings = None;
+            }
+            return FeedOutcome::Ignored;
+        }
         if event.code == KeyCode::Char('g') && event.modifiers == KeyModifiers::CONTROL {
             self.toggle_git_setting();
             return FeedOutcome::Ignored;
@@ -2802,6 +2842,13 @@ impl App {
             }
             crate::settings::SettingsAction::Save => self.commit_settings(),
             crate::settings::SettingsAction::Retry => self.retry_settings(),
+            crate::settings::SettingsAction::OpenFileColors => {
+                if let Err(error) = self.open_file_colors_settings() {
+                    if let Some(screen) = self.settings.as_mut() {
+                        screen.fail_io(format_actionable_api_error(&error));
+                    }
+                }
+            }
             crate::settings::SettingsAction::AskClearSuggestions => {
                 match self.query_suggestions_status() {
                     Ok(window) => {
@@ -3274,6 +3321,7 @@ impl App {
     pub fn handle_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
         use crossterm::event::{KeyCode, KeyModifiers};
 
+        self.invalidate_pane_windows();
         self.command_dock.attached_status = None;
         if self.git_view.is_some() {
             return self.handle_git_key(event);
@@ -7684,6 +7732,32 @@ impl App {
 
     /// Draw the responsive shell into `frame`.
     /// The shipping draw adapter commits issue visibility only after output succeeds.
+    fn invalidate_pane_windows(&self) {
+        self.left_scroll.cached.borrow_mut().take();
+        self.right_scroll.cached.borrow_mut().take();
+    }
+
+    pub fn render_live<B: ratatui::backend::Backend>(
+        &mut self,
+        terminal: &mut ratatui::Terminal<B>,
+    ) -> std::io::Result<()> {
+        use helm_core::WallClock;
+        self.render_live_at(terminal, helm_core::SystemWallClock.now_unix_seconds())
+    }
+
+    fn render_live_at<B: ratatui::backend::Backend>(
+        &mut self,
+        terminal: &mut ratatui::Terminal<B>,
+        now: i64,
+    ) -> std::io::Result<()> {
+        // The input loop already services ongoing work. Idle draws can reuse
+        // a settled browse window until its single core-reported deadline.
+        self.live_frame_now = Some(now);
+        let result = self.render(terminal);
+        self.live_frame_now = None;
+        result
+    }
+
     pub fn render<B: ratatui::backend::Backend>(
         &mut self,
         terminal: &mut ratatui::Terminal<B>,
@@ -7842,7 +7916,9 @@ impl App {
             return;
         }
         if matches!(self.mode, UiMode::Settings) {
-            if let Some(screen) = &self.settings {
+            if let Some(screen) = &self.file_colors_settings {
+                screen.draw(frame, area, &theme, self.dim_git_ignored());
+            } else if let Some(screen) = &self.settings {
                 crate::settings::draw_settings(
                     frame,
                     area,
@@ -10332,6 +10408,17 @@ impl App {
         #[cfg(test)]
         self.bump_query_count(|counts| counts.workspace += 1);
         let rendered = self.shell.with_workspace(|ws, reg, km| {
+            for (index, (side, scroll)) in [
+                (PaneSide::Left, &self.left_scroll),
+                (PaneSide::Right, &self.right_scroll),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if !replaced[index] && layout.pane_area(side).is_some() {
+                    self.poll_cached_pane_recovery(ws, side, scroll);
+                }
+            }
             let snapshot = match handle_query(Some(ws), reg, km, Query::Workspace)? {
                 QueryResult::Workspace(s) => s,
                 other => {
@@ -10412,6 +10499,9 @@ impl App {
             PaneSide::Right => &self.right_scroll,
         };
         self.shell.with_workspace(|ws, reg, km| {
+            if body_height > 0 {
+                self.poll_cached_pane_recovery(ws, side, pane_scroll);
+            }
             let snapshot = query_workspace(ws, reg, km)?;
             let pane = pane_snapshot(&snapshot, side);
             let tab = find_tab(&pane.tabs, pane.active_tab).ok_or_else(|| {
@@ -10430,6 +10520,36 @@ impl App {
             render.tabs = pane.tabs.clone();
             Ok(render)
         })
+    }
+
+    fn poll_cached_pane_recovery(
+        &self,
+        ws: &mut helm_core::Workspace,
+        side: PaneSide,
+        scroll: &PaneScroll,
+    ) {
+        let Some(now) = self.live_frame_now else {
+            return;
+        };
+        let cached = scroll.cached.borrow();
+        let Some(cached) = cached.as_ref() else {
+            return;
+        };
+        if matches!(
+            cached.tab.route,
+            helm_api::PaneRoute::File {
+                remote: Some(_),
+                ..
+            }
+        ) && ws.column(side).active().id() == cached.tab.tab
+            && cached
+                .window
+                .file_colors_recheck_at
+                .is_none_or(|deadline| now < deadline)
+            && !ws.tab_has_pending_rescan(cached.tab.tab)
+        {
+            ws.poll_live_remote_recovery(cached.tab.tab);
+        }
     }
 
     fn fetch_filter_target(
@@ -10480,6 +10600,7 @@ impl App {
             self.page_rows.set(visible_rows);
         }
         if !matches!(tab.route, helm_api::PaneRoute::File { .. }) {
+            scroll.cached.borrow_mut().take();
             if body_height > 0 {
                 self.fetch_network_pane(ws, reg, km, tab, body_height)?;
             }
@@ -10515,6 +10636,7 @@ impl App {
 
         // Hidden panes retain identity without issuing content queries.
         if body_height == 0 {
+            scroll.cached.borrow_mut().take();
             return Ok(PaneRender {
                 tab: tab_id,
                 path: display_path(tab.path.as_ref().ok_or_else(not_file_route)?),
@@ -10531,6 +10653,29 @@ impl App {
             });
         }
 
+        let live_now = self
+            .live_frame_now
+            .filter(|_| !ws.tab_has_pending_rescan(tab_id));
+        if live_now.is_none() {
+            scroll.cached.borrow_mut().take();
+        }
+        let cached_window = live_now.and_then(|now| {
+            let mut cached = scroll.cached.borrow_mut();
+            let previous = cached.as_ref()?;
+            if &previous.tab == tab
+                && previous.scroll_top == scroll.top
+                && previous.body_height == body_height
+                && previous
+                    .window
+                    .file_colors_recheck_at
+                    .is_none_or(|deadline| now < deadline)
+            {
+                Some((previous.request, previous.window.clone()))
+            } else {
+                cached.take();
+                None
+            }
+        });
         let mut scroll_top = scroll.top;
         let mut request = window_for(
             Viewport {
@@ -10539,12 +10684,12 @@ impl App {
             },
             view_len_hint(tab.total.ok_or_else(not_file_route)?),
         );
-        #[cfg(test)]
-        self.bump_query_count(|counts| {
-            counts.list_window += 1;
-            counts.list_rows_requested += request.len;
-        });
-        let mut window = query_list_window(ws, reg, km, tab_id, &request)?;
+        let mut window = if let Some((cached_request, cached_window)) = cached_window {
+            request = cached_request;
+            cached_window
+        } else {
+            self.query_pane_window(ws, reg, km, tab_id, &request)?
+        };
 
         if let Some(cursor) = window.cursor_index {
             // Travel comes from the PREVIOUS rendered frame's cursor for
@@ -10590,12 +10735,28 @@ impl App {
                     },
                     length,
                 );
-                #[cfg(test)]
-                self.bump_query_count(|counts| {
-                    counts.list_window += 1;
-                    counts.list_rows_requested += request.len;
-                });
-                window = query_list_window(ws, reg, km, tab_id, &request)?;
+                window = self.query_pane_window(ws, reg, km, tab_id, &request)?;
+            }
+        }
+
+        if let Some(now) = live_now {
+            if window.enumeration_phase == EnumerationPhase::Complete
+                && window.quick_search.is_none()
+            {
+                let mut cached = scroll.cached.borrow_mut();
+                if cached.is_none() || cached.as_ref().is_some_and(|last| last.request != request) {
+                    let mut window = window.clone();
+                    window.file_colors_recheck_at = window
+                        .file_colors_recheck_at
+                        .filter(|deadline| *deadline > now);
+                    *cached = Some(CachedPaneWindow {
+                        tab: tab.clone(),
+                        scroll_top,
+                        body_height,
+                        request,
+                        window,
+                    });
+                }
             }
         }
 
@@ -10631,6 +10792,22 @@ impl App {
             chrome: Some(chrome),
             summary: Some(summary),
         })
+    }
+
+    fn query_pane_window(
+        &self,
+        ws: &mut helm_core::Workspace,
+        reg: &helm_core::Registry<helm_core::Workspace>,
+        km: &helm_core::Keymap,
+        tab: helm_api::TabId,
+        request: &WindowRequest,
+    ) -> Result<WindowResult, ApiError> {
+        #[cfg(test)]
+        self.bump_query_count(|counts| {
+            counts.list_window += 1;
+            counts.list_rows_requested += request.len;
+        });
+        query_list_window(ws, reg, km, tab, request)
     }
 
     fn draw_pane(
@@ -13280,7 +13457,11 @@ fn pane_rows_at_width(pane: &PaneRender, theme: &TuiTheme, width: u16) -> Vec<Li
 }
 
 fn visible_pane_git(pane: &PaneRender) -> Option<&helm_api::GitWindow> {
-    pane.window.as_ref()?.git.as_deref().filter(|git| {
+    visible_window_git(pane.window.as_ref()?)
+}
+
+fn visible_window_git(window: &WindowResult) -> Option<&helm_api::GitWindow> {
+    window.git.as_deref().filter(|git| {
         !matches!(
             git.state,
             helm_api::GitScanState::Pending | helm_api::GitScanState::Unavailable
@@ -13468,6 +13649,28 @@ struct RowDetails<'a> {
     dim_ignored: bool,
 }
 
+fn file_row_styles(
+    row: &Row,
+    marker: Option<helm_api::GitMarker>,
+    dim_ignored: bool,
+    theme: &TuiTheme,
+) -> (Style, Option<ratatui::style::Color>) {
+    if row.is_parent {
+        return (theme.directory, None);
+    }
+    if row.selected {
+        return (theme.selection, None);
+    }
+    if dim_ignored && marker == Some(helm_api::GitMarker::Ignored) {
+        return (theme.muted, None);
+    }
+    let slot = row
+        .file_color
+        .as_ref()
+        .and_then(|color| theme.file_color(color.slot));
+    (row_style(row, theme), slot)
+}
+
 fn format_row_with_details(
     row: &Row,
     details: RowDetails<'_>,
@@ -13495,14 +13698,7 @@ fn format_row_with_details(
         },
     );
     let cut = Span::styled(if row.pending_cut { "~" } else { " " }, theme.warning);
-    let name_style = if details.dim_ignored
-        && details.marker == Some(helm_api::GitMarker::Ignored)
-        && !row.selected
-    {
-        theme.muted
-    } else {
-        row_style(row, theme)
-    };
+    let (kind_style, slot) = file_row_styles(row, details.marker, details.dim_ignored, theme);
     if row.is_parent {
         // The parent entry is navigation, identified by the wire flag: an
         // up-arrow and `..`, no mark, and empty Ext/Size/Modified cells.
@@ -13551,17 +13747,18 @@ fn format_row_with_details(
     } else {
         presentation::clip(&row.name, budget, &suffix)
     };
-    let displayed_name = format!("{link_tag}{clipped}");
-    let name = Span::styled(
-        presentation::padded(&displayed_name, columns.name, false),
-        name_style,
-    );
+    let name_style = slot.map_or(kind_style, |color| kind_style.fg(color));
+    let name = Span::styled(presentation::padded(&clipped, budget, false), name_style);
     let metadata_style = if row.selected {
         theme.selection
     } else {
         theme.muted
     };
-    let mut spans = vec![cursor, mark, cut, name];
+    let mut spans = vec![cursor, mark, cut];
+    if !link_tag.is_empty() {
+        spans.push(Span::styled(link_tag, kind_style));
+    }
+    spans.push(name);
     if columns.git_width > 0 {
         let text = details
             .marker
@@ -13574,7 +13771,11 @@ fn format_row_with_details(
     if columns.extended {
         spans.push(Span::styled(
             format!(" {}", presentation::padded(extension, 7, false)),
-            metadata_style,
+            if slot.is_some() {
+                name_style
+            } else {
+                metadata_style
+            },
         ));
     }
     if columns.size {
@@ -31918,3 +32119,14 @@ mod folder_tree_tui_tests;
 #[cfg(test)]
 #[path = "folder_tree_tui_focus_tests.rs"]
 mod folder_tree_tui_focus_tests;
+
+#[cfg(test)]
+#[path = "file_color_render_tests.rs"]
+mod file_color_render_tests;
+
+#[path = "file_color_settings.rs"]
+mod file_color_settings;
+
+#[cfg(test)]
+#[path = "file_color_settings_tests.rs"]
+mod file_color_settings_tests;

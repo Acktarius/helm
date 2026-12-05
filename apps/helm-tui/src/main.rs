@@ -91,7 +91,7 @@ fn run_loop(
                 .into_iter()
                 .filter_map(helm_core::to_api_event),
         );
-        app.render(terminal)?;
+        app.render_live(terminal)?;
 
         if app.should_quit {
             break;

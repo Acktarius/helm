@@ -79,6 +79,7 @@ pub(crate) enum SettingsAction {
     Close,
     Save,
     Retry,
+    OpenFileColors,
     AskClearSuggestions,
     ClearSuggestions,
 }
@@ -86,6 +87,7 @@ pub(crate) enum SettingsAction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FieldId {
     Theme,
+    FileColors,
     Preset,
     QuickSearch,
     Editor,
@@ -395,6 +397,7 @@ impl SettingsScreen {
     fn activate_field(&mut self) -> SettingsAction {
         match self.focused_id() {
             Some(FieldId::Theme) => self.cycle_theme(),
+            Some(FieldId::FileColors) => return SettingsAction::OpenFileColors,
             Some(FieldId::Preset) => self.cycle_preset(),
             Some(FieldId::QuickSearch) => self.cycle_quick_search(),
             Some(FieldId::IndexDefault) => {
@@ -599,6 +602,16 @@ fn matches_query(field: &Field, query: &str) -> bool {
     let haystack = format!("{} {} {}", field.label, field.value, field.note).to_lowercase();
     let query = query.to_lowercase();
     haystack.contains(&query)
+        || (field.id == FieldId::FileColors
+            && [
+                "file colors",
+                "file-colors",
+                "highlight",
+                "colour rules",
+                "color rules",
+            ]
+            .iter()
+            .any(|word| word.contains(&query)))
         || (field.id == FieldId::IndexDefault
             && [
                 "everything",
@@ -664,6 +677,12 @@ fn appearance_fields(snapshot: &SettingsSnapshot, theme: Option<ThemeChoice>) ->
                 "shown".to_string()
             },
             note: "desktop-only",
+        },
+        Field {
+            id: FieldId::FileColors,
+            label: "File colours",
+            value: "Enter to edit rules".into(),
+            note: "Colour file names and extensions using rules in the order you set.",
         },
     ]
 }
