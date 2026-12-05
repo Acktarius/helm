@@ -16,6 +16,8 @@ import { Glyph } from "../overlays/Glyph";
 import { waitingRef } from "./bandText";
 import { CollisionComparison } from "./CollisionComparison";
 import { FailureQuestion } from "./FailureQuestion";
+import { parseSpeedLimit, speedLimitText } from "../transferOptions";
+import { transferFacts } from "./transferFacts";
 import { controlsFor, type JobAction } from "./controls";
 import { jobActionBusy, type PendingAction } from "./store";
 import {
@@ -46,6 +48,7 @@ export interface TransferDetailsProps {
   fileOutcomesOffset?: number;
   jobErrors?: JobErrorWindow;
   onClose: () => void;
+  onSetSpeedLimit?: (job: number, limit: number | null) => Promise<void>;
   onAction: (job: JobInfo, action: JobAction) => void;
   onResolveFailure?: (decision: FailureDecision, observed: JobInfo) => Promise<void>;
   onLoadFileOutcomes: (jobId: number, offset: number, len: number) => void;
@@ -96,6 +99,25 @@ function RouteRow(props: { label: string; path: string }) {
 
 export function TransferDetails(props: TransferDetailsProps) {
   let dialogRef: HTMLDialogElement | undefined;
+  const [limitInput, setLimitInput] = createSignal<string>();
+  const [limitError, setLimitError] = createSignal<string>();
+  const [limitBusy, setLimitBusy] = createSignal(false);
+  const canSetLimit = () => props.onSetSpeedLimit && props.observation &&
+    (props.job.verb === "copy" || props.job.verb === "move") &&
+    ["Queued", "Running", "Paused", "AwaitingDecision"].includes(props.job.state);
+  async function setLimit() {
+    if (limitBusy() || !canSetLimit()) return;
+    const parsed = parseSpeedLimit(limitInput() ?? String(props.observation?.job_speed_limit ?? "off"));
+    if ("error" in parsed) { setLimitError(parsed.error); return; }
+    setLimitBusy(true);
+    setLimitError(undefined);
+    try {
+      await props.onSetSpeedLimit?.(props.job.id, parsed.value);
+      setLimitInput(undefined);
+    } catch (reason) {
+      setLimitError(reason instanceof Error ? reason.message : String(reason));
+    } finally { setLimitBusy(false); }
+  }
   const [tab, setTab] = createSignal<"files" | "issues">("files");
   const [stopBusy, setStopBusy] = createSignal(false);
   const [stopOutcome, setStopOutcome] = createSignal<{ attempt: number; text: string } | null>(null);
@@ -354,6 +376,25 @@ export function TransferDetails(props: TransferDetailsProps) {
           </dl>
         </section>
 
+        <Show when={transferFacts(props.job, props.observation).length > 0 || canSetLimit()}>
+          <section class="transfer-details__block" aria-label="Transfer options">
+            <For each={transferFacts(props.job, props.observation)}>{fact => <p>{fact}</p>}</For>
+            <Show when={canSetLimit()}>
+              <p>Job speed limit · {speedLimitText(props.observation?.job_speed_limit)}</p>
+              <p>Global speed limit · {speedLimitText(props.observation?.global_speed_limit)}</p>
+              <label class="name-prompt__field">Change job speed limit
+                <input class="name-prompt__input" value={limitInput() ?? String(props.observation?.job_speed_limit ?? "off")}
+                  disabled={limitBusy()} aria-invalid={!!limitError()} aria-describedby="job-speed-limit-status"
+                  onInput={event => { setLimitInput(event.currentTarget.value); setLimitError(undefined); }}
+                  onKeyDown={event => {
+                    if (event.key === "Enter") { event.preventDefault(); event.stopPropagation(); void setLimit(); }
+                  }} />
+              </label>
+              <button type="button" class="shell-overlay__btn" disabled={limitBusy()} onClick={() => void setLimit()}>Apply speed limit</button>
+              <p id="job-speed-limit-status" role="status" class="shell-overlay__error">{limitError()}</p>
+            </Show>
+          </section>
+        </Show>
         <section class="transfer-details__block" aria-label={presented().currentFile.label}>
           <div class="transfer-details__block-head">
             <h3 class="transfer-details__block-title">{presented().currentFile.label}</h3>
@@ -511,7 +552,7 @@ export function TransferDetails(props: TransferDetailsProps) {
                 <For each={props.jobErrors?.errors ?? []}>
                   {(err) => (
                     <li>
-                      {displayPath(err.path)}: {displayPathText(err.reason)}
+                      {displayPath(err.path)}: {displayPathText(err.reason)}{err.kind ? ` (${err.kind})` : ""}
                     </li>
                   )}
                 </For>

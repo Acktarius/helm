@@ -87,26 +87,12 @@ impl TransferArgs {
 
 /// A binary-suffix byte rate shared by the submission, job and settings CLI.
 pub(super) fn parse_speed_limit(value: &str) -> Result<Option<u64>, CliError> {
-    let value = value.trim();
-    if value.eq_ignore_ascii_case("off") {
-        return Ok(None);
-    }
-    let (number, unit) = match value.as_bytes().last() {
-        Some(b'K' | b'k') => (&value[..value.len() - 1], 1024),
-        Some(b'M' | b'm') => (&value[..value.len() - 1], 1024 * 1024),
-        Some(b'G' | b'g') => (&value[..value.len() - 1], 1024 * 1024 * 1024),
-        _ => (value, 1),
-    };
-    number
-        .parse::<u64>()
-        .ok()
-        .and_then(|number| number.checked_mul(unit))
-        .map(Some)
-        .ok_or_else(|| {
-            CliError::Msg(format!(
-                "invalid speed limit '{value}'. Use bytes per second (optional K, M or G), or off"
-            ))
-        })
+    helm_ops::parse_transfer_speed_limit(value).ok_or_else(|| {
+        CliError::Msg(format!(
+            "invalid speed limit '{}'. Use bytes per second (optional K, M or G), or off",
+            value.trim()
+        ))
+    })
 }
 
 pub(super) fn run(

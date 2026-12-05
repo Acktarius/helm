@@ -76,6 +76,9 @@ mod parked_work_tests;
 #[cfg(test)]
 #[path = "queued_recovery_fixture.rs"]
 mod queued_recovery_fixture;
+#[cfg(test)]
+#[path = "transfer_options_tests.rs"]
+mod transfer_options_tests;
 #[path = "transfer_request.rs"]
 mod transfer_request;
 #[cfg(test)]
@@ -690,6 +693,8 @@ pub struct App {
     /// Rendered issue version, committed only after the backend flush succeeds.
     rendered_issues: Option<(JobId, u64)>,
     transfer_path_scroll: u16,
+    job_limit_draft: Option<(JobId, String)>,
+    job_limit_error: Option<(JobId, String)>,
     displayed_activity: Vec<JobId>,
     job_cache: std::collections::HashMap<JobId, JobInfo>,
     job_generations: std::collections::HashMap<JobId, u64>,
@@ -870,6 +875,8 @@ impl App {
             transfer_observation: None,
             rendered_issues: None,
             transfer_path_scroll: 0,
+            job_limit_draft: None,
+            job_limit_error: None,
             displayed_activity: Vec::new(),
             job_cache: std::collections::HashMap::new(),
             job_generations: std::collections::HashMap::new(),
@@ -6833,12 +6840,65 @@ impl App {
             return FeedOutcome::Ignored;
         }
 
+        if matches!(
+            self.mode,
+            UiMode::Jobs {
+                view: JobPanelView::Details { .. },
+                ..
+            }
+        ) {
+            if let Some((id, draft)) = &mut self.job_limit_draft {
+                let id = *id;
+                match event.code {
+                    KeyCode::Esc => {
+                        self.job_limit_draft = None;
+                        self.job_limit_error = None;
+                    }
+                    KeyCode::Enter => {
+                        let outcome = crate::transfer::parse_limit(draft).and_then(|limit| {
+                            self.shell
+                                .dispatch_command(Command::SetJobSpeedLimit { job: id, limit })
+                                .map_err(|error| format_typed_api_error(&error))
+                        });
+                        match outcome {
+                            Ok(_) => {
+                                self.job_limit_draft = None;
+                                self.job_limit_error = None;
+                            }
+                            Err(error) => self.job_limit_error = Some((id, error)),
+                        }
+                    }
+                    _ => {
+                        if crate::transfer::edit_option_text(draft, event) {
+                            self.job_limit_error = None;
+                        }
+                    }
+                }
+                return FeedOutcome::Ignored;
+            }
+            if event.code == KeyCode::Char('s') {
+                if let Some(job) = self.inspected_job.as_ref() {
+                    let id = job.id;
+                    if self
+                        .job_cache
+                        .get(&id)
+                        .is_some_and(crate::transfer::can_set_limit)
+                    {
+                        self.job_limit_draft = Some((id, String::new()));
+                        self.job_limit_error = None;
+                    }
+                }
+                return FeedOutcome::Ignored;
+            }
+        }
         if event.code == KeyCode::Char('d') {
             let Some(job) = self.jobs_control_observation().cloned() else {
                 return FeedOutcome::Ignored;
             };
             self.inspected_job = Some(job.clone());
             self.transfer_observation = None;
+            self.job_limit_draft = None;
+            self.job_limit_error = None;
             self.transfer_path_scroll = 0;
             self.job_actions_body = Some(SafetyDialog::new(
                 serde_json::Value::Null,
@@ -10858,7 +10918,19 @@ impl App {
             };
             frame.render_widget(Paragraph::new(message).style(theme.muted), inner);
         } else {
-            let detail_height = 4_u16.min(inner.height);
+            let history_facts = selected_info
+                .as_ref()
+                .filter(|job| self.queue_view == QueueView::History && job.transfer.is_some())
+                .and_then(|job| {
+                    let observation = self.query_transfer_detail(job.id).ok()?;
+                    (observation.generation == job.generation)
+                        .then(|| crate::transfer::transfer_facts(job, &observation).join("\n"))
+                });
+            let detail_height = if history_facts.is_some() {
+                10_u16.min(inner.height.saturating_sub(3))
+            } else {
+                4_u16.min(inner.height)
+            };
             let list_height = inner.height.saturating_sub(detail_height).min(128);
             self.page_rows.set(u32::from(list_height.max(1)));
             let list_area = Rect::new(inner.x, inner.y, inner.width, list_height);
@@ -10875,10 +10947,15 @@ impl App {
                 .map(|job| {
                     let marker = if Some(job.id) == selected { ">" } else { " " };
                     ListItem::new(format!(
-                        "{marker} #{} {} [{}]",
+                        "{marker} #{} {} [{}]{}",
                         job.id,
                         job.verb,
-                        job_state_marker(job)
+                        job_state_marker(job),
+                        if self.queue_view == QueueView::History {
+                            crate::transfer::history_outcomes(job)
+                        } else {
+                            String::new()
+                        }
                     ))
                     .style(if Some(job.id) == selected {
                         theme.selection
@@ -10895,8 +10972,11 @@ impl App {
                     "Selected job outside this page\n"
                 };
                 frame.render_widget(
-                    Paragraph::new(format!("{off_page}{}", job_detail_text(job)))
-                        .style(job_style(job, theme)),
+                    Paragraph::new(match &history_facts {
+                        Some(facts) => format!("{off_page}{}\n{facts}", job_detail_text(job)),
+                        None => format!("{off_page}{}", job_detail_text(job)),
+                    })
+                    .style(job_style(job, theme)),
                     detail_area,
                 );
             }
@@ -11048,6 +11128,23 @@ impl App {
                 return;
             }
         };
+        if let Some((_, draft)) = self.job_limit_draft.as_ref().filter(|(job, _)| *job == id) {
+            let error = self
+                .job_limit_error
+                .as_ref()
+                .filter(|(job, _)| *job == id)
+                .map_or("", |(_, error)| error.as_str());
+            frame.render_widget(
+                Paragraph::new(format!(
+                    "Job speed limit: {}\nGlobal speed limit: {}\nNew limit: {}_\nEnter Apply · Ctrl+U Clear · Esc Cancel\n{error}",
+                    crate::transfer::limit_text(observation.job_speed_limit),
+                    crate::transfer::limit_text(observation.global_speed_limit),
+                    presentation::escape(draft),
+                )).wrap(ratatui::widgets::Wrap { trim: false }).style(theme.primary),
+                body,
+            );
+            return;
+        }
         if let Some(offset) = files_offset {
             let window = match self.query_file_outcomes(id, offset, u32::from(body.height).min(128))
             {
@@ -11121,7 +11218,18 @@ impl App {
                 Paragraph::new("Overview (full paths scroll below)").style(theme.muted),
                 header,
             );
-            let lines = crate::transfer::overview(&current, &observation)
+            let mut overview = crate::transfer::overview(&current, &observation);
+            if crate::transfer::can_set_limit(&current) {
+                overview.insert(
+                    1,
+                    format!(
+                        "Job speed limit: {} · Global speed limit: {}\ns Change job speed limit",
+                        crate::transfer::limit_text(observation.job_speed_limit),
+                        crate::transfer::limit_text(observation.global_speed_limit)
+                    ),
+                );
+            }
+            let lines = overview
                 .into_iter()
                 .flat_map(|line| {
                     line.lines()
@@ -11531,9 +11639,15 @@ impl App {
                 .iter()
                 .map(|error| {
                     Line::from(presentation::escape(&format!(
-                        "{}: {}",
+                        "{}: {}{}",
                         display_path_text(error.path.as_str()),
-                        display_path_text(&error.reason)
+                        display_path_text(&error.reason),
+                        match error.kind {
+                            Some(helm_api::ItemFailureKind::VerifyMismatch) => " (verify_mismatch)",
+                            Some(helm_api::ItemFailureKind::VerifyUnreadable) =>
+                                " (verify_unreadable)",
+                            None => "",
+                        }
                     )))
                 })
                 .collect()

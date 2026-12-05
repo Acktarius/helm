@@ -12,6 +12,7 @@ import {
   type SettingsSectionId,
 } from "./settings";
 
+import { GLOBAL_LIMIT_HELP, GLOBAL_LIMIT_LABEL, VERIFY_HELP, VERIFY_LABEL } from "../transferOptions";
 import { INDEX_SETTING_HELP, INDEX_SETTING_LABEL } from "./findIndex";
 import { FOLDER_TREE_HELP, FOLDER_TREE_LABEL } from "./folderTreeSetting";
 
@@ -147,6 +148,20 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     label: INDEX_SETTING_LABEL,
     description: INDEX_SETTING_HELP,
     keywords: ["Everything", "locate", "Spotlight", "index", "folder search", "Find", "find.use_system_index"],
+  },
+  {
+    id: "transfer.verify",
+    section: "general",
+    label: VERIFY_LABEL,
+    description: VERIFY_HELP,
+    keywords: ["check", "bandwidth", "throttle", "transfer.verify"],
+  },
+  {
+    id: "transfer.speed_limit",
+    section: "general",
+    label: GLOBAL_LIMIT_LABEL,
+    description: GLOBAL_LIMIT_HELP,
+    keywords: ["check", "bandwidth", "throttle", "transfer.speed_limit"],
   },
   {
     id: "general.show-hidden",

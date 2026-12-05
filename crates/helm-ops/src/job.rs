@@ -261,6 +261,26 @@ impl TransferOptions {
     }
 }
 
+/// Parse bytes per second with binary K/M/G suffixes, or an explicit off.
+/// The inner option is the configured rate. The outer option reports whether the text parsed.
+pub fn parse_transfer_speed_limit(value: &str) -> Option<Option<u64>> {
+    let value = value.trim();
+    if value.eq_ignore_ascii_case("off") {
+        return Some(None);
+    }
+    let (number, unit) = match value.as_bytes().last() {
+        Some(b'K' | b'k') => (&value[..value.len() - 1], 1024),
+        Some(b'M' | b'm') => (&value[..value.len() - 1], 1024 * 1024),
+        Some(b'G' | b'g') => (&value[..value.len() - 1], 1024 * 1024 * 1024),
+        _ => (value, 1),
+    };
+    number
+        .parse::<u64>()
+        .ok()
+        .and_then(|number| number.checked_mul(unit))
+        .map(Some)
+}
+
 /// Validate a per-job or global limit in bytes per second.
 pub fn validate_transfer_speed_limit(rate: Option<u64>) -> crate::Result<()> {
     if let Some(limit) = rate {

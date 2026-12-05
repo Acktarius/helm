@@ -66,6 +66,8 @@ const CONTRACT_CONTROLS: readonly {
   { id: "tools.wrap-f3", section: "tools", label: "F3 Wrap" },
   { id: "tools.wrap-quick-view", section: "tools", label: "Quick View Wrap" },
   { id: "find.use_system_index", section: "general", label: "Fast name search with the system index" },
+  { id: "transfer.verify", section: "general", label: "Verify copies" },
+  { id: "transfer.speed_limit", section: "general", label: "Speed limit for all transfers" },
   { id: "general.show-hidden", section: "general", label: "Show hidden entries in the panel" },
   { id: "general.record-recent-folders", section: "general", label: "Keep recent folders for this session" },
   { id: "general.project-places", section: "general", label: "Project places" },

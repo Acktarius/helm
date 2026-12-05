@@ -49,6 +49,7 @@ import { resolveDrawerAnchor } from "./drawerAnchor";
 import { ACTIVE_PAGE_SIZE, HISTORY_PAGE_SIZE, hasMore, loadedOfTotalText, type QueueWindowState } from "./drawerPaging";
 import { MIN_DRAWER_HEIGHT_PX, defaultDrawerHeight, clampDrawerHeight, maxDrawerHeight } from "./drawerResize";
 import { hasJobErrors } from "./bandText";
+import { transferFacts } from "./transferFacts";
 import { historyRowPresentation } from "./historyRow";
 import { operationTitle } from "./operationTitle";
 import { routeDestination } from "./routeDestination";
@@ -443,6 +444,11 @@ function HistoryRow(props: {
           Details
         </button>
       </div>
+      <Show when={transferFacts(props.job, props.observation(props.job.id)).length > 0}>
+        <ul class="job-panel__transfer-facts" aria-label="Transfer outcomes">
+          <For each={transferFacts(props.job, props.observation(props.job.id))}>{fact => <li>{fact}</li>}</For>
+        </ul>
+      </Show>
       <Show when={errors()}>
         {(window_) => (
           <ul class="job-panel__errors" aria-label={`Errors for job ${props.job.id}`}>

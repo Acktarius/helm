@@ -101,12 +101,15 @@ enum FieldId {
     Exclusion(usize),
     ClearSuggestions,
     IndexDefault,
+    VerifyCopies,
+    GlobalTransferLimit,
 }
 
 #[derive(Debug, Clone, Default)]
 struct Edits {
     theme: Option<ThemeChoice>,
     index_default: Option<FindIndexSetting>,
+    transfer: helm_api::TransferSettingsUpdate,
     preset: Option<KeymapPreset>,
     quick_search: Option<helm_api::QuickSearchMode>,
     editor: Option<String>,
@@ -142,6 +145,7 @@ pub(crate) struct SettingsScreen {
     saved: bool,
     io_failed: bool,
     exclusion_draft: Option<String>,
+    transfer_limit_draft: Option<String>,
     clear_count: Option<u64>,
     suggestion_status: Option<String>,
     suggestions_diagnostic: Option<String>,
@@ -174,6 +178,7 @@ impl SettingsScreen {
             saved: false,
             io_failed: false,
             exclusion_draft: None,
+            transfer_limit_draft: None,
             clear_count: None,
             suggestion_status: None,
             suggestions_diagnostic: None,
@@ -195,6 +200,30 @@ impl SettingsScreen {
                 }
                 _ => SettingsAction::Stay,
             };
+        }
+        if let Some(draft) = &mut self.transfer_limit_draft {
+            match event.code {
+                KeyCode::Esc => {
+                    self.transfer_limit_draft = None;
+                    self.edits.transfer.speed_limit = None;
+                    self.save_error = None;
+                }
+                KeyCode::Enter => match crate::transfer::parse_limit(draft) {
+                    Ok(limit) => {
+                        self.edits.transfer.speed_limit = Some(limit);
+                        return SettingsAction::Save;
+                    }
+                    Err(error) => self.fail_validation(error),
+                },
+                _ => {
+                    if crate::transfer::edit_option_text(draft, event) {
+                        self.save_error = (!draft.is_empty())
+                            .then(|| crate::transfer::parse_limit(draft).err())
+                            .flatten();
+                    }
+                }
+            }
+            return SettingsAction::Stay;
         }
         if self.exclusion_draft.is_some() {
             match event.code {
@@ -254,6 +283,14 @@ impl SettingsScreen {
             KeyCode::Up => self.move_focus(-1),
             KeyCode::Down => self.move_focus(1),
             KeyCode::Enter => return self.activate_field(),
+            KeyCode::Char('0') if self.focused_id() == Some(FieldId::VerifyCopies) => {
+                self.edits.transfer.verify = Some(false);
+                return SettingsAction::Save;
+            }
+            KeyCode::Char('0') if self.focused_id() == Some(FieldId::GlobalTransferLimit) => {
+                self.edits.transfer.speed_limit = Some(None);
+                return SettingsAction::Save;
+            }
             KeyCode::Char('0') if self.focused_id() == Some(FieldId::IndexDefault) => {
                 self.edits.index_default = Some(FindIndexSetting::Off);
                 return SettingsAction::Save;
@@ -397,6 +434,19 @@ impl SettingsScreen {
             Some(FieldId::Theme) => self.cycle_theme(),
             Some(FieldId::Preset) => self.cycle_preset(),
             Some(FieldId::QuickSearch) => self.cycle_quick_search(),
+            Some(FieldId::VerifyCopies) => {
+                let verify = self
+                    .loaded
+                    .as_ref()
+                    .and_then(|snapshot| snapshot.transfer.as_ref())
+                    .is_some_and(|transfer| transfer.verify);
+                self.edits.transfer.verify = Some(!verify);
+                return SettingsAction::Save;
+            }
+            Some(FieldId::GlobalTransferLimit) => {
+                self.transfer_limit_draft = Some(String::new());
+                self.save_error = None;
+            }
             Some(FieldId::IndexDefault) => {
                 if let Some(snapshot) = &self.loaded {
                     let current = self
@@ -599,6 +649,19 @@ fn matches_query(field: &Field, query: &str) -> bool {
     let haystack = format!("{} {} {}", field.label, field.value, field.note).to_lowercase();
     let query = query.to_lowercase();
     haystack.contains(&query)
+        || (is_transfer_field(field.id)
+            && [
+                "copy and move",
+                "check",
+                "bandwidth",
+                "throttle",
+                match field.id {
+                    FieldId::VerifyCopies => "transfer.verify",
+                    _ => "transfer.speed_limit",
+                },
+            ]
+            .iter()
+            .any(|term| term.contains(&query)))
         || (field.id == FieldId::IndexDefault
             && [
                 "everything",
@@ -613,6 +676,10 @@ fn matches_query(field: &Field, query: &str) -> bool {
             && ["suggestions", "frequent", "history", "exclude"]
                 .iter()
                 .any(|word| word.contains(&query)))
+}
+
+fn is_transfer_field(id: FieldId) -> bool {
+    matches!(id, FieldId::VerifyCopies | FieldId::GlobalTransferLimit)
 }
 
 fn is_suggestion_field(id: FieldId) -> bool {
@@ -791,6 +858,28 @@ fn general_fields(snapshot: &SettingsSnapshot) -> Vec<Field> {
         "(needs suggestions on)"
     };
     let mut fields = vec![
+        Field {
+            id: FieldId::VerifyCopies,
+            label: crate::transfer::VERIFY_LABEL,
+            value: on_off(
+                snapshot
+                    .transfer
+                    .as_ref()
+                    .is_some_and(|transfer| transfer.verify),
+            ),
+            note: crate::transfer::VERIFY_HELP,
+        },
+        Field {
+            id: FieldId::GlobalTransferLimit,
+            label: crate::transfer::GLOBAL_LIMIT_LABEL,
+            value: crate::transfer::limit_text(
+                snapshot
+                    .transfer
+                    .as_ref()
+                    .and_then(|transfer| transfer.speed_limit),
+            ),
+            note: crate::transfer::GLOBAL_LIMIT_HELP,
+        },
         Field {
             id: FieldId::Display,
             label: "Show hidden",
@@ -971,7 +1060,10 @@ fn sort_direction_id(direction: SortDirection) -> &'static str {
 
 fn field_line(field: &Field, selected: bool) -> String {
     let marker = if selected { '>' } else { ' ' };
-    let note = if field.note.is_empty() || field.id == FieldId::IndexDefault {
+    let note = if field.note.is_empty()
+        || field.id == FieldId::IndexDefault
+        || is_transfer_field(field.id)
+    {
         String::new()
     } else {
         format!("  {}", field.note)
@@ -1019,6 +1111,12 @@ impl SettingsScreen {
         if let Some(count) = self.clear_count {
             rows.push(Row {
                 text: format!("Clear {count} learned folders? y clears · n cancels"),
+                role: Role::Warning,
+            });
+        }
+        if let Some(draft) = &self.transfer_limit_draft {
+            rows.push(Row {
+                text: format!("New speed limit: {draft}_  Enter Save · Esc Cancel"),
                 role: Role::Warning,
             });
         }
@@ -1082,7 +1180,16 @@ impl SettingsScreen {
                 role: Role::Normal,
             });
         }
+        let mut transfer_heading = false;
         for (index, field) in fields.iter().enumerate() {
+            let transfer_field = is_transfer_field(field.id);
+            if transfer_field && !transfer_heading {
+                rows.push(Row {
+                    text: "Copy and move".into(),
+                    role: Role::Normal,
+                });
+                transfer_heading = true;
+            }
             let selected = self.focus == Focus::Field(index);
             rows.push(Row {
                 text: field_line(field, selected),
@@ -1094,7 +1201,7 @@ impl SettingsScreen {
                     Role::Normal
                 },
             });
-            if field.id == FieldId::IndexDefault {
+            if field.id == FieldId::IndexDefault || transfer_field {
                 rows.extend(
                     presentation::wrap(field.note, usize::from(width))
                         .into_iter()
@@ -1180,7 +1287,9 @@ impl SettingsScreen {
             column_widths: None,
             fn_bar_hidden: None,
             dock: Box::new(helm_api::SettingsUpdateExtras {
-                transfer: None,
+                transfer: (self.edits.transfer.verify.is_some()
+                    || self.edits.transfer.speed_limit.is_some())
+                .then(|| self.edits.transfer.clone()),
                 cmdline: CmdlineSettingsUpdate {
                     terminal: self.edits.terminal.clone(),
                     ..Default::default()
@@ -1252,6 +1361,7 @@ impl SettingsScreen {
         }
         self.loaded = Some(snapshot);
         self.edits = Edits::default();
+        self.transfer_limit_draft = None;
         self.exclusion_draft = None;
         self.clamp_focus();
         self.save_error = None;
@@ -1277,7 +1387,9 @@ impl SettingsScreen {
     }
 
     fn has_edits(&self) -> bool {
-        self.edits.theme.is_some()
+        self.edits.transfer.verify.is_some()
+            || self.edits.transfer.speed_limit.is_some()
+            || self.edits.theme.is_some()
             || self.edits.index_default.is_some()
             || self.edits.preset.is_some()
             || self.edits.quick_search.is_some()
@@ -1291,6 +1403,20 @@ impl SettingsScreen {
     }
 
     fn edits_match(&self, snapshot: &SettingsSnapshot) -> bool {
+        let transfer = snapshot.transfer.as_ref();
+        if self
+            .edits
+            .transfer
+            .verify
+            .is_some_and(|value| value != transfer.is_some_and(|t| t.verify))
+            || self
+                .edits
+                .transfer
+                .speed_limit
+                .is_some_and(|value| value != transfer.and_then(|t| t.speed_limit))
+        {
+            return false;
+        }
         if self
             .edits
             .index_default

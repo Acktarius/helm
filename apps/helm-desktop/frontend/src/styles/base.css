@@ -4889,13 +4889,16 @@ img.row__icon {
      different x positions). Details/Pause/Cancel keep their fixed slots. */
 }
 
-.job-panel__errors {
+.job-panel__errors,
+.job-panel__transfer-facts {
   flex: 1 1 100%;
   margin: 0;
   padding-left: var(--space-4);
-  color: var(--danger);
   font-size: var(--text-sm);
+  overflow-wrap: anywhere;
 }
+
+.job-panel__errors { color: var(--danger); }
 
 .job-panel__link {
   margin: 0;
@@ -8620,6 +8623,19 @@ img.row__icon {
   justify-content: space-between;
   gap: var(--space-4);
   margin: 0 0 var(--space-2);
+}
+
+.transfer-setting-row {
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.transfer-setting-row .appearance-choice__copy {
+  flex: 1 1 14rem;
+}
+
+.transfer-setting-row .name-prompt__input {
+  inline-size: 8rem;
 }
 
 .appearance-choice__copy {

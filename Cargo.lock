@@ -2637,6 +2637,7 @@ dependencies = [
  "helm-platform",
  "helm-testkit",
  "helm-vfs",
+ "insta",
  "ratatui",
  "serde",
  "serde_json",
