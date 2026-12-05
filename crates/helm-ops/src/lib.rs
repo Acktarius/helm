@@ -35,6 +35,7 @@
 
 mod engine;
 mod error;
+mod hashing;
 mod job;
 mod journal;
 mod native_path;

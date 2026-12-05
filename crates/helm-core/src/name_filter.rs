@@ -4,6 +4,8 @@
 //! glob against the whole name otherwise. Used by the listing filter and by
 //! find.
 
+pub(crate) use helm_vfs::name::{glob_match, BasenameExclusions};
+
 /// Whether `pattern` selects glob mode (`*` or `?` present).
 pub(crate) fn is_glob_pattern(pattern: &str) -> bool {
     pattern.contains('*') || pattern.contains('?')
@@ -57,33 +59,6 @@ impl NameMatcher {
             None => casefolded_name.contains(&self.casefolded_pattern),
         }
     }
-}
-
-/// Whole-string glob match: `pattern`/`name` are assumed already casefolded
-/// `char`s. `*` matches any run (including empty); `?` matches exactly one
-/// char. The match must cover the entire `name`.
-pub(crate) fn glob_match(pattern: &[char], name: &[char]) -> bool {
-    let (mut pi, mut ni) = (0usize, 0usize);
-    let mut star: Option<(usize, usize)> = None;
-
-    while ni < name.len() {
-        // `*` is tested BEFORE the literal-equality arm: a pattern `*` meeting
-        // a literal `*` in the NAME must not degrade to a one-char literal.
-        if pi < pattern.len() && pattern[pi] == '*' {
-            star = Some((pi + 1, ni));
-            pi += 1;
-        } else if pi < pattern.len() && (pattern[pi] == '?' || pattern[pi] == name[ni]) {
-            pi += 1;
-            ni += 1;
-        } else if let Some((sp, sn)) = star {
-            pi = sp;
-            ni = sn + 1;
-            star = Some((sp, ni));
-        } else {
-            return false;
-        }
-    }
-    pattern[pi..].iter().all(|&c| c == '*')
 }
 
 /// One compiled find name-pattern alternative (OR'd with the others).
@@ -242,73 +217,6 @@ impl FindNameMatcher {
             }
             FindNamePattern::Regex(re) => re.is_match(display_name),
         })
-    }
-}
-
-/// Find's basename exclusion patterns (`exclude_files` / `exclude_folders`):
-/// each pattern is a wildcard over the WHOLE name — `*` any run, `?` one
-/// character, everything else literal (no substring match, no regex, no
-/// path) — and a name is excluded when any pattern matches. Case follows the
-/// name query's rule, casefolded exactly as [`FindNameMatcher`] does.
-///
-/// `Clone` so each find worker thread matches with its own scratch buffers.
-#[derive(Clone)]
-pub(crate) struct BasenameExclusions {
-    patterns: Vec<Vec<char>>,
-    case_sensitive: bool,
-    name_chars: Vec<char>,
-    folded: String,
-}
-
-impl BasenameExclusions {
-    /// Compile `patterns` (validated upstream: non-blank basenames).
-    pub(crate) fn new(patterns: &[String], case_sensitive: bool) -> Self {
-        Self {
-            patterns: patterns
-                .iter()
-                .map(|pattern| {
-                    if case_sensitive {
-                        pattern.chars().collect()
-                    } else {
-                        pattern.to_lowercase().chars().collect()
-                    }
-                })
-                .collect(),
-            case_sensitive,
-            name_chars: Vec::new(),
-            folded: String::new(),
-        }
-    }
-
-    /// Whether any pattern matches the whole `display_name`. Allocation-free
-    /// for ASCII names (and free of any work without patterns).
-    pub(crate) fn matches(&mut self, display_name: &str) -> bool {
-        if self.patterns.is_empty() {
-            return false;
-        }
-        let Self {
-            patterns,
-            case_sensitive,
-            name_chars,
-            folded,
-        } = self;
-        let non_ascii_folded;
-        let name: &str = if *case_sensitive {
-            display_name
-        } else if display_name.is_ascii() {
-            folded.clear();
-            folded.push_str(display_name);
-            folded.make_ascii_lowercase();
-            folded.as_str()
-        } else {
-            non_ascii_folded = display_name.to_lowercase();
-            &non_ascii_folded
-        };
-        name_chars.clear();
-        name_chars.extend(name.chars());
-        patterns
-            .iter()
-            .any(|pattern| glob_match(pattern, name_chars))
     }
 }
 

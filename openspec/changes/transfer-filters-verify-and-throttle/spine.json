@@ -1,0 +1,33 @@
+{
+  "change": "transfer-filters-verify-and-throttle",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "transfer-filter: include/exclude filter applied during the scan with folder pruning and counts",
+      "library": "crates/helm-vfs/src/name (glob_match, BasenameExclusions); crates/helm-ops/src/plan.rs (scan); crates/helm-core filter text parser",
+      "runtimeOwner": "helm-ops engine job runner planning Copy/Move/CopyTo/MoveTo submitted by helm-core transfer submission (dialog confirm, drops, paste) and helm-cli copy/move",
+      "writes": "Journaled plan without excluded entries; FilterCounts on the job; destination tree without pruned folders",
+      "reads": "Source listings (excluded folders never listed)",
+      "uiConsumer": "Desktop and TUI transfer dialog Options, job Details/history",
+      "evidence": "helm-cli product loop: filtered copy with node_modules pruned (forge e2e run)"
+    },
+    {
+      "capability": "transfer-verify: pre-publish staged read-back with streaming SHA-256 comparison",
+      "library": "crates/helm-vfs WriteHandle::finish_after_check (Local, SFTP); crates/helm-ops runner verify path and shared hasher",
+      "runtimeOwner": "helm-ops runner generic copy loop for jobs with verify on",
+      "writes": "Published destination only on digest match; verify_mismatch/verify_unreadable failures in queue, Details, history",
+      "reads": "Source bytes as copied; staged destination artefact",
+      "uiConsumer": "Transfer dialog Verify checkbox, job Details verify counts",
+      "evidence": "helm-cli product loop: verified copy (contents equal, verified count) and refusal on a read-back-less destination (forge e2e run)"
+    },
+    {
+      "capability": "transfer-rate-limit: per-job and global token-bucket limits adjustable while running",
+      "library": "crates/helm-ops RateLimiter on the engine Clock; SetJobSpeedLimit",
+      "runtimeOwner": "helm-ops runner chunk loop; helm-core applies transfer.speed_limit to the engine global limiter on settings update; helm-cli jobs speed-limit",
+      "writes": "Journaled per-job limit changes; observation effective limit and waiting flag",
+      "reads": "Settings transfer.speed_limit; engine clock",
+      "uiConsumer": "Transfer dialog speed limit, job Details speed-limit control, Settings Copy and move group",
+      "evidence": "helm-cli product loop: running job's limit lifted via jobs speed-limit; settings change reaches a running job (forge e2e run)"
+    }
+  ]
+}

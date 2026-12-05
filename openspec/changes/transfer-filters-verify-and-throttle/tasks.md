@@ -1,8 +1,8 @@
 ## 1. Shared primitives
 
-- [ ] 1.1 Move `glob_match` / `BasenameExclusions` from `helm-core::name_filter` into `helm-vfs::name` unchanged and re-point Find's call sites. Verify: `cargo test -p helm-vfs` and `cargo test -p helm-core` with Find's matching and criteria tests unchanged and green.
-- [ ] 1.2 Extract the streaming SHA-256 hasher from `helm-ops/src/split_combine.rs` into a shared `helm-ops` hashing module, or reuse it if `duplicates-and-checksums` has already extracted it. Split/combine use it unchanged. Verify: `cargo test -p helm-ops` split/combine tests green, plus known-vector tests for the shared module.
-- [ ] 1.3 Write the ADR (next free number): verify-before-publish via staged read-back, the generic loop for verified or limited items, token-bucket limits on the engine clock, filter syntax shared with Find. Update `docs/adr/README.md`, and add `docs/tech-stack.md` notes that pattern matching and SHA-256 are reused, with no new crate. Verify: the docs link check and ADR index entry exist.
+- [x] 1.1 Move `glob_match` / `BasenameExclusions` from `helm-core::name_filter` into `helm-vfs::name` unchanged and re-point Find's call sites. Verify: `cargo test -p helm-vfs` and `cargo test -p helm-core` with Find's matching and criteria tests unchanged and green.
+- [x] 1.2 Extract the streaming SHA-256 hasher from `helm-ops/src/split_combine.rs` into a shared `helm-ops` hashing module, or reuse it if `duplicates-and-checksums` has already extracted it. Split/combine use it unchanged. Verify: `cargo test -p helm-ops` split/combine tests green, plus known-vector tests for the shared module.
+- [x] 1.3 Write the ADR (next free number): verify-before-publish via staged read-back, the generic loop for verified or limited items, token-bucket limits on the engine clock, filter syntax shared with Find. Update `docs/adr/README.md`, and add `docs/tech-stack.md` notes that pattern matching and SHA-256 are reused, with no new crate. Verify: the docs link check and ADR index entry exist.
 
 ## 2. VFS staged read-back
 

@@ -13,7 +13,7 @@ mod local_fast_copy;
 mod local_undo;
 mod local_write;
 mod mount;
-mod name;
+pub mod name;
 mod provider;
 mod sftp;
 mod sftp_conn;

@@ -1,4 +1,4 @@
-//! Platform-native entry name type with exact round-trip and lossy display.
+//! Platform-native entry names and basename wildcard matching.
 
 use std::ffi::{OsStr, OsString};
 use std::fmt::{self, Debug};
@@ -92,10 +92,123 @@ impl Hash for VfsName {
     }
 }
 
+/// Whole-string glob match: `pattern`/`name` are assumed already casefolded
+/// `char`s. `*` matches any run (including empty); `?` matches exactly one
+/// char. The match must cover the entire `name`.
+pub fn glob_match(pattern: &[char], name: &[char]) -> bool {
+    let (mut pi, mut ni) = (0usize, 0usize);
+    let mut star: Option<(usize, usize)> = None;
+
+    while ni < name.len() {
+        // `*` is tested BEFORE the literal-equality arm: a pattern `*` meeting
+        // a literal `*` in the NAME must not degrade to a one-char literal.
+        if pi < pattern.len() && pattern[pi] == '*' {
+            star = Some((pi + 1, ni));
+            pi += 1;
+        } else if pi < pattern.len() && (pattern[pi] == '?' || pattern[pi] == name[ni]) {
+            pi += 1;
+            ni += 1;
+        } else if let Some((sp, sn)) = star {
+            pi = sp;
+            ni = sn + 1;
+            star = Some((sp, ni));
+        } else {
+            return false;
+        }
+    }
+    pattern[pi..].iter().all(|&c| c == '*')
+}
+
+/// Compiled basename exclusion patterns for Find and transfer filtering.
+///
+/// Each pattern covers the whole name. `*` matches any run of characters and
+/// `?` matches one character. Other characters match literally. Any matching
+/// pattern excludes the name. Case-insensitive matching lowercases both the
+/// pattern and the name with `str::to_lowercase`.
+///
+/// Each worker can clone the matcher to use its own scratch buffers.
+#[derive(Clone)]
+pub struct BasenameExclusions {
+    patterns: Vec<Vec<char>>,
+    case_sensitive: bool,
+    name_chars: Vec<char>,
+    folded: String,
+}
+
+impl BasenameExclusions {
+    /// Compile `patterns` (validated upstream: non-blank basenames).
+    pub fn new(patterns: &[String], case_sensitive: bool) -> Self {
+        Self {
+            patterns: patterns
+                .iter()
+                .map(|pattern| {
+                    if case_sensitive {
+                        pattern.chars().collect()
+                    } else {
+                        pattern.to_lowercase().chars().collect()
+                    }
+                })
+                .collect(),
+            case_sensitive,
+            name_chars: Vec::new(),
+            folded: String::new(),
+        }
+    }
+
+    /// Whether any pattern matches the whole `display_name`. Reuses its
+    /// scratch buffers, so ASCII names allocate only when a name is longer
+    /// than any seen before (and nothing is done without patterns).
+    pub fn matches(&mut self, display_name: &str) -> bool {
+        if self.patterns.is_empty() {
+            return false;
+        }
+        let Self {
+            patterns,
+            case_sensitive,
+            name_chars,
+            folded,
+        } = self;
+        let non_ascii_folded;
+        let name: &str = if *case_sensitive {
+            display_name
+        } else if display_name.is_ascii() {
+            folded.clear();
+            folded.push_str(display_name);
+            folded.make_ascii_lowercase();
+            folded.as_str()
+        } else {
+            non_ascii_folded = display_name.to_lowercase();
+            &non_ascii_folded
+        };
+        name_chars.clear();
+        name_chars.extend(name.chars());
+        patterns
+            .iter()
+            .any(|pattern| glob_match(pattern, name_chars))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    #[test]
+    fn basename_exclusions_match_whole_names_case_insensitively() {
+        use crate::name::{glob_match, BasenameExclusions};
+
+        let names = ["debug.log", "BUILD.LOG", "debug.log.bak", "catalog"];
+        let mut exclusions = BasenameExclusions::new(&["*.LOG".to_owned()], false);
+        let matched: Vec<_> = names
+            .into_iter()
+            .filter(|name| exclusions.matches(name))
+            .collect();
+        assert_eq!(matched, ["debug.log", "BUILD.LOG"]);
+
+        let pattern: Vec<_> = "*.LOG".chars().collect();
+        let name: Vec<_> = "BUILD.LOG".chars().collect();
+        assert!(glob_match(&pattern, &name));
+    }
 
     #[test]
     fn ux_d5_name_clones_share_native_storage() {
