@@ -49,6 +49,7 @@ mod favorites_interchange;
 mod favorites_interchange_dispatch;
 mod favorites_quick_access;
 mod file_activate_product;
+mod file_colors_product_loop;
 mod file_diff_product_loop;
 mod file_interchange;
 mod file_tools;

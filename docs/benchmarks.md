@@ -204,6 +204,22 @@ to the standalone `ListingSession` path.
 
 The shared tree does not change pane listing time: both runs land in about 151 ms.
 
+## File colours
+
+`file-colors-window` times a 200-row `ListWindow` query against a settled
+listing with 128 enabled rules and 256 name patterns. Only the last pattern
+matches, so every row checks the full rule list. Fixture setup, rule
+compilation and the check that all 200 rows carry the expected slot and rule ID
+are outside the timer.
+
+Seven release invocations of `helm-cli bench --entries 0` on 2026-12-05
+(Windows 10 VMware guest, 8 vCPUs on a Xeon E5-2680 v4, rustc 1.95.0)
+measured **1.649 ms minimum**, **1.699 ms median**, and **2.425 ms maximum**
+for the colour window. The fixture size for this metric stays at 200 rows.
+The **5 ms** strict budget leaves about 3× headroom over the fastest sample.
+The full release `HELM_BENCH_MULTIPLIER=3 helm-cli bench --check` run passed
+all six budgets, with a colour window of **1.672 ms** against the 15 ms VM gate.
+
 ## Methodology
 
 Read this before adding a number to the table above.
@@ -250,8 +266,9 @@ Rules that produced the numbers above, and that a re-calibration should follow:
 
 ## CI enforcement
 
-`helm-cli bench --check` is the gate. It runs the three measurements above plus
-two listing measurements with Git enabled. It reports the fastest of three
+`helm-cli bench --check` is the gate. It runs the three Phase 1 measurements,
+two listing measurements with Git enabled, and the file-colour window measurement.
+It reports the fastest of three
 samples for each metric and exits non-zero if any exceeds its budget ×
 `HELM_BENCH_MULTIPLIER`.
 

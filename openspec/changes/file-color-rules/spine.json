@@ -13,21 +13,21 @@
     },
     {
       "capability": "file-color-rules: store, loader, validation, first-match evaluation over returned window rows, recheck deadline",
-      "library": "crates/helm-core/src/file_colors (planned)",
+      "library": "crates/helm-core/src/file_colors.rs (store, loader, validation, evaluator); window decoration in crates/helm-core/src/workspace/find.rs",
       "runtimeOwner": "Workspace loads file-colors.toml at startup; Workspace::query_list_window and the find-results window decorate returned rows",
       "writes": "Row file_color and window file_colors_recheck_at; file-colors.toml via the store (atomic save, revision fence)",
       "reads": "listing table name, kind, size, mtime, hidden and attribute bits; injected WallClock",
       "uiConsumer": "desktop rows (data-file-color), TUI rows, helm-cli ls --json",
-      "evidence": "planned: helm-core file_colors and window decoration tests (FakeVfs, stepped clock, evaluation counter); helm-cli colors + ls --json product loop"
+      "evidence": "helm-core file_colors_store_tests, file_color_window_tests, file_color_listing_attributes (FakeVfs call logs, stepped clock, evaluation counter at 60 and 100k entries); helm-cli tests/file_colors_product_loop.rs (real binary, real files) via forge e2e run"
     },
     {
       "capability": "frontend-api: Query::FileColorRules, Query::FileColorPreview, Command::SetFileColorRules, Event::FileColorsChanged",
-      "library": "crates/helm-api types; crates/helm-core dispatch (planned)",
+      "library": "crates/helm-api/src/file_colors.rs + lib.rs Query/Command/Event variants; crates/helm-core/src/dispatch.rs; apps/helm-cli/src/colors.rs",
       "runtimeOwner": "core dispatch from helm-cli colors, desktop File colours section, TUI settings screen",
       "writes": "file-colors.toml (non-dry-run SetFileColorRules); FileColorsChanged on the workspace bus",
       "reads": "store revision and load status; a tab's current window for preview (no I/O)",
       "uiConsumer": "helm-cli colors list/add/edit/move/enable/disable/remove/reset/check/preview; desktop and TUI editors",
-      "evidence": "planned: helm-api insta snapshots; helm-core dispatch tests; helm-cli colors integration tests"
+      "evidence": "helm-api public schema snapshot; helm-core file_color_dispatch_tests (dry run, typed validation, conflict, replace, preview bounds, FileColorsChanged); helm-cli file_colors_product_loop (colors list/add/edit/move/enable/disable/remove/reset/check/preview, ls --json)"
     }
   ]
 }

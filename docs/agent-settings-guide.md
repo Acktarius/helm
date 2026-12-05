@@ -41,12 +41,13 @@ Helm's data directory:
 | `settings.toml` | Theme, density, icon size, folder tree, sorting, viewer, confirmations, navigation, privacy | `helm-cli settings set <FIELD> <VALUE>` |
 | `keymap.toml` | Key binding overrides on top of the preset | `helm-cli keymap set/unset/reset/preset` |
 | `hotlist.toml` | Favorites, pairs, groups | Desktop Favorites, `helm-cli hotlist import/export` |
+| `file-colors.toml` | Rules that colour file names in listings | `helm-cli colors list/add/edit/move/enable/disable/remove/reset` |
 | `connections.toml` | Saved remote connections (no passwords) | `helm-cli connections save/delete` |
 | `<project>/.helm/places.toml` | Project places, committed with the project | Edit, then `helm-cli project-places check <file>` |
 | `session.toml` | Open panes and tabs | Do not edit; Helm writes it |
 
-Every store command accepts `--store PATH` (or `--settings-store`, `--keymap-store`,
-`--hotlist-store`), so you can try a change on a copy first.
+Store commands accept a path override such as `--store PATH` or
+`--file-colors-store PATH` so you can try a change on a copy first.
 
 ## Common requests
 
@@ -56,6 +57,7 @@ Every store command accepts `--store PATH` (or `--settings-store`, `--keymap-sto
 | "Rows are too small" | `helm-cli settings set ui.density comfortable`, and maybe `ui.icon_size large` |
 | "Show a folder tree beside my panes" | Preview with `helm-cli settings set ui.folder_tree shared --dry-run --json`, then apply with `helm-cli settings set ui.folder_tree shared --json` when approved. Use `per_pane` for one tree beside each pane or `off` to hide the panels. In desktop, use **Settings → Appearance → Folder tree**. **Reset to default** selects **Off**. **Cycle Folder Tree Layout** in Commands also saves the choice. See [Folder tree](user-guide.md#folder-tree). |
 | "Show hidden files" | `helm-cli settings set panel.show_hidden true` (new tabs; `Ctrl+H` toggles the current one) |
+| "Make archives orange" | Run `helm-cli colors add --name Archives --color orange --extensions zip,7z --dry-run --json`. After approval, drop `--dry-run` and verify with `helm-cli colors preview <DIR> --json`. Undo with `helm-cli colors remove archives`. |
 | "Sort by newest first" | `settings set panel.sort_key mtime` and `settings set panel.sort_direction desc` |
 | "Open files in VS Code" | `helm-cli settings set tools.editor code` (one executable, no shell syntax) |
 | "Open Find hits at their match in VS Code" | `helm-cli settings set tools.editor_line_args '["--goto","{path}:{line}:{column}"]' --json --dry-run` |

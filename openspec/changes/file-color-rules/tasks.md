@@ -12,9 +12,9 @@
 
 ## 3. Headless CLI (P2 product loop)
 
-- [ ] 3.1 Add `helm-cli colors list|add|edit|move|enable|disable|remove|reset|check|preview` with `--json`, `--file-colors-store` and `--dry-run` on writes, using core validation messages. Verify: `cargo test -p helm-cli` integration tests against temp stores (dry run leaves the file byte-identical; invalid edits write nothing).
-- [ ] 3.2 Add `ls --json` with `--file-colors-store`, `file_colors_error` on a broken store, parent entry excluded, and text output unchanged. Verify: e2e integration test that creates real files (`.zip`, a sparse 2 GiB file via `set_len`, recent and old mtimes via `File::set_modified`), stores rules with `helm-cli colors add`, and asserts each row's slot and rule id from `helm-cli ls --json`; a second run with a malformed store asserts listing still succeeds.
-- [ ] 3.3 Add a `helm-cli bench` case: a 200-row window against the largest valid rule set (128 rules, 256 patterns), with its budget recorded in `docs/benchmarks.md`. Verify: `helm-cli bench --check` passes locally.
+- [x] 3.1 Add `helm-cli colors list|add|edit|move|enable|disable|remove|reset|check|preview` with `--json`, `--file-colors-store` and `--dry-run` on writes, using core validation messages. Verify: `cargo test -p helm-cli` integration tests against temp stores (dry run leaves the file byte-identical; invalid edits write nothing).
+- [x] 3.2 Add `ls --json` with `--file-colors-store`, `file_colors_error` on a broken store, parent entry excluded, and text output unchanged. Verify: e2e integration test that creates real files (`.zip`, a sparse 2 GiB file via `set_len`, recent and old mtimes via `File::set_modified`), stores rules with `helm-cli colors add`, and asserts each row's slot and rule id from `helm-cli ls --json`; a second run with a malformed store asserts listing still succeeds.
+- [x] 3.3 Add a `helm-cli bench` case: a 200-row window against the largest valid rule set (128 rules, 256 patterns), with its budget recorded in `docs/benchmarks.md`. Verify: `helm-cli bench --check` passes locally.
 
 ## 4. Desktop
 

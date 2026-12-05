@@ -171,7 +171,12 @@ fn bench_check_fails_when_multiplier_is_absurdly_low() {
     );
 
     let stderr = String::from_utf8_lossy(&output.stderr);
-    for id in ["enumerate", "re-sort", "filter-keystroke"] {
+    for id in [
+        "enumerate",
+        "re-sort",
+        "filter-keystroke",
+        "file-colors-window",
+    ] {
         assert!(
             stderr.contains(id),
             "stderr must name the violated `{id}` budget, got:\n{stderr}"

@@ -158,6 +158,17 @@ impl FakeVfs {
         FakeVfsBuilder::new()
     }
 
+    /// Mount this fixture at the namespace root for dispatch-level tests and benches.
+    pub fn into_workspace(
+        self,
+        left: VPath,
+        right: VPath,
+    ) -> Result<helm_core::Workspace, helm_core::CoreError> {
+        let mut mounts = helm_vfs::MountTable::new();
+        mounts.mount(VPath::root(), Arc::new(self));
+        helm_core::Workspace::new(mounts, left, right)
+    }
+
     pub(crate) fn from_nodes(nodes: BTreeMap<Key, Node>) -> Self {
         let clock = TestClock::new(Duration::ZERO);
         Self {

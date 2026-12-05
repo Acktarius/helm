@@ -378,6 +378,42 @@ impl FileColorStore {
         &self.path
     }
 
+    /// Parse a text colour choice with the same diagnostics as the rules file.
+    /// `index` is the one-based position in the proposed rule list.
+    pub fn parse_color(
+        &self,
+        index: usize,
+        id: &str,
+        value: &str,
+    ) -> Result<FileColorSlot, FileColorError> {
+        self.decode_field((index, Some(id)), "color", value.into(), COLOR_FIX)
+    }
+
+    /// Parse a text entry kind for the given one-based rule position.
+    pub fn parse_kind(
+        &self,
+        index: usize,
+        id: &str,
+        value: &str,
+    ) -> Result<FileColorKind, FileColorError> {
+        self.decode_field((index, Some(id)), "kind", value.into(), KIND_FIX)
+    }
+
+    /// Parse a text attribute choice for the given one-based rule position.
+    pub fn parse_attribute(
+        &self,
+        index: usize,
+        id: &str,
+        field: &str,
+        value: &str,
+    ) -> Result<bool, FileColorError> {
+        let value = match value.parse::<bool>() {
+            Ok(value) => Value::Boolean(value),
+            Err(_) => Value::String(value.to_owned()),
+        };
+        self.decode_field((index, Some(id)), field, value, BOOL_FIX)
+    }
+
     /// Strict loading for check commands. A missing file is an empty store.
     pub fn read(&self) -> Result<FileColorSnapshot, FileColorError> {
         self.read_snapshot(OversizedRevision::Skip)
@@ -779,6 +815,18 @@ impl FileColorStore {
         self.issue(None, "file", "File exceeds the size limit", FILE_LIMIT_FIX)
     }
 
+    fn decode_field<T: DeserializeOwned>(
+        &self,
+        rule: (usize, Option<&str>),
+        field: &str,
+        value: Value,
+        fix: &str,
+    ) -> Result<T, FileColorError> {
+        value
+            .try_into()
+            .map_err(|error: toml::de::Error| self.issue(Some(rule), field, error.message(), fix))
+    }
+
     fn issue(
         &self,
         rule: Option<(usize, Option<&str>)>,
@@ -857,9 +905,8 @@ impl RuleFields<'_> {
         self.table
             .remove(field)
             .map(|value| {
-                value
-                    .try_into()
-                    .map_err(|error: toml::de::Error| self.error(field, error.message(), fix))
+                self.store
+                    .decode_field((self.index, self.id.as_deref()), field, value, fix)
             })
             .transpose()
     }
