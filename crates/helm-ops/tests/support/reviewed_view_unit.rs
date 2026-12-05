@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)] // Windows-only journal recovery fixtures.
+
 use std::fs;
 use std::sync::Arc;
 

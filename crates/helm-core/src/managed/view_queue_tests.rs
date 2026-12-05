@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)] // Windows-only test fixtures and fault injection.
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
