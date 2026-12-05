@@ -60,7 +60,8 @@ pub use helm_api::{
     FailureDecision, FailureDecisions, JobState, ParkedDecisions,
 };
 pub use job::{
-    Collision, ItemAction, Job, JobRequest, JobSpec, ParkedConflict, Plan, PlanItem, ScanError,
+    op_kind, Collision, ItemAction, Job, JobRequest, JobSpec, ParkedConflict, Plan, PlanItem,
+    ScanError,
 };
 pub use journal::{
     replay, BackupState, Journal, Recovered, RecoveredBackup, RecoveredJob, RecoveredUndo,

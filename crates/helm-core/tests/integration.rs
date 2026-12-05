@@ -121,6 +121,7 @@ mod git_rescan_triggers;
 mod git_window_markers;
 mod help_command;
 mod history_settings;
+mod history_window;
 mod hotlist_destination_window;
 mod hotlist_store;
 mod hotlist_workspace;

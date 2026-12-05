@@ -100,6 +100,7 @@ mod project_places_command_lock;
 mod project_places_workspace;
 mod properties_route;
 mod queue_entry_point_operations;
+mod queue_history;
 mod queue_observation_retained;
 mod queue_observation_scripted;
 mod queue_ops;

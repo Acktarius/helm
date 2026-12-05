@@ -2103,6 +2103,8 @@ pub enum Query {
         view: QueueView,
         offset: u64,
         len: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        filter: Option<HistoryFilter>,
     },
     /// A fixed-size digest of the whole queue — see [`QueueSummary`]. Bounded
     /// by job-state cardinality (ADR-0002), never by queue length.
@@ -6591,6 +6593,56 @@ pub struct JobInfo {
     /// journal written before this field existed, which has no real finish
     /// moment to report.
     pub finish_time: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<OpKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<PathDisplay>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_of: Option<JobId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retried_as: Option<JobId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry: Option<RetryAvailability>,
+}
+
+/// Operation groups used by the History filter and job rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum OpKind {
+    Copy,
+    Move,
+    DeleteAndTrash,
+    Rename,
+    NewFolder,
+    Attributes,
+    Archive,
+    Other,
+}
+
+/// The first displayed path and the number of sources it represents.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PathDisplay {
+    pub path: String,
+    pub count: u64,
+}
+
+/// Whether the engine has enough information to retry a job's failures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum RetryAvailability {
+    Available { covered: u64, total: u64 },
+    Unavailable { reason: RetryRefusal },
+}
+
+/// Why the engine cannot retry the failed work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum RetryRefusal {
+    NotFinished,
+    NotInHistory,
+    NothingToRetry,
+    DetailsUnavailable,
+    Unsupported,
 }
 
 /// Display facts for a parked failure. Internal retry proofs and mutation
@@ -6644,11 +6696,7 @@ impl JobInfo {
     /// differently sooner or later — the same reasoning that put
     /// `is_clean_success` here.
     pub fn is_clean_outcome(&self) -> bool {
-        match self.state {
-            JobState::Completed => true,
-            JobState::CompletedWithErrors => self.failure_count == 0,
-            _ => false,
-        }
+        StatusGroup::for_job(self.state, self.failure_count) == Some(StatusGroup::Completed)
     }
 }
 
@@ -6692,6 +6740,48 @@ pub enum QueueView {
     History,
 }
 
+/// Criteria for History, applied together. An empty kind set matches every kind.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+pub struct HistoryFilter {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<StatusGroup>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kinds: Vec<OpKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum StatusGroup {
+    Problems,
+    Completed,
+    Cancelled,
+}
+
+impl StatusGroup {
+    /// Classify a queue row. Skipped items alone are a clean finish.
+    pub fn for_job(state: JobState, failure_count: u64) -> Option<Self> {
+        match state {
+            JobState::Failed => Some(Self::Problems),
+            JobState::CompletedWithErrors if failure_count != 0 => Some(Self::Problems),
+            JobState::Completed | JobState::CompletedWithErrors => Some(Self::Completed),
+            JobState::Cancelled => Some(Self::Cancelled),
+            JobState::Queued
+            | JobState::Running
+            | JobState::Paused
+            | JobState::AwaitingDecision => None,
+        }
+    }
+}
+
+/// Status counts for the current kind and path filters, before applying status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+pub struct HistoryCounts {
+    pub problems: u64,
+    pub completed: u64,
+    pub cancelled: u64,
+}
+
 /// One page of a [`QueueView`] — wire mirror of `helm_ops::QueueWindow`.
 /// Answers [`Query::QueueWindow`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -6704,6 +6794,9 @@ pub struct QueueWindow {
     /// reports; a caller comparing the two knows whether its page and its
     /// summary describe the same membership/order.
     pub order_generation: u64,
+    /// Present for History, including an empty History window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counts: Option<HistoryCounts>,
 }
 
 /// One count per [`JobState`] variant, across every job the engine holds —
@@ -10274,6 +10367,12 @@ quick_search: None,
                 pending_failure_count: 0,
                 awaiting_resume: false,
                 finish_time: None,
+                kind: None,
+                source: None,
+                destination: None,
+                retry_of: None,
+                retried_as: None,
+                retry: None,
             }]),
             query_result_job: QueryResult::Job(Some(JobInfo {
                 id: JobId::new(4),
@@ -10299,6 +10398,12 @@ quick_search: None,
                 pending_failure_count: 0,
                 awaiting_resume: false,
                 finish_time: None,
+                kind: None,
+                source: None,
+                destination: None,
+                retry_of: None,
+                retried_as: None,
+                retry: None,
             })),
             query_result_job_errors: QueryResult::JobErrors(JobErrorWindow {
                 errors: vec![JobError {
@@ -10328,9 +10433,16 @@ quick_search: None,
                     pending_failure_count: 0,
                     awaiting_resume: false,
                     finish_time: None,
+                    kind: None,
+                    source: None,
+                    destination: None,
+                    retry_of: None,
+                    retried_as: None,
+                    retry: None,
                 }],
                 total: 1,
                 order_generation: 2,
+                counts: None,
             }),
             query_result_queue_summary: QueryResult::QueueSummary(QueueSummary {
                 counts: QueueStateCounts {
@@ -11089,6 +11201,12 @@ quick_search: None,
             pending_failure_count: 0,
             awaiting_resume: false,
             finish_time: None,
+            kind: None,
+            source: None,
+            destination: None,
+            retry_of: None,
+            retried_as: None,
+            retry: None,
         };
         let text = serde_json::to_string(&info).expect("serialises");
         for expected in [
@@ -11125,6 +11243,12 @@ quick_search: None,
             pending_failure_count: 0,
             awaiting_resume: false,
             finish_time: None,
+            kind: None,
+            source: None,
+            destination: None,
+            retry_of: None,
+            retried_as: None,
+            retry: None,
         };
 
         let skipped_only = job(JobState::CompletedWithErrors, 0, 3);
@@ -11210,6 +11334,12 @@ quick_search: None,
             decisions: None,
             pending_failure_count: 0,
             finish_time: None,
+            kind: None,
+            source: None,
+            destination: None,
+            retry_of: None,
+            retried_as: None,
+            retry: None,
         }));
         let answered = Command::ResolveConflict {
             job: JobId::new(1),

@@ -108,11 +108,12 @@ mod suggestions_cli_tests;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use helm_api::{
     ApiError, ApiErrorKind, ChordResolution, Command, ConflictDecision, ConflictPolicy,
-    ConnectionInfo, ElapsedTime, EnumerationPhase, Event, JobId, JobInfo, JobState, JobSubmission,
-    Observation, PaneSide, Query, QueryResult, SortDirection as ApiSortDirection,
-    SortKey as ApiSortKey, TabId, UndoState, VPathRepr, ViewHexWindow, ViewImageFormat,
-    ViewImageInfo, ViewPayload, ViewResult, ViewSearchDirection, ViewSearchPhase, ViewSearchState,
-    ViewTextWindow, WindowResult, WorkTotal,
+    ConnectionInfo, ElapsedTime, EnumerationPhase, Event, HistoryFilter, JobId, JobInfo, JobState,
+    JobSubmission, Observation, OpKind, PaneSide, Query, QueryResult, QueueView, QueueWindow,
+    RetryAvailability, RetryRefusal, SortDirection as ApiSortDirection, SortKey as ApiSortKey,
+    StatusGroup, TabId, UndoState, VPathRepr, ViewHexWindow, ViewImageFormat, ViewImageInfo,
+    ViewPayload, ViewResult, ViewSearchDirection, ViewSearchPhase, ViewSearchState, ViewTextWindow,
+    WindowResult, WorkTotal,
 };
 #[cfg(feature = "dev-fixtures")]
 use helm_core::list_window;
@@ -1883,6 +1884,29 @@ pub enum QueueAction {
         #[command(flatten)]
         at: QueueLocation,
     },
+    /// Show a page of finished jobs, newest first.
+    History {
+        /// Filter by status: problems, completed, or cancelled.
+        #[arg(long, value_parser = parse_history_status)]
+        status: Option<StatusGroup>,
+        /// Filter by operation kind. Repeat to match any of the given kinds.
+        #[arg(long = "type", value_name = "KIND", value_parser = parse_history_kind)]
+        kinds: Vec<OpKind>,
+        /// Match a substring of a source, destination, or recorded failure path.
+        #[arg(long, value_name = "TEXT")]
+        path: Option<String>,
+        /// Skip this many matching jobs.
+        #[arg(long, default_value_t = 0, value_name = "N")]
+        offset: u64,
+        /// Return up to this many jobs (maximum 128).
+        #[arg(long, default_value_t = 50, value_name = "N")]
+        limit: u32,
+        /// Print the QueueWindow reply as JSON.
+        #[arg(long)]
+        json: bool,
+        #[command(flatten)]
+        at: QueueLocation,
+    },
     /// One job in full: state, progress, its current item and independent
     /// file-outcome counts, the collision it is parked on if any, and a
     /// bounded window of its recorded failures.
@@ -1997,6 +2021,19 @@ pub enum QueueAction {
         #[command(flatten)]
         at: QueueLocation,
     },
+}
+
+fn parse_history_status(value: &str) -> Result<StatusGroup, String> {
+    match value {
+        "problems" => Ok(StatusGroup::Problems),
+        "completed" => Ok(StatusGroup::Completed),
+        "cancelled" => Ok(StatusGroup::Cancelled),
+        _ => Err("expected problems, completed, or cancelled".to_owned()),
+    }
+}
+
+fn parse_history_kind(value: &str) -> Result<OpKind, serde_json::Error> {
+    serde_json::from_value(serde_json::Value::String(value.to_owned()))
 }
 
 /// `helm-cli keymap` subcommands (tasks 8.1-8.4).
@@ -11729,6 +11766,26 @@ impl QueueSession {
         Ok(jobs.iter().map(job_line).collect())
     }
 
+    /// Fetch one History page through the same bounded query as the frontends.
+    pub fn history_window(
+        &mut self,
+        filter: HistoryFilter,
+        offset: u64,
+        len: u32,
+    ) -> Result<QueueWindow, CliError> {
+        match self.ask(Query::QueueWindow {
+            view: QueueView::History,
+            offset,
+            len,
+            filter: Some(filter),
+        })? {
+            QueryResult::QueueWindow(window) => Ok(window),
+            other => {
+                unreachable!("Query::QueueWindow always answers with QueueWindow, got {other:?}")
+            }
+        }
+    }
+
     /// One job in full: its line, a bounded "detail" line from the engine's
     /// observation snapshot, the collision it is parked on if any, and a
     /// bounded window of its recorded failures.
@@ -12467,10 +12524,100 @@ pub fn run_undo(queue: &Path) -> Result<String, CliError> {
     Ok(report)
 }
 
+fn history_local_time(finish_time: u64) -> Option<String> {
+    let seconds = i64::try_from(finish_time / 1000).ok()?;
+    let offset = helm_platform::local_time::local_utc_offset_seconds(seconds)?;
+    let local_seconds = seconds.checked_add(i64::from(offset))?;
+    let date = chrono::DateTime::from_timestamp(local_seconds, 0)?;
+    Some(date.format("%Y-%m-%d %H:%M").to_string())
+}
+
+fn format_queue_history(window: &QueueWindow) -> String {
+    use std::fmt::Write as _;
+
+    let counts = window.counts.unwrap_or_default();
+    let mut output = format!(
+        "total={} problems={} completed={} cancelled={}\n",
+        window.total, counts.problems, counts.completed, counts.cancelled
+    );
+    for job in &window.jobs {
+        let time = job
+            .finish_time
+            .and_then(history_local_time)
+            .unwrap_or_else(|| "Time unavailable".to_owned());
+        let kind = match job.kind {
+            Some(OpKind::Copy) => "copy",
+            Some(OpKind::Move) => "move",
+            Some(OpKind::DeleteAndTrash) => "delete-and-trash",
+            Some(OpKind::Rename) => "rename",
+            Some(OpKind::NewFolder) => "new-folder",
+            Some(OpKind::Attributes) => "attributes",
+            Some(OpKind::Archive) => "archive",
+            Some(OpKind::Other) => "other",
+            None => &job.verb,
+        };
+        let _ = write!(output, "{time} {}", escape_cli_controls(kind));
+        if let Some(source) = &job.source {
+            let _ = write!(output, " {}", escape_cli_controls(&source.path));
+            if source.count > 1 {
+                let _ = write!(output, " +{} more", source.count - 1);
+            }
+        }
+        if let Some(destination) = &job.destination {
+            let separator = if job.source.is_some() { " → " } else { " " };
+            let _ = write!(output, "{separator}{}", escape_cli_controls(destination));
+        }
+        let _ = write!(output, " state={:?}", job.state);
+        match job.retry {
+            Some(RetryAvailability::Available { covered, total }) => {
+                let _ = write!(output, " retry: {covered} of {total}");
+            }
+            Some(RetryAvailability::Unavailable { reason }) => {
+                let reason = match reason {
+                    RetryRefusal::NotFinished => "not-finished",
+                    RetryRefusal::NotInHistory => "not-in-history",
+                    RetryRefusal::NothingToRetry => "nothing-to-retry",
+                    RetryRefusal::DetailsUnavailable => "details-unavailable",
+                    RetryRefusal::Unsupported => "unsupported",
+                };
+                let _ = write!(output, " retry: unavailable ({reason})");
+            }
+            None => {}
+        }
+        output.push('\n');
+    }
+    output
+}
+
 /// Run one `helm-cli queue` subcommand against the queue it names.
 pub fn run_queue(action: QueueAction) -> Result<String, CliError> {
     match action {
         QueueAction::List { at } => QueueSession::open(Some(&at.queue))?.list_jobs(),
+        QueueAction::History {
+            status,
+            kinds,
+            path,
+            offset,
+            limit,
+            json,
+            at,
+        } => {
+            let filter = HistoryFilter {
+                status,
+                kinds,
+                path,
+            };
+            let window =
+                QueueSession::open(Some(&at.queue))?.history_window(filter, offset, limit)?;
+            if json {
+                let encoded = serde_json::to_string(&window).map_err(|error| {
+                    CliError::Msg(format!("encode queue history JSON: {error}"))
+                })?;
+                Ok(format!("{encoded}\n"))
+            } else {
+                Ok(format_queue_history(&window))
+            }
+        }
         QueueAction::Show { job, at } => QueueSession::open(Some(&at.queue))?.show(JobId::new(job)),
         QueueAction::Pause { job, at } => {
             QueueSession::open(Some(&at.queue))?.pause(JobId::new(job))

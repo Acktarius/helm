@@ -2482,6 +2482,7 @@ name = "helm-cli"
 version = "2.4.0"
 dependencies = [
  "blake3",
+ "chrono",
  "clap",
  "helm-api",
  "helm-core",

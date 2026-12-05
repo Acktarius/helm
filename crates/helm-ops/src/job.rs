@@ -5,7 +5,7 @@
 //! the rest of the crate speaks, and keeping them free of I/O is what lets the
 //! pre-scan, the runner and the journal each be tested without the other two.
 
-use helm_api::{ConflictPolicy, ErrorPolicy, JobId, JobState};
+use helm_api::{ConflictPolicy, ErrorPolicy, JobId, JobState, OpKind, TransferOperation};
 
 use crate::engine::WorkTotal;
 use helm_vfs::{FileType, VPath, VfsName};
@@ -126,6 +126,34 @@ pub enum JobRequest {
     /// Callers create this only through `Engine::submit_undo`; carrying the
     /// source id makes the durable queue record self-describing.
     Undo { source_job_id: JobId },
+}
+
+/// The History group for a request, independent of its execution outcome.
+pub fn op_kind(request: &JobRequest) -> OpKind {
+    match request {
+        JobRequest::TransferChildren {
+            operation: TransferOperation::Copy,
+            ..
+        }
+        | JobRequest::Copy { .. }
+        | JobRequest::CopyTo { .. } => OpKind::Copy,
+        JobRequest::TransferChildren {
+            operation: TransferOperation::Move,
+            ..
+        }
+        | JobRequest::Move { .. }
+        | JobRequest::MoveTo { .. } => OpKind::Move,
+        JobRequest::Delete { .. } | JobRequest::Trash { .. } => OpKind::DeleteAndTrash,
+        JobRequest::Rename { .. } | JobRequest::MultiRename { .. } => OpKind::Rename,
+        JobRequest::Mkdir { .. } | JobRequest::MkdirAll { .. } | JobRequest::CreateFile { .. } => {
+            OpKind::NewFolder
+        }
+        JobRequest::ChangeAttributes { .. } => OpKind::Attributes,
+        JobRequest::Pack { .. }
+        | JobRequest::SplitFile { .. }
+        | JobRequest::CombineFiles { .. } => OpKind::Archive,
+        JobRequest::Undo { .. } => OpKind::Other,
+    }
 }
 
 impl JobRequest {

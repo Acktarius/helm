@@ -1400,7 +1400,12 @@ fn handle_query_core(
         // requests with typed errors ... without materializing the full
         // job"). `len: 0` reaches the engine unchanged and answers counts
         // and generation with no rows, straight from `Engine::queue_window`.
-        Query::QueueWindow { view, offset, len } => {
+        Query::QueueWindow {
+            view,
+            offset,
+            len,
+            filter,
+        } => {
             if len > MAX_ROW_WINDOW_LEN {
                 return Err(CoreError::WindowLenExceeded {
                     requested: len,
@@ -1408,7 +1413,7 @@ fn handle_query_core(
                 });
             }
             let engine = engine(workspace.ok_or(CoreError::NoWorkspace)?)?;
-            let window = engine.queue_window(to_ops_queue_view(view), offset, len);
+            let window = engine.queue_window(to_ops_queue_view(view), offset, len, filter.as_ref());
             Ok(QueryResult::QueueWindow(to_api_queue_window(&window)))
         }
         Query::QueueSummary => {
@@ -3777,6 +3782,12 @@ fn to_api_job_info(summary: &helm_ops::JobSummary) -> JobInfo {
         pending_failure_count: summary.pending_failure_count,
         awaiting_resume: summary.awaiting_resume,
         finish_time: to_api_finish_time(summary.finish_time),
+        kind: Some(summary.kind),
+        source: summary.source.clone(),
+        destination: summary.destination.clone(),
+        retry_of: summary.retry_of,
+        retried_as: summary.retried_as,
+        retry: Some(summary.retry),
     }
 }
 
@@ -3897,6 +3908,7 @@ fn to_api_queue_window(window: &helm_ops::QueueWindow) -> ApiQueueWindow {
         jobs: window.jobs.iter().map(to_api_job_info).collect(),
         total: window.total,
         order_generation: window.order_generation,
+        counts: window.counts,
     }
 }
 

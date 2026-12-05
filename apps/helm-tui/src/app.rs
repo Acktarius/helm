@@ -11946,7 +11946,17 @@ impl App {
             counts.last_queue_len = Some(len);
         });
         self.shell.with_workspace(|ws, reg, km| {
-            match handle_query(Some(ws), reg, km, Query::QueueWindow { view, offset, len })? {
+            match handle_query(
+                Some(ws),
+                reg,
+                km,
+                Query::QueueWindow {
+                    view,
+                    offset,
+                    len,
+                    filter: None,
+                },
+            )? {
                 QueryResult::QueueWindow(window) => Ok(window),
                 other => Err(api_internal(format!("expected QueueWindow, got {other:?}"))),
             }
@@ -28014,6 +28024,12 @@ theme = \"dark\"
             // Fixtures for jobs that never settled in this process, or
             // whose finish time is not what the test is about.
             finish_time: None,
+            kind: None,
+            source: None,
+            destination: None,
+            retry_of: None,
+            retried_as: None,
+            retry: None,
         };
         let running = JobInfo {
             id: JobId::new(77),
@@ -28093,6 +28109,12 @@ theme = \"dark\"
             // Fixtures for jobs that never settled in this process, or
             // whose finish time is not what the test is about.
             finish_time: None,
+            kind: None,
+            source: None,
+            destination: None,
+            retry_of: None,
+            retried_as: None,
+            retry: None,
         };
         app.queue_jobs = vec![job.clone()];
         app.mode = UiMode::Jobs {
@@ -28148,6 +28170,12 @@ theme = \"dark\"
             // Fixtures for jobs that never settled in this process, or
             // whose finish time is not what the test is about.
             finish_time: None,
+            kind: None,
+            source: None,
+            destination: None,
+            retry_of: None,
+            retried_as: None,
+            retry: None,
         };
         let second = JobInfo {
             id: JobId::new(92),
@@ -28214,6 +28242,12 @@ theme = \"dark\"
             // Fixtures for jobs that never settled in this process, or
             // whose finish time is not what the test is about.
             finish_time: None,
+            kind: None,
+            source: None,
+            destination: None,
+            retry_of: None,
+            retried_as: None,
+            retry: None,
         };
         app.queue_jobs = vec![replacement.clone()];
         app.mode = UiMode::Jobs {
@@ -31297,6 +31331,12 @@ theme = \"dark\"
             pending_failure_count: 0,
             awaiting_resume: false,
             finish_time: None,
+            kind: None,
+            source: None,
+            destination: None,
+            retry_of: None,
+            retried_as: None,
+            retry: None,
         };
         let second = JobInfo {
             id: JobId::new(92),

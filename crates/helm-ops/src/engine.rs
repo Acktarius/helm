@@ -32,9 +32,12 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock, TryLockErr
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use helm_api::JobId;
+use helm_api::{
+    HistoryCounts, HistoryFilter, JobId, OpKind, PathDisplay, RetryAvailability, RetryRefusal,
+    StatusGroup,
+};
 use helm_platform::trash::{OsTrash, Trash};
-use helm_vfs::{StagingTag, UndoBackupTag, VPath, VfsError, VfsProvider};
+use helm_vfs::{StagingTag, UndoBackupTag, VPath, VfsError, VfsName, VfsProvider};
 
 use crate::error::{OpsError, Result, RetentionError};
 use helm_api::{
@@ -42,7 +45,7 @@ use helm_api::{
     JobState, ParkedDecisions,
 };
 
-use crate::job::{JobRequest, JobSpec, PlanItem};
+use crate::job::{op_kind, JobRequest, JobSpec, PlanItem};
 use crate::journal::{
     apply_history_retention, system_time_to_unix_secs, BackupState, FailedItemRecord, ItemOutcome,
     Journal, LiveHistoryJob, RecoveredBackup, RecoveredUndo, RetentionPolicy,
@@ -310,6 +313,10 @@ pub struct JobSummary {
     /// The newest retry still held by the engine.
     pub retried_as: Option<JobId>,
     pub verb: &'static str,
+    pub kind: OpKind,
+    pub source: Option<PathDisplay>,
+    pub destination: Option<String>,
+    pub retry: RetryAvailability,
     pub state: JobState,
     pub progress: Progress,
     /// Monotonic, bumped on every observable change. A consumer compares it
@@ -370,6 +377,7 @@ pub struct QueueWindow {
     pub jobs: Vec<JobSummary>,
     pub total: u64,
     pub order_generation: u64,
+    pub counts: Option<HistoryCounts>,
 }
 
 /// One count per [`JobState`] variant, across every job the engine holds —
@@ -422,9 +430,9 @@ pub struct QueueSummary {
 /// A bounded description of the accepted sources. Captured direct children
 /// name their parent; other requests use one representative path.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct SourceSummary {
+pub struct SourceSummary<P = String> {
     pub count: u64,
-    pub representative: String,
+    pub representative: P,
 }
 
 /// What an accepted operation *is*: captured once from the [`JobRequest`]
@@ -442,26 +450,26 @@ pub struct SourceSummary {
 /// `Mkdir`/`CreateFile` have one path, and `Undo` names the job it reverses
 /// rather than any path — `JobRequest::Undo` carries no path fields at all.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RouteSummary {
+pub enum RouteSummary<P = String> {
     /// `Copy`, `Move`, `Pack`.
     Transfer {
-        sources: SourceSummary,
-        destination: String,
+        sources: SourceSummary<P>,
+        destination: P,
     },
     /// `Rename`.
-    Rename { from: String, to: String },
+    Rename { from: P, to: P },
     /// `MultiRename`. No single destination — each pair has its own — so
     /// the representative carries both sides of one pair.
     MultiRename {
-        pairs: SourceSummary,
-        representative_to: String,
+        pairs: SourceSummary<P>,
+        representative_to: P,
     },
     /// `Delete`, `Trash`. No destination.
-    Remove { targets: SourceSummary },
+    Remove { targets: SourceSummary<P> },
     /// `ChangeAttributes`. Modifies target metadata in place; no destination.
-    Modify { targets: SourceSummary },
+    Modify { targets: SourceSummary<P> },
     /// `Mkdir`, `CreateFile`.
-    Create { path: String },
+    Create { path: P },
     /// `Undo`. Describes the reversal by naming the job it reverses; the
     /// request itself carries nothing else.
     Undo { source_job: JobId },
@@ -1858,23 +1866,19 @@ fn waiting_ref(
     provider.recovery_attempt(&path)
 }
 
-/// A bounded summary of a path list: how many, plus the first — never the
-/// whole list. Deterministic and cheap, so it costs nothing to compute on
-/// every [`Engine::observation`] call rather than caching it.
-fn source_summary(paths: &[helm_vfs::VPath]) -> SourceSummary {
-    SourceSummary {
+/// Classify a request once for both observation and History. The caller
+/// decides how to represent each path, including captured children.
+fn request_route<'a, P: Default>(
+    request: &'a JobRequest,
+    display: impl Fn(&'a VPath, Option<&'a VfsName>) -> P,
+) -> RouteSummary<P> {
+    let source_summary = |paths: &'a [VPath]| SourceSummary {
         count: paths.len() as u64,
         representative: paths
             .first()
-            .map(helm_vfs::VPath::display)
+            .map(|path| display(path, None))
             .unwrap_or_default(),
-    }
-}
-
-/// Classify the accepted request's route. See [`RouteSummary`]'s own docs for
-/// why each arm is shaped the way it is; every [`JobRequest`] variant has an
-/// explicit arm on purpose.
-fn route_summary(request: &JobRequest) -> RouteSummary {
+    };
     match request {
         JobRequest::TransferChildren {
             parent,
@@ -1884,9 +1888,9 @@ fn route_summary(request: &JobRequest) -> RouteSummary {
         } => RouteSummary::Transfer {
             sources: SourceSummary {
                 count: names.len() as u64,
-                representative: parent.display(),
+                representative: display(parent, names.first()),
             },
-            destination: destination.display(),
+            destination: display(destination, None),
         },
         JobRequest::Copy {
             sources,
@@ -1901,12 +1905,12 @@ fn route_summary(request: &JobRequest) -> RouteSummary {
             destination,
         } => RouteSummary::Transfer {
             sources: source_summary(sources),
-            destination: destination.display(),
+            destination: display(destination, None),
         },
         JobRequest::CopyTo { source, target } | JobRequest::MoveTo { source, target } => {
             RouteSummary::Transfer {
                 sources: source_summary(std::slice::from_ref(source)),
-                destination: target.display(),
+                destination: display(target, None),
             }
         }
         JobRequest::SplitFile {
@@ -1915,7 +1919,7 @@ fn route_summary(request: &JobRequest) -> RouteSummary {
             ..
         } => RouteSummary::Transfer {
             sources: source_summary(std::slice::from_ref(source)),
-            destination: destination_dir.display(),
+            destination: display(destination_dir, None),
         },
         JobRequest::CombineFiles {
             source,
@@ -1930,18 +1934,18 @@ fn route_summary(request: &JobRequest) -> RouteSummary {
             };
             RouteSummary::Transfer {
                 sources,
-                destination: destination.display(),
+                destination: display(destination, None),
             }
         }
         JobRequest::Rename { from, to } => RouteSummary::Rename {
-            from: from.display(),
-            to: to.display(),
+            from: display(from, None),
+            to: display(to, None),
         },
         JobRequest::MultiRename { pairs } => {
             let count = pairs.len() as u64;
             let (representative, representative_to) = pairs
                 .first()
-                .map(|(from, to)| (from.display(), to.display()))
+                .map(|(from, to)| (display(from, None), display(to, None)))
                 .unwrap_or_default();
             RouteSummary::MultiRename {
                 pairs: SourceSummary {
@@ -1963,12 +1967,97 @@ fn route_summary(request: &JobRequest) -> RouteSummary {
         JobRequest::Mkdir { path }
         | JobRequest::MkdirAll { path, .. }
         | JobRequest::CreateFile { path } => RouteSummary::Create {
-            path: path.display(),
+            path: display(path, None),
         },
         JobRequest::Undo { source_job_id } => RouteSummary::Undo {
             source_job: *source_job_id,
         },
     }
+}
+
+fn route_summary(request: &JobRequest) -> RouteSummary {
+    request_route(request, |path, _child| path.display())
+}
+
+#[derive(Clone, Copy)]
+struct HistoryPath<'a> {
+    path: &'a VPath,
+    child: Option<&'a VfsName>,
+}
+
+impl HistoryPath<'_> {
+    fn write_path(self, out: &mut String, write_segment: impl Fn(&mut String, &str)) {
+        if self.path.segments().is_empty() && self.child.is_none() {
+            out.push('/');
+        }
+        for segment in self.path.segments().iter().chain(self.child) {
+            out.push('/');
+            write_segment(out, &segment.as_os_str().to_string_lossy());
+        }
+    }
+
+    fn display(self) -> String {
+        let mut path = String::new();
+        self.write_path(&mut path, String::push_str);
+        path
+    }
+
+    fn matches(self, needle: &str, scratch: &mut String) -> bool {
+        scratch.clear();
+        self.write_path(scratch, |out, segment| {
+            out.extend(segment.chars().flat_map(char::to_lowercase));
+        });
+        scratch.contains(needle)
+    }
+}
+
+fn history_source(
+    summary: SourceSummary<Option<HistoryPath<'_>>>,
+) -> Option<(HistoryPath<'_>, u64)> {
+    if summary.count == 0 {
+        return None;
+    }
+    summary.representative.map(|path| (path, summary.count))
+}
+
+fn history_paths(
+    request: &JobRequest,
+) -> (Option<(HistoryPath<'_>, u64)>, Option<HistoryPath<'_>>) {
+    let route = request_route(request, |path, child| Some(HistoryPath { path, child }));
+    match route {
+        RouteSummary::Transfer {
+            sources,
+            destination,
+        } => (history_source(sources), destination),
+        RouteSummary::Rename { from, to } => (from.map(|path| (path, 1)), to),
+        RouteSummary::MultiRename {
+            pairs,
+            representative_to,
+        } => (history_source(pairs), representative_to),
+        RouteSummary::Remove { targets } | RouteSummary::Modify { targets } => {
+            (history_source(targets), None)
+        }
+        RouteSummary::Create { path } => (path.map(|path| (path, 1)), None),
+        RouteSummary::Undo { .. } => (None, None),
+    }
+}
+
+fn history_path_matches(record: &JobRecord, needle: &str, scratch: &mut String) -> bool {
+    let (source, destination) = history_paths(&record.spec.request);
+    let mut matches = |path: HistoryPath<'_>| path.matches(needle, scratch);
+    source.is_some_and(|(path, _)| matches(path))
+        || destination.is_some_and(&mut matches)
+        || record
+            .failures
+            .iter()
+            .take(FAILED_ITEMS_RECORDED_MAX)
+            .any(|failure| {
+                failure
+                    .source
+                    .iter()
+                    .chain(failure.target.iter())
+                    .any(|path| matches(HistoryPath { path, child: None }))
+            })
 }
 
 /// `route` with its path count replaced by `count`, when known — a retired
@@ -2271,11 +2360,19 @@ impl JobRecord {
     }
 
     fn summary(&self, id: JobId) -> JobSummary {
+        let (source, destination) = history_paths(&self.spec.request);
         JobSummary {
             id,
             retry_of: self.spec.retry_of,
             retried_as: self.retry_ids.last().copied(),
             verb: self.spec.request.verb(),
+            kind: op_kind(&self.spec.request),
+            source: source.map(|(path, count)| PathDisplay {
+                path: path.display(),
+                count: self.source_count.unwrap_or(count),
+            }),
+            destination: destination.map(HistoryPath::display),
+            retry: retry_availability(self),
             state: self.state,
             progress: self.progress,
             generation: self.generation,
@@ -2317,6 +2414,49 @@ impl JobRecord {
         } else {
             JobState::CompletedWithErrors
         }
+    }
+}
+
+fn retry_availability(record: &JobRecord) -> RetryAvailability {
+    use RetryAvailability::{Available, Unavailable};
+    use RetryRefusal::{DetailsUnavailable, NotFinished, NothingToRetry, Unsupported};
+
+    if !record.state.is_terminal() {
+        return Unavailable {
+            reason: NotFinished,
+        };
+    }
+    let total = record.failure_count();
+    if total == 0 {
+        return Unavailable {
+            reason: NothingToRetry,
+        };
+    }
+    if record.failure_details == FailureDetails::Unavailable {
+        return Unavailable {
+            reason: DetailsUnavailable,
+        };
+    }
+    let needs_pair = match op_kind(&record.spec.request) {
+        OpKind::Archive | OpKind::Other => {
+            return Unavailable {
+                reason: Unsupported,
+            }
+        }
+        OpKind::Copy | OpKind::Move | OpKind::Rename => true,
+        OpKind::DeleteAndTrash | OpKind::NewFolder | OpKind::Attributes => false,
+    };
+    let covered = record
+        .failures
+        .iter()
+        .filter(|item| item.target.is_some() && (!needs_pair || item.source.is_some()))
+        .count() as u64;
+    if covered == 0 {
+        Unavailable {
+            reason: NothingToRetry,
+        }
+    } else {
+        Available { covered, total }
     }
 }
 
@@ -4601,14 +4741,48 @@ impl Engine {
     /// never an unbounded read. The two views are independently paged —
     /// reading any `History` page, at any offset or length, cannot change
     /// what `Active` reports, and cannot make an unfinished job unreachable.
-    pub fn queue_window(&self, view: QueueView, offset: u64, len: u32) -> QueueWindow {
+    pub fn queue_window(
+        &self,
+        view: QueueView,
+        offset: u64,
+        len: u32,
+        filter: Option<&HistoryFilter>,
+    ) -> QueueWindow {
+        let mut counts = (view == QueueView::History).then(HistoryCounts::default);
+        let filter = if counts.is_some() { filter } else { None };
+        let status = filter.and_then(|filter| filter.status);
+        let kinds = filter.map_or(&[][..], |filter| filter.kinds.as_slice());
+        let needle: Option<String> = filter
+            .and_then(|filter| filter.path.as_deref())
+            .filter(|path| !path.is_empty())
+            .map(|path| path.chars().flat_map(char::to_lowercase).collect());
+        let mut scratch = String::new();
+
         let jobs = lock(&self.shared.jobs);
         let order_generation = self.shared.order_generation.load(Ordering::Relaxed);
         let mut rows: Vec<(u64, &JobRecord)> = jobs
             .iter()
-            .filter(|(_, record)| match view {
-                QueueView::Active => record.order_group != ActiveGroup::Terminal,
-                QueueView::History => record.order_group == ActiveGroup::Terminal,
+            .filter(|(_, record)| {
+                let terminal = record.order_group == ActiveGroup::Terminal;
+                let Some(counts) = counts.as_mut() else {
+                    return !terminal;
+                };
+                if !terminal
+                    || (!kinds.is_empty() && !kinds.contains(&op_kind(&record.spec.request)))
+                    || needle
+                        .as_deref()
+                        .is_some_and(|needle| !history_path_matches(record, needle, &mut scratch))
+                {
+                    return false;
+                }
+                let group = StatusGroup::for_job(record.state, record.failure_count());
+                match group {
+                    Some(StatusGroup::Problems) => counts.problems += 1,
+                    Some(StatusGroup::Completed) => counts.completed += 1,
+                    Some(StatusGroup::Cancelled) => counts.cancelled += 1,
+                    None => {}
+                }
+                status.is_none() || status == group
             })
             .map(|(id, record)| (*id, record))
             .collect();
@@ -4642,6 +4816,7 @@ impl Engine {
             jobs,
             total,
             order_generation,
+            counts,
         }
     }
 
@@ -9082,5 +9257,205 @@ mod phase3_skip_boundary_tests {
         ];
         let (matched, _cursor) = engine.settled_mutated_targets(cursor, &delete_targets);
         assert_eq!(matched, vec![1, 2]);
+    }
+}
+
+#[cfg(test)]
+mod history_route_tests {
+    use super::*;
+    use helm_api::TransferOperation;
+    use helm_vfs::SetAttributesRequest;
+
+    #[test]
+    fn history_maps_each_request_to_a_kind_and_route() {
+        let path = |value| VPath::parse(value).expect("fixture path");
+        let from = || path("/src/first");
+        let to = || path("/dst");
+        let first = Some(("/src/first", 1));
+        let two = Some(("/src/first", 2));
+        let destination = Some("/dst");
+        let children = |operation| JobRequest::TransferChildren {
+            operation,
+            parent: path("/src"),
+            names: Arc::from([VfsName::from("first"), VfsName::from("second")]),
+            destination: to(),
+        };
+        let sources = || vec![from(), path("/src/second")];
+        let cases = [
+            (
+                children(TransferOperation::Copy),
+                OpKind::Copy,
+                two,
+                destination,
+            ),
+            (
+                children(TransferOperation::Move),
+                OpKind::Move,
+                two,
+                destination,
+            ),
+            (
+                JobRequest::Copy {
+                    sources: sources(),
+                    destination: to(),
+                },
+                OpKind::Copy,
+                two,
+                destination,
+            ),
+            (
+                JobRequest::Move {
+                    sources: sources(),
+                    destination: to(),
+                },
+                OpKind::Move,
+                two,
+                destination,
+            ),
+            (
+                JobRequest::CopyTo {
+                    source: from(),
+                    target: to(),
+                },
+                OpKind::Copy,
+                first,
+                destination,
+            ),
+            (
+                JobRequest::MoveTo {
+                    source: from(),
+                    target: to(),
+                },
+                OpKind::Move,
+                first,
+                destination,
+            ),
+            (
+                JobRequest::Delete {
+                    targets: sources(),
+                    recursive: false,
+                },
+                OpKind::DeleteAndTrash,
+                two,
+                None,
+            ),
+            (
+                JobRequest::Trash { targets: sources() },
+                OpKind::DeleteAndTrash,
+                two,
+                None,
+            ),
+            (
+                JobRequest::Rename {
+                    from: from(),
+                    to: to(),
+                },
+                OpKind::Rename,
+                first,
+                destination,
+            ),
+            (
+                JobRequest::MultiRename {
+                    pairs: vec![(from(), to()), (path("/src/second"), path("/dst2"))],
+                },
+                OpKind::Rename,
+                two,
+                destination,
+            ),
+            (
+                JobRequest::Mkdir { path: from() },
+                OpKind::NewFolder,
+                first,
+                None,
+            ),
+            (
+                JobRequest::MkdirAll {
+                    path: from(),
+                    levels: 2,
+                },
+                OpKind::NewFolder,
+                first,
+                None,
+            ),
+            (
+                JobRequest::CreateFile { path: from() },
+                OpKind::NewFolder,
+                first,
+                None,
+            ),
+            (
+                JobRequest::ChangeAttributes {
+                    targets: sources(),
+                    recursive: false,
+                    attributes: SetAttributesRequest::default(),
+                },
+                OpKind::Attributes,
+                two,
+                None,
+            ),
+            (
+                JobRequest::Pack {
+                    sources: sources(),
+                    destination: to(),
+                },
+                OpKind::Archive,
+                two,
+                destination,
+            ),
+            (
+                JobRequest::SplitFile {
+                    source: from(),
+                    destination_dir: to(),
+                    part_size_bytes: 4096,
+                    manifest: crate::SplitManifestKind::None,
+                },
+                OpKind::Archive,
+                first,
+                destination,
+            ),
+            (
+                JobRequest::CombineFiles {
+                    source: crate::CombineSource::Parts(sources()),
+                    destination: to(),
+                    verify_manifest: false,
+                },
+                OpKind::Archive,
+                two,
+                destination,
+            ),
+            (
+                JobRequest::CombineFiles {
+                    source: crate::CombineSource::Starter(from()),
+                    destination: to(),
+                    verify_manifest: false,
+                },
+                OpKind::Archive,
+                first,
+                destination,
+            ),
+            (
+                JobRequest::Undo {
+                    source_job_id: JobId::new(1),
+                },
+                OpKind::Other,
+                None,
+                None,
+            ),
+        ];
+        for (request, kind, expected_source, expected_destination) in cases {
+            assert_eq!(op_kind(&request), kind, "{request:?}");
+            let (source, destination) = history_paths(&request);
+            let source = source.map(|(path, count)| (path.display(), count));
+            assert_eq!(
+                source.as_ref().map(|(path, count)| (path.as_str(), *count)),
+                expected_source,
+                "{request:?}"
+            );
+            assert_eq!(
+                destination.map(HistoryPath::display).as_deref(),
+                expected_destination,
+                "{request:?}"
+            );
+        }
     }
 }

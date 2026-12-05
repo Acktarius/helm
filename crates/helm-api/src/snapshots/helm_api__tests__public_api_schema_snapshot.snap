@@ -17333,6 +17333,60 @@ expression: rendered
         }
       }
     },
+    "HistoryCounts": {
+      "description": "Status counts for the current kind and path filters, before applying status.",
+      "type": "object",
+      "required": [
+        "cancelled",
+        "completed",
+        "problems"
+      ],
+      "properties": {
+        "cancelled": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "completed": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "problems": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      }
+    },
+    "HistoryFilter": {
+      "description": "Criteria for History, applied together. An empty kind set matches every kind.",
+      "type": "object",
+      "properties": {
+        "kinds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/OpKind"
+          }
+        },
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/StatusGroup"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
     "HistorySettingsSnapshot": {
       "description": "The settings that bound finished jobs in History.",
       "type": "object",
@@ -18193,6 +18247,12 @@ expression: rendered
             }
           ]
         },
+        "destination": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "failure_count": {
           "type": "integer",
           "format": "uint64",
@@ -18217,6 +18277,16 @@ expression: rendered
           "type": "integer",
           "format": "uint64",
           "minimum": 0.0
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/OpKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "parked_failure": {
           "description": "Current non-conflict question, distinct from the collision-only field.",
@@ -18250,10 +18320,46 @@ expression: rendered
         "progress": {
           "$ref": "#/definitions/JobProgress"
         },
+        "retried_as": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "retry": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/RetryAvailability"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "retry_of": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
         "skipped": {
           "type": "integer",
           "format": "uint64",
           "minimum": 0.0
+        },
+        "source": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/PathDisplay"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "state": {
           "$ref": "#/definitions/JobState"
@@ -19779,6 +19885,20 @@ expression: rendered
         }
       ]
     },
+    "OpKind": {
+      "description": "Operation groups used by the History filter and job rows.",
+      "type": "string",
+      "enum": [
+        "copy",
+        "move",
+        "delete-and-trash",
+        "rename",
+        "new-folder",
+        "attributes",
+        "archive",
+        "other"
+      ]
+    },
     "OpenAttempt": {
       "description": "One finished asynchronous open, reported exactly once.\n\nThe OS mount wait runs off the workspace lock, so the command that started it returns before the operating system answers. This is how that answer — including a refusal the user must see — reaches a frontend: an address (`pane`/`tab`/`host`/`share`) plus the outcome, read through [`Query::OpenOutcomes`] after a `LocationsChanged` invalidation.",
       "type": "object",
@@ -20285,6 +20405,24 @@ expression: rendered
           "additionalProperties": false
         }
       ]
+    },
+    "PathDisplay": {
+      "description": "The first displayed path and the number of sources it represents.",
+      "type": "object",
+      "required": [
+        "count",
+        "path"
+      ],
+      "properties": {
+        "count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "path": {
+          "type": "string"
+        }
+      }
     },
     "PdfPageSnapshot": {
       "description": "A single bounded page raster. Page indices start at one.",
@@ -22579,6 +22717,16 @@ expression: rendered
                 "view"
               ],
               "properties": {
+                "filter": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/definitions/HistoryFilter"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "len": {
                   "type": "integer",
                   "format": "uint32",
@@ -25195,6 +25343,17 @@ expression: rendered
         "total"
       ],
       "properties": {
+        "counts": {
+          "description": "Present for History, including an empty History window.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/HistoryCounts"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "jobs": {
           "type": "array",
           "items": {
@@ -25981,6 +26140,70 @@ expression: rendered
           "minimum": 0.0
         }
       }
+    },
+    "RetryAvailability": {
+      "description": "Whether the engine has enough information to retry a job's failures.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "Available"
+          ],
+          "properties": {
+            "Available": {
+              "type": "object",
+              "required": [
+                "covered",
+                "total"
+              ],
+              "properties": {
+                "covered": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "total": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "Unavailable"
+          ],
+          "properties": {
+            "Unavailable": {
+              "type": "object",
+              "required": [
+                "reason"
+              ],
+              "properties": {
+                "reason": {
+                  "$ref": "#/definitions/RetryRefusal"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "RetryRefusal": {
+      "description": "Why the engine cannot retry the failed work.",
+      "type": "string",
+      "enum": [
+        "NotFinished",
+        "NotInHistory",
+        "NothingToRetry",
+        "DetailsUnavailable",
+        "Unsupported"
+      ]
     },
     "RouteSummary": {
       "description": "What an accepted operation *is* — wire mirror of `helm_ops::RouteSummary`. Paths are [`VPathRepr`], exactly like every other wire path (`Command`'s `Navigate`/`SubmitJob` and this crate's other typed paths).\n\n`VPath::display()` cannot leak a credential here: a virtual path is a plain segment list with no scheme/host/credential fields of its own. SFTP mounts a caller-chosen root that embeds the *username* only (never the password — see `helm_core::locations::sftp_mount_root`), already sent unredacted through `Query::Locations`' `LocationInfo::root`/`id` today, so carrying it here too introduces nothing new; the password itself lives only in `SftpConnectOptions`, which `Debug`-redacts it and never touches a `VPath` at all. OS-mounted SMB shares (GVfs) resolve to a local share directory named from the share label, with credentials handled by the platform keyring off-path. Existing location-identity rules, not a new redaction scheme (`design.md` decision 2).",
@@ -27029,6 +27252,14 @@ expression: rendered
             "sha256"
           ]
         }
+      ]
+    },
+    "StatusGroup": {
+      "type": "string",
+      "enum": [
+        "Problems",
+        "Completed",
+        "Cancelled"
       ]
     },
     "SuggestionSettingsTransition": {

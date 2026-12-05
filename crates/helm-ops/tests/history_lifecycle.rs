@@ -218,7 +218,7 @@ fn dismiss_history_job_removes_one_terminal_job_and_refuses_active_or_unknown() 
     assert!(reopened.job(first).is_none());
     assert!(reopened.job(second).is_some());
     assert!(reopened.job(parked).is_some());
-    let history = reopened.queue_window(QueueView::History, 0, 10);
+    let history = reopened.queue_window(QueueView::History, 0, 10, None);
     assert_eq!(history.total, 1);
     assert_eq!(history.jobs[0].id, second);
 }

@@ -332,6 +332,7 @@ binary. It simulates a process that gave up partway, **not** an I/O error from t
 | `helm-cli copy [--queue DIR] [--wait] [--on-conflict P] <SRC>... <DEST-DIR>` | Copy paths into a directory, as a job |
 | `helm-cli move [--queue DIR] [--wait] [--on-conflict P] <SRC>... <DEST-DIR>` | Move paths into a directory, as a job |
 | `helm-cli queue list --queue DIR` | One line per job, with state and progress |
+| `helm-cli queue history --queue DIR [--status GROUP] [--type KIND]... [--path TEXT] [--offset N] [--limit N] [--json]` | A page of finished jobs, newest first, with retry availability |
 | `helm-cli queue show <JOB> --queue DIR` | One job: state/progress, a folded `detail` line (`Query::TransferDetail`), parked collision or failure with available decisions, and a bounded failure window. Same subcommand as before — there is no `queue files` (or similar) |
 | `helm-cli queue pause \| resume \| cancel <JOB> --queue DIR` | Control one job |
 | `helm-cli queue resolve <JOB> --decision D [--all] --queue DIR` | Settle a parked collision |
@@ -339,6 +340,22 @@ binary. It simulates a process that gave up partway, **not** an I/O error from t
 | `helm-cli queue resolve-failure <JOB> --decision retry\|skip\|skip-all\|abort [--generation N] --queue DIR` | Answer the current parked failure; `skip-all` affects this job only |
 | `helm-cli queue recover [--resume] --queue DIR` | Report what a killed run left; `--resume` restarts it |
 | `helm-cli undo --queue DIR` | Query the queue-global undo slot, submit one reverse job when ready, wait, and report its domain result |
+
+`queue history` accepts `problems`, `completed`, and `cancelled` for `--status`.
+Repeat `--type` to match any of `copy`, `move`, `delete-and-trash`, `rename`,
+`new-folder`, `attributes`, `archive`, and `other`. `--path` matches a
+case-insensitive substring in the displayed source, destination, or recorded failed
+item paths. The offset defaults to 0 and the limit defaults to 50. Limits above
+128 return an error. Use `--limit 0` for counts alone.
+
+The text header reports `total`, `problems`, `completed`, and `cancelled`. `total`
+counts jobs matching all filters before paging. The three status counts apply the
+kind and path filters. Each row gives the local finish time (`YYYY-MM-DD HH:MM`),
+operation kind, route, state, and any retry information the queue reports. `+N more`
+counts additional source paths. An older job with no recorded finish time shows
+`Time unavailable`.
+`--json` prints the `QueueWindow` reply with `jobs`, `total`, `order_generation`,
+and `counts`.
 
 `resolve-named` and `resolve-failure` keep their process alive until the addressed
 job settles or parks again, then report its actual state. They do not resume
