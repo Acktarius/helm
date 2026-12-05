@@ -381,8 +381,17 @@ fn rule_management_changes_order_and_requires_explicit_replacement() {
     fs::write(&store, malformed).unwrap();
     let listed = json_output(colors(&store, &["list"]));
     assert!(listed["status"]["load_failed"]["message"].is_string());
-    assert!(!colors(&store, ADD_ARCHIVES).status.success());
-    assert!(!colors(&store, &["reset"]).status.success());
+    // Final review, minor 1: a refused write on a broken store is a typed JSON error.
+    for refused in [colors(&store, ADD_ARCHIVES), colors(&store, &["reset"])] {
+        assert!(!refused.status.success());
+        let error: helm_api::ApiError = serde_json::from_slice(&refused.stderr)
+            .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&refused.stderr)));
+        assert_eq!(
+            error.kind,
+            helm_api::ApiErrorKind::FileColorRulesReplaceRequired
+        );
+        assert_eq!(error.target.as_deref(), Some(store.to_str().unwrap()));
+    }
     assert_eq!(fs::read(&store).unwrap(), malformed);
     let reset = json_output(colors(&store, &["reset", "--replace"]));
     assert!(reset["rules"].as_array().unwrap().is_empty());

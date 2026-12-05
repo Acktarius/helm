@@ -354,9 +354,13 @@ pub(super) fn run(args: ColorsArgs) -> Result<(), CliError> {
         return print_snapshot(snapshot, json);
     }
     match &snapshot.status {
-        FileColorLoadState::LoadFailed { message, .. }
+        FileColorLoadState::LoadFailed { path, message }
             if !matches!(action, Action::Reset { replace: true, .. }) =>
         {
+            if json {
+                let refused = file_colors::FileColorError::ReplaceRequired { path: path.into() };
+                return Err(CliError::api_output(CoreError::from(refused).into(), true));
+            }
             return Err(CliError::Msg(format!(
                 "{message} Use colors reset --replace to replace the broken file."
             )));
@@ -536,6 +540,12 @@ fn preview(
             }
         }
         return Ok(());
+    }
+    if json {
+        // Same shape as the success output, so scripts read `issues` either way.
+        let payload = serde_json::to_string(&serde_json::json!({ "issues": preview.issues }))
+            .map_err(|error| CliError::Msg(error.to_string()))?;
+        return Err(CliError::Json(payload));
     }
     let message = preview
         .issues
