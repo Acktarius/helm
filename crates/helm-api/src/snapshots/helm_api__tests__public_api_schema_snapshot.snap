@@ -28688,6 +28688,13 @@ expression: rendered
           "description": "Echoed input identifies this answer; a frontend must discard obsolete answers.",
           "type": "string"
         },
+        "destination_remote": {
+          "description": "Whether read-back would go through a remote provider connection.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "interpretation": {
           "anyOf": [
             {
@@ -28713,6 +28720,17 @@ expression: rendered
           "type": [
             "string",
             "null"
+          ]
+        },
+        "verify": {
+          "description": "Whether the resolved destination supports verifying the staged copy.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/VerifyAvailability"
+            },
+            {
+              "type": "null"
+            }
           ]
         }
       }
@@ -29342,6 +29360,43 @@ expression: rendered
           "minimum": 0.0
         }
       }
+    },
+    "VerifyAvailability": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "Available"
+          ]
+        },
+        {
+          "type": "object",
+          "required": [
+            "Unavailable"
+          ],
+          "properties": {
+            "Unavailable": {
+              "type": "object",
+              "required": [
+                "reason"
+              ],
+              "properties": {
+                "reason": {
+                  "$ref": "#/definitions/VerifyUnavailableReason"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "VerifyUnavailableReason": {
+      "type": "string",
+      "enum": [
+        "StagedReadbackUnsupported",
+        "DestinationUnavailable"
+      ]
     },
     "ViewGotoLineArgs": {
       "description": "Arguments for `view.goto_line`; `line` is one-based.",

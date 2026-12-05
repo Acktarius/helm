@@ -188,6 +188,16 @@ pub async fn clipboard_finish(
 fn clean_move(state: JobState, failures: u64, skipped: u64) -> bool {
     state == JobState::Completed && failures == 0 && skipped == 0
 }
+fn move_covers_clipboard_offer(transfer: Option<&helm_api::TransferSummary>) -> bool {
+    transfer.is_none_or(|transfer| {
+        transfer.progress.source_folders_kept == 0
+            && !transfer
+                .progress
+                .filter_counts
+                .is_some_and(helm_api::FilterCounts::has_omissions)
+    })
+}
+
 #[tauri::command]
 pub async fn clipboard_reconcile(
     app: AppHandle,
@@ -231,7 +241,9 @@ pub async fn clipboard_reconcile(
                 )
                 .map_err(|error| error.reason)?;
                 if let QueryResult::Job(Some(info)) = result {
-                    if clean_move(info.state, info.failure_count, info.skipped) {
+                    if clean_move(info.state, info.failure_count, info.skipped)
+                        && move_covers_clipboard_offer(info.transfer.as_ref())
+                    {
                         if let Some(token) = token {
                             let cleared =
                                 on_native(&app, move || native::clear(epoch, &token)).await?;
@@ -317,6 +329,35 @@ mod tests {
             1
         ));
         assert!(!super::clean_move(helm_api::JobState::Cancelled, 0, 0));
+    }
+
+    #[test]
+    fn review4_filtered_move_keeps_clipboard_offer_if_any_source_was_left() {
+        let excluded = ["skip.log"];
+        let counts = helm_api::FilterCounts {
+            files_excluded: excluded.len() as u64,
+            folders_pruned: 0,
+            folders_not_created: 0,
+        };
+        let mut transfer = helm_api::TransferSummary {
+            filter: Some(helm_api::TransferFilter {
+                exclude_files: excluded.map(String::from).into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        transfer.progress.filter_counts = Some(counts);
+        assert!(!super::move_covers_clipboard_offer(Some(&transfer)));
+
+        transfer
+            .progress
+            .filter_counts
+            .as_mut()
+            .unwrap()
+            .files_excluded = 0;
+        assert!(super::move_covers_clipboard_offer(Some(&transfer)));
+        transfer.progress.source_folders_kept = ["source-folder"].len() as u64;
+        assert!(!super::move_covers_clipboard_offer(Some(&transfer)));
     }
 
     #[cfg(target_os = "linux")]

@@ -3926,6 +3926,7 @@ impl Engine {
         mut prepared: PreparedDeferredSubmission,
         options: crate::TransferOptions,
     ) -> Result<PreparedDeferredSubmission> {
+        self.check_prepared_owner(&prepared)?;
         if prepared.spec.transfer_options != options {
             prepared.spec.transfer_options = options;
             self.validate_transfer_options(&prepared.spec)?;
@@ -3934,13 +3935,18 @@ impl Engine {
         Ok(prepared)
     }
 
-    /// Durably accept a prepared intent before publishing its Preparing job.
-    pub fn submit_prepared_deferred(&self, prepared: PreparedDeferredSubmission) -> Result<JobId> {
+    fn check_prepared_owner(&self, prepared: &PreparedDeferredSubmission) -> Result<()> {
         if !std::sync::Weak::ptr_eq(&prepared.owner, &Arc::downgrade(&self.shared)) {
             return Err(OpsError::InvalidRequest {
                 message: "prepared request belongs to another engine".into(),
             });
         }
+        Ok(())
+    }
+
+    /// Durably accept a prepared intent before publishing its Preparing job.
+    pub fn submit_prepared_deferred(&self, prepared: PreparedDeferredSubmission) -> Result<JobId> {
+        self.check_prepared_owner(&prepared)?;
         self.submit_inner(
             prepared.spec,
             true,

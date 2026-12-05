@@ -5,7 +5,7 @@ use crate::{CoreError, Result};
 use helm_api::{
     ChosenScope, ChosenSource, RecordedTransferSource, TransferDraft,
     TransferInterpretation as Interpretation, TransferOperation, TransferRefusal as Refusal,
-    TransferSourceOrigin, TransferValidation,
+    TransferSourceOrigin, TransferValidation, VerifyAvailability, VerifyUnavailableReason,
 };
 use helm_vfs::{FileType, MountedProvider, TargetKind, VPath, VfsError, VfsName, VfsProvider};
 use std::collections::HashMap;
@@ -298,6 +298,8 @@ impl Workspace {
                         interpretation: None,
                         resolved_destination: None,
                         refusal: None,
+                        verify: None,
+                        destination_remote: None,
                     },
                     revision: self.transfer.revision,
                     permit,
@@ -837,6 +839,8 @@ impl Workspace {
             interpretation: None,
             resolved_destination: None,
             refusal: None,
+            verify: None,
+            destination_remote: None,
         };
         let owned = self
             .transfer
@@ -1299,10 +1303,15 @@ fn validate(
         .map_err(|_| Refusal::Unavailable)?;
     // A selected provider validates its own native geometry; Unsupported denotes
     // a virtual namespace, whose names must not acquire host-only restrictions.
-    match destination_provider.project_os_path(&destination_relative) {
-        Ok(_) | Err(VfsError::Unsupported { .. }) => {}
+    let native_share = match destination_provider.project_os_path(&destination_relative) {
+        Ok(native) => matches!(
+            native.components().next(),
+            Some(std::path::Component::Prefix(prefix))
+                if matches!(prefix.kind(), std::path::Prefix::UNC(..) | std::path::Prefix::VerbatimUNC(..))
+        ),
+        Err(VfsError::Unsupported { .. }) => false,
         Err(_) => return Err(Refusal::InvalidPath),
-    }
+    };
     let dest_meta = metadata(destination_provider.as_ref(), &destination_relative)?;
     if dest_meta
         .as_ref()
@@ -1342,6 +1351,24 @@ fn validate(
     let capabilities = receiving_provider
         .capabilities_at(&receiving_relative)
         .map_err(|_| Refusal::Unavailable)?;
+    // Check the same path admission will use. An exact target can have
+    // different capabilities from its receiving parent.
+    let verify_caps = if directory_intent {
+        Ok(capabilities)
+    } else {
+        destination_provider.capabilities_at(&destination_relative)
+    };
+    result.verify = Some(match verify_caps {
+        Ok(caps) if caps.staged_readback => VerifyAvailability::Available,
+        Ok(_) => VerifyAvailability::Unavailable {
+            reason: VerifyUnavailableReason::StagedReadbackUnsupported,
+        },
+        Err(_) => VerifyAvailability::Unavailable {
+            reason: VerifyUnavailableReason::DestinationUnavailable,
+        },
+    });
+    result.destination_remote =
+        Some(native_share || destination_provider.kind() == helm_vfs::ProviderKind::Sftp);
     if directory_intent
         && matches!(capture.mode, CaptureMode::Scoped(_))
         && capture.sources.len() > 1

@@ -138,3 +138,24 @@ fn verify_refusal_names_the_destination_of_each_request_form() {
         assert!(engine.jobs().is_empty());
     }
 }
+
+#[test]
+fn review4_configure_prepared_transfer_requires_its_owner() {
+    let owner = engine(false);
+    let other = engine(true);
+    let prepared = owner
+        .prepare_deferred_submission(JobSpec::new(copy(), ConflictPolicy::Ask))
+        .unwrap();
+    let options = TransferOptions {
+        verify: true,
+        ..TransferOptions::default()
+    };
+
+    let result = other.configure_prepared_transfer(prepared, options);
+    assert!(matches!(
+        result,
+        Err(OpsError::InvalidRequest { message }) if message == "prepared request belongs to another engine"
+    ));
+    assert!(owner.jobs().is_empty());
+    assert!(other.jobs().is_empty());
+}

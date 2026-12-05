@@ -1620,6 +1620,18 @@ pub enum TransferRefusal {
     IdentityUnavailable,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum VerifyAvailability {
+    Available,
+    Unavailable { reason: VerifyUnavailableReason },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum VerifyUnavailableReason {
+    StagedReadbackUnsupported,
+    DestinationUnavailable,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct TransferValidation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1631,6 +1643,12 @@ pub struct TransferValidation {
     /// Normalized logical destination (directory or exact path as interpreted).
     pub resolved_destination: Option<String>,
     pub refusal: Option<TransferRefusal>,
+    /// Whether the resolved destination supports verifying the staged copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verify: Option<VerifyAvailability>,
+    /// Whether read-back would go through a remote provider connection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination_remote: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -6497,6 +6515,13 @@ pub struct FilterCounts {
     pub files_excluded: u64,
     pub folders_pruned: u64,
     pub folders_not_created: u64,
+}
+
+impl FilterCounts {
+    /// Whether the scan excluded any part of the selection.
+    pub fn has_omissions(self) -> bool {
+        self.files_excluded != 0 || self.folders_pruned != 0 || self.folders_not_created != 0
+    }
 }
 
 /// Bounded transfer facts for queue entries.

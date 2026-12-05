@@ -110,6 +110,147 @@ fn one_mebibyte_per_second_throttles_four_mebibytes() {
     assert_eq!(summary["effective_speed_limit"], 1024 * 1024);
 }
 
+fn workspace_limit_update(
+    job_rate: u64,
+    update: impl FnOnce(helm_api::JobId) -> Value,
+    global_rate: Option<u64>,
+) {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::Stdio;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use helm_api::{JobState, Phase, QueryResult};
+    use serde_json::json;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let source = root.join("source.bin");
+    let destination = root.join("dest");
+    let payload = vec![0x4d; 8 * helm_ops::MIN_TRANSFER_SPEED_LIMIT as usize];
+    fs::write(&source, &payload).unwrap();
+    fs::create_dir(&destination).unwrap();
+    fs::create_dir(root.join("queue")).unwrap();
+
+    let source = helm_vfs::VPath::from_os_path(&source).unwrap();
+    let destination_path = helm_vfs::VPath::from_os_path(&destination).unwrap();
+    let submit = json!({"SubmitJob": {
+        "submission": {"Copy": {
+            "sources": [source.display()],
+            "destination": destination_path.display(),
+            "options": {"speed_limit": job_rate},
+        }},
+        "conflict": "Fail",
+    }});
+    let mut child = Command::new(env!("CARGO_BIN_EXE_helm-cli"))
+        .current_dir(root)
+        .env("LOCALAPPDATA", root)
+        .env("XDG_DATA_HOME", root)
+        .args([
+            "workspace",
+            "--root",
+            ".",
+            "--queue",
+            "queue",
+            "--settings-store",
+            "settings.toml",
+            "--session-store",
+            "session.toml",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let (send, receive) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            if let Some(result) = line.unwrap().strip_prefix("result: ") {
+                if send
+                    .send(serde_json::from_str::<QueryResult>(result).unwrap())
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }
+    });
+    let next = || receive.recv_timeout(Duration::from_secs(30)).unwrap();
+    writeln!(input, "command-nowait {submit}").unwrap();
+    let QueryResult::JobQueued(id) = next() else {
+        panic!("expected a queued copy");
+    };
+    let detail = json!({"TransferDetail": {"job": id}});
+    let job = json!({"Job": {"job": id}});
+    loop {
+        writeln!(input, "query-api {detail}").unwrap();
+        let QueryResult::TransferDetail(before) = next() else {
+            panic!("expected live transfer detail");
+        };
+        assert_eq!(before.effective_speed_limit, Some(job_rate));
+        assert_ne!(
+            before.phase,
+            Phase::Settled,
+            "copy must be running when updated"
+        );
+        if before.waiting_for_speed_limit == Some(true) {
+            break;
+        }
+    }
+    let update = update(id);
+    write!(
+        input,
+        "command-nowait {update}\nquery-api {detail}\n\
+         command \"SessionFlush\"\nquery-api {job}\n"
+    )
+    .unwrap();
+    drop(input);
+    let output = child.wait_with_output().unwrap();
+    reader.join().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let QueryResult::TransferDetail(after) = next() else {
+        panic!("expected transfer detail after the update");
+    };
+    assert_eq!(after.job_speed_limit, global_rate.map(|_| job_rate));
+    assert_eq!(after.global_speed_limit, global_rate);
+    assert_eq!(after.effective_speed_limit, global_rate);
+    if global_rate.is_some() {
+        assert_ne!(after.phase, Phase::Settled);
+    }
+    let QueryResult::Job(Some(completed)) = next() else {
+        panic!("expected the completed job");
+    };
+    assert_eq!(completed.id, id);
+    assert_eq!(completed.state, JobState::Completed);
+    assert_eq!(completed.progress.bytes_done, payload.len() as u64);
+    assert_eq!(fs::read(destination.join("source.bin")).unwrap(), payload);
+}
+
+#[test]
+fn session_can_turn_off_a_live_job_limit() {
+    workspace_limit_update(
+        helm_ops::MIN_TRANSFER_SPEED_LIMIT,
+        |job| serde_json::json!({"SetJobSpeedLimit": {"job": job, "limit": null}}),
+        None,
+    );
+}
+
+#[test]
+fn session_applies_a_lower_global_limit_to_a_live_job() {
+    let global_rate = helm_ops::MIN_TRANSFER_SPEED_LIMIT;
+    workspace_limit_update(
+        global_rate * 2,
+        |_| serde_json::json!({"UpdateSettings": {"transfer": {"speed_limit": global_rate}}}),
+        Some(global_rate),
+    );
+}
+
 #[cfg(feature = "dev-fixtures")]
 mod gateway {
     use std::sync::Arc;

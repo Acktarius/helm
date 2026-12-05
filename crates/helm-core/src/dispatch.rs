@@ -3877,7 +3877,7 @@ fn to_job_request(submission: JobSubmission) -> Result<helm_ops::JobRequest> {
     })
 }
 
-fn to_api_filter_counts(counts: helm_ops::FilterCounts) -> helm_api::FilterCounts {
+pub(crate) fn to_api_filter_counts(counts: helm_ops::FilterCounts) -> helm_api::FilterCounts {
     helm_api::FilterCounts {
         files_excluded: counts.files_excluded,
         folders_pruned: counts.folders_pruned,

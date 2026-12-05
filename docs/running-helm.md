@@ -3532,7 +3532,11 @@ the default when no choice is sent. Settings, job summaries and transfer
 details also gained optional fields. Strict out-of-tree clients must update
 their decoders to handle the new command, query, result, refusal and file
 verification variants. The interim `TransferOptionsUnavailable` kind was
-removed before release.
+removed before release. Transfer destination previews add optional `verify`
+and `destination_remote` fields. The first reports staged read-back
+availability with a typed reason when unavailable. The second identifies
+destinations where verification reads the staged copy back over the
+connection. Decoders can still read older previews that omit both fields.
 
 ```bash
 mkdir -p /tmp/helm-fileops-demo/inbox /tmp/helm-fileops-demo/outbox

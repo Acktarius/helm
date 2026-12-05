@@ -88,7 +88,7 @@ fn wait_for_selection(workspace: &Workspace) {
 }
 
 #[test]
-fn confirmation_reuses_a_destination_preview_and_submits_its_own_options() {
+fn review4_filtered_confirmation_preserves_excluded_marks() {
     let root = tempfile::tempdir().unwrap();
     let store = SettingsStore::at(root.path().join("settings.toml"));
     std::fs::write(store.path(), "version = 1\n[transfer]\nverify = true\n").unwrap();
@@ -101,6 +101,7 @@ fn confirmation_reuses_a_destination_preview_and_submits_its_own_options() {
             .build(),
     );
     let source = VPath::parse("/src").unwrap();
+    let _held_watch = vfs.watch_script(&source);
     let destination = VPath::parse("/out").unwrap();
     let mut mounts = MountTable::new();
     mounts.mount(VPath::root(), vfs.clone());
@@ -144,6 +145,24 @@ fn confirmation_reuses_a_destination_preview_and_submits_its_own_options() {
     assert!(vfs
         .metadata(&VPath::parse("/out/skip.log").unwrap())
         .is_err());
+
+    let reports = workspace.reconcile_completed_operations();
+    let reports = reports
+        .iter()
+        .filter(|report| report.job == id)
+        .collect::<Vec<_>>();
+    let [report] = reports.as_slice() else {
+        panic!("expected one reconciliation for the copy, got {reports:?}");
+    };
+    let tab = workspace.column(PaneSide::Left).active().file().unwrap();
+    let (ids, _) = tab.session().resolve_basenames(&["keep.rs", "skip.log"]);
+    let copied = [ids[0].unwrap()];
+    let excluded = [ids[1].unwrap()];
+    assert!(copied.iter().all(|id| !tab.selection().contains(id)));
+    assert!(excluded.iter().all(|id| tab.selection().contains(id)));
+    assert_eq!(report.succeeded, copied.len() as u64);
+    assert_eq!(report.retained, excluded.len() as u64);
+    assert_eq!(report.cleared, copied.len() as u64);
 
     let Some(QueryResult::JobQueued(id)) = command(
         &mut workspace,
@@ -216,5 +235,117 @@ fn internal_drop_and_native_import_use_the_saved_verify_default() {
         assert!(engine.job(job).unwrap().transfer_options.verify);
         assert_eq!(engine.job(job).unwrap().verified_files, [name].len() as u64);
         assert_eq!(std::fs::read(out.join(name)).unwrap(), contents);
+    }
+}
+
+#[test]
+fn review4_filtered_move_keeps_pending_cut_for_a_partial_folder() {
+    let native = tempfile::tempdir().unwrap();
+    let src = native.path().join("src");
+    let dst = native.path().join("dst");
+    std::fs::create_dir_all(src.join("folder")).unwrap();
+    std::fs::create_dir(&dst).unwrap();
+    std::fs::write(src.join("folder/keep.rs"), b"nested").unwrap();
+    std::fs::write(src.join("folder/skip.log"), b"excluded").unwrap();
+    std::fs::write(src.join("file.rs"), b"whole").unwrap();
+    let destination = VPath::from_os_path(&dst).unwrap();
+    let mut workspace = Workspace::new(
+        MountTable::platform_local(),
+        VPath::from_os_path(&src).unwrap(),
+        destination.clone(),
+    )
+    .unwrap();
+    wait_for_selection(&workspace);
+    workspace.select_all().unwrap();
+    let tab = workspace.column(PaneSide::Left).active();
+    let tab_id = tab.id();
+    let (ids, _) = tab
+        .file()
+        .unwrap()
+        .session()
+        .resolve_basenames(&["file.rs", "folder"]);
+    command(
+        &mut workspace,
+        json!({"Execute": {"id": "file.clipboard_cut", "args": null}}),
+    );
+    assert_eq!(workspace.pending_cut_entries(tab_id).len(), ids.len());
+    let offer = workspace.clipboard_offer().unwrap();
+
+    let engine = Arc::new(helm_ops::Engine::new(
+        workspace.vfs_provider(),
+        workspace.job_event_sink(),
+    ));
+    workspace.attach_engine(engine.clone());
+    let draft = workspace
+        .prepare_transfer(helm_api::TransferOperation::Move)
+        .unwrap();
+    let Some(QueryResult::TransferConfirmation(result)) = command(
+        &mut workspace,
+        json!({"ConfirmTransfer": {
+            "capture": draft.capture, "destination": destination.display(), "interpretation": "Directory",
+            "options": {"filter": {"include": ["*.rs"]}},
+        }}),
+    ) else {
+        panic!("expected a confirmation");
+    };
+    let job = result.job.unwrap();
+    assert_eq!(engine.wait(job), Some(JobState::Completed));
+    assert!(!src.join("file.rs").exists());
+    assert_eq!(
+        std::fs::read(src.join("folder/skip.log")).unwrap(),
+        b"excluded"
+    );
+    assert_eq!(
+        std::fs::read(dst.join("folder/keep.rs")).unwrap(),
+        b"nested"
+    );
+    workspace.reconcile_completed_operations();
+    assert_eq!(workspace.pending_cut_entries(tab_id), [ids[1].unwrap()]);
+    assert_eq!(workspace.clipboard_offer(), Some(offer));
+}
+
+#[test]
+fn review4_preview_reports_verify_availability() {
+    let local = tempfile::tempdir().unwrap();
+    let local_path = VPath::from_os_path(local.path()).unwrap();
+    let fake = Arc::new(
+        FakeVfs::builder()
+            .dir("/out")
+            .dir("/src")
+            .file_with_content("/src/file.txt", b"contents")
+            .with_staged_readback(false)
+            .build()
+            .with_kind(helm_vfs::ProviderKind::Sftp),
+    );
+    let mut mounts = MountTable::platform_local();
+    let remote = VPath::parse("/review4-remote").unwrap();
+    mounts.mount(remote, fake);
+    let mut workspace = Workspace::new(
+        mounts,
+        VPath::parse("/review4-remote/src").unwrap(),
+        local_path.clone(),
+    )
+    .unwrap();
+    wait_for_selection(&workspace);
+    workspace.select_all().unwrap();
+    let draft = workspace
+        .prepare_transfer(helm_api::TransferOperation::Copy)
+        .unwrap();
+    for (destination, expected_verify, remote) in [
+        (
+            "/review4-remote/out".to_owned(),
+            json!({"Unavailable": {"reason": "StagedReadbackUnsupported"}}),
+            true,
+        ),
+        (local_path.display(), json!("Available"), false),
+    ] {
+        let preview = workspace
+            .prepare_transfer_validation(draft.capture, destination)
+            .perform();
+        let preview = workspace.finish_transfer_validation(preview);
+        assert!(preview.refusal.is_none(), "{preview:?}");
+        let wire = serde_json::to_value(preview).unwrap();
+        assert_eq!(wire["verify"], expected_verify);
+        assert_eq!(wire["destination_remote"], remote);
     }
 }
