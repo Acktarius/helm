@@ -479,7 +479,15 @@ pub(crate) fn execute_item(
     execute_item_with_split_stream(item, ctx, recovered_in_flight, &mut None, None)
 }
 
-type VerificationSink<'a> = Option<&'a dyn Fn(Option<crate::VerificationProgress>)>;
+type VerificationCheckpoint<'a> = dyn Fn(&VPath, u64, [u8; 32]) -> Result<(), VfsError> + 'a;
+
+#[derive(Clone, Copy)]
+pub(crate) struct VerificationHooks<'a> {
+    pub(crate) progress: &'a dyn Fn(Option<crate::VerificationProgress>),
+    pub(crate) checkpoint: &'a VerificationCheckpoint<'a>,
+}
+
+type VerificationSink<'a> = Option<VerificationHooks<'a>>;
 
 /// Execute one item with an ephemeral worker-local streaming reader for
 /// sequential [`ItemAction::SplitPart`] / [`ItemAction::SplitManifest`] items.
@@ -1549,6 +1557,59 @@ fn recognise_own_publication(
     })
 }
 
+/// Check the destination against the digest of the bytes verified before
+/// the interrupted publish. The source may have changed after that check.
+pub(crate) fn recognise_verified_publication(
+    provider: &dyn VfsProvider,
+    control: &Control,
+    copy: &crate::journal::VerifiedCopy,
+) -> Option<Executed> {
+    let target = copy.target();
+    let meta = provider.metadata(&target).ok()?;
+    if meta.file_type != FileType::File || meta.size != copy.bytes {
+        return None;
+    }
+    let mut reader = provider.read(&target).ok()?;
+    let mut hash = Sha256Hasher::new();
+    let mut buffer = vec![0; CHUNK];
+    let mut bytes = 0u64;
+    loop {
+        if control.interrupted() {
+            return Some(Executed::Interrupted);
+        }
+        let count = reader.read(&mut buffer).ok()?;
+        if count == 0 {
+            break;
+        }
+        bytes = bytes.saturating_add(count as u64);
+        if bytes > copy.bytes {
+            return None;
+        }
+        if control
+            .rate()
+            .is_some_and(|rate| !rate.acquire(control, count as u64))
+        {
+            return Some(Executed::Interrupted);
+        }
+        hash.update(buffer.get(..count)?);
+    }
+    if bytes != copy.bytes
+        || hash.finalize() != copy.digest
+        || provider.metadata(&target).ok()? != meta
+    {
+        return None;
+    }
+    Some(Executed::Done {
+        bytes,
+        mutations: vec![ItemMutation::Irreversible {
+            reason: format!(
+                "{} was recognised after recovery as already verified; this run cannot prove it created the file, so undo leaves it in place",
+                target.display()
+            ),
+        }],
+    })
+}
+
 /// `Some(bytes)` when `a` and `b` hold exactly the same bytes, `None` at the
 /// first chunk that differs. Streamed in [`CHUNK`]s, never whole; stops with
 /// the interrupt sentinel at a chunk boundary, as a copy does.
@@ -2053,7 +2114,8 @@ fn copy_bytes_generic(
     // Dropping `writer` on any `?` above abandons the staged content, leaving
     // the destination exactly as it was — the guarantee `WriteHandle` enforces
     // rather than something this loop has to remember.
-    let publication = if let (Some(source_hash), Some(report_readback)) = (source_hash, verify) {
+    let publication = if let (Some(source_hash), Some(verify)) = (source_hash, verify) {
+        let report_readback = verify.progress;
         if ctx.control.interrupted() {
             return Err(failed(INTERRUPTED));
         }
@@ -2099,7 +2161,17 @@ fn copy_bytes_generic(
                     return Err(INTERRUPTED);
                 }
                 report_readback(None);
-                before_publish()
+                before_publish()?;
+                // An observed no-replace collision cannot be our publication.
+                if !no_replace
+                    || matches!(
+                        ctx.provider.metadata(target),
+                        Err(VfsError::NotFound { .. })
+                    )
+                {
+                    (verify.checkpoint)(target, moved, source_digest)?;
+                }
+                Ok(())
             },
         );
         match checked {

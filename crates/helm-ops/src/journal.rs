@@ -40,7 +40,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{OpsError, Result};
 use helm_api::{ConflictDecision, ConflictPolicy, ErrorPolicy, JobState};
 
-use crate::job::{ItemAction, JobRequest, PlanItem};
+use crate::job::{FilterCounts, ItemAction, JobRequest, JobSpec, Plan, PlanItem, TransferOptions};
 use crate::reverse::ReversePlanItem;
 use crate::undo::{BackupOwnership, UndoReceipt, UndoUnavailable};
 
@@ -49,7 +49,10 @@ use crate::undo::{BackupOwnership, UndoReceipt, UndoUnavailable};
 /// A journal whose version this build does not understand is refused rather
 /// than guessed at: acting on a half-understood record is how a recovery
 /// deletes the wrong file.
-const FORMAT_VERSION: u32 = ATTRIBUTES_SPLIT_FORMAT_VERSION;
+const FORMAT_VERSION: u32 = TRANSFER_FORMAT_VERSION;
+/// Format 10: transfer options, filter counts, limit changes and verified copies.
+/// Declared lazily in the same synced write as the first such record.
+const TRANSFER_FORMAT_VERSION: u32 = 10;
 /// Format 9: attribute edits, split, and combine requests and item payloads.
 /// Declared lazily before the first such record.
 const ATTRIBUTES_SPLIT_FORMAT_VERSION: u32 = 9;
@@ -222,6 +225,8 @@ enum Record {
         version: u16,
         job: u64,
         errors: Vec<(PathRecord, String)>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        filter_counts: Option<FilterCounts>,
     },
     PendingFailure {
         version: u16,
@@ -244,6 +249,18 @@ enum Record {
         request: RequestRecord,
         conflict: ConflictPolicy,
         error: ErrorPolicy,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        transfer_options: Option<TransferOptions>,
+    },
+    JobSpeedLimit {
+        job: u64,
+        limit: Option<u64>,
+    },
+    /// A matching staged check completed before the provider may publish.
+    VerifiedCopy {
+        job: u64,
+        index: usize,
+        copy: VerifiedCopy,
     },
     /// One item of a job's plan, in execution order.
     Item {
@@ -276,7 +293,11 @@ enum Record {
         item: ReversePlanItem,
     },
     /// A job's plan is complete and it may start.
-    Planned { job: u64 },
+    Planned {
+        job: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        filter_counts: Option<FilterCounts>,
+    },
     /// About to execute an item. Written and **made durable before the write
     /// handle exists**, so the staging artefact a kill would leave is already
     /// named by something that survives the kill.
@@ -289,7 +310,10 @@ enum Record {
     /// [`Self::Started`] for several items of one job at once, made durable by
     /// one write **before any of their write handles exists**. Their
     /// [`Self::Finished`] records may then arrive in any order. Format 4.
-    StartedBatch { job: u64, items: Vec<StartedItem> },
+    StartedBatch {
+        job: u64,
+        items: Vec<StartedItem>,
+    },
     /// The checkpoint: an item finished. The provider's publish is atomic, so
     /// this records a fact the medium already guarantees.
     Finished {
@@ -336,7 +360,10 @@ enum Record {
         target: PathRecord,
     },
     /// A job stopped for good.
-    Terminal { job: u64, state: JobState },
+    Terminal {
+        job: u64,
+        state: JobState,
+    },
     /// A finished job reduced by compaction to what History shows: no plan,
     /// no checkpoints. The request keeps only the first path of each list;
     /// [`RetiredTotals::source_count`] keeps how many there were. Format 5.
@@ -351,9 +378,16 @@ enum Record {
         bytes_done: u64,
         failures: u64,
         skipped: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        transfer_options: Option<TransferOptions>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        filter_counts: Option<FilterCounts>,
     },
     /// Complete semantic receipt, durable before any slot can name it ready.
-    UndoReceipt { version: u16, receipt: UndoReceipt },
+    UndoReceipt {
+        version: u16,
+        receipt: UndoReceipt,
+    },
     /// Commit that makes a previously durable receipt the global ready slot.
     UndoReady {
         version: u16,
@@ -409,7 +443,47 @@ enum Record {
     },
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct VerifiedCopy {
+    target: PathRecord,
+    pub(crate) bytes: u64,
+    pub(crate) digest: [u8; 32],
+}
+
+impl VerifiedCopy {
+    pub(crate) fn target(&self) -> helm_vfs::VPath {
+        self.target.to_vpath()
+    }
+}
+
+fn stored_options(options: &TransferOptions) -> Option<&TransferOptions> {
+    (options != &TransferOptions::default()).then_some(options)
+}
+
 impl Record {
+    fn requires_transfer_format(&self) -> bool {
+        matches!(
+            self,
+            Self::Submitted {
+                transfer_options: Some(_),
+                ..
+            } | Self::Retired {
+                transfer_options: Some(_),
+                ..
+            } | Self::Retired {
+                filter_counts: Some(_),
+                ..
+            } | Self::Planned {
+                filter_counts: Some(_),
+                ..
+            } | Self::ScanCoverage {
+                filter_counts: Some(_),
+                ..
+            } | Self::JobSpeedLimit { .. }
+                | Self::VerifiedCopy { .. }
+        )
+    }
+
     fn compact_request(&self) -> Option<&RequestRecord> {
         match self {
             Self::Submitted { request, .. } | Self::Retired { request, .. }
@@ -1172,8 +1246,11 @@ impl Journal {
                 request: RequestRef<'a>,
                 conflict: ConflictPolicy,
                 error: ErrorPolicy,
+                #[serde(skip_serializing_if = "Option::is_none")]
+                transfer_options: Option<&'a TransferOptions>,
             },
         }
+        let transfer_options = stored_options(&spec.transfer_options);
         let capacity = match &spec.request {
             JobRequest::TransferChildren {
                 parent,
@@ -1199,12 +1276,15 @@ impl Journal {
                 request: RequestRef(&spec.request),
                 conflict: spec.conflict_policy,
                 error: spec.error_policy,
+                transfer_options,
             },
         )
         .map_err(|error| OpsError::Journal {
             message: format!("cannot encode a journal record: {error}"),
         })?;
-        let required_format = if matches!(
+        let required_format = if transfer_options.is_some() {
+            TRANSFER_FORMAT_VERSION
+        } else if matches!(
             spec.request,
             JobRequest::ChangeAttributes { .. }
                 | JobRequest::SplitFile { .. }
@@ -1465,6 +1545,10 @@ impl Journal {
     /// [`Self::finished`] — write several records then sync once so a
     /// multi-thousand-item plan does not pay one fsync per line.
     fn write_record(&mut self, record: &Record) -> Result<()> {
+        if self.format < TRANSFER_FORMAT_VERSION && record.requires_transfer_format() {
+            self.write_record(&Record::Version(TRANSFER_FORMAT_VERSION))?;
+            self.format = TRANSFER_FORMAT_VERSION;
+        }
         if record.compact_request().is_some() && self.format < CHILDREN_FORMAT_VERSION {
             self.write_record(&Record::Version(CHILDREN_FORMAT_VERSION))?;
             self.format = CHILDREN_FORMAT_VERSION;
@@ -1508,6 +1592,7 @@ impl Journal {
         self.sync()
     }
 
+    #[cfg(test)]
     pub(crate) fn submitted(
         &mut self,
         job: JobId,
@@ -1516,35 +1601,26 @@ impl Journal {
         error: ErrorPolicy,
         items: &[PlanItem],
     ) -> Result<()> {
-        self.submitted_with_scan_errors(job, request, conflict, error, items, &[])
+        self.submitted_plan(
+            job,
+            &JobSpec::new(request.clone(), conflict).with_error_policy(error),
+            &Plan::new(items.to_vec(), Vec::new()),
+        )
     }
 
-    pub(crate) fn submitted_with_scan_errors(
-        &mut self,
-        job: JobId,
-        request: &JobRequest,
-        conflict: ConflictPolicy,
-        error: ErrorPolicy,
-        items: &[PlanItem],
-        errors: &[crate::ScanError],
-    ) -> Result<()> {
-        self.declare_request(request, error)?;
-        // One fsync for the whole submission, not one per planned item: a
-        // large tree copy would otherwise spend its life in sync_data.
-        // Durability of the plan before any item runs is what matters, and
-        // that holds as long as this method does not return until the sync
-        // completes.
+    pub(crate) fn submitted_plan(&mut self, job: JobId, spec: &JobSpec, plan: &Plan) -> Result<()> {
+        self.declare_request(&spec.request, spec.error_policy)?;
+        // One fsync for the whole submission, not one per planned item.
         self.write_record(&Record::Submitted {
             deferred_scan: false,
             reviewed: false,
             job: job.get(),
-            request: RequestRecord::of(request),
-            conflict,
-            error,
+            request: RequestRecord::of(&spec.request),
+            conflict: spec.conflict_policy,
+            error: spec.error_policy,
+            transfer_options: stored_options(&spec.transfer_options).cloned(),
         })?;
-        self.write_plan_items(job, items)?;
-        self.scan_coverage(job, errors)?;
-        self.write_record(&Record::Planned { job: job.get() })?;
+        self.write_plan(job, plan)?;
         self.sync()
     }
 
@@ -1566,9 +1642,13 @@ impl Journal {
             request: RequestRecord::of(&spec.request),
             conflict: spec.conflict_policy,
             error: spec.error_policy,
+            transfer_options: None,
         })?;
         self.write_plan_items(job, items)?;
-        self.write_record(&Record::Planned { job: job.get() })?;
+        self.write_record(&Record::Planned {
+            job: job.get(),
+            filter_counts: None,
+        })?;
         self.sync()
     }
 
@@ -1578,18 +1658,8 @@ impl Journal {
     pub(crate) fn submitted_deferred(
         &mut self,
         job: JobId,
-        spec: &crate::JobSpec,
-        items: Option<&[PlanItem]>,
-    ) -> Result<()> {
-        self.submitted_deferred_with_scan_errors(job, spec, items, &[])
-    }
-
-    pub(crate) fn submitted_deferred_with_scan_errors(
-        &mut self,
-        job: JobId,
-        spec: &crate::JobSpec,
-        items: Option<&[PlanItem]>,
-        errors: &[crate::ScanError],
+        spec: &JobSpec,
+        plan: Option<&Plan>,
     ) -> Result<()> {
         self.declare_request(&spec.request, spec.error_policy)?;
         self.write_record(&Record::Submitted {
@@ -1599,13 +1669,59 @@ impl Journal {
             request: RequestRecord::of(&spec.request),
             conflict: spec.conflict_policy,
             error: spec.error_policy,
+            transfer_options: stored_options(&spec.transfer_options).cloned(),
         })?;
-        if let Some(items) = items {
-            self.write_plan_items(job, items)?;
-            self.scan_coverage(job, errors)?;
-            self.write_record(&Record::Planned { job: job.get() })?;
+        if let Some(plan) = plan {
+            self.write_plan(job, plan)?;
         }
         self.sync()
+    }
+
+    fn write_plan(&mut self, job: JobId, plan: &Plan) -> Result<()> {
+        self.write_plan_items(job, plan.items())?;
+        // ScanCoverage can commit the plan without its following Planned record.
+        if !plan.scan_errors().is_empty() {
+            self.decision_record(&Record::ScanCoverage {
+                version: 1,
+                job: job.get(),
+                errors: plan
+                    .scan_errors()
+                    .iter()
+                    .map(|e| (PathRecord::of(&e.path), e.error.to_string()))
+                    .collect(),
+                filter_counts: plan.filter_counts(),
+            })?;
+        }
+        self.write_record(&Record::Planned {
+            job: job.get(),
+            filter_counts: plan.filter_counts(),
+        })
+    }
+
+    pub(crate) fn job_speed_limit(&mut self, job: JobId, limit: Option<u64>) -> Result<()> {
+        self.append(&Record::JobSpeedLimit {
+            job: job.get(),
+            limit,
+        })
+    }
+
+    pub(crate) fn verified_copy(
+        &mut self,
+        job: JobId,
+        index: usize,
+        target: &helm_vfs::VPath,
+        bytes: u64,
+        digest: [u8; 32],
+    ) -> Result<()> {
+        self.append(&Record::VerifiedCopy {
+            job: job.get(),
+            index,
+            copy: VerifiedCopy {
+                target: PathRecord::of(target),
+                bytes,
+                digest,
+            },
+        })
     }
 
     /// A plan is committed only after all Item records and Planned are synced.
@@ -1686,20 +1802,6 @@ impl Journal {
         Ok(())
     }
 
-    fn scan_coverage(&mut self, job: JobId, errors: &[crate::ScanError]) -> Result<()> {
-        if !errors.is_empty() {
-            self.decision_record(&Record::ScanCoverage {
-                version: 1,
-                job: job.get(),
-                errors: errors
-                    .iter()
-                    .map(|e| (PathRecord::of(&e.path), e.error.to_string()))
-                    .collect(),
-            })?;
-        }
-        Ok(())
-    }
-
     pub(crate) fn pending_failure(
         &mut self,
         job: JobId,
@@ -1742,6 +1844,7 @@ impl Journal {
             },
             conflict: ConflictPolicy::Fail,
             error: ErrorPolicy::Stop,
+            transfer_options: None,
         })?;
         for item in items {
             self.write_record(&Record::ReverseItem {
@@ -1750,7 +1853,10 @@ impl Journal {
                 item: item.clone(),
             })?;
         }
-        self.write_record(&Record::Planned { job: job.get() })?;
+        self.write_record(&Record::Planned {
+            job: job.get(),
+            filter_counts: None,
+        })?;
         self.sync()
     }
 
@@ -2150,6 +2256,9 @@ pub struct RecoveredJob {
     /// Accepted request whose complete plan was never committed. Never execute
     /// any partial items until this request has been re-scanned and committed.
     pub deferred_scan: bool,
+    pub transfer_options: TransferOptions,
+    pub filter_counts: Option<FilterCounts>,
+    pub(crate) verified_copies: BTreeMap<usize, VerifiedCopy>,
     pub id: JobId,
     pub request: JobRequest,
     pub conflict: ConflictPolicy,
@@ -2245,6 +2354,10 @@ fn structural_children(line: &[u8]) -> bool {
 }
 
 fn read_records(path: &Path, limit: Option<u64>) -> Result<ReadRecords> {
+    read_records_through(path, limit, FORMAT_VERSION)
+}
+
+fn read_records_through(path: &Path, limit: Option<u64>, max_format: u32) -> Result<ReadRecords> {
     if !path.exists() {
         return Ok(ReadRecords {
             records: Vec::new(),
@@ -2313,11 +2426,11 @@ fn read_records(path: &Path, limit: Option<u64>) -> Result<ReadRecords> {
     }
 
     let mut format_version = match records.first() {
-        Some(Record::Version(v)) if (LEGACY_FORMAT_VERSION..=FORMAT_VERSION).contains(v) => *v,
+        Some(Record::Version(v)) if (LEGACY_FORMAT_VERSION..=max_format).contains(v) => *v,
         Some(Record::Version(v)) => {
             return Err(OpsError::Journal {
                 message: format!(
-                    "queue journal at {} is format {v}; this build understands {FORMAT_VERSION}",
+                    "queue journal at {} is format {v}; this build understands {max_format}",
                     path.display()
                 ),
             })
@@ -2334,7 +2447,7 @@ fn read_records(path: &Path, limit: Option<u64>) -> Result<ReadRecords> {
 
     for record in records.iter().skip(1) {
         if let Record::Version(next) = record {
-            if *next > format_version && *next <= FORMAT_VERSION {
+            if *next > format_version && *next <= max_format {
                 format_version = *next;
                 continue;
             }
@@ -2347,6 +2460,14 @@ fn read_records(path: &Path, limit: Option<u64>) -> Result<ReadRecords> {
             });
         }
 
+        if format_version < TRANSFER_FORMAT_VERSION && record.requires_transfer_format() {
+            return Err(OpsError::Journal {
+                message: format!(
+                    "queue journal at {} contains a transfer record before format 10 transition",
+                    path.display()
+                ),
+            });
+        }
         if format_version < UNDO_FORMAT_VERSION
             && (record.undo_version().is_some()
                 || record.backup_version().is_some()
@@ -2518,11 +2639,13 @@ struct ItemProgress {
     /// [`Self::in_flight`], which keeps an older entry for an index a later
     /// run re-started and finished.
     in_flight_items: BTreeSet<usize>,
+    verified_copies: BTreeMap<usize, VerifiedCopy>,
 }
 
 impl ItemProgress {
     fn finish(&mut self, cursor: &mut usize, index: usize, effects: Vec<crate::UndoEffect>) {
         self.in_flight_items.remove(&index);
+        self.verified_copies.remove(&index);
         if let Some(at) = self.in_flight.iter().rposition(|entry| entry.0 == index) {
             self.in_flight.remove(at);
         } else if !self.batched {
@@ -2566,6 +2689,11 @@ impl ItemProgress {
             .filter(|&key| key != index)
             .map(shift)
             .collect();
+        self.verified_copies = std::mem::take(&mut self.verified_copies)
+            .into_iter()
+            .filter(|(key, _)| *key != index)
+            .map(|(key, copy)| (shift(key), copy))
+            .collect();
         // The replaced item's own completion, if any, does not carry over to
         // the items that replace it: none of them has run.
         self.finished = std::mem::take(&mut self.finished)
@@ -2603,6 +2731,7 @@ fn fold(records: Vec<Record>) -> Recovered {
                 request,
                 conflict,
                 error,
+                transfer_options,
             } => {
                 last_id = last_id.max(job);
                 let exact = request.is_exact();
@@ -2615,6 +2744,9 @@ fn fold(records: Vec<Record>) -> Recovered {
                     RecoveredJob {
                         pending_failures: BTreeMap::new(),
                         deferred_scan,
+                        transfer_options: transfer_options.unwrap_or_default(),
+                        filter_counts: None,
+                        verified_copies: BTreeMap::new(),
                         id: JobId::new(job),
                         request: request.to_request(),
                         conflict,
@@ -2642,6 +2774,18 @@ fn fold(records: Vec<Record>) -> Recovered {
                     },
                 );
             }
+            Record::JobSpeedLimit { job, limit } => {
+                if let Some(entry) = jobs.get_mut(&job) {
+                    entry.transfer_options.speed_limit = limit;
+                }
+            }
+            Record::VerifiedCopy { job, index, copy } => {
+                if let Some(state) = progress.get_mut(&job) {
+                    if state.in_flight_items.contains(&index) && copy.target.exact {
+                        state.verified_copies.insert(index, copy);
+                    }
+                }
+            }
             Record::Retired {
                 job,
                 request,
@@ -2653,6 +2797,8 @@ fn fold(records: Vec<Record>) -> Recovered {
                 bytes_done,
                 failures,
                 skipped,
+                transfer_options,
+                filter_counts,
             } => {
                 last_id = last_id.max(job);
                 // No `progress` entry: a stray checkpoint for a retired job
@@ -2664,6 +2810,9 @@ fn fold(records: Vec<Record>) -> Recovered {
                     RecoveredJob {
                         pending_failures: BTreeMap::new(),
                         deferred_scan: false,
+                        transfer_options: transfer_options.unwrap_or_default(),
+                        filter_counts,
+                        verified_copies: BTreeMap::new(),
                         id: JobId::new(job),
                         exact: request.is_exact(),
                         request: request.to_request(),
@@ -2731,13 +2880,19 @@ fn fold(records: Vec<Record>) -> Recovered {
                     entry.reverse_items.push(item);
                 }
             }
-            Record::ScanCoverage { job, errors, .. } => {
+            Record::ScanCoverage {
+                job,
+                errors,
+                filter_counts,
+                ..
+            } => {
                 if let Some(entry) = jobs.get_mut(&job) {
                     // Both submission writers emit every Item before syncing
                     // ScanCoverage. Keep that complete original plan when the
                     // crash prefix ends here: rescanning would erase accepted
                     // Scan answers and could turn a skipped source into work.
                     entry.deferred_scan = false;
+                    entry.filter_counts = filter_counts;
                     for (ordinal, (path, reason)) in errors.into_iter().enumerate() {
                         if !path.exact {
                             entry.exact = false;
@@ -2876,9 +3031,10 @@ fn fold(records: Vec<Record>) -> Recovered {
                     };
                 }
             }
-            Record::Planned { job } => {
+            Record::Planned { job, filter_counts } => {
                 if let Some(entry) = jobs.get_mut(&job) {
                     entry.deferred_scan = false;
+                    entry.filter_counts = filter_counts;
                 }
             }
             Record::Started {
@@ -2891,6 +3047,7 @@ fn fold(records: Vec<Record>) -> Recovered {
                     if !target.exact {
                         entry.exact = false;
                     }
+                    state.verified_copies.remove(&index);
                     state.in_flight.push((index, target.to_vpath(), tag));
                     state.in_flight_items.insert(index);
                 }
@@ -2902,6 +3059,7 @@ fn fold(records: Vec<Record>) -> Recovered {
                         if !item.target.exact {
                             entry.exact = false;
                         }
+                        state.verified_copies.remove(&item.index);
                         state.in_flight_items.insert(item.index);
                         state
                             .in_flight
@@ -3248,6 +3406,9 @@ fn fold(records: Vec<Record>) -> Recovered {
                 .extend(std::iter::repeat_n(index, effects.len()));
             entry.undo_effects.extend(effects);
         }
+        if !entry.deferred_scan {
+            entry.verified_copies = state.verified_copies;
+        }
         entry.finished_beyond_cursor = state.finished;
     }
 
@@ -3272,7 +3433,9 @@ impl Record {
             Self::Submitted { job, .. }
             | Self::Item { job, .. }
             | Self::ReverseItem { job, .. }
-            | Self::Planned { job }
+            | Self::Planned { job, .. }
+            | Self::JobSpeedLimit { job, .. }
+            | Self::VerifiedCopy { job, .. }
             | Self::Started { job, .. }
             | Self::StartedBatch { job, .. }
             | Self::Finished { job, .. }
@@ -3537,6 +3700,8 @@ fn retire(records: Vec<Record>) -> Option<Record> {
         bytes_done: job.bytes_done,
         failures: job.failures,
         skipped: job.skipped,
+        transfer_options: stored_options(&job.transfer_options).cloned(),
+        filter_counts: job.filter_counts,
     })
 }
 
@@ -3947,6 +4112,7 @@ mod tests {
                         request: RequestRecord::of(&spec.request),
                         conflict: spec.conflict_policy,
                         error,
+                        transfer_options: None,
                     })
                     .expect("existing format");
                     let mut actual =
@@ -4001,6 +4167,7 @@ mod tests {
                     request: RequestRecord::of(&spec.request),
                     conflict: spec.conflict_policy,
                     error: spec.error_policy,
+                    transfer_options: None,
                 })
                 .expect("ordinary format");
                 expected.push(b'\n');
@@ -4248,5 +4415,107 @@ mod phase3_plan_write_tests {
             .expect("completed checkpoint");
         let complete = replay(&path).expect("completed replay");
         assert_eq!(complete.jobs[0].state, JobState::Completed);
+    }
+}
+
+#[cfg(test)]
+mod transfer_journal {
+    use super::*;
+    use helm_vfs::VPath;
+
+    #[test]
+    fn previous_reader_refuses_the_transfer_transition() {
+        let dir = tempfile::tempdir().expect("queue directory");
+        let path = dir.path().join("queue");
+        let mut journal = Journal::open(&path).expect("journal");
+        let spec = JobSpec::new(
+            JobRequest::CopyTo {
+                source: VPath::parse("/source").expect("source"),
+                target: VPath::parse("/target").expect("target"),
+            },
+            ConflictPolicy::Fail,
+        )
+        .with_error_policy(ErrorPolicy::Continue);
+        let plain = Journal::prepare_submission(JobId::new(1), &spec).expect("plain request");
+        journal
+            .submit_prepared(plain)
+            .expect("accept plain request");
+        assert!(read_records_through(&path, None, ATTRIBUTES_SPLIT_FORMAT_VERSION).is_ok());
+
+        let verified = spec.with_transfer_options(TransferOptions {
+            verify: true,
+            ..TransferOptions::default()
+        });
+        let job = JobId::new(2);
+        let prepared = Journal::prepare_submission(job, &verified).expect("verify request");
+        journal
+            .submit_prepared(prepared)
+            .expect("accept verify request");
+        journal
+            .job_speed_limit(job, Some(crate::MIN_TRANSFER_SPEED_LIMIT))
+            .expect("set limit");
+        drop(journal);
+
+        let error = read_records_through(&path, None, ATTRIBUTES_SPLIT_FORMAT_VERSION)
+            .err()
+            .expect("format 9 reader must reject the transition");
+        assert!(error.to_string().contains("invalid format transition"));
+        let text = std::fs::read_to_string(&path).expect("read queue");
+        let transition = format!("{{\"Version\":{TRANSFER_FORMAT_VERSION}}}\n");
+        assert_eq!(text.matches(&transition).count(), 1);
+        assert!(
+            text.find(&transition).expect("transition precedes")
+                < text.find("\"transfer_options\"").expect("options")
+        );
+        std::fs::write(&path, text.replace(&transition, "")).expect("remove transition");
+        assert!(replay(&path)
+            .expect_err("transfer record without transition is invalid")
+            .to_string()
+            .contains("before format 10 transition"));
+    }
+    #[test]
+    fn compaction_keeps_completed_transfer_options_and_filter_counts() {
+        let dir = tempfile::tempdir().expect("queue directory");
+        let path = dir.path().join("queue");
+        let mut journal = Journal::open(&path).expect("journal");
+        let omitted = ["omit.tmp"];
+        let spec = JobSpec::new(
+            JobRequest::CopyTo {
+                source: VPath::parse("/omit.tmp").expect("source"),
+                target: VPath::parse("/target").expect("target"),
+            },
+            ConflictPolicy::Fail,
+        )
+        .with_error_policy(ErrorPolicy::Continue)
+        .with_transfer_options(TransferOptions {
+            filter: Some(crate::TransferFilter {
+                exclude_files: omitted.iter().map(|name| (*name).to_owned()).collect(),
+                ..crate::TransferFilter::default()
+            }),
+            ..TransferOptions::default()
+        });
+        let counts = FilterCounts {
+            files_excluded: omitted.len() as u64,
+            ..FilterCounts::default()
+        };
+        let job = JobId::new(1);
+        let plan = Plan::default().with_filter_counts(counts);
+        journal
+            .submitted_plan(job, &spec, &plan)
+            .expect("filtered plan");
+        let limit = Some(crate::MIN_TRANSFER_SPEED_LIMIT);
+        journal.job_speed_limit(job, limit).expect("new limit");
+        journal
+            .terminal(job, JobState::Completed)
+            .expect("settle job");
+        assert!(journal.compact().expect("compact completed job"));
+        let retired = replay(&path).expect("replay").jobs.pop().expect("job");
+        assert!(retired.retired.is_some());
+        assert_eq!(
+            retired.transfer_options.filter,
+            spec.transfer_options.filter
+        );
+        assert_eq!(retired.transfer_options.speed_limit, limit);
+        assert_eq!(retired.filter_counts, Some(counts));
     }
 }

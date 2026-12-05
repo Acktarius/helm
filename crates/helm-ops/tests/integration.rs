@@ -59,6 +59,7 @@ mod sftp_cross_mount;
 mod split_combine;
 mod throughput_probe;
 mod transfer_filter;
+mod transfer_journal;
 mod transfer_observation;
 mod transfer_options;
 mod transfer_rate_limit;

@@ -1139,6 +1139,7 @@ struct JobRecord {
     /// when its item settles. Seeded by [`Engine::open`]; empty for every
     /// other job.
     recovered_in_flight: BTreeSet<usize>,
+    recovered_verified_copies: BTreeMap<usize, crate::journal::VerifiedCopy>,
     state: JobState,
     control: Control,
     progress: Progress,
@@ -1477,6 +1478,7 @@ fn shift_item_indices(indices: &mut [usize], at: usize, added: usize) {
 fn settle_index(record: &mut JobRecord, index: usize, count: usize) {
     for settled in index..index.saturating_add(count) {
         record.recovered_in_flight.remove(&settled);
+        record.recovered_verified_copies.remove(&settled);
     }
     if index == record.cursor {
         record.cursor = record.cursor.saturating_add(count);
@@ -2165,9 +2167,9 @@ impl JobRecord {
                 request: job.request,
                 conflict_policy: job.conflict,
                 error_policy: job.error,
-                transfer_options: crate::TransferOptions::default(),
+                transfer_options: job.transfer_options,
             }),
-            filter_counts: None,
+            filter_counts: job.filter_counts,
             source_folders_kept: 0,
             verified_files: 0,
             verify_failed_files: 0,
@@ -2176,6 +2178,7 @@ impl JobRecord {
             cursor: job.cursor,
             finished_ahead: job.finished_beyond_cursor,
             recovered_in_flight: BTreeSet::new(),
+            recovered_verified_copies: job.verified_copies,
             state,
             control: Control::default(),
             progress: Progress {
@@ -2813,6 +2816,7 @@ fn reverse_job_record(
         cursor: 0,
         finished_ahead: BTreeSet::new(),
         recovered_in_flight: BTreeSet::new(),
+        recovered_verified_copies: BTreeMap::new(),
         state: JobState::Queued,
         control: Control::default(),
         progress: Progress {
@@ -3972,6 +3976,7 @@ impl Engine {
             cursor: 0,
             finished_ahead: BTreeSet::new(),
             recovered_in_flight: BTreeSet::new(),
+            recovered_verified_copies: BTreeMap::new(),
             state: JobState::Queued,
             control: Control::default(),
             skipped: 0,
@@ -4026,23 +4031,7 @@ impl Engine {
             if record.reviewed.is_some() {
                 return journal.submitted_reviewed(JobId::new(id), &record.spec, &record.items);
             }
-            if plan.scan_errors().is_empty() {
-                return journal.submitted(
-                    JobId::new(id),
-                    &record.spec.request,
-                    record.spec.conflict_policy,
-                    record.spec.error_policy,
-                    &record.items,
-                );
-            }
-            journal.submitted_with_scan_errors(
-                JobId::new(id),
-                &record.spec.request,
-                record.spec.conflict_policy,
-                record.spec.error_policy,
-                &record.items,
-                plan.scan_errors(),
-            )
+            journal.submitted_plan(JobId::new(id), &record.spec, &plan)
         })?;
 
         let mut jobs = lock(&self.shared.jobs);
@@ -4095,7 +4084,10 @@ impl Engine {
                 });
             }
 
-            // The journal update will go before publishing this limit.
+            if record.spec.transfer_options.speed_limit == limit {
+                return Ok(());
+            }
+            journal_write(&self.shared, |journal| journal.job_speed_limit(job, limit))?;
             Arc::make_mut(&mut record.spec).transfer_options.speed_limit = limit;
             record.control.set_job_rate(limit);
             let global_limited = lock(&self.shared.global_rate).is_some();
@@ -5521,14 +5513,21 @@ fn prepare_deferred_plan(shared: &Arc<Shared>, id: u64) -> bool {
             return false;
         }
     };
-    if let Err(error) = journal_write(shared, |journal| {
-        journal.submitted_deferred_with_scan_errors(
-            JobId::new(id),
-            &spec,
-            Some(plan.items()),
-            plan.scan_errors(),
-        )
-    }) {
+    let written = {
+        let jobs = lock(&shared.jobs);
+        let Some(record) = jobs.get(&id) else {
+            return false;
+        };
+        // Take the journal lock while the current limit is known. A limit
+        // change must follow this plan write or be included in its request.
+        let mut journal = lock(&shared.journal);
+        let current_spec = record.spec.clone();
+        drop(jobs);
+        journal.as_mut().map_or(Ok(()), |journal| {
+            journal.submitted_deferred(JobId::new(id), &current_spec, Some(&plan))
+        })
+    };
+    if let Err(error) = written {
         fail_job(shared, id, &error);
         return false;
     }
@@ -6029,6 +6028,24 @@ fn run_item(
     split_stream: Option<&mut Option<crate::split_combine::SplitReadStream>>,
 ) -> Result<(Executed, u64)> {
     let item = &members[0];
+    let recovered_copy = lock(&shared.jobs).get(&id).and_then(|record| {
+        let copy = record.recovered_verified_copies.get(&index)?;
+        control.bind_rate(
+            &shared.clock,
+            &shared.global_rate,
+            record.spec.transfer_options.speed_limit,
+        );
+        Some(copy.clone())
+    });
+    if let Some(copy) = recovered_copy {
+        // Check before recording another attempt. A second crash while
+        // checking the old publication must leave the same evidence intact.
+        if let Some(outcome) =
+            crate::runner::recognise_verified_publication(&*shared.provider, &control, &copy)
+        {
+            return Ok((outcome, 0));
+        }
+    }
     // The ordering the whole recovery story rests on: the tag is durable
     // *before* the handle that creates the staging artefact exists. Recorded
     // afterwards, there would be a window in which the artefact is on disk
@@ -6093,6 +6110,7 @@ fn run_item(
                 record.sample_scope = Some(scope);
             }
             recovered_in_flight = record.recovered_in_flight.contains(&index);
+            record.recovered_verified_copies.remove(&index);
             start_in_flight(
                 record,
                 index,
@@ -6288,6 +6306,17 @@ fn run_item(
             (shared.sink)(event);
         }
     };
+    let checkpoint_verification = |target: &helm_vfs::VPath, bytes, digest| {
+        let recorded = journal_write(shared, |journal| {
+            journal.verified_copy(JobId::new(id), index, target, bytes, digest)
+        });
+        if let Err(error) = &recorded {
+            lock(&checkpoint_failure).get_or_insert_with(|| error.to_string());
+        }
+        recorded.map_err(|error| VfsError::Other {
+            message: error.to_string(),
+        })
+    };
     let mut outcome = if let Some(run) = reviewed {
         if ctx.control.state() == ControlState::Run {
             run(&ctx)
@@ -6312,7 +6341,10 @@ fn run_item(
             &ctx,
             recovered_in_flight,
             split_stream.unwrap_or(&mut None),
-            verify.then_some(&report_verification),
+            verify.then_some(crate::runner::VerificationHooks {
+                progress: &report_verification,
+                checkpoint: &checkpoint_verification,
+            }),
         )
     };
     if let (Some(identity), Executed::Done { mutations, .. }) = (arrival_identity, &mut outcome) {
@@ -6334,7 +6366,7 @@ fn run_item(
         let mut facts = bind_item_mutations(|| validated_provider_identity(shared), mutations);
         facts
             .unavailable_reasons
-            .push("a backup checkpoint failed; filesystem state requires recovery".to_owned());
+            .push("an item checkpoint failed; filesystem state requires recovery".to_owned());
         if let Some(record) = lock(&shared.jobs).get_mut(&id) {
             record_undo_facts(record, index, &facts);
         }
@@ -6815,6 +6847,12 @@ fn checkpoint_item(
             shift_pending_failures(&mut record.pending_failures, at, added);
             // The move was in flight, not the items replacing it.
             shift_finished_ahead(&mut record.recovered_in_flight, at, added);
+            record.recovered_verified_copies =
+                std::mem::take(&mut record.recovered_verified_copies)
+                    .into_iter()
+                    .filter(|(index, _)| *index != at)
+                    .map(|(index, copy)| (if index > at { index - 1 + added } else { index }, copy))
+                    .collect();
             shift_item_indices(&mut record.undo_effect_items, at, added);
             record.progress.items_total = record
                 .progress
@@ -8250,6 +8288,9 @@ mod samples_capacity_tests {
         let record = JobRecord::recovered(crate::journal::RecoveredJob {
             pending_failures: BTreeMap::new(),
             deferred_scan: false,
+            transfer_options: crate::TransferOptions::default(),
+            filter_counts: None,
+            verified_copies: BTreeMap::new(),
             id: JobId::new(1),
             request: JobRequest::Copy {
                 sources: Vec::new(),
