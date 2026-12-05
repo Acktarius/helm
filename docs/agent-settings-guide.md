@@ -103,6 +103,37 @@ The full list of fields, values and defaults is in [running-helm.md](running-hel
   to preview the setting without writing it. For one search that must use the
   index, pass `--index require` to `helm-cli find`.
 
+## File colour requests
+
+Use these examples in a scratch folder containing `sample.zip` and `sample.txt`.
+Start without a `file-colors.toml` there and run the commands in order.
+
+```bash
+helm-cli colors list --file-colors-store ./file-colors.toml --json
+helm-cli colors add --id archives --name Archives --color orange --kind file --extensions zip,7z --file-colors-store ./file-colors.toml --dry-run --json
+```
+
+The dry run checks the rule and shows the current and proposed rules. After the
+person approves, save by running the same command without `--dry-run`.
+
+```bash
+helm-cli colors add --id archives --name Archives --color orange --kind file --extensions zip,7z --file-colors-store ./file-colors.toml --json
+```
+
+| The person says | Do |
+| --- | --- |
+| "Can you make archives blue?" | `helm-cli colors edit archives --color blue --file-colors-store ./file-colors.toml --dry-run --json` |
+| "Can you turn off that rule?" | `helm-cli colors disable archives --file-colors-store ./file-colors.toml --dry-run --json` |
+| "Check this rules file." | `helm-cli colors check ./file-colors.toml --file-colors-store ./file-colors.toml --json` |
+| "Which rule colours the files in this folder?" | `helm-cli colors preview . --len 20 --file-colors-store ./file-colors.toml --json` |
+| "Include the colours in a JSON listing." | `helm-cli ls . --len 20 --file-colors-store ./file-colors.toml --json` |
+
+The preview reports matches in `window.rows`. A JSON listing reports them in
+`rows`. A matching row gives the winning slot and rule ID in `file_color`.
+For a real edit, use the person's store after confirmation and read the rules
+back after saving. See [File colours](user-guide.md#file-colours) for matching
+rules and platform limits.
+
 ## Managed folders
 
 Read the current settings with `helm-cli managed config show --json` and the
