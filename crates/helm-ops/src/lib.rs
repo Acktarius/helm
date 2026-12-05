@@ -61,7 +61,8 @@ pub use helm_api::{
     FailureDecision, FailureDecisions, JobState, ParkedDecisions,
 };
 pub use job::{
-    Collision, ItemAction, Job, JobRequest, JobSpec, ParkedConflict, Plan, PlanItem, ScanError,
+    Collision, FilterCounts, ItemAction, Job, JobRequest, JobSpec, ParkedConflict, Plan, PlanItem,
+    ScanError, TransferFilter, TransferOptions, MAX_TRANSFER_SPEED_LIMIT, MIN_TRANSFER_SPEED_LIMIT,
 };
 pub use journal::{
     replay, BackupState, Journal, Recovered, RecoveredBackup, RecoveredJob, RecoveredUndo,

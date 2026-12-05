@@ -27,8 +27,10 @@ use helm_vfs::{
 
 use helm_api::ConflictPolicy;
 
+use crate::hashing::Sha256Hasher;
 use crate::job::{Collision, ItemAction, PlanItem};
 use crate::{BackupOwnership, RelocationIdentity};
+use helm_vfs::{CheckVerdict, CheckedWrite, CheckedWriteError};
 
 /// What a caller has asked a running job to do.
 ///
@@ -379,7 +381,9 @@ pub enum CopyPathKind {
 
 /// Do one item's work.
 pub fn execute(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
-    flatten_execute(execute_item_with_split_stream(item, ctx, false, &mut None))
+    flatten_execute(execute_item_with_split_stream(
+        item, ctx, false, &mut None, false,
+    ))
 }
 
 fn flatten_execute(outcome: Executed) -> Executed {
@@ -399,23 +403,25 @@ fn flatten_execute(outcome: Executed) -> Executed {
 /// Only the engine knows that, from the journal, and copy, split-part,
 /// split-manifest, and combine items use it: their destination may already
 /// hold their own publication (see [`recognise_own_publication`]).
+#[cfg(test)]
 pub(crate) fn execute_item(
     item: &PlanItem,
     ctx: &ItemContext<'_>,
     recovered_in_flight: bool,
 ) -> Executed {
-    execute_item_with_split_stream(item, ctx, recovered_in_flight, &mut None)
+    execute_item_with_split_stream(item, ctx, recovered_in_flight, &mut None, false)
 }
 
-/// [`execute_item`], threading an ephemeral worker-local streaming reader for
+/// Execute one item with an ephemeral worker-local streaming reader for
 /// sequential [`ItemAction::SplitPart`] / [`ItemAction::SplitManifest`] items.
 pub(crate) fn execute_item_with_split_stream(
     item: &PlanItem,
     ctx: &ItemContext<'_>,
     recovered_in_flight: bool,
     split_stream: &mut Option<crate::split_combine::SplitReadStream>,
+    verify: bool,
 ) -> Executed {
-    let outcome = execute_item_inner(item, ctx, recovered_in_flight, split_stream);
+    let outcome = execute_item_inner(item, ctx, recovered_in_flight, split_stream, verify);
     capture_incoming(outcome, item, ctx.provider)
 }
 
@@ -424,6 +430,7 @@ fn execute_item_inner(
     ctx: &ItemContext<'_>,
     recovered_in_flight: bool,
     split_stream: &mut Option<crate::split_combine::SplitReadStream>,
+    verify: bool,
 ) -> Executed {
     if ctx.control.interrupted() {
         return Executed::Interrupted;
@@ -447,9 +454,16 @@ fn execute_item_inner(
     match item.action() {
         ItemAction::CreateDir => execute_create_dir(item, ctx),
         ItemAction::EnsureDir => execute_ensure_dir(item, ctx),
-        ItemAction::CopyFile => execute_copy(item, ctx, recovered_in_flight),
-        ItemAction::MoveEntry => execute_move(item, ctx),
-        ItemAction::Remove => match ctx.provider.delete(item.target(), DeleteMode::Single) {
+        ItemAction::CopyFile => execute_copy(item, ctx, recovered_in_flight && !verify, verify),
+        ItemAction::MoveEntry => execute_move(item, ctx, verify),
+        ItemAction::Remove | ItemAction::RemoveEmptySourceDir => match ctx.provider.delete(
+            item.target(),
+            if item.action() == ItemAction::RemoveEmptySourceDir {
+                DeleteMode::EmptyDirectory
+            } else {
+                DeleteMode::Single
+            },
+        ) {
             Ok(()) => Executed::Done {
                 bytes: item.bytes(),
                 mutations: vec![ItemMutation::Irreversible {
@@ -459,6 +473,14 @@ fn execute_item_inner(
                     ),
                 }],
             },
+            Err(VfsError::DirectoryNotEmpty { .. })
+                if item.action() == ItemAction::RemoveEmptySourceDir =>
+            {
+                Executed::Done {
+                    bytes: 0,
+                    mutations: Vec::new(),
+                }
+            }
             Err(err) => Executed::Failed(err),
         },
         ItemAction::Trash => execute_trash(item, ctx),
@@ -529,7 +551,10 @@ fn execute_set_attributes(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
 /// already have happened. Its target being gone then means done, not a
 /// `NotFound` failure. `None` for every other case, which runs normally.
 fn already_removed(item: &PlanItem, ctx: &ItemContext<'_>) -> Option<Executed> {
-    if !matches!(item.action(), ItemAction::Remove | ItemAction::Trash) {
+    if !matches!(
+        item.action(),
+        ItemAction::Remove | ItemAction::RemoveEmptySourceDir | ItemAction::Trash
+    ) {
         return None;
     }
     match ctx.provider.metadata(item.target()) {
@@ -994,7 +1019,10 @@ fn capture_incoming(
             },
             modified: None,
         }),
-        ItemAction::Remove | ItemAction::Trash | ItemAction::SetAttributes => None,
+        ItemAction::Remove
+        | ItemAction::RemoveEmptySourceDir
+        | ItemAction::Trash
+        | ItemAction::SetAttributes => None,
     }
     .map(Box::new);
     outcome
@@ -1239,7 +1267,12 @@ fn execute_ensure_dir(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
 /// `recovered_in_flight`: on either path, an occupant is first offered to
 /// [`recognise_own_publication`], and only goes to the policy if it is not
 /// this item's own output.
-fn execute_copy(item: &PlanItem, ctx: &ItemContext<'_>, recovered_in_flight: bool) -> Executed {
+fn execute_copy(
+    item: &PlanItem,
+    ctx: &ItemContext<'_>,
+    recovered_in_flight: bool,
+    verify: bool,
+) -> Executed {
     let Some(source) = item.source() else {
         return Executed::Failed(VfsError::InvalidInput {
             message: format!("a copy of {} has no source", item.target().display()),
@@ -1257,12 +1290,13 @@ fn execute_copy(item: &PlanItem, ctx: &ItemContext<'_>, recovered_in_flight: boo
             target,
             recovered_in_flight,
             item.has_named_target(),
+            verify,
         );
     }
 
     let mut retried = false;
     loop {
-        let refusal = match copy_bytes_evidenced(ctx, source, target, true) {
+        let refusal = match copy_bytes_evidenced(ctx, source, target, true, verify, || Ok(())) {
             Ok((bytes, proof)) => {
                 return Executed::Done {
                     bytes,
@@ -1279,12 +1313,19 @@ fn execute_copy(item: &PlanItem, ctx: &ItemContext<'_>, recovered_in_flight: boo
                     // otherwise report the provider's atomic-publish refusal.
                     return match occupant(ctx.provider, target) {
                         Some(found) if ctx.policy != ConflictPolicy::Rename => {
-                            settle_collision(ctx, source, target, found, true, false)
+                            settle_collision(ctx, source, target, found, true, false, verify)
                         }
                         _ => Executed::Failed(err.error),
                     };
                 }
-                return copy_checking_first(ctx, source, target, recovered_in_flight, false);
+                return copy_checking_first(
+                    ctx,
+                    source,
+                    target,
+                    recovered_in_flight,
+                    false,
+                    verify,
+                );
             }
             Err(err) => err,
         };
@@ -1317,6 +1358,7 @@ fn execute_copy(item: &PlanItem, ctx: &ItemContext<'_>, recovered_in_flight: boo
                     found,
                     true,
                     !item.has_named_target(),
+                    verify,
                 );
             }
             // Refused, but nothing is there any more: whatever was in the way
@@ -1334,6 +1376,7 @@ fn copy_checking_first(
     target: &VPath,
     recovered_in_flight: bool,
     strict_no_replace: bool,
+    verify: bool,
 ) -> Executed {
     match occupant(ctx.provider, target) {
         Some(found) => {
@@ -1349,6 +1392,7 @@ fn copy_checking_first(
                 found,
                 strict_no_replace,
                 !strict_no_replace,
+                verify,
             )
         }
         None => publish_copy(
@@ -1358,6 +1402,7 @@ fn copy_checking_first(
             false,
             strict_no_replace,
             !strict_no_replace,
+            verify,
         ),
     }
 }
@@ -1487,11 +1532,18 @@ fn settle_collision(
     found: Collision,
     beside_no_replace: bool,
     allow_no_replace_fallback: bool,
+    verify: bool,
 ) -> Executed {
     match resolve(ctx, target, found, Some(source)) {
-        Resolution::Proceed => {
-            publish_copy(ctx, source, target, true, false, allow_no_replace_fallback)
-        }
+        Resolution::Proceed => publish_copy(
+            ctx,
+            source,
+            target,
+            true,
+            false,
+            allow_no_replace_fallback,
+            verify,
+        ),
         Resolution::Skip => Executed::Skipped,
         Resolution::Park(found) => Executed::Parked(found),
         Resolution::Refuse => Executed::ConflictFailed(VfsError::AlreadyExists {
@@ -1504,6 +1556,7 @@ fn settle_collision(
             false,
             beside_no_replace,
             allow_no_replace_fallback,
+            verify,
         ) {
             // The implicit alternative has no durable plan retargeting. Do
             // not promise a same-target retry until that identity is retained.
@@ -1525,8 +1578,9 @@ fn publish_copy(
     overwrite: bool,
     no_replace: bool,
     allow_no_replace_fallback: bool,
+    verify: bool,
 ) -> Executed {
-    let stashed = if overwrite {
+    let mut stashed = if overwrite && !verify {
         match stash_overwrite_backup(ctx, target) {
             Ok(stashed) => stashed,
             Err(err) => return Executed::Failed(err),
@@ -1535,14 +1589,23 @@ fn publish_copy(
         false
     };
 
-    let copied = match copy_bytes_evidenced(ctx, source, target, no_replace) {
-        Err(err)
-            if no_replace && allow_no_replace_fallback && err.error.is_no_replace_unsupported() =>
-        {
-            copy_bytes_evidenced(ctx, source, target, false)
+    let mut before_publish = || {
+        if overwrite && verify {
+            stashed = stash_overwrite_backup(ctx, target)?;
         }
-        copied => copied,
+        Ok(())
     };
+    let copied =
+        match copy_bytes_evidenced(ctx, source, target, no_replace, verify, &mut before_publish) {
+            Err(err)
+                if no_replace
+                    && allow_no_replace_fallback
+                    && err.error.is_no_replace_unsupported() =>
+            {
+                copy_bytes_evidenced(ctx, source, target, false, verify, before_publish)
+            }
+            copied => copied,
+        };
     match copied {
         Ok((bytes, proof)) => {
             if let Err(err) = record_backup_published(ctx, stashed) {
@@ -1738,9 +1801,11 @@ fn copy_bytes_evidenced(
     source: &VPath,
     target: &VPath,
     no_replace: bool,
+    verify: bool,
+    before_publish: impl FnOnce() -> Result<(), VfsError>,
 ) -> Result<(u64, Option<MutationProof>), CopyFailure> {
     let force_generic =
-        ctx.force_generic_copy || std::env::var_os("HELM_COPY_FORCE_FALLBACK").is_some();
+        verify || ctx.force_generic_copy || std::env::var_os("HELM_COPY_FORCE_FALLBACK").is_some();
     // Do NOT gate on pathless `capabilities().fast_copy`: MountedProvider
     // intersects every mount, so one non-fast mount would skip LocalProvider's
     // real fast path. Attempt the hook; typed fallback → generic once.
@@ -1813,7 +1878,7 @@ fn copy_bytes_evidenced(
         observe_path(ctx, CopyPathKind::Generic);
     }
 
-    copy_bytes_generic(ctx, source, target, no_replace)
+    copy_bytes_generic(ctx, source, target, no_replace, verify, before_publish)
 }
 
 fn observe_path(ctx: &ItemContext<'_>, kind: CopyPathKind) {
@@ -1827,6 +1892,8 @@ fn copy_bytes_generic(
     source: &VPath,
     target: &VPath,
     no_replace: bool,
+    verify: bool,
+    before_publish: impl FnOnce() -> Result<(), VfsError>,
 ) -> Result<(u64, Option<MutationProof>), CopyFailure> {
     let mut reader = ctx.provider.read(source).map_err(|error| CopyFailure {
         error,
@@ -1865,6 +1932,7 @@ fn copy_bytes_generic(
         .map_err(failed)?;
 
     let mut buf = vec![0u8; CHUNK];
+    let mut source_hash = verify.then(Sha256Hasher::new);
     let mut moved: u64 = 0;
     let mut announced: u64 = 0;
     loop {
@@ -1880,6 +1948,9 @@ fn copy_bytes_generic(
             break;
         }
         writer.write_all(&buf[..read]).map_err(failed)?;
+        if let Some(hash) = &mut source_hash {
+            hash.update(&buf[..read]);
+        }
         moved = moved.saturating_add(read as u64);
 
         if let Some(sink) = ctx.progress {
@@ -1892,11 +1963,70 @@ fn copy_bytes_generic(
     // Dropping `writer` on any `?` above abandons the staged content, leaving
     // the destination exactly as it was — the guarantee `WriteHandle` enforces
     // rather than something this loop has to remember.
-    let publication = writer.finish_with_proof().map_err(failed)?;
+    let publication = if let Some(source_hash) = source_hash {
+        if ctx.control.interrupted() {
+            return Err(failed(INTERRUPTED));
+        }
+        let source_digest = source_hash.finalize();
+        let checked = writer.finish_after_check_before_publish(
+            |staged| {
+                let mut hash = Sha256Hasher::new();
+                loop {
+                    if ctx.control.interrupted() {
+                        return Err(INTERRUPTED);
+                    }
+                    let read = staged.read_chunk(&mut buf)?;
+                    if read == 0 {
+                        break;
+                    }
+                    let bytes = buf.get(..read).ok_or_else(|| VfsError::Io {
+                        message: "provider read beyond the staged read-back buffer".into(),
+                    })?;
+                    hash.update(bytes);
+                }
+                Ok(if hash.finalize() == source_digest {
+                    CheckVerdict::Match
+                } else {
+                    CheckVerdict::Mismatch
+                })
+            },
+            || {
+                if ctx.control.interrupted() {
+                    return Err(INTERRUPTED);
+                }
+                before_publish()
+            },
+        );
+        match checked {
+            Ok(CheckedWrite::Published(publication)) => publication,
+            Ok(CheckedWrite::Mismatch) => {
+                return Err(CopyFailure {
+                    error: VfsError::VerifyMismatch {
+                        path: target.display(),
+                    },
+                    proof: crate::RetryProof::AtomicStagingAbandoned,
+                })
+            }
+            Err(CheckedWriteError::Readback(error)) if !is_interrupt(&error) => {
+                return Err(CopyFailure {
+                    error: VfsError::VerifyUnreadable {
+                        path: target.display(),
+                        message: error.to_string(),
+                    },
+                    proof: crate::RetryProof::AtomicStagingAbandoned,
+                })
+            }
+            Err(CheckedWriteError::Publication(error) | CheckedWriteError::Readback(error)) => {
+                return Err(failed(error));
+            }
+        }
+    } else {
+        writer.finish_with_proof().map_err(failed)?
+    };
     Ok((moved, publication.proof))
 }
 
-fn execute_move(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
+fn execute_move(item: &PlanItem, ctx: &ItemContext<'_>, verify: bool) -> Executed {
     let Some(source) = item.source() else {
         return Executed::Failed(VfsError::InvalidInput {
             message: format!("a move to {} has no source", item.target().display()),
@@ -1947,6 +2077,14 @@ fn execute_move(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
             }
             Resolution::Beside(alternative) => target = alternative,
         }
+    }
+
+    // Taking an undo backup would disturb the occupant before the rename
+    // can tell us whether this move crosses a device boundary. A verified
+    // overwrite with a backup instead preserves the occupant through the
+    // copy's staged read-back.
+    if verify && overwrite && ctx.overwrite_backup.is_some() {
+        return expand_move_for_execution(item, ctx, source, &target);
     }
 
     let stashed = if overwrite {
@@ -2006,24 +2144,7 @@ fn execute_move(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
             if let Err(error) = restore_failed_move_backup(ctx, &target, stashed) {
                 return Executed::Failed(error);
             }
-            match crate::plan::expand_move(ctx.provider, source, &target) {
-                Ok(mut items) => {
-                    if item.has_named_target() {
-                        if let Err(error) = crate::plan::strict_targets(ctx.provider, &mut items) {
-                            return Executed::RetryableFailed {
-                                error: VfsError::InvalidInput { message: error.to_string() },
-                                proof: crate::RetryProof::BeforeMutation,
-                            };
-                        }
-                    }
-                    Executed::Expanded(items)
-                },
-                // A derived alternative exists only in this attempt. Its
-                // destination is not the durable plan item's target, so a
-                // retry could select a different alternative after reopening.
-                Err(errors) if target != *item.target() => Executed::ScanFailed(errors),
-                Err(errors) => Executed::RetryableScanFailed(errors),
-            }
+            expand_move_for_execution(item, ctx, source, &target)
         }
         Err(err @ VfsError::AlreadyExists { .. }) if ctx.policy == ConflictPolicy::Ask && !stashed => {
             match occupant(ctx.provider, &target) {
@@ -2040,6 +2161,34 @@ fn execute_move(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
                 ),
             }),
         },
+    }
+}
+
+fn expand_move_for_execution(
+    item: &PlanItem,
+    ctx: &ItemContext<'_>,
+    source: &VPath,
+    target: &VPath,
+) -> Executed {
+    match crate::plan::expand_move(ctx.provider, source, target) {
+        Ok(mut items) => {
+            if item.has_named_target() {
+                if let Err(error) = crate::plan::strict_targets(ctx.provider, &mut items) {
+                    return Executed::RetryableFailed {
+                        error: VfsError::InvalidInput {
+                            message: error.to_string(),
+                        },
+                        proof: crate::RetryProof::BeforeMutation,
+                    };
+                }
+            }
+            Executed::Expanded(items)
+        }
+        // A derived alternative exists only in this attempt. Its
+        // destination is not the durable plan item's target, so a
+        // retry could select a different alternative after reopening.
+        Err(errors) if target != item.target() => Executed::ScanFailed(errors),
+        Err(errors) => Executed::RetryableScanFailed(errors),
     }
 }
 
@@ -2164,6 +2313,7 @@ pub fn run_plan(items: &[PlanItem], ctx: &ItemContext<'_>) -> RunReport {
             ctx,
             false,
             &mut split_stream,
+            false,
         )) {
             Executed::Done { bytes, mutations } => {
                 report.done += 1;

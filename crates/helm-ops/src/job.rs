@@ -129,6 +129,16 @@ pub enum JobRequest {
 }
 
 impl JobRequest {
+    pub(crate) fn transfer_destination(&self) -> Option<&VPath> {
+        match self {
+            Self::TransferChildren { destination, .. }
+            | Self::Copy { destination, .. }
+            | Self::Move { destination, .. } => Some(destination),
+            Self::CopyTo { target, .. } | Self::MoveTo { target, .. } => Some(target),
+            _ => None,
+        }
+    }
+
     /// A short, stable label for logs, journal records and error messages.
     pub fn verb(&self) -> &'static str {
         match self {
@@ -171,12 +181,92 @@ impl JobRequest {
 // to take a serde dependency to share its version, while `helm-ops` already
 // has one for the journal.
 
+/// Basename wildcard patterns using Find's matching rules.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TransferFilter {
+    pub include: Vec<String>,
+    pub exclude_files: Vec<String>,
+    pub exclude_folders: Vec<String>,
+    pub match_case: bool,
+}
+
+impl TransferFilter {
+    pub(crate) fn is_active(&self) -> bool {
+        !(self.include.is_empty()
+            && self.exclude_files.is_empty()
+            && self.exclude_folders.is_empty())
+    }
+
+    pub fn validate(&self) -> crate::Result<()> {
+        use helm_api::{FIND_EXCLUDE_PATTERN_MAX_BYTES, FIND_MAX_EXCLUDE_PATTERNS};
+        for (field, patterns) in [
+            ("include", &self.include),
+            ("exclude_files", &self.exclude_files),
+            ("exclude_folders", &self.exclude_folders),
+        ] {
+            let invalid = |index, reason| crate::OpsError::InvalidTransferPattern {
+                field,
+                index,
+                reason,
+            };
+            if patterns.len() > FIND_MAX_EXCLUDE_PATTERNS {
+                return Err(invalid(
+                    FIND_MAX_EXCLUDE_PATTERNS,
+                    "at most 64 patterns are allowed",
+                ));
+            }
+            for (index, pattern) in patterns.iter().enumerate() {
+                if pattern.len() > FIND_EXCLUDE_PATTERN_MAX_BYTES {
+                    return Err(invalid(index, "a pattern may contain at most 255 bytes"));
+                }
+                if pattern.trim().is_empty() {
+                    return Err(invalid(index, "a pattern cannot be blank"));
+                }
+                if pattern.contains(['/', '\\', ';', '\0']) {
+                    return Err(invalid(
+                        index,
+                        "use one basename pattern without path separators, semicolons or NUL",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Options shared by all copy and move requests.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TransferOptions {
+    pub filter: Option<TransferFilter>,
+    pub verify: bool,
+    /// Bytes per second. `None` turns off the per-job limit.
+    pub speed_limit: Option<u64>,
+}
+
+pub const MIN_TRANSFER_SPEED_LIMIT: u64 = 64 * 1024;
+pub const MAX_TRANSFER_SPEED_LIMIT: u64 = 100 * 1024 * 1024 * 1024;
+
+impl TransferOptions {
+    pub fn validate(&self) -> crate::Result<()> {
+        if let Some(filter) = &self.filter {
+            filter.validate()?;
+        }
+        if let Some(limit) = self.speed_limit {
+            if !(MIN_TRANSFER_SPEED_LIMIT..=MAX_TRANSFER_SPEED_LIMIT).contains(&limit) {
+                return Err(crate::OpsError::InvalidTransferSpeedLimit { limit });
+            }
+        }
+        Ok(())
+    }
+}
+
 /// A submitted job: what was asked for, and how it should behave.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobSpec {
     pub request: JobRequest,
     pub conflict_policy: ConflictPolicy,
     pub error_policy: ErrorPolicy,
+    pub transfer_options: TransferOptions,
 }
 
 impl JobSpec {
@@ -186,12 +276,18 @@ impl JobSpec {
             request,
             conflict_policy,
             error_policy: ErrorPolicy::default(),
+            transfer_options: TransferOptions::default(),
         }
     }
 
     /// Override the error policy.
     pub fn with_error_policy(mut self, policy: ErrorPolicy) -> Self {
         self.error_policy = policy;
+        self
+    }
+
+    pub fn with_transfer_options(mut self, options: TransferOptions) -> Self {
+        self.transfer_options = options;
         self
     }
 }
@@ -251,6 +347,9 @@ pub enum ItemAction {
     SplitManifest,
     /// Stream ordered parts into one atomically published destination file.
     CombineFiles,
+    /// Remove an empty source directory after a filtered move. A directory
+    /// with remaining entries is a successful no-op.
+    RemoveEmptySourceDir,
 }
 
 impl ItemAction {
@@ -416,6 +515,12 @@ impl PlanItem {
             named_target: false,
             payload: None,
         }
+    }
+
+    pub(crate) fn remove_empty_source_dir(target: VPath) -> Self {
+        let mut item = Self::remove(target, 0).as_directory();
+        item.action = ItemAction::RemoveEmptySourceDir;
+        item
     }
 
     /// Move `target` into the OS trash. Always zero *byte progress* — trash
@@ -649,8 +754,12 @@ impl PlanItem {
 
     /// Record that something already exists where this item would land.
     pub fn with_collision(mut self, collision: Collision) -> Self {
-        self.collision = Some(collision);
+        self.set_collision(collision);
         self
+    }
+
+    pub(crate) fn set_collision(&mut self, collision: Collision) {
+        self.collision = Some(collision);
     }
 
     pub fn action(&self) -> ItemAction {
@@ -672,7 +781,10 @@ impl PlanItem {
     }
 
     pub(crate) fn strict_target(&mut self) {
-        if matches!(self.action, ItemAction::Remove | ItemAction::Trash) {
+        if matches!(
+            self.action,
+            ItemAction::Remove | ItemAction::RemoveEmptySourceDir | ItemAction::Trash
+        ) {
             return;
         }
         self.named_target = true;
@@ -739,7 +851,12 @@ pub(crate) fn apply_named_target(items: &mut [PlanItem], index: usize, target: V
         item.action = ItemAction::CreateDir;
     }
     for child in &mut items[index + 1..] {
-        if directory && matches!(child.action, ItemAction::Remove | ItemAction::Trash) {
+        if directory
+            && matches!(
+                child.action,
+                ItemAction::Remove | ItemAction::RemoveEmptySourceDir | ItemAction::Trash
+            )
+        {
             // Expanded move cleanup addresses sources, never destinations.
             continue;
         }
@@ -788,11 +905,34 @@ pub struct ScanError {
 pub struct Plan {
     items: Vec<PlanItem>,
     scan_errors: Vec<ScanError>,
+    filter_counts: Option<FilterCounts>,
+}
+
+/// Entries observed and left out by a transfer filter. Pruned directories
+/// are counted without enumerating their contents.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FilterCounts {
+    pub files_excluded: u64,
+    pub folders_pruned: u64,
+    pub folders_not_created: u64,
 }
 
 impl Plan {
     pub fn new(items: Vec<PlanItem>, scan_errors: Vec<ScanError>) -> Self {
-        Self { items, scan_errors }
+        Self {
+            items,
+            scan_errors,
+            filter_counts: None,
+        }
+    }
+
+    pub(crate) fn with_filter_counts(mut self, counts: FilterCounts) -> Self {
+        self.filter_counts = Some(counts);
+        self
+    }
+
+    pub fn filter_counts(&self) -> Option<FilterCounts> {
+        self.filter_counts
     }
 
     pub fn items(&self) -> &[PlanItem] {

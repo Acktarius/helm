@@ -842,9 +842,14 @@ async fn delete_remote(
         .await
         .map_err(|err| SftpProvider::map_sftp_err(err, path))?;
 
+    if mode == DeleteMode::EmptyDirectory && !attrs.is_dir() {
+        return Err(VfsError::NotADirectory {
+            path: path.display(),
+        });
+    }
     if attrs.is_dir() {
         match mode {
-            DeleteMode::Single => {
+            DeleteMode::Single | DeleteMode::EmptyDirectory => {
                 if dir_has_children(sftp, path, remote).await? {
                     return Err(VfsError::DirectoryNotEmpty {
                         path: path.display(),

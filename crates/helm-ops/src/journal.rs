@@ -2176,6 +2176,9 @@ pub struct RecoveredJob {
     /// out of order ahead of a lower one that did not. Resume must not run
     /// them again. Always empty for a journal without batch records.
     pub finished_beyond_cursor: BTreeSet<usize>,
+    /// The last published copy recorded by replay, used to guard its
+    /// immediately following per-file source removal.
+    pub(crate) last_successful_copy: Option<usize>,
     /// False when any path in this job could not be recorded faithfully. Such
     /// a job is not resumed; see [`PathRecord`].
     pub exact: bool,
@@ -2629,6 +2632,7 @@ fn fold(records: Vec<Record>) -> Recovered {
                         parked: None,
                         in_flight: Vec::new(),
                         finished_beyond_cursor: BTreeSet::new(),
+                        last_successful_copy: None,
                         exact,
                         undo_effects: Vec::new(),
                         undo_effect_items: Vec::new(),
@@ -2678,6 +2682,7 @@ fn fold(records: Vec<Record>) -> Recovered {
                         parked: None,
                         in_flight: Vec::new(),
                         finished_beyond_cursor: BTreeSet::new(),
+                        last_successful_copy: None,
                         undo_effects: Vec::new(),
                         undo_effect_items: Vec::new(),
                         undo_unavailable_reasons: Vec::new(),
@@ -2925,7 +2930,15 @@ fn fold(records: Vec<Record>) -> Recovered {
                     entry.bytes_done = entry.bytes_done.saturating_add(bytes);
                     entry.undo_unavailable_reasons.extend(unavailable_reasons);
                     match outcome {
-                        ItemOutcome::Done => {}
+                        ItemOutcome::Done => {
+                            if entry
+                                .items
+                                .get(index)
+                                .is_some_and(|item| item.action() == ItemAction::CopyFile)
+                            {
+                                entry.last_successful_copy = Some(index);
+                            }
+                        }
                         ItemOutcome::Skipped => {
                             entry.skipped += 1;
                             entry.bytes_skipped = entry.bytes_skipped.and_then(|sum| {
@@ -3694,6 +3707,7 @@ fn rebuild(
                 item
             }
         }
+        ItemAction::RemoveEmptySourceDir => PlanItem::remove_empty_source_dir(target),
         ItemAction::Trash => PlanItem::trash(target),
         ItemAction::PackMember => PlanItem::pack_member(
             source.map_or_else(empty_path, PathRecord::to_vpath),

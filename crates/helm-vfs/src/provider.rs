@@ -631,6 +631,8 @@ pub struct RenamePublication {
 /// Delete semantics for [`VfsProvider::delete`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DeleteMode {
+    /// Remove only an empty real directory. Never unlink a file or symlink.
+    EmptyDirectory,
     /// Delete a single node (non-recursive).
     #[default]
     Single,
@@ -1072,8 +1074,19 @@ impl WriteHandle {
     /// A match uses the same publication path and proof as
     /// [`Self::finish_with_proof`].
     pub fn finish_after_check(
+        self,
+        check: impl FnMut(&mut dyn ReadSource) -> Result<CheckVerdict>,
+    ) -> std::result::Result<CheckedWrite, CheckedWriteError> {
+        self.finish_after_check_before_publish(check, || Ok(()))
+    }
+
+    /// Run `before_publish` after read-back has completed successfully and
+    /// before the destination is changed. The caller can take an overwrite
+    /// backup here without touching the occupant on mismatch or read error.
+    pub fn finish_after_check_before_publish(
         mut self,
         mut check: impl FnMut(&mut dyn ReadSource) -> Result<CheckVerdict>,
+        before_publish: impl FnOnce() -> Result<()>,
     ) -> std::result::Result<CheckedWrite, CheckedWriteError> {
         if self.poisoned {
             return Err(CheckedWriteError::Publication(Self::poisoned_error()));
@@ -1083,10 +1096,12 @@ impl WriteHandle {
             .check_staged(&mut check)
             .map_err(CheckedWriteError::Readback)?
         {
-            CheckVerdict::Match => self
-                .finish_with_proof()
-                .map(CheckedWrite::Published)
-                .map_err(CheckedWriteError::Publication),
+            CheckVerdict::Match => {
+                before_publish().map_err(CheckedWriteError::Publication)?;
+                self.finish_with_proof()
+                    .map(CheckedWrite::Published)
+                    .map_err(CheckedWriteError::Publication)
+            }
             CheckVerdict::Mismatch => Ok(CheckedWrite::Mismatch),
         }
     }
@@ -2114,6 +2129,9 @@ pub trait VfsProvider {
     /// directory. Against a directory that still has entries it fails with
     /// [`VfsError::DirectoryNotEmpty`] and removes nothing — the caller has
     /// to say `Recursive` to mean it.
+    ///
+    /// [`DeleteMode::EmptyDirectory`] removes only an empty real directory
+    /// and refuses files and symlinks with [`VfsError::NotADirectory`].
     ///
     /// [`DeleteMode::Recursive`] removes `path` and everything beneath it. On
     /// a non-directory it behaves exactly like `Single`.

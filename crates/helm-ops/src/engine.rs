@@ -45,8 +45,8 @@ use helm_api::{
 use crate::job::{JobRequest, JobSpec, PlanItem};
 use crate::journal::{BackupState, ItemOutcome, Journal, RecoveredBackup, RecoveredUndo};
 use crate::runner::{
-    execute_item, execute_item_with_split_stream, execute_pack_members, execute_trash_group,
-    pack_batch_end, BackupCheckpoint, Control, ControlState, Executed, ItemContext, ItemMutation,
+    execute_item_with_split_stream, execute_pack_members, execute_trash_group, pack_batch_end,
+    BackupCheckpoint, Control, ControlState, Executed, ItemContext, ItemMutation,
     OverwriteBackupContext,
 };
 use crate::{
@@ -278,6 +278,12 @@ pub struct JobSummary {
     pub verb: &'static str,
     pub state: JobState,
     pub progress: Progress,
+    pub transfer_options: crate::TransferOptions,
+    pub filter_counts: Option<crate::FilterCounts>,
+    pub filter_matched_nothing: bool,
+    pub source_folders_kept: u64,
+    /// Files successfully published after a staged SHA-256 comparison.
+    pub verified_files: u64,
     /// Monotonic, bumped on every observable change. A consumer compares it
     /// with the last one it saw to know whether its view is stale.
     pub generation: u64,
@@ -1214,6 +1220,10 @@ struct JobRecord {
     /// `Executed::Expanded` splices new items in, exactly like
     /// `progress.items_total` does for the item-count aggregate.
     files_total: u64,
+    filter_counts: Option<crate::FilterCounts>,
+    source_folders_kept: u64,
+    verified_files: u64,
+    last_successful_copy: Option<usize>,
     /// How many paths the request named, for a job compaction retired: its
     /// kept request names only the first ([`crate::journal::RetiredTotals`]).
     source_count: Option<u64>,
@@ -2118,7 +2128,12 @@ impl JobRecord {
                 request: job.request,
                 conflict_policy: job.conflict,
                 error_policy: job.error,
+                transfer_options: crate::TransferOptions::default(),
             }),
+            filter_counts: None,
+            source_folders_kept: 0,
+            verified_files: 0,
+            last_successful_copy: job.last_successful_copy,
             items: job.items,
             cursor: job.cursor,
             finished_ahead: job.finished_beyond_cursor,
@@ -2227,6 +2242,14 @@ impl JobRecord {
             verb: self.spec.request.verb(),
             state: self.state,
             progress: self.progress,
+            transfer_options: self.spec.transfer_options.clone(),
+            filter_counts: self.filter_counts,
+            filter_matched_nothing: self.filter_counts.is_some()
+                && self.items.is_empty()
+                && self.failures.is_empty()
+                && self.pending_failures.is_empty(),
+            source_folders_kept: self.source_folders_kept,
+            verified_files: self.verified_files,
             generation: self.generation,
             failure_count: self.failures.len() as u64,
             skipped: self.skipped,
@@ -2789,6 +2812,10 @@ fn reverse_job_record(
         current_index: None,
         other_in_flight: Vec::new(),
         files_total: 0,
+        filter_counts: None,
+        source_folders_kept: 0,
+        verified_files: 0,
+        last_successful_copy: None,
         source_count: None,
         files_succeeded: 0,
         files_skipped: 0,
@@ -3739,6 +3766,31 @@ impl Engine {
         self.submit_inner(spec, false, None, None)
     }
 
+    fn validate_transfer_options(&self, spec: &JobSpec) -> Result<()> {
+        let options = &spec.transfer_options;
+        let Some(destination) = spec.request.transfer_destination() else {
+            if *options == crate::TransferOptions::default() {
+                return Ok(());
+            }
+            return Err(OpsError::InvalidRequest {
+                message: "transfer options require a copy or move request".into(),
+            });
+        };
+        options.validate()?;
+        if options.verify
+            && !self
+                .shared
+                .provider
+                .capabilities_at(destination)?
+                .staged_readback
+        {
+            return Err(OpsError::VerifyUnavailable {
+                destination: destination.clone(),
+            });
+        }
+        Ok(())
+    }
+
     /// Accept explicit copy/move/delete/trash or mkdir intent without probing storage.
     /// Planning uses the same bounded worker admission as execution; failures
     /// become job state.
@@ -3748,6 +3800,7 @@ impl Engine {
 
     /// Prepare native projection and journal encoding on an off-lock caller.
     pub fn prepare_deferred_submission(&self, spec: JobSpec) -> Result<PreparedDeferredSubmission> {
+        self.validate_transfer_options(&spec)?;
         if let JobRequest::TransferChildren { parent, names, .. } = &spec.request {
             crate::plan::validate_transfer_children(&*self.shared.provider, parent, names)?;
         }
@@ -3819,6 +3872,14 @@ impl Engine {
         prepared: Option<(JobId, crate::journal::PreparedSubmissionRecord)>,
         reviewed: Option<(PlanItem, ReviewedItem)>,
     ) -> Result<JobId> {
+        if prepared.is_none() {
+            self.validate_transfer_options(&spec)?;
+        }
+        if reviewed.is_some() && spec.transfer_options != crate::TransferOptions::default() {
+            return Err(OpsError::InvalidRequest {
+                message: "transfer options require a job planned by the transfer engine".into(),
+            });
+        }
         if prepared.is_none() && reviewed.is_none() {
             if let JobRequest::CopyTo { target, .. } | JobRequest::MoveTo { target, .. } =
                 &spec.request
@@ -3894,6 +3955,10 @@ impl Engine {
             current_index: None,
             other_in_flight: Vec::new(),
             files_total: count_file_items(plan.items()),
+            filter_counts: plan.filter_counts(),
+            source_folders_kept: 0,
+            verified_files: 0,
+            last_successful_copy: None,
             source_count: None,
             files_succeeded: 0,
             files_skipped: 0,
@@ -5352,6 +5417,7 @@ fn prepare_deferred_plan(shared: &Arc<Shared>, id: u64) -> bool {
             return false;
         };
         record.items = plan.items().to_vec();
+        record.filter_counts = plan.filter_counts();
         record.progress.items_total = plan.item_count();
         record.progress.bytes_total = plan.total_bytes();
         record.files_total = count_file_items(plan.items());
@@ -6075,9 +6141,9 @@ fn run_item(
     } else {
         None
     };
-    let reviewed = lock(&shared.jobs)
-        .get(&id)
-        .and_then(|record| record.reviewed.clone());
+    let (reviewed, verify) = lock(&shared.jobs).get(&id).map_or((None, false), |record| {
+        (record.reviewed.clone(), record.spec.transfer_options.verify)
+    });
     let mut outcome = if let Some(run) = reviewed {
         if ctx.control.state() == ControlState::Run {
             run(&ctx)
@@ -6096,10 +6162,14 @@ fn run_item(
         let result = execute_pack_members(members, &ctx);
         set_finalizing(shared, id, false);
         result
-    } else if let Some(split_stream) = split_stream {
-        execute_item_with_split_stream(item, &ctx, recovered_in_flight, split_stream)
     } else {
-        execute_item(item, &ctx, recovered_in_flight)
+        execute_item_with_split_stream(
+            item,
+            &ctx,
+            recovered_in_flight,
+            split_stream.unwrap_or(&mut None),
+            verify,
+        )
     };
     if let (Some(identity), Executed::Done { mutations, .. }) = (arrival_identity, &mut outcome) {
         mutations.push(ItemMutation::ObservedEntry {
@@ -6345,6 +6415,17 @@ fn checkpoint_item(
             bytes,
             mut mutations,
         } => {
+            if item.action() == crate::ItemAction::CopyFile {
+                if record.spec.transfer_options.verify {
+                    record.verified_files = record.verified_files.saturating_add(1);
+                }
+                if record.spec.transfer_options.filter.is_some() {
+                    record.last_successful_copy = Some(index);
+                }
+            }
+            if item.action() == crate::ItemAction::RemoveEmptySourceDir && mutations.is_empty() {
+                record.source_folders_kept = record.source_folders_kept.saturating_add(1);
+            }
             take_entry_observations(record, &mut mutations);
             let facts = bind_item_mutations(|| validated_provider_identity(shared), mutations);
             record_undo_facts(record, index, &facts);
@@ -6839,8 +6920,25 @@ fn serial_step(
                     earlier.action() == crate::ItemAction::MoveEntry
                         && item.source() == Some(earlier.target())
                 });
-            let blocked = (item.is_guarded() || dependent_rename)
-                && !(record.failures.is_empty() && record.skipped == 0);
+            let filtered_file_cleanup = item.is_guarded()
+                && record
+                    .spec
+                    .transfer_options
+                    .filter
+                    .as_ref()
+                    .is_some_and(crate::TransferFilter::is_active);
+            let blocked = if filtered_file_cleanup {
+                // Filtered moves expand one file at a time. Its immediately
+                // preceding copy must have published successfully.
+                !cursor.checked_sub(1).is_some_and(|previous| {
+                    record.last_successful_copy == Some(previous)
+                        && record.items.get(previous).and_then(PlanItem::source)
+                            == Some(item.target())
+                })
+            } else {
+                (item.is_guarded() || dependent_rename)
+                    && !(record.failures.is_empty() && record.skipped == 0)
+            };
             // Derived names cannot retarget a producer while its dependent
             // move still reads the original temp. Also close submit-time
             // Rename, whose choice did not pass the interactive predicate.
@@ -8010,6 +8108,7 @@ mod samples_capacity_tests {
             parked: None,
             in_flight: Vec::new(),
             finished_beyond_cursor: std::collections::BTreeSet::new(),
+            last_successful_copy: None,
             exact: true,
             undo_effects: Vec::new(),
             undo_effect_items: Vec::new(),

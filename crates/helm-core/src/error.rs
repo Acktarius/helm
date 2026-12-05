@@ -2178,7 +2178,9 @@ pub(crate) fn vfs_target(err: &VfsError) -> Option<String> {
         | VfsError::NotADirectory { path }
         | VfsError::IsADirectory { path }
         | VfsError::LinkRefused { path }
-        | VfsError::NotRegularFile { path } => Some(path.clone()),
+        | VfsError::NotRegularFile { path }
+        | VfsError::VerifyMismatch { path }
+        | VfsError::VerifyUnreadable { path, .. } => Some(path.clone()),
         VfsError::Unsupported { op } => Some((*op).to_owned()),
         // The destination is the useful half: a caller told "cannot rename
         // across a boundary" wants to know where it was trying to land.

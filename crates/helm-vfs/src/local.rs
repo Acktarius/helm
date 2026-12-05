@@ -3626,11 +3626,16 @@ fn is_descendant(from: &VPath, to: &VPath) -> bool {
 
 fn delete_resolved(real: &Path, path: &VPath, mode: DeleteMode) -> Result<()> {
     let meta = fs::symlink_metadata(real).map_err(|err| map_io_error(&err, path))?;
+    if mode == DeleteMode::EmptyDirectory && !meta.is_dir() {
+        return Err(VfsError::NotADirectory {
+            path: path.display(),
+        });
+    }
     // A symlink is removed as a link, never followed — deleting a link to a
     // directory must not delete the directory.
     if meta.is_dir() {
         match mode {
-            DeleteMode::Single => fs::remove_dir(real),
+            DeleteMode::Single | DeleteMode::EmptyDirectory => fs::remove_dir(real),
             DeleteMode::Recursive => fs::remove_dir_all(real),
         }
     } else {

@@ -25,10 +25,13 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 
+use helm_vfs::name::BasenameExclusions;
 use helm_vfs::{FileType, ListOptions, VPath, VfsName, VfsProvider};
 
 use crate::error::{OpsError, Result};
-use crate::job::{Collision, JobRequest, JobSpec, Plan, PlanItem, ScanError};
+use crate::job::{
+    Collision, FilterCounts, JobRequest, JobSpec, Plan, PlanItem, ScanError, TransferFilter,
+};
 
 pub(crate) fn validate_transfer_children(
     provider: &dyn VfsProvider,
@@ -92,6 +95,16 @@ pub fn scan_until(
     spec: &JobSpec,
     stop: &dyn Fn() -> bool,
 ) -> Result<Plan> {
+    if let Some(filter) = spec
+        .transfer_options
+        .filter
+        .as_ref()
+        .filter(|filter| filter.is_active())
+    {
+        if let Some(plan) = scan_filtered(provider, &spec.request, filter, stop)? {
+            return Ok(plan);
+        }
+    }
     let mut items = Vec::new();
     let mut errors = Vec::new();
 
@@ -127,6 +140,7 @@ pub fn scan_until(
                     request,
                     conflict_policy: spec.conflict_policy,
                     error_policy: spec.error_policy,
+                    transfer_options: spec.transfer_options.clone(),
                 },
                 stop,
             );
@@ -365,6 +379,250 @@ fn require_sources(sources: &[VPath]) -> Result<()> {
     Ok(())
 }
 
+fn scan_filtered(
+    provider: &dyn VfsProvider,
+    request: &JobRequest,
+    filter: &TransferFilter,
+    stop: &dyn Fn() -> bool,
+) -> Result<Option<Plan>> {
+    let moving = matches!(request, JobRequest::Move { .. } | JobRequest::MoveTo { .. });
+    let mut scan = FilteredScan {
+        provider,
+        stop,
+        moving,
+        includes: (!filter.include.is_empty())
+            .then(|| BasenameExclusions::new(&filter.include, filter.match_case)),
+        files: BasenameExclusions::new(&filter.exclude_files, filter.match_case),
+        folders: BasenameExclusions::new(&filter.exclude_folders, filter.match_case),
+        counts: FilterCounts::default(),
+        items: Vec::new(),
+        errors: Vec::new(),
+    };
+    match request {
+        JobRequest::Copy {
+            sources,
+            destination,
+        }
+        | JobRequest::Move {
+            sources,
+            destination,
+        } => {
+            require_sources(sources)?;
+            require_directory(provider, destination)?;
+            let mut known = KnownEntries::for_sources(provider, sources, destination);
+            for source in sources {
+                if stop() {
+                    break;
+                }
+                let Some(target) = child_of(destination, source) else {
+                    scan.errors.push(ScanError {
+                        path: source.clone(),
+                        error: helm_vfs::VfsError::InvalidInput {
+                            message: "a provider root cannot be transferred by name".into(),
+                        },
+                    });
+                    continue;
+                };
+                let input = Known {
+                    meta: known.source(provider, source),
+                    occupant: known.destination(&target),
+                };
+                scan.root(source, &target, input);
+            }
+        }
+        JobRequest::CopyTo { source, target } | JobRequest::MoveTo { source, target } => {
+            require_pack_parent(provider, target)?;
+            scan.root(source, target, Known::default());
+            strict_targets(provider, &mut scan.items)?;
+        }
+        // Captured children use the existing Copy/Move expansion below.
+        _ => return Ok(None),
+    }
+    Ok(Some(
+        Plan::new(scan.items, scan.errors).with_filter_counts(scan.counts),
+    ))
+}
+
+struct FilteredScan<'a> {
+    provider: &'a dyn VfsProvider,
+    stop: &'a dyn Fn() -> bool,
+    moving: bool,
+    includes: Option<BasenameExclusions>,
+    files: BasenameExclusions,
+    folders: BasenameExclusions,
+    counts: FilterCounts,
+    items: Vec<PlanItem>,
+    errors: Vec<ScanError>,
+}
+
+enum FilterVisit {
+    Entry {
+        source: VPath,
+        target: VPath,
+        meta: helm_vfs::Metadata,
+        root: bool,
+    },
+    Leave {
+        source: VPath,
+        item_index: usize,
+    },
+}
+
+impl FilteredScan<'_> {
+    fn root(&mut self, source: &VPath, target: &VPath, known: Known) {
+        let meta = match known
+            .meta
+            .map_or_else(|| self.provider.metadata(source), Ok)
+        {
+            Ok(meta) => meta,
+            Err(error) => {
+                self.errors.push(ScanError {
+                    path: source.clone(),
+                    error,
+                });
+                return;
+            }
+        };
+        if self.moving
+            && meta.is_dir()
+            && target != source
+            && target.segments().starts_with(source.segments())
+        {
+            self.errors.push(ScanError {
+                path: source.clone(),
+                error: helm_vfs::VfsError::InvalidInput {
+                    message: "cannot move a directory into itself".into(),
+                },
+            });
+            return;
+        }
+        let start = self.items.len();
+        let mut cleanup = Vec::new();
+        let mut pending = vec![FilterVisit::Entry {
+            source: source.clone(),
+            target: target.clone(),
+            meta,
+            root: true,
+        }];
+        while let Some(visit) = pending.pop() {
+            if (self.stop)() {
+                self.items.truncate(start);
+                return;
+            }
+            match visit {
+                FilterVisit::Leave { source, item_index } => {
+                    if self.items.len() == item_index + 1 {
+                        self.items.pop();
+                        self.counts.folders_not_created += 1;
+                    } else if self.moving {
+                        cleanup.push(PlanItem::remove_empty_source_dir(source));
+                    }
+                }
+                FilterVisit::Entry {
+                    source,
+                    target,
+                    meta,
+                    root,
+                } if meta.is_dir() => {
+                    if !root
+                        && source
+                            .segments()
+                            .last()
+                            .is_some_and(|name| self.folders.matches(&name.display()))
+                    {
+                        self.counts.folders_pruned += 1;
+                        continue;
+                    }
+                    let entries = read_children(self.provider, &source, &mut self.errors);
+                    pending.push(FilterVisit::Leave {
+                        source: source.clone(),
+                        item_index: self.items.len(),
+                    });
+                    self.items.push(PlanItem::ensure_dir(target.clone()));
+                    for entry in entries.into_iter().rev() {
+                        let mut child_source = source.clone();
+                        let mut child_target = target.clone();
+                        child_source.push(entry.name.clone());
+                        child_target.push(entry.name);
+                        pending.push(FilterVisit::Entry {
+                            source: child_source,
+                            target: child_target,
+                            meta: entry.metadata,
+                            root: false,
+                        });
+                    }
+                }
+                FilterVisit::Entry {
+                    source,
+                    target,
+                    meta,
+                    root,
+                } => {
+                    let name = source
+                        .segments()
+                        .last()
+                        .map(helm_vfs::VfsName::display)
+                        .unwrap_or_default();
+                    if self.files.matches(&name)
+                        || self
+                            .includes
+                            .as_mut()
+                            .is_some_and(|includes| !includes.matches(&name))
+                    {
+                        self.counts.files_excluded += 1;
+                    } else if self.moving {
+                        self.items
+                            .push(PlanItem::move_entry(source, target, meta.size));
+                    } else if !root
+                        && matches!(
+                            meta.file_type,
+                            FileType::Symlink {
+                                target: Some(helm_vfs::TargetKind::Dir)
+                            }
+                        )
+                    {
+                        self.errors.push(ScanError {
+                            path: source,
+                            error: helm_vfs::VfsError::Unsupported {
+                                op: "copying a symlink to a directory",
+                            },
+                        });
+                    } else {
+                        self.items
+                            .push(PlanItem::copy_file(source, target, meta.size));
+                    }
+                }
+            }
+        }
+        // Probe only entries that made the plan. Pre-order keeps the
+        // descendants of an absent directory contiguous.
+        let mut absent_dir: Option<VPath> = None;
+        for item in &mut self.items[start..] {
+            if absent_dir
+                .as_ref()
+                .is_some_and(|dir| item.target().segments().starts_with(dir.segments()))
+            {
+                continue;
+            }
+            absent_dir = None;
+            let occupant = if item.target() == target {
+                known
+                    .occupant
+                    .clone()
+                    .unwrap_or_else(|| look_for_collision(self.provider, target))
+            } else {
+                look_for_collision(self.provider, item.target())
+            };
+            if let Some(collision) = occupant {
+                item.set_collision(collision);
+            } else if item.action().makes_directory() {
+                absent_dir = Some(item.target().clone());
+            }
+        }
+        self.items.extend(cleanup);
+    }
+}
+
 pub(crate) fn validate_projection(provider: &dyn VfsProvider, target: &VPath) -> Result<()> {
     match provider.project_os_path(target) {
         Ok(_) | Err(helm_vfs::VfsError::Unsupported { .. }) => Ok(()),
@@ -378,7 +636,9 @@ pub(crate) fn strict_targets(provider: &dyn VfsProvider, items: &mut [PlanItem])
     for item in items {
         if !matches!(
             item.action(),
-            crate::ItemAction::Remove | crate::ItemAction::Trash
+            crate::ItemAction::Remove
+                | crate::ItemAction::RemoveEmptySourceDir
+                | crate::ItemAction::Trash
         ) {
             validate_projection(provider, item.target())?;
             item.strict_target();

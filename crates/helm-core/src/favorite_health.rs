@@ -47,7 +47,9 @@ impl FavoriteFailureEvidence {
             VfsError::AlreadyExists { .. }
             | VfsError::DirectoryNotEmpty { .. }
             | VfsError::InvalidInput { .. }
-            | VfsError::FastCopyFallback { .. } => Self::Unclassified,
+            | VfsError::FastCopyFallback { .. }
+            | VfsError::VerifyMismatch { .. }
+            | VfsError::VerifyUnreadable { .. } => Self::Unclassified,
         }
     }
     pub(crate) fn from_core(error: &CoreError) -> Self {

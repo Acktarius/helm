@@ -431,9 +431,14 @@ impl Tree {
         }
         let node_is_dir = self.require(&key, path)?.is_dir();
 
+        if mode == DeleteMode::EmptyDirectory && !node_is_dir {
+            return Err(VfsError::NotADirectory {
+                path: path.display(),
+            });
+        }
         if node_is_dir && self.contains_owned_undo_backup(&key) {
             let action = match mode {
-                DeleteMode::Single => "delete",
+                DeleteMode::Single | DeleteMode::EmptyDirectory => "delete",
                 DeleteMode::Recursive => "recursively delete",
             };
             return Err(VfsError::InvalidInput {
@@ -443,7 +448,7 @@ impl Tree {
                 ),
             });
         }
-        if node_is_dir && matches!(mode, DeleteMode::Single) && self.has_children(&key) {
+        if node_is_dir && mode != DeleteMode::Recursive && self.has_children(&key) {
             return Err(VfsError::DirectoryNotEmpty {
                 path: path.display(),
             });

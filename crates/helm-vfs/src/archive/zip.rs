@@ -316,8 +316,13 @@ impl VfsProvider for ZipArchiveProvider {
                 path: path.display(),
             });
         }
+        if mode == DeleteMode::EmptyDirectory && (!is_dir || is_file) {
+            return Err(VfsError::NotADirectory {
+                path: path.display(),
+            });
+        }
         if is_dir && !is_file {
-            if mode == DeleteMode::Single && dir_has_children(&mut archive, &key) {
+            if mode != DeleteMode::Recursive && dir_has_children(&mut archive, &key) {
                 return Err(VfsError::DirectoryNotEmpty {
                     path: path.display(),
                 });

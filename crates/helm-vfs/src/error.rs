@@ -5,6 +5,12 @@ use thiserror::Error;
 /// Errors from [`crate::VfsProvider`] operations.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum VfsError {
+    #[error("verify_mismatch: staged bytes do not match the source for {path}")]
+    VerifyMismatch { path: String },
+
+    #[error("verify_unreadable: cannot read staged bytes for {path}: {message}")]
+    VerifyUnreadable { path: String, message: String },
+
     /// The provider does not support this operation.
     ///
     /// Callers MUST treat this as a typed capability miss — never a panic.

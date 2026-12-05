@@ -44,6 +44,19 @@ pub enum OpsError {
     #[error("invalid request: {message}")]
     InvalidRequest { message: String },
 
+    #[error("invalid request: {field}[{index}]: {reason}")]
+    InvalidTransferPattern {
+        field: &'static str,
+        index: usize,
+        reason: &'static str,
+    },
+
+    #[error("invalid request: speed_limit {limit} must be between 64 KiB/s and 100 GiB/s")]
+    InvalidTransferSpeedLimit { limit: u64 },
+
+    #[error("verify_unavailable: {} does not support staged read-back", destination.display())]
+    VerifyUnavailable { destination: helm_vfs::VPath },
+
     /// The queue's own durable record could not be read or written.
     ///
     /// Separate from [`Self::Vfs`] because it is not about the user's files at

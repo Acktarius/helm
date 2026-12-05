@@ -1,0 +1,398 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+use helm_ops::{
+    ConflictPolicy, Engine, ErrorPolicy, FailureDecision, JobRequest, JobSpec, JobState,
+    TransferOptions,
+};
+use helm_testkit::{FakeVfs, FaultRule, OpKind};
+use helm_vfs::{
+    Capabilities, FastCopyOptions, FastCopyProgress, FastCopyReport, LocalProvider, Metadata,
+    MountTable, MountedProvider, ReadHandle, VPath, VfsError, VfsProvider, WriteHandle,
+    WriteOptions,
+};
+
+use crate::parallel_support::{open_engine, vp};
+
+fn verified(request: JobRequest, conflict: ConflictPolicy) -> JobSpec {
+    JobSpec::new(request, conflict).with_transfer_options(TransferOptions {
+        verify: true,
+        ..TransferOptions::default()
+    })
+}
+
+fn copy() -> JobRequest {
+    JobRequest::CopyTo {
+        source: vp("/source"),
+        target: vp("/target"),
+    }
+}
+
+fn expect_bytes(provider: &dyn VfsProvider, name: &str, expected: &[u8]) {
+    let bytes = provider
+        .read(&vp(name))
+        .and_then(|mut reader| reader.read_to_end());
+    assert_eq!(bytes.as_deref(), Ok(expected), "{name}");
+}
+
+#[test]
+fn matching_copy_streams_source_once_and_reads_staging_once() {
+    let source = vec![0x70; 3 * 1024 * 1024];
+    let vfs = Arc::new(
+        FakeVfs::builder()
+            .file_with_content("/source", &source[..])
+            .build(),
+    );
+    let engine = Engine::new(vfs.clone(), |_| {});
+    let job = engine
+        .submit(verified(copy(), ConflictPolicy::Fail))
+        .unwrap();
+    assert_eq!(engine.wait(job), Some(JobState::Completed));
+    assert_eq!(vfs.call_count(OpKind::Read), ["/source"].len() as u64);
+    assert_eq!(
+        vfs.call_count(OpKind::StagedReadback),
+        ["/target"].len() as u64
+    );
+    assert_eq!(vfs.staged_readback_bytes(), source.len() as u64);
+    assert_eq!(
+        engine.job(job).unwrap().verified_files,
+        ["/target"].len() as u64
+    );
+    expect_bytes(&*vfs, "/target", &source);
+}
+
+#[test]
+fn mismatch_leaves_no_publication_backup_or_undo_effect() {
+    let old = b"original occupant";
+    for occupied in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut builder = FakeVfs::builder().file_with_content("/source", b"copy payload");
+        if occupied {
+            builder = builder.file_with_content("/target", old);
+        }
+        let vfs = Arc::new(builder.build());
+        vfs.schedule(FaultRule::corrupt_staged_byte(0).on_path(&vp("/target")));
+        let engine = open_engine(vfs.clone(), &dir.path().join("queue"));
+        let job = engine
+            .submit(verified(copy(), ConflictPolicy::Overwrite))
+            .unwrap();
+        assert_eq!(engine.wait(job), Some(JobState::CompletedWithErrors));
+        if occupied {
+            expect_bytes(&*vfs, "/target", old);
+        } else {
+            assert!(matches!(
+                vfs.metadata(&vp("/target")),
+                Err(VfsError::NotFound { .. })
+            ));
+        }
+        assert_eq!(vfs.in_flight_writes(), 0);
+        assert_eq!(vfs.call_count(OpKind::StashUndoBackup), 0);
+        assert!(engine.undo_facts(job).unwrap().effects().is_empty());
+        assert!(matches!(
+            &engine.failures(job, 0, 1).unwrap().failures[0].error,
+            VfsError::VerifyMismatch { path } if path == "/target"
+        ));
+    }
+}
+
+#[test]
+fn verified_move_with_a_durable_overwrite_preserves_both_files_on_mismatch() {
+    let old = b"original occupant";
+    let source = b"move payload";
+    let dir = tempfile::tempdir().unwrap();
+    let vfs = Arc::new(
+        FakeVfs::builder()
+            .file_with_content("/source", source)
+            .file_with_content("/target", old)
+            .build(),
+    );
+    vfs.schedule(FaultRule::corrupt_staged_byte(0).on_path(&vp("/target")));
+    let engine = open_engine(vfs.clone(), &dir.path().join("queue"));
+    let job = engine
+        .submit(verified(
+            JobRequest::MoveTo {
+                source: vp("/source"),
+                target: vp("/target"),
+            },
+            ConflictPolicy::Overwrite,
+        ))
+        .unwrap();
+    assert_eq!(engine.wait(job), Some(JobState::CompletedWithErrors));
+    assert_eq!(vfs.call_count(OpKind::StashUndoBackup), 0);
+    assert!(engine.undo_facts(job).unwrap().effects().is_empty());
+    expect_bytes(&*vfs, "/source", source);
+    expect_bytes(&*vfs, "/target", old);
+}
+
+#[test]
+fn successful_verified_overwrite_takes_a_backup_after_readback() {
+    let old = b"original occupant";
+    let source = b"new contents";
+    let dir = tempfile::tempdir().unwrap();
+    let vfs = Arc::new(
+        FakeVfs::builder()
+            .file_with_content("/source", source)
+            .file_with_content("/target", old)
+            .build(),
+    );
+    let (rule, gate) = FaultRule::hang(OpKind::StagedReadback);
+    vfs.schedule(rule.on_path(&vp("/target")));
+    let engine = open_engine(vfs.clone(), &dir.path().join("queue"));
+    let job = engine
+        .submit(verified(copy(), ConflictPolicy::Overwrite))
+        .unwrap();
+    let entered = gate.wait_until_entered(std::time::Duration::from_secs(5));
+    let backups_before_readback = vfs.call_count(OpKind::StashUndoBackup);
+    let occupant_before_readback = vfs
+        .read(&vp("/target"))
+        .and_then(|mut reader| reader.read_to_end());
+    gate.release();
+    assert!(entered);
+    assert_eq!(backups_before_readback, 0);
+    assert_eq!(occupant_before_readback.unwrap(), old);
+    assert_eq!(engine.wait(job), Some(JobState::Completed));
+    assert_eq!(
+        vfs.call_count(OpKind::StashUndoBackup),
+        ["/target"].len() as u64
+    );
+    assert!(matches!(
+        engine.undo_facts(job).unwrap().effects(),
+        [helm_ops::UndoEffect::Replaced { .. }]
+    ));
+    expect_bytes(&*vfs, "/target", source);
+}
+
+#[test]
+fn unreadable_staging_does_not_publish() {
+    let vfs = Arc::new(
+        FakeVfs::builder()
+            .file_with_content("/source", b"copy payload")
+            .build(),
+    );
+    vfs.schedule(
+        FaultRule::fail(
+            OpKind::StagedReadback,
+            VfsError::AccessDenied {
+                path: "/target".into(),
+            },
+        )
+        .on_path(&vp("/target")),
+    );
+    let engine = Engine::new(vfs.clone(), |_| {});
+    let job = engine
+        .submit(verified(copy(), ConflictPolicy::Fail))
+        .unwrap();
+    assert_eq!(engine.wait(job), Some(JobState::CompletedWithErrors));
+    assert!(matches!(
+        &engine.failures(job, 0, 1).unwrap().failures[0].error,
+        VfsError::VerifyUnreadable { path, .. } if path == "/target"
+    ));
+    assert!(matches!(
+        vfs.metadata(&vp("/target")),
+        Err(VfsError::NotFound { .. })
+    ));
+    assert_eq!(vfs.in_flight_writes(), 0);
+}
+
+#[test]
+fn ask_retry_reopens_source_and_publishes_a_fresh_attempt() {
+    let source = b"copy payload";
+    let vfs = Arc::new(
+        FakeVfs::builder()
+            .file_with_content("/source", source)
+            .build(),
+    );
+    vfs.schedule(FaultRule::corrupt_staged_byte(1).on_path(&vp("/target")));
+    let engine = Engine::new(vfs.clone(), |_| {});
+    let job = engine
+        .submit(verified(copy(), ConflictPolicy::Fail).with_error_policy(ErrorPolicy::Ask))
+        .unwrap();
+    assert_eq!(engine.wait(job), Some(JobState::AwaitingDecision));
+    let parked = engine.job(job).unwrap().parked_failure.unwrap();
+    assert!(parked.reason.contains("verify_mismatch"));
+    assert!(vfs.metadata(&vp("/target")).is_err());
+    engine
+        .resolve_failure_observed(job, FailureDecision::Retry, None)
+        .unwrap();
+    assert_eq!(engine.wait(job), Some(JobState::Completed));
+    assert_eq!(
+        vfs.call_count(OpKind::Read),
+        ["first attempt", "retry"].len() as u64
+    );
+    assert_eq!(
+        vfs.staged_readback_bytes(),
+        (source.len() * ["first attempt", "retry"].len()) as u64
+    );
+    expect_bytes(&*vfs, "/target", source);
+}
+
+#[test]
+fn cross_mount_mismatch_keeps_source_and_rename_moves_do_not_read_back() {
+    let bytes = b"move payload";
+    let src = Arc::new(
+        FakeVfs::builder()
+            .file_with_content("/source", bytes)
+            .with_staged_readback(false)
+            .build(),
+    );
+    let dst = Arc::new(FakeVfs::builder().build());
+    dst.schedule(FaultRule::corrupt_staged_byte(1).on_path(&vp("/target")));
+    let mut mounts = MountTable::new();
+    mounts.mount(vp("/src"), src.clone());
+    mounts.mount(vp("/dst"), dst.clone());
+    let engine = Engine::new(Arc::new(MountedProvider::new(mounts)), |_| {});
+    let refused = engine.submit(verified(
+        JobRequest::CopyTo {
+            source: vp("/src/source"),
+            target: vp("/src/no-readback"),
+        },
+        ConflictPolicy::Fail,
+    ));
+    assert!(matches!(
+        refused,
+        Err(helm_ops::OpsError::VerifyUnavailable { .. })
+    ));
+    let id = engine
+        .submit(verified(
+            JobRequest::MoveTo {
+                source: vp("/src/source"),
+                target: vp("/dst/target"),
+            },
+            ConflictPolicy::Fail,
+        ))
+        .unwrap();
+    assert_eq!(engine.wait(id), Some(JobState::CompletedWithErrors));
+    expect_bytes(&*src, "/source", bytes);
+    assert!(dst.metadata(&vp("/target")).is_err());
+    assert!(matches!(
+        &engine.failures(id, 0, 1).unwrap().failures[0].error,
+        VfsError::VerifyMismatch { .. }
+    ));
+
+    let vfs = Arc::new(
+        FakeVfs::builder()
+            .file_with_content("/source", bytes)
+            .build(),
+    );
+    let engine = Engine::new(vfs.clone(), |_| {});
+    let id = engine
+        .submit(verified(
+            JobRequest::MoveTo {
+                source: vp("/source"),
+                target: vp("/target"),
+            },
+            ConflictPolicy::Fail,
+        ))
+        .unwrap();
+    assert_eq!(engine.wait(id), Some(JobState::Completed));
+    assert_eq!(vfs.call_count(OpKind::StagedReadback), 0);
+    assert_eq!(vfs.call_count(OpKind::Read), 0);
+    assert_eq!(engine.job(id).unwrap().verified_files, 0);
+    assert!(vfs.metadata(&vp("/source")).is_err());
+    expect_bytes(&*vfs, "/target", bytes);
+}
+
+#[test]
+fn filtered_cross_mount_move_deletes_the_source_of_each_successful_copy() {
+    let first = b"first file";
+    let second = b"second file";
+    let src = Arc::new(
+        FakeVfs::builder()
+            .file_with_content("/first.rs", first)
+            .file_with_content("/second.rs", second)
+            .build(),
+    );
+    let dst = Arc::new(FakeVfs::builder().build());
+    dst.schedule(FaultRule::corrupt_staged_byte(0).on_path(&vp("/first.rs")));
+    let mut mounts = MountTable::new();
+    mounts.mount(vp("/src"), src.clone());
+    mounts.mount(vp("/dst"), dst.clone());
+    let engine = Engine::new(Arc::new(MountedProvider::new(mounts)), |_| {});
+    let job = engine
+        .submit(
+            JobSpec::new(
+                JobRequest::Move {
+                    sources: vec![vp("/src/first.rs"), vp("/src/second.rs")],
+                    destination: vp("/dst"),
+                },
+                ConflictPolicy::Fail,
+            )
+            .with_transfer_options(TransferOptions {
+                verify: true,
+                filter: Some(helm_ops::TransferFilter {
+                    include: vec!["*.rs".into()],
+                    ..helm_ops::TransferFilter::default()
+                }),
+                ..TransferOptions::default()
+            }),
+        )
+        .unwrap();
+    assert_eq!(engine.wait(job), Some(JobState::CompletedWithErrors));
+    expect_bytes(&*src, "/first.rs", first);
+    assert!(matches!(
+        dst.metadata(&vp("/first.rs")),
+        Err(VfsError::NotFound { .. })
+    ));
+    expect_bytes(&*dst, "/second.rs", second);
+    assert!(matches!(
+        src.metadata(&vp("/second.rs")),
+        Err(VfsError::NotFound { .. })
+    ));
+}
+
+struct ObserveFastCopy {
+    local: LocalProvider,
+    calls: AtomicUsize,
+}
+
+impl VfsProvider for ObserveFastCopy {
+    fn capabilities(&self) -> Capabilities {
+        self.local.capabilities()
+    }
+
+    fn metadata(&self, path: &VPath) -> helm_vfs::Result<Metadata> {
+        self.local.metadata(path)
+    }
+
+    fn read(&self, path: &VPath) -> helm_vfs::Result<ReadHandle> {
+        self.local.read(path)
+    }
+
+    fn write(&self, path: &VPath, options: WriteOptions) -> helm_vfs::Result<WriteHandle> {
+        self.local.write(path, options)
+    }
+
+    fn fast_copy(
+        &self,
+        source: &VPath,
+        target: &VPath,
+        options: FastCopyOptions,
+        progress: &mut dyn FnMut(FastCopyProgress) -> bool,
+    ) -> helm_vfs::Result<FastCopyReport> {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        self.local.fast_copy(source, target, options, progress)
+    }
+}
+
+#[test]
+fn a_verified_copy_bypasses_the_fast_copy_hook_on_local() {
+    let bytes = b"copy payload";
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("source"), bytes).unwrap();
+    let vfs = Arc::new(ObserveFastCopy {
+        local: LocalProvider::new(dir.path().to_path_buf()),
+        calls: AtomicUsize::new(0),
+    });
+    assert!(vfs.capabilities().fast_copy);
+    let engine = Engine::new(vfs.clone(), |_| {});
+    let id = engine
+        .submit(verified(copy(), ConflictPolicy::Fail))
+        .unwrap();
+    assert_eq!(engine.wait(id), Some(JobState::Completed));
+    assert_eq!(vfs.calls.load(Ordering::Relaxed), 0);
+    assert_eq!(
+        engine.job(id).unwrap().verified_files,
+        ["/target"].len() as u64
+    );
+    expect_bytes(&*vfs, "/target", bytes);
+}
