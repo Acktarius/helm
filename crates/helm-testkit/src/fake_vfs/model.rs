@@ -239,6 +239,7 @@ pub(crate) struct Tree {
     /// until green and then ignored.
     staged: BTreeMap<StageId, Staged>,
     next_stage: u64,
+    pub(crate) staged_readback_bytes: u64,
     /// Private journal-owned backups, unreachable from the public node map.
     undo_backups: BTreeMap<(Key, UndoBackupTag), Vec<(Key, Node)>>,
     /// Monotonic mutation revision. Never derived from wall time or metadata.
@@ -263,6 +264,7 @@ impl Tree {
             nodes,
             staged: BTreeMap::new(),
             next_stage: 0,
+            staged_readback_bytes: 0,
             undo_backups: BTreeMap::new(),
             next_revision,
         }
@@ -574,6 +576,42 @@ impl Tree {
         })?;
         staged.bytes.extend_from_slice(buf);
         Ok(buf.len())
+    }
+
+    pub(crate) fn corrupt_staged_bytes(
+        &mut self,
+        id: StageId,
+        offsets: Vec<usize>,
+    ) -> VfsResult<()> {
+        let staged = self.staged.get_mut(&id).ok_or_else(|| VfsError::Other {
+            message: "staged write no longer exists".into(),
+        })?;
+        for offset in offsets {
+            let byte = staged
+                .bytes
+                .get_mut(offset)
+                .ok_or_else(|| VfsError::InvalidInput {
+                    message: format!("staged corruption offset {offset} is outside the file"),
+                })?;
+            *byte ^= 1;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn read_staged(
+        &mut self,
+        id: StageId,
+        offset: usize,
+        buf: &mut [u8],
+    ) -> VfsResult<usize> {
+        let staged = self.staged.get(&id).ok_or_else(|| VfsError::Other {
+            message: "staged write no longer exists".into(),
+        })?;
+        let remaining = &staged.bytes[offset..];
+        let count = buf.len().min(remaining.len());
+        buf[..count].copy_from_slice(&remaining[..count]);
+        self.staged_readback_bytes = self.staged_readback_bytes.saturating_add(count as u64);
+        Ok(count)
     }
 
     /// Publish a staging slot at `path`, atomically.

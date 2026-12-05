@@ -143,6 +143,7 @@ impl VfsProvider for ZipArchiveProvider {
             rename: true,
             watch: false,
             atomic_publish: true,
+            staged_readback: false,
             fast_copy: false,
             strong_mutation_proof: false,
             undo_backup: false,

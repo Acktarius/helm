@@ -2441,6 +2441,7 @@ impl VfsProvider for LocalProvider {
             // place, and held to it by the conformance suite rather than
             // asserted here — see `local_write`.
             atomic_publish: true,
+            staged_readback: true,
             // Platform fast-copy into the same staged artefact; see
             // `local_fast_copy`. Advertised only where the OS path is
             // implemented (linux/macos/windows).

@@ -131,6 +131,7 @@ pub struct FakeVfs {
     /// What [`VfsProvider::parallel_items`] reports. One unless a test opts
     /// in, so every deterministic test keeps its serial schedule.
     parallel_items: usize,
+    staged_readback: bool,
     set_mtime: bool,
     set_windows_attrs: bool,
     set_posix_mode: bool,
@@ -168,6 +169,7 @@ impl FakeVfs {
             clock,
             scripts: Mutex::new(HashMap::new()),
             parallel_items: 1,
+            staged_readback: true,
             set_mtime: true,
             set_windows_attrs: true,
             set_posix_mode: true,
@@ -236,6 +238,18 @@ impl FakeVfs {
         self.schedule(FaultRule::from(fault).on_path(path));
     }
 
+    /// Enable or disable checked publication on this fake instance.
+    pub fn with_staged_readback(mut self, enabled: bool) -> Self {
+        self.staged_readback = enabled;
+        self
+    }
+
+    /// Bytes returned to staged checks. Ordinary file reads are tracked
+    /// separately by [`Self::call_count`] with [`OpKind::Read`].
+    pub fn staged_readback_bytes(&self) -> u64 {
+        lock_or_recover(&self.tree).staged_readback_bytes
+    }
+
     /// Add a rule to the fault schedule. See [`FaultRule`] for the shape.
     pub fn schedule(&self, rule: FaultRule) {
         lock_or_recover(&self.faults).push(rule);
@@ -276,7 +290,7 @@ impl FakeVfs {
 
     /// Consult the schedule before performing a whole-call operation.
     fn check(&self, op: OpKind, path: &VPath) -> VfsResult<()> {
-        consult(&self.faults, &self.tree, op, path)
+        consult(&self.faults, &self.tree, op, path).map(drop)
     }
 
     /// How many writes have been accepted but neither published nor
@@ -354,7 +368,7 @@ pub(crate) fn consult(
     tree: &Mutex<Tree>,
     op: OpKind,
     path: &VPath,
-) -> VfsResult<()> {
+) -> VfsResult<Vec<usize>> {
     let (outcome, hang, occupants) = {
         let mut schedule = lock_or_recover(faults);
         let (outcome, hang) = schedule.before_call(op, path);
@@ -374,7 +388,7 @@ pub(crate) fn consult(
         }
     }
     match outcome {
-        CallOutcome::Proceed => Ok(()),
+        CallOutcome::Proceed(corruptions) => Ok(corruptions),
         CallOutcome::Fail(err) => Err(err),
     }
 }
@@ -440,6 +454,7 @@ impl helm_vfs::SyncDirectory for SyncBinding<'_> {
             Arc::clone(&self.fixture.faults),
             path.clone(),
             stage,
+            self.fixture.staged_readback,
         )
         .with_sync_parent(self.directory.clone(), self.identity);
         Ok(WriteHandle::new(Box::new(sink)))
@@ -565,6 +580,7 @@ impl VfsProvider for FakeVfs {
             rename: true,
             watch: true,
             atomic_publish: true,
+            staged_readback: self.staged_readback,
             // FakeVfs stays on the generic streaming path so fault schedules
             // keep their meaning (f75 task 1.2).
             fast_copy: false,
@@ -611,6 +627,7 @@ impl VfsProvider for FakeVfs {
             Arc::clone(&self.faults),
             path.clone(),
             stage,
+            self.staged_readback,
         ))))
     }
 
@@ -994,3 +1011,6 @@ hidden = true
         assert_eq!(stream.count(), 0);
     }
 }
+
+#[cfg(test)]
+mod staged_readback_tests;

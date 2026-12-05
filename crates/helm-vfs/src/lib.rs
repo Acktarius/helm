@@ -38,14 +38,14 @@ pub use local::LocalProvider;
 pub use mount::{MountTable, MountedProvider};
 pub use name::VfsName;
 pub use provider::{
-    unsupported, Capabilities, DeleteMode, DirEntry, FastCopyMechanism, FastCopyOptions,
-    FastCopyProgress, FastCopyReport, FileType, GuardedBackupRestoreOutcome, GuardedDeleteOutcome,
-    GuardedRelocationOutcome, ListOptions, ListingStream, Metadata, MutationProof, ObjectIdentity,
-    ProviderKind, ProviderRecoveryOutcome, ProviderRecoveryRef, ProviderRecoveryStage, ReadHandle,
-    ReadSource, RenameOptions, RenamePublication, SetAttributesRequest, StagingTag, SyncDirectory,
-    TargetKind, TryRecvResult, UndoBackupTag, VfsProvider, WatchEvent, WatchEventKind, WatchGuard,
-    WatchSender, WatchStream, WriteHandle, WriteOptions, WritePublication, WriteSink,
-    WATCH_CHANNEL_CAPACITY,
+    unsupported, Capabilities, CheckVerdict, CheckedWrite, CheckedWriteError, DeleteMode, DirEntry,
+    FastCopyMechanism, FastCopyOptions, FastCopyProgress, FastCopyReport, FileType,
+    GuardedBackupRestoreOutcome, GuardedDeleteOutcome, GuardedRelocationOutcome, ListOptions,
+    ListingStream, Metadata, MutationProof, ObjectIdentity, ProviderKind, ProviderRecoveryOutcome,
+    ProviderRecoveryRef, ProviderRecoveryStage, ReadHandle, ReadSource, RenameOptions,
+    RenamePublication, SetAttributesRequest, StagedCheck, StagingTag, SyncDirectory, TargetKind,
+    TryRecvResult, UndoBackupTag, VfsProvider, WatchEvent, WatchEventKind, WatchGuard, WatchSender,
+    WatchStream, WriteHandle, WriteOptions, WritePublication, WriteSink, WATCH_CHANNEL_CAPACITY,
 };
 pub use sftp::SftpProvider;
 pub use sftp_conn::{
@@ -317,3 +317,6 @@ mod provider_tests {
         assert_eq!(items[0].as_ref().expect("ok").name, VfsName::from("a"));
     }
 }
+
+#[cfg(test)]
+mod staged_readback_tests;

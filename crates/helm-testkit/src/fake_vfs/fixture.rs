@@ -81,6 +81,7 @@ fn child_segments(parent: &str, name: VfsName) -> Key {
 pub struct FakeVfsBuilder {
     nodes: BTreeMap<Key, Node>,
     parallel_items: usize,
+    staged_readback: bool,
     set_mtime: bool,
     set_windows_attrs: bool,
     set_posix_mode: bool,
@@ -99,6 +100,7 @@ impl FakeVfsBuilder {
         Self {
             nodes,
             parallel_items: 1,
+            staged_readback: true,
             set_mtime: true,
             set_windows_attrs: true,
             set_posix_mode: true,
@@ -203,6 +205,12 @@ impl FakeVfsBuilder {
         self
     }
 
+    /// Opt in or out of [`helm_vfs::Capabilities::staged_readback`] (default `true`).
+    pub fn with_staged_readback(mut self, enabled: bool) -> Self {
+        self.staged_readback = enabled;
+        self
+    }
+
     /// Opt in or out of [`helm_vfs::Capabilities::set_mtime`] (default `true`).
     pub fn with_set_mtime(mut self, enabled: bool) -> Self {
         self.set_mtime = enabled;
@@ -229,6 +237,7 @@ impl FakeVfsBuilder {
     pub fn build(self) -> FakeVfs {
         FakeVfs::from_nodes(self.nodes)
             .with_parallel_items(self.parallel_items)
+            .with_staged_readback(self.staged_readback)
             .with_set_mtime(self.set_mtime)
             .with_set_windows_attrs(self.set_windows_attrs)
             .with_set_posix_mode(self.set_posix_mode)

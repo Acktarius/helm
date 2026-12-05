@@ -6,8 +6,8 @@
 
 ## 2. VFS staged read-back
 
-- [ ] 2.1 Add `Capabilities::staged_readback` (default false, path-honest in the mount facade) and `WriteHandle::finish_after_check`. Implement it for `LocalProvider` and the SFTP provider, with poisoned-handle refusal and abandon-on-mismatch. Verify: `cargo test -p helm-vfs` covering default unsupported, match publishes, mismatch leaves the occupant, no staging leftovers, the SFTP fixture, and the mounted facade per path.
-- [ ] 2.2 Implement FakeVfs staged read-back with a per-instance switch, separate read-back counters, and the corrupt-byte and read-back-error faults. Verify: `cargo test -p helm-testkit`.
+- [x] 2.1 Add `Capabilities::staged_readback` (default false, path-honest in the mount facade) and `WriteHandle::finish_after_check`. Implement it for `LocalProvider` and the SFTP provider, with poisoned-handle refusal and abandon-on-mismatch. Verify: `cargo test -p helm-vfs` covering default unsupported, match publishes, mismatch leaves the occupant, no staging leftovers, the SFTP fixture, and the mounted facade per path.
+- [x] 2.2 Implement FakeVfs staged read-back with a per-instance switch, separate read-back counters, and the corrupt-byte and read-back-error faults. Verify: `cargo test -p helm-testkit`.
 
 ## 3. Engine: options, filter, verify, rate limit
 

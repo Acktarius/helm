@@ -28,9 +28,9 @@ use crate::error::{Result, VfsError};
 use crate::local_write::{is_staging_name, staging_basename, staging_prefix_for};
 use crate::name::VfsName;
 use crate::provider::{
-    unsupported, Capabilities, DeleteMode, DirEntry, FileType, ListOptions, ListingStream,
-    Metadata, ReadHandle, ReadSource, RenameOptions, SetAttributesRequest, StagingTag, TargetKind,
-    VfsProvider, WriteHandle, WriteOptions, WriteSink,
+    unsupported, Capabilities, CheckVerdict, DeleteMode, DirEntry, FileType, ListOptions,
+    ListingStream, Metadata, ReadHandle, ReadSource, RenameOptions, SetAttributesRequest,
+    StagedCheck, StagingTag, TargetKind, VfsProvider, WriteHandle, WriteOptions, WriteSink,
 };
 use crate::sftp_conn::{is_reconnectable, SftpConnectOptions, SftpConnection};
 use crate::vpath::VPath;
@@ -219,6 +219,7 @@ impl VfsProvider for SftpProvider {
             rename: true,
             watch: false,
             atomic_publish: true,
+            staged_readback: true,
             fast_copy: false,
             strong_mutation_proof: false,
             undo_backup: false,
@@ -1263,6 +1264,44 @@ impl WriteSink for SftpWriteSink {
             }
             Err(err) => Err(err),
         }
+    }
+
+    fn check_staged(&mut self, check: &mut StagedCheck<'_>) -> Result<CheckVerdict> {
+        // Each write chunk has already flushed its acknowledgements. Open a
+        // separate read handle, leaving the writer ready for normal publication.
+        let file = self.conn.run_with_reconnect(|| {
+            self.conn.runtime().block_on(async {
+                let guard = self.conn.lock().await?;
+                let state = SftpConnection::session_ref(&guard)?;
+                state
+                    .sftp
+                    .open(&self.staging_remote)
+                    .await
+                    .map_err(|err| VfsError::Io {
+                        message: format!(
+                            "cannot read staged bytes for {}: {err}",
+                            self.path_display
+                        ),
+                    })
+            })
+        })?;
+        let mut reader = SftpReadSource {
+            conn: Arc::clone(&self.conn),
+            file: Mutex::new(file),
+            remote_path: self.staging_remote.clone(),
+            path_display: self.path_display.clone(),
+            offset: 0,
+        };
+        let verdict = check(&mut reader);
+        let close = self.conn.runtime().block_on(await_io(
+            &self.path_display,
+            reader.file.get_mut().shutdown(),
+        ));
+        let verdict = verdict?;
+        if verdict == CheckVerdict::Match {
+            close?;
+        }
+        Ok(verdict)
     }
 
     fn abandon(&mut self) {

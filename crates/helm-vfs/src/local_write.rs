@@ -48,7 +48,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::error::{Result, VfsError};
 use crate::local::{acquire_mutation_lock, BoundRoot, MutationLock};
 use crate::local_undo::is_owned_internal_path;
-use crate::provider::{ReadSource, StagingTag, WritePublication, WriteSink};
+use crate::provider::{
+    CheckVerdict, ReadSource, StagedCheck, StagingTag, WritePublication, WriteSink,
+};
 use crate::vpath::VPath;
 
 #[cfg(debug_assertions)]
@@ -491,6 +493,16 @@ impl WriteSink for StagedFile {
         Ok(WritePublication {
             proof: self.publish(true)?,
         })
+    }
+
+    fn check_staged(&mut self, check: &mut StagedCheck<'_>) -> Result<CheckVerdict> {
+        let file = fs::File::open(&self.staging).map_err(|err| VfsError::Io {
+            message: format!(
+                "cannot read staged bytes for {}: {err}",
+                self.dest_vpath.display()
+            ),
+        })?;
+        check(&mut LocalReadSource::new(file, self.dest_vpath.clone()))
     }
 
     fn abandon(&mut self) {

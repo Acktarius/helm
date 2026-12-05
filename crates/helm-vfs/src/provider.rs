@@ -118,6 +118,8 @@ pub struct Capabilities {
     /// atomicity universally is what leaves a truncated file wearing the name
     /// of a good one.
     pub atomic_publish: bool,
+    /// Whether writes can stream back staged bytes before atomic publication.
+    pub staged_readback: bool,
     /// Whether [`VfsProvider::fast_copy`] is implemented and honours its
     /// staged-then-atomic-publish contract.
     ///
@@ -813,6 +815,13 @@ pub trait WriteSink: Send {
         Ok(WritePublication::default())
     }
 
+    /// Run the check once with a reader over the staged bytes, without
+    /// publishing. Release the reader before returning so the staging file
+    /// can be published or removed.
+    fn check_staged(&mut self, _check: &mut StagedCheck<'_>) -> Result<CheckVerdict> {
+        unsupported("staged_readback")
+    }
+
     /// Discard everything accepted so far without publishing anything.
     ///
     /// MUST leave no artefact any provider operation can observe — not at the
@@ -821,6 +830,32 @@ pub trait WriteSink: Send {
     /// to hand an error to.
     fn abandon(&mut self);
 }
+
+/// Decision made by a check over the staged bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckVerdict {
+    Match,
+    Mismatch,
+}
+
+/// Outcome of checking a staged write and, on a match, publishing it.
+#[derive(Debug)]
+pub enum CheckedWrite {
+    Published(WritePublication),
+    Mismatch,
+}
+
+/// Distinguishes failure to check a staged write from failure to publish it.
+#[derive(Debug, thiserror::Error)]
+pub enum CheckedWriteError {
+    #[error("staged read-back failed: {0}")]
+    Readback(#[source] VfsError),
+    #[error(transparent)]
+    Publication(VfsError),
+}
+
+/// Check over a chunk reader positioned at the start of the staged data.
+pub type StagedCheck<'a> = dyn FnMut(&mut dyn ReadSource) -> Result<CheckVerdict> + 'a;
 
 /// Provider-supplied byte source behind a [`ReadHandle`].
 ///
@@ -1028,6 +1063,32 @@ impl WriteHandle {
         let published = self.sink.finish_with_proof();
         self.published = published.is_ok();
         published
+    }
+
+    /// Read the staged bytes in chunks and publish only after a match.
+    ///
+    /// The check must propagate read errors and return a match only after
+    /// checking the complete stream. A mismatch or error abandons staging.
+    /// A match uses the same publication path and proof as
+    /// [`Self::finish_with_proof`].
+    pub fn finish_after_check(
+        mut self,
+        mut check: impl FnMut(&mut dyn ReadSource) -> Result<CheckVerdict>,
+    ) -> std::result::Result<CheckedWrite, CheckedWriteError> {
+        if self.poisoned {
+            return Err(CheckedWriteError::Publication(Self::poisoned_error()));
+        }
+        match self
+            .sink
+            .check_staged(&mut check)
+            .map_err(CheckedWriteError::Readback)?
+        {
+            CheckVerdict::Match => self
+                .finish_with_proof()
+                .map(CheckedWrite::Published)
+                .map_err(CheckedWriteError::Publication),
+            CheckVerdict::Mismatch => Ok(CheckedWrite::Mismatch),
+        }
     }
 
     /// Discard the write without publishing. Equivalent to dropping the
