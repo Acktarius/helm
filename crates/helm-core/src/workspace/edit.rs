@@ -64,6 +64,7 @@ impl Workspace {
                 });
             }
         }
+        let from_find_hit = find_hit.is_some();
         let (path, line, column) = match find_hit {
             Some(hit) => (
                 Some(hit.path),
@@ -85,7 +86,14 @@ impl Workspace {
             Some(p) => p,
             None => self.cursor_path()?,
         };
-        self.launch_editor_for_path(&path, editor_override, position)
+        let mounted = if from_find_hit || self.active_tab_in_find_mode() {
+            self.ensure_archive_chain_mounted(&path)?
+        } else {
+            Vec::new()
+        };
+        let result = self.launch_editor_for_path(&path, editor_override, position);
+        self.rollback_archive_mounts(&mounted);
+        result
     }
 
     /// `file.create`: create an empty file in the active folder under

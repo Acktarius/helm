@@ -1,13 +1,21 @@
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Component, Path};
 use std::process::{Child, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use helm_platform::shell::{spawn_background_process, BackgroundProcessGroup};
 
-type Batch = (Vec<Vec<u8>>, SyncSender<io::Result<Vec<bool>>>);
+const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+const POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+type Batch = (
+    Vec<Vec<u8>>,
+    Arc<AtomicU64>,
+    SyncSender<io::Result<Vec<bool>>>,
+);
 
 /// A persistent `git check-ignore` session for one local worktree.
 pub struct IgnoreQuery {
@@ -55,8 +63,8 @@ impl IgnoreQuery {
             std::thread::Builder::new()
                 .name("helm-git-ignore".into())
                 .spawn(move || {
-                    for (paths, reply) in receive {
-                        let result = exchange_batch(&mut stdin, &mut stdout, &paths);
+                    for (paths, progress, reply) in receive {
+                        let result = exchange_batch(&mut stdin, &mut stdout, &paths, &progress);
                         let failed = result.is_err();
                         if reply.send(result).is_err() || failed {
                             break;
@@ -94,26 +102,59 @@ impl IgnoreQuery {
             .iter()
             .map(|path| encode_path(path))
             .collect::<io::Result<_>>()?;
+        let progress = Arc::new(AtomicU64::new(0));
         let (reply, receive) = mpsc::sync_channel(1);
         requests
-            .send((paths, reply))
+            .send((paths, Arc::clone(&progress), reply))
             .map_err(|_| closed_session())?;
-        await_batch(receive, cancel)
+        await_batch(receive, &progress, cancel)
     }
 }
 
-pub(super) fn await_batch<T>(reply: Receiver<io::Result<T>>, cancel: &AtomicBool) -> io::Result<T> {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    super::collect_pipe(reply, || {
+pub(super) fn await_batch<T>(
+    reply: Receiver<io::Result<T>>,
+    progress: &AtomicU64,
+    cancel: &AtomicBool,
+) -> io::Result<T> {
+    await_batch_with_clock(reply, progress, cancel, IDLE_TIMEOUT, Instant::now)
+}
+
+pub(super) fn await_batch_with_clock<T, C>(
+    reply: Receiver<io::Result<T>>,
+    progress: &AtomicU64,
+    cancel: &AtomicBool,
+    idle_timeout: Duration,
+    mut now: impl FnMut() -> C,
+) -> io::Result<T>
+where
+    C: Copy + std::ops::Add<Duration, Output = C> + Ord,
+{
+    let mut last_progress = progress.load(Ordering::Acquire);
+    let mut deadline = now() + idle_timeout;
+    loop {
         check_cancel(cancel)?;
-        if Instant::now() >= deadline {
+        match reply.try_recv() {
+            Ok(result) => return result,
+            Err(mpsc::TryRecvError::Disconnected) => return Err(invalid_reply()),
+            Err(mpsc::TryRecvError::Empty) => {}
+        }
+        let current = progress.load(Ordering::Acquire);
+        let current_time = now();
+        if current != last_progress {
+            last_progress = current;
+            deadline = current_time + idle_timeout;
+        } else if current_time >= deadline {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
                 "Git ignore query timed out",
             ));
         }
-        Ok(())
-    })
+        match reply.recv_timeout(POLL_INTERVAL) {
+            Ok(result) => return result,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Err(invalid_reply()),
+        }
+    }
 }
 
 fn check_cancel(cancel: &AtomicBool) -> io::Result<()> {
@@ -158,6 +199,7 @@ pub(super) fn exchange_batch(
     stdin: &mut impl Write,
     stdout: &mut impl BufRead,
     paths: &[Vec<u8>],
+    progress: &AtomicU64,
 ) -> io::Result<Vec<bool>> {
     let mut decisions = Vec::with_capacity(paths.len());
     let mut field = Vec::new();
@@ -176,6 +218,7 @@ pub(super) fn exchange_batch(
             return Err(invalid_reply());
         }
         decisions.push(ignored);
+        progress.fetch_add(1, Ordering::Release);
     }
     Ok(decisions)
 }

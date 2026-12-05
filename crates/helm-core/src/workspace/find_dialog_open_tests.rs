@@ -206,3 +206,71 @@ fn find_dialog_open_mounts_name_only_archive_hits_and_rolls_back_failed_seek() {
         "# Archive member"
     );
 }
+
+#[test]
+fn find_dialog_edit_on_unmounted_archive_hit_refuses_editor_path_unsupported() {
+    let root = tempfile::tempdir().unwrap();
+    let mut archive =
+        zip::ZipWriter::new(std::fs::File::create(root.path().join("a.zip")).unwrap());
+    archive
+        .start_file("README.md", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    archive.write_all(b"# Archive member\n").unwrap();
+    archive.finish().unwrap();
+
+    let mut ws = workspace(root.path());
+    let fake_editor = std::sync::Arc::new(helm_platform::editor::FakeEditor::new());
+    ws.set_editor_launcher(fake_editor.clone());
+
+    let session = search(
+        &mut ws,
+        json!({"name": "README.md", "search_archives": true, "index": "off"}),
+    );
+    let archive_root = VPath::parse("/a.zip").unwrap();
+    assert_eq!(
+        ws.vfs_provider().metadata(&archive_root).unwrap().file_type,
+        FileType::File
+    );
+
+    let registry = build_registry().unwrap();
+    // F4 directly from Find dialog before any View action.
+    let err = registry
+        .dispatch(
+            &mut ws,
+            "file.edit",
+            json!({"find_session": session, "find_hit": 0}),
+        )
+        .expect_err("archive hit must be refused for external editor");
+    assert!(
+        matches!(&err, CoreError::EditorPathUnsupported { path } if path.ends_with("/a.zip/README.md")),
+        "expected EditorPathUnsupported, got {err:?}"
+    );
+    let api_err: helm_api::ApiError = err.into();
+    assert_eq!(api_err.kind, helm_api::ApiErrorKind::EditorPathUnsupported);
+    assert!(
+        api_err.action.as_deref().is_some_and(|a| !a.is_empty()),
+        "refusal must include actionable guidance: {api_err:?}"
+    );
+    assert!(fake_editor.launched().is_empty());
+    assert_eq!(
+        ws.vfs_provider().metadata(&archive_root).unwrap().file_type,
+        FileType::File
+    );
+
+    // Same starting state via Feed to listbox + F4 ({}) before any View action.
+    registry
+        .dispatch(&mut ws, "find.feed_to_listbox", serde_json::Value::Null)
+        .unwrap();
+    let err = registry
+        .dispatch(&mut ws, "file.edit", json!({}))
+        .expect_err("fed archive hit must also return EditorPathUnsupported");
+    assert!(
+        matches!(&err, CoreError::EditorPathUnsupported { path } if path.ends_with("/a.zip/README.md")),
+        "expected EditorPathUnsupported, got {err:?}"
+    );
+    assert!(fake_editor.launched().is_empty());
+    assert_eq!(
+        ws.vfs_provider().metadata(&archive_root).unwrap().file_type,
+        FileType::File
+    );
+}

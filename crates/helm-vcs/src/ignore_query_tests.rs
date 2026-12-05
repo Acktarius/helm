@@ -1,9 +1,10 @@
 use std::io::{self, BufReader, Cursor};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
 
 use crate::git_test_repo::Repo;
-use crate::ignore_query::{await_batch, exchange_batch};
+use crate::ignore_query::{await_batch, await_batch_with_clock, exchange_batch};
 use crate::IgnoreQuery;
 
 #[test]
@@ -18,10 +19,12 @@ fn fake_git_batch_distinguishes_nested_rules_negation_and_tracked_files() {
         .collect();
     let mut sent = Vec::new();
     let mut stdout = BufReader::new(Cursor::new(fixture));
+    let progress = AtomicU64::new(0);
     assert_eq!(
-        exchange_batch(&mut sent, &mut stdout, &input).unwrap(),
+        exchange_batch(&mut sent, &mut stdout, &input, &progress).unwrap(),
         [true, false, false]
     );
+    assert_eq!(progress.load(Ordering::Acquire), 3);
     assert_eq!(
         sent,
         b"./nested/drop.log\0./nested/keep.log\0./nested/tracked.log\0"
@@ -31,12 +34,60 @@ fn fake_git_batch_distinguishes_nested_rules_negation_and_tracked_files() {
 #[test]
 fn cancelled_wait_does_not_need_a_reply_from_git() {
     let (_unanswered, pending_reply) = std::sync::mpsc::sync_channel::<io::Result<Vec<bool>>>(1);
+    let progress = AtomicU64::new(0);
     assert_eq!(
-        await_batch(pending_reply, &AtomicBool::new(true))
+        await_batch(pending_reply, &progress, &AtomicBool::new(true))
             .unwrap_err()
             .kind(),
         io::ErrorKind::Interrupted
     );
+}
+
+#[test]
+fn steady_git_replies_past_30_seconds_succeed_while_stalled_reply_times_out() {
+    let cancel = AtomicBool::new(false);
+    let idle_timeout = Duration::from_secs(30);
+
+    // 1. Total elapsed time crosses 30s (12s * 4 = 48s), but each poll sees
+    // a new reply before the 30s idle deadline, so the batch succeeds.
+    let (send, recv) = std::sync::mpsc::sync_channel::<io::Result<Vec<bool>>>(1);
+    let progress = AtomicU64::new(0);
+    let mut tick = 0u64;
+    let mut elapsed = Duration::ZERO;
+    let decisions = await_batch_with_clock(recv, &progress, &cancel, idle_timeout, || {
+        let current = elapsed;
+        tick += 1;
+        if tick > 1 {
+            elapsed += Duration::from_secs(12);
+            progress.fetch_add(1, Ordering::Release);
+            if tick == 5 {
+                let _ = send.send(Ok(vec![true, false, true]));
+            }
+        }
+        current
+    })
+    .expect("steady replies past 30s total must not time out");
+    assert_eq!(decisions, [true, false, true]);
+    assert!(elapsed >= Duration::from_secs(36));
+
+    // 2. Once Git stops replying, crossing 30s without progress times out.
+    let (_stalled_sender, stalled_recv) = std::sync::mpsc::sync_channel::<io::Result<Vec<bool>>>(1);
+    let stalled_progress = AtomicU64::new(1);
+    let mut stalled_elapsed = Duration::ZERO;
+    let err = await_batch_with_clock(
+        stalled_recv,
+        &stalled_progress,
+        &cancel,
+        idle_timeout,
+        || {
+            let current = stalled_elapsed;
+            stalled_elapsed += Duration::from_secs(12);
+            current
+        },
+    )
+    .expect_err("stalled reply must time out after idle deadline");
+    assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+    assert!(stalled_elapsed >= Duration::from_secs(36));
 }
 
 #[test]
