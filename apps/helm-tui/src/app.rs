@@ -10882,7 +10882,7 @@ impl App {
         let actions = if area.width < 60 {
             "d Details | Tab | Esc"
         } else {
-            "Tab Views  ↑/↓ Select  d Details  Enter Actions  e Issues  Esc Browse"
+            "Tab Views  ↑/↓ Select  d: Details  Enter: Actions  e: Issues  Esc: Browse"
         };
         let actions = if matches!(
             self.mode,
@@ -10891,20 +10891,15 @@ impl App {
                 ..
             }
         ) {
-            let undo = match self.query_undo() {
+            match self.query_undo() {
                 Ok(info) if info.state == helm_api::UndoState::Ready => {
                     format!(
-                        "u Undo latest {}",
+                        "{actions}  |  u Undo latest {}",
                         info.operation_label.as_deref().unwrap_or("operation")
                     )
                 }
-                Ok(info) => format!(
-                    "Undo: {}",
-                    info.disabled_reason.as_deref().unwrap_or("Unavailable")
-                ),
-                Err(_) => "Undo unavailable".into(),
-            };
-            format!("{undo}  |  {actions}")
+                _ => actions.into(),
+            }
         } else {
             actions.into()
         };
