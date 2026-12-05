@@ -20,7 +20,10 @@ pub fn chord_from_key(event: KeyEvent) -> Option<Chord> {
         return None;
     }
 
-    let key = map_key(event.code, event.state)?;
+    let key = match event.code {
+        KeyCode::Esc if event.modifiers.is_empty() => Key::Escape,
+        code => map_key(code, event.state)?,
+    };
     let modifiers = map_modifiers(event.modifiers);
 
     if event.modifiers.contains(KeyModifiers::SHIFT) && shift_is_modifier(key) {

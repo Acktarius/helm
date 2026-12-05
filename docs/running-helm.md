@@ -591,6 +591,7 @@ executable path/name and is not shell-parsed,
 | --- | --- | --- | --- |
 | `ui.theme` | `system` \| `dark` \| `light` \| `night-helm` | `system` | Desktop theme; `light` and `night-helm` are the measured Daylight/Night Helm targets (ADR-0099), shown in Appearance as Daylight / Night Helm |
 | `ui.density` | `compact` \| `default` \| `comfortable` | `default` | Desktop row height — 22/27/33px (workspace-pane-redesign denser defaults; the three IDs are unchanged from ADR-0072), independent of icon size |
+| `ui.folder_tree` | `off` \| `shared` \| `per_pane` | `off` | Shows one folder tree for both panes or a tree beside each pane. Helm reads the ancestors needed to reveal the current folder and loads the other branches on demand. |
 | `ui.icon_size` | `small` \| `medium` \| `large` | `medium` | Desktop row icons (12/14/20px), clamped independently of density |
 | `ui.first_run_seen` | `true` \| `false` | `false` | First-run keymap intro |
 | `ui.pane_split_percent` | integer, inclusive `25`–`75` | `50` | Desktop pane geometry; persisted when a splitter interaction completes (drag, keyboard, or a double-click reset to 50) |
@@ -598,6 +599,7 @@ executable path/name and is not shell-parsed,
 | `keymap.preset` | `helm-default` \| `vanilla-tc` | `helm-default` | Keymap composition's preset layer |
 | `keymap.quick_search` | `typing` \| `ctrl_alt` \| `off` | `typing` | Filename type-to-jump in desktop and TUI file lists |
 | `tools.editor` | executable path/name; empty means automatic resolution | empty string (`""`) | `resolve_editor_command()`: attached setting, `VISUAL`, `EDITOR`, then Windows `notepad.exe`, macOS `open -e`, or Linux `xdg-open` — **not** consulted by `helm-cli edit` (see the note in §2) |
+| `tools.editor_line_args` | nonempty JSON array of argument strings, or `null` to clear | unset | Opens a Find hit at its match in an attached workspace. Each item expands into one argument. See [External editor](#external-editor-phase-6-slice-6d--clicore) |
 | `viewer.default_mode` | `auto` \| `text` \| `hex` | `auto` | `view.open`'s mode, only when the command's own call omits one (an explicit mode always wins) — **not** consulted by `helm-cli view` (see the note in §2) |
 | `viewer.wrap_f3` | `true` \| `false` | `false` | Default line wrapping for the F3 viewer |
 | `viewer.wrap_quick_view` | `true` \| `false` | `false` | Default line wrapping for quick view |
@@ -1055,6 +1057,8 @@ For Open With, read the bounded installed application choices, then submit `comm
 | `navigate <JSON-encoded VPathRepr string>` | Dispatch typed `Command::Navigate`; pass a parsed breadcrumb `target` back with JSON string encoding |
 | `wait` | Wait for all open-tab listings to complete |
 | `wait-usage` | Wait for the active space-usage scan (if any) to settle |
+| `wait-tree` | Wait for queued and running folder-tree loads to settle across the workspace |
+| `query tree <shared\|left\|right\|tab:ID> [--offset N] [--len N]` | Print one `tree: <json>` window of visible nodes. The offset defaults to 0 and the length to 256, the maximum. Use `--len 0` for counts and view state only. See [Folder tree](#folder-tree). |
 | `query window <pane>` | Print legacy `name\tsize` rows plus one `window: <json>` summary with exact `total`, `offset`, `row_count`, and `complete` fields from the same fresh result (and an optional `usage` object when a space-usage scan covers the folder). On a directory with a parent, the first line is the parent entry `..\t0\tparent` (third field `parent`). `total` counts content only; `row_count` counts the printed rows including that line. Window indices (`cursor.to`, `select.toggle_at`, …) are view indices where 0 is the parent entry |
 | `query pane-chrome <left|right>` | Print one `pane-chrome: <json>` object with side/path/provider/sort/filter, typed breadcrumbs and `saved_folder` (saved, unavailable or null; no rows or total) |
 | `query favorites-quick-menu <left|right>` | Capture the named pane/tab once and print its bounded cached `folder-quick-menu: <json>` without changing the active pane |
@@ -1155,6 +1159,47 @@ prepared off-lock without changing the queue; confirmation durably records the
 accepted intent before returning its job id. Storage scanning and plan
 journaling then run in the job's Preparing phase.
 Recorded sources and other paths without that proof retain fresh confirmation checks.
+
+### Folder tree
+
+Use `shared` for the shared tree, `left` or `right` for a per-pane tree, and
+`tab:ID` for an in-pane tree, using the tab ID from `query-api "Workspace"`.
+`wait-tree` waits for queued and running tree reads. Query the tree afterward to
+see each node's state. The JSON window includes `total`, `generation`,
+`cursor_index` and `pending_loads` along with the rows. A metadata-only query
+(`--len 0`) gives you the cursor index to use as an offset in a follow-up read.
+The typed `FolderTree` query returns the same window. On `FolderTreeChanged`,
+read a fresh window for the event's view.
+
+Start in a scratch directory with one visible subfolder named `child`. This
+example saves the shared layout in a scratch settings file.
+
+```bash
+helm-cli workspace --root . --settings-store tree-settings.toml --no-auto-reconnect
+```
+
+Send these directives to the same session and close stdin when done.
+
+```text
+command {"SetFolderTreeLayout":{"layout":"shared"}}
+wait-tree
+exec tree.expand {"view":"shared"}
+wait-tree
+query tree shared --offset 0 --len 1
+query tree shared --len 0
+exec tree.cursor {"view":"shared","move":"down"}
+exec tree.open {"view":"shared","target":"other"}
+query path right
+```
+
+The first query returns the root row. The second returns no rows and has
+`pending_loads: 0`. After the cursor moves down from the followed folder,
+`query path right` prints the path to `child`. Node actions can also take a
+`path` from a tree row or its opaque ID in the `node` argument. When you
+omit both, they use the addressed view's cursor.
+
+See the [user guide](user-guide.md#folder-tree) for keyboard controls, refresh
+behavior and platform limits.
 
 ### Durable folder suggestions
 
@@ -2523,8 +2568,20 @@ entries with their reasons — see "Skip details and truthful coverage"):
 ```bash
 helm-cli find --root /path/to/tree --name target.txt
 helm-cli find --root /path/to/tree --name '' --content FIND_NEEDLE
+helm-cli find --root . --content FIND_NEEDLE --skip-ignored --settings-file ./settings.toml --json
 helm-cli keymap resolve 'Alt+F7'   # → find.start
 ```
+
+`--settings-file PATH` picks the settings file for the one-shot search. Set
+`[vcs] git = true` in that file to use `--skip-ignored`, and make sure Git is
+installed. The flag is opt-in. Find prunes ignored folders before listing them,
+keeps tracked files, and counts skipped entries in `coverage.skipped_git_ignored`.
+It searches roots outside local Git worktrees normally and reports why Git ignore
+rules did not apply for those roots in `coverage.roots[].git_ignore`.
+
+Content hits with a match position show a tab followed by `line:column` in text
+output. With `--json`, read `window.rows[].match_line` and `match_column`. Both
+positions are one-based and identify the first match in the file.
 
 **Typed criteria (workspace-find-redesign 6.1).** `find.start` takes one typed
 criteria model; the original arguments keep their meaning and the new ones are
@@ -2544,6 +2601,7 @@ optional. One-shot flags and their `find.start` fields:
 | `--hidden include\|exclude` | `hidden` | `include` is today's behavior |
 | `--exclude-file PAT` / `--exclude-folder PAT` (repeatable, ≤ 64 each) | `exclude_files` / `exclude_folders` | one basename wildcard each, ≤ 255 bytes, no `/`, `\` or `;` |
 | `--exclude-common-project` | adds `.git`, `node_modules`, `target` to `exclude_folders` | opt-in preset (`helm_api::FIND_COMMON_PROJECT_EXCLUDED_FOLDERS`); the submitted query lists them |
+| `--skip-ignored` | `skip_git_ignored` | opt in to Git ignore rules for local Git worktrees |
 
 Workspace-only: `scope` (`current_pane` default, `both_panes`,
 `selected_folders`, `custom` with `roots: [{"path": …, "remote"?: …}]`). Scope
@@ -3060,6 +3118,24 @@ exec file.edit {"path":"/abs/or/vpath/notes.txt"}
 # or {} / omit path → active-pane cursor file
 ```
 
+To open a Find hit at its matching line, set `[tools] editor_line_args` in the
+workspace settings file (`helm-cli workspace --settings-store PATH`). For VS Code
+with `tools.editor` set to `code`, preview the configuration with
+
+```bash
+helm-cli settings --store PATH set tools.editor_line_args '["--goto","{path}:{line}:{column}"]' --json --dry-run
+```
+
+Remove `--dry-run` to save. Each template is one process argument. `{path}` is
+the native file path, `{line}` and `{column}` are one-based, and a missing column
+uses `1`. Helm appends the file path if no template includes `{path}`. Set the
+value to `null` to clear the configuration and open files in the usual way.
+
+In a workspace, `exec view.open` and `exec file.edit` use the selected match in
+a pane populated by `find.feed_to_listbox`. They also accept a `find_session`
+and `find_hit` pair to address a specific hit. `query view` shows the viewer's
+window at the match and reports the target in `viewer_navigation`.
+
 Product loop (until archive):
 `openspec/changes/archive/2026-08-02-phase-6-external-editor/scripts/e2e-external-editor.sh`
 (`forge e2e run`).
@@ -3279,10 +3355,15 @@ desktop opens the matching overlay (locations for Alt+F1/F2).
 ### Desktop file context menu
 
 The packaged desktop exposes the command-registry file menu from a row
-right-click or **Shift+F10** on a focused list. A right-click routes cursor
-placement through the normal shell path before publishing the menu. Activating
-an item then uses the same command-id route as the palette and function-key bar,
-including the existing viewer overlay, rename prompt, refresh, and error paths.
+right-click or **Shift+F10** on a focused list. Right-click moves the cursor
+to the pointed row and leaves all marks alone. On a marked row, the menu
+targets all marked items. On an unmarked row, it targets that row alone.
+**Shift+F10** targets the marks when there are any, or the cursor row
+otherwise. Right-clicking `..` offers navigation and leaves the marks alone.
+
+The one-row target ends when you dismiss the menu or finish its action.
+A dialog opened from the menu keeps the row it was opened for. Subsequent
+file commands use the marks again, or the cursor row if none are marked.
 The popup is portaled outside the virtual scroller, clamped to the viewport,
 and its labels and shortcut hints refresh after an in-app keymap edit.
 
@@ -3516,7 +3597,7 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `select.range_page_up` / `.range_page_down` | `Shift+PgUp` / `Shift+PgDn` | Range by the frontend-injected viewport height; additive like Shift+Up/Down |
 | `select.range_to` | — (pointer) | `{"index":N,"additive":false}`; Shift-click replace / Ctrl+Shift-click add |
 | `select.context_prepare` | — (pointer/menu) | Capture the marked batch, or the pointed row alone when unmarked; prints `context-scope: <json>` from `helm-cli workspace exec`. Pair with `select.context_validate`. `{"folder":true}` captures the current folder instead (no index, marks untouched; the scope carries `folder`), which stays valid until the tab, path or listing changes |
-| `select.context_release` | — (menu dismissed) | `{"token":N}`; the menu closed without an action: put back the marks the matching prepare replaced (cursor stays on the row). A stale or unknown token changes nothing |
+| `select.context_release` | — (menu closed) | `{"token":N}`; end the matching menu scope after dismissal or action. Marks and cursor stay in place. A stale or unknown token changes nothing |
 | `shell.open_terminal` | `F9` | Open a platform terminal with cwd = active pane path (local OS only); override with `HELM_TERMINAL` || `file.copy` / `file.move` | `F5` / `F6` | Submit the chosen paths to the other pane, as a job. Optional `{"destination":{"pane":…,"tab":N,"path":"…","source_id":N?,"row":{"index":N,"generation":N,"entry_token":"…"?}?}}` is a captured drop target (the same shape as `ImportFiles.destination`): a real child directory row targets that child; no row, or a file or symlink row, targets that pane's folder; the `..` row, a changed tab/folder/listing, a replaced row or the active pane itself refuses with no job |
 | `file.pack` | `Alt+F5` | `{"name":"…"}`; pack chosen paths into a new archive in the other pane (`.zip` / `.tar` / `.tar.gz` / `.tgz`) |
 | `file.rename` | `Shift+F6`, `F2` (desktop; the terminal variant keeps `F2` for Jobs) | `{"name":"…","index":N?,"generation":N?,"source_id":N?,"pane":…?,"tab":N?,"entry_token":"…"?,"find_capture":…?}`; Directory row identity selects the captured native row under one validation lock. Optional `find_capture` addresses a captured fed Find hit in its own parent even after cursor movement. Omitted identity keeps historical cursor-source/active-tab-destination behavior. Desktop uses inline Directory identity; TUI dialogs supply the displayed source capture. `file.multi_rename.*` keeps its preview dialog |
@@ -3677,6 +3758,15 @@ cargo run --release -p helm-cli --features dev-fixtures -- bench --check
 Generates a 100 000-entry tree and measures enumerate, re-sort, and filter-keystroke against the
 budgets in [ARCHITECTURE.md](ARCHITECTURE.md) §3. `--check` exits non-zero if a budget is
 breached, scaled by `HELM_BENCH_MULTIPLIER` (CI uses `3`, because shared runners are noisy).
+
+```bash
+helm-cli bench --folder-tree
+```
+
+Measures a wide tree expansion, a deep reveal and a 256-row window. It also
+compares pane listing with the tree off and shared. Debug builds can exercise
+the benchmark. Use a release build for timings; results are in
+[benchmarks.md](benchmarks.md#folder-tree).
 
 ⚠️ **Measure on a quiet machine.** Background load easily doubles these numbers — see
 [benchmarks.md](benchmarks.md) for the methodology, and note that the strict budgets currently

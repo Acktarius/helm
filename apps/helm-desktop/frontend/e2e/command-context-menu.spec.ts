@@ -5,7 +5,9 @@ import { rowNames } from "./helpers/rowNames.ts";
  * This drives only DOM events and visible controls in the packaged Tauri app.
  * It deliberately does not call the bridge or core from Playwright.
  */
-import { resolve } from "node:path";
+import { mkdir, readdir } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import type { TauriPage } from "@srsholmes/tauri-playwright";
 
 import { startDesktopWithFixture, stopDesktop, type RunningDesktop } from "./helpers/app.ts";
 import { createLivePaneChromeFixture, type LivePaneChromeFixture } from "./helpers/fixture.ts";
@@ -19,6 +21,33 @@ const REBIND_CHORD_PRESS = "Control+Alt+F9";
 
 let desktop: RunningDesktop | undefined;
 let fixture: LivePaneChromeFixture | undefined;
+
+async function dispatchContextMenuAt(
+  page: TauriPage,
+  rowsSelector: string,
+  rowName: string,
+  coordinates: "row-center" | "viewport-bottom-right",
+) {
+  await page.evaluate(`(() => {
+    const container = document.querySelector(${JSON.stringify(rowsSelector)});
+    if (!container) throw new Error("originating listbox is missing");
+    const row = Array.from(container.querySelectorAll('.row')).find((candidate) =>
+      candidate.getAttribute("aria-label") === ${JSON.stringify(rowName)}
+    );
+    if (!row) throw new Error(${JSON.stringify(`fixture row is missing: ${rowName}`)});
+    const bounds = row.getBoundingClientRect();
+    const edge = ${JSON.stringify(coordinates)} === "viewport-bottom-right";
+    row.dispatchEvent(new MouseEvent('contextmenu', {
+      bubbles: true,
+      cancelable: true,
+      clientX: edge ? window.innerWidth - 1 : bounds.left + bounds.width / 2,
+      clientY: edge ? window.innerHeight - 1 : bounds.top + bounds.height / 2,
+      button: 2,
+      buttons: 2,
+      view: window,
+    }));
+  })()`);
+}
 
 test.beforeAll(async () => {
   const selectedBinary = process.env.HELM_DESKTOP_BIN;
@@ -37,11 +66,64 @@ test.describe("command context menu in the real WebKit product", () => {
   test.describe.configure({ mode: "serial" });
   test.use({ mode: "tauri" });
 
+  test("Right-click on an unmarked row leaves marks alone", async ({ tauriPage }) => {
+    if (!desktop || !fixture) throw new Error("helm-desktop fixture did not start");
+    if (!("waitForWindow" in tauriPage)) throw new Error("desktop test requires the Tauri fixture");
+    const page = await tauriPage.waitForWindow(
+      (window) => window.label === "main" || window.visible,
+      { timeout: WINDOW_TIMEOUT_MS },
+    );
+    await page.waitForSelector('[data-testid="pane-left"]', 30_000);
+    const side = await page.getAttribute('.pane[data-active="true"]', "data-side");
+    expect(side).toMatch(/^(left|right)$/);
+    const rowsSelector = `[data-testid="pane-${side}-rows"]`;
+    await expect(page.locator(`${rowsSelector} .row`)).toHaveCount(fixture.entryNames.length, {
+      timeout: ASSERT_TIMEOUT_MS,
+    });
+
+    const [first, second, target] = fixture.filesByAscendingSize;
+    if (!first || !second || !target) throw new Error("fixture needs three distinct files");
+    const marked = [first, second].sort();
+    for (const name of marked) {
+      await page.locator(`${rowsSelector} .row[aria-label=${JSON.stringify(name)}] .row__check`).click();
+    }
+    const renderedMarks = async () => (await rowNames(page, `${rowsSelector} .row--selected`)).sort();
+    await expect.poll(renderedMarks, { timeout: ASSERT_TIMEOUT_MS }).toEqual(marked);
+
+    await dispatchContextMenuAt(page, rowsSelector, target, "row-center");
+    const menu = page.getByTestId("context-menu");
+    await expect(menu).toBeVisible({ timeout: ASSERT_TIMEOUT_MS });
+    await expect.poll(renderedMarks, { timeout: ASSERT_TIMEOUT_MS }).toEqual(marked);
+    await page.getByTestId("context-menu-view-open").click();
+    await expect(menu).toHaveCount(0, { timeout: ASSERT_TIMEOUT_MS });
+    await expect(page.getByTestId("viewer-path")).toHaveText(join(fixture.root, target), {
+      timeout: ASSERT_TIMEOUT_MS,
+    });
+    await page.getByTestId("viewer-close").click();
+    await expect(page.getByTestId("viewer-overlay")).toHaveCount(0, { timeout: ASSERT_TIMEOUT_MS });
+    await expect.poll(renderedMarks, { timeout: ASSERT_TIMEOUT_MS }).toEqual(marked);
+
+    const destination = join(fixture.isolation, "marked-copy");
+    await mkdir(destination);
+    await page.keyboard.press("F5");
+    const copy = page.locator("dialog.transfer-request");
+    await expect(copy).toBeVisible({ timeout: ASSERT_TIMEOUT_MS });
+    await copy.locator('[role="combobox"]').fill(destination);
+    const submit = copy.locator(".name-prompt__btn--primary");
+    await expect(submit).toBeEnabled({ timeout: ASSERT_TIMEOUT_MS });
+    await submit.click();
+    await expect.poll(async () => (await readdir(destination)).sort(), {
+      timeout: ASSERT_TIMEOUT_MS,
+    }).toEqual(marked);
+    await expect(copy).toHaveCount(0, { timeout: ASSERT_TIMEOUT_MS });
+  });
+
   test("targets the pointed row and follows live bindings, geometry, and keyboard focus", async ({
     tauriPage,
   }) => {
     test.setTimeout(240_000);
     if (!desktop || !fixture) throw new Error("helm-desktop fixture did not start");
+    if (!("waitForWindow" in tauriPage)) throw new Error("desktop test requires the Tauri fixture");
 
     const page = await tauriPage.waitForWindow(
       (window) => window.label === "main" || window.visible,
@@ -74,32 +156,7 @@ test.describe("command context menu in the real WebKit product", () => {
     });
     expect(await rowNames(page, `${rowsSelector} .row`)).toContain(targetName);
 
-    async function dispatchContextMenuAt(
-      rowName: string,
-      coordinates: "row-center" | "viewport-bottom-right",
-    ) {
-      await page.evaluate(`(() => {
-        const container = document.querySelector(${JSON.stringify(rowsSelector)});
-        if (!container) throw new Error("originating listbox is missing");
-        const row = Array.from(container.querySelectorAll('.row')).find((candidate) =>
-          candidate.getAttribute("aria-label") === ${JSON.stringify(rowName)}
-        );
-        if (!row) throw new Error(${JSON.stringify(`fixture row is missing: ${rowName}`)});
-        const bounds = row.getBoundingClientRect();
-        const edge = ${JSON.stringify(coordinates)} === "viewport-bottom-right";
-        row.dispatchEvent(new MouseEvent('contextmenu', {
-          bubbles: true,
-          cancelable: true,
-          clientX: edge ? window.innerWidth - 1 : bounds.left + bounds.width / 2,
-          clientY: edge ? window.innerHeight - 1 : bounds.top + bounds.height / 2,
-          button: 2,
-          buttons: 2,
-          view: window,
-        }));
-      })()`);
-    }
-
-    await dispatchContextMenuAt(targetName!, "row-center");
+    await dispatchContextMenuAt(page, rowsSelector, targetName!, "row-center");
     const menu = page.getByTestId("context-menu");
     await expect(menu).toBeVisible({ timeout: ASSERT_TIMEOUT_MS });
     await expect(menu).toHaveAttribute("role", "menu");
@@ -127,7 +184,7 @@ test.describe("command context menu in the real WebKit product", () => {
       timeout: ASSERT_TIMEOUT_MS,
     });
 
-    await dispatchContextMenuAt(targetName!, "row-center");
+    await dispatchContextMenuAt(page, rowsSelector, targetName!, "row-center");
     await page.getByTestId("context-menu-file-rename").click();
     // Context-menu Rename opens the inline editor on the clicked row — the
     // name-prompt dialog this spec used to drive was replaced by
@@ -144,9 +201,16 @@ test.describe("command context menu in the real WebKit product", () => {
       expect(names).not.toContain(targetName);
     }).toPass({ timeout: ASSERT_TIMEOUT_MS });
 
-    await dispatchContextMenuAt(renamedName, "viewport-bottom-right");
+    await dispatchContextMenuAt(page, rowsSelector, renamedName, "viewport-bottom-right");
     await expect(menu).toBeVisible({ timeout: ASSERT_TIMEOUT_MS });
-    const geometry = await page.evaluate(`(() => {
+    const geometry = await page.evaluate<{
+      left: number;
+      top: number;
+      right: number;
+      bottom: number;
+      viewportWidth: number;
+      viewportHeight: number;
+    }>(`(() => {
       const popup = document.querySelector('[data-testid="context-menu"]');
       if (!popup) throw new Error("context menu is missing");
       const bounds = popup.getBoundingClientRect();
@@ -200,7 +264,7 @@ test.describe("command context menu in the real WebKit product", () => {
       timeout: ASSERT_TIMEOUT_MS,
     });
 
-    await dispatchContextMenuAt(renamedName, "row-center");
+    await dispatchContextMenuAt(page, rowsSelector, renamedName, "row-center");
     await expect(
       page.getByTestId("context-menu-view-open").locator(".context-menu__shortcut"),
     ).toContainText(REBIND_CHORD, { timeout: ASSERT_TIMEOUT_MS });
@@ -228,7 +292,7 @@ test.describe("command context menu in the real WebKit product", () => {
     );
     expect(await focusedItemTestId()).toBe(focusedBeforeTab);
 
-    const itemTestIds = await page.evaluate(`Array.from(
+    const itemTestIds = await page.evaluate<Array<string | null>>(`Array.from(
       document.querySelectorAll('[data-testid="context-menu"] [role="menuitem"]')
     ).map((item) => item.getAttribute('data-testid'))`);
     expect(itemTestIds.length).toBeGreaterThan(1);

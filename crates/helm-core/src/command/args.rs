@@ -237,8 +237,12 @@ pub struct SelectToggleAtArgs {
     pub index: u64,
 }
 
-/// `select.context_prepare`: optional row index (omitted = current cursor),
-/// plus optional source identity/generation so a stale menu cannot land.
+/// `select.context_prepare` captures the menu scope and preserves all marks.
+/// With a pointer `index` on an unmarked content row, file commands and
+/// captures target that row alone while the scope is current. Without an
+/// `index` (keyboard) or on a marked row, they target the marked rows, or the
+/// cursor row when nothing is marked. Optional source identity and generation
+/// checks reject stale row requests.
 ///
 /// `folder: true` captures the pane's current folder for a background menu
 /// instead of a row: it takes no index, moves no cursor and changes no marks,
@@ -1309,6 +1313,9 @@ pub struct ConnectionsForgetArgs {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FindStartArgs {
+    /// Skip entries ignored by Git in local worktrees (default `false`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skip_git_ignored: bool,
     /// Search method override. Omitted uses the setting at submission.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub index: Option<helm_api::FindIndexMode>,
@@ -1419,6 +1426,8 @@ impl<'de> Deserialize<'de> for FindStartArgs {
             #[serde(default)]
             alias_expectations: Vec<helm_api::FindAliasExpectation>,
             #[serde(default)]
+            skip_git_ignored: bool,
+            #[serde(default)]
             name: String,
             #[serde(default)]
             content: Option<String>,
@@ -1478,6 +1487,7 @@ impl<'de> Deserialize<'de> for FindStartArgs {
             None => Self::default(),
             Some(r) => Self {
                 alias_expectations: r.alias_expectations,
+                skip_git_ignored: r.skip_git_ignored,
                 name: r.name,
                 content: r.content,
                 root: r.root,
@@ -1682,10 +1692,19 @@ pub struct ViewOpenArgs {
     /// Optional file path (display form). Omitted → cursor entry.
     #[serde(default)]
     pub path: Option<String>,
+    /// Find session for a dialog hit, used together with `find_hit` instead of `path`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub find_session: Option<u64>,
+    /// Stable hit ID within that Find session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub find_hit: Option<u64>,
     /// Optional mode override. Omitted → the configured `[viewer]
     /// default_mode`, falling back to Auto when nothing is configured.
     #[serde(default)]
     pub mode: Option<ViewModeArg>,
+    /// One-based text line to open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u64>,
 }
 
 impl<'de> Deserialize<'de> for ViewOpenArgs {
@@ -1696,15 +1715,21 @@ impl<'de> Deserialize<'de> for ViewOpenArgs {
         struct Raw {
             #[serde(default)]
             path: Option<String>,
+            find_session: Option<u64>,
+            find_hit: Option<u64>,
             #[serde(default)]
             mode: Option<ViewModeArg>,
+            line: Option<u64>,
         }
         let raw = Option::<Raw>::deserialize(deserializer)?;
         Ok(match raw {
             None => Self::default(),
             Some(r) => Self {
                 path: r.path,
+                find_session: r.find_session,
+                find_hit: r.find_hit,
                 mode: r.mode,
+                line: r.line,
             },
         })
     }
@@ -1721,11 +1746,22 @@ pub struct FileEditArgs {
     /// Optional file path (display form). Omitted/empty → cursor entry.
     #[serde(default)]
     pub path: Option<String>,
+    /// Find session for a dialog hit, used together with `find_hit` instead of `path`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub find_session: Option<u64>,
+    /// Stable hit ID within that Find session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub find_hit: Option<u64>,
     /// Optional external editor command override (powers "Edit with…").
     /// Omitted/empty → resolve from per-extension rules, `tools.editor`,
     /// `VISUAL`, `EDITOR`, or platform default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub editor: Option<String>,
+    /// One-based line and column to pass to the configured editor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub column: Option<u64>,
 }
 
 impl<'de> Deserialize<'de> for FileEditArgs {
@@ -1736,15 +1772,23 @@ impl<'de> Deserialize<'de> for FileEditArgs {
         struct Raw {
             #[serde(default)]
             path: Option<String>,
+            find_session: Option<u64>,
+            find_hit: Option<u64>,
             #[serde(default)]
             editor: Option<String>,
+            line: Option<u64>,
+            column: Option<u64>,
         }
         let raw = Option::<Raw>::deserialize(deserializer)?;
         Ok(match raw {
             None => Self::default(),
             Some(r) => Self {
                 path: r.path,
+                find_session: r.find_session,
+                find_hit: r.find_hit,
                 editor: r.editor,
+                line: r.line,
+                column: r.column,
             },
         })
     }

@@ -92,6 +92,7 @@ mod dynamic_bench;
 mod dynamic_cli;
 mod file_diff;
 mod find_index_cli;
+mod folder_tree_bench;
 mod hotlist;
 mod managed;
 mod project_places;
@@ -690,6 +691,12 @@ fn parse_find_age(text: &str) -> Result<CliFindAge, String> {
 /// one-shot flag: use workspace `exec find.start` with `scope`.
 #[derive(Debug, Clone, Default, Args)]
 pub struct CliFindCriteria {
+    /// Skip entries ignored by Git in local worktrees.
+    #[arg(long)]
+    pub skip_ignored: bool,
+    /// Use this settings TOML file for Find.
+    #[arg(long, env = "HELM_SETTINGS_FILE", value_name = "PATH")]
+    pub settings_file: Option<PathBuf>,
     /// How `--name` parts match.
     #[arg(long, value_enum)]
     pub name_mode: Option<CliFindNameMode>,
@@ -758,6 +765,9 @@ impl CliFindCriteria {
     /// Put every given criterion on the `find.start` wire.
     fn apply(&self, args: &mut serde_json::Value) -> Result<(), CliError> {
         use serde_json::{json, Value};
+        if self.skip_ignored {
+            args["skip_git_ignored"] = json!(true);
+        }
         if let Some(mode) = self.name_mode {
             args["name_mode"] = json!(match mode {
                 CliFindNameMode::Text => "text",
@@ -1474,6 +1484,10 @@ pub enum Commands {
         /// (10 000 subfolders) and a deep (1 deep branch) local tree.
         #[arg(long, conflicts_with = "check", group = "bench_measurement")]
         space_usage: bool,
+        /// Measure folder-tree expand, reveal and window queries, and compare
+        /// pane listing with the shared tree off and on.
+        #[arg(long, conflicts_with = "check", group = "bench_measurement")]
+        folder_tree: bool,
         /// Existing parent for an owned temporary small-file fixture.
         #[arg(long, requires = "small_files")]
         small_files_root: Option<PathBuf>,
@@ -1515,9 +1529,11 @@ Stdin grammar:
   input-edit <JSON FavoriteMutationArgs>   # Edit only; changed targets; native_variables: convert (default) or literal
   navigate <JSON-encoded VPathRepr string>
   wait                         # listings and viewer searches
+  wait-tree                    # wait for folder-tree loads to settle
   wait-git-markers <tab> <generation>   # block (30 s max) for a GitMarkersChanged on that tab newer than the generation
   flush-session
   query window <left|right>
+  query tree <shared|left|right|tab:ID> [--offset N] [--len N]
   query project-places <left|right>
   query pane-chrome <left|right>
   query favorites-quick-menu <left|right>
@@ -2157,10 +2173,15 @@ pub enum CommandsAction {
 pub enum SettingsAction {
     /// Show the current settings.
     Show,
+    /// Read one settings field.
+    Get {
+        /// Settings field name, such as `ui.folder_tree`.
+        field: String,
+    },
     /// Set one settings field.
     Set {
         /// Field name — one of `ui.theme`, `ui.first_run_seen`,
-        /// `ui.pane_split_percent`, `ui.command_dock`, `keymap.preset`,
+        /// `ui.pane_split_percent`, `ui.command_dock`, `ui.folder_tree`, `keymap.preset`,
         /// `tools.editor`, `tools.shell`, `tools.terminal`,
         /// `viewer.default_mode`, `panel.show_hidden`, `panel.sort_key`,
         /// `panel.sort_direction`, `safety.confirm_permanent_delete`,
@@ -2492,6 +2513,9 @@ fn run_main_inner() -> Result<i32, CliError> {
         Commands::Bench {
             space_usage: true, ..
         } => space_usage_bench::run(),
+        Commands::Bench {
+            folder_tree: true, ..
+        } => folder_tree_bench::run(),
         Commands::Bench {
             newest_file: true,
             entries,
@@ -4319,7 +4343,20 @@ fn run_find_with_output(
     let Some(first) = roots.first() else {
         return Err(CliError::Msg("find needs a --root".into()));
     };
-    let settings = settings_store_from_flag(None).ok();
+    let settings = match &criteria.settings_file {
+        Some(path) => {
+            if let Err(error) = std::fs::metadata(path) {
+                return Err(CliError::Msg(format!(
+                    "settings file {}: {error}",
+                    path.display()
+                )));
+            }
+            let store = settings_store_from_flag(Some(path.clone()))?;
+            store.load().map_err(helm_core::CoreError::from)?;
+            Some(store)
+        }
+        None => settings_store_from_flag(None).ok(),
+    };
     let (mut ws, ctx, _tab_id) = open_workspace_at_with_settings(first, settings.as_ref())?;
     output.configure_workspace(&mut ws)?;
     let mut args = serde_json::json!({ "name": name });
@@ -4417,7 +4454,7 @@ fn run_find_with_output(
         // page of skipped entries with their reasons.
         QueryResult::Find(find) => Ok(format!(
             "{}total: {}\nscanned: {}\noutcome: {}\n{}{}{}{}{}",
-            format_window(&find.window),
+            format_find_window(&find.window),
             find.window.total,
             find.scanned,
             find_outcome_name(find.outcome),
@@ -5302,6 +5339,37 @@ fn api_image_format_name(format: ViewImageFormat) -> &'static str {
     }
 }
 
+fn wait_folder_tree(ws: &mut Workspace) -> Result<(), CliError> {
+    use std::sync::mpsc::RecvTimeoutError;
+
+    // Subscribe before reconciling so completions cannot slip between the read and wait.
+    let events = ws.subscribe();
+    let deadline = Instant::now() + SESSION_COMPLETE_TIMEOUT;
+    while let Some(tree) = ws.folder_tree_mut().filter(|tree| tree.pending_loads() > 0) {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(CliError::Msg(format!(
+                "timed out after {SESSION_COMPLETE_TIMEOUT:?} waiting for {} pending folder-tree load(s)",
+                tree.pending_loads()
+            )));
+        }
+        loop {
+            match events.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(helm_core::TaggedEvent::FolderTreeChanged { .. })
+                | Err(RecvTimeoutError::Timeout) => break,
+                Ok(_) if Instant::now() < deadline => {}
+                Ok(_) => break,
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(CliError::Msg(
+                        "workspace event stream closed while waiting for folder tree".into(),
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Poll the active [`helm_core::FindSession`] until complete, or
 /// [`SESSION_COMPLETE_TIMEOUT`]. No-op when no session is attached.
 ///
@@ -5551,6 +5619,11 @@ pub fn run_watch_local(os_path: &Path, take: Option<u64>) -> Result<(), CliError
                 io::stdout().flush()?;
                 printed += 1;
             }
+            Some(Event::FolderTreeChanged { view, generation }) => {
+                println!("FolderTreeChanged view={view:?} generation={generation}");
+                io::stdout().flush()?;
+                printed += 1;
+            }
             Some(Event::GitMarkersChanged { .. }) => {}
             Some(Event::DiffChanged { session }) => {
                 println!("DiffChanged session={session}");
@@ -5592,6 +5665,8 @@ enum Directive {
     },
     /// `wait-usage`: block until the active space-usage scan settles.
     WaitUsage,
+    /// `wait-tree`: block until the folder tree has no pending loads.
+    WaitTree,
     /// Wait for a Git marker invalidation newer than the caller's generation.
     WaitGitMarkers {
         tab: TabId,
@@ -5722,6 +5797,10 @@ enum Directive {
     /// (ids/labels/kinds/roots/availability/raw capacity). Does **not** go through
     /// `locations.list`'s command handler, which discards the `Vec`.
     QueryLocations,
+    /// `query tree`: print one bounded folder-tree window as JSON.
+    QueryTree {
+        query: Query,
+    },
     /// `query location-capabilities [path]`: print provider attribute-mutation
     /// capabilities via [`Query::LocationCapabilities`].
     QueryLocationCapabilities {
@@ -5878,6 +5957,42 @@ fn parse_pane(text: &str) -> Result<PaneSide, CliError> {
             "unknown pane `{other}` (expected `left` or `right`)"
         ))),
     }
+}
+
+fn parse_tree_query(rest: &str) -> Result<Directive, CliError> {
+    use helm_api::FolderTreeView;
+
+    let mut tokens = rest.split_whitespace();
+    let view = match tokens.next() {
+        Some("shared") => Some(FolderTreeView::Shared),
+        Some("left") => Some(FolderTreeView::Side(PaneSide::Left)),
+        Some("right") => Some(FolderTreeView::Side(PaneSide::Right)),
+        Some(tab) => tab
+            .strip_prefix("tab:")
+            .and_then(|id| id.parse().ok())
+            .map(|id| FolderTreeView::Tab(TabId::new(id))),
+        None => None,
+    }
+    .ok_or_else(|| {
+        CliError::Msg("query tree needs a view: shared, left, right or tab:ID".into())
+    })?;
+    let (mut offset, mut len) = (0, 256);
+    while let Some(flag) = tokens.next() {
+        let field = match flag {
+            "--offset" => &mut offset,
+            "--len" => &mut len,
+            _ => return Err(CliError::Msg(format!("query tree: unknown flag `{flag}`"))),
+        };
+        *field = tokens
+            .next()
+            .and_then(|value| value.parse().ok())
+            .ok_or_else(|| {
+                CliError::Msg(format!("query tree: `{flag}` needs a nonnegative integer"))
+            })?;
+    }
+    Ok(Directive::QueryTree {
+        query: Query::FolderTree { view, offset, len },
+    })
 }
 
 /// `<saved|nearby> [--filter S] [--offset N] [--len N] [--generation G]`.
@@ -6271,6 +6386,14 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
             .map(|args| Directive::EnteredFavorite { edit: keyword == "input-edit", args })
             .map_err(|error| CliError::Msg(format!("{keyword} requires typed JSON fields: {error}"))),
         "wait-file-tool" => rest.parse().map(|request_id| Directive::WaitFileTool { request_id }).map_err(|_| CliError::Msg("wait-file-tool requires a numeric request id".into())),
+        "wait-tree" => {
+            if !rest.is_empty() {
+                return Err(CliError::Msg(format!(
+                    "`wait-tree` takes no arguments (got `{rest}`)"
+                )));
+            }
+            Ok(Directive::WaitTree)
+        }
         "wait-usage" => {
             if !rest.is_empty() {
                 return Err(CliError::Msg(format!(
@@ -6459,6 +6582,7 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                     let group_id = it.next().map(str::trim).filter(|group| !group.is_empty()).map(str::to_owned);
                     Ok(Directive::QueryFolders { query: Query::PlaceAvailability { group_id } })
                 }
+                "tree" => parse_tree_query(it.next().unwrap_or("")),
                 "network-catalogue" => parse_network_catalogue(it.next().unwrap_or("").trim()),
                 "connection-record" => parse_connection_record(it.next().unwrap_or("").trim()),
                 "saved-search" => parse_saved_search(it.next().unwrap_or("").trim()),
@@ -6550,12 +6674,12 @@ fn parse_directive(line: &str) -> Result<Directive, CliError> {
                     })
                 }
                 other => Err(CliError::Msg(format!(
-                    "unknown query `{other}` (expected `export`, `properties-route`, `destination`, `window`, `project-places`, `pane-chrome`, `favorites-quick-menu`, `selection-summary`, `selection`, `pending-cut`, `restore-previous`, `reconciliation`, `cursor`, `path`, `listing-status`, `locations`, `network-shares`, `network-catalogue`, `discovery-status`, `discovered-locations`, `connections`, `connection-record`, `connection-attempt`, `connection-attempts`, `connection-attempt-subscribe`, `hotlist`, `saved-searches`, `saved-search`, `recent-searches`, `recent-search`, `find`, `find-status`, `find-results`, `find-preview`, `view`, `quick-view`, `tab-history`, or `session`)"
+                    "unknown query `{other}` (expected `export`, `properties-route`, `destination`, `window`, `tree`, `project-places`, `pane-chrome`, `favorites-quick-menu`, `selection-summary`, `selection`, `pending-cut`, `restore-previous`, `reconciliation`, `cursor`, `path`, `listing-status`, `locations`, `network-shares`, `network-catalogue`, `discovery-status`, `discovered-locations`, `connections`, `connection-record`, `connection-attempt`, `connection-attempts`, `connection-attempt-subscribe`, `hotlist`, `saved-searches`, `saved-search`, `recent-searches`, `recent-search`, `find`, `find-status`, `find-results`, `find-preview`, `view`, `quick-view`, `tab-history`, or `session`)"
                 ))),
             }
         }
         other => Err(CliError::Msg(format!(
-            "unknown directive `{other}` (expected `command`, `command-nowait`, `command-refused`, `query-api`, `wait-file-tool`, `wait-usage`, `wait-git-markers`, `exec`, `exec-nowait`, `exec-refused`, `compare-dirs`, `match-other-pane`, `select-same-extension`, `deselect-same-extension`, `navigate`, `wait`, `flush-session`, or `query`): {line:?}"
+            "unknown directive `{other}` (expected `command`, `command-nowait`, `command-refused`, `query-api`, `wait-file-tool`, `wait-usage`, `wait-tree`, `wait-git-markers`, `exec`, `exec-nowait`, `exec-refused`, `compare-dirs`, `match-other-pane`, `select-same-extension`, `deselect-same-extension`, `navigate`, `wait`, `flush-session`, or `query`): {line:?}"
         ))),
     }
 }
@@ -7965,6 +8089,7 @@ pub fn run_workspace_with_queue(
                     ));
                 }
             }
+            Directive::WaitTree => wait_folder_tree(&mut ws)?,
             Directive::WaitGitMarkers { tab, after } => {
                 // Subscriptions replay the recent backlog, including events
                 // received between the last query and this directive.
@@ -8136,6 +8261,14 @@ pub fn run_workspace_with_queue(
             Directive::QueryPath { pane } => {
                 let path = path_for_pane(&mut ws, &ctx, pane)?;
                 println!("path: {path}");
+            }
+            Directive::QueryTree { query } => {
+                let result = handle_query(Some(&mut ws), &ctx.registry, &ctx.keymap, query)
+                    .map_err(|error| CliError::Msg(describe_api_error(&error)))?;
+                let QueryResult::FolderTree(window) = result else {
+                    unreachable!("Query::FolderTree answers FolderTree")
+                };
+                print!("{}", json_record("tree", &window)?);
             }
             Directive::QueryListingStatus { pane } => {
                 let window = window_for_pane(&mut ws, &ctx, pane)?;
@@ -8782,10 +8915,10 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
     let (git_enabled, git_dim_ignored) = git_settings(&mut ws, &ctx)?;
     Ok(format!(
         "settings: ui.theme={} ui.first_run_seen={} ui.pane_split_percent={} \
-         ui.fn_bar_hidden={} ui.command_dock={} ui.density={} ui.icon_size={} ui.cursor_style={} \
+         ui.fn_bar_hidden={} ui.command_dock={} ui.folder_tree={} ui.density={} ui.icon_size={} ui.cursor_style={} \
          ui.selection_style={} ui.selection_opacity={} ui.column_widths={} \
          keymap.preset={} keymap.quick_search={} tools.editor={:?} tools.shell={:?} tools.terminal={:?} \
-         tools.open_created_file_in_editor={} \
+         tools.open_created_file_in_editor={} tools.editor_line_args={} \
          viewer.default_mode={} viewer.wrap_f3={} viewer.wrap_quick_view={} \
          viewer.maximized_f3={} \
          panel.show_hidden={} panel.sort_key={} \
@@ -8799,6 +8932,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
         snapshot.ui.pane_split_percent,
         snapshot.ui.fn_bar_hidden,
         snapshot.ui.command_dock,
+        snapshot.ui.folder_tree.as_str(),
         density_choice_str(snapshot.ui.density),
         icon_size_choice_str(snapshot.ui.icon_size),
         cursor_style_choice_str(snapshot.ui.cursor_style),
@@ -8818,6 +8952,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
         snapshot.tools.shell.as_deref().unwrap_or(""),
         snapshot.tools.terminal.as_deref().unwrap_or(""),
         snapshot.tools.open_created_file_in_editor,
+        serde_json::json!(snapshot.tools.editor_line_args),
         viewer_default_mode_str(snapshot.viewer.default_mode),
         snapshot.viewer.wrap_f3,
         snapshot.viewer.wrap_quick_view,
@@ -8872,9 +9007,9 @@ fn svn_enabled(ws: &mut Workspace, ctx: &DispatchContext) -> Result<bool, CliErr
 /// Valid `settings set` field names, in the order `run_settings_show` prints
 /// them — shared by the unknown-field refusal so the two never drift apart.
 const SETTINGS_FIELD_NAMES: &str =
-    "ui.theme, ui.first_run_seen, ui.pane_split_percent, ui.fn_bar_hidden, ui.command_dock, ui.density, \
+    "ui.theme, ui.first_run_seen, ui.pane_split_percent, ui.fn_bar_hidden, ui.command_dock, ui.folder_tree, ui.density, \
      ui.icon_size, ui.cursor_style, ui.selection_style, ui.selection_opacity, ui.column_widths, \
-     keymap.preset, keymap.quick_search, tools.editor, tools.shell, tools.terminal, tools.editor_rules, tools.open_created_file_in_editor, viewer.default_mode, viewer.wrap_f3, viewer.wrap_quick_view, \
+     keymap.preset, keymap.quick_search, tools.editor, tools.shell, tools.terminal, tools.editor_rules, tools.editor_line_args, tools.open_created_file_in_editor, viewer.default_mode, viewer.wrap_f3, viewer.wrap_quick_view, \
      viewer.maximized_f3, \
      panel.show_hidden, panel.sort_key, panel.sort_direction, safety.confirm_permanent_delete, safety.confirm_trash, \
      find.record_recent_searches, find.use_system_index, favorites.record_health, navigation.record_recent_folders, \
@@ -8991,6 +9126,11 @@ fn run_settings_set_with_suggestions(
 }
 
 fn settings_update_command(field: &str, value: &str) -> Result<Command, CliError> {
+    if field == "ui.folder_tree" {
+        let layout =
+            helm_core::parse_folder_tree_layout(value).map_err(helm_core::CoreError::from)?;
+        return Ok(Command::SetFolderTreeLayout { layout });
+    }
     if matches!(field, "vcs.git" | "vcs.git_dim_ignored" | "vcs.svn") {
         // Use the same guarded commands as the desktop and TUI switches.
         let enabled = parse_settings_bool(field, value)?;
@@ -9012,6 +9152,7 @@ fn settings_update_command(field: &str, value: &str) -> Result<Command, CliError
     let mut quick_search = None;
     let mut editor = None;
     let mut editor_rules = None;
+    let mut editor_line_args = None;
     let mut open_created_file_in_editor = None;
     let mut default_mode = None;
     let mut wrap_f3 = None;
@@ -9096,6 +9237,18 @@ fn settings_update_command(field: &str, value: &str) -> Result<Command, CliError
         "tools.shell" => shell = Some(value.to_owned()),
         "tools.terminal" => terminal = Some(value.to_owned()),
         "tools.editor" => editor = Some(value.to_owned()),
+        "tools.editor_line_args" => {
+            let args = if value == "unset" {
+                None
+            } else {
+                serde_json::from_str::<Option<Vec<String>>>(value).map_err(|err| {
+                    CliError::Msg(format!(
+                        "{field} expects a JSON array of strings or null to clear it ({err})"
+                    ))
+                })?
+            };
+            editor_line_args = Some(args);
+        }
         "tools.editor_rules" => {
             let parsed: Vec<helm_api::EditorRuleSnapshot> =
                 serde_json::from_str(value).map_err(|err| {
@@ -9154,10 +9307,13 @@ fn settings_update_command(field: &str, value: &str) -> Result<Command, CliError
         pane_split_percent,
         column_widths,
         fn_bar_hidden,
-        dock: Box::new(helm_api::CmdlineSettingsUpdate {
-            command_dock,
-            shell,
-            terminal,
+        dock: Box::new(helm_api::SettingsUpdateExtras {
+            cmdline: helm_api::CmdlineSettingsUpdate {
+                command_dock,
+                shell,
+                terminal,
+            },
+            editor_line_args,
         }),
         preset,
         editor,
@@ -10381,6 +10537,8 @@ fn newest_file_bench_rows(entries: usize) -> (Vec<helm_api::Row>, Option<String>
                 pending_cut: false,
                 dir_size_computed: false,
                 is_parent: false,
+                match_line: None,
+                match_column: None,
                 entry_token: None,
             }
         })
@@ -10551,6 +10709,23 @@ fn find_outcome_name(outcome: helm_api::FindOutcome) -> &'static str {
         helm_api::FindOutcome::CompleteFromIndex => "complete_from_index",
         helm_api::FindOutcome::Failed => "failed",
     }
+}
+
+fn format_find_window(window: &WindowResult) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::new();
+    for row in window.rows.iter().filter(|row| !row.is_parent) {
+        out.push_str(&row.name);
+        if let Some(line) = row.match_line {
+            let _ = write!(out, "\t{line}");
+            if let Some(column) = row.match_column {
+                let _ = write!(out, ":{column}");
+            }
+        }
+        out.push('\n');
+    }
+    out
 }
 
 fn format_window(window: &WindowResult) -> String {
@@ -15922,6 +16097,8 @@ mod tests {
             pending_cut: false,
             dir_size_computed: false,
             is_parent,
+            match_line: None,
+            match_column: None,
             entry_token: None,
         }
     }
@@ -16038,5 +16215,7 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod find_ignore_cli_tests;
 #[cfg(test)]
 mod find_index_cli_tests;

@@ -269,3 +269,10 @@ The existing native desktop harness SHALL exercise N13–N14 plus startup summar
 #### Scenario: Final network walkthrough
 - **WHEN** all three networking changes are implemented
 - **THEN** the evidence maps N01–N22 to command-backed screens and checks narrow windows, keyboard access and truthful queue outcomes
+
+### Requirement: Real WebKit proves right-click keeps marks
+The real-webview Playwright suite SHALL mark fixture rows, right-click a different unmarked row, run a menu action, and prove through observable product effects that the action targeted only the right-clicked row and that the marked rows remain marked while the right-clicked row never shows as marked.
+
+#### Scenario: Right-click on an unmarked row leaves marks alone
+- **WHEN** Playwright marks two fixture rows, right-clicks a third unmarked row and activates a row action
+- **THEN** the action's effect concerns only the third row, the two rows still render as marked, and the third row does not render as marked

@@ -306,7 +306,7 @@ fn select_by_pattern_skips_the_parent_entry() {
             && selected(&marked) == content(&marked)
             && prepared.is_ok()
             && lead_is_unselected_parent(&prepared_window)
-            && selected(&prepared_window).is_empty()
+            && selected(&prepared_window) == selected(&marked)
             && lead_is_unselected_parent(&cleared)
             && selected(&cleared).is_empty(),
         "pattern={:?} prepare={prepared:?} prepared={:?} cleared={:?}",

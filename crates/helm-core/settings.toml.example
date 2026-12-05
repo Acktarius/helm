@@ -31,6 +31,8 @@ pane_split_percent = 50
 fn_bar_hidden = false
 # Show the Command Dock row. When false, the focus shortcut still reveals it.
 command_dock = true
+# Show one folder tree for both panes or a tree beside each pane.
+folder_tree = "off"           # off | shared | per_pane
 density = "default"           # compact | default | comfortable
 # Row-icon size, independent of density: the icon is clamped inside
 # whatever row box the density picked, so this never changes row height.
@@ -55,6 +57,11 @@ preset = "helm-default"
 [tools]
 # One executable path/name. Empty uses VISUAL, EDITOR, then the supported platform default.
 editor = ""
+# Open Find hits at their match. Omit this setting to open the file normally.
+# Each item is one argument. {path} is the file, {line} and {column} start at 1.
+# editor_line_args = ["--goto", "{path}:{line}:{column}"] # VS Code
+# editor_line_args = ["-n{line}", "-c{column}", "{path}"] # Notepad++
+# editor_line_args = ["+{line}", "{path}"] # Vim or Neovim
 # One shell executable path or name. Empty uses HELM_SHELL, then cmd.exe on
 # Windows or $SHELL then /bin/sh elsewhere.
 shell = ""

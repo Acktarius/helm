@@ -108,7 +108,10 @@ mod git_markers;
 mod svn_changes;
 #[cfg(test)]
 mod svn_workspace_tests;
+mod tree_commands;
+mod tree_follow;
 pub use folder_navigation::{project_folder_open_args, ProjectPlaceActivation, ProjectPlaceProbe};
+pub use tree_commands::FolderTreeLayout;
 mod folder_remotes;
 mod folders;
 #[cfg(feature = "test-support")]
@@ -181,6 +184,7 @@ pub use reconcile::{
     CursorReconciliation, OperationReconciliation, ReconciliationOutcome, MAX_CAPTURED_OPERATIONS,
     MAX_CAPTURED_SOURCES,
 };
+pub(crate) use session_persist::classify_unavailable_cause;
 pub use session_persist::{SessionTabRestoreFailure, WorkspaceRestoreReport};
 pub use tab::{FileTab, Tab, TabId};
 pub use transfer::{PreparedTransferValidation, TransferValidationOutcome};
@@ -400,6 +404,9 @@ pub struct Workspace {
     /// Shared mounted facade — same interior table a frontend will pass to
     /// `Engine::open` via [`Self::mounted_provider`] / [`Self::vfs_provider`].
     mounts: MountedProvider,
+    folder_tree: Option<crate::folder_tree::FolderTree>,
+    folder_tree_layout: FolderTreeLayout,
+    folder_tree_focus: Option<crate::folder_tree::TreeViewId>,
     left: PaneColumn,
     right: PaneColumn,
     active_side: PaneSide,
@@ -727,6 +734,54 @@ impl std::fmt::Debug for Workspace {
 }
 
 impl Workspace {
+    /// A visible tree is what gives the workspace's store its lifetime.
+    pub fn show_folder_tree_view(
+        &mut self,
+        view: crate::folder_tree::TreeViewId,
+        root: VPath,
+        followed: VPath,
+        pane: PaneSide,
+        tab: TabId,
+    ) -> &mut crate::folder_tree::FolderTree {
+        let locations = self
+            .cached_locations_with_access()
+            .into_iter()
+            .map(|(location, _)| location)
+            .collect();
+        let tree = self.folder_tree.get_or_insert_with(|| {
+            crate::folder_tree::FolderTree::new(self.mounts.share(), Arc::clone(&self.clock))
+                .with_events(self.bus.global_sender())
+        });
+        tree.set_locations(locations);
+        tree.show_view(view, root, followed, pane, tab);
+        tree
+    }
+
+    pub fn hide_folder_tree_view(&mut self, view: crate::folder_tree::TreeViewId) {
+        let was_focused = self.folder_tree_focus == Some(view);
+        if was_focused {
+            self.folder_tree_focus = None;
+        }
+        if self
+            .folder_tree
+            .as_mut()
+            .is_some_and(|tree| tree.hide_view(view) && !tree.has_provider_workers())
+        {
+            self.folder_tree = None;
+        }
+        if was_focused {
+            self.set_folder_tree_focus(self.active_tab_tree());
+        }
+    }
+
+    pub fn folder_tree_mut(&mut self) -> Option<&mut crate::folder_tree::FolderTree> {
+        self.sync_folder_tree_follow();
+        self.reconcile_folder_tree();
+        self.folder_tree
+            .as_mut()
+            .filter(|tree| tree.view_ids().next().is_some())
+    }
+
     /// Open a workspace with one tab in each column, at `left_path` and
     /// `right_path` respectively, resolved through `mounts`. Every session
     /// this (and any later navigation/`tab.new`) opens is watch-driven,
@@ -952,6 +1007,9 @@ impl Workspace {
             saved_search_store: None,
             recent_record_error: None,
             mounts,
+            folder_tree: None,
+            folder_tree_layout: FolderTreeLayout::Off,
+            folder_tree_focus: None,
             bus,
             engine: None,
             managed: managed::ManagedWorkspace::default(),
@@ -1045,6 +1103,7 @@ impl Workspace {
             workspace.project_places.set_enabled(false);
         }
         if let Some(settings) = configured_settings {
+            workspace.set_folder_tree_layout(settings.ui.folder_tree);
             workspace
                 .favorite_health
                 .settings_publications
@@ -1118,6 +1177,7 @@ impl Workspace {
         self.git_changes
             .set_enabled(settings.as_ref().is_ok_and(|settings| settings.vcs.git));
         if let Ok(settings) = settings {
+            self.set_folder_tree_layout(settings.ui.folder_tree);
             self.favorite_health.startup_recording = Some(settings.favorites.record_health);
             if !settings.favorites.record_health {
                 self.favorite_health.suppress_health();
@@ -1241,15 +1301,18 @@ impl Workspace {
     /// Set the active side directly.
     pub fn set_active_side(&mut self, side: PaneSide) {
         if self.active_side != side {
+            self.set_folder_tree_focus(None);
             self.active_side = side;
+            self.sync_folder_tree_follow();
             self.mark_session_dirty();
+        } else {
+            self.set_folder_tree_focus(self.active_tab_tree());
         }
     }
 
     /// Flip the active side (`panel.switch`).
     pub fn toggle_active_side(&mut self) {
-        self.active_side = self.active_side.other();
-        self.mark_session_dirty();
+        self.set_active_side(self.active_side.other());
     }
 
     /// Borrow one side's pane column.
@@ -1288,6 +1351,9 @@ impl Workspace {
     /// are two callers of one queue.
     pub fn attach_engine(&mut self, engine: std::sync::Arc<helm_ops::Engine>) {
         self.watchless_rescan_cursor = engine.terminal_sequence_cursor();
+        if let Some(tree) = self.folder_tree.as_mut() {
+            tree.set_job_cursor(self.watchless_rescan_cursor);
+        }
         self.engine = Some(engine);
     }
 
@@ -1770,3 +1836,7 @@ mod tests {
 mod find_index_tests;
 #[cfg(test)]
 mod find_index_worker_tests;
+
+#[cfg(test)]
+#[path = "tree_focus_tests.rs"]
+mod tree_focus_tests;

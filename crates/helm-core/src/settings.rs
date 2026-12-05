@@ -18,6 +18,7 @@
 //! pane_split_percent = 50       # integer 25..=75
 //! fn_bar_hidden = false         # hide the bottom function-key bar
 //! density = "default"           # compact | default | comfortable
+//! folder_tree = "off"           # off | shared | per_pane
 //! icon_size = "medium"          # small | medium | large
 //! [ui.column_widths]            # optional; absent until a column is resized
 //! ext = 64                      # CSS px, each 24..=640
@@ -382,9 +383,27 @@ impl SelectionStyleChoice {
     }
 }
 
+/// Parse the stored folder tree layout and name the available choices on error.
+pub fn parse_folder_tree_layout(raw: &str) -> Result<helm_api::FolderTreeLayout, SettingsError> {
+    use helm_api::FolderTreeLayout;
+
+    match raw {
+        "off" => Ok(FolderTreeLayout::Off),
+        "shared" => Ok(FolderTreeLayout::Shared),
+        "per_pane" => Ok(FolderTreeLayout::PerPane),
+        other => Err(SettingsError::InvalidChoice {
+            key: "ui.folder_tree".to_owned(),
+            value: other.to_owned(),
+            expected: "off | shared | per_pane".to_owned(),
+        }),
+    }
+}
+
 /// `[ui]` section: presentation and first-run state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiSettings {
+    /// Persistent folder tree panels, off by default.
+    pub folder_tree: helm_api::FolderTreeLayout,
     /// Theme selection; default `system`.
     pub theme: ThemeChoice,
     /// Set once the first-run keymap intro has been dismissed.
@@ -419,6 +438,7 @@ impl Default for UiSettings {
             fn_bar_hidden: false,
             command_dock: true,
             density: DensityChoice::Default,
+            folder_tree: helm_api::FolderTreeLayout::Off,
             icon_size: IconSizeChoice::Medium,
             cursor_style: CursorStyleChoice::Outline,
             selection_style: SelectionStyleChoice::Fill,
@@ -499,6 +519,8 @@ pub struct ToolsSettings {
     pub editor: String,
     /// Ordered per-extension overrides evaluated before `editor`.
     pub editor_rules: Vec<EditorRule>,
+    /// Optional arguments for opening a file at a known line.
+    pub editor_line_args: Option<Vec<String>>,
     /// Launch the resolved F4 external editor automatically after `file.create`
     /// publishes cleanly; default `false`.
     pub open_created_file_in_editor: bool,
@@ -878,6 +900,7 @@ impl SettingsStore {
     /// then rename it over. A crash mid-save leaves the old complete file
     /// or the new one, never a partial.
     pub fn save(&self, settings: &Settings) -> Result<(), SettingsError> {
+        validate_editor_line_args(settings.tools.editor_line_args.as_deref())?;
         validate_suggestion_exclusions(&settings.navigation.suggestion_exclusions)?;
         validate_pane_split_percent(i64::from(settings.ui.pane_split_percent))?;
         validate_selection_opacity(i64::from(settings.ui.selection_opacity))?;
@@ -909,6 +932,7 @@ impl SettingsStore {
                 fn_bar_hidden: settings.ui.fn_bar_hidden,
                 command_dock: settings.ui.command_dock,
                 density: settings.ui.density.as_str(),
+                folder_tree: settings.ui.folder_tree.as_str(),
                 icon_size: settings.ui.icon_size.as_str(),
                 cursor_style: settings.ui.cursor_style.as_str(),
                 selection_style: settings.ui.selection_style.as_str(),
@@ -924,6 +948,7 @@ impl SettingsStore {
                 shell: settings.tools.shell.as_deref().unwrap_or_default(),
                 terminal: settings.tools.terminal.as_deref().unwrap_or_default(),
                 editor_rules: &settings.tools.editor_rules,
+                editor_line_args: settings.tools.editor_line_args.as_deref(),
                 open_created_file_in_editor: settings.tools.open_created_file_in_editor,
             },
             viewer: RawViewerSettingsOut {
@@ -1021,6 +1046,7 @@ fn default_version() -> u64 {
 
 #[derive(Debug, Default, Deserialize)]
 struct RawUiSettings {
+    folder_tree: Option<toml::Value>,
     #[serde(default)]
     theme: Option<String>,
     #[serde(default)]
@@ -1078,6 +1104,7 @@ struct RawToolsSettings {
     editor: Option<String>,
     #[serde(default)]
     editor_rules: Vec<RawEditorRule>,
+    editor_line_args: Option<Vec<String>>,
     #[serde(default)]
     open_created_file_in_editor: Option<bool>,
 }
@@ -1166,6 +1193,7 @@ struct RawNavigationSettingsOut<'a> {
 
 #[derive(Debug, Serialize)]
 struct RawUiSettingsOut<'a> {
+    folder_tree: &'a str,
     theme: &'a str,
     first_run_seen: bool,
     pane_split_percent: u8,
@@ -1193,6 +1221,8 @@ struct RawToolsSettingsOut<'a> {
     terminal: &'a str,
     editor: &'a str,
     open_created_file_in_editor: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    editor_line_args: Option<&'a [String]>,
     #[serde(skip_serializing_if = "slice_is_empty")]
     editor_rules: &'a [EditorRule],
 }
@@ -1339,6 +1369,17 @@ fn parse_settings_toml(path: &Path, source: &str) -> Result<Settings, SettingsEr
         None => PANE_SPLIT_DEFAULT_PERCENT,
     };
 
+    let folder_tree = doc
+        .ui
+        .folder_tree
+        .as_ref()
+        .map(|value| match value.as_str() {
+            Some(raw) => parse_folder_tree_layout(raw),
+            None => parse_folder_tree_layout(&value.to_string()),
+        })
+        .transpose()?
+        .unwrap_or_default();
+
     let density = match doc.ui.density {
         Some(raw) => DensityChoice::parse(&raw)?,
         None => DensityChoice::default(),
@@ -1377,6 +1418,7 @@ fn parse_settings_toml(path: &Path, source: &str) -> Result<Settings, SettingsEr
             pane_split_percent,
             fn_bar_hidden: doc.ui.fn_bar_hidden.unwrap_or(false),
             command_dock: doc.ui.command_dock.unwrap_or(true),
+            folder_tree,
             density,
             icon_size,
             cursor_style,
@@ -1406,6 +1448,11 @@ fn parse_settings_toml(path: &Path, source: &str) -> Result<Settings, SettingsEr
                     })
                     .collect::<Vec<_>>(),
             )?,
+            editor_line_args: {
+                let args = doc.tools.editor_line_args;
+                validate_editor_line_args(args.as_deref())?;
+                args
+            },
             open_created_file_in_editor: doc.tools.open_created_file_in_editor.unwrap_or(false),
         },
         viewer: ViewerSettings {
@@ -1463,6 +1510,35 @@ pub(crate) fn validate_editor_setting(editor: &str) -> Result<(), SettingsError>
             value: editor.to_owned(),
             expected: err.to_string(),
         })
+}
+
+pub(crate) fn validate_editor_line_args(args: Option<&[String]>) -> Result<(), SettingsError> {
+    if args.is_some_and(|args| {
+        args.is_empty()
+            || args
+                .iter()
+                .any(|arg| arg.is_empty() || arg.chars().any(char::is_control))
+    }) {
+        return Err(SettingsError::InvalidChoice {
+            key: "tools.editor_line_args".into(),
+            value: "empty argument list, empty argument or control character".into(),
+            expected: "a nonempty array of nonempty arguments without control characters, or null to clear it".into(),
+        });
+    }
+    for arg in args.into_iter().flatten() {
+        helm_platform::editor::validate_line_arg(arg).map_err(invalid_editor_line_placeholder)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn invalid_editor_line_placeholder(
+    error: helm_platform::editor::InvalidLinePlaceholder,
+) -> SettingsError {
+    SettingsError::InvalidChoice {
+        key: "tools.editor_line_args".into(),
+        value: error.token,
+        expected: "only {path}, {line}, and {column} as placeholders".into(),
+    }
 }
 
 /// Normalize and validate per-extension editor rules for `[[tools.editor_rules]]`.
@@ -2157,6 +2233,7 @@ mod tests {
                 terminal: Some(r"C:\Program Files\Terminal\terminal.exe".to_owned()),
                 editor: "nvim".to_owned(),
                 editor_rules: Vec::new(),
+                editor_line_args: None,
                 open_created_file_in_editor: false,
             },
             ..Settings::default()
@@ -2642,6 +2719,7 @@ mod tests {
         let store = SettingsStore::at(dir.path().join("settings.toml"));
         let fixture = Settings {
             ui: UiSettings {
+                folder_tree: helm_api::FolderTreeLayout::Off,
                 theme: ThemeChoice::Light,
                 first_run_seen: true,
                 pane_split_percent: PANE_SPLIT_MAX_PERCENT,

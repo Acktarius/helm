@@ -91,6 +91,10 @@ pub enum CoreError {
     /// registers are metadata only, their handlers land in groups 5/6.
     #[error("command `{0}` is registered but has no handler attached")]
     CommandNotWired(String),
+    #[error("Open the folder in a pane before running this file command")]
+    FileCommandInFolderTree,
+    #[error("Close Find results before switching this pane to a folder tree")]
+    FolderTreeOverFindResults,
     /// Task 3.2: the arguments given to [`crate::Registry::dispatch`]
     /// failed to deserialize into the handler's registered argument type —
     /// the handler never ran.
@@ -1415,6 +1419,16 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Some("check the command id against Query::Commands"),
         ),
         CoreError::CommandNotWired(id) => (Kind::CommandNotWired, Some(id.clone()), None),
+        CoreError::FileCommandInFolderTree => (
+            Kind::InvalidArguments,
+            None,
+            Some("Open the folder in a pane"),
+        ),
+        CoreError::FolderTreeOverFindResults => (
+            Kind::InvalidArguments,
+            None,
+            Some("Close Find results"),
+        ),
         CoreError::InvalidArguments { id, .. } => (
             Kind::InvalidArguments,
             Some(id.clone()),

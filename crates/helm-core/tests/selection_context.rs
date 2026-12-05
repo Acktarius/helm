@@ -230,12 +230,11 @@ fn assert_stale_refusal(error: &ApiError) {
     );
 }
 
-fn assert_scope_matches_fixture(scope: &Value, workspace: &Workspace, target: &str) {
-    let selected = selected_names(workspace);
+fn assert_scope_matches_fixture(scope: &Value, expected: &BTreeSet<String>, target: &str) {
     assert_eq!(
         scope["count"].as_u64().expect("count is a number"),
-        selected.len() as u64,
-        "captured count must come from the fixture selection, not a brief"
+        expected.len() as u64,
+        "captured count must match the expected target set"
     );
     assert_eq!(
         scope["name"].as_str().expect("name is a string"),
@@ -262,7 +261,7 @@ fn marked_target_retains_the_batch() {
     let scope = prepare_at(&mut workspace, &registry, Some(target));
     assert_eq!(selected_names(&workspace), marked);
     assert_eq!(cursor_name(&workspace).as_deref(), Some(target));
-    assert_scope_matches_fixture(&scope, &workspace, target);
+    assert_scope_matches_fixture(&scope, &marked, target);
     assert_eq!(
         export_names(&mut workspace),
         marked,
@@ -270,13 +269,14 @@ fn marked_target_retains_the_batch() {
     );
 }
 
-/// Unmarked echo replaces every mark, including a filter-hidden charlie.
+/// Preparing unmarked echo preserves both the visible and filter-hidden mark.
 #[test]
-fn unmarked_target_replaces_hidden_marks() {
+fn unmarked_target_keeps_hidden_marks() {
     let registry = build_registry().expect("registry");
     let mut workspace = open_workspace(context_fixture());
     toggle_named(&mut workspace, &registry, "alpha.txt");
     toggle_named(&mut workspace, &registry, "charlie.log");
+    let marked = selected_names(&workspace);
     exec(
         &mut workspace,
         &registry,
@@ -290,7 +290,7 @@ fn unmarked_target_replaces_hidden_marks() {
     );
     assert!(
         !visible.contains(&"charlie.log".to_owned()),
-        "filter must hide charlie so the unmarked click has hidden marks to clear"
+        "filter must hide charlie to exercise hidden-mark preservation"
     );
     assert!(
         selected_names(&workspace).contains("alpha.txt"),
@@ -305,17 +305,19 @@ fn unmarked_target_replaces_hidden_marks() {
             .find(|row| row.name == target)
             .expect("echo is visible")
             .selected,
-        "echo must be unmarked so prepare replaces rather than retains"
+        "echo must be unmarked to get a single-row scope"
     );
     let scope = prepare_at(&mut workspace, &registry, Some(target));
     let only_echo = names([target]);
-    assert_eq!(selected_names(&workspace), only_echo);
+    assert_eq!(selected_names(&workspace), names(["alpha.txt"]));
     assert_eq!(cursor_name(&workspace).as_deref(), Some(target));
-    assert_scope_matches_fixture(&scope, &workspace, target);
-    assert_eq!(
-        export_names(&mut workspace),
-        only_echo,
-        "Copy must act on echo alone after an unmarked prepare"
+    assert_scope_matches_fixture(&scope, &only_echo, target);
+    assert_eq!(export_names(&mut workspace), only_echo);
+    exec(
+        &mut workspace,
+        &registry,
+        "select.context_release",
+        json!({ "token": scope["token"].as_u64().expect("token") }),
     );
 
     exec(
@@ -326,9 +328,10 @@ fn unmarked_target_replaces_hidden_marks() {
     );
     assert_eq!(
         selected_names(&workspace),
-        only_echo,
-        "clearing the filter must not revive the hidden marks the unmarked prepare replaced"
+        marked,
+        "the hidden mark becomes visible when the filter is cleared"
     );
+    assert_eq!(export_names(&mut workspace), marked);
 }
 
 /// A later select.all is a new set: validate refuses and leaves it alone.
@@ -437,20 +440,20 @@ fn stale_prepare_identity_mutates_nothing() {
     assert_eq!(cursor_name(&workspace), cursor_before);
 }
 
-/// Keyboard invocation (no index) uses the current row with the same rule.
+/// Keyboard invocation (no index) uses the marks with the cursor on any row.
 #[test]
-fn keyboard_prepare_applies_the_same_unmarked_rule() {
+fn keyboard_prepare_uses_marks_from_an_unmarked_cursor_row() {
     let registry = build_registry().expect("registry");
     let mut workspace = open_workspace(context_fixture());
     toggle_named(&mut workspace, &registry, "alpha.txt");
     toggle_named(&mut workspace, &registry, "charlie.log");
+    let marked = selected_names(&workspace);
     cursor_to_named(&mut workspace, &registry, "echo.txt");
     let scope = prepare_at(&mut workspace, &registry, None);
-    let only_echo = names(["echo.txt"]);
-    assert_eq!(selected_names(&workspace), only_echo);
+    assert_eq!(selected_names(&workspace), marked);
     assert_eq!(cursor_name(&workspace).as_deref(), Some("echo.txt"));
-    assert_scope_matches_fixture(&scope, &workspace, "echo.txt");
-    assert_eq!(export_names(&mut workspace), only_echo);
+    assert_scope_matches_fixture(&scope, &marked, "echo.txt");
+    assert_eq!(export_names(&mut workspace), marked);
 }
 
 /// A conventional parent basename is never marked; scope is navigation-only.
@@ -470,17 +473,16 @@ fn synthetic_parent_row_is_never_marked() {
         "fixture must include a parent-named row"
     );
     toggle_named(&mut workspace, &registry, "alpha.txt");
+    let marked = selected_names(&workspace);
     let scope = prepare_at(&mut workspace, &registry, Some(parent));
+    assert_eq!(selected_names(&workspace), marked);
     assert!(
         !selected_names(&workspace).contains(parent),
         "synthetic parent rows must never become marked"
     );
     assert_eq!(cursor_name(&workspace).as_deref(), Some(parent));
     assert_eq!(scope["name"].as_str(), Some(parent));
-    assert_eq!(
-        scope["count"].as_u64().expect("count"),
-        selected_names(&workspace).len() as u64
-    );
+    assert_eq!(scope["count"].as_u64().expect("count"), 0);
     assert_eq!(
         scope["parent_only"].as_bool(),
         Some(true),
@@ -563,11 +565,9 @@ fn unchanged_scope_validates_and_commands_are_discoverable() {
     }
 }
 
-/// UX-15c (2026-11-20 desktop audit): right-click an unmarked row, then Esc.
-/// The menu's row was marked to scope its actions; release puts the earlier
-/// marks back so the selection count is unchanged, cursor on the row.
+/// Right-click an unmarked row, then dismiss. The marks survive both commands.
 #[test]
-fn release_restores_the_marks_an_unmarked_prepare_replaced() {
+fn release_ends_the_scope_and_preserves_marks_and_cursor() {
     let registry = build_registry().expect("registry");
     let mut workspace = open_workspace(context_fixture());
     toggle_named(&mut workspace, &registry, "alpha.txt");
@@ -575,8 +575,10 @@ fn release_restores_the_marks_an_unmarked_prepare_replaced() {
     let before = selected_names(&workspace);
 
     let scope = prepare_at(&mut workspace, &registry, Some("echo.txt"));
-    assert_eq!(selected_names(&workspace), names(["echo.txt"]));
+    assert_eq!(selected_names(&workspace), before);
     let token = scope["token"].as_u64().expect("token");
+    let cursor = cursor_name(&workspace);
+    assert_eq!(cursor.as_deref(), Some("echo.txt"));
     let result = exec(
         &mut workspace,
         &registry,
@@ -585,13 +587,20 @@ fn release_restores_the_marks_an_unmarked_prepare_replaced() {
     );
     assert!(result.is_none());
     assert_eq!(selected_names(&workspace), before);
-    assert_eq!(cursor_name(&workspace).as_deref(), Some("echo.txt"));
+    assert_eq!(cursor_name(&workspace), cursor);
+    assert_stale_refusal(&exec_err(
+        &mut workspace,
+        &registry,
+        "select.context_validate",
+        json!({ "token": token }),
+    ));
 
     // With nothing marked before, release leaves nothing marked.
     exec(&mut workspace, &registry, "select.clear", Value::Null);
     assert!(selected_names(&workspace).is_empty());
     let scope = prepare_at(&mut workspace, &registry, Some("bravo.txt"));
-    assert_eq!(selected_names(&workspace), names(["bravo.txt"]));
+    assert!(selected_names(&workspace).is_empty());
+    assert_eq!(cursor_name(&workspace).as_deref(), Some("bravo.txt"));
     exec(
         &mut workspace,
         &registry,
@@ -632,21 +641,33 @@ fn stale_or_retained_release_changes_nothing() {
     assert_eq!(selected_names(&workspace), marked);
 }
 
-/// A second prepare before any release (the duplicate open a right-click's
-/// press and native `contextmenu` event make, or a right-click on another
-/// row) still restores the user's own marks, not the first menu's row.
+/// Repeated prepares leave the marks in place and replace the scope token.
 #[test]
-fn release_after_a_repeated_prepare_restores_the_original_marks() {
+fn release_after_repeated_prepares_leaves_the_original_marks() {
     let registry = build_registry().expect("registry");
     let mut workspace = open_workspace(context_fixture());
     toggle_named(&mut workspace, &registry, "alpha.txt");
     toggle_named(&mut workspace, &registry, "charlie.log");
     let before = selected_names(&workspace);
 
-    prepare_at(&mut workspace, &registry, Some("echo.txt"));
+    let first = prepare_at(&mut workspace, &registry, Some("echo.txt"));
+    assert_eq!(selected_names(&workspace), before);
     prepare_at(&mut workspace, &registry, Some("echo.txt"));
     let scope = prepare_at(&mut workspace, &registry, Some("bravo.txt"));
-    assert_eq!(selected_names(&workspace), names(["bravo.txt"]));
+    assert_eq!(selected_names(&workspace), before);
+    exec(
+        &mut workspace,
+        &registry,
+        "select.context_release",
+        json!({ "token": first["token"].as_u64().expect("token") }),
+    );
+    exec(
+        &mut workspace,
+        &registry,
+        "select.context_validate",
+        json!({ "token": scope["token"].as_u64().expect("token") }),
+    );
+    assert_eq!(cursor_name(&workspace).as_deref(), Some("bravo.txt"));
     exec(
         &mut workspace,
         &registry,

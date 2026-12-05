@@ -22,6 +22,7 @@
 //! part of the key name, not a modifier separator — see [`parse_key`]).
 //! The comma key is spelled `Comma` (`Ctrl+Comma` opens Settings): a literal
 //! `,` would be read as the sequence separator below.
+//! Unmodified `Escape` (or `Esc`) can also be bound.
 //!
 //! A chord *sequence* (for multi-key prefix bindings, Task 4.3) is one or
 //! more chords separated by commas: `"Ctrl+K, Ctrl+S"`. Comma, not space,
@@ -59,6 +60,8 @@ pub enum Key {
     Tab,
     /// `Enter`.
     Enter,
+    /// `Escape`.
+    Escape,
     /// `Backspace`.
     Backspace,
     /// `Insert`.
@@ -116,6 +119,7 @@ impl fmt::Display for Key {
             Key::Function(n) => write!(f, "F{n}"),
             Key::Tab => write!(f, "Tab"),
             Key::Enter => write!(f, "Enter"),
+            Key::Escape => write!(f, "Escape"),
             Key::Backspace => write!(f, "Backspace"),
             Key::Insert => write!(f, "Insert"),
             Key::Space => write!(f, "Space"),
@@ -180,6 +184,7 @@ fn parse_key(rest: &str) -> Option<Key> {
     let key = match lower.as_str() {
         "tab" => Key::Tab,
         "enter" => Key::Enter,
+        "escape" | "esc" => Key::Escape,
         "backspace" => Key::Backspace,
         "insert" => Key::Insert,
         "space" => Key::Space,
@@ -262,6 +267,12 @@ impl FromStr for Chord {
             chord: s.to_string(),
             reason: format!("unrecognized key name `{rest}`"),
         })?;
+        if key == Key::Escape && modifiers != Modifiers::default() {
+            return Err(CoreError::InvalidChord {
+                chord: s.to_string(),
+                reason: "Escape does not support modifiers".to_string(),
+            });
+        }
 
         Ok(Chord { modifiers, key })
     }

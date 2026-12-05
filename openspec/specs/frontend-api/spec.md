@@ -835,7 +835,8 @@ The API SHALL expose these contracts. Shared schema snapshots and the CLI, deskt
 
 - **Clearing marks:** a `select.clear` command that clears every mark in the addressed tab, including filter-hidden marks, without moving the cursor.
 - **Folder context:** `select.context_prepare` SHALL accept a folder request that returns a typed folder scope identifying pane, tab, listing source identity and directory path, without moving the cursor or changing marks. `select.context_validate` SHALL refuse that scope once its tab, directory or listing source changes. A mark change or a new listing generation from sorting or streaming SHALL NOT make it stale.
-- **Context release:** `select.context_release` with a prepare token SHALL restore the marks that prepare replaced when the menu closes without an action, provided the scope is still current (same tab, listing and selection revision); the cursor stays on the prepared row. A stale or unknown token SHALL change nothing.
+- **Row context:** `select.context_prepare` for a row SHALL NOT change marks. With a row index (pointer) on an unmarked row, the returned scope SHALL count one item and name that row, and while the scope is current the chosen set of every file command and capture SHALL be that row alone. Without an index (keyboard), or on a marked row, the scope SHALL count the marks (or the cursor row when nothing is marked).
+- **Context release:** `select.context_release` with a prepare token SHALL end that scope and its row target without changing marks or the cursor. A stale or unknown token SHALL change nothing.
 - **Folder Properties:** a query and a command SHALL route Properties for a captured folder scope to the folder itself, never to the chosen set.
 - **Transfer destinations:** `file.copy` and `file.move` SHALL accept an optional captured destination (pane, tab, directory path, optional listing source identity and optional row identity: index, generation and entry token). `FileDestination` SHALL carry the same optional source and row identity. Core SHALL resolve the destination before any job is queued:
   - a real child directory row targets that directory
@@ -857,6 +858,10 @@ The API SHALL expose these contracts. Shared schema snapshots and the CLI, deskt
 #### Scenario: Clearing marks keeps the cursor
 - **WHEN** `select.clear` runs in a tab with visible and filter-hidden marks
 - **THEN** no marks remain and the cursor identity is unchanged
+
+#### Scenario: Row scope targets the unmarked row until released
+- **WHEN** two rows are marked, `select.context_prepare` runs with the index of a third, unmarked row, and `file.copy_path` runs before and after `select.context_release`
+- **THEN** the marks are unchanged throughout, the scope counts one item, the first export holds only the third row and the second holds the two marked rows
 
 ### Requirement: Network catalogue and pane routes cross the API as bounded typed data
 The API SHALL expose catalogue windows, observation generations, typed route/history queries and route actions with explicit capabilities. Catalogue queries SHALL support 64 default/256 maximum rows and count-only reads and reject oversized windows. File-only queries SHALL reject non-file routes with typed errors; events SHALL remain invalidation-shaped. Existing File commands/queries SHALL retain their meanings; schema snapshots, generated bindings and all exhaustive desktop/CLI/TUI consumers SHALL update together with an explicit compatibility narrative for route union changes.
@@ -1630,3 +1635,18 @@ fail their existing gates.
 #### Scenario: Older criteria payload defaults to off
 - **WHEN** a criteria payload without `index` is deserialized
 - **THEN** the field resolves from the setting at submission and the recorded query reports the resolved mode
+
+### Requirement: Folder tree windows cross the API as bounded typed data
+`helm-api` SHALL expose `Query::FolderTree { view, offset, len }`, where `view` is `Shared`, `Side(left|right)` or `Tab(tab_id)`, returning a window of at most 256 visible rows. Each row SHALL carry an opaque node id, name, path, depth, kind (`folder`, `archive`, `link`), hidden flag, state (`not_loaded`, `loading` with phase, `expanded`, `collapsed`, `no_subfolders`, `truncated` with omitted count, `failed` with a typed error, `unavailable` with a typed reason), whether it is the followed folder, and whether it holds the tree cursor. The result SHALL also carry the total visible rows, generation, root label and route, followed pane or tab, cursor index, focused flag, pending load count, and a typed `no_folder_tree` state when the followed route is not a folder route. Tree commands SHALL accept a view and a node id or `path`. `Event::FolderTreeChanged { view, generation }` SHALL be invalidation-shaped. All additions SHALL be additive and guarded by the schema snapshot.
+
+#### Scenario: Tree window respects its bound
+- **WHEN** a consumer requests `FolderTree` with `len = 1000`
+- **THEN** the result holds at most 256 rows and reports the full visible total
+
+#### Scenario: Tree event carries no rows
+- **WHEN** a node finishes loading
+- **THEN** the bus emits `FolderTreeChanged` with the view and new generation and no row data, and the consumer re-queries its window
+
+#### Scenario: Snapshot covers the tree contract
+- **WHEN** `helm-api` schema snapshot tests run
+- **THEN** the `FolderTree` query, result, row, view, node state and event shapes match the committed snapshot

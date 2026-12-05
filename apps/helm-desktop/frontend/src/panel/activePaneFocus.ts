@@ -35,6 +35,15 @@ export interface ActivePaneFocusDeps {
 
 const EDITABLE_OR_CONTROL = "input, textarea, select, button, a, [contenteditable]";
 
+/** A pane in tree mode has no visible file scroller to restore. */
+export function focusInPaneTree(root: ParentNode, side: PaneSide): boolean {
+  const panel = root.querySelector(`[data-testid="${paneTestId(side)}"] .panel--folder-tree`);
+  if (!panel) return false;
+  const tree = panel.querySelector<HTMLElement>('.folder-tree--in-pane [role="tree"]');
+  (tree?.querySelector<HTMLElement>('[aria-selected="true"]') ?? tree)?.focus({ preventScroll: true });
+  return true;
+}
+
 /**
  * Whether focus must be moved to `side`'s list right now.
  *
@@ -51,7 +60,7 @@ export function activePaneNeedsFocus(
   if (!sideChanged) return false;
   const other: PaneSide = side === "left" ? "right" : "left";
   return active.closest(`[data-testid="${paneTestId(other)}"]`) != null
-    && active.closest(EDITABLE_OR_CONTROL) == null;
+    && (active.closest(".folder-tree--in-pane") != null || active.closest(EDITABLE_OR_CONTROL) == null);
 }
 
 /** Install the invariant in the calling Solid owner (the shell). */

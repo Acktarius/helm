@@ -992,6 +992,76 @@ density; icons are clamped inside the row, so Large does not make Compact rows
 taller. The same setting is available through
 `helm-cli settings set ui.icon_size large`.
 
+### Folder tree
+
+Use the folder tree to browse several branches of a drive, share or connection
+while keeping your place in the file panes.
+
+| Key | What it does |
+|---|---|
+| **Ctrl+Shift+F8** | Cycles the saved panel layout from **Off** (default) to **One tree for both panes**, then **A tree beside each pane**, then **Off**. A shared tree follows the active pane. A per-pane tree follows its own pane. |
+| **Ctrl+F8** | Shows a tree in place of the active tab's file list. Press again to return to the same folder, cursor and selection. Helm keeps Find results or Branch View open if either is already on that tab. |
+| **Alt+F10** | Focuses the tree for the active pane. With the panel layout off, this opens a temporary tree unless the tab already shows its own tree. The temporary tree closes when you open a folder from it or return focus to a pane. |
+
+On desktop, **Settings → Appearance → Folder tree** also changes the saved
+layout. Only the panel layout is saved across restarts. In the terminal, Helm
+draws panel trees when each file pane can keep at least 40 columns. At narrower
+widths, use **Ctrl+F8**, or use **Alt+F10** to show the focused tree in place of
+the active list until focus returns. Use the **Commands** palette if your
+terminal intercepts a chord.
+
+| Key in tree focus | What it does |
+|---|---|
+| **Up / Down**, **Home / End**, **PgUp / PgDn** | Move the tree cursor. Use Enter to open the highlighted folder. |
+| **Right / Left** | Right expands a folder or moves to its first visible child. Left collapses a branch or moves to its parent. Collapse a loading branch to cancel its read. |
+| **Enter / Shift+Enter** | In a tree panel or temporary tree, Enter opens in the followed pane and Shift+Enter opens in the other pane. In an in-pane tree, Enter opens in the other pane and Shift+Enter opens in this tab and restores its file list. |
+| **Ctrl+R** | Reloads the highlighted folder's subfolders. |
+| **Esc / Tab** | Returns to the file list from a tree panel. An active in-pane tree keeps keyboard focus, so Esc or Tab switches to the other pane. |
+
+On desktop, click a chevron to expand or collapse a branch, or click a folder
+name to open it. Helm refuses file operations while the tree has focus. Open
+the folder in a file pane to copy, rename or delete it.
+
+The tree starts at the root of a Network or Remote Location that covers the
+current folder, or at the root of the enclosing mount. On Windows, a local
+tree starts at the drive. The Network browser lists connections. Open a shared
+folder there to see its tree.
+
+To reveal the pane's current folder, Helm reads the root and any strict
+ancestors it has yet to load. The current folder starts collapsed and reading
+its subfolders waits for expansion, except when the current folder is the root
+itself. Expanding or reloading a node reads one level of that folder, scanning
+its entries to find subfolders. With every tree closed, Helm does no tree work.
+
+The tree has no OS watchers of its own. It updates from pane listings and
+Helm's completed file jobs. A change made outside Helm can leave a branch stale
+when no pane lists that folder. Select the affected folder in the tree and
+press **Ctrl+R** to refresh it.
+
+The tree keeps up to **10,000 subfolders per folder**. If you see **N more
+subfolders**, use **Open in pane** on desktop or **Enter** in the terminal to
+browse the full listing. Helm keeps up to
+**100,000 tree nodes per workspace** and may discard collapsed branches to stay
+within that limit. It reloads them when you expand them again. A frontend reads
+up to **256 visible rows** per request.
+
+- **Windows:** junctions and directory symlinks appear when the provider
+  reports them as directory links.
+- **SFTP:** links appear when the server's listing identifies their targets as
+  folders. If a connection drops, reconnect through the pane before reloading
+  the tree.
+- **Archives:** enter an archive in a pane first. The tree shows the opened
+  archive on the path to the current folder, including nested archives.
+- **OS-mounted shares:** tree reads use the same slow and stalled thresholds
+  as file panes for shares marked as Network Locations.
+
+In the terminal, **Commands** shows the tree marker legend. A leading `>`
+marks the cursor and `*` marks the followed folder. `+` and `-` mark collapsed
+and expanded branches, `?` means unread, and `.` means no subfolders. `~` means
+streaming, `:` means slow, and `#` means stalled (press **Left** to cancel).
+`!` means failed, `x` means unavailable, and `%count` gives the number of
+omitted subfolders.
+
 ## Command Dock
 
 The Command Dock shows the active pane’s folder below the desktop activity row.
@@ -1667,6 +1737,35 @@ to cancel active comparison work.
     folders** adds `.git`, `node_modules` and `target`. Skipped folders are not
     entered at all. Nothing is excluded unless you ask, and exclusions never
     count as a gap in coverage.
+  - *Git ignore rules* — turn on **Skip Git-ignored entries** to skip ignored
+    files and whole ignored folders. The option starts off and requires Git
+    installed and `[vcs] git = true` in Helm's settings. Files already tracked
+    by Git stay searchable. Coverage counts each skipped file or folder once,
+    without counting a skipped folder's contents. Find still searches roots
+    outside local Git worktrees and shows a notice where the rules did not apply.
+
+  Content hits show the first match as `line:column`, starting at 1. In the Find
+  dialog, **View** opens the internal viewer at that source line. After **Show
+  in pane**, press **F3** on the highlighted hit for the same jump. Markdown and
+  CSV hits open as raw text so the line numbers match the source.
+
+  **Edit** or **F4** opens the highlighted hit in your external editor. To jump
+  to the match, choose the editor executable in **Settings → Tools** and set
+  `tools.editor_line_args` via `helm-cli settings` (see
+  [External editor in `running-helm.md`](running-helm.md#external-editor-phase-6-slice-6d--clicore)
+  to preview with `--dry-run`, save, or clear with `null`), or alternatively set
+  `editor_line_args` under `[tools]` in `settings.toml`. Use one of these forms
+  for the editor you chose.
+
+  | Editor | `tools.editor_line_args` value |
+  | --- | --- |
+  | VS Code (`code`) | `["--goto", "{path}:{line}:{column}"]` |
+  | Notepad++ (`notepad++`) | `["-n{line}", "-c{column}", "{path}"]` |
+  | Vim or Neovim (`vim` or `nvim`) | `["+{line}", "{path}"]` |
+
+  Each array item is one argument. Helm fills in the file path, line and column
+  when it launches the editor. Leave the setting unset (or clear it to `null`)
+  to open the file normally.
 
   **Alias roots.** Search folders accept `@proj/src` and show the resolved folder
   before Start, on desktop and terminal. A remote alias requires its saved

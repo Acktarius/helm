@@ -4,9 +4,11 @@
 use helm_vfs::VPath;
 
 use crate::error::{CoreError, Result};
+use crate::find::FindHit;
 use crate::viewer::{
-    DocumentPreview, HexWindow, ImageInfo, MarkdownPreview, NavigationState, SearchCriteria,
-    TableWindow, TextSnapshot, TextWindow, ViewerMode, ViewerOpenOptions, ViewerSession,
+    DocumentPreview, HexWindow, ImageInfo, MarkdownPreview, NavigationState, ResolvedMode,
+    SearchCriteria, TableWindow, TextSnapshot, TextWindow, ViewerMode, ViewerOpenOptions,
+    ViewerSession,
 };
 
 use super::Workspace;
@@ -59,38 +61,87 @@ impl Workspace {
     /// `path` omitted → active pane cursor file ([`Self::cursor_path`]).
     /// Directories are refused by [`ViewerSession::open`].
     ///
-    /// `mode` is what the command supplied, if anything — internal-viewer
-    /// spec: "When `view.open` is dispatched without an explicit mode, the
-    /// viewer SHALL open in the configured default mode. An explicit mode on
-    /// the command SHALL always win over the configuration." `None` reads
-    /// `[viewer] default_mode` from the workspace's ATTACHED settings store
-    /// ([`Self::configured_default_viewer_mode`]); `Some(_)` — even
-    /// `Some(ViewerMode::Auto)` — always wins outright and never consults
-    /// the store, so an explicit `auto` overrides a configured `hex`/`text`
-    /// default exactly as any other explicit mode would.
-    pub fn open_view(&mut self, path: Option<VPath>, mode: Option<ViewerMode>) -> Result<()> {
+    /// An omitted `mode` uses text mode for a line target, and otherwise
+    /// uses the attached settings store's configured default. A caller
+    /// cannot ask to jump to an explicit line in hex mode.
+    pub fn open_view(
+        &mut self,
+        path: Option<VPath>,
+        mode: Option<ViewerMode>,
+        line: Option<u64>,
+    ) -> Result<()> {
+        self.open_view_at(path, mode, line, None)
+    }
+
+    pub(super) fn open_view_at(
+        &mut self,
+        path: Option<VPath>,
+        mode: Option<ViewerMode>,
+        line: Option<u64>,
+        find_hit: Option<FindHit>,
+    ) -> Result<()> {
         self.active_tab().file()?;
-        let path = match path {
-            Some(p) => p,
-            None => self.cursor_path()?,
-        };
-        if self.active_tab_in_find_mode() {
-            self.ensure_archive_chain_mounted(&path)?;
+        let explicit_line = line.is_some();
+        if explicit_line && mode == Some(ViewerMode::Hex) {
+            return Err(CoreError::InvalidArguments {
+                id: "view.open".into(),
+                message: "line requires text mode and cannot be used with hex mode".into(),
+            });
         }
+        let from_find_dialog = find_hit.is_some();
+        let (path, line) = match (find_hit, path) {
+            (Some(hit), _) => (hit.path, line.or(hit.match_line)),
+            (None, Some(path)) => (path, line),
+            (None, None) => {
+                let line = line.or_else(|| {
+                    self.active_find_cursor_hit()
+                        .flatten()
+                        .and_then(|hit| hit.match_line)
+                });
+                (self.cursor_path()?, line)
+            }
+        };
+        let mounted = if from_find_dialog || line.is_some() || self.active_tab_in_find_mode() {
+            self.ensure_archive_chain_mounted(&path)?
+        } else {
+            Vec::new()
+        };
         let mode = match mode {
             Some(mode) => mode,
+            None if line.is_some() => ViewerMode::Text,
             None => self.configured_default_viewer_mode(),
         };
-        let session = ViewerSession::open(
-            self.vfs_provider(),
-            path,
-            ViewerOpenOptions {
-                mode,
-                ..ViewerOpenOptions::default()
-            },
-        )?;
+        let opened = (|| {
+            let mut session = ViewerSession::open(
+                self.vfs_provider(),
+                path,
+                ViewerOpenOptions {
+                    mode,
+                    ..ViewerOpenOptions::default()
+                },
+            )?;
+            let mut offset = 0;
+            if let Some(line) =
+                line.filter(|_| explicit_line || session.mode() == ResolvedMode::Text)
+            {
+                match session.goto_line(line) {
+                    Ok(navigation) => offset = navigation.target_line,
+                    // A stale Find hit opens at the start of the current file.
+                    Err(CoreError::ViewerLineOutOfRange { .. }) if !explicit_line => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            Ok((session, offset))
+        })();
+        let (session, offset) = match opened {
+            Ok(pair) => pair,
+            Err(error) => {
+                self.rollback_archive_mounts(&mounted);
+                return Err(error);
+            }
+        };
         self.viewer_session = Some(session);
-        self.viewer_offset = 0;
+        self.viewer_offset = offset;
         Ok(())
     }
 

@@ -124,6 +124,8 @@ use crate::error::{CoreError, Result};
 /// [`crate::find::FindQuery::roots`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FindCriteria {
+    /// Skip entries ignored by Git in local worktrees.
+    pub skip_git_ignored: bool,
     /// Search method override supplied with the criteria.
     pub index: Option<helm_api::FindIndexMode>,
     /// Where to search.
@@ -344,6 +346,7 @@ impl FindStartArgs {
         };
 
         Ok(FindCriteria {
+            skip_git_ignored: self.skip_git_ignored,
             index: self.index,
             scope,
             roots,
@@ -560,6 +563,7 @@ impl FindCriteria {
     pub fn draft(&self) -> helm_api::FindCriteriaDraft {
         let has_content = self.content.is_some();
         helm_api::FindCriteriaDraft {
+            skip_git_ignored: self.skip_git_ignored,
             index: self.index,
             scope: self.scope,
             roots: if self.scope == FindScope::Custom {
@@ -605,6 +609,7 @@ impl FindCriteria {
             .map(|(path, _)| path.display())
             .unwrap_or_default();
         FindQueryInfo {
+            skip_git_ignored: self.skip_git_ignored,
             index: helm_api::FindIndexMode::Off,
             root: FindQueryText::bounded(&first),
             name: FindQueryText::bounded(&self.name),

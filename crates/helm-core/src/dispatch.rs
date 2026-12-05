@@ -236,6 +236,18 @@ fn handle_command_api(
     keymap: Option<&Keymap>,
     cmd: Command,
 ) -> std::result::Result<Option<QueryResult>, ApiError> {
+    if workspace.focused_folder_tree().is_some()
+        && match &cmd {
+            Command::Execute { id, .. } => {
+                (id.starts_with("file.") && id != "file.clipboard_offer_lost")
+                    || matches!(id.as_str(), "view.open" | "compare.files" | "sync.apply")
+            }
+            Command::PrepareFileTool { .. } | Command::ImportFiles { .. } => true,
+            _ => false,
+        }
+    {
+        return Err(CoreError::FileCommandInFolderTree.into());
+    }
     if let Some(prepared) = workspace
         .prepare_favorite_health_settings(&cmd)
         .map_err(ApiError::from)?
@@ -856,6 +868,10 @@ fn handle_command_core(
             }))
         }
 
+        Command::SetFolderTreeLayout { layout } => {
+            workspace.set_folder_tree_setting(layout)?;
+            Ok(None)
+        }
         Command::AppFocused => {
             workspace.app_focused();
             Ok(None)
@@ -1154,6 +1170,10 @@ fn handle_query_core(
         workspace.poll_cmdline_refresh();
     }
     match q {
+        Query::FolderTree { view, offset, len } => workspace
+            .ok_or(CoreError::NoWorkspace)?
+            .folder_tree_window(view, offset, len)
+            .map(QueryResult::FolderTree),
         Query::CmdlineDockState { pane, line } => workspace
             .ok_or(CoreError::NoWorkspace)?
             .cmdline_dock_state(pane, line.as_deref())
@@ -1706,9 +1726,13 @@ fn handle_query_core(
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
             Ok(QueryResult::TabHistory(tab_history_snapshot(workspace)))
         }
-        Query::ResolveChord { sequence } => Ok(QueryResult::ChordResolution(
-            resolve_chord_sequence(keymap, &sequence)?,
-        )),
+        Query::ResolveChord { sequence } => {
+            Ok(QueryResult::ChordResolution(resolve_chord_sequence(
+                keymap,
+                &sequence,
+                workspace.is_some_and(|ws| ws.focused_folder_tree().is_some()),
+            )?))
+        }
         Query::GitSettings => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
             Ok(workspace.git_settings())
@@ -2413,6 +2437,7 @@ fn to_api_settings_snapshot(settings: &crate::Settings) -> helm_api::SettingsSna
         },
         navigation: settings.navigation.snapshot(),
         ui: helm_api::UiSettingsSnapshot {
+            folder_tree: settings.ui.folder_tree,
             theme: to_api_theme(settings.ui.theme),
             first_run_seen: settings.ui.first_run_seen,
             pane_split_percent: settings.ui.pane_split_percent,
@@ -2442,6 +2467,7 @@ fn to_api_settings_snapshot(settings: &crate::Settings) -> helm_api::SettingsSna
                     editor: rule.editor.clone(),
                 })
                 .collect(),
+            editor_line_args: settings.tools.editor_line_args.clone(),
             open_created_file_in_editor: settings.tools.open_created_file_in_editor,
         },
         viewer: helm_api::ViewerSettingsSnapshot {
@@ -2621,14 +2647,22 @@ fn to_api_viewer_default_mode(mode: crate::ViewerDefaultMode) -> helm_api::Viewe
 /// [`CoreError::InvalidChord`] if `sequence` is empty, or if any chord
 /// string fails to parse ([`Chord::from_str`]) — the first invalid chord's
 /// error is returned; not necessarily every one is checked.
-fn resolve_chord_sequence(keymap: &Keymap, sequence: &[String]) -> Result<ApiChordResolution> {
+fn resolve_chord_sequence(
+    keymap: &Keymap,
+    sequence: &[String],
+    tree_focused: bool,
+) -> Result<ApiChordResolution> {
     if sequence.is_empty() {
         return Err(CoreError::InvalidChord {
             chord: String::new(),
             reason: "empty chord sequence".to_string(),
         });
     }
-    let mut resolver = keymap.resolver();
+    let mut resolver = if tree_focused {
+        keymap.tree_resolver()
+    } else {
+        keymap.resolver()
+    };
     let mut last = Resolution::Unbound;
     for chord_text in sequence {
         let chord: Chord = chord_text.parse()?;
@@ -4243,6 +4277,9 @@ pub fn to_api_event(tagged: TaggedEvent) -> Option<Event> {
         }),
         TaggedEvent::SpaceUsageChanged { generation } => {
             Some(Event::SpaceUsageChanged { generation })
+        }
+        TaggedEvent::FolderTreeChanged { view, generation } => {
+            Some(Event::FolderTreeChanged { view, generation })
         }
         TaggedEvent::GitMarkersChanged { tab, generation } => {
             Some(Event::GitMarkersChanged { tab, generation })
@@ -8197,6 +8234,7 @@ mod dispatch_tests {
         helm_api::SettingsSnapshot {
             favorites: helm_api::FavoritesSettingsSnapshot::default(),
             ui: helm_api::UiSettingsSnapshot {
+                folder_tree: helm_api::FolderTreeLayout::Off,
                 theme,
                 first_run_seen,
                 pane_split_percent: crate::settings::PANE_SPLIT_DEFAULT_PERCENT,
@@ -8218,6 +8256,7 @@ mod dispatch_tests {
                 shell: None,
                 terminal: None,
                 editor_rules: Vec::new(),
+                editor_line_args: None,
                 open_created_file_in_editor: false,
             },
             viewer: helm_api::ViewerSettingsSnapshot {

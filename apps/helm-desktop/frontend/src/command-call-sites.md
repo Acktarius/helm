@@ -15,6 +15,8 @@ collaborator. Queries remain in `api.ts`.
 | Viewer/find/quick view/multi-rename | overlay controllers/components and `main.tsx` | one-off |
 | Connections | `overlays/connections.ts`, `ConnectionsOverlay.tsx`, `main.tsx` | one-off |
 | Settings/keymap/appearance/theme/intro | settings helpers/components, `intro/IntroOverlay.tsx`, `main.tsx` | one-off |
+| Folder tree pointer and context menu | `panel/FolderTree.tsx` uses the shell's gateway for focus and view-addressed node actions | one-off |
+| Folder tree layout | `overlays/FolderTreeSettingRow.tsx` dispatches `SetFolderTreeLayout` through the Settings row's injected gateway | one-off |
 | Queue/jobs | `queue/store.ts`, `main.tsx` | one-off |
 | Shipped browser autoruns | `main.tsx` autorun paths | one-off |
 | Pane chrome sort/filter/breadcrumb/Escape | `panel/paneChromeController.ts` and later component wiring | addressed atomic |

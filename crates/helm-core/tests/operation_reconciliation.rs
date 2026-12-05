@@ -2975,7 +2975,7 @@ fn context_menu_preparation_does_not_replace_the_previous_copy_selection() {
         "select.context_prepare",
         serde_json::json!({"index": wire.index_of("bravo.txt")}),
     );
-    assert_eq!(wire.marked_now(), ["bravo.txt"]);
+    assert!(wire.marked_now().is_empty());
     wire.execute("select.restore_previous", serde_json::Value::Null);
     assert_eq!(wire.marked_after_poll(), ["bravo.txt", "delta.txt"]);
 }

@@ -28,6 +28,17 @@ pub(super) fn run(
     output: SettingsOutput,
 ) -> Result<(), CliError> {
     let text = match action {
+        Some(SettingsAction::Get { field }) => {
+            let settings = settings_store_from_flag(store)?
+                .load()
+                .map_err(|error| output.refusal(ApiError::from(CoreError::from(error))))?;
+            let value = output.field_value(&settings, &field)?;
+            if output.json {
+                format!("{}\n", json!({"field": field, "value": value}))
+            } else {
+                format!("{field}={}\n", value.as_str().unwrap_or(&value.to_string()))
+            }
+        }
         Some(SettingsAction::Set { field, value }) => set(
             &field,
             &value,
@@ -57,19 +68,17 @@ pub(super) fn set(
     output: SettingsOutput,
 ) -> Result<String, CliError> {
     let command = settings_update_command(field, value).map_err(|error| {
-        output.refusal(ApiError {
-            kind: ApiErrorKind::InvalidArguments,
-            target: Some(field.to_owned()),
-            reason: error.to_string(),
-            action: Some("Use a supported setting and its accepted values.".to_owned()),
+        output.refusal(match error {
+            CliError::Core(error) => error.into(),
+            other => invalid_field(field, other.to_string()),
         })
     })?;
     if output.dry_run {
         let (before, after) = settings_store_from_flag(store)?
             .preview_update(command)
             .map_err(|error| output.refusal(error.into()))?;
-        let before = field_value(&before, field)?;
-        let after = field_value(&after, field)?;
+        let before = output.field_value(&before, field)?;
+        let after = output.field_value(&after, field)?;
         if output.json {
             return Ok(format!(
                 "{}\n",
@@ -136,7 +145,7 @@ pub(super) fn set(
             .ok_or_else(|| CoreError::SettingsIo("settings store is not attached".to_owned()))?
             .load()
             .map_err(|error| output.refusal(ApiError::from(CoreError::from(error))))?;
-        let value = field_value(&settings, field)?;
+        let value = output.field_value(&settings, field)?;
         let mut result = json!({"field": field, "value": value, "dry_run": false});
         if let Some(transition) = transition {
             result["suggestions"] = json!(transition);
@@ -157,6 +166,23 @@ pub(super) fn set(
 }
 
 impl SettingsOutput {
+    fn field_value(&self, settings: &Settings, field: &str) -> Result<Value, CliError> {
+        let document = document(settings)?;
+        let value = field
+            .split_once('.')
+            .and_then(|(section, key)| document.get(section).and_then(|section| section.get(key)));
+        match value {
+            Some(value) => Ok(value.clone()),
+            None if matches!(field, "ui.column_widths" | "tools.shell" | "tools.terminal") => {
+                Ok(Value::Null)
+            }
+            None => Err(self.refusal(invalid_field(
+                field,
+                format!("Unknown settings field `{field}`"),
+            ))),
+        }
+    }
+
     fn refusal(&self, mut error: ApiError) -> CliError {
         if error.kind == ApiErrorKind::SettingsInvalidChoice
             && error.target.as_deref() == Some("find.use_system_index")
@@ -171,17 +197,15 @@ fn document(settings: &Settings) -> Result<Value, CliError> {
     let mut document = serde_json::to_value(settings.snapshot())
         .map_err(|error| CliError::Msg(error.to_string()))?;
     document["vcs"] = json!(settings.vcs);
+    document["tools"]["editor_line_args"] = json!(settings.tools.editor_line_args);
     Ok(document)
 }
 
-fn field_value(settings: &Settings, field: &str) -> Result<Value, CliError> {
-    let (section, key) = field
-        .split_once('.')
-        .ok_or_else(|| CliError::Msg(format!("unknown settings field `{field}`")))?;
-    let document = document(settings)?;
-    document
-        .get(section)
-        .and_then(|section| section.get(key))
-        .cloned()
-        .ok_or_else(|| CliError::Msg(format!("settings output is missing `{field}`")))
+fn invalid_field(field: &str, reason: String) -> ApiError {
+    ApiError {
+        kind: ApiErrorKind::InvalidArguments,
+        target: Some(field.to_owned()),
+        reason,
+        action: Some("Use a supported setting and its accepted values.".to_owned()),
+    }
 }

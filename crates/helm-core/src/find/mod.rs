@@ -17,6 +17,11 @@ mod exclusion_tests;
 #[cfg(test)]
 mod extension_group_tests;
 mod extension_groups;
+pub(crate) mod git_ignore;
+#[cfg(test)]
+mod git_ignore_tests;
+#[cfg(test)]
+mod line_position_tests;
 #[cfg(test)]
 mod matching_tests;
 #[cfg(test)]

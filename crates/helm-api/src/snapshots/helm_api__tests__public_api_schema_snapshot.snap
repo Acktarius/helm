@@ -21,6 +21,7 @@ expression: rendered
     "favorite_commands",
     "favorites_interchange",
     "find_alias_expectation",
+    "folder_tree_commands",
     "job_submission",
     "path",
     "project_places_contracts",
@@ -146,6 +147,9 @@ expression: rendered
           "$ref": "#/definitions/FindAliasExpectation"
         }
       ]
+    },
+    "folder_tree_commands": {
+      "$ref": "#/definitions/FolderTreeCommandContracts"
     },
     "job_submission": {
       "$ref": "#/definitions/JobSubmission"
@@ -4046,6 +4050,27 @@ expression: rendered
           "additionalProperties": false
         },
         {
+          "description": "Save the folder tree layout and apply it to the open workspace.",
+          "type": "object",
+          "required": [
+            "SetFolderTreeLayout"
+          ],
+          "properties": {
+            "SetFolderTreeLayout": {
+              "type": "object",
+              "required": [
+                "layout"
+              ],
+              "properties": {
+                "layout": {
+                  "$ref": "#/definitions/FolderTreeLayout"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "Refresh Git status for worktrees visible when the app regains focus.",
           "type": "string",
           "enum": [
@@ -4942,7 +4967,7 @@ expression: rendered
           ],
           "properties": {
             "UpdateSettings": {
-              "description": "Optional dock settings in the existing settings update command.",
+              "description": "Boxed fields of `UpdateSettings`, flattened into the command on the wire.",
               "type": "object",
               "properties": {
                 "column_widths": {
@@ -5010,6 +5035,16 @@ expression: rendered
                     "string",
                     "null"
                   ]
+                },
+                "editor_line_args": {
+                  "description": "Omit to keep the current template, send null to clear it.",
+                  "type": [
+                    "array",
+                    "null"
+                  ],
+                  "items": {
+                    "type": "string"
+                  }
                 },
                 "editor_rules": {
                   "description": "`[[tools.editor_rules]]` — ordered per-extension F4 editor overrides.",
@@ -6230,7 +6265,7 @@ expression: rendered
       ]
     },
     "ContextScope": {
-      "description": "Captured context-menu action scope returned by `select.context_prepare`.\n\nBounded: a count, the prepared row's name, and an opaque token later given to `select.context_validate`. Never a selected-entry list.",
+      "description": "Captured context-menu action scope returned by `select.context_prepare`.\n\nBounded: a count, the prepared row's name, and an opaque token later given to `select.context_validate`. Never a selected-entry list. Preparing a scope preserves the pane's marks.",
       "type": "object",
       "required": [
         "count",
@@ -6241,6 +6276,7 @@ expression: rendered
       ],
       "properties": {
         "count": {
+          "description": "Number of targets. An unmarked pointer row counts as one. A keyboard scope or a marked pointer row counts the marks, or one for the cursor row when nothing is marked. A parent-only scope counts as zero, and a background folder scope counts as one.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0.0
@@ -6257,6 +6293,7 @@ expression: rendered
           ]
         },
         "name": {
+          "description": "Name of the prepared row or background folder.",
           "type": "string"
         },
         "parent_only": {
@@ -6270,6 +6307,7 @@ expression: rendered
           "minimum": 0.0
         },
         "token": {
+          "description": "Opaque token for `select.context_validate` and `select.context_release`. Release ends the current scope and its row target while preserving marks and cursor. A stale or unknown token has no effect.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0.0
@@ -8311,6 +8349,33 @@ expression: rendered
     "Event": {
       "description": "Subscription events pushed from core to frontends.\n\nEvery variant is strictly invalidation-shaped: it carries only the address of queryable state and, where needed, a monotonic generation. Listing variants name a pane/tab; global state must not invent either. No event carries data a consumer could not recover by re-issuing its matching query, which is what keeps a missed event recoverable (ADR-0004) — see `helm_core::dispatch`'s event-recovery tests.",
       "oneOf": [
+        {
+          "description": "Re-query the view's bounded folder tree window.",
+          "type": "object",
+          "required": [
+            "FolderTreeChanged"
+          ],
+          "properties": {
+            "FolderTreeChanged": {
+              "type": "object",
+              "required": [
+                "generation",
+                "view"
+              ],
+              "properties": {
+                "generation": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "view": {
+                  "$ref": "#/definitions/FolderTreeView"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
         {
           "description": "Re-query the pane's project state; never carries project entries.",
           "type": "object",
@@ -11846,6 +11911,13 @@ expression: rendered
           "format": "uint64",
           "minimum": 0.0
         },
+        "skipped_git_ignored": {
+          "description": "Entries excluded by Git ignore rules, including pruned directories.",
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
         "skipped_invalid_encoding": {
           "description": "Content candidates that were read but are not valid UTF-8 (content search covers UTF-8 text; the whole file is validated as it is read): skipped unless a `contains`/`regex` match was found first — never a `not_contains` hit. Incomplete coverage.",
           "default": 0,
@@ -12059,6 +12131,10 @@ expression: rendered
           "format": "uint64",
           "minimum": 0.0
         },
+        "skip_git_ignored": {
+          "description": "Whether to skip entries ignored by Git in local worktrees.",
+          "type": "boolean"
+        },
         "target": {
           "description": "Entry kind.",
           "allOf": [
@@ -12073,6 +12149,36 @@ expression: rendered
     "FindCriteriaProblem": {
       "description": "What is wrong with one `find.start` criterion — the `problem` of [`ApiErrorKind::InvalidFindCriteria`], whose `field` names the argument (`name_mode`, `roots[2].path`, `modified.timezone`, …).",
       "oneOf": [
+        {
+          "description": "Git integration is disabled in Helm's settings.",
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "git_disabled"
+              ]
+            }
+          }
+        },
+        {
+          "description": "Helm cannot find an installed Git executable.",
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "git_not_installed"
+              ]
+            }
+          }
+        },
         {
           "description": "The value is malformed (bad date, empty pattern, path separator in a basename pattern, remote identity that does not match the path, …).",
           "type": "object",
@@ -12232,6 +12338,39 @@ expression: rendered
           "minimum": 0.0
         }
       }
+    },
+    "FindGitIgnoreCoverage": {
+      "description": "How the Git ignore criterion applied to a submitted Find root.",
+      "oneOf": [
+        {
+          "description": "Git ignore rules applied.",
+          "type": "string",
+          "enum": [
+            "applied"
+          ]
+        },
+        {
+          "description": "This local folder is outside a Git worktree.",
+          "type": "string",
+          "enum": [
+            "outside_worktree"
+          ]
+        },
+        {
+          "description": "This provider has no local worktree path.",
+          "type": "string",
+          "enum": [
+            "non_local"
+          ]
+        },
+        {
+          "description": "Git could not evaluate ignore rules for some or all of this root.",
+          "type": "string",
+          "enum": [
+            "unavailable"
+          ]
+        }
+      ]
     },
     "FindHidden": {
       "description": "Whether hidden entries take part in a find.",
@@ -13271,6 +13410,10 @@ expression: rendered
           "format": "uint64",
           "minimum": 0.0
         },
+        "skip_git_ignored": {
+          "description": "Whether Find skipped entries ignored by Git in local worktrees.",
+          "type": "boolean"
+        },
         "target": {
           "description": "Entry-kind restriction.",
           "allOf": [
@@ -13401,6 +13544,7 @@ expression: rendered
             "skipped_archives_encrypted": 0,
             "skipped_archives_truncated": 0,
             "skipped_binary": 0,
+            "skipped_git_ignored": 0,
             "skipped_invalid_encoding": 0,
             "skipped_listing_failures": 0,
             "skipped_over_limit": 0,
@@ -13516,6 +13660,23 @@ expression: rendered
         },
         "is_symlink": {
           "type": "boolean"
+        },
+        "match_column": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "match_line": {
+          "description": "One-based line and scalar column of the first positive content match.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
         },
         "mtime": {
           "default": null,
@@ -13818,6 +13979,17 @@ expression: rendered
             }
           ]
         },
+        "git_ignore": {
+          "description": "Whether the requested Git ignore criterion could be applied.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FindGitIgnoreCoverage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "source": {
           "description": "How this root was searched.",
           "default": {
@@ -13897,6 +14069,13 @@ expression: rendered
     "FindSkipReason": {
       "description": "Why an entry a find could not judge was skipped ([`FindSkippedEntry::reason`]). Every reason is incomplete coverage — intentional exclusions are never listed as skips.",
       "oneOf": [
+        {
+          "description": "Git ignore rules could not be checked for a directory.",
+          "type": "string",
+          "enum": [
+            "git_ignore_unavailable"
+          ]
+        },
         {
           "description": "Every other criterion kept it, but a date criterion cannot judge an entry without a modified time ([`FindCoverage::skipped_unknown_metadata`]).",
           "type": "string",
@@ -14143,6 +14322,7 @@ expression: rendered
             "skipped_archives_encrypted": 0,
             "skipped_archives_truncated": 0,
             "skipped_binary": 0,
+            "skipped_git_ignored": 0,
             "skipped_invalid_encoding": 0,
             "skipped_listing_failures": 0,
             "skipped_over_limit": 0,
@@ -16239,6 +16419,407 @@ expression: rendered
         }
       },
       "additionalProperties": false
+    },
+    "FolderTreeCommandContracts": {
+      "description": "Typed arguments dispatched through the corresponding `tree.*` command IDs.",
+      "type": "object",
+      "required": [
+        "cursor",
+        "node",
+        "open"
+      ],
+      "properties": {
+        "cursor": {
+          "$ref": "#/definitions/TreeCursorArgs"
+        },
+        "node": {
+          "$ref": "#/definitions/TreeNodeArgs"
+        },
+        "open": {
+          "$ref": "#/definitions/TreeOpenArgs"
+        }
+      }
+    },
+    "FolderTreeLayout": {
+      "description": "Placement of the persistent folder tree panels.",
+      "type": "string",
+      "enum": [
+        "off",
+        "shared",
+        "per_pane"
+      ]
+    },
+    "FolderTreeLoadingPhase": {
+      "type": "string",
+      "enum": [
+        "streaming",
+        "slow",
+        "stalled"
+      ]
+    },
+    "FolderTreeNodeKind": {
+      "type": "string",
+      "enum": [
+        "folder",
+        "archive",
+        "link"
+      ]
+    },
+    "FolderTreeNodeState": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "not_loaded"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "phase"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "loading"
+              ]
+            },
+            "phase": {
+              "$ref": "#/definitions/FolderTreeLoadingPhase"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "expanded"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "collapsed"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "no_subfolders"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "omitted"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "truncated"
+              ]
+            },
+            "omitted": {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0.0
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "error",
+            "kind"
+          ],
+          "properties": {
+            "error": {
+              "$ref": "#/definitions/ApiError"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "failed"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "reason"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "unavailable"
+              ]
+            },
+            "reason": {
+              "$ref": "#/definitions/FolderTreeUnavailableReason"
+            }
+          }
+        }
+      ]
+    },
+    "FolderTreeResult": {
+      "type": "object",
+      "required": [
+        "focused",
+        "followed_pane",
+        "followed_tab",
+        "generation",
+        "pending_loads",
+        "root_label",
+        "root_path",
+        "rows",
+        "status",
+        "total"
+      ],
+      "properties": {
+        "cursor_index": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "focused": {
+          "type": "boolean"
+        },
+        "followed_pane": {
+          "$ref": "#/definitions/PaneSide"
+        },
+        "followed_tab": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "generation": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "pending_loads": {
+          "description": "Queued and running node loads across the workspace's shared store.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "root_label": {
+          "type": "string"
+        },
+        "root_path": {
+          "description": "Virtual route to the tree's root folder.",
+          "type": "string"
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FolderTreeRow"
+          },
+          "maxItems": 256
+        },
+        "status": {
+          "$ref": "#/definitions/FolderTreeStatus"
+        },
+        "total": {
+          "description": "Total visible rows, including those outside the requested window.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        }
+      }
+    },
+    "FolderTreeRow": {
+      "type": "object",
+      "required": [
+        "depth",
+        "has_cursor",
+        "is_expanded",
+        "is_followed",
+        "is_hidden",
+        "kind",
+        "name",
+        "node_id",
+        "path",
+        "state"
+      ],
+      "properties": {
+        "depth": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "has_cursor": {
+          "type": "boolean"
+        },
+        "is_expanded": {
+          "type": "boolean"
+        },
+        "is_followed": {
+          "type": "boolean"
+        },
+        "is_hidden": {
+          "type": "boolean"
+        },
+        "kind": {
+          "$ref": "#/definitions/FolderTreeNodeKind"
+        },
+        "name": {
+          "type": "string"
+        },
+        "node_id": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/definitions/FolderTreeNodeState"
+        }
+      }
+    },
+    "FolderTreeStatus": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "folder",
+            "no_folder_tree"
+          ]
+        },
+        {
+          "type": "object",
+          "required": [
+            "unavailable"
+          ],
+          "properties": {
+            "unavailable": {
+              "type": "object",
+              "required": [
+                "cause"
+              ],
+              "properties": {
+                "cause": {
+                  "$ref": "#/definitions/UnavailableCause"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "FolderTreeUnavailableReason": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "mount_removed"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "error",
+            "kind"
+          ],
+          "properties": {
+            "error": {
+              "$ref": "#/definitions/ApiError"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "provider_unavailable"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "FolderTreeView": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "shared"
+          ]
+        },
+        {
+          "type": "object",
+          "required": [
+            "side"
+          ],
+          "properties": {
+            "side": {
+              "$ref": "#/definitions/PaneSide"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "tab"
+          ],
+          "properties": {
+            "tab": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
     },
     "FolderWorkStatus": {
       "type": "string",
@@ -22124,6 +22705,38 @@ expression: rendered
         {
           "type": "object",
           "required": [
+            "FolderTree"
+          ],
+          "properties": {
+            "FolderTree": {
+              "type": "object",
+              "required": [
+                "len",
+                "offset",
+                "view"
+              ],
+              "properties": {
+                "len": {
+                  "type": "integer",
+                  "format": "uint",
+                  "minimum": 0.0
+                },
+                "offset": {
+                  "type": "integer",
+                  "format": "uint",
+                  "minimum": 0.0
+                },
+                "view": {
+                  "$ref": "#/definitions/FolderTreeView"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
             "GitChanges"
           ],
           "properties": {
@@ -24221,7 +24834,7 @@ expression: rendered
           "additionalProperties": false
         },
         {
-          "description": "Re-derive the object-identity token for the row at `index` in `tab` under the claimed listing `generation`/`source_id`, and answer whether it is still the SAME OBJECT the caller's `entry_token` was minted for.\n\nThis is the read-only \"is this captured row still the same object\" question. A matching basename, a matching index, or even a matching `EntryId` is never enough on its own: a freed slot is recycled by the next insert and the object that lands in it can wear the same name at the same position. The token carries the provider's `object_identity` when one exists and the slot's insert stamp otherwise, so a replacement mints a different token and this answers `same_object: false`.\n\nA stale `generation`/`source_id` answers `false` rather than resolving a superseded slot.\n\nA `&self` read: it places no cursor, writes no selection and does not reset the keyboard-range session — unlike `select.context_prepare`, the mutating command this replaced on the refresh reconciliation path.\n\nRequires a live workspace; an unknown `tab` is [`ApiErrorKind::UnknownTab`].",
+          "description": "Re-derive the object-identity token for the row at `index` in `tab` under the claimed listing `generation`/`source_id`, and answer whether it is still the SAME OBJECT the caller's `entry_token` was minted for.\n\nThis is the read-only \"is this captured row still the same object\" question. A matching basename, a matching index, or even a matching `EntryId` is never enough on its own: a freed slot is recycled by the next insert and the object that lands in it can wear the same name at the same position. The token carries the provider's `object_identity` when one exists and the slot's insert stamp otherwise, so a replacement mints a different token and this answers `same_object: false`.\n\nA stale `generation`/`source_id` answers `false` rather than resolving a superseded slot.\n\nThis read leaves the cursor, marks, and keyboard-range session in place. Preparing a row context can move the cursor and reset the keyboard-range session while preserving the marks.\n\nRequires a live workspace; an unknown `tab` is [`ApiErrorKind::UnknownTab`].",
           "type": "object",
           "required": [
             "RenameTargetValidate"
@@ -24371,6 +24984,18 @@ expression: rendered
           "properties": {
             "ManagedSettingsChange": {
               "$ref": "#/definitions/ManagedConfigChange"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "FolderTree"
+          ],
+          "properties": {
+            "FolderTree": {
+              "$ref": "#/definitions/FolderTreeResult"
             }
           },
           "additionalProperties": false
@@ -27100,6 +27725,23 @@ expression: rendered
           "description": "Whether the entry itself is a symlink (not whether its target is a dir — a symlink-to-dir is `is_symlink: true`, `is_dir: false`).",
           "type": "boolean"
         },
+        "match_column": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "match_line": {
+          "description": "One-based line and scalar column for a positive Find content hit.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
         "mtime": {
           "description": "Unix epoch seconds; `None` when the provider has no mtime.",
           "type": [
@@ -28915,6 +29557,16 @@ expression: rendered
           "description": "External editor executable path/name plus optional fixed arguments; empty means automatic resolution through `VISUAL`, `EDITOR`, then the supported platform default.",
           "type": "string"
         },
+        "editor_line_args": {
+          "description": "Argument templates for opening a file at a known line.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
         "editor_rules": {
           "description": "Ordered per-extension overrides evaluated before the default `editor`.",
           "default": [],
@@ -29145,6 +29797,119 @@ expression: rendered
         }
       }
     },
+    "TreeCursorArgs": {
+      "type": "object",
+      "required": [
+        "move"
+      ],
+      "properties": {
+        "move": {
+          "$ref": "#/definitions/TreeCursorMove"
+        },
+        "rows": {
+          "description": "Number of visible rows to move for a page step.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "view": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "TreeCursorMove": {
+      "type": "string",
+      "enum": [
+        "up",
+        "down",
+        "home",
+        "end",
+        "page_up",
+        "page_down",
+        "parent"
+      ]
+    },
+    "TreeNodeArgs": {
+      "type": "object",
+      "properties": {
+        "node": {
+          "description": "Opaque id from a row in the addressed view.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "Absolute virtual path of a node in the addressed view.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "view": {
+          "description": "`shared`, `left`, `right` or `tab:ID`. Defaults to the focused view.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "TreeOpenArgs": {
+      "type": "object",
+      "properties": {
+        "node": {
+          "description": "Opaque id from a row in the addressed view.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "Absolute virtual path of a node in the addressed view.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "target": {
+          "default": "default",
+          "allOf": [
+            {
+              "$ref": "#/definitions/TreeOpenTarget"
+            }
+          ]
+        },
+        "view": {
+          "description": "`shared`, `left`, `right` or `tab:ID`. Defaults to the focused view.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "TreeOpenTarget": {
+      "type": "string",
+      "enum": [
+        "default",
+        "other"
+      ]
+    },
     "UiSettingsSnapshot": {
       "description": "The `[ui]` settings section, on the wire — part of [`SettingsSnapshot`].",
       "type": "object",
@@ -29195,6 +29960,15 @@ expression: rendered
           "description": "Hide the bottom function-key bar; default `false` (bar visible).\n\nDefaulting this additive field keeps older serialized snapshots valid input while every newly produced snapshot still carries the value.",
           "default": false,
           "type": "boolean"
+        },
+        "folder_tree": {
+          "description": "Which folder tree panels are shown beside the panes.",
+          "default": "off",
+          "allOf": [
+            {
+              "$ref": "#/definitions/FolderTreeLayout"
+            }
+          ]
         },
         "icon_size": {
           "description": "Row-icon size; default `medium`. Independent of [`Self::density`].\n\nDefaulting this additive field keeps older serialized snapshots valid input while every newly produced snapshot still carries the value.",

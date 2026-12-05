@@ -33,6 +33,10 @@ fn run_workspace_script(root: &Path, script: &str) -> Output {
         .arg(root)
         .arg("--session-store")
         .arg(&session_path)
+        .arg("--settings-store")
+        .arg(session_dir.path().join("settings.toml"))
+        .arg("--connections-store")
+        .arg(session_dir.path().join("connections.toml"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -304,10 +308,10 @@ fn marked_prepare_copy_lands_exactly_the_retained_batch() {
     );
 }
 
-/// Unmarked context-prepare + Copy: destination is the pointed file only;
-/// hidden marks must not appear.
+/// Unmarked context-prepare + Copy: only the pointed file lands, and both
+/// marks survive, including the filtered-out row.
 #[test]
-fn unmarked_prepare_copy_drops_hidden_marks() {
+fn unmarked_prepare_copy_keeps_hidden_marks() {
     let files: &[(&str, &[u8])] = &[
         ("alpha.txt", b"alpha-hidden-mark-src"),
         ("bravo.txt", b"bravo-visible-unmarked"),
@@ -321,20 +325,28 @@ fn unmarked_prepare_copy_drops_hidden_marks() {
     let charlie = full_order.iter().position(|n| *n == "charlie.log").unwrap() + 1;
     let echo = filtered.iter().position(|n| *n == "echo.txt").unwrap() + 1;
 
-    run_ok(
+    let stdout = run_ok(
         dir.path(),
         &format!(
             "{PANES_APART}\
              exec select.toggle_at {{\"index\":{alpha}}}\n\
              exec select.toggle_at {{\"index\":{charlie}}}\n\
              exec nav.quick_filter {{\"pattern\":\"*.txt\"}}\n\
-             exec cursor.to {{\"index\":{echo}}}\n\
-             exec select.context_prepare\n\
-             exec file.copy\n"
+             exec select.context_prepare {{\"index\":{echo}}}\n\
+             exec file.copy\n\
+             exec nav.quick_filter {{\"pattern\":\"\"}}\n\
+             query selection right\n"
         ),
     );
 
     let dest = dir.path().join("outbox");
+    assert_eq!(
+        parse_selection(&stdout),
+        BTreeSet::from([
+            full_order[alpha - 1].to_owned(),
+            full_order[charlie - 1].to_owned(),
+        ])
+    );
     assert_eq!(names(&dest), BTreeSet::from(["echo.txt".to_owned()]));
     assert_eq!(
         fs::read(dest.join("echo.txt")).expect("read echo.txt"),

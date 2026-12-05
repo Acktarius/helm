@@ -107,13 +107,7 @@ fn git(directory: &Path, args: &[&str], cancel: &AtomicBool) -> io::Result<Vec<u
     git_with_input(directory, args, cancel, None, None)
 }
 
-fn git_with_input(
-    directory: &Path,
-    args: &[&str],
-    cancel: &AtomicBool,
-    input: Option<Vec<u8>>,
-    allowed_exit: Option<i32>,
-) -> io::Result<Vec<u8>> {
+fn git_command(directory: &Path, args: &[&str]) -> io::Result<Command> {
     let executable = executable()
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Git is unavailable"))?;
     let mut command = Command::new(executable);
@@ -121,14 +115,7 @@ fn git_with_input(
         .current_dir(directory)
         .args(args)
         // Discovery classifies Git's non-repository diagnostic.
-        .env("LC_ALL", "C")
-        .stdin(if input.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .env("LC_ALL", "C");
     for name in [
         "GIT_DIR",
         "GIT_WORK_TREE",
@@ -146,6 +133,25 @@ fn git_with_input(
     ] {
         command.env_remove(name);
     }
+    Ok(command)
+}
+
+fn git_with_input(
+    directory: &Path,
+    args: &[&str],
+    cancel: &AtomicBool,
+    input: Option<Vec<u8>>,
+    allowed_exit: Option<i32>,
+) -> io::Result<Vec<u8>> {
+    let mut command = git_command(directory, args)?;
+    command
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     let deadline = Instant::now() + Duration::from_secs(30);
     let check = || {
         if cancel.load(Ordering::Acquire) {
@@ -384,9 +390,11 @@ mod tests {
 }
 
 mod ignore;
+mod ignore_query;
 mod markers;
 mod scans;
 pub use ignore::IgnoreCache;
+pub use ignore_query::IgnoreQuery;
 pub use markers::{EntryMarker, MarkerIndex};
 pub use scans::{Page, ScanState, Scans};
 mod cleanup;
@@ -395,6 +403,8 @@ pub mod svn;
 
 #[cfg(test)]
 mod git_test_repo;
+#[cfg(test)]
+mod ignore_query_tests;
 #[cfg(test)]
 mod ignore_tests;
 #[cfg(test)]

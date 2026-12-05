@@ -38,6 +38,8 @@ pub struct Keymap {
     /// The existing TOML grammar can bind a chord once in each scope.
     /// These entries never enter the workspace resolver or its audit.
     picker_bindings: HashMap<Vec<Chord>, Binding>,
+    tree_bindings: HashMap<Vec<Chord>, Binding>,
+    tree_prefixes: HashSet<Vec<Chord>>,
     /// Chord sequences this map explicitly masks: bound to nothing, on
     /// purpose (Task 2.4's unbind). Populated only from a document's
     /// `[[unbind]]` entries ([`super::loader::load`]); consulted by
@@ -80,6 +82,8 @@ impl Keymap {
             bindings,
             user_bindings,
             picker_bindings: HashMap::new(),
+            tree_bindings: HashMap::new(),
+            tree_prefixes: HashSet::new(),
             masked,
             prefixes,
         }
@@ -102,6 +106,18 @@ impl Keymap {
 
     pub(crate) fn picker_bindings(&self) -> impl Iterator<Item = (&[Chord], &Binding)> {
         self.picker_bindings
+            .iter()
+            .map(|(sequence, binding)| (sequence.as_slice(), binding))
+    }
+
+    pub(crate) fn with_tree_bindings(mut self, bindings: HashMap<Vec<Chord>, Binding>) -> Self {
+        self.tree_prefixes = derive_prefixes(&bindings);
+        self.tree_bindings = bindings;
+        self
+    }
+
+    pub(crate) fn tree_bindings(&self) -> impl Iterator<Item = (&[Chord], &Binding)> {
+        self.tree_bindings
             .iter()
             .map(|(sequence, binding)| (sequence.as_slice(), binding))
     }
@@ -133,9 +149,11 @@ impl Keymap {
     pub fn layered(base: &Keymap, variant: &Keymap) -> Keymap {
         let mut bindings = base.bindings.clone();
         let mut user_bindings = base.user_bindings.clone();
+        let mut tree_bindings = base.tree_bindings.clone();
         for chord in &variant.masked {
             bindings.remove(chord);
             user_bindings.remove(chord);
+            tree_bindings.remove(chord);
         }
         for (chord, binding) in &variant.bindings {
             bindings.insert(chord.clone(), binding.clone());
@@ -145,7 +163,9 @@ impl Keymap {
                 user_bindings.remove(chord);
             }
         }
-        let mut effective = Keymap::from_bindings(bindings, HashSet::new());
+        tree_bindings.extend(variant.tree_bindings.clone());
+        let mut effective =
+            Keymap::from_bindings(bindings, HashSet::new()).with_tree_bindings(tree_bindings);
         effective.user_bindings = user_bindings;
         effective
     }
@@ -155,6 +175,15 @@ impl Keymap {
         Resolver {
             keymap: self,
             pending: Vec::new(),
+            tree_focused: false,
+        }
+    }
+
+    /// Resolve folder tree bindings first, with pane bindings as a fallback.
+    pub fn tree_resolver(&self) -> Resolver<'_> {
+        Resolver {
+            tree_focused: true,
+            ..self.resolver()
         }
     }
 
@@ -215,6 +244,7 @@ pub enum Resolution {
 pub struct Resolver<'a> {
     keymap: &'a Keymap,
     pending: Vec<Chord>,
+    tree_focused: bool,
 }
 
 impl Resolver<'_> {
@@ -232,7 +262,17 @@ impl Resolver<'_> {
         let mut sequence = std::mem::take(&mut self.pending);
         sequence.push(chord);
 
-        if let Some(binding) = self.keymap.bindings.get(&sequence) {
+        let binding = if self.tree_focused {
+            let binding = self.keymap.tree_bindings.get(&sequence);
+            if binding.is_none() && self.keymap.tree_prefixes.contains(&sequence) {
+                self.pending = sequence;
+                return Resolution::Pending;
+            }
+            binding.or_else(|| self.keymap.bindings.get(&sequence))
+        } else {
+            self.keymap.bindings.get(&sequence)
+        };
+        if let Some(binding) = binding {
             Resolution::Command {
                 id: binding.command.clone(),
                 args: binding.args.clone(),

@@ -262,6 +262,8 @@ fn to_result_hit(id: usize, hit: &FindHit) -> FindResultHit {
         is_symlink: hit.is_symlink,
         is_hidden: hit.is_hidden,
         mtime: hit.mtime,
+        match_line: hit.match_line,
+        match_column: hit.match_column,
     }
 }
 
@@ -287,6 +289,8 @@ mod tests {
             is_symlink: false,
             is_hidden: false,
             mtime,
+            match_line: None,
+            match_column: None,
         }
     }
 

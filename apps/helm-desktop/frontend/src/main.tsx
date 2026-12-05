@@ -29,7 +29,7 @@ import type { DropTargetFeedback } from "./panel/dropTargetFeedback";
  */
 import { render } from "solid-js/web";
 import { createStore } from "solid-js/store";
-import { createEffect, createMemo, createResource, createSignal, ErrorBoundary, For, Match, onCleanup, onMount, Show, Switch } from "solid-js";
+import { createEffect, createMemo, createResource, createRoot, createSignal, ErrorBoundary, For, Match, onCleanup, onMount, Show, Switch, type JSX } from "solid-js";
 
 import { hydratePaneCapacity, query, queueStatus, refreshPaneCapacity, CoreError } from "./api";
 import { coreCommands, dispatch, execute } from "./coreCommandGateway";
@@ -68,6 +68,7 @@ import {
 } from "./context-menu/contextMenuAutorun";
 import { autorunRequested, enableInstrumentationForAutorun, runAcceptance } from "./acceptance";
 import {
+  onFolderTreeChanged,
   onJobUpdated,
   onListingInvalidated,
   onLocationsChanged,
@@ -221,6 +222,9 @@ import {
 import { dismissViewer, focusPaneRows, VIEW_WINDOW_LEN } from "./overlays/viewer";
 import { routeCatalogueKey } from "./panel/catalogueKeys";
 import { FilePanel, type RowActivateTarget } from "./panel/FilePanel";
+import { FolderTree, treeViewAddress, type SubscribeFolderTree } from "./panel/FolderTree";
+import { FolderTreeColumn } from "./panel/FolderTreeColumn";
+import type { FolderTreeLayout } from "./generated/api";
 import { CataloguePanel, type OpenTarget } from "./panel/CataloguePanel.tsx";
 import { UnavailablePanel } from "./panel/UnavailablePanel";
 import { RecoveryBanner } from "./panel/RecoveryBanner";
@@ -271,7 +275,7 @@ import {
   persistColumnWidths,
 } from "./panel/columnWidths";
 import { paneDriveMenuTestId, paneRowsTestId, paneTestId } from "./panel/paneTestIds";
-import { createActivePaneFocus } from "./panel/activePaneFocus";
+import { createActivePaneFocus, focusInPaneTree } from "./panel/activePaneFocus";
 import {
   completePaneSplit as completePaneSplitPersistence,
   createPaneSplitPersistence,
@@ -396,6 +400,7 @@ import type {
 } from "./generated/api";
 import "./styles/tokens.css";
 import "./styles/base.css";
+import "./styles/folderTree.css";
 
 /**
  * Warning-triangle icon shared by the two shell-level failure states
@@ -497,6 +502,12 @@ function tabLabel(path: string): string {
 function Pane(props: {
   pane: PaneSnapshot;
   active: boolean;
+  treeColumn?: JSX.Element;
+  subscribeTree: SubscribeFolderTree;
+  onTreeAction: (id: string) => void;
+  onTreeError: (message: string) => void;
+  onTreeMenuOpenChange: (open: boolean) => void;
+  onTreeClosedWithFocus: () => void;
   revisionOf: (tab: number) => number;
   gitDimIgnored: boolean;
   capacityRevision: number;
@@ -602,6 +613,7 @@ function Pane(props: {
   onDrop: (request: DropRequest) => void;
 }) {
   const activeTab = () => props.pane.tabs.find((tab) => tab.tab === props.pane.active_tab);
+  const [treeTab, setTreeTab] = createSignal<number>();
   const isDragTarget = () => props.dragFeedback?.pane === props.pane.side;
 
   const dragRequest = (event: DragEvent): DropRequest | null => {
@@ -647,6 +659,8 @@ function Pane(props: {
   };
 
   return (
+    <div class="pane-with-tree">
+    {props.treeColumn}
     <section
       class="pane"
       data-active={String(props.active)}
@@ -809,6 +823,17 @@ function Pane(props: {
             fallback={
               <FilePanel
                 tab={fileTab().tab}
+                treeMode={treeTab() === fileTab().tab}
+                folderTree={
+                  <For each={[fileTab().tab]}>
+                    {tab => (
+                      <FolderTree view={{ tab }} side={props.pane.side} gateway={coreCommands} canFocus={props.active}
+                        subscribe={props.subscribeTree} onPresence={present => setTreeTab(present ? tab : undefined)}
+                        onMenuOpenChange={props.onTreeMenuOpenChange} onTemporaryClosedWithFocus={props.onTreeClosedWithFocus}
+                        onAction={props.onTreeAction} onError={props.onTreeError} />
+                    )}
+                  </For>
+                }
                 total={fileTab().total}
                 banner={recoveryBannerFor(fileTab().tab)}
                 incoming={props.incomingFor(fileTab().path)}
@@ -861,10 +886,12 @@ function Pane(props: {
         )}
       </Show>
     </section>
+    </div>
   );
 }
 
 interface AppProps {
+  initialFolderTree: FolderTreeLayout;
   /** Whether the boot-time `Query::Settings` snapshot says the first-run
    *  intro has not been dismissed yet — decided before mount (`shouldShowIntro`)
    *  so the dialog either exists or doesn't from the very first frame. */
@@ -880,6 +907,22 @@ interface AppProps {
 
 function App(props: AppProps) {
   const [workspace, { refetch }] = createResource(loadWorkspace);
+  const [folderTreeLayout, setFolderTreeLayout] = createSignal(props.initialFolderTree);
+  const [treeWidths, setTreeWidths] = createStore<Partial<Record<"shared" | PaneSide, number>>>({});
+  const [openTreeMenus, setOpenTreeMenus] = createSignal(0);
+  const treeMenuOpenChange = (open: boolean) => setOpenTreeMenus(count => count + (open ? 1 : -1));
+  const treeSubscribers = new Map<string, () => void>();
+  const subscribeTree: SubscribeFolderTree = (view, refresh) => {
+    const address = treeViewAddress(view);
+    treeSubscribers.set(address, refresh);
+    return () => { if (treeSubscribers.get(address) === refresh) treeSubscribers.delete(address); };
+  };
+  onMount(() => {
+    const listener = onFolderTreeChanged(view => treeSubscribers.get(treeViewAddress(view))?.());
+    onCleanup(() => {
+      void listener.then(unlisten => unlisten(), () => undefined);
+    });
+  });
   const [gitSettings, { refetch: refetchGitSettings }] = createResource(async () => {
     const result = await query("GitSettings").catch(() => undefined);
     return result && typeof result === "object" && "GitSettings" in result
@@ -968,6 +1011,7 @@ function App(props: AppProps) {
     try {
       const settings = await loadSettingsSnapshot();
       setFnBarHidden(fnBarHiddenFromSettings(settings));
+      setFolderTreeLayout(settings.ui.folder_tree ?? "off");
       setDockEnabled(settings.ui.command_dock ?? true);
       dock.refreshState(value => value + 1);
     } catch {
@@ -1100,6 +1144,7 @@ function App(props: AppProps) {
   // `file.rename` never lands here — its name comes from the row's inline
   // editor (`paneRenameDraft.ts`), reached through `onNeedsRename` below.
   const [namePromptId, setNamePromptId] = createSignal<string | null>(null);
+  let contextPackPrompt: { intent: ContextMenuIntent; finish: () => void } | undefined;
   const [createOpenInEditorDefault, setCreateOpenInEditorDefault] = createSignal(false);
   let lastSeenEditorNoticeSeq = 0;
   createEffect(() => {
@@ -1549,6 +1594,17 @@ function App(props: AppProps) {
   // The folder a background menu's Properties fell back for; null means the
   // dialog captures the pane's chosen set as before.
   const [fileToolFolder, setFileToolFolder] = createSignal<FolderTarget | null>(null);
+  let fileToolCaptureQueued: (() => void) | undefined;
+
+  function openFileTool(purpose: FileToolPurpose, reason: string | null, folder?: FolderTarget) {
+    setFileToolFolder(folder ?? null);
+    setFileToolReason(reason);
+    if (fileToolPurpose() != null) return;
+    return new Promise<void>((resolve) => {
+      fileToolCaptureQueued = resolve;
+      setFileToolPurpose(purpose);
+    });
+  }
   // `file.properties` goes through the core route decision, never straight to
   // a dialog: the OS dialog when every chosen entry has an OS path and the
   // route is reachable, Helm's own with the stated reason otherwise.
@@ -1556,11 +1612,7 @@ function App(props: AppProps) {
     query,
     handOff: showSystemProperties,
     source: () => renderedFileSource(resolveActiveSide()),
-    openFallback: (reason, folder) => {
-      setFileToolFolder(folder ?? null);
-      setFileToolReason(reason);
-      setFileToolPurpose("Properties");
-    },
+    openFallback: (reason, folder) => openFileTool("Properties", reason, folder),
     refused: setMessage,
   });
   // Ctrl+Q quick-view (first-class-file-preview): enablement is CORE
@@ -3450,9 +3502,17 @@ function App(props: AppProps) {
    * active pane's rendered cursor row and folder, and shows the other pane's
    * folder — where core's `file.pack` writes the archive.
    */
-  async function openArgumentPrompt(id: string) {
+  async function openArgumentPrompt(id: string, contextIntent?: ContextMenuIntent) {
     const kind = argumentPromptKind(id);
-    if (kind === "pack") setPackPromptDefaults(await packPromptDefaultsNow());
+    if (kind === "pack") {
+      setPackPromptDefaults(await packPromptDefaultsNow());
+      if (contextIntent != null) {
+        return new Promise<void>((finish) => {
+          contextPackPrompt = { intent: contextIntent, finish };
+          setNamePromptId(id);
+        });
+      }
+    }
     if (kind === "attributes") {
       const defaults = await attributesPromptDefaultsNow();
       if (defaults == null) return;
@@ -3580,6 +3640,8 @@ function App(props: AppProps) {
       return;
     }
     if ("pattern" in args) recordPattern(args.pattern);
+    const pack = commandId === "file.pack" ? contextPackPrompt : undefined;
+    if (pack != null) contextPackPrompt = undefined;
     setNamePromptId(null);
     // A prompt opened from a folder menu creates in that captured folder only.
     const folderPrompt = folderNamePrompt;
@@ -3588,11 +3650,29 @@ function App(props: AppProps) {
       return;
     }
     try {
-      await execute(commandId, args);
+      if (pack == null) {
+        await execute(commandId, args);
+      } else {
+        const scope = pack.intent.scope;
+        if (scope == null || !contextMenuIdentityIsCurrent(pack.intent)) {
+          setMessage("The Pack target changed. Open the menu on the file again.");
+          return;
+        }
+        await coreCommands.executeContextPack(scope.token, args);
+      }
       handleExecutedCommand(commandId);
     } catch (err) {
       setMessage(err instanceof Error ? err.message : String(err));
+    } finally {
+      pack?.finish();
     }
+  }
+
+  function cancelPackPrompt() {
+    const pack = contextPackPrompt;
+    contextPackPrompt = undefined;
+    setNamePromptId(null);
+    pack?.finish();
   }
 
   async function submitStructuredCommand(commandId: string, args: object) {
@@ -4586,6 +4666,7 @@ function App(props: AppProps) {
   }
 
   function openShellOverlayFor(id: string, pane?: ExecutedPane, pickerArgs?: HotlistGoArgs, comparisonArgs?: Record<string, unknown>) {
+    let fileToolOpening: Promise<unknown> | undefined;
     routeExecutedShellOverlay(id, (target) => {
       if (target === "palette") { setPaletteQuery(""); setPaletteOpen(true); }
       else if (target === "history") setHistoryOpen(true);
@@ -4616,12 +4697,10 @@ function App(props: AppProps) {
       else if (target === "find") setFindOpen(true);
       else if (target === "multi-rename") setMultiRenameOpen(true);
       else if (target === "connections") setConnectionsOpen(true);
-      else if (target === "file-properties") void propertiesRouter.route();
-      else if (target === "open-with") {
-        setFileToolReason(null);
-        setFileToolPurpose("OpenWith");
-      }
+      else if (target === "file-properties") fileToolOpening = propertiesRouter.route();
+      else if (target === "open-with") fileToolOpening = openFileTool("OpenWith", null);
     });
+    return fileToolOpening;
   }
 
   function adoptFavoriteRelocation(handoff: FavoriteRelocationHandoff) {
@@ -4783,6 +4862,16 @@ function App(props: AppProps) {
     helpLifecycle.close();
   }
 
+  function restoreTreeFocusToPane() {
+    const target = document.activeElement;
+    if (target !== document.body && !target?.closest(".folder-tree")) return;
+    focusPaneRows(resolveActiveSide());
+  }
+
+  function restoreTreeFocusAfterClose() {
+    void Promise.resolve(refetch()).then(restoreTreeFocusToPane);
+  }
+
   /**
    * Shared post-execute shell effects for chord resolve and palette confirm:
    * refresh classification, theme re-apply, and overlay routing.
@@ -4802,6 +4891,13 @@ function App(props: AppProps) {
     // pickers, the autoruns. Counting a chord execution on both paths is
     // harmless: the gate compares marks for *change*, never for magnitude.
     confirmDeleteGate.noteExecution();
+    if (id.startsWith("tree.")) {
+      if (id === "tree.panel_cycle") void refreshShellSettings();
+      if (id === "tree.open") void refetch();
+      if (id === "tree.focus") focusInPaneTree(document, resolveActiveSide());
+      if (id === "tree.unfocus") restoreTreeFocusAfterClose();
+      return;
+    }
     // The quick filter does nothing in a pane showing find results (core
     // keeps it a no-op over the overlay): say so rather than swallow the key
     // (workspace-find-redesign 4.5; sort and marks work there since UX-10).
@@ -4905,7 +5001,7 @@ function App(props: AppProps) {
     }
     // Picker-only Go invocations were intercepted before Execute. A completed
     // targeted Go is navigation and must not reopen the picker afterward.
-    if (id !== "hotlist.go") openShellOverlayFor(id, pane);
+    if (id !== "hotlist.go") return openShellOverlayFor(id, pane);
   }
 
   /**
@@ -4917,7 +5013,7 @@ function App(props: AppProps) {
    */
   const routeShellActivation = createShellCommandActivator({
     // A palette or chrome pick of a place command shows its outcome like the picker does.
-    execute: async id => { const result = await execute(id); void placeFeedback.fromResult(result); return result; },
+    execute: async (id, args) => { const result = await execute(id, args); void placeFeedback.fromResult(result); return result; },
     activeTab: activeTabId,
     confirmDelete: confirmDeleteGate,
     onExecuted: handleExecutedCommand,
@@ -4948,10 +5044,21 @@ function App(props: AppProps) {
     onDriveMenuFailed: setMessage,
   });
 
-  async function activateShellCommand(id: string) {
+  async function activateShellCommand(id: string, contextIntent?: ContextMenuIntent) {
     setMessage(null);
     if (isDockEntry(id)) { await activateDockEntry(id); return; }
     if (await captureShellAction()(id)) return;
+    if (contextIntent != null && id === "file.pack") {
+      // Pack resolves its inputs at submission. Keep the scope while the prompt owns it.
+      await openArgumentPrompt(id, contextIntent);
+      return;
+    }
+    if (contextIntent != null && id === "file.trash") {
+      const result = await coreCommands.capture(() => query("ChosenScope"));
+      if (!("ChosenScope" in result)) throw new Error("Unable to capture the delete target.");
+      await routeShellActivation(id, result.ChosenScope);
+      return;
+    }
     await activateAtResolvedPane(id);
   }
 
@@ -4991,7 +5098,7 @@ function App(props: AppProps) {
     origin: HTMLElement;
   } | null>(null);
   function openTabContextMenu(tab: TabSnapshot, anchor: { x: number; y: number }, origin: HTMLElement) {
-    setContextMenuIntent(null);
+    dismissOpenContextMenu();
     setFolderMenuIntent(null);
     const ws = workspace();
     const pane = ws == null ? undefined : [ws.left, ws.right].find((column) => column.tabs.some((t) => t.tab === tab.tab));
@@ -5163,12 +5270,17 @@ function App(props: AppProps) {
   // native contextmenu event), and two concurrent inactive-pane opens each
   // toggled `panel.switch` (UX-15b).
   const openContextMenu = serializeContextMenuOpens(openContextMenuNow);
-  // Esc / click-away releases the captured scope so core restores the marks
-  // prepare replaced with the right-clicked row (UX-15c).
+  // Ending the row target changes neither the rendered marks nor the cursor.
   const contextMenuDismissal = createContextMenuDismissal(async (token) => {
     await execute("select.context_release", { token });
-    handleExecutedCommand("select.context_release");
   });
+
+  function dismissOpenContextMenu() {
+    const intent = contextMenuIntent();
+    if (intent == null) return;
+    setContextMenuIntent(null);
+    contextMenuDismissal.dismissed(intent);
+  }
 
   async function openContextMenuNow(intent: ContextMenuIntent) {
     setFolderMenuIntent(null);
@@ -5202,7 +5314,8 @@ function App(props: AppProps) {
   createEffect(() => {
     const intent = contextMenuIntent();
     if (intent != null && !contextMenuIdentityIsCurrent(intent)) {
-      setContextMenuIntent(null);
+      // Unmount skips onDismiss; release here so the row target cannot stay behind.
+      dismissOpenContextMenu();
     }
   });
 
@@ -5223,7 +5336,7 @@ function App(props: AppProps) {
     // A background right-click leaves the edited row: park a pending inline
     // rename with its text before anything else runs. Never commit it.
     suspendRename("left-the-row");
-    setContextMenuIntent(null);
+    dismissOpenContextMenu();
     setFolderMenuIntent(null);
     try {
       if (intent.side !== resolveActiveSide()) {
@@ -5318,23 +5431,32 @@ function App(props: AppProps) {
   async function activateOpenContextMenu(id: string): Promise<boolean> {
     const intent = contextMenuIntent();
     if (intent == null) return false;
-    // Resolve the invoked row BEFORE routing. The menu-open path already
-    // places the cursor on the pointed row (the `desktop-shell` requirement:
-    // publish cursor placement before the menu), so this is defence in depth —
-    // it pins the editor to the exact row the menu was invoked on rather than
-    // to whatever the cursor resolves to by the time the command routes.
-    if (requiresInlineRename(id)) {
-      renameTargetToOpen = resolveRenameTarget(intent.side, intent.tab, intent.index);
-    }
-    return activateContextMenuCommand(intent, id, {
-      close: () => setContextMenuIntent(null),
+    return contextMenuDismissal.activate(intent, () => activateContextMenuCommand(intent, id, {
+      close: () => {
+        if (contextMenuIntent() === intent) setContextMenuIntent(null);
+      },
       isCurrent: contextMenuIdentityIsCurrent,
       validate: validateContextMenuScope,
       route: async (id) => {
+        if (requiresInlineRename(id)) {
+          renameTargetToOpen = resolveRenameTarget(intent.side, intent.tab, intent.index);
+        }
         if (await captureClipboardAction(intent.source ?? null)(id)) return;
-        await activateShellCommand(id);
+        await activateShellCommand(id, intent);
+        if (id === "file.copy" || id === "file.move") {
+          // Transfer validation still compares the live choice with its draft.
+          const owner = coreCommands.transfers.state()?.owner;
+          if (owner == null) return;
+          await new Promise<void>((resolve) => createRoot((dispose) => {
+            createEffect(() => {
+              if (coreCommands.transfers.state()?.owner === owner) return;
+              dispose();
+              resolve();
+            });
+          }));
+        }
       },
-    });
+    }));
   }
 
   async function runContextMenuAutorun(): Promise<void> {
@@ -5457,7 +5579,7 @@ function App(props: AppProps) {
     multiRenameOpen: multiRenameOpen(),
     connectionsOpen: connectionsOpen(),
     fileToolOpen: fileToolPurpose() != null,
-    contextMenuOpen: contextMenuIntent() != null,
+    contextMenuOpen: contextMenuIntent() != null || openTreeMenus() > 0,
     transferDetailsOpen: queue.detailsJobId() != null,
     transferRequestOpen: coreCommands.transfers.state() != null,
     conflictOpen: conflictQuestionOpen(focusedConflictJob()),
@@ -5485,6 +5607,7 @@ function App(props: AppProps) {
     if (
       activeCatalogueRouteKind() != null &&
       !shouldSuppressChords(overlayChordState()) &&
+      !(keyTarget instanceof HTMLElement && keyTarget.closest(".folder-tree")) &&
       !(keyTarget instanceof HTMLElement && keyTarget.closest("button, a, input, select, textarea, [contenteditable]") != null) &&
       routeCatalogueKey(resolveActiveSide(), event)
     ) {
@@ -6013,6 +6136,14 @@ function App(props: AppProps) {
         fallback={
           <Show when={workspace()} fallback={<div class="pane__body">opening…</div>}>
             {(ws) => (
+              <div class="tree-workspace">
+                <Show when={folderTreeLayout() !== "per_pane"}>
+                  <FolderTreeColumn view="shared" temporary={folderTreeLayout() === "off"} canFocus
+                    width={treeWidths.shared} onWidth={width => setTreeWidths("shared", width)}
+                    gateway={coreCommands} subscribe={subscribeTree}
+                    onMenuOpenChange={treeMenuOpenChange} onTemporaryClosedWithFocus={restoreTreeFocusAfterClose}
+                    onAction={handleExecutedCommand} onError={setMessage} />
+                </Show>
               <div
                 class="panes"
                 style={{
@@ -6021,6 +6152,20 @@ function App(props: AppProps) {
               >
                 <Pane
                   pane={ws().left}
+                  treeColumn={
+                    <Show when={folderTreeLayout() === "per_pane"}>
+                      <FolderTreeColumn view={{ side: "left" }} side="left" canFocus={ws().active_side === "left"}
+                        width={treeWidths.left} onWidth={width => setTreeWidths("left", width)}
+                        gateway={coreCommands} subscribe={subscribeTree}
+                        onMenuOpenChange={treeMenuOpenChange} onTemporaryClosedWithFocus={restoreTreeFocusAfterClose}
+                        onAction={handleExecutedCommand} onError={setMessage} />
+                    </Show>
+                  }
+                  subscribeTree={subscribeTree}
+                  onTreeAction={handleExecutedCommand}
+                  onTreeError={setMessage}
+                  onTreeMenuOpenChange={treeMenuOpenChange}
+                  onTreeClosedWithFocus={restoreTreeFocusAfterClose}
                   active={ws().left.side === ws().active_side}
                   revisionOf={(tab) => revisions[tab] ?? 0}
                   gitDimIgnored={gitSettings()?.enabled === true && gitSettings()?.dim_ignored === true}
@@ -6081,6 +6226,20 @@ function App(props: AppProps) {
                 />
                 <Pane
                   pane={ws().right}
+                  treeColumn={
+                    <Show when={folderTreeLayout() === "per_pane"}>
+                      <FolderTreeColumn view={{ side: "right" }} side="right" canFocus={ws().active_side === "right"}
+                        width={treeWidths.right} onWidth={width => setTreeWidths("right", width)}
+                        gateway={coreCommands} subscribe={subscribeTree}
+                        onMenuOpenChange={treeMenuOpenChange} onTemporaryClosedWithFocus={restoreTreeFocusAfterClose}
+                        onAction={handleExecutedCommand} onError={setMessage} />
+                    </Show>
+                  }
+                  subscribeTree={subscribeTree}
+                  onTreeAction={handleExecutedCommand}
+                  onTreeError={setMessage}
+                  onTreeMenuOpenChange={treeMenuOpenChange}
+                  onTreeClosedWithFocus={restoreTreeFocusAfterClose}
                   active={ws().right.side === ws().active_side}
                   revisionOf={(tab) => revisions[tab] ?? 0}
                   gitDimIgnored={gitSettings()?.enabled === true && gitSettings()?.dim_ignored === true}
@@ -6134,6 +6293,7 @@ function App(props: AppProps) {
                   onDragLeave={(pane) => dragDrop.leave(pane)}
                   onDrop={dropOnPane}
                 />
+              </div>
               </div>
             )}
           </Show>
@@ -6220,7 +6380,7 @@ function App(props: AppProps) {
                 initialName={packPromptDefaults().name}
                 destination={packPromptDefaults().destination}
                 onConfirm={(name) => void submitNamedCommand(id(), name)}
-                onCancel={() => setNamePromptId(null)}
+                onCancel={cancelPackPrompt}
               />
             </Match>
             <Match when={argumentPromptKind(id()) === "pattern"}>
@@ -6421,6 +6581,8 @@ function App(props: AppProps) {
       </Show>
       <Show when={settingsOpen()}>
         <SettingsOverlay
+          folderTree={folderTreeLayout()}
+          onFolderTreeSaved={setFolderTreeLayout}
           gitSettings={gitSettings()}
           onGitSettingChange={async (enabled) => {
             await coreCommands.dispatch({ SetGitEnabled: { enabled } });
@@ -6494,6 +6656,7 @@ function App(props: AppProps) {
           })()}
           controller={findController}
           resumeOnMount
+          onViewerOpened={() => setViewerOpen(true)}
           onClose={(refreshPanes, returnFocus) => closeFindOverlay(refreshPanes, returnFocus)}
           // Core dropped every pane's fed results with the search.
           onDiscarded={() => void refetch()}
@@ -6516,6 +6679,11 @@ function App(props: AppProps) {
             reason={fileToolReason()}
             source={() => renderedFileSource(resolveActiveSide())}
             folder={() => fileToolFolder()}
+            onCaptureQueued={() => {
+              const finish = fileToolCaptureQueued;
+              fileToolCaptureQueued = undefined;
+              finish?.();
+            }}
             onClose={() => closeFileToolOverlay()}
           />
         )}
@@ -6797,11 +6965,9 @@ function App(props: AppProps) {
                   : projectContextMenu(fnBarCommands() ?? [])
             }
             onActivate={(id) => {
-              // The former close-only wiring was
-              // onActivate={() => setContextMenuIntent(null)}; keep close first,
-              // then route the selected id through the shared command entry.
-              contextMenuDismissal.activated(intent);
-              void activateOpenContextMenu(id);
+              void activateOpenContextMenu(id).catch((err) => {
+                setMessage(err instanceof Error ? err.message : String(err));
+              });
             }}
             onDismiss={() => {
               setContextMenuIntent(null);
@@ -6885,6 +7051,7 @@ void Promise.all([loadAndApplyTheme(), enableInstrumentationForAutorun()]).then(
         )}
       >
         <App
+          initialFolderTree={settings?.ui.folder_tree ?? "off"}
           initialShowIntro={settings != null && shouldShowIntro(settings)}
           initialPaneSplitPercent={paneSplitFromSettings(settings)}
           initialFnBarHidden={fnBarHiddenFromSettings(settings)}

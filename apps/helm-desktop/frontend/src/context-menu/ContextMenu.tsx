@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, onCleanup, onMount } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, onMount } from "solid-js";
 import { Portal } from "solid-js/web";
 
 import {
@@ -31,8 +31,9 @@ export interface ContextMenuProps {
 const VIEWPORT_INSET = 8;
 
 export function ContextMenu(props: ContextMenuProps) {
-  const commands = () =>
-    props.entries.filter((entry): entry is ContextMenuCommand => entry.kind === "command");
+  const entries = createMemo(() => props.entries);
+  const commands = createMemo(() =>
+    entries().filter((entry): entry is ContextMenuCommand => entry.kind === "command"));
   const [keyboard, setKeyboard] = createSignal(openContextMenuController(commands().length));
   const [position, setPosition] = createSignal<FixedPosition>({
     left: props.anchor.x,
@@ -145,7 +146,7 @@ export function ContextMenu(props: ContextMenuProps) {
             {props.scopeCaption ?? formatContextMenuScope(props.scope)}
           </div>
         ) : null}
-        <For each={props.entries}>
+        <For each={entries()}>
           {(entry) => {
             if (entry.kind === "separator") {
               return (
@@ -156,7 +157,7 @@ export function ContextMenu(props: ContextMenuProps) {
                 />
               );
             }
-            const commandIndex = () => commands().findIndex((item) => item.id === entry.id);
+            const commandIndex = () => commands().indexOf(entry);
             return (
               <button
                 ref={(element) => {

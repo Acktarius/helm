@@ -156,12 +156,11 @@ native desktop verification pass over CDP (same method as this audit).
 4. **Right-click context menu behavior (`UX-15`, `UX-26`)**
    - Right-click in the inactive pane activates that pane (or scopes cleanly) and opens the
      context menu.
-   - Right-clicking an unselected row acts on that row without leaving a sticky selection
-     after `Esc`.
+   - Right-clicking an unmarked row targets that row while preserving all marks.
    - Shorten menu labels (`Open`, `Cut`, `Copy`, `Paste`, `Rename`, `Delete`) and add
      `Pack…`, `Quick View`, and `Open Terminal Here`.
-   - *Verify:* right-click inactive pane opens menu; right-click → `Esc` leaves selection
-     count unchanged.
+   - *Verify:* right-click in the inactive pane opens the menu. Check the same marks
+     before opening, with the menu open, and after `Esc`.
 
 ### Phase B — Wire missing core TC capabilities (P0/P1)
 

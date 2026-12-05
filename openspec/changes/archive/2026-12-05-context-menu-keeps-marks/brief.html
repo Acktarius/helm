@@ -1,0 +1,79 @@
+<!-- forge-brief-specs-hash:4781d5fe68cc43f9 -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Brief: right-click keeps your marks</title>
+<style>
+  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; color: #1b1b1b; background: #fff; max-width: 48rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.55; }
+  h1 { font-size: 1.6rem; margin-bottom: .2rem; }
+  h2 { font-size: 1.15rem; margin-top: 2rem; border-bottom: 1px solid #ddd; padding-bottom: .2rem; }
+  table { border-collapse: collapse; width: 100%; margin: .5rem 0; }
+  th, td { border: 1px solid #ddd; padding: .4rem .6rem; text-align: left; vertical-align: top; }
+  th { background: #f4f4f4; }
+  .muted { color: #555; }
+</style>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<script>mermaid.initialize({ startOnLoad: true });</script>
+</head>
+<body>
+<h1>Right-click keeps your marks</h1>
+<p class="muted">Helm change: context-menu-keeps-marks</p>
+
+<h2>TL;DR</h2>
+<p>Today, right-clicking a file in Helm marks it and throws away the files you had marked. After this change, a right-click never touches your marks, the same as in Total Commander. The menu acts on the file you clicked, or on your marked files when you clicked one of them.</p>
+
+<h2>What you'll get</h2>
+<ul>
+  <li>Right-clicking a file never marks it, and never unmarks anything.</li>
+  <li>Right-clicking an <em>unmarked</em> file: the menu (Copy, Copy Path, Delete, Properties …) acts on that file alone. Your marked files stay marked.</li>
+  <li>Right-clicking a <em>marked</em> file: the menu acts on all marked files, as today.</li>
+  <li>Shift+F10 (keyboard menu): acts on your marked files if you have any, otherwise on the file under the cursor. This matches F5, F8 and the other keyboard commands.</li>
+  <li>Choosing a menu action that opens a dialog (for example Copy) keeps working on the clicked file even after the menu closes.</li>
+  <li>After the menu closes, F5 and friends work on your marks again.</li>
+</ul>
+
+<h2>How it works</h2>
+<p>When the menu opens on an unmarked file, Helm's core remembers "this menu is for that one file" next to the menu, instead of changing the marks. While the menu is open, every action asks core "what should I act on?" and gets just that file. A dialog opened from the menu writes down its file straight away, so it still has it after the menu closes. Closing the menu, by an action or by Esc, ends the one-file target.</p>
+<pre class="mermaid">
+flowchart LR
+  A[Right-click a file] --> B{Is it marked?}
+  B -- yes --> C[Menu acts on all marked files]
+  B -- no --> D[Cursor moves to it<br/>menu acts on that file only]
+  C --> E[Marks unchanged]
+  D --> E
+  E --> F[Menu closes<br/>F5 etc. act on marks again]
+</pre>
+<p>The rule lives in the shared core, so the desktop app, the terminal app and the command-line client all behave the same way.</p>
+
+<h2>What changes for you</h2>
+<ul>
+  <li>No new commands or settings.</li>
+  <li>The difference you'll notice: the clicked file no longer lights up as marked, and your existing marks survive a right-click.</li>
+  <li>Right-clicking the <code>..</code> (parent) row no longer clears your marks.</li>
+</ul>
+
+<h2>Risks and open questions</h2>
+<ul>
+  <li>Several places in core work out "which files does this action use". If one is missed, that action would act on your marks instead of the clicked file. Every menu action gets a test from an unmarked-file menu with other files marked.</li>
+  <li>People used to Windows Explorer may expect the clicked file to join the marked ones. The menu header names the single file, so it's clear what will happen.</li>
+  <li>The desktop browser tests run on Linux in CI. On this Windows machine the desktop check is a scripted drive of the real app.</li>
+</ul>
+
+<h2>Out of scope</h2>
+<ul>
+  <li>Right-click inside Find results.</li>
+  <li>The hotlist (favorites) window's own menu.</li>
+  <li>Any new highlight for the right-clicked row.</li>
+</ul>
+
+<h2>Work overview</h2>
+<table>
+  <tr><th>Group</th><th>What</th><th>Size</th></tr>
+  <tr><td>1. Core</td><td>Menus stop changing marks; actions aim at the clicked file while the menu is open; dialogs keep their file; API docs and snapshots</td><td>4 tasks</td></tr>
+  <tr><td>2. Command line and terminal app</td><td>Update tests to the new rule; add the end-to-end run (mark two, right-click a third, copy, check)</td><td>2 tasks</td></tr>
+  <tr><td>3. Desktop</td><td>End the menu's target after an action; browser test; user docs</td><td>3 tasks</td></tr>
+  <tr><td>4. Acceptance</td><td>Run the end-to-end loop and drive the real desktop app</td><td>1 task</td></tr>
+</table>
+</body>
+</html>

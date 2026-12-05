@@ -1,5 +1,6 @@
 ---
 source: crates/helm-core/src/keymap/default.rs
+assertion_line: 365
 expression: rendered
 ---
 [
@@ -2058,10 +2059,45 @@ expression: rendered
       "$schema": "http://json-schema.org/draft-07/schema#",
       "description": "Open the external editor (`file.edit`).\n\n`path` omitted or empty → active pane cursor file.\n\nDeserializes from JSON `null` as well as `{}` so the F4 keymap chord (no fixed args) can dispatch without a dialog.",
       "properties": {
+        "column": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "editor": {
           "description": "Optional external editor command override (powers \"Edit with…\"). Omitted/empty → resolve from per-extension rules, `tools.editor`, `VISUAL`, `EDITOR`, or platform default.",
           "type": [
             "string",
+            "null"
+          ]
+        },
+        "find_hit": {
+          "description": "Stable hit ID within that Find session.",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "find_session": {
+          "description": "Find session for a dialog hit, used together with `find_hit` instead of `path`.",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "line": {
+          "description": "One-based line and column to pass to the configured editor.",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": [
+            "integer",
             "null"
           ]
         },
@@ -4100,6 +4136,10 @@ expression: rendered
                 "null"
               ]
             },
+            "skip_git_ignored": {
+              "description": "Skip entries ignored by Git in local worktrees (default `false`).",
+              "type": "boolean"
+            },
             "target": {
               "anyOf": [
                 {
@@ -5169,6 +5209,10 @@ expression: rendered
             "integer",
             "null"
           ]
+        },
+        "skip_git_ignored": {
+          "description": "Skip entries ignored by Git in local worktrees (default `false`).",
+          "type": "boolean"
         },
         "target": {
           "anyOf": [
@@ -13684,7 +13728,7 @@ expression: rendered
           ]
         }
       },
-      "description": "`select.context_prepare`: optional row index (omitted = current cursor), plus optional source identity/generation so a stale menu cannot land.\n\n`folder: true` captures the pane's current folder for a background menu instead of a row: it takes no index, moves no cursor and changes no marks, and the answer carries the typed `ContextScope::folder`.",
+      "description": "`select.context_prepare` captures the menu scope and preserves all marks. With a pointer `index` on an unmarked content row, file commands and captures target that row alone while the scope is current. Without an `index` (keyboard) or on a marked row, they target the marked rows, or the cursor row when nothing is marked. Optional source identity and generation checks reject stale row requests.\n\n`folder: true` captures the pane's current folder for a background menu instead of a row: it takes no index, moves no cursor and changes no marks, and the answer carries the typed `ContextScope::folder`.",
       "properties": {
         "folder": {
           "type": "boolean"
@@ -14383,6 +14427,314 @@ expression: rendered
     ]
   },
   {
+    "id": "tree.collapse",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "anyOf": [
+        {
+          "$ref": "#/definitions/TreeNodeArgs"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "definitions": {
+        "TreeNodeArgs": {
+          "additionalProperties": false,
+          "properties": {
+            "node": {
+              "default": null,
+              "description": "Opaque id from a row in the addressed view.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "path": {
+              "default": null,
+              "description": "Absolute virtual path of a node in the addressed view.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "view": {
+              "default": null,
+              "description": "`shared`, `left`, `right` or `tab:ID`. Defaults to the focused view.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        }
+      },
+      "title": "Nullable_TreeNodeArgs"
+    },
+    "binding_args_schema": null,
+    "bindings": []
+  },
+  {
+    "id": "tree.cursor",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false,
+      "definitions": {
+        "TreeCursorMove": {
+          "enum": [
+            "up",
+            "down",
+            "home",
+            "end",
+            "page_up",
+            "page_down",
+            "parent"
+          ],
+          "type": "string"
+        }
+      },
+      "properties": {
+        "move": {
+          "$ref": "#/definitions/TreeCursorMove"
+        },
+        "rows": {
+          "description": "Number of visible rows to move for a page step.",
+          "format": "uint",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "view": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "move"
+      ],
+      "title": "TreeCursorArgs",
+      "type": "object"
+    },
+    "binding_args_schema": null,
+    "bindings": []
+  },
+  {
+    "id": "tree.expand",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "anyOf": [
+        {
+          "$ref": "#/definitions/TreeNodeArgs"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "definitions": {
+        "TreeNodeArgs": {
+          "additionalProperties": false,
+          "properties": {
+            "node": {
+              "default": null,
+              "description": "Opaque id from a row in the addressed view.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "path": {
+              "default": null,
+              "description": "Absolute virtual path of a node in the addressed view.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "view": {
+              "default": null,
+              "description": "`shared`, `left`, `right` or `tab:ID`. Defaults to the focused view.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        }
+      },
+      "title": "Nullable_TreeNodeArgs"
+    },
+    "binding_args_schema": null,
+    "bindings": []
+  },
+  {
+    "id": "tree.focus",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "binding_args_schema": null,
+    "bindings": [
+      "Alt+F10"
+    ]
+  },
+  {
+    "id": "tree.open",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "anyOf": [
+        {
+          "$ref": "#/definitions/TreeOpenArgs"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "definitions": {
+        "TreeOpenArgs": {
+          "properties": {
+            "node": {
+              "default": null,
+              "description": "Opaque id from a row in the addressed view.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "path": {
+              "default": null,
+              "description": "Absolute virtual path of a node in the addressed view.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "target": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/TreeOpenTarget"
+                }
+              ],
+              "default": "default"
+            },
+            "view": {
+              "default": null,
+              "description": "`shared`, `left`, `right` or `tab:ID`. Defaults to the focused view.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "TreeOpenTarget": {
+          "enum": [
+            "default",
+            "other"
+          ],
+          "type": "string"
+        }
+      },
+      "title": "Nullable_TreeOpenArgs"
+    },
+    "binding_args_schema": null,
+    "bindings": []
+  },
+  {
+    "id": "tree.pane_toggle",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "binding_args_schema": null,
+    "bindings": [
+      "Ctrl+F8"
+    ]
+  },
+  {
+    "id": "tree.panel_cycle",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "binding_args_schema": null,
+    "bindings": [
+      "Ctrl+Shift+F8"
+    ]
+  },
+  {
+    "id": "tree.reload",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "anyOf": [
+        {
+          "$ref": "#/definitions/TreeNodeArgs"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "definitions": {
+        "TreeNodeArgs": {
+          "additionalProperties": false,
+          "properties": {
+            "node": {
+              "default": null,
+              "description": "Opaque id from a row in the addressed view.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "path": {
+              "default": null,
+              "description": "Absolute virtual path of a node in the addressed view.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "view": {
+              "default": null,
+              "description": "`shared`, `left`, `right` or `tab:ID`. Defaults to the focused view.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        }
+      },
+      "title": "Nullable_TreeNodeArgs"
+    },
+    "binding_args_schema": null,
+    "bindings": []
+  },
+  {
+    "id": "tree.unfocus",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "Explicit \"this command takes no arguments\" marker — Task 3.1's required \"no-args representation\".\n\nA true unit struct: `serde` derives `Deserialize` for it as expecting JSON `null`, so a call carrying any other JSON value (an object, a string, …) fails to deserialize into `NoArgs` and is rejected as a typed [`crate::CoreError::InvalidArguments`] before a handler ever runs — the command-registry spec's \"a command registered as taking no arguments MUST reject a call carrying arguments\", satisfied without a hand-written check.",
+      "title": "NoArgs",
+      "type": "null"
+    },
+    "binding_args_schema": null,
+    "bindings": []
+  },
+  {
     "id": "ui.help_open",
     "args_schema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
@@ -14557,6 +14909,33 @@ expression: rendered
       },
       "description": "Open the internal viewer (`view.open`).\n\n`path` omitted → active pane cursor file. `mode` omitted → the configured `[viewer] default_mode` (falling back to Auto when nothing is configured). An explicit `mode` — even `\"auto\"` — always wins over the configuration.\n\nDeserializes from JSON `null` as well as `{}` so the F3 keymap chord (no fixed args) can dispatch without a dialog.",
       "properties": {
+        "find_hit": {
+          "description": "Stable hit ID within that Find session.",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "find_session": {
+          "description": "Find session for a dialog hit, used together with `find_hit` instead of `path`.",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "line": {
+          "description": "One-based text line to open.",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "mode": {
           "anyOf": [
             {

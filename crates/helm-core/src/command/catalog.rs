@@ -70,7 +70,7 @@ use crate::workspace::{
 /// Every command this phase registers. Order here is presentation-only —
 /// [`crate::Registry::enumerate`] sorts by id regardless.
 pub fn phase2a_commands() -> Vec<CommandMeta> {
-    vec![
+    let mut commands = vec![
         // --- Panel ---------------------------------------------------
         CommandMeta::new::<NoArgs>(
             CommandId::new("panel.switch"),
@@ -483,8 +483,8 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             None,
         )
         .internal(),
-        // The context menu closed without an action: restore the marks
-        // `select.context_prepare` replaced (UX-15c). Same token argument.
+        // Release ends the menu scope and its row target. Marks and cursor
+        // stay in place.
         CommandMeta::new::<SelectContextValidateArgs>(
             CommandId::new("select.context_release"),
             "Release Context Selection",
@@ -1355,7 +1355,9 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Category::Ui,
             None,
         ),
-    ]
+    ];
+    commands.extend(super::tree::metadata());
+    commands
 }
 
 #[cfg(test)]

@@ -21,6 +21,8 @@ mod command_dock;
 #[cfg(test)]
 #[path = "command_dock_tests.rs"]
 mod command_dock_tests;
+#[path = "folder_tree.rs"]
+mod folder_tree;
 
 use helm_api::{
     ApiError, ChordResolution, Command, ConflictDecision, EnumerationPhase, Event as ApiEvent,
@@ -54,6 +56,10 @@ use crate::layout::{
 };
 use crate::locations::LocationPickerState;
 use crate::places;
+
+#[cfg(test)]
+#[path = "find_ignore_line_jump_tests.rs"]
+mod find_ignore_line_jump_tests;
 
 #[cfg(test)]
 #[path = "favorites_interchange_tests.rs"]
@@ -196,7 +202,7 @@ use crate::viewer::{
 };
 use crate::window::{scroll_to_show_cursor, window_for, Travel, Viewport, WindowRequest};
 
-const SEARCH_RESULT_HINT: &str = "Enter Jump  f Feed  s Sort  S Reverse";
+const SEARCH_RESULT_HINT: &str = "Enter Jump  F3 View  F4 Edit  f Feed  s Sort  S Reverse";
 const SEARCH_SORT_HINT: &str = "s Sort S Reverse";
 const SEARCH_PAGING_HINT: &str = "Alt+Left/Right pages";
 const SEARCH_FOLDER_RETRY_HINT: &str = "w Search folders instead";
@@ -624,6 +630,8 @@ pub struct App {
     /// on the `&mut self` key path. `1` before the first draw: the same
     /// degenerate step `PageArgs` itself defaults to.
     page_rows: std::cell::Cell<u32>,
+    tree_page_rows: std::cell::Cell<u16>,
+    tree_scroll: std::collections::HashMap<helm_api::FolderTreeView, usize>,
     /// Useful viewer content rows from the latest terminal geometry.
     viewer_rows: std::cell::Cell<u32>,
     search_rows: std::cell::Cell<u32>,
@@ -732,6 +740,8 @@ struct QueryCounts {
     workspace: u32,
     list_window: u32,
     list_rows_requested: u32,
+    tree_window: u32,
+    tree_rows_requested: u32,
     pane_chrome: u32,
     selection_summary: u32,
     view: u32,
@@ -807,6 +817,8 @@ impl App {
             active_side: std::cell::Cell::new(PaneSide::Left),
             pending_travel: std::cell::Cell::new(None),
             page_rows: std::cell::Cell::new(1),
+            tree_page_rows: std::cell::Cell::new(1),
+            tree_scroll: std::collections::HashMap::new(),
             viewer_rows: std::cell::Cell::new(1),
             search_rows: std::cell::Cell::new(0),
             palette_size: std::cell::Cell::new((80, 24)),
@@ -1051,6 +1063,8 @@ impl App {
                     // reflect the latest scan state.
                     saw_listing = true;
                 }
+                // Invalidate the frame. Only trees in the next layout query rows.
+                ApiEvent::FolderTreeChanged { .. } => saw_listing = true,
             }
         }
         if dock_changed {
@@ -1230,16 +1244,7 @@ impl App {
         }
     }
     pub fn execute_command(&mut self, id: &str, args: serde_json::Value) -> Result<(), ApiError> {
-        if self.perform_place_activation(id, &args)?.is_some() {
-            return Ok(());
-        }
-        self.shell
-            .dispatch_command(Command::Execute {
-                binding_chord: None,
-                id: id.to_string(),
-                args,
-            })
-            .map(|_| ())
+        self.dispatch_execute(id, args)
     }
 
     /// Decode `select.context_prepare` into the bounded context-scope payload.
@@ -1359,6 +1364,17 @@ impl App {
         args: serde_json::Value,
         binding_chord: Option<String>,
     ) -> FeedOutcome {
+        // File dialogs normally prepare an action before dispatching it. Let
+        // core refuse the command before any dialog can use the hidden list.
+        if id.starts_with("file.") && id != "file.clipboard_offer_lost" && self.tree_is_focused() {
+            let outcome = match self.dispatch_execute_with_origin(&id, args, binding_chord) {
+                Ok(()) => FeedOutcome::Executed { id },
+                Err(error) => FeedOutcome::Failed {
+                    message: format_api_error(&error),
+                },
+            };
+            return self.record_outcome(outcome);
+        }
         if matches!(id.as_str(), "file.copy" | "file.move")
             && args
                 .get("destination")
@@ -3220,15 +3236,21 @@ impl App {
     /// binding always wins. Other binding args (e.g. `additive` on
     /// Ctrl+Shift page-range) are preserved.
     fn with_page_rows(&self, id: &str, args: serde_json::Value) -> serde_json::Value {
-        if !matches!(
-            id,
+        let rows = match id {
             "cursor.page_up"
-                | "cursor.page_down"
-                | "select.range_page_up"
-                | "select.range_page_down"
-        ) {
-            return args;
-        }
+            | "cursor.page_down"
+            | "select.range_page_up"
+            | "select.range_page_down" => self.page_rows.get(),
+            "tree.cursor"
+                if matches!(
+                    args.get("move").and_then(serde_json::Value::as_str),
+                    Some("page_up" | "page_down")
+                ) =>
+            {
+                u32::from(self.tree_page_rows.get())
+            }
+            _ => return args,
+        };
         if args.get("rows").is_some() {
             return args;
         }
@@ -3237,15 +3259,20 @@ impl App {
             serde_json::Value::Null => serde_json::Map::new(),
             other => return other,
         };
-        map.insert("rows".to_string(), serde_json::json!(self.page_rows.get()));
+        map.insert("rows".to_string(), serde_json::json!(rows));
         serde_json::Value::Object(map)
     }
 
     fn enter_full_view(&mut self) {
         self.full_document.get_mut().clear();
-        self.full_raw = false;
-        let offsets = ViewerOffsets::default();
+        let offsets = ViewerOffsets {
+            domain: self.shell.with_workspace(|ws, _, _| ws.viewer_offset()),
+            ..ViewerOffsets::default()
+        };
         let query = self.query_view(offsets.domain);
+        self.full_raw = query
+            .as_ref()
+            .is_ok_and(|result| result.navigation.is_some());
         self.viewer = Some(match query {
             Ok(result) => FullViewerState {
                 offsets,
@@ -3358,7 +3385,8 @@ impl App {
         if matches!(self.mode, UiMode::QuickFilter { .. }) {
             return self.handle_quick_filter_key(event);
         }
-        if matches!(self.mode, UiMode::Normal) {
+        let tree_focused = matches!(self.mode, UiMode::Normal) && self.tree_is_focused();
+        if matches!(self.mode, UiMode::Normal) && !tree_focused {
             if event.kind == crossterm::event::KeyEventKind::Press
                 && event.modifiers.is_empty()
                 && event.code == KeyCode::Esc
@@ -3473,13 +3501,15 @@ impl App {
 
         // A place result stays in the status line until the next key.
         self.place_notice = None;
-        if self.quick_view.is_some() && event.modifiers.is_empty() {
+        if !tree_focused && self.quick_view.is_some() && event.modifiers.is_empty() {
             if let Some(outcome) = self.handle_quick_view_key(event.code) {
                 return outcome;
             }
         }
 
-        let search = self.filename_search_input(event);
+        let search = (!tree_focused)
+            .then(|| self.filename_search_input(event))
+            .flatten();
         if search.as_ref().is_some_and(|args| {
             matches!(
                 args.action,
@@ -4396,6 +4426,11 @@ impl App {
                     self.cancel_find_field_target();
                     self.mode = UiMode::Normal;
                     self.record_outcome(FeedOutcome::Executed { id })
+                }
+                Ok(ChordResolution::Command { id, .. })
+                    if matches!(id.as_str(), "view.open" | "file.edit") =>
+                {
+                    self.open_search_hit(&id)
                 }
                 Ok(_)
                     if event.code == KeyCode::Enter && event.modifiers == KeyModifiers::CONTROL =>
@@ -5818,6 +5853,29 @@ impl App {
                 return;
             }
         }
+    }
+
+    fn open_search_hit(&mut self, id: &str) -> FeedOutcome {
+        let Some(search) = self.search.as_ref().filter(|search| {
+            search.lifecycle == SearchLifecycle::Live
+                && search.controls.page == FindPage::Basic
+                && search.focus == SearchFocus::Results
+                && search.stale_error.is_none()
+        }) else {
+            return FeedOutcome::Ignored;
+        };
+        let Some((session, hit)) = search.selection.highlighted().and_then(|position| {
+            let view = search.last_good.as_ref()?;
+            let index = usize::try_from(position.checked_sub(search.last_good_offset)?).ok()?;
+            let hit = view.page.hits.get(index).filter(|hit| !hit.is_dir)?;
+            Some((view.page.session, hit.hit))
+        }) else {
+            return FeedOutcome::Ignored;
+        };
+        self.execute_or_confirm(
+            id,
+            serde_json::json!({ "find_session": session, "find_hit": hit }),
+        )
     }
 
     fn execute_search_action(&mut self, action: SearchAction) -> FeedOutcome {
@@ -7898,21 +7956,38 @@ impl App {
             return;
         }
 
-        let (active, tab) = match self.workspace_snapshot() {
+        let snapshot = match self.workspace_snapshot() {
             Ok(snapshot) => {
                 self.observe_editor_notice(snapshot.editor_notice.as_ref());
-                let side = snapshot.active_side;
-                (side, Some(pane_snapshot(&snapshot, side).active_tab))
+                Some(snapshot)
             }
             Err(err) => {
                 self.last_error = Some(format_api_error(&err));
-                (PaneSide::Left, None)
+                None
             }
         };
+        let active = snapshot
+            .as_ref()
+            .map_or(PaneSide::Left, |snapshot| snapshot.active_side);
+        let tab = snapshot
+            .as_ref()
+            .map(|snapshot| pane_snapshot(snapshot, active).active_tab);
         let dock_focused = self.mode == UiMode::CommandDock;
         let room_for_dock = area.height >= 7;
         let show_dock = dock_focused || (room_for_dock && self.dock_visible.get());
-        if self.quick_view.is_some() && (room_for_dock || !dock_focused) {
+        let shell = calculate_dock_layout(
+            area,
+            ShellSurface::Browse(active),
+            activity_rows(self.queue_summary.as_ref(), area.height),
+            show_dock,
+        );
+        let trees = self.tree_surfaces(shell, snapshot.as_ref());
+        let layout = trees.shell;
+        if self.quick_view.is_some()
+            && (room_for_dock || !dock_focused)
+            && !trees.focused
+            && trees.replacements.iter().all(Option::is_none)
+        {
             self.draw_quick_view_shell(
                 frame,
                 area,
@@ -7925,13 +8000,6 @@ impl App {
             self.draw_safety_dialog(frame, area, &theme);
             return;
         }
-        let layout = calculate_dock_layout(
-            area,
-            ShellSurface::Browse(active),
-            activity_rows(self.queue_summary.as_ref(), area.height),
-            show_dock,
-        );
-
         if let ShellContent::Minimum { area } = layout.content {
             self.draw_minimum_size(frame, area, &theme);
             self.draw_name_dialog(frame, area, &theme);
@@ -7943,40 +8011,39 @@ impl App {
             UiMode::QuickFilter { side, .. } => Some(side),
             _ => None,
         };
-        let (left, right, active) = match self.fetch_workspace_layout(layout, editing_filter) {
-            Ok(data) => data,
-            Err(err) => {
-                self.last_error = Some(format_api_error(&err));
-                self.draw_status(frame, layout.status, &theme, settings_error.as_deref());
-                self.draw_name_dialog(frame, area, &theme);
-                self.draw_safety_dialog(frame, area, &theme);
-                return;
-            }
-        };
+        let replaced = trees.replacements.map(|tree| tree.is_some());
+        let (left, right, active) =
+            match self.fetch_workspace_layout(layout, editing_filter, replaced) {
+                Ok(data) => data,
+                Err(err) => {
+                    self.last_error = Some(format_api_error(&err));
+                    self.draw_status(frame, layout.status, &theme, settings_error.as_deref());
+                    self.draw_name_dialog(frame, area, &theme);
+                    self.draw_safety_dialog(frame, area, &theme);
+                    return;
+                }
+            };
 
-        match layout.content {
-            ShellContent::Dual {
-                left: left_area,
-                right: right_area,
-            } => {
-                self.draw_pane(frame, left_area, PaneSide::Left, &left, &theme);
-                self.draw_pane(frame, right_area, PaneSide::Right, &right, &theme);
-                let divider = Rect::new(left_area.right(), left_area.y, 1, left_area.height);
-                frame.render_widget(
-                    Paragraph::new(vec![Line::raw("|"); usize::from(divider.height)])
-                        .style(theme.muted),
-                    divider,
-                );
+        for ((side, pane), tree) in [(PaneSide::Left, &left), (PaneSide::Right, &right)]
+            .into_iter()
+            .zip(trees.replacements)
+        {
+            if let Some(tree) = tree {
+                self.draw_folder_tree(frame, tree, &theme);
+            } else if let Some(area) = layout.pane_area(side) {
+                self.draw_pane(frame, area, side, pane, &theme);
             }
-            ShellContent::Single { pane, side } => {
-                let rendered = if side == PaneSide::Left {
-                    &left
-                } else {
-                    &right
-                };
-                self.draw_pane(frame, pane, side, rendered, &theme);
-            }
-            ShellContent::Jobs { .. } | ShellContent::Minimum { .. } => {}
+        }
+        if let ShellContent::Dual { left, .. } = layout.content {
+            let divider = Rect::new(left.right(), left.y, 1, left.height);
+            frame.render_widget(
+                Paragraph::new(vec![Line::raw("|"); usize::from(divider.height)])
+                    .style(theme.muted),
+                divider,
+            );
+        }
+        for tree in trees.panels.into_iter().flatten() {
+            self.draw_folder_tree(frame, tree, &theme);
         }
 
         let active_filter_pane = match self.mode {
@@ -8027,12 +8094,25 @@ impl App {
         if let Some(tab) = tab.filter(|_| show_dock) {
             self.draw_command_dock(frame, layout.dock, &theme, active, tab);
         }
-        self.draw_status(frame, layout.status, &theme, settings_error.as_deref());
+        if trees.hidden_panels
+            && self.mode == UiMode::Normal
+            && settings_error.is_none()
+            && self.command_dock.attached_status.is_none()
+            && self.normal_status_text(&theme).is_none()
+        {
+            self.draw_hidden_tree_hint(frame, layout.status, &theme);
+        } else {
+            self.draw_status(frame, layout.status, &theme, settings_error.as_deref());
+        }
 
-        self.left_scroll.total = left.view_len();
-        self.left_scroll.cursor = left.cursor();
-        self.right_scroll.total = right.view_len();
-        self.right_scroll.cursor = right.cursor();
+        if !replaced[0] {
+            self.left_scroll.total = left.view_len();
+            self.left_scroll.cursor = left.cursor();
+        }
+        if !replaced[1] {
+            self.right_scroll.total = right.view_len();
+            self.right_scroll.cursor = right.cursor();
+        }
         if active == PaneSide::Left {
             self.left_scroll.top = left.scroll_top;
         } else {
@@ -9008,16 +9088,34 @@ impl App {
             "Enter Start"
         };
         let hide = self.search_hide_hint();
+        let width = usize::from(layout.status.width);
         let mut actions = if area.width >= 60 {
-            vec![
-                format!("{action}{stop}  {SEARCH_PAGING_HINT}"),
-                format!("Tab fields/results/filter  {hide}  Esc cancel"),
-            ]
+            let first = format!("{action}{stop}  {SEARCH_PAGING_HINT}");
+            let first_no_paging = format!("{action}{stop}");
+            if first.len() <= width {
+                vec![
+                    first,
+                    format!("Tab fields/results/filter  {hide}  Esc cancel"),
+                ]
+            } else if first_no_paging.len() <= width {
+                vec![
+                    first_no_paging,
+                    format!("{SEARCH_PAGING_HINT}  {hide}  Esc cancel"),
+                ]
+            } else {
+                vec![
+                    action.into(),
+                    format!(
+                        "{}{SEARCH_PAGING_HINT}  {hide}  Esc cancel",
+                        if stop.is_empty() { "" } else { "t Stop  " }
+                    ),
+                ]
+            }
         } else {
             vec![
                 SEARCH_PAGING_HINT.into(),
                 if search.focus == SearchFocus::Results {
-                    "Enter Jump  f Feed".into()
+                    "Enter Jump  F3 View  F4 Edit  f Feed".into()
                 } else {
                     action.into()
                 },
@@ -9156,8 +9254,11 @@ impl App {
                                         )
                                     })
                                     .unwrap_or_default();
+                                let git_ignore =
+                                    crate::search::git_ignore_root_note(root.git_ignore)
+                                        .map_or_else(String::new, |note| format!(" · {note}"));
                                 format!(
-                                    "root {} {:?}: {path} {:?}",
+                                    "root {} {:?}: {path} {:?}{git_ignore}",
                                     i + 1,
                                     root.state,
                                     root.failure
@@ -10281,6 +10382,7 @@ impl App {
         &mut self,
         layout: ShellLayout,
         editing_filter: Option<PaneSide>,
+        replaced: [bool; 2],
     ) -> Result<(PaneRender, PaneRender, PaneSide), ApiError> {
         #[cfg(test)]
         self.bump_query_count(|counts| counts.workspace += 1);
@@ -10305,6 +10407,7 @@ impl App {
                 snapshot.active_side == PaneSide::Left,
                 layout
                     .pane_area(PaneSide::Left)
+                    .filter(|_| !replaced[0])
                     .map(|area| {
                         calculate_pane_layout(area, editing_filter == Some(PaneSide::Left))
                             .body
@@ -10322,6 +10425,7 @@ impl App {
                 snapshot.active_side == PaneSide::Right,
                 layout
                     .pane_area(PaneSide::Right)
+                    .filter(|_| !replaced[1])
                     .map(|area| {
                         calculate_pane_layout(area, editing_filter == Some(PaneSide::Right))
                             .body
@@ -12560,13 +12664,21 @@ impl App {
         if self.perform_place_activation(id, &args)?.is_some() {
             return Ok(());
         }
-        self.shell
-            .dispatch_command(Command::Execute {
-                binding_chord,
-                id: id.to_string(),
-                args,
-            })
-            .map(|_| ())
+        let temporary_target = if id == "tree.open" {
+            self.temporary_tree_open_target(&args)
+        } else {
+            None
+        };
+        self.shell.dispatch_command(Command::Execute {
+            binding_chord,
+            id: id.to_string(),
+            args,
+        })?;
+        if let Some(side) = temporary_target {
+            self.shell
+                .with_workspace_mut(|ws, _| ws.set_active_side(side));
+        }
+        Ok(())
     }
 
     fn normal_status_text(&self, theme: &TuiTheme) -> Option<(String, Style)> {
@@ -14017,6 +14129,8 @@ mod tests {
                         is_symlink: false,
                         is_hidden: name == "both.txt",
                         mtime: None,
+                        match_line: None,
+                        match_column: None,
                         entry_token: None,
                     })
                     .collect::<Vec<_>>();
@@ -14135,6 +14249,8 @@ mod tests {
             pending_cut: false,
             dir_size_computed,
             is_parent: false,
+            match_line: None,
+            match_column: None,
             entry_token: None,
         };
         assert_eq!(format_size(&dir(4096, false)), "<DIR>");
@@ -14158,6 +14274,8 @@ mod tests {
                 pending_cut,
                 dir_size_computed: false,
                 is_parent: false,
+                match_line: None,
+                match_column: None,
                 entry_token: None,
             }
         }
@@ -21124,6 +21242,8 @@ theme = \"dark\"
                 is_symlink: false,
                 is_hidden: false,
                 mtime: None,
+                match_line: None,
+                match_column: None,
             })
             .collect();
         SearchView {
@@ -21611,6 +21731,8 @@ theme = \"dark\"
                     pending_cut: true,
                     dir_size_computed: false,
                     is_parent: false,
+                    match_line: None,
+                    match_column: None,
                     entry_token: None,
                 };
                 let original = row.name.clone();
@@ -21668,6 +21790,8 @@ theme = \"dark\"
                     pending_cut: false,
                     dir_size_computed: false,
                     is_parent: false,
+                    match_line: None,
+                    match_column: None,
                     entry_token: None,
                 })
                 .collect::<Vec<_>>();
@@ -22446,6 +22570,8 @@ theme = \"dark\"
             pending_cut: false,
             dir_size_computed: false,
             is_parent: false,
+            match_line: None,
+            match_column: None,
             entry_token: None,
         });
         pane.catalogue = Some(helm_api::PaneRoute::Unavailable {
@@ -28377,6 +28503,8 @@ theme = \"dark\"
                 pending_cut: false,
                 dir_size_computed: false,
                 is_parent: false,
+                match_line: None,
+                match_column: None,
                 entry_token: None,
             })
             .collect();
@@ -31849,3 +31977,11 @@ mod tc_daily_ergonomics_tests;
 #[cfg(test)]
 #[path = "find_index_tui_tests.rs"]
 mod find_index_tui_tests;
+
+#[cfg(test)]
+#[path = "folder_tree_tui_tests.rs"]
+mod folder_tree_tui_tests;
+
+#[cfg(test)]
+#[path = "folder_tree_tui_focus_tests.rs"]
+mod folder_tree_tui_focus_tests;

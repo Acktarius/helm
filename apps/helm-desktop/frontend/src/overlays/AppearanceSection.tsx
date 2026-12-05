@@ -17,6 +17,7 @@ import { createSignal, For, onMount, Show } from "solid-js";
 import type {
   CursorStyleChoice,
   DensityChoice,
+  FolderTreeLayout,
   IconSizeChoice,
   SelectionStyleChoice,
   ThemeChoice,
@@ -59,6 +60,8 @@ import {
   visibleTileIds,
 } from "./themeTiles";
 import { SampleListing } from "./SampleListing.tsx";
+import { FolderTreeSettingRow } from "./FolderTreeSettingRow";
+import { dispatch } from "../coreCommandGateway";
 
 /** Pictured segment order — not DENSITY_OPTIONS insertion order. */
 const DENSITY_SEGMENT_IDS = ["compact", "default", "comfortable"] as const;
@@ -71,6 +74,8 @@ const SELECTION_STYLE_SEGMENT_IDS = ["fill", "square", "bar", "minimal"] as cons
 
 export interface AppearanceSectionProps {
   trackWrite?: <A extends unknown[], R>(write: (...args: A) => Promise<R>) => (...args: A) => Promise<R>;
+  folderTree?: FolderTreeLayout;
+  onFolderTreeSaved?: (layout: FolderTreeLayout) => void;
 }
 
 export function AppearanceSection(props: AppearanceSectionProps) {
@@ -551,6 +556,7 @@ export function AppearanceSection(props: AppearanceSectionProps) {
       </div>
       <Show when={selectionOpacityError()}>{(text) => <p class="shell-overlay__error">{text()}</p>}</Show>
       <hr class="settings-overlay__divider" />
+      <FolderTreeSettingRow value={props.folderTree ?? "off"} dispatch={track(dispatch)} onSaved={props.onFolderTreeSaved} />
       <SampleListing />
     </>
   );

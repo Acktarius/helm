@@ -163,7 +163,9 @@ import {
   findFooterLabel,
   findRefusalMessage,
   findViewState,
+  gitIgnoreCoverageNotes,
   locationsSummary,
+  matchPosition,
   nameEllipsisParts,
   PREVIEW_UNSUPPORTED_LABEL,
   previewBounds,
@@ -208,6 +210,7 @@ export interface FindOverlayProps {
    * the pane those moved).
    */
   onClose: (refreshPanes: boolean, returnFocus: HTMLElement | null) => void;
+  onViewerOpened?: () => void;
   /** Active-pane path to prefill into the root field when empty. */
   activePanePath?: string;
   /**
@@ -312,6 +315,9 @@ function HitName(props: { hit: FindResultHit; submitted: FindQueryInfo | null })
           <Segments parts={parts().tail} />
         </span>
       </Show>
+      <Show when={matchPosition(props.hit.match_line, props.hit.match_column)}>
+        {(position) => <span class="find-overlay__hit-name-tail">{` · Line ${position()}`}</span>}
+      </Show>
     </span>
   );
 }
@@ -364,6 +370,7 @@ const FIELD_CONTROL: Record<FindField, string> = {
   content: "find-content-input",
   maxDepth: "find-max-depth",
   maxArchiveDepth: "find-max-archive-depth",
+  skipGitIgnored: "find-skip-git-ignored",
   root: "find-root-input",
   scope: "find-scope",
   fileType: "find-file-type",
@@ -420,6 +427,7 @@ export function FindOverlay(props: FindOverlayProps) {
   const [view, setView] = createSignal<SearchView>(remembered.view);
   const [typesError, setTypesError] = createSignal<string | null>(null);
   const [skippedOpen, setSkippedOpen] = createSignal(false);
+  const [hitOpenError, setHitOpenError] = createSignal<string | null>(null);
   /** The File type checklist is expanded. */
   const [typesOpen, setTypesOpen] = createSignal(false);
   /** The Saved page's name field, and which row is being renamed / deleted. */
@@ -1127,6 +1135,10 @@ export function FindOverlay(props: FindOverlayProps) {
     const coverage = snap().coverage;
     return coverage == null || viewState() === "failed" ? [] : coverageReasons(coverage, snap().query);
   };
+  const gitIgnoreNotes = () => {
+    const coverage = snap().coverage;
+    return coverage == null || snap().failed ? "" : gitIgnoreCoverageNotes(coverage, snap().query).join(" · ");
+  };
 
   /** Retry repeats the submitted search: possible once one was recorded. */
   const canRetry = () => snap().retryable;
@@ -1226,6 +1238,30 @@ export function FindOverlay(props: FindOverlayProps) {
     if (await perform(() => controller.jump(hit))) panesMoved();
   }
 
+  const canOpenHit = () => {
+    const hit = highlighted();
+    return hit != null && !hit.is_dir && !snap().failed && !snap().stale && !busy();
+  };
+
+  async function openHighlighted(id: "view.open" | "file.edit") {
+    const hit = highlighted();
+    if (hit == null || !canOpenHit()) return;
+    setHitOpenError(null);
+    await perform(async () => {
+      try {
+        await controller.openHit(id, hit);
+        if (id === "view.open" && props.onViewerOpened != null) {
+          requestClose();
+          props.onViewerOpened();
+        }
+        return true;
+      } catch (error) {
+        setHitOpenError(findRefusalMessage(error));
+        return false;
+      }
+    });
+  }
+
   function copyHighlightedPath() {
     const hit = highlighted();
     if (hit == null) return;
@@ -1318,6 +1354,13 @@ export function FindOverlay(props: FindOverlayProps) {
       return;
     }
     const target = event.target as HTMLElement | null;
+    if (event.key === "F4" && !event.altKey && !event.ctrlKey && !event.shiftKey && !event.metaKey
+        && resultsShown(page(), view()) && target?.closest("#find-results-region")) {
+      event.preventDefault();
+      event.stopPropagation();
+      void openHighlighted("file.edit");
+      return;
+    }
     if (event.key === "F3") {
       // F3 previews the highlighted hit from anywhere in the results.
       if (!resultsShown(page(), view()) || !target?.closest("#find-results-region")) return;
@@ -2070,6 +2113,9 @@ export function FindOverlay(props: FindOverlayProps) {
               </Show>
 
               {/* Gaps in what was searched, by reason, with the details. */}
+              <Show when={gitIgnoreNotes()}>
+                {(notes) => <div class="find-overlay__notice" role="note">{notes()}</div>}
+              </Show>
               <Show when={gapReasons().length > 0}>
                 <div class="find-overlay__notice" data-testid="find-coverage" role="note">
                   <span class="find-overlay__notice-text" title={gapReasons().join(" · ")}>
@@ -2411,11 +2457,19 @@ export function FindOverlay(props: FindOverlayProps) {
                 </section>
               </Show>
 
+              <Show when={hitOpenError()}>
+                {(error) => <p role="alert" class="find-overlay__field-error">{error()}</p>}
+              </Show>
               <div class="find-overlay__result-actions">
                 {/* Everything but Jump: a group that scrolls sideways on its
                     own when the row is narrower than its content (enlarged
                     text), so no action spills where it cannot be reached. */}
                 <div class="find-overlay__result-more">
+                  <button type="button" class="shell-overlay__btn" data-testid="find-view-hit"
+                    disabled={!canOpenHit()} onClick={() => void openHighlighted("view.open")}>View</button>
+                  <button type="button" class="shell-overlay__btn" data-testid="find-edit-hit"
+                    aria-keyshortcuts="F4" disabled={!canOpenHit()}
+                    onClick={() => void openHighlighted("file.edit")}>Edit</button>
                   <button
                     type="button"
                     class="shell-overlay__btn"
@@ -2695,7 +2749,17 @@ export function FindOverlay(props: FindOverlayProps) {
                   />
                   Search archives
                 </label>
+                <label class="find-overlay__check">
+                  <input type="checkbox" data-testid="find-skip-git-ignored"
+                    checked={form().skipGitIgnored} disabled={busy()}
+                    {...invalidProps("skipGitIgnored", "find-skip-git-ignored-error")}
+                    onChange={(event) => edit({ skipGitIgnored: event.currentTarget.checked })} />
+                  Skip Git-ignored entries
+                </label>
               </div>
+              <Show when={fieldError("skipGitIgnored")}>
+                {(message) => <p class="find-overlay__field-error" id="find-skip-git-ignored-error" role="alert">{message()}</p>}
+              </Show>
               <div class="find-overlay__field">
                 <label class="find-overlay__label" for="find-max-archive-depth">
                   Max archive depth

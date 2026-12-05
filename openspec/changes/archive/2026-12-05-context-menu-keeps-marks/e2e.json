@@ -1,0 +1,18 @@
+{
+  "change": "context-menu-keeps-marks",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "cli-loop: row menu copies only the pointed row, marks survive, release returns to marks",
+      "cmd": "cargo test -p helm-cli --jobs 2 --test integration -- selection_context::context_menu_keeps_marks --test-threads=2",
+      "expect": "test result: ok\\. [1-9][0-9]* passed",
+      "timeoutMs": 3600000
+    },
+    {
+      "name": "desktop-cdp: right-click unmarked row, Copy Path, clipboard holds only that row, marks still rendered",
+      "cmd": "node openspec/changes/context-menu-keeps-marks/acceptance/right-click-keeps-marks.mjs",
+      "expect": "PASS right-click-keeps-marks",
+      "timeoutMs": 300000
+    }
+  ]
+}

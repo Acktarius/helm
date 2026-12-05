@@ -522,6 +522,7 @@ fn attach_file_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
 }
 
 fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
+    super::tree_commands::attach(registry)?;
     attach_file_handlers(registry)?;
     registry.attach_handler::<NoArgs, _>(CommandId::new("panel.switch"), |ws, NoArgs| {
         ws.toggle_active_side();
@@ -1224,6 +1225,12 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     registry.attach_handler::<ViewOpenArgs, _>(
         CommandId::new("view.open"),
         |ws, args: ViewOpenArgs| {
+            let hit = ws.find_hit_for_open(
+                "view.open",
+                args.path.is_some(),
+                args.find_session,
+                args.find_hit,
+            )?;
             let path = match args.path {
                 Some(raw) => Some(VPath::parse(&raw)?),
                 None => None,
@@ -1234,17 +1241,23 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
             // applies) from "explicit auto" (always wins), and collapsing
             // here would erase that distinction before it gets there.
             let mode = args.mode.map(view_mode_from_arg);
-            ws.open_view(path, mode)
+            ws.open_view_at(path, mode, args.line, hit)
         },
     )?;
     registry.attach_handler::<FileEditArgs, _>(
         CommandId::new("file.edit"),
         |ws, args: FileEditArgs| {
+            let hit = ws.find_hit_for_open(
+                "file.edit",
+                args.path.is_some(),
+                args.find_session,
+                args.find_hit,
+            )?;
             let path = match args.path {
                 Some(raw) if !raw.is_empty() => Some(VPath::parse(&raw)?),
                 _ => None,
             };
-            ws.edit_file_with_editor(path, args.editor.as_deref())
+            ws.edit_file_at(path, args.editor.as_deref(), args.line, args.column, hit)
         },
     )?;
     registry.attach_handler::<FileOpenSystemArgs, _>(
@@ -1569,8 +1582,8 @@ fn validate_quick_search_open(ws: &Workspace) -> Result<()> {
 // ------------------------------------------ turning panes into file lists ---
 
 impl Workspace {
-    /// The paths a file operation should act on: everything selected, or the
-    /// entry under the cursor when nothing is.
+    /// The paths a file operation should act on: a live context row, the
+    /// marked entries, or the entry under the cursor.
     ///
     /// Total Commander's rule, and the one users have in their hands. A
     /// command dispatched with neither is refused rather than treated as
@@ -1598,7 +1611,8 @@ impl Workspace {
             return Ok(chosen);
         }
         let tab = self.column(self.active_side()).active().file()?;
-        let selection: Vec<crate::listing::EntryId> = tab.selection().iter().copied().collect();
+        let selection: Vec<crate::listing::EntryId> =
+            tab.action_selection().iter().copied().collect();
         let mut rows = tab
             .rows_within_epoch(&selection)
             .ok_or(CoreError::NothingChosen)?;
@@ -1650,7 +1664,7 @@ impl Workspace {
             let (generation, epoch, cursor_token) = file.session().capture_chosen_identity(
                 file.enumeration_epoch(),
                 file.cursor(),
-                !file.selection().is_empty(),
+                !file.action_selection().is_empty(),
             )?;
             helm_api::ChosenSource::Directory {
                 source_id: file.session().source_id(),
@@ -1702,6 +1716,7 @@ impl Workspace {
             helm_api::ChosenSource::Directory {
                 epoch,
                 selection_revision,
+                cursor_token,
                 ..
             } => {
                 if self.active_tab_in_find_mode()
@@ -1710,7 +1725,11 @@ impl Workspace {
                 {
                     return Err(CoreError::ContextScopeStale);
                 }
-                let ids = file.selection().iter().copied().collect::<Vec<_>>();
+                let ids = if cursor_token.is_some() {
+                    Vec::new()
+                } else {
+                    file.selection().iter().copied().collect::<Vec<_>>()
+                };
                 let mut names =
                     file.session()
                         .resolve_captured_chosen(&capture.source, &ids, file.cursor())?;
@@ -2304,7 +2323,7 @@ impl Workspace {
         suggest_removable_folders: Option<bool>,
         suggestion_exclusions: Option<Box<[String]>>,
         project_places: Option<bool>,
-        dock: Box<helm_api::CmdlineSettingsUpdate>,
+        dock: Box<helm_api::SettingsUpdateExtras>,
     ) -> Result<Option<crate::suggestions::TransitionReport>> {
         let _settings_guard =
             self.favorite_health.settings_gate.try_lock().map_err(|_| {

@@ -21,7 +21,7 @@ import {
   isCursorMovementCommand,
   type CursorMovementDispatch,
 } from "../panel/cursorMovement";
-import { isPageCommand } from "../panel/viewports";
+import { isPageCommand, treePageRows } from "../panel/viewports";
 import { chordFromEvent, type KeyEventLike } from "./chord";
 import {
   confirmableDeleteCommand,
@@ -613,7 +613,7 @@ export class ChordResolver {
     const { id, args } = resolution.Command;
     const record = this.#withPageRows(id, isRecord(args) ? args : undefined);
     return {
-      resolution: { Command: { id, args: isPageCommand(id) ? record : args } },
+      resolution: { Command: { id, args: isPageCommand(id, record) ? record : args } },
       cacheableMovement: isCursorMovementCommand(id),
     };
   }
@@ -628,13 +628,13 @@ export class ChordResolver {
     id: string,
     args: Record<string, unknown> | undefined,
   ): Record<string, unknown> | undefined {
-    if (!isPageCommand(id)) {
+    if (!isPageCommand(id, args)) {
       return args;
     }
     if (args != null && args.rows != null) {
       return args;
     }
-    const rows = this.#pageRows?.(paneFromArgs(args));
+    const rows = treePageRows(id, args) ?? this.#pageRows?.(paneFromArgs(args));
     if (rows == null) {
       return args;
     }

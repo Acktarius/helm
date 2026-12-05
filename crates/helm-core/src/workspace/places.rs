@@ -974,6 +974,7 @@ impl Workspace {
                 let tab = Tab::catalogue(id, route)?;
                 let generation = tab.route_generation();
                 self.column_mut(pane).push_tab(tab);
+                self.sync_folder_tree_follow();
                 self.mark_session_dirty();
                 receipt.created.push((pane, id, generation));
                 Placeholder {
@@ -1158,9 +1159,7 @@ impl Workspace {
             .position(|candidate| candidate.id() == tab)
             .ok_or(CoreError::FolderTargetStale)?;
         if self.column(pane).active_index() != index {
-            self.column_mut(pane).set_active(index)?;
-            self.mark_session_dirty();
-            self.note_project_places(pane);
+            self.set_active_tab(pane, index)?;
         }
         Ok(())
     }
@@ -1179,6 +1178,7 @@ impl Workspace {
         let mut tab = Tab::new(id, path, session);
         tab.set_has_parent(has_parent);
         self.column_mut(pane).push_tab(tab);
+        self.sync_folder_tree_follow();
         self.mark_session_dirty();
         let index = self.column(pane).tabs().len() - 1;
         self.note_folder_navigation(pane, index);

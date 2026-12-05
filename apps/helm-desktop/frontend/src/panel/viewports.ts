@@ -35,13 +35,24 @@ export function pageRows(side: PaneSide): number | undefined {
  * opposite direction of knowledge — core resolved the command; the panel
  * only recognizes the ids whose `rows` it must measure for.
  */
-export function isPageCommand(id: string): boolean {
+export function isPageCommand(id: string, args?: Record<string, unknown>): boolean {
   return (
     id === "cursor.page_up" ||
     id === "cursor.page_down" ||
     id === "select.range_page_up" ||
-    id === "select.range_page_down"
+    id === "select.range_page_down" ||
+    isTreePageCommand(id, args)
   );
+}
+
+function isTreePageCommand(id: string, args?: Record<string, unknown>): boolean {
+  return id === "tree.cursor" && (args?.move === "page_up" || args?.move === "page_down");
+}
+
+export function treePageRows(id: string, args?: Record<string, unknown>): number | undefined {
+  if (!isTreePageCommand(id, args) || typeof document === "undefined") return undefined;
+  const tree = document.querySelector<HTMLElement>("[data-tree-focused][data-tree-page-rows]");
+  return tree ? Number(tree.dataset.treePageRows) : undefined;
 }
 
 /** The pane addressed by an outcome, falling back for commands without pane args. */

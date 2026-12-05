@@ -75,7 +75,7 @@ describe("right-click in the inactive pane", () => {
 });
 
 describe("dismissing a row menu releases its scope", () => {
-  it("Esc / click-away releases once; an activated menu keeps its scope", () => {
+  it("Esc / click-away releases once", () => {
     const release = vi.fn(async () => {});
     const dismissal = createContextMenuDismissal(release);
     const dismissed = intent("left", 7);
@@ -83,9 +83,6 @@ describe("dismissing a row menu releases its scope", () => {
     expect(dismissal.dismissed(dismissed)).toBe(false);
     expect(release).toHaveBeenCalledExactlyOnceWith(7);
 
-    const activated = intent("left", 8);
-    dismissal.activated(activated);
-    expect(dismissal.dismissed(activated)).toBe(false);
     expect(dismissal.dismissed(intent("left"))).toBe(false);
     expect(release).toHaveBeenCalledTimes(1);
   });

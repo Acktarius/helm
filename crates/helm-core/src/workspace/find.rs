@@ -41,6 +41,7 @@ use helm_api::FindScope;
 use crate::clock::{SystemWallClock, WallClock};
 use crate::command::{FindCriteria, FindJumpArgs, FindRefineArgs, FindStartArgs};
 use crate::error::{CoreError, Result};
+use crate::find::git_ignore::{require_git, GitIgnoreBackend, SystemGit};
 use crate::find::{
     resolve_modified, FindFilters, FindHit, FindQuery, FindSession, FindTarget, OsLocalZone,
     ZoneRules,
@@ -48,6 +49,10 @@ use crate::find::{
 
 use super::history::HistoryMode;
 use super::{PaneSide, TabId, Workspace};
+
+#[cfg(test)]
+#[path = "find_dialog_open_tests.rs"]
+mod find_dialog_open_tests;
 
 struct ResolvedFindAlias {
     index: usize,
@@ -285,21 +290,41 @@ impl Workspace {
         Ok(session)
     }
 
+    fn resolve_find_hit(&mut self, session: u64, hit: u64) -> Result<FindHit> {
+        let session = self.checked_find_session(Some(session))?;
+        let total = session.hit_count();
+        usize::try_from(hit)
+            .ok()
+            .and_then(|index| session.hit_at(index))
+            .ok_or(CoreError::FindHitOutOfRange { index: hit, total })
+    }
+
+    pub(super) fn find_hit_for_open(
+        &mut self,
+        command: &str,
+        has_path: bool,
+        session: Option<u64>,
+        hit: Option<u64>,
+    ) -> Result<Option<FindHit>> {
+        match (session, hit) {
+            (None, None) => Ok(None),
+            (Some(session), Some(hit)) if !has_path => {
+                self.resolve_find_hit(session, hit).map(Some)
+            }
+            _ => Err(CoreError::InvalidArguments {
+                id: command.into(),
+                message: "find_session and find_hit must be used together and without path".into(),
+            }),
+        }
+    }
+
     /// `Query::FindPreview`: bounded text context for hit `hit` of
     /// `session` — a replaced session is [`CoreError::StaleFindSession`],
     /// never answered for the replacement. Temporarily mounts any containing
     /// archive chain if needed and rolls back those mounts afterwards so
     /// previewing never leaks entries into `MountTable`.
     pub fn find_preview(&mut self, session: u64, hit: u64) -> Result<helm_api::FindPreview> {
-        let hit_path = {
-            let found_session = self.checked_find_session(Some(session))?;
-            let total = found_session.hit_count();
-            usize::try_from(hit)
-                .ok()
-                .and_then(|index| found_session.hit_at(index))
-                .ok_or(CoreError::FindHitOutOfRange { index: hit, total })?
-                .path
-        };
+        let hit_path = self.resolve_find_hit(session, hit)?.path;
         let newly_mounted = self
             .ensure_archive_chain_mounted(&hit_path)
             .unwrap_or_default();
@@ -353,6 +378,14 @@ impl Workspace {
     /// Native custom roots that cannot be stored losslessly report the
     /// recording limitation through `Query::RecentSearches`.
     pub fn start_find(&mut self, args: FindStartArgs) -> Result<()> {
+        self.start_find_with_git(args, Arc::new(SystemGit))
+    }
+
+    pub(crate) fn start_find_with_git(
+        &mut self,
+        args: FindStartArgs,
+        git: Arc<dyn GitIgnoreBackend>,
+    ) -> Result<()> {
         if !self.has_prepared_picks()
             && args
                 .alias_expectations
@@ -367,11 +400,14 @@ impl Workspace {
             };
             let prepared = self.prepare_pick_command(&command)?;
             let outcome = prepared.map(|p| p.perform());
-            return self.finish_pick(outcome, |ws| ws.start_find(args))?;
+            return self.finish_pick(outcome, |ws| ws.start_find_with_git(args, git))?;
         }
         let mut args = args;
         let aliases = self.resolve_find_alias_entries(&mut args)?;
         let mut criteria = args.criteria()?;
+        if criteria.skip_git_ignored {
+            require_git(self.git_enabled(), git.as_ref())?;
+        }
         // Relative ages and calendar days resolve once, now, against the
         // workspace's wall clock and local zone; the submitted query records
         // the zone a `local` range resolved to.
@@ -414,6 +450,7 @@ impl Workspace {
             });
         };
         let filters = FindFilters {
+            skip_git_ignored: criteria.skip_git_ignored,
             case_sensitive: criteria.name_match_case,
             regex: false,
             name_mode: criteria.name_mode,
@@ -450,7 +487,7 @@ impl Workspace {
             .with_filters(filters);
         // Validates the name regex (typed error, nothing spawned) before the
         // prior session is cancelled.
-        let session = FindSession::start_with_index(self.vfs_provider(), query, choices)?
+        let session = FindSession::start_with_index(self.vfs_provider(), query, choices, git)?
             .with_submitted(submitted);
         if let Some(prev) = self.find_session.take() {
             prev.cancel();
