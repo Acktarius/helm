@@ -1,4 +1,4 @@
-# 0170. Delegate Find ignore rules to installed Git and resolve hit jumps in core
+# 0171. Delegate Find ignore rules to installed Git and resolve hit jumps in core
 
 - **Status**: Accepted
 - **Date**: 2026-12-05

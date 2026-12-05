@@ -499,6 +499,12 @@ every assertion about orphans is trivially true of a completed copy. Progress is
 whole megabytes, so `N` lands at the same point of the same item on every machine. See
 `apps/helm-cli/tests/crash_recovery.rs`.
 
+The managed apply subprocess fixture uses `HELM_ABORT_MANAGED_APPLY_AT` in
+builds with `dev-fixtures`. Use `intent-synced`, `before-rename` or
+`after-rename` in an isolated test configuration to stop at the corresponding
+move boundary. `apps/helm-cli/tests/managed_apply.rs` checks the resulting
+folder and receipt in a fresh CLI process.
+
 ### Global undo
 
 `file.undo` is one durable, workspace-global step. The latest completed
@@ -858,6 +864,8 @@ must be moved aside before adoption.
 the user pin. A `.keep` file and a producer pin are shown separately in the
 report.
 
+#### Review and apply cleanup
+
 Use `managed plan` to preview cleanup. It shows which folders Helm could set
 aside, which it would keep, and which it can only report on. Each folder comes
 with reasons. Pass `--root ID` to check one managed location, or omit it to
@@ -865,9 +873,59 @@ check all active locations. `--out FILE` saves a plan outside the managed
 folders. The plan expires after an hour. `--json` prints the plan as JSON.
 The preview leaves your managed folders untouched.
 
+Run these commands from outside the managed location. Review the saved plan
+before applying it.
+
 ```powershell
 helm-cli managed plan --root scratch --out .\cleanup-plan.json --json
+helm-cli managed apply .\cleanup-plan.json --json
 ```
+
+Apply checks the saved plan and rechecks every folder before moving it. Save
+a new plan if it expires, the file changes, or the managed settings change.
+Apply skips folders that are busy, pinned, linked, or no longer safe to move
+and reports the reason. On Linux and macOS, open-file detection is best effort
+and uses signals such as a process working in the folder or recent changes.
+
+Folders that pass go into `.helm-quarantine` inside the same managed location.
+The apply report gives each move's job ID, destination, and receipt path. The
+move frees zero bytes. To undo the latest eligible completed queue operation,
+pass the reported queue directory to `helm-cli undo --queue QUEUE_PATH`.
+
+#### Restore or purge
+
+To restore a specific folder, pass its receipt to
+`helm-cli managed restore RECEIPT_PATH --json`. Helm moves the folder back to
+its original path. If that path is occupied, Helm names it and leaves the
+folder in quarantine.
+
+Before purging from a managed location, set how many days its folders should
+stay in quarantine. The default `unset` disables purge for that location.
+`0` lets newly quarantined folders qualify immediately.
+
+```powershell
+helm-cli managed config set root.scratch.quarantine_days 7 --dry-run --json
+helm-cli managed config set root.scratch.quarantine_days 7
+helm-cli managed purge --root scratch --json
+```
+
+Purge previews eligible folders by default. After reviewing the preview, add
+`--yes` for permanent deletion or `--trash` to send eligible folders to the
+system trash. The flags are mutually exclusive. `eligibleBytes` counts the
+logical sizes of regular files in eligible folders. `freedBytes` counts the
+logical sizes of the files permanently removed. Changes in free disk space
+can differ for sparse files and hard links. Sending files to trash reports
+zero bytes freed. Space can be reclaimed when the trash is emptied.
+
+#### Recover an interrupted apply
+
+`helm-cli managed report --json` shows pending moves and any verified current
+locations. Use `helm-cli managed recover --root scratch --json` to reconcile
+them, even after the plan expires. Helm reports where each recovered folder
+ended up and leaves unresolved records available for inspection. Apply,
+restore, and confirmed purge also reconcile interrupted applies at startup.
+A purge run leaves any folder it just recovered in quarantine for you to
+review before a later purge.
 
 All commands accept `--config-dir PATH` and `--json`. Settings changes, folder
 creation, adoption and pins accept `--dry-run`. The two settings files are

@@ -26,4 +26,4 @@ Searching a source tree with Find wades through `target/`, `node_modules/` and o
 
 ## Decision record
 
-This change is recorded as ADR-0170 (`docs/adr/0170-find-git-ignore-and-line-jump.md`).
+This change is recorded as ADR-0171 (`docs/adr/0171-find-git-ignore-and-line-jump.md`).

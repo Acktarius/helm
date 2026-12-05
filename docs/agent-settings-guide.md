@@ -118,12 +118,26 @@ planning checks. **Keep** (`keep`) means it should stay in place.
 **Report only** (`report-only`) means Helm lacks a valid folder note tied to
 that path. Review the reasons before suggesting any cleanup.
 
+Run `helm-cli managed purge --json` to preview quarantine cleanup. Confirm
+permanent deletion with `--yes` or send eligible folders to the system trash
+with `--trash`. The report counts logical regular-file bytes removed, so the
+volume's free-space change may differ for sparse files and hard links. Sending
+folders to trash reports zero bytes freed.
+
+Run `helm-cli managed recover --json` to reconcile an interrupted apply and
+show where the folder ended up. Recovery can run after the saved plan expires.
+`managed report --json` shows pending locations and keeps their receipts on
+disk. Apply, restore and confirmed purge also check for interrupted applies
+before changing folders. A purge run leaves any folder it just recovered in
+quarantine for you to review before a later purge.
+
 | The person says | Do |
 | --- | --- |
 | “Watch this location” | `managed config add-root ID --path PATH --mode observe` |
 | “Create scratch folders here” | Add the location with `--mode allocate`, or use `managed config set root.ID.mode allocate` |
 | “Leave the location available on my other machines” | `managed config set paths.ID unset` |
 | “Stop managing this location” | `managed config remove-root ID` |
+| “Keep quarantined folders for seven days” | `managed config set root.ID.quarantine_days 7 --dry-run --json` previews the change. Remove `--dry-run` to save it. Set the value to `unset` to disable purge or `0` to make quarantined folders eligible immediately. |
 | “Keep benchmark folders for three days” | `managed config add-kind bench --retain-days 3` |
 | “Reset the Scratch lifetime” | `managed config remove-kind scratch` removes its override |
 | “Keep this folder forever” | `managed pin PATH`, reversed with `managed unpin PATH` |

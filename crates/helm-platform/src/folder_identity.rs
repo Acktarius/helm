@@ -24,10 +24,14 @@ mod control;
 mod fake;
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 mod linux;
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+pub use linux::capture_open_directory;
 #[cfg(all(target_os = "linux", not(target_env = "gnu")))]
 mod linux_unsupported;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "macos")]
+pub use macos::capture_open_directory;
 #[cfg(any(target_os = "macos", test))]
 mod macos_policy;
 #[cfg(windows)]

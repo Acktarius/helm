@@ -322,7 +322,9 @@ fn preflight_reverse_plan_impl(
                             reason: ReverseRefusal::Missing,
                         });
                     }
-                    None => match provider.capture_relocation_identity(source.path()) {
+                    None => match provider
+                        .inspect_relocation_identity(source.path(), identity.as_str())
+                    {
                         Ok(token) => RelocationIdentity::new(token).map_err(|error| {
                             ReversePreflightError::Failed {
                                 item_index,

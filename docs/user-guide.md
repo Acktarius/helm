@@ -2238,9 +2238,22 @@ does not move or delete files. See [running Helm](running-helm.md#managed-folder
 
 Use `helm-cli managed plan` to preview cleanup. Helm shows which folders
 could be set aside, why it would keep others, and which it can only report on.
-It also estimates how much space cleanup could free. The preview
-leaves all managed folders untouched. Save a copy with `--out FILE` if you
-want to review it later. The plan expires after an hour.
+The preview leaves all managed folders untouched. Save it with `--out FILE`
+outside the managed locations. The plan expires after an hour.
+
+| What you want to do | Command and result |
+| --- | --- |
+| Set aside folders in a reviewed plan | `helm-cli managed apply FILE --json` rechecks each folder, explains skips, and moves eligible folders into the same location's quarantine. The report includes the receipt and queue paths. |
+| Get a specific folder back | `helm-cli managed restore RECEIPT_PATH` returns the folder to its original path. If that path is occupied, the folder stays in quarantine. |
+| Undo the latest eligible completed queue operation | `helm-cli undo --queue QUEUE_PATH` uses the queue path from the apply report. |
+| Preview what can be purged | `helm-cli managed purge --root ID --json` lists eligible folders. Set their keep period with `helm-cli managed config set root.ID.quarantine_days DAYS`. The default `unset` disables purge. `0` allows immediate eligibility. |
+| Clear eligible folders | Add `--yes` to the purge command for permanent deletion, or `--trash` to send them to the system trash. |
+| Reconcile an interrupted apply | `helm-cli managed recover --json` reports where each recovered folder ended up. `managed report --json` lets you inspect pending entries first. |
+
+Moving a folder into quarantine or the system trash frees zero bytes. After a
+permanent purge, the report adds up the logical sizes of regular files removed.
+The change in available disk space can differ for sparse files and hard links.
+See the [managed-folder walkthrough](running-helm.md#managed-folders).
 
 Use a [managed tool session](running-helm.md#start-a-tool-session) to give
 each shell or agent its own temporary folder. Enable profiles for tools
