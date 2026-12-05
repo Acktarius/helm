@@ -22,6 +22,10 @@ Reports and plans are easier to judge when the folders are one keystroke away fr
 
 - `managed-folders-view`: desktop and TUI view, actions and settings page.
 
+### Modified Capabilities
+
+- `folder-lease`: use the matching managed location's keep time when it overrides the shared default for a folder's type.
+
 ## Impact
 
 - `helm-api`: windowed report query reused from `managed-folders-report` (bounded window, no full list in the frontend).
