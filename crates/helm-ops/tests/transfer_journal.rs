@@ -719,3 +719,305 @@ fn review_35_parked_verify_failure_and_kept_folder_survive_reopen() {
         matches!(&failures.failures[0].error, helm_vfs::VfsError::VerifyMismatch { path } if path == TARGET)
     );
 }
+
+fn review2_filtered_move(source: &helm_vfs::VPath, target: &helm_vfs::VPath) -> JobSpec {
+    JobSpec::new(
+        JobRequest::MoveTo {
+            source: source.clone(),
+            target: target.clone(),
+        },
+        ConflictPolicy::Fail,
+    )
+    .with_error_policy(ErrorPolicy::Continue)
+    .with_transfer_options(TransferOptions {
+        filter: Some(TransferFilter {
+            include: vec!["*.keep".into()],
+            ..Default::default()
+        }),
+        ..Default::default()
+    })
+}
+
+fn review2_write(vfs: &dyn VfsProvider, target: &helm_vfs::VPath, bytes: &[u8]) {
+    let mut writer = vfs.write(target, Default::default()).unwrap();
+    writer.write_all(bytes).unwrap();
+    writer.finish().unwrap();
+}
+
+#[test]
+fn review2_b_replayed_filtered_link_refuses_replacement_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = vp("/source.keep");
+    let target = vp("/target");
+    let excluded = vp("/source.keep/excluded.tmp");
+    let vfs = Arc::new(FakeVfs::builder().symlink("/source.keep", None).build());
+    let engine = open_fake(dir.path(), &vfs);
+    let job = engine
+        .submit(review2_filtered_move(&source, &target))
+        .unwrap();
+    assert_eq!(engine.wait(job), Some(JobState::Completed));
+    drop(engine);
+    truncate_before(&dir.path().join("queue"), r#"{"Started":"#);
+    vfs.delete(&target, DeleteMode::Single).unwrap();
+    vfs.mkdir(&source).unwrap();
+    review2_write(&*vfs, &excluded, b"excluded");
+
+    let engine = open_fake(dir.path(), &vfs);
+    engine.resume_recovered();
+    assert_eq!(engine.wait(job), Some(JobState::CompletedWithErrors));
+    assert!(vfs.metadata(&excluded).is_ok());
+    assert!(matches!(
+        vfs.metadata(&target),
+        Err(helm_vfs::VfsError::NotFound { .. })
+    ));
+}
+
+#[test]
+fn review2_b_filtered_leaf_refuses_directory_merge_after_kind_check() {
+    review2_filtered_leaf_replacement(true);
+}
+
+#[test]
+fn review2_b_filtered_leaf_refuses_directory_expansion_after_kind_check() {
+    review2_filtered_leaf_replacement(false);
+}
+
+fn review2_filtered_leaf_replacement(merge: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let source = vp("/src/source.keep");
+    let target = vp("/dst/source.keep");
+    let excluded = vp("/src/source.keep/excluded.tmp");
+    let vfs = Arc::new(
+        FakeVfs::builder()
+            .dir("/src")
+            .dir("/dst")
+            .file_with_content("/src/source.keep", b"selected")
+            .build(),
+    );
+    let engine = open_fake(dir.path(), &vfs);
+    let mut spec = review2_filtered_move(&source, &target);
+    spec.request = JobRequest::Move {
+        sources: vec![source.clone()],
+        destination: vp("/dst"),
+    };
+    let job = engine.submit(spec).unwrap();
+    assert_eq!(engine.wait(job), Some(JobState::Completed));
+    drop(engine);
+    truncate_before(&dir.path().join("queue"), r#"{"Started":"#);
+    vfs.delete(&target, DeleteMode::Single).unwrap();
+    review2_write(&*vfs, &source, b"selected");
+
+    let engine = open_fake(dir.path(), &vfs);
+    let (rule, gate) = if merge {
+        vfs.mkdir(&target).unwrap();
+        let (rule, gate) = FaultRule::hang(OpKind::Metadata);
+        (rule.on_path(&target), gate)
+    } else {
+        vfs.schedule(
+            FaultRule::fail(
+                OpKind::Rename,
+                helm_vfs::VfsError::CrossDevice {
+                    from: source.display(),
+                    to: target.display(),
+                },
+            )
+            .on_path(&source),
+        );
+        let (rule, gate) = FaultRule::hang(OpKind::Rename);
+        (rule.on_path(&source), gate)
+    };
+    vfs.schedule(rule);
+    engine.resume_recovered();
+    let entered = gate.wait_until_entered(Duration::from_secs(5));
+    let replacement = (|| {
+        vfs.delete(&source, DeleteMode::Single)?;
+        vfs.mkdir(&source)?;
+        let mut writer = vfs.write(&excluded, Default::default())?;
+        writer.write_all(b"excluded")?;
+        writer.finish()
+    })();
+    gate.release();
+    assert!(entered);
+    replacement.unwrap();
+    assert_eq!(engine.wait(job), Some(JobState::CompletedWithErrors));
+    assert!(vfs.metadata(&excluded).is_ok());
+    assert!(matches!(
+        vfs.metadata(&vp("/dst/source.keep/excluded.tmp")),
+        Err(helm_vfs::VfsError::NotFound { .. })
+    ));
+    assert_eq!(vfs.call_count(OpKind::List), 0);
+}
+
+#[test]
+fn review2_a_reopened_directory_cleanup_keeps_replacement_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = vp("/source");
+    let vfs = Arc::new(
+        FakeVfs::builder()
+            .dir("/source")
+            .dir("/dst")
+            .file_with_content("/source/child", b"selected")
+            .dir("/dst/source")
+            .build(),
+    );
+    let engine = open_fake(dir.path(), &vfs);
+    let job = engine
+        .submit(
+            JobSpec::new(
+                JobRequest::Move {
+                    sources: vec![source.clone()],
+                    destination: vp("/dst"),
+                },
+                ConflictPolicy::Fail,
+            )
+            .with_error_policy(ErrorPolicy::Continue),
+        )
+        .unwrap();
+    assert_eq!(engine.wait(job), Some(JobState::Completed));
+    drop(engine);
+
+    let queue = dir.path().join("queue");
+    let text = fs::read_to_string(&queue).unwrap();
+    let start = text.rfind(r#"{"Started":"#).unwrap();
+    assert!(text[start..]
+        .lines()
+        .next()
+        .unwrap()
+        .contains(r#""source""#));
+    fs::write(&queue, &text[..start]).unwrap();
+    let replacement = b"unrelated file";
+    review2_write(&*vfs, &source, replacement);
+
+    let engine = open_fake(dir.path(), &vfs);
+    engine.resume_recovered();
+    assert_eq!(engine.wait(job), Some(JobState::CompletedWithErrors));
+    assert_eq!(
+        vfs.read(&source).unwrap().read_to_end().unwrap(),
+        replacement
+    );
+    assert_eq!(
+        vfs.read(&vp("/dst/source/child"))
+            .unwrap()
+            .read_to_end()
+            .unwrap(),
+        b"selected"
+    );
+}
+
+fn review2_interrupted_verified_move(
+    captured: bool,
+) -> (tempfile::TempDir, Arc<FakeVfs>, helm_api::JobId) {
+    let dir = tempfile::tempdir().unwrap();
+    let source = vp("/src/data.keep");
+    let target = vp("/dst/data.keep");
+    let vfs = filtered_fixture(b"original");
+    vfs.schedule(
+        FaultRule::fail(
+            OpKind::Rename,
+            helm_vfs::VfsError::CrossDevice {
+                from: source.display(),
+                to: target.display(),
+            },
+        )
+        .on_path(&source),
+    );
+    vfs.schedule(
+        FaultRule::fail(
+            OpKind::Delete,
+            helm_vfs::VfsError::Other {
+                message: "interrupt before source unlink".into(),
+            },
+        )
+        .on_path(&source),
+    );
+    let request = if captured {
+        JobRequest::TransferChildren {
+            operation: helm_api::TransferOperation::Move,
+            parent: vp("/src"),
+            names: vec![helm_vfs::VfsName::from("data.keep")].into(),
+            destination: vp("/dst"),
+        }
+    } else {
+        JobRequest::MoveTo {
+            source: source.clone(),
+            target: target.clone(),
+        }
+    };
+    let engine = open_fake(dir.path(), &vfs);
+    let job = engine
+        .submit(
+            JobSpec::new(request, ConflictPolicy::Fail)
+                .with_error_policy(ErrorPolicy::Continue)
+                .with_transfer_options(TransferOptions {
+                    verify: true,
+                    ..Default::default()
+                }),
+        )
+        .unwrap();
+    assert_eq!(engine.wait(job), Some(JobState::CompletedWithErrors));
+    drop(engine);
+    assert_eq!(
+        vfs.read(&target).unwrap().read_to_end().unwrap(),
+        b"original"
+    );
+    assert!(vfs.metadata(&source).is_ok());
+    let queue = dir.path().join("queue");
+    let text = fs::read_to_string(&queue).unwrap();
+    let start = text.rfind(r#"{"Started":"#).unwrap();
+    assert!(text[start..]
+        .lines()
+        .next()
+        .unwrap()
+        .contains(r#""src","data.keep""#));
+    fs::write(queue, &text[..start]).unwrap();
+    let vfs = filtered_fixture(b"original");
+    review2_write(&*vfs, &target, b"original");
+    (dir, vfs, job)
+}
+
+#[test]
+fn review2_d_recovered_captured_move_removes_unchanged_source() {
+    let (dir, vfs, job) = review2_interrupted_verified_move(true);
+    let engine = open_fake(dir.path(), &vfs);
+    engine.resume_recovered();
+    assert_eq!(engine.wait(job), Some(JobState::Completed));
+    assert!(matches!(
+        vfs.metadata(&vp("/src/data.keep")),
+        Err(helm_vfs::VfsError::NotFound { .. })
+    ));
+    assert_eq!(
+        vfs.read(&vp("/dst/data.keep"))
+            .unwrap()
+            .read_to_end()
+            .unwrap(),
+        b"original"
+    );
+}
+
+#[test]
+fn review2_g_second_resume_recognizes_source_unlinked_before_finished() {
+    let (dir, vfs, job) = review2_interrupted_verified_move(false);
+    let engine = open_fake(dir.path(), &vfs);
+    engine.resume_recovered();
+    assert_eq!(engine.wait(job), Some(JobState::Completed));
+    drop(engine);
+    assert!(matches!(
+        vfs.metadata(&vp("/src/data.keep")),
+        Err(helm_vfs::VfsError::NotFound { .. })
+    ));
+
+    let queue = dir.path().join("queue");
+    let text = fs::read_to_string(&queue).unwrap();
+    let finish = text.rfind(r#"{"Finished":"#).unwrap();
+    fs::write(queue, &text[..finish]).unwrap();
+    let engine = open_fake(dir.path(), &vfs);
+    engine.resume_recovered();
+    assert_eq!(engine.wait(job), Some(JobState::Completed));
+    assert_eq!(
+        vfs.read(&vp("/dst/data.keep"))
+            .unwrap()
+            .read_to_end()
+            .unwrap(),
+        b"original"
+    );
+}

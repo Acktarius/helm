@@ -514,3 +514,158 @@ fn review_33_verified_overwrite_preserves_the_native_symlink_referent() {
     assert!(std::fs::symlink_metadata(&source).is_err());
     assert_eq!(engine.job(job).unwrap().verified_files, 0);
 }
+
+#[test]
+fn review2_c_sftp_verified_and_filtered_moves_rename_files() {
+    use helm_vfs::sftp_fixture::{FixtureNode, FixtureServer};
+
+    let payload = b"remote content";
+    let server = FixtureServer::start(&[
+        ("verify.keep", FixtureNode::File(payload)),
+        ("filter.keep", FixtureNode::File(payload)),
+    ]);
+    let vfs = Arc::new(server.connect_provider());
+    let dir = tempfile::tempdir().unwrap();
+    let engine = open_engine(vfs.clone(), &dir.path().join("queue"));
+    for (source, verify, filter) in [
+        ("/verify.keep", true, None),
+        (
+            "/filter.keep",
+            false,
+            Some(helm_ops::TransferFilter {
+                include: vec!["*.keep".into()],
+                ..Default::default()
+            }),
+        ),
+    ] {
+        let target = format!("{source}.moved");
+        let job = engine
+            .submit(
+                JobSpec::new(
+                    JobRequest::MoveTo {
+                        source: vp(source),
+                        target: vp(&target),
+                    },
+                    ConflictPolicy::Fail,
+                )
+                .with_error_policy(ErrorPolicy::Continue)
+                .with_transfer_options(TransferOptions {
+                    verify,
+                    filter,
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+        assert_eq!(engine.wait(job), Some(JobState::Completed), "{source}");
+        expect_bytes(&*vfs, &target, payload);
+        assert!(matches!(
+            vfs.metadata(&vp(source)),
+            Err(VfsError::NotFound { .. })
+        ));
+        assert_eq!(engine.job(job).unwrap().verified_files, 0);
+    }
+    assert!(vfs.capabilities().metadata_no_follow);
+}
+
+#[test]
+fn review2_e_verified_link_overwrite_undo_restores_occupant(
+) -> Result<(), Box<dyn std::error::Error>> {
+    review2_symlink_overwrite(false)
+}
+
+#[test]
+fn review2_e_verified_link_cross_device_refusal_restores_occupant(
+) -> Result<(), Box<dyn std::error::Error>> {
+    review2_symlink_overwrite(true)
+}
+
+fn review2_symlink_overwrite(cross_device: bool) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let source = vp("/source");
+    let target = vp("/target");
+    let occupant = b"original occupant";
+    let vfs = Arc::new(
+        FakeVfs::builder()
+            .symlink("/source", Some(helm_vfs::TargetKind::File))
+            .file_with_content("/target", occupant)
+            .build(),
+    );
+    let source_kind = vfs.metadata(&source)?.file_type;
+    if cross_device {
+        vfs.schedule(
+            FaultRule::fail(
+                OpKind::Rename,
+                VfsError::CrossDevice {
+                    from: source.display(),
+                    to: target.display(),
+                },
+            )
+            .on_path(&source),
+        );
+    }
+    let engine = open_engine(vfs.clone(), &dir.path().join("queue"));
+    let job = engine.submit(
+        verified(
+            JobRequest::MoveTo {
+                source: source.clone(),
+                target: target.clone(),
+            },
+            ConflictPolicy::Overwrite,
+        )
+        .with_error_policy(ErrorPolicy::Continue),
+    )?;
+    if cross_device {
+        assert_eq!(engine.wait(job), Some(JobState::CompletedWithErrors));
+    } else {
+        assert_eq!(engine.wait(job), Some(JobState::Completed));
+        assert!(vfs.metadata_no_follow(&target)?.is_symlink());
+        let undo = engine.submit_undo()?;
+        assert_eq!(engine.wait(undo), Some(JobState::Completed));
+    }
+    expect_bytes(&*vfs, "/target", occupant);
+    assert_eq!(vfs.metadata(&source)?.file_type, source_kind);
+    assert_eq!(
+        vfs.call_count(OpKind::StashUndoBackup),
+        [target].len() as u64
+    );
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn review2_e_ntfs_verified_link_overwrite_remains_undoable() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source");
+    let target = dir.path().join("target");
+    let referent = dir.path().join("referent");
+    let occupant = b"original occupant";
+    std::fs::write(&referent, b"referent").unwrap();
+    std::fs::write(&target, occupant).unwrap();
+    std::os::windows::fs::symlink_file(&referent, &source).unwrap();
+
+    let provider = Arc::new(LocalProvider::new(dir.path().to_path_buf()));
+    let identity = helm_ops::ProviderIdentity::new(provider.stable_undo_identity().unwrap());
+    let engine = Engine::open_with_provider_identity(
+        provider,
+        identity,
+        helm_ops::Journal::open(dir.path().join("queue")).unwrap(),
+        |_| {},
+    )
+    .unwrap();
+    let job = engine
+        .submit(verified(
+            JobRequest::MoveTo {
+                source: vp("/source"),
+                target: vp("/target"),
+            },
+            ConflictPolicy::Overwrite,
+        ))
+        .unwrap();
+    assert_eq!(engine.wait(job), Some(JobState::Completed));
+    assert_eq!(std::fs::read_link(&target).unwrap(), referent);
+
+    let undo = engine.submit_undo().unwrap();
+    assert_eq!(engine.wait(undo), Some(JobState::Completed));
+    assert_eq!(std::fs::read_link(&source).unwrap(), referent);
+    assert_eq!(std::fs::read(&target).unwrap(), occupant);
+}

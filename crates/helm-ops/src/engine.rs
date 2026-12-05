@@ -6066,12 +6066,6 @@ fn run_item(
             })
             .flatten()
     });
-    if let Some(proof) = recovered_source {
-        return Ok((
-            remove_recovered_move_source(shared, id, index, item, proof),
-            0,
-        ));
-    }
     let recovered_copy = lock(&shared.jobs).get(&id).and_then(|record| {
         let copy = record.recovered_verified_copies.get(&index)?;
         control.bind_rate(
@@ -6339,7 +6333,7 @@ fn run_item(
         (
             record.reviewed.clone(),
             record.spec.transfer_options.verify,
-            matches!(record.spec.request, JobRequest::Move { .. } | JobRequest::MoveTo { .. }),
+            undo_origin(&record.spec.request) == Some(UndoOrigin::Move),
             record.pending_failures.values().find_map(|failure| {
                 (failure.retry_requested
                     && matches!(failure.identity, FailureIdentity::Item { index: at, .. } if at == index))
@@ -6395,6 +6389,17 @@ fn run_item(
             run(&ctx)
         } else {
             Executed::Interrupted
+        }
+    } else if let Some(proof) = recovered_source {
+        if ctx.control.interrupted() {
+            Executed::Interrupted
+        } else if let Some(done) = recovered_in_flight
+            .then(|| crate::runner::already_removed(item, &ctx))
+            .flatten()
+        {
+            done
+        } else {
+            remove_recovered_move_source(shared, id, index, item, proof)
         }
     } else if is_pack_member {
         // `record.finalizing` is set from inside `sink` above, the moment its

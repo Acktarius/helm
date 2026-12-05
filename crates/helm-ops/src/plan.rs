@@ -30,7 +30,8 @@ use helm_vfs::{FileType, ListOptions, VPath, VfsName, VfsProvider};
 
 use crate::error::{OpsError, Result};
 use crate::job::{
-    Collision, FilterCounts, JobRequest, JobSpec, Plan, PlanItem, ScanError, TransferFilter,
+    Collision, FilterCounts, JobRequest, JobSpec, MoveLeafKind, Plan, PlanItem, ScanError,
+    TransferFilter,
 };
 
 pub(crate) fn validate_transfer_children(
@@ -571,12 +572,12 @@ impl FilteredScan<'_> {
                     {
                         self.counts.files_excluded += 1;
                     } else if self.moving {
-                        let item = PlanItem::move_entry(source, target, meta.size);
-                        self.items.push(if meta.file_type == FileType::File {
-                            item.require_regular_source()
-                        } else {
-                            item
-                        });
+                        self.items.push(
+                            PlanItem::move_entry(source, target, meta.size)
+                                .with_expected_source_kind(MoveLeafKind::from_file_type(
+                                    meta.file_type,
+                                )),
+                        );
                     } else if !root
                         && matches!(
                             meta.file_type,
@@ -1567,4 +1568,23 @@ pub(crate) fn expand_move(
         return Err(errors);
     }
     Ok(items)
+}
+
+/// Expand only the selected leaf. The caller has just checked the source kind.
+pub(crate) fn expand_move_leaf(
+    provider: &dyn VfsProvider,
+    source: &VPath,
+    target: &VPath,
+    bytes: u64,
+    kind: MoveLeafKind,
+) -> Vec<PlanItem> {
+    let copy = collided(
+        PlanItem::copy_file(source.clone(), target.clone(), bytes)
+            .with_expected_source_kind(Some(kind)),
+        look_for_collision(provider, target),
+    );
+    let remove = PlanItem::remove(source.clone(), bytes)
+        .with_expected_source_kind(Some(kind))
+        .guarded();
+    vec![copy, remove]
 }

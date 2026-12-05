@@ -30,7 +30,7 @@ use helm_vfs::{
 use helm_api::ConflictPolicy;
 
 use crate::hashing::Sha256Hasher;
-use crate::job::{Collision, ItemAction, PlanItem};
+use crate::job::{Collision, ItemAction, MoveLeafKind, PlanItem};
 use crate::{BackupOwnership, RelocationIdentity};
 use helm_vfs::{CheckVerdict, CheckedWrite, CheckedWriteError};
 
@@ -537,6 +537,14 @@ fn execute_item_inner(
             return done;
         }
     }
+    if item.action() != ItemAction::MoveEntry {
+        if let Some(kind) = item.expected_source_kind() {
+            let source = item.source().unwrap_or_else(|| item.target());
+            if let Err(error) = check_move_leaf(ctx.provider, source, kind) {
+                return move_before_mutation_failure(error);
+            }
+        }
+    }
     match item.action() {
         ItemAction::CreateDir => execute_create_dir(item, ctx),
         ItemAction::EnsureDir => execute_ensure_dir(item, ctx),
@@ -546,7 +554,7 @@ fn execute_item_inner(
         ItemAction::MoveEntry => execute_move(item, ctx, verify),
         ItemAction::Remove | ItemAction::RemoveEmptySourceDir => match ctx.provider.delete(
             item.target(),
-            if item.action() == ItemAction::RemoveEmptySourceDir {
+            if item.is_directory_step() || item.action() == ItemAction::RemoveEmptySourceDir {
                 DeleteMode::EmptyDirectory
             } else {
                 DeleteMode::Single
@@ -568,6 +576,12 @@ fn execute_item_inner(
                     bytes: 0,
                     mutations: Vec::new(),
                 }
+            }
+            Err(error @ (VfsError::NotADirectory { .. } | VfsError::DirectoryNotEmpty { .. }))
+                if item.is_directory_step()
+                    || item.action() == ItemAction::RemoveEmptySourceDir =>
+            {
+                Executed::ConflictFailed(error)
             }
             Err(err) => Executed::Failed(err),
         },
@@ -638,7 +652,7 @@ fn execute_set_attributes(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
 /// F25: a remove or trash that was in flight when its job was recovered may
 /// already have happened. Its target being gone then means done, not a
 /// `NotFound` failure. `None` for every other case, which runs normally.
-fn already_removed(item: &PlanItem, ctx: &ItemContext<'_>) -> Option<Executed> {
+pub(crate) fn already_removed(item: &PlanItem, ctx: &ItemContext<'_>) -> Option<Executed> {
     if !matches!(
         item.action(),
         ItemAction::Remove | ItemAction::RemoveEmptySourceDir | ItemAction::Trash
@@ -1585,15 +1599,22 @@ fn read_transfer_chunk(
         }
         let permits = rate.reserve(control, allowance).ok_or(INTERRUPTED)?;
         let result = reader.read_chunk(&mut buffer[..allowance as usize]);
-        if let Ok(count) = result.as_ref() {
-            if *count > allowance as usize {
+        match result {
+            Ok(count) if count <= allowance as usize => {
+                rate.refund(permits, allowance - count as u64);
+                count
+            }
+            Ok(_) => {
+                rate.refund(permits, allowance);
                 return Err(VfsError::Io {
                     message: "provider exceeded the reserved transfer buffer".into(),
                 });
             }
-            rate.refund(permits, allowance - *count as u64);
+            Err(error) => {
+                rate.refund(permits, allowance);
+                return Err(error);
+            }
         }
-        result?
     } else {
         reader.read_chunk(buffer)?
     };
@@ -2277,37 +2298,61 @@ fn copy_bytes_generic(
     Ok((moved, publication.proof))
 }
 
+fn move_source_metadata(
+    provider: &dyn VfsProvider,
+    source: &VPath,
+) -> Result<helm_vfs::Metadata, VfsError> {
+    match provider.metadata_no_follow(source) {
+        // Providers such as ZIP and TAR expose the member itself through
+        // ordinary metadata, without offering a separate no-follow operation.
+        Err(VfsError::Unsupported { .. }) => provider.metadata(source),
+        result => result,
+    }
+}
+
+fn changed_move_source_kind(source: &VPath) -> VfsError {
+    VfsError::InvalidInput {
+        message: format!(
+            "{} has changed kind since the move was planned",
+            source.display()
+        ),
+    }
+}
+
+fn check_move_leaf(
+    provider: &dyn VfsProvider,
+    source: &VPath,
+    expected: MoveLeafKind,
+) -> Result<helm_vfs::Metadata, VfsError> {
+    let meta = move_source_metadata(provider, source)?;
+    if MoveLeafKind::from_file_type(meta.file_type) != Some(expected) {
+        return Err(changed_move_source_kind(source));
+    }
+    Ok(meta)
+}
+
+fn move_before_mutation_failure(error: VfsError) -> Executed {
+    Executed::RetryableFailed {
+        error,
+        proof: crate::RetryProof::BeforeMutation,
+    }
+}
+
 fn execute_move(item: &PlanItem, ctx: &ItemContext<'_>, verify: VerificationSink<'_>) -> Executed {
     let Some(source) = item.source() else {
         return Executed::Failed(VfsError::InvalidInput {
             message: format!("a move to {} has no source", item.target().display()),
         });
     };
-    let checked_kind = if verify.is_some() || item.requires_regular_source() {
-        match ctx.provider.metadata_no_follow(source) {
-            Ok(meta) if !item.requires_regular_source() || meta.file_type == FileType::File => {
-                Some(meta.file_type)
-            }
-            Ok(_) => {
-                return Executed::RetryableFailed {
-                    error: VfsError::InvalidInput {
-                        message: format!(
-                            "{} was planned as a regular file and has changed kind",
-                            source.display()
-                        ),
-                    },
-                    proof: crate::RetryProof::BeforeMutation,
-                }
-            }
-            Err(error) => {
-                return Executed::RetryableFailed {
-                    error,
-                    proof: crate::RetryProof::BeforeMutation,
-                }
-            }
-        }
-    } else {
-        None
+    let expected_kind = item.expected_source_kind();
+    let checked = match expected_kind {
+        Some(kind) => check_move_leaf(ctx.provider, source, kind).map(Some),
+        None if verify.is_some() => move_source_metadata(ctx.provider, source).map(Some),
+        None => Ok(None),
+    };
+    let checked_kind = match checked {
+        Ok(meta) => meta.map(|meta| meta.file_type),
+        Err(error) => return move_before_mutation_failure(error),
     };
     let verified_link = verify.is_some() && matches!(checked_kind, Some(FileType::Symlink { .. }));
     let mut target = item.target().clone();
@@ -2339,6 +2384,9 @@ fn execute_move(item: &PlanItem, ctx: &ItemContext<'_>, verify: VerificationSink
             .metadata(source)
             .is_ok_and(|meta| meta.is_dir());
         if source_is_dir && matches!(found.existing, FileType::Dir) && !item.has_named_target() {
+            if expected_kind.is_some() {
+                return move_before_mutation_failure(changed_move_source_kind(source));
+            }
             return match crate::plan::expand_move(ctx.provider, source, &target) {
                 Ok(items) => Executed::Expanded(items),
                 Err(errors) => Executed::RetryableScanFailed(errors),
@@ -2369,9 +2417,7 @@ fn execute_move(item: &PlanItem, ctx: &ItemContext<'_>, verify: VerificationSink
         return expand_move_for_execution(item, ctx, source, &target);
     }
 
-    // A verified link can only move by rename. Use the provider's atomic
-    // overwrite so a cross-device refusal can leave both entries untouched.
-    let stashed = if overwrite && !verified_link {
+    let stashed = if overwrite {
         match stash_overwrite_backup(ctx, &target) {
             Ok(stashed) => stashed,
             Err(err) => return Executed::Failed(err),
@@ -2380,27 +2426,42 @@ fn execute_move(item: &PlanItem, ctx: &ItemContext<'_>, verify: VerificationSink
         false
     };
 
-    match ctx
-        .provider
-        .rename_with_undo_facts(
-            source,
-            &target,
-            RenameOptions {
-                // A durably owned overwrite has already made the destination
-                // vacant. Without that support, preserve the existing move
-                // behavior but report it as irreversible below.
-                overwrite: overwrite && !stashed,
-            },
-        )
-    {
+    // ponytail: the provider rename is not kind-atomic. A replacement can
+    // still race between this last stat and the provider's rename itself.
+    let rename = expected_kind
+        .map_or(Ok(()), |kind| {
+            check_move_leaf(ctx.provider, source, kind).map(drop)
+        })
+        .and_then(|()| {
+            ctx.provider.rename_with_undo_facts(
+                source,
+                &target,
+                RenameOptions {
+                    // A durably owned overwrite has made the destination vacant.
+                    overwrite: overwrite && !stashed,
+                },
+            )
+        });
+    match rename {
         Ok(publication) => {
             if let Err(err) = record_backup_published(ctx, stashed) {
                 return Executed::Failed(err);
             }
-            let mut mutations = if overwrite && verified_link {
-                vec![ItemMutation::Irreversible { reason: UNKEPT_REPLACEMENT_REASON.to_owned() }]
-            } else if overwrite {
-                published_mutation(ctx, &target, true, publication.proof)
+            let mut mutations = if overwrite {
+                let proof = publication.proof.or_else(|| {
+                    // Local rename can supply a relocation identity without a
+                    // publication proof. A symlink proof reads only the link.
+                    if verified_link
+                        && stashed
+                        && publication.identity.is_some()
+                        && move_source_metadata(ctx.provider, &target).is_ok_and(|meta| meta.is_symlink())
+                    {
+                        ctx.provider.capture_mutation_proof(&target).ok()
+                    } else {
+                        None
+                    }
+                });
+                published_mutation(ctx, &target, true, proof)
             } else {
                 Vec::new()
             };
@@ -2426,10 +2487,19 @@ fn execute_move(item: &PlanItem, ctx: &ItemContext<'_>, verify: VerificationSink
         // and a delete, which is what a move across a boundary has always
         // been; the source is only removed once the copy has published, so an
         // interruption leaves the original intact.
-        Err(error @ VfsError::CrossDevice { .. }) if verified_link => Executed::Failed(error),
-        Err(VfsError::CrossDevice { .. }) => {
+        Err(error @ VfsError::CrossDevice { .. }) => {
             if let Err(error) = restore_failed_move_backup(ctx, &target, stashed) {
                 return Executed::Failed(error);
+            }
+            if verified_link {
+                return if stashed {
+                    Executed::RetryableFailed {
+                        error,
+                        proof: crate::RetryProof::ExactOverwriteRestored,
+                    }
+                } else {
+                    Executed::Failed(error)
+                };
             }
             expand_move_for_execution(item, ctx, source, &target)
         }
@@ -2457,21 +2527,22 @@ fn expand_move_for_execution(
     source: &VPath,
     target: &VPath,
 ) -> Executed {
-    match crate::plan::expand_move(ctx.provider, source, target) {
+    let expansion = if let Some(kind) = item.expected_source_kind() {
+        match check_move_leaf(ctx.provider, source, kind) {
+            Ok(meta) => Ok(crate::plan::expand_move_leaf(
+                ctx.provider,
+                source,
+                target,
+                meta.size,
+                kind,
+            )),
+            Err(error) => return move_before_mutation_failure(error),
+        }
+    } else {
+        crate::plan::expand_move(ctx.provider, source, target)
+    };
+    match expansion {
         Ok(mut items) => {
-            if item.requires_regular_source()
-                && (items.len() != 2
-                    || items[0].action() != ItemAction::CopyFile
-                    || items[1].action() != ItemAction::Remove
-                    || items[1].is_directory_step())
-            {
-                return Executed::Failed(VfsError::InvalidInput {
-                    message: format!(
-                        "{} was planned as a regular file and has changed kind",
-                        source.display()
-                    ),
-                });
-            }
             if item.has_named_target() {
                 if let Err(error) = crate::plan::strict_targets(ctx.provider, &mut items) {
                     return Executed::RetryableFailed {
@@ -2687,6 +2758,65 @@ fn is_interrupt(err: &VfsError) -> bool {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn review2_f_failed_reads_return_the_global_grant() {
+        use std::time::{Duration, Instant};
+
+        struct StationaryClock(Instant);
+        impl crate::Clock for StationaryClock {
+            fn now(&self) -> Instant {
+                self.0
+            }
+
+            fn wait_for_transfer(&self, _: Instant, _: &mut dyn FnMut(Duration)) {
+                panic!("a failed read drained the second worker's grant");
+            }
+        }
+
+        struct BadRead(bool);
+        impl helm_vfs::ReadSource for BadRead {
+            fn read_chunk(&mut self, buf: &mut [u8]) -> Result<usize, VfsError> {
+                if self.0 {
+                    Ok(buf.len() + 1)
+                } else {
+                    Err(VfsError::Io {
+                        message: "provider read failed".into(),
+                    })
+                }
+            }
+        }
+
+        struct FullRead;
+        impl helm_vfs::ReadSource for FullRead {
+            fn read_chunk(&mut self, buf: &mut [u8]) -> Result<usize, VfsError> {
+                buf.fill(42);
+                Ok(buf.len())
+            }
+        }
+
+        for over_count in [false, true] {
+            let now = Instant::now();
+            let clock: Arc<dyn crate::Clock> = Arc::new(StationaryClock(now));
+            let global = GlobalRate::default();
+            crate::rate_limiter::RateLimiter::set(
+                &mut crate::engine::lock(&global),
+                Some(crate::MIN_TRANSFER_SPEED_LIMIT),
+                now,
+            );
+            let first = Control::default();
+            let second = Control::default();
+            first.bind_rate(&clock, &global, None);
+            second.bind_rate(&clock, &global, None);
+            let mut buffer = vec![0; CHUNK];
+            assert!(read_transfer_chunk(&first, &mut BadRead(over_count), &mut buffer).is_err());
+            assert_eq!(
+                read_transfer_chunk(&second, &mut FullRead, &mut buffer),
+                Ok(buffer.len())
+            );
+        }
+    }
+
     use super::*;
     use helm_platform::trash::FakeTrash;
     use helm_testkit::FakeVfs;

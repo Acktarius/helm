@@ -966,6 +966,14 @@ impl ReadSource for ReadHandle {
     fn remaining_bytes(&self) -> Option<u64> {
         ReadHandle::remaining_bytes(self)
     }
+
+    fn enable_mutation_proof(&mut self) {
+        ReadHandle::enable_mutation_proof(self);
+    }
+
+    fn mutation_proof(&mut self) -> Option<MutationProof> {
+        ReadHandle::mutation_proof(self)
+    }
 }
 
 /// Streaming write handle returned by [`VfsProvider::write`].
@@ -2661,6 +2669,26 @@ mod metadata_tests {
 
 #[cfg(test)]
 mod handle_tests {
+
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn review2_h_read_handle_trait_object_retains_source_mutation_proof() {
+        let dir = tempfile::tempdir().expect("fixture directory");
+        let bytes = b"proof-bearing read";
+        std::fs::write(dir.path().join("source"), bytes).expect("fixture file");
+        let provider = crate::LocalProvider::new(dir.path().to_path_buf());
+        let path = VPath::parse("/source").expect("path");
+        let mut handle = provider.read(&path).expect("read handle");
+        let reader: &mut dyn ReadSource = &mut handle;
+        reader.enable_mutation_proof();
+        let mut buffer = [0; 128];
+        assert_eq!(reader.read_chunk(&mut buffer), Ok(bytes.len()));
+        assert_eq!(reader.read_chunk(&mut buffer), Ok(0));
+        let proof = reader
+            .mutation_proof()
+            .expect("complete read supplied proof");
+        assert_eq!(provider.mutation_proof_matches(&path, &proof), Ok(true));
+    }
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;

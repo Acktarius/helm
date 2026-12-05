@@ -40,7 +40,9 @@ use serde::{Deserialize, Serialize};
 use crate::error::{OpsError, Result};
 use helm_api::{ConflictDecision, ConflictPolicy, ErrorPolicy, JobState};
 
-use crate::job::{FilterCounts, ItemAction, JobRequest, JobSpec, Plan, PlanItem, TransferOptions};
+use crate::job::{
+    FilterCounts, ItemAction, JobRequest, JobSpec, MoveLeafKind, Plan, PlanItem, TransferOptions,
+};
 use crate::reverse::ReversePlanItem;
 use crate::undo::{BackupOwnership, UndoReceipt, UndoUnavailable};
 
@@ -281,8 +283,11 @@ enum Record {
         /// panic).
         #[serde(default)]
         is_dir: bool,
+        // Earlier filtered plans recorded only the regular-file requirement.
         #[serde(default, skip_serializing_if = "is_false")]
         require_regular_source: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_source_kind: Option<MoveLeafKind>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         attributes: Option<AttributesRecord>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -615,6 +620,8 @@ struct ExpandedItem {
     guarded: bool,
     #[serde(default)]
     is_dir: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    expected_source_kind: Option<MoveLeafKind>,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -1808,7 +1815,8 @@ impl Journal {
                     bytes: item.bytes(),
                     guarded: item.is_guarded(),
                     is_dir: item.is_directory_step(),
-                    require_regular_source: item.requires_regular_source(),
+                    require_regular_source: false,
+                    expected_source_kind: item.expected_source_kind(),
                     attributes: item.attributes().map(AttributesRecord::of),
                     split_part: item.split_part_payload().map(|p| SplitPartRecord {
                         offset: p.offset,
@@ -2092,6 +2100,7 @@ impl Journal {
                     bytes: item.bytes(),
                     guarded: item.is_guarded(),
                     is_dir: item.is_directory_step(),
+                    expected_source_kind: item.expected_source_kind(),
                 })
                 .collect(),
         })
@@ -2930,6 +2939,7 @@ fn fold(records: Vec<Record>) -> Recovered {
                 guarded,
                 is_dir,
                 require_regular_source,
+                expected_source_kind,
                 attributes,
                 split_part,
                 split_manifest,
@@ -2955,11 +2965,12 @@ fn fold(records: Vec<Record>) -> Recovered {
                         split_manifest.as_ref(),
                         combine.as_ref(),
                     );
-                    entry.items.push(if require_regular_source {
-                        item.require_regular_source()
-                    } else {
-                        item
-                    });
+                    entry.items.push(
+                        item.with_expected_source_kind(
+                            expected_source_kind
+                                .or(require_regular_source.then_some(MoveLeafKind::File)),
+                        ),
+                    );
                 }
             }
             Record::ReverseItem { job, item, .. } => {
@@ -3251,6 +3262,7 @@ fn fold(records: Vec<Record>) -> Recovered {
                                 None,
                                 None,
                             )
+                            .with_expected_source_kind(item.expected_source_kind)
                         })
                         .collect();
                     if index < entry.items.len() {

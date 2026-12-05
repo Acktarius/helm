@@ -433,10 +433,28 @@ pub struct PlanItem {
     is_dir: bool,
     /// A supplied name must not silently merge into an existing directory.
     named_target: bool,
-    require_regular_source: bool,
+    expected_source_kind: Option<MoveLeafKind>,
     /// Action-specific payload for [`ItemAction::SetAttributes`],
     /// [`ItemAction::SplitFile`], and [`ItemAction::CombineFiles`].
     payload: Option<Box<ItemPayload>>,
+}
+
+/// The kind selected by a filtered move. A link's target can change
+/// independently of the link itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum MoveLeafKind {
+    File,
+    Symlink,
+}
+
+impl MoveLeafKind {
+    pub(crate) fn from_file_type(file_type: FileType) -> Option<Self> {
+        match file_type {
+            FileType::File => Some(Self::File),
+            FileType::Symlink { .. } => Some(Self::Symlink),
+            FileType::Dir => None,
+        }
+    }
 }
 
 impl PlanItem {
@@ -451,7 +469,7 @@ impl PlanItem {
             guarded: false,
             is_dir: false,
             named_target: false,
-            require_regular_source: false,
+            expected_source_kind: None,
             payload: None,
         }
     }
@@ -467,7 +485,7 @@ impl PlanItem {
             guarded: false,
             is_dir: false,
             named_target: false,
-            require_regular_source: false,
+            expected_source_kind: None,
             payload: None,
         }
     }
@@ -483,7 +501,7 @@ impl PlanItem {
             guarded: false,
             is_dir: false,
             named_target: false,
-            require_regular_source: false,
+            expected_source_kind: None,
             payload: None,
         }
     }
@@ -506,18 +524,18 @@ impl PlanItem {
             guarded: false,
             is_dir: false,
             named_target: false,
-            require_regular_source: false,
+            expected_source_kind: None,
             payload: None,
         }
     }
 
-    pub(crate) fn require_regular_source(mut self) -> Self {
-        self.require_regular_source = true;
+    pub(crate) fn with_expected_source_kind(mut self, kind: Option<MoveLeafKind>) -> Self {
+        self.expected_source_kind = kind;
         self
     }
 
-    pub(crate) fn requires_regular_source(&self) -> bool {
-        self.require_regular_source
+    pub(crate) fn expected_source_kind(&self) -> Option<MoveLeafKind> {
+        self.expected_source_kind
     }
 
     /// Remove `target`.
@@ -531,7 +549,7 @@ impl PlanItem {
             guarded: false,
             is_dir: false,
             named_target: false,
-            require_regular_source: false,
+            expected_source_kind: None,
             payload: None,
         }
     }
@@ -560,7 +578,7 @@ impl PlanItem {
             guarded: false,
             is_dir: false,
             named_target: false,
-            require_regular_source: false,
+            expected_source_kind: None,
             payload: None,
         }
     }
@@ -577,7 +595,7 @@ impl PlanItem {
             guarded: false,
             is_dir: false,
             named_target: false,
-            require_regular_source: false,
+            expected_source_kind: None,
             payload: None,
         }
     }
@@ -593,7 +611,7 @@ impl PlanItem {
             guarded: false,
             is_dir: false,
             named_target: false,
-            require_regular_source: false,
+            expected_source_kind: None,
             payload: None,
         }
     }
@@ -609,7 +627,7 @@ impl PlanItem {
             guarded: false,
             is_dir: false,
             named_target: false,
-            require_regular_source: false,
+            expected_source_kind: None,
             payload: Some(Box::new(ItemPayload::Attributes(attributes))),
         }
     }
@@ -632,7 +650,7 @@ impl PlanItem {
             guarded: false,
             is_dir: false,
             named_target: false,
-            require_regular_source: false,
+            expected_source_kind: None,
             payload: Some(Box::new(ItemPayload::SplitPart(
                 crate::split_combine::SplitPartPayload {
                     offset,
@@ -661,7 +679,7 @@ impl PlanItem {
             guarded: false,
             is_dir: false,
             named_target: false,
-            require_regular_source: false,
+            expected_source_kind: None,
             payload: Some(Box::new(ItemPayload::SplitManifest(
                 crate::split_combine::SplitManifestPayload {
                     kind,
@@ -690,7 +708,7 @@ impl PlanItem {
             guarded: false,
             is_dir: false,
             named_target: false,
-            require_regular_source: false,
+            expected_source_kind: None,
             payload: Some(Box::new(ItemPayload::Combine(
                 crate::split_combine::CombineItemPayload {
                     parts,

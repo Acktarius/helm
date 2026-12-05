@@ -210,7 +210,7 @@ impl VfsProvider for SftpProvider {
         Capabilities {
             list: true,
             metadata: true,
-            metadata_no_follow: false,
+            metadata_no_follow: true,
             read: true,
             read_bounded_no_follow: false,
             write: true,
@@ -277,6 +277,10 @@ impl VfsProvider for SftpProvider {
     }
 
     fn metadata(&self, path: &VPath) -> Result<Metadata> {
+        self.metadata_no_follow(path)
+    }
+
+    fn metadata_no_follow(&self, path: &VPath) -> Result<Metadata> {
         refuse_staging_path(path)?;
         let remote = self.remote_path(path)?;
         self.conn.run_with_reconnect(|| {
