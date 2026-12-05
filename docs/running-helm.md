@@ -3641,7 +3641,8 @@ helm-cli bench --folder-tree
 
 Measures a wide tree expansion, a deep reveal and a 256-row window. It also
 compares pane listing with the tree off and shared. Debug builds can exercise
-the benchmark. Use a release build for timings. Release numbers are pending.
+the benchmark. Use a release build for timings; results are in
+[benchmarks.md](benchmarks.md#folder-tree).
 
 ⚠️ **Measure on a quiet machine.** Background load easily doubles these numbers — see
 [benchmarks.md](benchmarks.md) for the methodology, and note that the strict budgets currently

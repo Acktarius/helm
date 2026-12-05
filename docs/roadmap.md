@@ -259,7 +259,7 @@ competitor gaps are tracked as separate OpenSpec changes:
 [Folder tree](user-guide.md#folder-tree) is implemented on this branch and
 pending merge. It includes shared, per-pane, in-pane and temporary
 trees, with on-demand reads. The CLI, terminal and Windows desktop paths have
-verification coverage. Release benchmark numbers are pending.
+verification coverage. Release numbers are in [benchmarks](benchmarks.md#folder-tree).
 
 [Indexed name search](../openspec/changes/archive/2026-12-04-indexed-name-search/proposal.md) is
 done (ADR-0166). The CLI search and the Windows desktop app passed end to end

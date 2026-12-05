@@ -21,7 +21,7 @@
 
 - [x] 4.1 Add `query tree <shared|left|right|tab:ID> [--offset N] [--len N]` printing `tree: <json>` and `wait-tree` to `helm-cli workspace`; verify with `cargo test -p helm-cli --lib` and a directive integration test.
 - [x] 4.2 Product loop on a real temporary tree through `helm-cli workspace`: set the layout to `shared`; navigate left into `a/b/c` and assert the root and ancestors are expanded, `c` is collapsed with the cursor, and sibling folders report `not_loaded`; expand `a/x` by path, `wait-tree`, assert its children; open a node in the other pane and assert `query path right` changed while left's path and selection did not; enter a `.zip`, assert the archive node and its folders, go to the parent, assert the mount and its nodes are gone; toggle the in-pane tree and back and assert the tab's cursor and selection. Remote unavailability stays covered by core fault-injection tests (no SFTP fixture in this loop). Record the e2e outcome in this change.
-- [ ] 4.3 Add a tree scenario to `helm-cli bench` (expand a folder with 100,000 files and 2,000 subfolders; reveal a 12-level path) and assert the existing pane listing budget is unchanged with the shared tree visible; record numbers in `docs/benchmarks.md`; verify `helm-cli bench --check`.
+- [x] 4.3 Add a tree scenario to `helm-cli bench` (expand a folder with 100,000 files and 2,000 subfolders; reveal a 12-level path) and assert the existing pane listing budget is unchanged with the shared tree visible; record numbers in `docs/benchmarks.md`; verify `helm-cli bench --check`.
 
 ## 5. TUI
 
@@ -37,4 +37,4 @@
 ## 7. Docs and records
 
 - [x] 7.1 Update `docs/user-guide.md` (Folder tree: layouts, keys, what is read and when, staleness, platform limits), `docs/tc-migration.md` (`Ctrl+F8`, `Ctrl+Shift+F8`, `Alt+F10` and how each differs from TC), `docs/running-helm.md` (directives and examples), `docs/ARCHITECTURE.md` §7.1 rows, `docs/agent-settings-guide.md` ("Show a folder tree" request), the `docs/settings-ux.md` quick check, `docs/roadmap.md` §8 status and `docs/AGENT-INDEX.md`; verify links resolve and every command example was run.
-- [ ] 7.2 Run `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and the non-soak workspace tests (`cargo test --workspace --exclude helm-cli`, then `cargo test -p helm-cli --lib` and the affected CLI targets); at archive, record an ADR for the store/view split and the no-watcher refresh policy.
+- [x] 7.2 Run `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and the non-soak workspace tests (`cargo test --workspace --exclude helm-cli`, then `cargo test -p helm-cli --lib` and the affected CLI targets); at archive, record an ADR for the store/view split and the no-watcher refresh policy.
