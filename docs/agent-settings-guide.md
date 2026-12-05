@@ -69,8 +69,11 @@ Every store command accepts `--store PATH` (or `--settings-store`, `--keymap-sto
 
 The editor line setting passes each array item as one argument. Use `{path}`
 for the file, `{line}` for the one-based line and `{column}` for the one-based
-column, which defaults to 1. Drop `--dry-run` to save or set the value to `null`
-to restore ordinary file opening.
+column, which defaults to 1. Helm appends the file path if no template includes
+`{path}`. Use a nonempty JSON array of nonempty strings with no control characters.
+The three placeholders above are the supported names. Drop `--dry-run` to save.
+Set the value to `null` to restore ordinary file opening. In TOML, omit the key
+to leave the setting unset.
 
 The full list of fields, values and defaults is in [running-helm.md](running-helm.md)
 § Settings fields.

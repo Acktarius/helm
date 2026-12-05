@@ -1667,6 +1667,35 @@ to cancel active comparison work.
     folders** adds `.git`, `node_modules` and `target`. Skipped folders are not
     entered at all. Nothing is excluded unless you ask, and exclusions never
     count as a gap in coverage.
+  - *Git ignore rules* — turn on **Skip Git-ignored entries** to skip ignored
+    files and whole ignored folders. The option starts off and requires Git
+    installed and `[vcs] git = true` in Helm's settings. Files already tracked
+    by Git stay searchable. Coverage counts each skipped file or folder once,
+    without counting a skipped folder's contents. Find still searches roots
+    outside local Git worktrees and shows a notice where the rules did not apply.
+
+  Content hits show the first match as `line:column`, starting at 1. In the Find
+  dialog, **View** opens the internal viewer at that source line. After **Show
+  in pane**, press **F3** on the highlighted hit for the same jump. Markdown and
+  CSV hits open as raw text so the line numbers match the source.
+
+  **Edit** or **F4** opens the highlighted hit in your external editor. To jump
+  to the match, choose the editor executable in **Settings → Tools** and set
+  `tools.editor_line_args` via `helm-cli settings` (see
+  [External editor in `running-helm.md`](running-helm.md#external-editor-phase-6-slice-6d--clicore)
+  to preview with `--dry-run`, save, or clear with `null`), or alternatively set
+  `editor_line_args` under `[tools]` in `settings.toml`. Use one of these forms
+  for the editor you chose.
+
+  | Editor | `tools.editor_line_args` value |
+  | --- | --- |
+  | VS Code (`code`) | `["--goto", "{path}:{line}:{column}"]` |
+  | Notepad++ (`notepad++`) | `["-n{line}", "-c{column}", "{path}"]` |
+  | Vim or Neovim (`vim` or `nvim`) | `["+{line}", "{path}"]` |
+
+  Each array item is one argument. Helm fills in the file path, line and column
+  when it launches the editor. Leave the setting unset (or clear it to `null`)
+  to open the file normally.
 
   **Alias roots.** Search folders accept `@proj/src` and show the resolved folder
   before Start, on desktop and terminal. A remote alias requires its saved

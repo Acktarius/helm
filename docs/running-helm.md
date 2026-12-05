@@ -592,6 +592,7 @@ executable path/name and is not shell-parsed,
 | `keymap.preset` | `helm-default` \| `vanilla-tc` | `helm-default` | Keymap composition's preset layer |
 | `keymap.quick_search` | `typing` \| `ctrl_alt` \| `off` | `typing` | Filename type-to-jump in desktop and TUI file lists |
 | `tools.editor` | executable path/name; empty means automatic resolution | empty string (`""`) | `resolve_editor_command()`: attached setting, `VISUAL`, `EDITOR`, then Windows `notepad.exe`, macOS `open -e`, or Linux `xdg-open` — **not** consulted by `helm-cli edit` (see the note in §2) |
+| `tools.editor_line_args` | nonempty JSON array of argument strings, or `null` to clear | unset | Opens a Find hit at its match in an attached workspace. Each item expands into one argument. See [External editor](#external-editor-phase-6-slice-6d--clicore) |
 | `viewer.default_mode` | `auto` \| `text` \| `hex` | `auto` | `view.open`'s mode, only when the command's own call omits one (an explicit mode always wins) — **not** consulted by `helm-cli view` (see the note in §2) |
 | `viewer.wrap_f3` | `true` \| `false` | `false` | Default line wrapping for the F3 viewer |
 | `viewer.wrap_quick_view` | `true` \| `false` | `false` | Default line wrapping for quick view |
@@ -2437,8 +2438,20 @@ entries with their reasons — see "Skip details and truthful coverage"):
 ```bash
 helm-cli find --root /path/to/tree --name target.txt
 helm-cli find --root /path/to/tree --name '' --content FIND_NEEDLE
+helm-cli find --root . --content FIND_NEEDLE --skip-ignored --settings-file ./settings.toml --json
 helm-cli keymap resolve 'Alt+F7'   # → find.start
 ```
+
+`--settings-file PATH` picks the settings file for the one-shot search. Set
+`[vcs] git = true` in that file to use `--skip-ignored`, and make sure Git is
+installed. The flag is opt-in. Find prunes ignored folders before listing them,
+keeps tracked files, and counts skipped entries in `coverage.skipped_git_ignored`.
+It searches roots outside local Git worktrees normally and reports why Git ignore
+rules did not apply for those roots in `coverage.roots[].git_ignore`.
+
+Content hits with a match position show a tab followed by `line:column` in text
+output. With `--json`, read `window.rows[].match_line` and `match_column`. Both
+positions are one-based and identify the first match in the file.
 
 **Typed criteria (workspace-find-redesign 6.1).** `find.start` takes one typed
 criteria model; the original arguments keep their meaning and the new ones are
@@ -2458,6 +2471,7 @@ optional. One-shot flags and their `find.start` fields:
 | `--hidden include\|exclude` | `hidden` | `include` is today's behavior |
 | `--exclude-file PAT` / `--exclude-folder PAT` (repeatable, ≤ 64 each) | `exclude_files` / `exclude_folders` | one basename wildcard each, ≤ 255 bytes, no `/`, `\` or `;` |
 | `--exclude-common-project` | adds `.git`, `node_modules`, `target` to `exclude_folders` | opt-in preset (`helm_api::FIND_COMMON_PROJECT_EXCLUDED_FOLDERS`); the submitted query lists them |
+| `--skip-ignored` | `skip_git_ignored` | opt in to Git ignore rules for local Git worktrees |
 
 Workspace-only: `scope` (`current_pane` default, `both_panes`,
 `selected_folders`, `custom` with `roots: [{"path": …, "remote"?: …}]`). Scope
@@ -2973,6 +2987,24 @@ default listed above.
 exec file.edit {"path":"/abs/or/vpath/notes.txt"}
 # or {} / omit path → active-pane cursor file
 ```
+
+To open a Find hit at its matching line, set `[tools] editor_line_args` in the
+workspace settings file (`helm-cli workspace --settings-store PATH`). For VS Code
+with `tools.editor` set to `code`, preview the configuration with
+
+```bash
+helm-cli settings --store PATH set tools.editor_line_args '["--goto","{path}:{line}:{column}"]' --json --dry-run
+```
+
+Remove `--dry-run` to save. Each template is one process argument. `{path}` is
+the native file path, `{line}` and `{column}` are one-based, and a missing column
+uses `1`. Helm appends the file path if no template includes `{path}`. Set the
+value to `null` to clear the configuration and open files in the usual way.
+
+In a workspace, `exec view.open` and `exec file.edit` use the selected match in
+a pane populated by `find.feed_to_listbox`. They also accept a `find_session`
+and `find_hit` pair to address a specific hit. `query view` shows the viewer's
+window at the match and reports the target in `viewer_navigation`.
 
 Product loop (until archive):
 `openspec/changes/archive/2026-08-02-phase-6-external-editor/scripts/e2e-external-editor.sh`

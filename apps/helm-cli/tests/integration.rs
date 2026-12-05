@@ -57,6 +57,7 @@ mod find_content_coverage;
 mod find_contracts;
 mod find_criteria;
 mod find_files;
+mod find_ignore_rules_and_line_jump;
 mod find_index_product_loop;
 mod find_preview;
 mod find_product_loop;

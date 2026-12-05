@@ -15,5 +15,5 @@
 
 ## 4. Product loop
 
-- [ ] 4.1 In a temp Git repo with `.gitignore` ignoring `target/` and `*.log`, a negated `!keep.log`, a tracked file matching an ignore pattern and a needle in each, run `helm-cli find` with and without `--skip-ignored`. Assert the hit sets, coverage counts, and that `target/` is never listed. Assert the reported line and column of a hit and that opening it in the viewer lands on that line.
-- [ ] 4.2 Update the settings example, running-helm and user guide.
+- [x] 4.1 In a temp Git repo with `.gitignore` ignoring `target/` and `*.log`, a negated `!keep.log`, a tracked file matching an ignore pattern and a needle in each, run `helm-cli find` with and without `--skip-ignored`. Assert the hit sets, coverage counts, and that `target/` is never listed. Assert the reported line and column of a hit and that opening it in the viewer lands on that line.
+- [x] 4.2 Update the settings example, running-helm and user guide.
