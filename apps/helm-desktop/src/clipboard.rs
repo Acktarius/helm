@@ -189,12 +189,16 @@ fn clean_move(state: JobState, failures: u64, skipped: u64) -> bool {
     state == JobState::Completed && failures == 0 && skipped == 0
 }
 fn move_covers_clipboard_offer(transfer: Option<&helm_api::TransferSummary>) -> bool {
-    transfer.is_none_or(|transfer| {
+    transfer.is_some_and(|transfer| {
+        let filtered = transfer
+            .filter
+            .as_ref()
+            .is_some_and(helm_api::TransferFilter::is_active);
         transfer.progress.source_folders_kept == 0
-            && !transfer
+            && transfer
                 .progress
                 .filter_counts
-                .is_some_and(helm_api::FilterCounts::has_omissions)
+                .map_or(!filtered, |counts| !counts.has_omissions())
     })
 }
 
@@ -329,6 +333,22 @@ mod tests {
             1
         ));
         assert!(!super::clean_move(helm_api::JobState::Cancelled, 0, 0));
+    }
+
+    #[test]
+    fn review5_missing_transfer_summary_keeps_clipboard_offer() {
+        assert!(!super::move_covers_clipboard_offer(None));
+    }
+
+    #[test]
+    fn review5_active_filter_without_counts_keeps_clipboard_offer() {
+        let mut transfer = helm_api::TransferSummary {
+            filter: Some(helm_api::TransferFilter::default()),
+            ..Default::default()
+        };
+        assert!(super::move_covers_clipboard_offer(Some(&transfer)));
+        transfer.filter.as_mut().unwrap().include = vec!["*.txt".into()];
+        assert!(!super::move_covers_clipboard_offer(Some(&transfer)));
     }
 
     #[test]

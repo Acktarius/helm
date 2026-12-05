@@ -338,7 +338,7 @@ binary. It simulates a process that gave up partway, **not** an I/O error from t
 | `helm-cli queue resolve-named <JOB> --name NAME [--generation N] --queue DIR` | Answer one collision with the exact supplied basename; no `--all` |
 | `helm-cli queue resolve-failure <JOB> --decision retry\|skip\|skip-all\|abort [--generation N] --queue DIR` | Answer the current parked failure; `skip-all` affects this job only |
 | `helm-cli queue recover [--resume] --queue DIR` | Report what a killed run left; `--resume` restarts it |
-| `helm-cli jobs speed-limit <JOB> <RATE> --queue DIR [--json]` | Change the limit saved on an unfinished transfer before resuming the queue |
+| `helm-cli jobs speed-limit <JOB> <RATE\|off> --queue DIR [--json]` | Change the limit saved on an unfinished transfer before resuming the named queue |
 | `helm-cli jobs errors <JOB> --queue DIR [--json]` | Read a page of recorded failures, including verification failure kinds |
 | `helm-cli undo --queue DIR` | Query the queue-global undo slot, submit one reverse job when ready, wait, and report its domain result |
 
@@ -369,7 +369,9 @@ helm-cli settings set transfer.speed_limit 20M --dry-run --json
 With `--wait --json`, the transfer summary includes the filter and counts, the
 number of files that passed or failed verification, and the job, global and
 effective limits in bytes per second. A JSON limit of `null` means off.
-Use `jobs speed-limit` once the previous queue process has exited. To change
+Use `jobs speed-limit --queue DIR` once the previous queue process has exited.
+Set `HELM_SETTINGS_FILE` to use an alternate settings file for both
+`jobs speed-limit` and queue commands that start or continue work. To change
 a live workspace's limits, send `SetJobSpeedLimit` or `UpdateSettings` to that
 workspace through its `command-nowait` input.
 

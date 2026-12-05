@@ -11,7 +11,9 @@ fn cli(root: &Path) -> Command {
     command
         .current_dir(root)
         .env("LOCALAPPDATA", root)
-        .env("XDG_DATA_HOME", root);
+        .env("XDG_DATA_HOME", root)
+        .env("HOME", root)
+        .env("HELM_SETTINGS_FILE", root.join("settings.toml"));
     command
 }
 
@@ -119,6 +121,18 @@ fn settings_preview_and_invalid_limit_preserve_the_file() {
         "{error}"
     );
     assert_eq!(fs::read(root.join("settings.toml")).unwrap(), original);
+}
+
+#[test]
+fn review5_jobs_speed_limit_requires_queue() {
+    let temp = tempfile::tempdir().unwrap();
+    let result = cli(temp.path())
+        .args(["jobs", "speed-limit", "1", "off"])
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&result.stderr);
+    assert_eq!(result.status.code(), Some(2), "{error}");
+    assert!(error.contains("--queue <DIR>"), "{error}");
 }
 
 #[test]

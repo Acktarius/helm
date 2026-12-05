@@ -31,6 +31,8 @@ fn filtered_verified_copy_publishes_only_matching_files() {
         .current_dir(root)
         .env("LOCALAPPDATA", root)
         .env("XDG_DATA_HOME", root)
+        .env("HOME", root)
+        .env("HELM_SETTINGS_FILE", root.join("settings.toml"))
         .args([
             "copy",
             "proj",
@@ -85,6 +87,8 @@ fn one_mebibyte_per_second_throttles_four_mebibytes() {
         .current_dir(root)
         .env("LOCALAPPDATA", root)
         .env("XDG_DATA_HOME", root)
+        .env("HOME", root)
+        .env("HELM_SETTINGS_FILE", root.join("settings.toml"))
         .args([
             "copy",
             "source.bin",
@@ -146,6 +150,8 @@ fn workspace_limit_update(
         .current_dir(root)
         .env("LOCALAPPDATA", root)
         .env("XDG_DATA_HOME", root)
+        .env("HOME", root)
+        .env("HELM_SETTINGS_FILE", root.join("settings.toml"))
         .args([
             "workspace",
             "--root",
@@ -358,6 +364,8 @@ mod gateway {
             .current_dir(temp.path())
             .env("LOCALAPPDATA", temp.path())
             .env("XDG_DATA_HOME", temp.path())
+            .env("HOME", temp.path())
+            .env("HELM_SETTINGS_FILE", temp.path().join("settings.toml"))
             .args([
                 "jobs",
                 "errors",

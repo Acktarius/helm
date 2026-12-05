@@ -6509,6 +6509,15 @@ pub struct TransferFilter {
     pub match_case: bool,
 }
 
+impl TransferFilter {
+    /// Whether the transfer requests any basename patterns.
+    pub fn is_active(&self) -> bool {
+        !(self.include.is_empty()
+            && self.exclude_files.is_empty()
+            && self.exclude_folders.is_empty())
+    }
+}
+
 /// Filter counts report scan decisions, separately from skipped work and failures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FilterCounts {

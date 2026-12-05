@@ -191,7 +191,8 @@ pub struct TransferFilter {
 }
 
 impl TransferFilter {
-    pub(crate) fn is_active(&self) -> bool {
+    /// Whether the scan should apply any basename patterns.
+    pub fn is_active(&self) -> bool {
         !(self.include.is_empty()
             && self.exclude_files.is_empty()
             && self.exclude_folders.is_empty())

@@ -27,7 +27,7 @@
       "writes": "Journaled per-job limit changes; observation effective limit and waiting flag",
       "reads": "Settings transfer.speed_limit; engine clock",
       "uiConsumer": "Transfer dialog speed limit, job Details speed-limit control, Settings Copy and move group",
-      "evidence": "helm-cli product loop: running job's limit lifted via jobs speed-limit; settings change reaches a running job (forge e2e run)"
+      "evidence": "helm-cli product loop: running job's limit lifted via SetJobSpeedLimit in its owning workspace; settings change reaches a running job (forge e2e run)"
     }
   ]
 }

@@ -305,6 +305,62 @@ fn review4_filtered_move_keeps_pending_cut_for_a_partial_folder() {
 }
 
 #[test]
+fn review5_preview_marks_cached_network_volume_remote() {
+    use helm_platform::drives::{
+        DriveAccess, DriveCache, DriveEntry, DriveProbe, DriveSnapshot, MediaKind, VolumeKind,
+    };
+
+    struct NetworkVolume(std::path::PathBuf);
+    impl DriveProbe for NetworkVolume {
+        fn probe(&self) -> DriveSnapshot {
+            DriveSnapshot {
+                entries: vec![DriveEntry {
+                    root: self.0.clone(),
+                    label: "Network".into(),
+                    kind: VolumeKind::Network,
+                    media: MediaKind::Unknown,
+                    access: DriveAccess::Reachable,
+                    total_bytes: None,
+                    available_bytes: None,
+                    smb_identity: None,
+                }],
+                errors: vec![],
+            }
+        }
+    }
+
+    let fixture = tempfile::tempdir().unwrap();
+    let source = fixture.path().join("source");
+    let local = fixture.path().join("local");
+    let volume = fixture.path().join("mapped");
+    let remote = volume.join("destination");
+    std::fs::create_dir(&source).unwrap();
+    std::fs::create_dir(&local).unwrap();
+    std::fs::create_dir_all(&remote).unwrap();
+    std::fs::write(source.join("source.txt"), b"transfer source").unwrap();
+    let root = VPath::from_os_path(&source).unwrap();
+    let mut workspace = Workspace::new(MountTable::platform_local(), root.clone(), root).unwrap();
+    let drives = DriveCache::new(Box::new(NetworkVolume(volume)));
+    drives.read();
+    workspace.set_drive_cache(drives);
+    wait_for_selection(&workspace);
+    workspace.select_all().unwrap();
+    let draft = workspace
+        .prepare_transfer(helm_api::TransferOperation::Copy)
+        .unwrap();
+
+    for (folder, expected) in [(remote, true), (local, false)] {
+        let destination = VPath::from_os_path(&folder).unwrap().display();
+        let preview = workspace
+            .prepare_transfer_validation(draft.capture, destination)
+            .perform();
+        let preview = workspace.finish_transfer_validation(preview);
+        assert!(preview.refusal.is_none(), "{preview:?}");
+        assert_eq!(preview.destination_remote, Some(expected), "{folder:?}");
+    }
+}
+
+#[test]
 fn review4_preview_reports_verify_availability() {
     let local = tempfile::tempdir().unwrap();
     let local_path = VPath::from_os_path(local.path()).unwrap();

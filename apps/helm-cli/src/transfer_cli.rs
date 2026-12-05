@@ -148,7 +148,7 @@ pub enum JobsAction {
         /// Bytes/s with optional K, M or G suffix, or off.
         rate: String,
         #[arg(long, value_name = "DIR")]
-        queue: Option<PathBuf>,
+        queue: PathBuf,
         #[arg(long)]
         json: bool,
     },
@@ -176,8 +176,7 @@ pub(super) fn jobs(action: JobsAction) -> Result<(), CliError> {
         } => {
             let job = JobId::new(job);
             let limit = parse_speed_limit(&rate).map_err(|error| error_output(error, json))?;
-            let settings = settings_store_from_flag(None)?;
-            let mut session = QueueSession::open_inner(queue.as_deref(), None, Some(&settings))?;
+            let mut session = QueueSession::open_for_queue_work(&queue, None)?;
             session
                 .send(Command::SetJobSpeedLimit { job, limit })
                 .map_err(|error| error_output(error, json))?;

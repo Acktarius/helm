@@ -1,7 +1,8 @@
 //! Captured transfer preflight. Provider work owns its inputs and never borrows
 //! a workspace, queue, listing lock, or frontend state.
 use super::Workspace;
-use crate::{CoreError, Result};
+use crate::listing_deadline::{classify_listing_budget, ListingBudgetClass};
+use crate::{CoreError, Location, Result};
 use helm_api::{
     ChosenScope, ChosenSource, RecordedTransferSource, TransferDraft,
     TransferInterpretation as Interpretation, TransferOperation, TransferRefusal as Refusal,
@@ -153,6 +154,7 @@ impl Drop for Permit {
 pub struct PreparedTransferValidation {
     capture: Option<Arc<Capture>>,
     mounts: MountedProvider,
+    locations: Vec<Location>,
     result: TransferValidation,
     revision: u64,
     permit: Option<Permit>,
@@ -291,6 +293,7 @@ impl Workspace {
                 return Ok(PreparedTransferValidation {
                     capture: None,
                     mounts: self.mounts.share(),
+                    locations: Vec::new(),
                     result: TransferValidation {
                         alias: None,
                         capture,
@@ -871,6 +874,11 @@ impl Workspace {
         PreparedTransferValidation {
             capture: owned,
             mounts: self.mounts.share(),
+            locations: if permit.is_some() {
+                self.cached_drive_locations()
+            } else {
+                Vec::new()
+            },
             result,
             revision: self.transfer.revision,
             permit,
@@ -1145,7 +1153,14 @@ impl PreparedTransferValidation {
                 } else {
                     match destination.as_ref().ok_or(Refusal::InvalidPath).and_then(
                         |(path, trailing)| {
-                            validate(&self.mounts, capture, &mut self.result, path, *trailing)
+                            validate(
+                                &self.mounts,
+                                &self.locations,
+                                capture,
+                                &mut self.result,
+                                path,
+                                *trailing,
+                            )
                         },
                     ) {
                         Ok(shared_proof) => reusable = shared_proof,
@@ -1293,6 +1308,7 @@ fn directory(metadata: Option<&helm_vfs::Metadata>) -> std::result::Result<(), R
 
 fn validate(
     mounts: &MountedProvider,
+    locations: &[Location],
     capture: &Capture,
     result: &mut TransferValidation,
     destination: &VPath,
@@ -1367,8 +1383,11 @@ fn validate(
             reason: VerifyUnavailableReason::DestinationUnavailable,
         },
     });
-    result.destination_remote =
-        Some(native_share || destination_provider.kind() == helm_vfs::ProviderKind::Sftp);
+    result.destination_remote = Some(
+        native_share
+            || classify_listing_budget(destination_provider.kind(), destination, locations)
+                == ListingBudgetClass::Network,
+    );
     if directory_intent
         && matches!(capture.mode, CaptureMode::Scoped(_))
         && capture.sources.len() > 1

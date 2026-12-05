@@ -56,11 +56,11 @@ Job observation SHALL report the effective per-job and global limits and whether
 - **THEN** its observation reports the 1 MiB/s limit, a measured rate not above 1 MiB/s plus the burst allowance, and an ETA based on that rate
 
 ### Requirement: Speed limits are drivable from helm-cli
-`helm-cli copy` and `helm-cli move` SHALL accept `--speed-limit <RATE>`, where RATE is bytes per second with an optional `K`, `M` or `G` (1024-based) suffix, or `off`. A running job's limit SHALL be changed through the owning `helm-cli workspace` session's typed command input (`SetJobSpeedLimit`), the same way other live job control works. `helm-cli jobs speed-limit <JOB> <RATE|off> [--queue DIR] [--json]` SHALL change the limit of a job in a queue whose owning process has exited, and the recovered job SHALL resume with that limit. The global limit SHALL be set through `helm-cli settings set transfer.speed_limit`. JSON output SHALL report limits in bytes per second.
+`helm-cli copy` and `helm-cli move` SHALL accept `--speed-limit <RATE>`, where RATE is bytes per second with an optional `K`, `M` or `G` (1024-based) suffix, or `off`. A running job's limit SHALL be changed through the owning `helm-cli workspace` session's typed command input (`SetJobSpeedLimit`), the same way other live job control works. `helm-cli jobs speed-limit <JOB> <RATE|off> --queue DIR [--json]` SHALL change the limit of a job in a queue whose owning process has exited, and the recovered job SHALL resume with that limit. The global limit SHALL be set through `helm-cli settings set transfer.speed_limit`. JSON output SHALL report limits in bytes per second.
 
 #### Scenario: CLI changes a running job's limit
 - **WHEN** a copy submitted with a 64 KiB/s limit is running in a `helm-cli workspace` session and that session's script sends `SetJobSpeedLimit` with the limit off
-- **THEN** the reply and the job's observation report the job's limit as off, and the job completes without further throttle waits
+- **THEN** the command succeeds and a following TransferDetail observation reports off, and the job completes without further throttle waits
 
 #### Scenario: CLI changes a stopped queue's job limit
 - **WHEN** a limited copy's process has exited before the job finished and `helm-cli jobs speed-limit <JOB> off --queue Q --json` runs

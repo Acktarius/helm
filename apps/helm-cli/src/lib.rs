@@ -6727,6 +6727,70 @@ fn job_has_settled(info: &JobInfo) -> bool {
         || info.state == JobState::AwaitingDecision
 }
 
+struct WorkspaceQueueJob {
+    info: JobInfo,
+    waiting_for_speed_limit: bool,
+    verification_bytes_read: u64,
+}
+
+fn wait_for_workspace_queue(
+    mut poll: impl FnMut() -> Result<(Vec<WorkspaceQueueJob>, UndoState), CliError>,
+    now: impl Fn() -> Instant,
+    mut wait: impl FnMut(),
+) -> Result<Vec<JobInfo>, CliError> {
+    let mut deadline = now() + SESSION_COMPLETE_TIMEOUT;
+    let mut previous_progress = std::collections::HashMap::new();
+    loop {
+        let (jobs, undo_state) = poll()?;
+        let unsettled = jobs.iter().find(|job| !job_has_settled(&job.info));
+        let all_terminal = jobs.iter().all(|job| job.info.state.is_terminal());
+        if unsettled.is_none() && (!all_terminal || undo_state != UndoState::Busy) {
+            return Ok(jobs.into_iter().map(|job| job.info).collect());
+        }
+
+        let mut progressed = false;
+        for job in &jobs {
+            let progress = job.info.progress;
+            let previous = previous_progress.insert(
+                job.info.id,
+                (
+                    progress.items_done,
+                    progress.bytes_done,
+                    job.verification_bytes_read,
+                ),
+            );
+            progressed |= previous.is_some_and(|(items, bytes, verification)| {
+                progress.items_done > items
+                    || progress.bytes_done > bytes
+                    || job.verification_bytes_read > verification
+            });
+        }
+        let observed_at = now();
+        if progressed || jobs.iter().any(|job| job.waiting_for_speed_limit) {
+            deadline = observed_at + SESSION_COMPLETE_TIMEOUT;
+        } else if observed_at >= deadline {
+            let detail = unsettled
+                .or_else(|| jobs.last())
+                .map_or_else(String::new, |job| {
+                    let info = &job.info;
+                    format!(
+                        " for {}, state={:?}, bytes={}/{}, waiting_for_speed_limit={}",
+                        info.id,
+                        info.state,
+                        info.progress.bytes_done,
+                        info.progress.bytes_total,
+                        job.waiting_for_speed_limit,
+                    )
+                });
+            return Err(CliError::Msg(format!(
+                "timed out after {SESSION_COMPLETE_TIMEOUT:?} without progress waiting for the queued \
+                 file operation to finish{detail}; undo={undo_state:?}"
+            )));
+        }
+        wait();
+    }
+}
+
 /// Wait for every job the scripted session has queued to stop moving, and stop
 /// the session if any of them ended badly.
 ///
@@ -6757,30 +6821,41 @@ fn settle_workspace_queue(
     ctx: &DispatchContext,
     reported_through: &mut Option<JobId>,
 ) -> Result<(), CliError> {
-    let deadline = Instant::now() + SESSION_COMPLETE_TIMEOUT;
-    let jobs = loop {
-        let jobs = workspace_jobs(ws, ctx)?;
-        let undo_busy = match handle_query(Some(ws), &ctx.registry, &ctx.keymap, Query::Undo)
-            .map_err(|e| CliError::Msg(describe_api_error(&e)))?
-        {
-            QueryResult::Undo(info) => info.state == UndoState::Busy,
-            other => {
-                unreachable!("Query::Undo always answers with QueryResult::Undo, got {other:?}")
-            }
-        };
-        let all_settled = jobs.iter().all(job_has_settled);
-        let all_terminal = jobs.iter().all(|info| info.state.is_terminal());
-        if all_settled && (!all_terminal || !undo_busy) {
-            break jobs;
-        }
-        if Instant::now() >= deadline {
-            return Err(CliError::Msg(format!(
-                "timed out after {SESSION_COMPLETE_TIMEOUT:?} waiting for the queued \
-                 file operation to finish"
-            )));
-        }
-        std::thread::sleep(WAIT_SLEEP_TICK);
-    };
+    let jobs = wait_for_workspace_queue(
+        || {
+            let jobs = workspace_jobs(ws, ctx)?;
+            let undo_state = match handle_query(Some(ws), &ctx.registry, &ctx.keymap, Query::Undo)
+                .map_err(|e| CliError::Msg(describe_api_error(&e)))?
+            {
+                QueryResult::Undo(info) => info.state,
+                other => {
+                    unreachable!("Query::Undo always answers with QueryResult::Undo, got {other:?}")
+                }
+            };
+            let jobs = jobs
+                .into_iter()
+                .map(|info| {
+                    let observation = ws
+                        .engine()
+                        .filter(|_| info.state == JobState::Running && info.transfer.is_some())
+                        .and_then(|engine| engine.observation(info.id));
+                    WorkspaceQueueJob {
+                        info,
+                        waiting_for_speed_limit: observation
+                            .as_ref()
+                            .is_some_and(|observation| observation.waiting_for_speed_limit),
+                        verification_bytes_read: observation
+                            .and_then(|observation| observation.current_item)
+                            .and_then(|item| item.verification)
+                            .map_or(0, |verification| verification.bytes_read),
+                    }
+                })
+                .collect();
+            Ok((jobs, undo_state))
+        },
+        Instant::now,
+        || std::thread::sleep(WAIT_SLEEP_TICK),
+    )?;
 
     for info in &jobs {
         if info.is_clean_outcome() {
@@ -11085,6 +11160,13 @@ impl QueueSession {
         Self::open_inner(location, None, None)
     }
 
+    fn open_for_queue_work(queue: &Path, settings_file: Option<PathBuf>) -> Result<Self, CliError> {
+        let settings_file =
+            settings_file.or_else(|| std::env::var_os("HELM_SETTINGS_FILE").map(PathBuf::from));
+        let settings = settings_store_from_flag(settings_file)?;
+        Self::open_inner(Some(queue), None, Some(&settings))
+    }
+
     /// Like [`Self::open`], but inject a trash backend.
     ///
     /// Production paths leave this unset so [`helm_ops::Engine::open`] keeps
@@ -12424,7 +12506,7 @@ pub fn run_queue(action: QueueAction) -> Result<String, CliError> {
             QueueSession::open(Some(&at.queue))?.pause(JobId::new(job))
         }
         QueueAction::Resume { job, at } => {
-            QueueSession::open(Some(&at.queue))?.resume(JobId::new(job))
+            QueueSession::open_for_queue_work(&at.queue, None)?.resume(JobId::new(job))
         }
         QueueAction::Cancel { job, at } => {
             QueueSession::open(Some(&at.queue))?.cancel(JobId::new(job))
@@ -12434,24 +12516,38 @@ pub fn run_queue(action: QueueAction) -> Result<String, CliError> {
             decision,
             all,
             at,
-        } => QueueSession::open(Some(&at.queue))?.resolve(JobId::new(job), decision.into(), all),
+        } => QueueSession::open_for_queue_work(&at.queue, None)?.resolve(
+            JobId::new(job),
+            decision.into(),
+            all,
+        ),
         QueueAction::ResolveNamed {
             job,
             name,
             generation,
             at,
-        } => QueueSession::open(Some(&at.queue))?.resolve_named(JobId::new(job), name, generation),
+        } => QueueSession::open_for_queue_work(&at.queue, None)?.resolve_named(
+            JobId::new(job),
+            name,
+            generation,
+        ),
         QueueAction::ResolveFailure {
             job,
             decision,
             generation,
             at,
-        } => QueueSession::open(Some(&at.queue))?.resolve_failure(
+        } => QueueSession::open_for_queue_work(&at.queue, None)?.resolve_failure(
             JobId::new(job),
             decision.into(),
             generation,
         ),
-        QueueAction::Recover { resume, at } => QueueSession::open(Some(&at.queue))?.recover(resume),
+        QueueAction::Recover { resume, at } => {
+            if resume {
+                QueueSession::open_for_queue_work(&at.queue, None)?.recover(true)
+            } else {
+                QueueSession::open(Some(&at.queue))?.recover(false)
+            }
+        }
     }
 }
 
@@ -12659,6 +12755,167 @@ mod favorite_identity_output_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn review5_recovery_engine_uses_saved_global_transfer_limit() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source");
+        let destination = root.path().join("destination");
+        std::fs::create_dir(&destination).unwrap();
+        let payload = vec![0xec; 16 * 1024 * 1024];
+        std::fs::write(&source, &payload).unwrap();
+
+        let rate = 8 * 1024 * 1024;
+        let settings_file = root.path().join("settings.toml");
+        let mut settings = helm_core::Settings::default();
+        settings.transfer.speed_limit = Some(rate);
+        helm_core::SettingsStore::at(&settings_file)
+            .save(&settings)
+            .unwrap();
+
+        let mut initial = QueueSession::open(Some(root.path())).unwrap();
+        // Hold the original engine at a low global rate so dropping it leaves
+        // an unfinished job with no per-job limit in the journal.
+        initial
+            .ws
+            .engine()
+            .unwrap()
+            .set_global_speed_limit(Some(64 * 1024))
+            .unwrap();
+        let job = initial
+            .submit_copy(&[source], &destination, ConflictPolicy::Fail, false)
+            .unwrap();
+        drop(initial);
+
+        let mut recovery =
+            QueueSession::open_for_queue_work(root.path(), Some(settings_file)).unwrap();
+        assert!(recovery.job(job).unwrap().awaiting_resume);
+        recovery.recover(true).unwrap();
+        let observation = recovery.detail(job).unwrap();
+        assert_eq!(observation.job_speed_limit, None);
+        assert_eq!(observation.effective_speed_limit, Some(rate));
+        assert_eq!(std::fs::read(destination.join("source")).unwrap(), payload);
+    }
+
+    fn review5_workspace_job(
+        bytes_done: u64,
+        bytes_total: u64,
+        state: JobState,
+    ) -> WorkspaceQueueJob {
+        let info = JobInfo {
+            id: JobId::new(1),
+            verb: "copy".into(),
+            state,
+            progress: helm_api::JobProgress {
+                bytes_done,
+                bytes_total,
+                items_done: u64::from(state.is_terminal()),
+                items_total: 1,
+                ..Default::default()
+            },
+            transfer: Some(Default::default()),
+            generation: 1,
+            failure_count: 0,
+            skipped: 0,
+            parked_on: None,
+            parked_failure: None,
+            decisions: None,
+            pending_failure_count: 0,
+            awaiting_resume: false,
+            finish_time: None,
+        };
+        WorkspaceQueueJob {
+            info,
+            waiting_for_speed_limit: false,
+            verification_bytes_read: 0,
+        }
+    }
+
+    #[test]
+    fn review5_workspace_settle_allows_progress_past_the_original_deadline() {
+        let start = Instant::now();
+        let tick = SESSION_COMPLETE_TIMEOUT / 2;
+        let polls = std::cell::Cell::new(0_u32);
+        let chunks = [b"one", b"two", b"end"];
+        let total = chunks.iter().map(|chunk| chunk.len() as u64).sum();
+        let jobs = wait_for_workspace_queue(
+            || {
+                let completed = polls.get() as usize;
+                let state = if completed == chunks.len() {
+                    JobState::Completed
+                } else {
+                    JobState::Running
+                };
+                let bytes = chunks[..completed]
+                    .iter()
+                    .map(|chunk| chunk.len() as u64)
+                    .sum();
+                Ok((
+                    vec![review5_workspace_job(bytes, total, state)],
+                    UndoState::Ready,
+                ))
+            },
+            || start + tick * polls.get(),
+            || polls.set(polls.get() + 1),
+        )
+        .unwrap();
+        assert_eq!(polls.get() as usize, chunks.len());
+        assert_eq!(jobs[0].progress.bytes_done, total);
+        assert_eq!(jobs[0].state, JobState::Completed);
+    }
+
+    #[test]
+    fn review5_workspace_settle_allows_speed_limit_waits() {
+        let start = Instant::now();
+        let polls = std::cell::Cell::new(0);
+        let waits = [true, true, true, false];
+        let payload = b"one throttled chunk";
+        let total = payload.len() as u64;
+        let jobs = wait_for_workspace_queue(
+            || {
+                let waiting = waits[polls.get() as usize];
+                let (state, done) = if waiting {
+                    (JobState::Running, 0)
+                } else {
+                    (JobState::Completed, total)
+                };
+                let mut job = review5_workspace_job(done, total, state);
+                job.waiting_for_speed_limit = waiting;
+                Ok((vec![job], UndoState::Ready))
+            },
+            || start + SESSION_COMPLETE_TIMEOUT * polls.get(),
+            || polls.set(polls.get() + 1),
+        )
+        .unwrap();
+        assert_eq!(polls.get() as usize, waits.len() - 1);
+        assert_eq!(jobs[0].progress.bytes_done, total);
+    }
+
+    #[test]
+    fn review5_workspace_settle_reports_stalled_job_and_undo_state() {
+        let start = Instant::now();
+        let polls = std::cell::Cell::new(0);
+        let written = b"first";
+        let remaining = b"second";
+        let done = written.len() as u64;
+        let total = done + remaining.len() as u64;
+        let error = wait_for_workspace_queue(
+            || {
+                Ok((
+                    vec![review5_workspace_job(done, total, JobState::Running)],
+                    UndoState::Busy,
+                ))
+            },
+            || start + SESSION_COMPLETE_TIMEOUT * polls.get(),
+            || polls.set(polls.get() + 1),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("state=Running"), "{error}");
+        assert!(error.contains(&format!("bytes={done}/{total}")), "{error}");
+        assert!(error.contains("waiting_for_speed_limit=false"), "{error}");
+        assert!(error.contains("undo=Busy"), "{error}");
+    }
 
     /// The credential fixture is a *presence* store: it must report the account
     /// it was given, refuse to hand back any real secret, and — the property

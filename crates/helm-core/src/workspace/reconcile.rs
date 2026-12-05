@@ -410,10 +410,18 @@ impl Proof {
 fn whole_job_proven(summary: &helm_ops::JobSummary) -> bool {
     summary.state.is_clean_success()
         && summary.source_folders_kept == 0
-        && !summary
-            .filter_counts
-            .map(crate::dispatch::to_api_filter_counts)
-            .is_some_and(helm_api::FilterCounts::has_omissions)
+        && summary.filter_counts.map_or_else(
+            || !has_active_filter(summary),
+            |counts| !crate::dispatch::to_api_filter_counts(counts).has_omissions(),
+        )
+}
+
+fn has_active_filter(summary: &helm_ops::JobSummary) -> bool {
+    summary
+        .transfer_options
+        .filter
+        .as_ref()
+        .is_some_and(helm_ops::TransferFilter::is_active)
 }
 
 /// Add every destination in `wanted` that `rows` prove succeeded to `found`.
@@ -1007,7 +1015,7 @@ impl Workspace {
             match engine.job(capture.job) {
                 Some(summary) if !summary.state.is_terminal() => still_running.push(capture),
                 Some(summary) => {
-                    let filtered = summary.filter_counts.is_some();
+                    let filtered = has_active_filter(&summary);
                     let proof = if whole_job_proven(&summary) {
                         Proof::WholeJob
                     } else if filtered
@@ -1825,6 +1833,43 @@ mod tests {
     use helm_api::JobState;
     use helm_ops::{FileOutcomeResult, FileOutcomeRow, WorkTotal};
     use helm_testkit::FakeVfs;
+
+    #[test]
+    fn review5_active_filter_without_counts_cannot_prove_whole_selection() {
+        let mut summary = helm_ops::JobSummary {
+            id: JobId::new(1),
+            verb: "move",
+            state: JobState::Completed,
+            progress: Default::default(),
+            transfer_options: Default::default(),
+            filter_counts: None,
+            filter_matched_nothing: false,
+            source_folders_kept: 0,
+            verified_files: 0,
+            verify_failed_files: 0,
+            generation: 0,
+            failure_count: 0,
+            skipped: 0,
+            parked_on: None,
+            parked_failure: None,
+            decisions: None,
+            pending_failure_count: 0,
+            awaiting_resume: false,
+            finish_time: None,
+        };
+        summary.transfer_options.filter = Some(helm_ops::TransferFilter::default());
+        assert!(whole_job_proven(&summary));
+        summary
+            .transfer_options
+            .filter
+            .as_mut()
+            .unwrap()
+            .exclude_files = vec!["*.log".into()];
+        assert!(!whole_job_proven(&summary));
+
+        summary.filter_counts = Some(helm_ops::FilterCounts::default());
+        assert!(whole_job_proven(&summary));
+    }
 
     /// R2 / task 3.11: partial Cut outcomes do not depend on current marks or cursor.
     #[test]
