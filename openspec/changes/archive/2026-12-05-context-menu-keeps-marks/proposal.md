@@ -31,3 +31,7 @@ None.
 - `apps/helm-cli`: product-loop tests around `select.context_prepare` (`selection_context.rs`, `selection_product_loop.rs`, `pane_mouse_actions_product.rs`) updated to the new rule.
 - `apps/helm-tui`: decodes `ContextScope` only; behavior follows core.
 - Docs: `docs/running-helm.md` / desktop docs where the right-click rule is described.
+
+## Decision record
+
+This change is recorded as ADR-0170 (docs/adr/0170-context-menus-target-a-row-without-changing-marks.md).
