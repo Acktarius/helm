@@ -633,7 +633,7 @@ fn review2_symlink_overwrite(cross_device: bool) -> Result<(), Box<dyn std::erro
 
 #[cfg(windows)]
 #[test]
-fn review2_e_ntfs_verified_link_overwrite_remains_undoable() {
+fn review2_e_ntfs_verified_link_overwrite_matches_unverified_undo() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("source");
     let target = dir.path().join("target");
@@ -664,8 +664,40 @@ fn review2_e_ntfs_verified_link_overwrite_remains_undoable() {
     assert_eq!(engine.wait(job), Some(JobState::Completed));
     assert_eq!(std::fs::read_link(&target).unwrap(), referent);
 
-    let undo = engine.submit_undo().unwrap();
-    assert_eq!(engine.wait(undo), Some(JobState::Completed));
-    assert_eq!(std::fs::read_link(&source).unwrap(), referent);
-    assert_eq!(std::fs::read(&target).unwrap(), occupant);
+    // Local cannot prove a renamed link unchanged; an unverified move of the
+    // same link reports the same refusal. Nothing is touched by the attempt.
+    let refusal = engine.submit_undo().unwrap_err().to_string();
+    assert!(
+        refusal.contains("cannot prove the new item is unchanged"),
+        "{refusal}"
+    );
+    assert_eq!(std::fs::read_link(&target).unwrap(), referent);
+    assert!(std::fs::symlink_metadata(&source).is_err());
+}
+
+#[test]
+fn review3_plain_delete_of_a_populated_folder_still_parks_under_ask() {
+    let vfs = Arc::new(
+        FakeVfs::builder()
+            .dir("/folder")
+            .file_with_content("/folder/child", b"keep")
+            .file_with_content("/later", b"later")
+            .build(),
+    );
+    let engine = Engine::new(vfs.clone(), |_| {});
+    let job = engine
+        .submit(
+            JobSpec::new(
+                JobRequest::Delete {
+                    targets: vec![vp("/folder"), vp("/later")],
+                    recursive: false,
+                },
+                ConflictPolicy::Fail,
+            )
+            .with_error_policy(ErrorPolicy::Ask),
+        )
+        .unwrap();
+    assert_eq!(engine.wait(job), Some(JobState::AwaitingDecision));
+    expect_bytes(&*vfs, "/folder/child", b"keep");
+    expect_bytes(&*vfs, "/later", b"later");
 }

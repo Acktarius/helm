@@ -550,9 +550,16 @@ impl Record {
             } | Self::ScanCoverage {
                 filter_counts: Some(_),
                 ..
+            } | Self::Item {
+                expected_source_kind: Some(_),
+                ..
+            } | Self::Item {
+                require_regular_source: true,
+                ..
             } | Self::JobSpeedLimit { .. }
                 | Self::VerifiedCopy { .. }
-        )
+        ) || matches!(self, Self::Expanded { items, .. }
+            if items.iter().any(|item| item.expected_source_kind.is_some()))
     }
 
     fn compact_request(&self) -> Option<&RequestRecord> {
@@ -1802,6 +1809,16 @@ impl Journal {
     /// A plan is committed only after all Item records and Planned are synced.
     /// Bound temporary encoding storage rather than issuing one syscall per item.
     fn write_plan_items(&mut self, job: JobId, items: &[PlanItem]) -> Result<()> {
+        // Items are encoded straight into the buffer, past `write_record`'s
+        // transition check, so declare format 10 here for leaf-kind items.
+        if self.format < TRANSFER_FORMAT_VERSION
+            && items
+                .iter()
+                .any(|item| item.expected_source_kind().is_some())
+        {
+            self.write_record(&Record::Version(TRANSFER_FORMAT_VERSION))?;
+            self.format = TRANSFER_FORMAT_VERSION;
+        }
         let mut buffer = Vec::with_capacity(64 * 1024);
         for item in items {
             let start = buffer.len();
@@ -4604,6 +4621,66 @@ mod transfer_journal {
             .expect_err("transfer record without transition is invalid")
             .to_string()
             .contains("before format 10 transition"));
+    }
+    #[test]
+    fn review4journal_batched_plan_items_declare_format_10_first() {
+        let dir = tempfile::tempdir().expect("queue directory");
+        let path = dir.path().join("queue");
+        let mut journal = Journal::open(&path).expect("journal");
+        let item = PlanItem::move_entry(
+            VPath::parse("/source").expect("source"),
+            VPath::parse("/dst/source").expect("target"),
+            4,
+        )
+        .with_expected_source_kind(Some(crate::job::MoveLeafKind::File));
+        journal
+            .write_plan_items(JobId::new(1), &[item])
+            .expect("write plan items");
+        journal.sync().expect("sync");
+        drop(journal);
+        let text = std::fs::read_to_string(&path).expect("read queue");
+        let transition = format!("{{\"Version\":{TRANSFER_FORMAT_VERSION}}}");
+        assert!(
+            text.find(&transition).expect("transition written")
+                < text
+                    .find("\"expected_source_kind\"")
+                    .expect("leaf kind written")
+        );
+        replay(&path).expect("journal reopens");
+    }
+    #[test]
+    fn review3journal_leaf_kind_records_require_format_10() {
+        let path_record = "{\"segments\":[\"source\"],\"exact\":true}";
+        let target = "{\"segments\":[\"dst\",\"source\"],\"exact\":true}";
+        let head = format!(
+            "{{\"Version\":9}}
+{{\"Submitted\":{{\"job\":41,\"request\":{{\"Move\":{{\"sources\":[{path_record}],\"destination\":{{\"segments\":[\"dst\"],\"exact\":true}}}}}},\"conflict\":\"Fail\",\"error\":\"Continue\"}}}}
+"
+        );
+        let item = format!(
+            "{{\"Item\":{{\"job\":41,\"action\":\"MoveEntry\",\"source\":{path_record},\"target\":{target},\"bytes\":4,\"guarded\":false,\"expected_source_kind\":\"File\"}}}}
+"
+        );
+        let plain_item = item.replace(",\"expected_source_kind\":\"File\"", "");
+        let expanded = format!(
+            "{{\"Expanded\":{{\"job\":41,\"index\":0,\"items\":[{{\"action\":\"Remove\",\"source\":null,\"target\":{path_record},\"bytes\":4,\"guarded\":true,\"expected_source_kind\":\"Symlink\"}}]}}}}
+"
+        );
+        let dir = tempfile::tempdir().expect("queue directory");
+        let path = dir.path().join("queue");
+        for text in [
+            format!("{head}{item}"),
+            format!(
+                "{head}{plain_item}{{\"Planned\":{{\"job\":41}}}}
+{expanded}"
+            ),
+        ] {
+            std::fs::write(&path, text).expect("write queue");
+            assert!(replay(&path)
+                .expect_err("a leaf kind without the transition is invalid")
+                .to_string()
+                .contains("before format 10 transition"));
+        }
     }
     #[test]
     fn compaction_keeps_completed_transfer_options_and_filter_counts() {

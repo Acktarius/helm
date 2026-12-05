@@ -577,8 +577,10 @@ fn execute_item_inner(
                     mutations: Vec::new(),
                 }
             }
+            // Only move cleanup reports a changed folder as a conflict. A plain
+            // Delete keeps ordinary failure handling, so Ask still parks it.
             Err(error @ (VfsError::NotADirectory { .. } | VfsError::DirectoryNotEmpty { .. }))
-                if item.is_directory_step()
+                if (item.is_directory_step() && item.is_guarded())
                     || item.action() == ItemAction::RemoveEmptySourceDir =>
             {
                 Executed::ConflictFailed(error)
@@ -2448,20 +2450,9 @@ fn execute_move(item: &PlanItem, ctx: &ItemContext<'_>, verify: VerificationSink
                 return Executed::Failed(err);
             }
             let mut mutations = if overwrite {
-                let proof = publication.proof.or_else(|| {
-                    // Local rename can supply a relocation identity without a
-                    // publication proof. A symlink proof reads only the link.
-                    if verified_link
-                        && stashed
-                        && publication.identity.is_some()
-                        && move_source_metadata(ctx.provider, &target).is_ok_and(|meta| meta.is_symlink())
-                    {
-                        ctx.provider.capture_mutation_proof(&target).ok()
-                    } else {
-                        None
-                    }
-                });
-                published_mutation(ctx, &target, true, proof)
+                // A verified link has nothing to verify: same bookkeeping as an
+                // unverified move, including when the provider has no proof.
+                published_mutation(ctx, &target, true, publication.proof)
             } else {
                 Vec::new()
             };
