@@ -41,3 +41,7 @@ The in-flight `branch-view` change is a different thing: it flattens every desce
 - `apps/helm-tui`: tree rendering and narrow-terminal fallback.
 - No new dependency (`docs/tech-stack.md` unchanged). An ADR records the store/view split and the no-watcher refresh policy at archive.
 - Docs: `docs/user-guide.md`, `docs/tc-migration.md`, `docs/running-helm.md`, `docs/ARCHITECTURE.md` §7.1, `docs/agent-settings-guide.md`, `docs/settings-ux.md` quick check, `docs/roadmap.md` §8 status.
+
+## Decision record
+
+This change is recorded as ADR-0172 (docs/adr/0172-folder-tree-one-store-many-views-no-watchers.md).

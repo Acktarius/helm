@@ -256,8 +256,8 @@ competitor gaps are tracked as separate OpenSpec changes:
 [file-color-rules](../openspec/changes/file-color-rules/proposal.md) and
 [cloud-storage-access](../openspec/changes/cloud-storage-access/proposal.md).
 
-[Folder tree](user-guide.md#folder-tree) is implemented on this branch and
-pending merge. It includes shared, per-pane, in-pane and temporary
+[Folder tree](../openspec/changes/archive/2026-12-05-folder-tree/proposal.md) is
+done (ADR-0172); see the [user guide](user-guide.md#folder-tree). It includes shared, per-pane, in-pane and temporary
 trees, with on-demand reads. The CLI, terminal and Windows desktop paths have
 verification coverage. Release numbers are in [benchmarks](benchmarks.md#folder-tree).
 

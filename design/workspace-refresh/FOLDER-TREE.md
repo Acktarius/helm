@@ -32,5 +32,5 @@ and use the frame picker above the workspace. Reset frame restores its sample.
    to their files.
 
 **Approved by the user on 2026-12-05: all four decisions as recommended, frames
-F01–F09 as drawn.** Recorded in `openspec/changes/folder-tree/design.md`
+F01–F09 as drawn.** Recorded in `openspec/changes/archive/2026-12-05-folder-tree/design.md`
 (§ Desktop reference).
