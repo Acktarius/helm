@@ -318,6 +318,9 @@ fn handle_command_core(
 ) -> Result<Option<QueryResult>> {
     workspace.poll_cmdline_refresh();
     match cmd {
+        Command::EditManagedSettings { edit, dry_run } => workspace
+            .edit_managed_settings(edit, dry_run)
+            .map(|change| Some(QueryResult::ManagedSettingsChange(change))),
         Command::CmdlineSubmit {
             pane,
             line,
@@ -1710,6 +1713,44 @@ fn handle_query_core(
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
             Ok(workspace.git_settings())
         }
+        Query::ManagedReportWindow {
+            group,
+            offset,
+            limit,
+            refresh,
+        } => workspace
+            .ok_or(CoreError::NoWorkspace)?
+            .managed_report_window(group, offset, limit, refresh)
+            .map(QueryResult::ManagedReportWindow),
+        Query::ManagedPlanWindow { offset, limit } => Ok(QueryResult::ManagedPlanWindow(
+            workspace
+                .ok_or(CoreError::NoWorkspace)?
+                .managed_plan_window(offset, limit),
+        )),
+        Query::ManagedMutation => Ok(QueryResult::ManagedMutation(
+            workspace.ok_or(CoreError::NoWorkspace)?.managed_mutation(),
+        )),
+        Query::ManagedQuarantineWindow {
+            offset,
+            limit,
+            refresh,
+        } => workspace
+            .ok_or(CoreError::NoWorkspace)?
+            .managed_quarantine_window(offset, limit, refresh)
+            .map(QueryResult::ManagedQuarantineWindow),
+        Query::ManagedSettings => workspace
+            .ok_or(CoreError::NoWorkspace)?
+            .managed_settings()
+            .map(QueryResult::ManagedSettings),
+        Query::ManagedSettingsPreview {
+            draft,
+            offset,
+            limit,
+            refresh,
+        } => workspace
+            .ok_or(CoreError::NoWorkspace)?
+            .preview_managed_location(draft, offset, limit, refresh)
+            .map(QueryResult::ManagedReportWindow),
         Query::GitChanges { offset, limit } => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
             Ok(QueryResult::GitChanges(

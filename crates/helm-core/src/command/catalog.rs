@@ -839,6 +839,27 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Category::File,
             Some("Ctrl+Z"),
         ),
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("managed.view"), "Managed Folders", Category::Ui, None,
+        ).with_description("Report managed folders, review cleanup and return folders from quarantine."),
+        CommandMeta::new::<helm_api::ManagedPathArgs>(
+            CommandId::new("managed.open"), "Open Managed Folder", Category::Navigation, None,
+        ).internal(),
+        CommandMeta::new::<helm_api::ManagedPathArgs>(
+            CommandId::new("managed.pin"), "Keep Managed Folder", Category::File, None,
+        ).internal(),
+        CommandMeta::new::<helm_api::ManagedPathArgs>(
+            CommandId::new("managed.unpin"), "Remove Managed Folder Pin", Category::File, None,
+        ).internal(),
+        CommandMeta::new::<helm_api::ManagedPlanQuery>(
+            CommandId::new("managed.plan"), "Review Managed Cleanup", Category::File, None,
+        ).internal(),
+        CommandMeta::new::<helm_api::ManagedConfirmArgs>(
+            CommandId::new("managed.apply"), "Apply Reviewed Cleanup", Category::File, None,
+        ).internal(),
+        CommandMeta::new::<helm_api::ManagedRestoreCommand>(
+            CommandId::new("managed.restore"), "Return Folder from Quarantine", Category::File, None,
+        ).internal(),
         CommandMeta::new::<MultiRenameArgs>(
             CommandId::new("file.multi_rename.preview"),
             "Multi-Rename Preview",

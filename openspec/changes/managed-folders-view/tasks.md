@@ -1,11 +1,11 @@
 ## 1. Core and API
 
-- [ ] 1.1 Add windowed report paging and register `managed.*` commands; update snapshots.
+- [x] 1.1 Add windowed report paging and register `managed.*` commands; update snapshots.
 
 ## 2. Frontends
 
 - [ ] 2.1 Desktop view with groups, open, pin, plan and confirm-apply.
-- [ ] 2.1a Desktop Settings section: empty state, guided add-location flow with preview, tools switches, inline validation with fixes, reset per value, source of each value, search entries; review against every rule in `docs/settings-ux.md`.
+- [ ] 2.1a Desktop Settings section with an empty state, guided add-location flow with location-specific retention and preview, tool switches, inline validation with fixes, reset per value, a source label for each value that has a supplying file, and search entries. Review against every rule in `docs/settings-ux.md`.
 - [ ] 2.2 TUI view and Settings section with the same actions and flow.
 
 ## 3. Product loop

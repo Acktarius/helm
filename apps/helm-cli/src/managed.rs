@@ -287,6 +287,12 @@ enum ConfigAction {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Restore a setting's built-in default.
+    Reset {
+        setting: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Add a folder type or set a lifetime for a built-in type.
     AddKind {
         id: String,
@@ -801,6 +807,7 @@ fn config(store: &ManagedStore, action: ConfigAction, json: bool) -> Result<(), 
             value,
             dry_run,
         } => (ManagedConfigEdit::Set { setting, value }, dry_run),
+        ConfigAction::Reset { setting, dry_run } => (ManagedConfigEdit::Reset { setting }, dry_run),
         ConfigAction::AddKind {
             id,
             retain_days,

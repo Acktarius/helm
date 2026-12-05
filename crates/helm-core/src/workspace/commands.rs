@@ -144,6 +144,7 @@ pub fn build_registry() -> Result<Registry<Workspace>> {
         registry.register_meta(meta)?;
     }
     attach_handlers(&mut registry)?;
+    super::managed::attach_handlers(&mut registry)?;
     Ok(registry)
 }
 

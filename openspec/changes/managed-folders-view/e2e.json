@@ -1,0 +1,24 @@
+{
+  "change": "managed-folders-view",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "Page managed folders and exercise settings and queue actions through helm-cli",
+      "cmd": "cargo test -p helm-cli --test integration managed_view:: --jobs 2 -- --test-threads=2",
+      "expect": "managed_view::workspace_pages_the_cli_report_and_opens_and_pins_a_folder \\.\\.\\. ok",
+      "timeoutMs": 600000
+    },
+    {
+      "name": "Set up a location and apply and undo a plan using desktop keyboard controls",
+      "cmd": "node apps/helm-desktop/frontend/e2e/managed-folders-webview2.mjs",
+      "expect": "Windows WebView2 managed folders product journey passed",
+      "timeoutMs": 240000
+    },
+    {
+      "name": "Set up a location and apply and undo a plan through a real Windows terminal",
+      "cmd": "node apps/helm-tui/tests/managed-folders-conpty.mjs",
+      "expect": "Native ConPTY managed folders product journey passed",
+      "timeoutMs": 240000
+    }
+  ]
+}

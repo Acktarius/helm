@@ -405,6 +405,7 @@ impl Workspace {
             mounts,
             bus,
             engine: None,
+            managed: super::managed::ManagedWorkspace::default(),
             next_tab_id,
             size_jobs: std::collections::HashMap::new(),
             usage: None,

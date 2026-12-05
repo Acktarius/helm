@@ -46,13 +46,28 @@ impl ManagedStore {
             .map_err(|error| invalid(&format!("Could not open the plan ({error})")))?;
         let plan: ManagedPlan = serde_json::from_reader(std::io::BufReader::new(file))
             .map_err(|error| invalid(&format!("The plan is invalid or altered ({error})")))?;
+        self.validate_apply_plan(&plan, path)?;
+        let (_, portable, local) = self.read_snapshot()?;
+        check_plan_revision(&plan, path, portable.as_deref(), local.as_deref())?;
+        Ok(plan)
+    }
+
+    pub(super) fn validate_apply_plan(
+        &self,
+        plan: &ManagedPlan,
+        path: &Path,
+    ) -> Result<(), ManagedError> {
+        let invalid = |reason: &str| ManagedError::InvalidPlan {
+            path: path.into(),
+            reason: reason.into(),
+        };
         if plan.schema != SCHEMA || plan.platform != std::env::consts::OS {
             return Err(invalid("The plan format or platform is unsupported"));
         }
         let Some(integrity) = plan.integrity.as_deref() else {
             return Err(invalid("The plan has no integrity digest"));
         };
-        if integrity != plan_digest(&plan)? {
+        if integrity != plan_digest(plan)? {
             return Err(invalid("The plan was altered"));
         }
         let dates = |value: &str| {
@@ -67,9 +82,7 @@ impl ManagedStore {
         if created > current || expires - created != PLAN_LIFETIME {
             return Err(invalid("The plan dates are invalid"));
         }
-        let (_, portable, local) = self.read_snapshot()?;
-        check_plan_revision(&plan, path, portable.as_deref(), local.as_deref())?;
-        Ok(plan)
+        Ok(())
     }
 
     /// Answer a cleanup plan query and optionally save the generated plan locally.
@@ -247,21 +260,32 @@ pub(super) fn assess_folder(
             inspection.inspect_notes(relative, path, &mut report),
         )
     };
-    let decision = decide(
+    let decision = decide_from_report(inspection, path, &report, notes, identity.is_some(), probe);
+    (report, identity, decision)
+}
+
+pub(super) fn decide_from_report(
+    inspection: &Inspection<'_>,
+    path: &Path,
+    report: &ManagedFolderReport,
+    notes: NoteFacts,
+    identity_available: bool,
+    probe: impl FnOnce() -> ProbeFacts,
+) -> Decision {
+    decide(
         FolderFacts {
             path,
-            report: &report,
+            report,
             lease_process: notes.lease_process,
             pin_error: notes.pin_error.as_deref(),
-            identity_available: identity.is_some(),
+            identity_available,
             allow_quarantine: allows_quarantine(inspection.config, report.kind.as_deref()),
         },
         current_platform(),
         inspection.now,
         &inspection.config.never_touch,
         probe,
-    );
-    (report, identity, decision)
+    )
 }
 
 pub(super) fn walk_candidate(path: &Path) -> WalkResult {

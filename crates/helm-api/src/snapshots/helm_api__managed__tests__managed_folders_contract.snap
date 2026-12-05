@@ -522,6 +522,24 @@ expression: "serde_json::to_string_pretty(&json).unwrap()"
         "properties": {
           "action": {
             "enum": [
+              "reset"
+            ],
+            "type": "string"
+          },
+          "setting": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "setting"
+        ],
+        "type": "object"
+      },
+      {
+        "properties": {
+          "action": {
+            "enum": [
               "add-kind"
             ],
             "type": "string"

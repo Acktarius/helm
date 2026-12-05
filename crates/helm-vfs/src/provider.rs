@@ -2163,6 +2163,14 @@ pub trait VfsProvider {
         unsupported("relocate_if_identity_matches")
     }
 
+    /// Whether both paths route to the same provider before a target exists.
+    ///
+    /// Routing providers override this method. A guarded relocation still
+    /// checks the endpoints, filesystem identity, and mutation capabilities.
+    fn shares_relocation_provider(&self, _from: &VPath, _to: &VPath) -> bool {
+        true
+    }
+
     /// Whether this exact source/destination pair supports guarded relocation.
     fn supports_guarded_relocation(&self, from: &VPath, to: &VPath) -> bool {
         let _ = (from, to);

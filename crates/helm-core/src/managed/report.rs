@@ -22,47 +22,15 @@ pub(super) fn scan_root(
     now: DateTime<Utc>,
     budget: &mut usize,
 ) -> ManagedRootReport {
-    let mut report = ManagedRootReport {
-        id: root.id.clone(),
-        mode: root.mode,
-        path: root.path.as_ref().map(|path| path.display().to_string()),
-        dormant: root.path.is_none(),
-        folders: Vec::new(),
-        reasons: Vec::new(),
+    let inspection = Inspection {
+        provider,
+        documents,
+        config,
+        now,
     };
-    let Some(path) = &root.path else {
-        report
-            .reasons
-            .push("No folder is set for this managed location on this machine.".into());
-        return report;
-    };
-    for entry in root_entries(provider, base, &mut report.reasons) {
-        let path = path.join(entry.name.as_os_str());
-        let mut relative = base.clone();
-        relative.push(entry.name);
-        let mut folder = blank(&path);
-        if entry.metadata.is_symlink() {
-            folder.state = ManagedLeaseState::Link;
-            folder.reasons.push("Folder link was skipped.".into());
-        } else {
-            if path.file_name().is_some_and(|name| {
-                name.to_str()
-                    .is_some_and(|name| name.starts_with(STAGING_PREFIX))
-            }) {
-                folder
-                    .reasons
-                    .push("Unfinished folder creation by Helm; safe to delete".into());
-            }
-            let inspection = Inspection {
-                provider,
-                documents,
-                config,
-                now,
-            };
-            inspection.inspect(&relative, &path, &mut folder, budget);
-        }
-        report.folders.push(folder);
-    }
+    let mut folders = Vec::new();
+    let mut report = inspection.scan_root(base, root, budget, |_, folder, _| folders.push(folder));
+    report.folders = folders;
     report
 }
 
@@ -142,23 +110,70 @@ pub(super) struct NoteFacts {
 }
 
 impl Inspection<'_> {
+    pub(super) fn scan_root(
+        &self,
+        base: &VPath,
+        root: &EffectiveRoot,
+        budget: &mut usize,
+        mut collect: impl FnMut(&Path, ManagedFolderReport, NoteFacts),
+    ) -> ManagedRootReport {
+        let mut report = ManagedRootReport {
+            id: root.id.clone(),
+            mode: root.mode,
+            path: root.path.as_ref().map(|path| path.display().to_string()),
+            dormant: root.path.is_none(),
+            folders: Vec::new(),
+            reasons: Vec::new(),
+        };
+        let Some(path) = &root.path else {
+            report
+                .reasons
+                .push("No folder is set for this managed location on this machine.".into());
+            return report;
+        };
+        for entry in root_entries(self.provider, base, &mut report.reasons) {
+            let path = path.join(entry.name.as_os_str());
+            let mut relative = base.clone();
+            relative.push(entry.name);
+            let mut folder = blank(&path);
+            let facts = if entry.metadata.is_symlink() {
+                folder.state = ManagedLeaseState::Link;
+                folder.reasons.push("Folder link was skipped.".into());
+                NoteFacts::default()
+            } else {
+                if path
+                    .file_name()
+                    .and_then(std::ffi::OsStr::to_str)
+                    .is_some_and(|name| name.starts_with(STAGING_PREFIX))
+                {
+                    folder
+                        .reasons
+                        .push("Unfinished folder creation by Helm; safe to delete".into());
+                }
+                self.inspect(&relative, &path, &mut folder, budget)
+            };
+            collect(&path, folder, facts);
+        }
+        report
+    }
+
     pub(super) fn inspect(
         &self,
         relative: &VPath,
         path: &Path,
         folder: &mut ManagedFolderReport,
         budget: &mut usize,
-    ) {
+    ) -> NoteFacts {
         let Ok(metadata) = self.provider.metadata_no_follow(relative) else {
             folder.reasons.push("Could not inspect this folder.".into());
-            return;
+            return NoteFacts::default();
         };
         if !metadata.is_dir() {
             folder.state = ManagedLeaseState::Link;
             folder
                 .reasons
                 .push("Entry is no longer a folder reached without links.".into());
-            return;
+            return NoteFacts::default();
         }
         let real = self.provider.to_os_path(relative).is_ok();
         if real {
@@ -181,7 +196,7 @@ impl Inspection<'_> {
             Ok(bytes) => folder.size = ManagedSize::Known { bytes },
             Err(error) => folder.reasons.push(error.reason().into()),
         }
-        self.read_notes(relative, path, folder, real);
+        self.read_notes(relative, path, folder, real)
     }
 
     pub(super) fn inspect_notes(

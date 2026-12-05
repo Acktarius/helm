@@ -75,7 +75,8 @@ pub use reverse::{
 };
 pub use runner::{
     execute, run_plan, BackupCheckpoint, Control, ControlState, CopyPathKind, Executed,
-    ItemContext, ItemMutation, OverwriteBackupContext, RunReport, PROGRESS_STEP,
+    ItemContext, ItemMutation, ManagedReceiptObligation, ManagedRelocation, OverwriteBackupContext,
+    RunReport, PROGRESS_STEP,
 };
 pub use split_combine::{CombineSource, SplitManifestKind, MAX_SPLIT_PARTS, MIN_SPLIT_PART_SIZE};
 pub use undo::{

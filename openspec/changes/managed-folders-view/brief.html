@@ -1,0 +1,42 @@
+<!-- forge-brief-specs-hash:b348eaeb076a73d6 -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Managed folders in Helm</title>
+  <style>
+    body { font: 1rem/1.6 system-ui, sans-serif; background: #f7f7f4; color: #252820;
+      max-width: 46rem; margin: 3rem auto; padding: 0 1.25rem 3rem; }
+    h1, h2 { line-height: 1.25; } h2 { margin-top: 2rem; }
+  </style>
+</head>
+<body>
+  <h1>Managed folders in Helm</h1>
+  <p>Inspect managed folders and review cleanup in Helm's desktop and terminal interfaces.
+    Settings will guide you through choosing a location and how long to keep its folders.
+    You can preview what Helm would find before you save.</p>
+  <h2>What you can do</h2>
+  <ul>
+    <li>Browse groups such as reclaimable folders and worktrees. See why a folder is kept or available for cleanup.</li>
+    <li>Open a selected folder in the active pane, keep it indefinitely, or review a cleanup plan before setting folders aside.</li>
+    <li>See quarantine and restore jobs in Operations and undo them.</li>
+    <li>Find and change retention and tool settings by keyboard, with a preview and help fixing invalid input.</li>
+  </ul>
+  <h2>How it works</h2>
+  <p>The view asks Helm for one page of the report at a time. Both interfaces use the same commands as the CLI.
+    The settings preview reads the proposed location. Confirming a reviewed plan is the step that can move folders.</p>
+  <h2>What changes for you</h2>
+  <p>Open Managed folders from the command palette. Open the Managed folders section in Settings to add a location.
+    You can bind the view to a key in your own keymap.</p>
+  <h2>What verification covers</h2>
+  <p>The desktop and terminal tests follow the keyboard flows through preview, validation, apply, and Undo.
+    They check the actual saved settings and folder contents.</p>
+  <h2>Work overview</h2>
+  <ul>
+    <li>Core and API — report paging and shared commands.</li>
+    <li>Desktop and TUI — the view, cleanup actions, and Settings.</li>
+    <li>Product loop — native keyboard tests and the user guide.</li>
+  </ul>
+</body>
+</html>

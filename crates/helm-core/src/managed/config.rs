@@ -17,7 +17,7 @@ pub(super) const VERSION: u32 = 1;
 pub(super) const CONFIG_LIMIT: usize = 256 * 1024;
 pub(super) const DEFAULT_MAX_DAYS: u32 = 90;
 
-const BUILTIN: [(&str, Option<u32>); 5] = [
+pub(super) const BUILTIN: [(&str, Option<u32>); 5] = [
     ("tmp", Some(1)),
     ("scratch", Some(7)),
     ("worktree", Some(14)),
@@ -429,6 +429,43 @@ impl Documents {
                 } else {
                     self.portable.profiles.retain(|entry| entry != &id);
                 }
+            }
+            ManagedConfigEdit::Reset { setting } => {
+                let parts: Vec<_> = setting.split('.').collect();
+                let value = match parts.as_slice() {
+                    ["policy", "max_retain_days"] => DEFAULT_MAX_DAYS.to_string(),
+                    ["root", _, "mode"] => "observe".into(),
+                    ["root", _, "quarantine_days"]
+                    | ["paths", _]
+                    | ["sessions", "root" | "caches" | "scratch"] => "unset".into(),
+                    ["kind", id, "retain_days"]
+                        if BUILTIN.iter().any(|(builtin, _)| builtin == id) =>
+                    {
+                        self.portable.kind.retain(|kind| kind.id != *id);
+                        return Ok(());
+                    }
+                    ["profiles"] => {
+                        self.portable.profiles.clear();
+                        return Ok(());
+                    }
+                    ["policy", "never_touch"] => {
+                        self.portable.policy.never_touch.clear();
+                        return Ok(());
+                    }
+                    ["local", "policy", "never_touch"] => {
+                        self.local.policy.never_touch.clear();
+                        return Ok(());
+                    }
+                    _ => {
+                        return Err(invalid(
+                            &portable,
+                            &setting,
+                            "this setting has no default",
+                            "choose a value or remove the entry",
+                        ))
+                    }
+                };
+                return self.edit(dir, config, ManagedConfigEdit::Set { setting, value });
             }
             ManagedConfigEdit::Set { setting, value } => {
                 let parts: Vec<_> = setting.split('.').collect();

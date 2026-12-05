@@ -7395,6 +7395,9 @@ pub fn run_workspace(
 /// The suggestions store uses the shared core default when not overridden.
 #[derive(Debug, Clone, Default, Args)]
 pub struct WorkspaceFixtures {
+    /// Managed settings directory for this workspace (defaults to Helm's data directory).
+    #[arg(long = "managed-config-dir", value_name = "DIR")]
+    pub managed_config: Option<PathBuf>,
     /// Suggestions TOML path; defaults to the shared core resolver.
     #[arg(long, value_name = "PATH")]
     pub suggestions_store: Option<PathBuf>,
@@ -7538,6 +7541,9 @@ pub fn run_workspace_with_queue(
         )?,
     };
     report_workspace_restore(&restore_report);
+    if let Some(dir) = &fixtures.managed_config {
+        ws.set_managed_store(helm_core::managed::ManagedStore::at(dir));
+    }
     #[cfg(feature = "dev-fixtures")]
     if let Some(date) = fixtures.fixed_local_date {
         ws.set_local_calendar(Arc::new(dynamic_cli::FixedCalendar(date)));

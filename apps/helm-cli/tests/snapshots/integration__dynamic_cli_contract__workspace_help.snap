@@ -84,6 +84,9 @@ Options:
       --drives-fixture <FILE>
           JSON drive-fixture file injected as the workspace [`DriveCache`] probe (CI / product-loop without a real NAS). Omitted → native OS enumeration. See [`load_drives_fixture`]
 
+      --managed-config-dir <DIR>
+          Managed settings directory for this workspace (defaults to Helm's data directory)
+
       --suggestions-store <PATH>
           Suggestions TOML path; defaults to the shared core resolver
 

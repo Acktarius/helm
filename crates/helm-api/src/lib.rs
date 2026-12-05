@@ -835,6 +835,12 @@ pub enum Category {
 /// tab/pane-switching command id), then dispatches.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum Command {
+    /// Validate or save managed-folder settings through the same loader as the CLI.
+    EditManagedSettings {
+        edit: ManagedConfigEdit,
+        #[serde(default)]
+        dry_run: bool,
+    },
     /// Refresh Git status for worktrees visible when the app regains focus.
     AppFocused,
     SetGitEnabled {
@@ -1695,6 +1701,36 @@ pub enum SvnChangesPage {
 /// Synchronous-feeling reads with bounded payloads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum Query {
+    /// An offset into the current report, optionally limited to one group.
+    ManagedReportWindow {
+        group: Option<ManagedFolderGroup>,
+        offset: usize,
+        limit: usize,
+        #[serde(default)]
+        refresh: bool,
+    },
+    /// Review the plan kept in core. Decisions and reasons are paged.
+    ManagedPlanWindow {
+        offset: usize,
+        limit: usize,
+    },
+    /// Completion of the latest managed apply or restore. Live jobs use Operations.
+    ManagedMutation,
+    ManagedQuarantineWindow {
+        offset: usize,
+        limit: usize,
+        #[serde(default)]
+        refresh: bool,
+    },
+    ManagedSettings,
+    /// What a proposed location would report, using an unsaved configuration.
+    ManagedSettingsPreview {
+        draft: ManagedLocationDraft,
+        offset: usize,
+        limit: usize,
+        #[serde(default)]
+        refresh: bool,
+    },
     GitSettings,
     GitChanges {
         offset: usize,
@@ -2544,6 +2580,12 @@ impl Query {
 /// type to serialize.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum QueryResult {
+    ManagedReportWindow(ManagedReportWindow),
+    ManagedPlanWindow(ManagedPlanWindow),
+    ManagedMutation(ManagedMutation),
+    ManagedQuarantineWindow(ManagedQuarantineWindow),
+    ManagedSettings(ManagedSettingsSnapshot),
+    ManagedSettingsChange(ManagedConfigChange),
     GitSettings {
         installed: bool,
         enabled: bool,
@@ -7570,6 +7612,8 @@ pub enum ApiErrorKind {
     CommandNotWired,
     /// The given `args` didn't fit the command's registered argument type.
     InvalidArguments,
+    ManagedSetting,
+    ManagedOperation,
     /// Catalog construction registered the same id twice.
     DuplicateCommand,
     /// A key chord string failed to parse.
