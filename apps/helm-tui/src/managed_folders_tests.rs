@@ -36,7 +36,11 @@ fn isolated_app(root: &Path, store: ManagedStore) -> crate::test_support::Isolat
 }
 
 fn screen(app: &mut App) -> String {
-    let mut terminal = Terminal::new(TestBackend::new(122, 32)).unwrap();
+    screen_at_width(app, 122)
+}
+
+fn screen_at_width(app: &mut App, width: u16) -> String {
+    let mut terminal = Terminal::new(TestBackend::new(width, 32)).unwrap();
     let result = terminal.draw(|frame| app.draw(frame)).unwrap();
     (0..result.area.height)
         .map(|y| {
@@ -402,6 +406,9 @@ fn reviewed_apply_and_restore_can_be_undone_from_operations() {
 
     press(&mut app, KeyCode::Char('o'));
     wait_for(&mut app, "u Undo latest");
+    let compact_jobs = screen_at_width(&mut app, 80);
+    assert!(compact_jobs.contains("u Undo"), "{compact_jobs}");
+    assert!(compact_jobs.contains("Esc: Browse"), "{compact_jobs}");
     assert_eq!(
         press(&mut app, KeyCode::Char('u')),
         FeedOutcome::Executed {

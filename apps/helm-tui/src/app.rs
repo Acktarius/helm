@@ -10893,10 +10893,14 @@ impl App {
         ) {
             match self.query_undo() {
                 Ok(info) if info.state == helm_api::UndoState::Ready => {
-                    format!(
-                        "{actions}  |  u Undo latest {}",
-                        info.operation_label.as_deref().unwrap_or("operation")
-                    )
+                    if area.width < 100 {
+                        "u Undo  Esc: Browse  Tab Views  d: Details".into()
+                    } else {
+                        format!(
+                            "{actions}  |  u Undo latest {}",
+                            info.operation_label.as_deref().unwrap_or("operation")
+                        )
+                    }
                 }
                 _ => actions.into(),
             }
