@@ -288,6 +288,7 @@ mod tests {
             is_dir: false,
             is_symlink: false,
             is_hidden: false,
+            attributes: Default::default(),
             mtime,
             match_line: None,
             match_column: None,

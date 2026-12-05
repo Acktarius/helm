@@ -661,6 +661,28 @@ pub enum FileType {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ObjectIdentity(pub [u64; 4]);
 
+/// Entry flags available from the provider's existing metadata sample.
+/// Each flag is `None` when the provider cannot determine it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct EntryAttributes {
+    /// Whether the entry has the read-only attribute or lacks all write bits.
+    pub readonly: Option<bool>,
+    /// Whether the entry has the Windows system attribute.
+    pub system: Option<bool>,
+    /// Whether the entry is a regular file with at least one execute bit.
+    pub executable: Option<bool>,
+}
+
+impl EntryAttributes {
+    pub(crate) fn from_posix_mode(mode: u32, is_file: bool) -> Self {
+        Self {
+            readonly: Some(mode & 0o222 == 0),
+            system: None,
+            executable: Some(is_file && mode & 0o111 != 0),
+        }
+    }
+}
+
 /// Metadata for a VFS node.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Metadata {
@@ -669,6 +691,8 @@ pub struct Metadata {
     pub object_identity: Option<ObjectIdentity>,
     pub file_type: FileType,
     pub is_hidden: bool,
+    /// Flags the provider can report without another lookup.
+    pub attributes: EntryAttributes,
     pub size: u64,
     /// Unix epoch seconds; `None` when unknown.
     pub mtime: Option<i64>,
@@ -2257,6 +2281,7 @@ mod listing_stream_tests {
         DirEntry {
             name: VfsName::from(name),
             metadata: Metadata {
+                attributes: Default::default(),
                 object_identity: None,
                 file_type: FileType::File,
                 is_hidden: false,
@@ -2468,6 +2493,7 @@ mod metadata_tests {
 
     fn meta(file_type: FileType, is_hidden: bool) -> Metadata {
         Metadata {
+            attributes: Default::default(),
             object_identity: None,
             file_type,
             is_hidden,

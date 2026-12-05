@@ -108,6 +108,7 @@ fn entry(name: impl Into<VfsName>, kind: FileType, time: Option<i64>, hidden: bo
     DirEntry {
         name: name.into(),
         metadata: Metadata {
+            attributes: Default::default(),
             object_identity: None,
             file_type: kind,
             mtime: time,

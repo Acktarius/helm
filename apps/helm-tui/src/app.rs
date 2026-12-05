@@ -999,6 +999,7 @@ impl App {
                 }
                 ApiEvent::ListingInvalidated { .. }
                 | ApiEvent::ListingUpdated { .. }
+                | ApiEvent::FileColorsChanged { .. }
                 | ApiEvent::GitMarkersChanged { .. } => {
                     saw_listing = true;
                 }
@@ -14052,6 +14053,7 @@ mod tests {
                         match_line: None,
                         match_column: None,
                         entry_token: None,
+                        file_color: None,
                     })
                     .collect::<Vec<_>>();
                     for cursor in [1, 3] {
@@ -14066,6 +14068,7 @@ mod tests {
                                 usage: None,
                                 git: None,
                                 initial_read_count: None,
+                                file_colors_recheck_at: None,
                                 source_id: 0,
                                 rows: rows.clone(),
                                 total: rows.len() as u64,
@@ -14172,6 +14175,7 @@ mod tests {
             match_line: None,
             match_column: None,
             entry_token: None,
+            file_color: None,
         };
         assert_eq!(format_size(&dir(4096, false)), "<DIR>");
         assert_eq!(format_size(&dir(2048, true)), format_bytes(2048));
@@ -14197,6 +14201,7 @@ mod tests {
                 match_line: None,
                 match_column: None,
                 entry_token: None,
+                file_color: None,
             }
         }
         fn marker(row: &Row) -> String {
@@ -21654,6 +21659,7 @@ theme = \"dark\"
                     match_line: None,
                     match_column: None,
                     entry_token: None,
+                    file_color: None,
                 };
                 let original = row.name.clone();
                 let line = format_row_at_width(&row, true, true, &theme, width);
@@ -21713,6 +21719,7 @@ theme = \"dark\"
                     match_line: None,
                     match_column: None,
                     entry_token: None,
+                    file_color: None,
                 })
                 .collect::<Vec<_>>();
             let pane = PaneRender {
@@ -21736,6 +21743,7 @@ theme = \"dark\"
                     usage: None,
                     git: None,
                     initial_read_count: None,
+                    file_colors_recheck_at: None,
                     source_id: 0,
                     total: rows.len() as u64,
                     rows,
@@ -22437,6 +22445,7 @@ theme = \"dark\"
                 usage: None,
                 git: None,
                 initial_read_count: None,
+                file_colors_recheck_at: None,
                 source_id: 0,
                 rows: Vec::new(),
                 total: 0,
@@ -22493,6 +22502,7 @@ theme = \"dark\"
             match_line: None,
             match_column: None,
             entry_token: None,
+            file_color: None,
         });
         pane.catalogue = Some(helm_api::PaneRoute::Unavailable {
             path: "/remote/offline".into(),
@@ -28426,6 +28436,7 @@ theme = \"dark\"
                 match_line: None,
                 match_column: None,
                 entry_token: None,
+                file_color: None,
             })
             .collect();
         let window = WindowResult {
@@ -28434,6 +28445,7 @@ theme = \"dark\"
             usage: None,
             git: None,
             initial_read_count: None,
+            file_colors_recheck_at: None,
             source_id: 0,
             rows,
             total: 60,
@@ -28477,6 +28489,7 @@ theme = \"dark\"
             usage: None,
             git: None,
             initial_read_count: None,
+            file_colors_recheck_at: None,
             source_id: 0,
             rows: Vec::new(),
             total: 0,

@@ -328,8 +328,18 @@ fn handle_command_core(
     keymap: Option<&Keymap>,
     cmd: Command,
 ) -> Result<Option<QueryResult>> {
-    workspace.poll_cmdline_refresh();
+    if !matches!(&cmd, Command::SetFileColorRules { .. }) {
+        workspace.poll_cmdline_refresh();
+    }
     match cmd {
+        Command::SetFileColorRules {
+            expected_revision,
+            rules,
+            dry_run,
+            replace_unloadable,
+        } => workspace
+            .set_file_color_rules(&expected_revision, &rules, dry_run, replace_unloadable)
+            .map(|result| Some(QueryResult::FileColorRulesSaved(result))),
         Command::CmdlineSubmit {
             pane,
             line,
@@ -1163,10 +1173,27 @@ fn handle_query_core(
     q: Query,
 ) -> Result<QueryResult> {
     let mut workspace = workspace;
-    if let Some(workspace) = workspace.as_deref_mut() {
+    if let Some(workspace) = workspace
+        .as_deref_mut()
+        .filter(|_| !matches!(&q, Query::FileColorRules | Query::FileColorPreview { .. }))
+    {
         workspace.poll_cmdline_refresh();
     }
     match q {
+        Query::FileColorRules => Ok(QueryResult::FileColorRules(
+            workspace
+                .ok_or(CoreError::NoWorkspace)?
+                .query_file_color_rules(),
+        )),
+        Query::FileColorPreview {
+            rules,
+            tab,
+            offset,
+            len,
+        } => workspace
+            .ok_or(CoreError::NoWorkspace)?
+            .query_file_color_preview(&rules, tab, offset, len)
+            .map(|preview| QueryResult::FileColorPreview(Box::new(preview))),
         Query::FolderTree { view, offset, len } => workspace
             .ok_or(CoreError::NoWorkspace)?
             .folder_tree_window(view, offset, len)
@@ -1890,8 +1917,11 @@ fn handle_query_core(
         Query::Find { offset, len } => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
             let session = workspace.find_session().ok_or(CoreError::NoFindSession)?;
+            let window = workspace
+                .query_find_window(offset, len)
+                .ok_or(CoreError::NoFindSession)?;
             Ok(QueryResult::Find(helm_api::FindResult {
-                window: session.query_window(offset, len),
+                window,
                 find_cursor: workspace.find_cursor() as u64,
                 scanned: session.scanned(),
                 current_dir: session.current_dir(),
@@ -4198,6 +4228,7 @@ fn to_api_file_outcome_window(window: &helm_ops::FileOutcomeWindow) -> ApiFileOu
 /// rather than forcing one onto the wire.
 pub fn to_api_event(tagged: TaggedEvent) -> Option<Event> {
     match tagged {
+        TaggedEvent::FileColorsChanged { revision } => Some(Event::FileColorsChanged { revision }),
         TaggedEvent::CmdlineRunUpdated { run, generation } => {
             Some(Event::CmdlineRunUpdated { run, generation })
         }

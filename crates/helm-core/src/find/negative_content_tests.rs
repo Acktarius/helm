@@ -496,6 +496,7 @@ fn a_cancel_during_a_long_negative_read_stops_reading() {
                 vec![DirEntry {
                     name: VfsName::from("huge.log"),
                     metadata: Metadata {
+                        attributes: Default::default(),
                         object_identity: None,
                         file_type: FileType::File,
                         is_hidden: false,

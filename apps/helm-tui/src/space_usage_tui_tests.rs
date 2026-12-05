@@ -27,6 +27,7 @@ fn make_row(name: &str, size: u64, is_dir: bool, is_symlink: bool) -> Row {
         match_line: None,
         match_column: None,
         entry_token: None,
+        file_color: None,
     }
 }
 
@@ -135,6 +136,7 @@ fn tui_usage_states_and_share_bars_render_at_narrow_and_wide_widths() {
             usage: Some(Box::new(usage.clone())),
             git: None,
             initial_read_count: None,
+            file_colors_recheck_at: None,
             source_id: 1,
             rows: rows.clone(),
             total: rows.len() as u64,
@@ -387,6 +389,7 @@ fn tui_usage_footer_running_and_unretained_and_overscan_alignment() {
             usage: Some(Box::new(usage)),
             git: None,
             initial_read_count: None,
+            file_colors_recheck_at: None,
             source_id: 1,
             rows,
             total: 2,

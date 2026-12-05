@@ -1656,6 +1656,7 @@ mod tests {
                     DirEntry {
                         name: VfsName::from("real"),
                         metadata: Metadata {
+                            attributes: Default::default(),
                             object_identity: Some(ObjectIdentity([1, 10, 0, 0])),
                             file_type: FileType::Dir,
                             is_hidden: false,
@@ -1666,6 +1667,7 @@ mod tests {
                     DirEntry {
                         name: VfsName::from("link_dir"),
                         metadata: Metadata {
+                            attributes: Default::default(),
                             object_identity: Some(ObjectIdentity([1, 11, 0, 0])),
                             file_type: FileType::Symlink {
                                 target: Some(TargetKind::Dir),
@@ -1678,6 +1680,7 @@ mod tests {
                     DirEntry {
                         name: VfsName::from("other_vol"),
                         metadata: Metadata {
+                            attributes: Default::default(),
                             object_identity: Some(ObjectIdentity([2, 20, 0, 0])),
                             file_type: FileType::Dir,
                             is_hidden: false,
@@ -1689,6 +1692,7 @@ mod tests {
                 "/r/real" => vec![DirEntry {
                     name: VfsName::from("f.bin"),
                     metadata: Metadata {
+                        attributes: Default::default(),
                         object_identity: Some(ObjectIdentity([1, 12, 0, 0])),
                         file_type: FileType::File,
                         is_hidden: false,
@@ -1703,6 +1707,7 @@ mod tests {
         fn metadata(&self, path: &VPath) -> VfsResult<Metadata> {
             if *path == vp("/r") {
                 return Ok(Metadata {
+                    attributes: Default::default(),
                     object_identity: Some(ObjectIdentity([1, 1, 0, 0])),
                     file_type: FileType::Dir,
                     is_hidden: false,

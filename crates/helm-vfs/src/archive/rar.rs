@@ -196,6 +196,7 @@ impl VfsProvider for RarArchiveProvider {
     fn metadata(&self, path: &VPath) -> Result<Metadata> {
         if path.segments().is_empty() {
             return Ok(Metadata {
+                attributes: Default::default(),
                 object_identity: None,
                 file_type: FileType::Dir,
                 is_hidden: false,
@@ -350,6 +351,7 @@ fn list_entries(members: &[RarMember], path: &VPath) -> Result<Vec<DirEntry>> {
             name: VfsName::from(name.as_str()),
             metadata: match kind {
                 ChildKind::Dir => Metadata {
+                    attributes: Default::default(),
                     object_identity: None,
                     file_type: FileType::Dir,
                     is_hidden: name.starts_with('.'),
@@ -357,6 +359,7 @@ fn list_entries(members: &[RarMember], path: &VPath) -> Result<Vec<DirEntry>> {
                     mtime: None,
                 },
                 ChildKind::File { size } => Metadata {
+                    attributes: Default::default(),
                     object_identity: None,
                     file_type: FileType::File,
                     is_hidden: name.starts_with('.'),
@@ -385,6 +388,7 @@ fn child_from_rest(rest: &str, entry_is_dir: bool, size: u64) -> Option<(&str, C
 fn lookup_metadata(members: &[RarMember], path: &VPath, key: &str) -> Result<Metadata> {
     if dir_exists(members, key) {
         return Ok(Metadata {
+            attributes: Default::default(),
             object_identity: None,
             file_type: FileType::Dir,
             is_hidden: path
@@ -397,6 +401,7 @@ fn lookup_metadata(members: &[RarMember], path: &VPath, key: &str) -> Result<Met
     }
     if let Some(member) = members.iter().find(|m| m.key == key && !m.is_dir) {
         return Ok(Metadata {
+            attributes: Default::default(),
             object_identity: None,
             file_type: FileType::File,
             is_hidden: path

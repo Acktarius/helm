@@ -398,6 +398,8 @@ impl Workspace {
             folder_work: super::folder_navigation::FolderWork::default(),
             place_receipt: None,
             hotlist_store: None,
+            file_color_store: None,
+            file_colors: Default::default(),
             suggestions: super::suggestions::empty_suggestions_state(),
             visit_origin_override: std::sync::Mutex::new(None),
             saved_search_store: None,

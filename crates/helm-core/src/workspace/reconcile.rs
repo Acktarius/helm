@@ -2024,6 +2024,7 @@ mod tests {
                 match_line: None,
                 match_column: None,
                 entry_token: None,
+                file_color: None,
             },
             stamp: 1,
             destination: destination.to_owned(),

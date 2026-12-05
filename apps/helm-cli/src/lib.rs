@@ -5619,6 +5619,11 @@ pub fn run_watch_local(os_path: &Path, take: Option<u64>) -> Result<(), CliError
                 io::stdout().flush()?;
                 printed += 1;
             }
+            Some(Event::FileColorsChanged { revision }) => {
+                println!("FileColorsChanged revision={revision}");
+                io::stdout().flush()?;
+                printed += 1;
+            }
             Some(Event::FolderTreeChanged { view, generation }) => {
                 println!("FolderTreeChanged view={view:?} generation={generation}");
                 io::stdout().flush()?;
@@ -10534,6 +10539,7 @@ fn newest_file_bench_rows(entries: usize) -> (Vec<helm_api::Row>, Option<String>
                 match_line: None,
                 match_column: None,
                 entry_token: None,
+                file_color: None,
             }
         })
         .collect();
@@ -16023,6 +16029,7 @@ mod tests {
                 usage: None,
                 git: None,
                 initial_read_count: None,
+                file_colors_recheck_at: None,
                 source_id: 0,
                 rows: Vec::new(),
                 total: 0,
@@ -16094,6 +16101,7 @@ mod tests {
             match_line: None,
             match_column: None,
             entry_token: None,
+            file_color: None,
         }
     }
 
@@ -16108,6 +16116,7 @@ mod tests {
             usage: None,
             git: None,
             initial_read_count: None,
+            file_colors_recheck_at: None,
             source_id: 0,
             rows: vec![
                 sample_row("..", 0, true),

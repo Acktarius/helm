@@ -566,7 +566,7 @@ impl Workspace {
         // Mirrors `Self::export_files`' own branch, so the window this capture
         // addresses and the listing that export reads are the same one.
         let window = match (tab.find_view(), self.fed_view_of(tab_id)) {
-            (Some(_), Some(view)) => view.window(0, 0),
+            (Some(_), Some(view)) => view.window(0, 0, None),
             (Some(_), None) => return Err(CoreError::NothingChosen),
             (None, _) => tab.file()?.query_window(0, 0),
         };

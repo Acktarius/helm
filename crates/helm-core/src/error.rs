@@ -6,6 +6,10 @@ use thiserror::Error;
 /// Errors from helm-core operations (listing engine, …).
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum CoreError {
+    #[error(transparent)]
+    FileColors(#[from] crate::file_colors::FileColorError),
+    #[error("No file colour rules store is configured")]
+    FileColorStoreMissing,
     #[error("Confirm {pattern}. This command runs outside Helm Undo.")]
     CmdlineConfirmation { pattern: &'static str },
     #[error("The folder {path} has no local shell path")]
@@ -1339,8 +1343,35 @@ pub(crate) fn suggestion_failure(err: crate::suggestions::SuggestionStoreError) 
 }
 
 fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<&'static str>) {
+    use crate::file_colors::FileColorError;
     use helm_api::ApiErrorKind as Kind;
     match err {
+        CoreError::FileColors(error) => match error {
+            FileColorError::Invalid(issue) => (
+                Kind::FileColorRuleInvalid { issue: Box::new(issue.as_ref().into()) },
+                Some(issue.path.to_string_lossy().into_owned()),
+                None,
+            ),
+            FileColorError::Conflict { path, expected, actual } => (
+                Kind::FileColorRulesConflict {
+                    expected: expected.as_str().into(),
+                    actual: actual.as_str().into(),
+                },
+                Some(path.to_string_lossy().into_owned()),
+                Some("Reload the rules and try again."),
+            ),
+            FileColorError::ReplaceRequired { path } => (
+                Kind::FileColorRulesReplaceRequired,
+                Some(path.to_string_lossy().into_owned()),
+                Some("Choose Replace with my edits to overwrite the broken file."),
+            ),
+            FileColorError::Io { path, .. } => (
+                Kind::FileColorRulesIo,
+                Some(path.to_string_lossy().into_owned()),
+                None,
+            ),
+        },
+        CoreError::FileColorStoreMissing => (Kind::FileColorRulesIo, None, None),
         CoreError::NotFileRoute => (Kind::NotFileRoute, None, None),
         CoreError::UnavailableRoute { cause, target } => (
             Kind::UnavailableRoute { cause: *cause },

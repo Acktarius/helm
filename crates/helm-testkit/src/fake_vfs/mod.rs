@@ -802,6 +802,157 @@ size = 40
     }
 
     #[test]
+    fn fixture_attributes_from_builder_preserve_explicit_and_unset_flags() {
+        let flags = helm_vfs::EntryAttributes {
+            readonly: Some(true),
+            system: Some(false),
+            executable: Some(true),
+        };
+        let path = VPath::parse("/declared").expect("fixture path");
+        let vfs = FakeVfs::builder()
+            .file("/declared", 1)
+            .file("/undeclared", 1)
+            .entry_attributes(&path, flags)
+            .expect("declared entry")
+            .build();
+
+        assert_fixture_attributes(
+            &vfs,
+            [("declared", flags), ("undeclared", Default::default())],
+        );
+    }
+
+    #[test]
+    fn fixture_attributes_from_toml_preserve_explicit_and_unset_flags() {
+        let readonly = true;
+        let system = false;
+        let executable = true;
+        let vfs = FakeVfs::from_toml(&format!(
+            r#"
+[entry."/readonly"]
+kind = "file"
+size = 1
+readonly = {readonly}
+
+[entry."/dir"]
+kind = "dir"
+system = {system}
+executable = {executable}
+
+[entry."/unset"]
+kind = "file"
+size = 1
+"#
+        ))
+        .expect("fixture");
+        assert_fixture_attributes(
+            &vfs,
+            [
+                (
+                    "readonly",
+                    helm_vfs::EntryAttributes {
+                        readonly: Some(readonly),
+                        ..Default::default()
+                    },
+                ),
+                (
+                    "dir",
+                    helm_vfs::EntryAttributes {
+                        readonly: None,
+                        system: Some(system),
+                        executable: Some(executable),
+                    },
+                ),
+                ("unset", Default::default()),
+            ],
+        );
+    }
+
+    #[test]
+    fn readonly_fixture_flags_follow_set_attributes() {
+        let vfs = FakeVfs::from_toml(
+            r#"
+[entry."/readonly"]
+kind = "file"
+size = 1
+readonly = true
+
+[entry."/unknown"]
+kind = "file"
+size = 1
+"#,
+        )
+        .expect("fixture");
+        assert_fixture_attributes(
+            &vfs,
+            [
+                (
+                    "readonly",
+                    helm_vfs::EntryAttributes {
+                        readonly: Some(true),
+                        ..Default::default()
+                    },
+                ),
+                ("unknown", Default::default()),
+            ],
+        );
+
+        for (name, read_only) in [("readonly", false), ("unknown", true)] {
+            let path = VPath::parse(&format!("/{name}")).expect("fixture path");
+            vfs.set_attributes(
+                &path,
+                &SetAttributesRequest {
+                    read_only: Some(read_only),
+                    ..Default::default()
+                },
+            )
+            .expect("set read-only");
+        }
+        let expected = [("readonly", false), ("unknown", true)].map(|(name, read_only)| {
+            (
+                name,
+                helm_vfs::EntryAttributes {
+                    readonly: Some(read_only),
+                    ..Default::default()
+                },
+            )
+        });
+        assert_fixture_attributes(&vfs, expected);
+    }
+
+    fn assert_fixture_attributes<const N: usize>(
+        vfs: &FakeVfs,
+        expected: [(&str, helm_vfs::EntryAttributes); N],
+    ) {
+        let root = VPath::root();
+        let listed = vfs
+            .list(&root, ListOptions::default())
+            .expect("listing")
+            .map(|entry| {
+                let entry = entry.expect("listed entry");
+                (entry.name.display(), entry.metadata.attributes)
+            })
+            .collect::<std::collections::BTreeMap<_, _>>();
+        assert_eq!(listed.len(), expected.len());
+        for (name, flags) in expected {
+            let path = VPath::parse(&format!("/{name}")).expect("fixture path");
+            assert_eq!(listed[name], flags, "{name}");
+            assert_eq!(
+                vfs.metadata(&path).expect("metadata").attributes,
+                flags,
+                "{name}"
+            );
+            assert_eq!(
+                vfs.metadata_no_follow(&path)
+                    .expect("metadata without following")
+                    .attributes,
+                flags,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
     fn metadata_reports_kind_and_size() {
         let vfs = FakeVfs::builder().dir("/").file("/a.txt", 7).build();
 

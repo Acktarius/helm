@@ -1,0 +1,33 @@
+{
+  "change": "file-color-rules",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "vfs-provider / fake-vfs-harness: tri-state readonly/system/executable entry attributes from data the listing already holds",
+      "library": "crates/helm-vfs/src/provider.rs EntryAttributes; local.rs windows_entry_attributes / local_entry_attributes; sftp.rs readdir permissions; crates/helm-testkit fake_vfs fixture attributes",
+      "runtimeOwner": "LocalProvider::list / metadata / symlink_metadata and SftpProvider::list on every pane listing (ListingSession enumeration)",
+      "writes": "Metadata.attributes on every listed DirEntry",
+      "reads": "Windows directory record attribute bits; Unix lstat mode already taken; SFTP readdir permissions",
+      "uiConsumer": "listing table attribute column (group 2) feeding file colour rule evaluation",
+      "evidence": "helm-vfs local.rs windows_bulk_listing_tests + unix_listing_attributes_come_from_the_entry_mode; tests/zip_archive_provider.rs archive_listing_and_metadata_report_unknown_attributes; helm-testkit fixture attribute tests"
+    },
+    {
+      "capability": "file-color-rules: store, loader, validation, first-match evaluation over returned window rows, recheck deadline",
+      "library": "crates/helm-core/src/file_colors (planned)",
+      "runtimeOwner": "Workspace loads file-colors.toml at startup; Workspace::query_list_window and the find-results window decorate returned rows",
+      "writes": "Row file_color and window file_colors_recheck_at; file-colors.toml via the store (atomic save, revision fence)",
+      "reads": "listing table name, kind, size, mtime, hidden and attribute bits; injected WallClock",
+      "uiConsumer": "desktop rows (data-file-color), TUI rows, helm-cli ls --json",
+      "evidence": "planned: helm-core file_colors and window decoration tests (FakeVfs, stepped clock, evaluation counter); helm-cli colors + ls --json product loop"
+    },
+    {
+      "capability": "frontend-api: Query::FileColorRules, Query::FileColorPreview, Command::SetFileColorRules, Event::FileColorsChanged",
+      "library": "crates/helm-api types; crates/helm-core dispatch (planned)",
+      "runtimeOwner": "core dispatch from helm-cli colors, desktop File colours section, TUI settings screen",
+      "writes": "file-colors.toml (non-dry-run SetFileColorRules); FileColorsChanged on the workspace bus",
+      "reads": "store revision and load status; a tab's current window for preview (no I/O)",
+      "uiConsumer": "helm-cli colors list/add/edit/move/enable/disable/remove/reset/check/preview; desktop and TUI editors",
+      "evidence": "planned: helm-api insta snapshots; helm-core dispatch tests; helm-cli colors integration tests"
+    }
+  ]
+}

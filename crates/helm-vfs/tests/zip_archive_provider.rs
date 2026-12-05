@@ -93,6 +93,25 @@ fn list_and_read_a_zip_member() {
 }
 
 #[test]
+fn archive_listing_and_metadata_report_unknown_attributes() {
+    let (_parent, zip, _, _) = open_zip_on_fake();
+    for dir in [vp("/"), vp("/photos")] {
+        let mut entries = zip.list(&dir, ListOptions::default()).expect("zip listing");
+        let entry = entries.next().expect("fixture entry").expect("zip entry");
+        assert!(entries.next().is_none());
+        let mut path = dir;
+        path.push(entry.name);
+
+        let expected = helm_vfs::EntryAttributes::default();
+        assert_eq!(entry.metadata.attributes, expected);
+        assert_eq!(
+            zip.metadata(&path).expect("zip metadata").attributes,
+            expected
+        );
+    }
+}
+
+#[test]
 fn watch_is_unsupported_and_caps_report_watch_false() {
     let (_parent, zip, _photo, _original) = open_zip_on_fake();
     let caps = zip.capabilities();

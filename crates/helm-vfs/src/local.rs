@@ -27,7 +27,7 @@ use crate::local_undo::{
 use crate::local_write::{is_staging_name, LocalReadSource, StagedFile};
 use crate::name::VfsName;
 use crate::provider::{
-    Capabilities, DeleteMode, DirEntry, FileType, GuardedBackupRestoreOutcome,
+    Capabilities, DeleteMode, DirEntry, EntryAttributes, FileType, GuardedBackupRestoreOutcome,
     GuardedDeleteOutcome, GuardedRelocationOutcome, ListOptions, ListingStream, Metadata,
     MutationProof, ReadHandle, RenameOptions, SetAttributesRequest, StagingTag, TargetKind,
     UndoBackupTag, VfsProvider, WatchEvent, WatchEventKind, WatchSender, WatchStream, WriteHandle,
@@ -608,6 +608,10 @@ const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 #[cfg(windows)]
 const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+#[cfg(windows)]
+const FILE_ATTRIBUTE_READONLY: u32 = 0x1;
+#[cfg(windows)]
+const FILE_ATTRIBUTE_SYSTEM: u32 = 0x4;
 
 /// `FILE_ATTRIBUTE_DIRECTORY` set and `FILE_ATTRIBUTE_REPARSE_POINT` clear:
 /// a plain directory, not a junction, mount point or symlink.
@@ -2503,6 +2507,7 @@ impl VfsProvider for LocalProvider {
             .map(|segment| segment.as_os_str())
             .unwrap_or(empty_name);
         Ok(Metadata {
+            attributes: local_entry_attributes(&meta),
             object_identity: local_object_identity(&meta),
             file_type,
             is_hidden: is_hidden(name, &meta),
@@ -2540,6 +2545,7 @@ impl VfsProvider for LocalProvider {
             .last()
             .map_or(OsStr::new(""), |name| name.as_os_str());
         Ok(Metadata {
+            attributes: local_entry_attributes(&meta),
             object_identity: local_object_identity(&meta),
             file_type,
             is_hidden: is_hidden(name, &meta),
@@ -3684,7 +3690,7 @@ mod favorite_error_contract_tests;
 
 #[cfg(test)]
 thread_local! {
-    static FOLLOWING_TARGET_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static ENTRY_METADATA_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Classify a node's [`FileType`] from its (non-following) metadata. For
@@ -3712,16 +3718,26 @@ fn classify_file_type(real: impl FnOnce() -> PathBuf, meta: &fs::Metadata) -> Fi
     }
 }
 
-fn symlink_type(path: &Path) -> FileType {
+// Both listing metadata reads use this boundary: the directory entry's own
+// sample and, only for links, the lookup of the target's kind.
+fn read_listing_metadata(
+    lookup: impl FnOnce() -> io::Result<fs::Metadata>,
+) -> io::Result<fs::Metadata> {
     #[cfg(test)]
-    FOLLOWING_TARGET_LOOKUPS.with(|calls| calls.set(calls.get() + 1));
-    let target = fs::metadata(path).ok().map(|target_meta| {
-        if target_meta.is_dir() {
-            TargetKind::Dir
-        } else {
-            TargetKind::File
-        }
-    });
+    ENTRY_METADATA_LOOKUPS.with(|calls| calls.set(calls.get() + 1));
+    lookup()
+}
+
+fn symlink_type(path: &Path) -> FileType {
+    let target = read_listing_metadata(|| fs::metadata(path))
+        .ok()
+        .map(|target_meta| {
+            if target_meta.is_dir() {
+                TargetKind::Dir
+            } else {
+                TargetKind::File
+            }
+        });
     FileType::Symlink { target }
 }
 
@@ -3793,6 +3809,7 @@ fn windows_listing_entry(dir: &Path, item: io::Result<WindowsEntry>) -> Result<D
     Ok(DirEntry {
         name: VfsName::from(raw.name),
         metadata: Metadata {
+            attributes: windows_entry_attributes(raw.attributes),
             object_identity: None,
             file_type,
             is_hidden: raw.attributes & FILE_ATTRIBUTE_HIDDEN != 0,
@@ -3835,7 +3852,7 @@ fn entry_result_from_fs(item: io::Result<fs::DirEntry>) -> Result<DirEntry> {
 /// resolve their target kind.
 fn dir_entry_from_fs(entry: &fs::DirEntry) -> Result<DirEntry> {
     let file_name = entry.file_name();
-    let meta = entry.metadata().map_err(|err| VfsError::Io {
+    let meta = read_listing_metadata(|| entry.metadata()).map_err(|err| VfsError::Io {
         message: err.to_string(),
     })?;
     let hidden = is_hidden(&file_name, &meta);
@@ -3843,6 +3860,7 @@ fn dir_entry_from_fs(entry: &fs::DirEntry) -> Result<DirEntry> {
     Ok(DirEntry {
         name: VfsName::from(file_name),
         metadata: Metadata {
+            attributes: local_entry_attributes(&meta),
             object_identity: local_object_identity(&meta),
             file_type,
             is_hidden: hidden,
@@ -3850,6 +3868,33 @@ fn dir_entry_from_fs(entry: &fs::DirEntry) -> Result<DirEntry> {
             mtime: mtime_secs(&meta),
         },
     })
+}
+
+#[cfg(windows)]
+fn windows_entry_attributes(bits: u32) -> EntryAttributes {
+    EntryAttributes {
+        readonly: Some(bits & FILE_ATTRIBUTE_READONLY != 0),
+        system: Some(bits & FILE_ATTRIBUTE_SYSTEM != 0),
+        executable: None,
+    }
+}
+
+/// Derive flags from the same metadata sample used to classify the entry.
+fn local_entry_attributes(_meta: &fs::Metadata) -> EntryAttributes {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        windows_entry_attributes(_meta.file_attributes())
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        EntryAttributes::from_posix_mode(_meta.mode(), _meta.is_file())
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        EntryAttributes::default()
+    }
 }
 
 /// Rename-stable node identity from the worker's existing metadata sample.
@@ -3931,6 +3976,117 @@ mod tests {
         VPath::parse(s).expect("valid test path")
     }
 
+    #[test]
+    fn standard_listing_attribute_lookups_match_the_enumerated_entries() {
+        let temp = tempfile::tempdir().unwrap();
+        let names = ["first", "second"];
+        for name in names {
+            fs::write(temp.path().join(name), b"").unwrap();
+        }
+        let lookups_before = ENTRY_METADATA_LOOKUPS.get();
+        let entries = fs::read_dir(temp.path())
+            .unwrap()
+            .map(entry_result_from_fs)
+            .collect::<Result<Vec<_>>>()
+            .unwrap();
+
+        assert_eq!(entries.len(), names.len());
+        assert_eq!(ENTRY_METADATA_LOOKUPS.get() - lookups_before, entries.len());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_listing_attributes_use_the_link_sample() {
+        use helm_platform::file_attrs::{set_windows_attrs, WindowsAttrsPatch};
+
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path().join("locked");
+        let link = temp.path().join("link");
+        fs::write(&target, b"").unwrap();
+        std::os::windows::fs::symlink_file(&target, &link).unwrap();
+        let set_read_only = |read_only| {
+            set_windows_attrs(
+                &target,
+                WindowsAttrsPatch {
+                    read_only: Some(read_only),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        };
+        set_read_only(true);
+        let provider = LocalProvider::new(temp.path().to_owned());
+        let target_flags = provider.metadata(&vp("/locked")).unwrap().attributes;
+        let link_flags = provider.metadata(&vp("/link")).unwrap().attributes;
+        let entry = fs::read_dir(temp.path())
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .find(|entry| entry.file_name() == "link")
+            .unwrap();
+        let listed = dir_entry_from_fs(&entry).unwrap();
+        set_read_only(false);
+
+        assert_eq!(target_flags.readonly, Some(true));
+        assert_eq!(link_flags.readonly, Some(false));
+        assert_eq!(listed.metadata.attributes, link_flags);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_listing_attributes_use_the_link_sample() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let cases = [
+            ("locked", 0o555, true, true, true),
+            ("plain", 0o644, true, false, false),
+            ("group-writable", 0o671, true, false, true),
+            ("directory", 0o755, false, false, false),
+        ];
+        for (name, mode, file, _, _) in cases {
+            let path = temp.path().join(name);
+            if file {
+                fs::write(&path, b"").unwrap();
+            } else {
+                fs::create_dir(&path).unwrap();
+            }
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        }
+
+        let link = temp.path().join("link");
+        std::os::unix::fs::symlink("locked", &link).unwrap();
+        let link_mode = fs::symlink_metadata(&link).unwrap().permissions().mode();
+        let link_flags = EntryAttributes {
+            readonly: Some(link_mode & 0o222 == 0),
+            system: None,
+            executable: Some(false),
+        };
+
+        let provider = LocalProvider::new(temp.path().to_path_buf());
+        let listed = provider
+            .list(&VPath::root(), ListOptions::default())
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                (entry.name.display(), entry.metadata.attributes)
+            })
+            .collect::<std::collections::BTreeMap<_, _>>();
+        assert_eq!(listed["link"], link_flags);
+        assert_eq!(
+            provider.metadata(&vp("/link")).unwrap().attributes,
+            link_flags
+        );
+        assert_ne!(listed["link"], listed["locked"]);
+
+        for (name, _, _, readonly, executable) in cases {
+            let metadata = provider.metadata(&vp(&format!("/{name}"))).unwrap();
+            assert_eq!(listed[name], metadata.attributes);
+            assert_eq!(metadata.attributes.readonly, Some(readonly), "{name}");
+            assert_eq!(metadata.attributes.system, None, "{name}");
+            assert_eq!(metadata.attributes.executable, Some(executable), "{name}");
+        }
+    }
+
     #[cfg(any(unix, windows))]
     #[test]
     fn project_places_strict_metadata_never_looks_up_the_link_target() {
@@ -3943,7 +4099,7 @@ mod tests {
         std::os::windows::fs::symlink_file(&target, root.path().join("link"))
             .expect("native symlink; no privilege skip");
         let local = LocalProvider::new(root.path().to_owned());
-        FOLLOWING_TARGET_LOOKUPS.with(|calls| calls.set(0));
+        ENTRY_METADATA_LOOKUPS.with(|calls| calls.set(0));
         assert_eq!(
             local
                 .metadata(&vp("/link"))
@@ -3953,8 +4109,8 @@ mod tests {
                 target: Some(TargetKind::File)
             },
         );
-        assert_eq!(FOLLOWING_TARGET_LOOKUPS.with(std::cell::Cell::get), 1);
-        FOLLOWING_TARGET_LOOKUPS.with(|calls| calls.set(0));
+        assert_eq!(ENTRY_METADATA_LOOKUPS.with(std::cell::Cell::get), 1);
+        ENTRY_METADATA_LOOKUPS.with(|calls| calls.set(0));
         assert_eq!(
             local
                 .metadata_no_follow(&vp("/link"))
@@ -3962,7 +4118,7 @@ mod tests {
                 .file_type,
             FileType::Symlink { target: None },
         );
-        assert_eq!(FOLLOWING_TARGET_LOOKUPS.with(std::cell::Cell::get), 0);
+        assert_eq!(ENTRY_METADATA_LOOKUPS.with(std::cell::Cell::get), 0);
     }
 
     /// Exercise the provider only through the `VfsProvider` trait object —
@@ -4062,6 +4218,7 @@ mod tests {
             Ok(DirEntry {
                 name: VfsName::from(format!("entry-{i}")),
                 metadata: Metadata {
+                    attributes: Default::default(),
                     object_identity: None,
                     file_type: FileType::File,
                     is_hidden: false,
@@ -5628,6 +5785,84 @@ mod windows_bulk_listing_tests {
     thread_local! {
         // Set only on the inline parity test's thread to use 4 KiB batches.
         pub(super) static SMALL_BUFFER_QUERIES: Cell<Option<usize>> = const { Cell::new(None) };
+    }
+
+    #[test]
+    fn bulk_listing_attribute_lookups_are_zero() {
+        let temp = tempfile::tempdir().unwrap();
+        let lookups_before = ENTRY_METADATA_LOOKUPS.get();
+        // These names never exist on disk. A second lookup cannot supply the flags.
+        let cases = [("readonly", 0x1, true, false), ("system", 0x4, false, true)];
+        for (name, flags, readonly, system) in cases {
+            let item = WindowsEntry::Bulk(RawDirEntry {
+                name: name.into(),
+                attributes: flags,
+                reparse_tag: 0,
+                size: 0,
+                last_write: 0,
+            });
+            let attributes = windows_listing_entry(temp.path(), Ok(item))
+                .unwrap()
+                .metadata
+                .attributes;
+            assert_eq!(attributes.readonly, Some(readonly));
+            assert_eq!(attributes.system, Some(system));
+            assert_eq!(attributes.executable, None);
+        }
+        assert_eq!(ENTRY_METADATA_LOOKUPS.get(), lookups_before);
+    }
+
+    #[test]
+    fn windows_bulk_and_read_dir_fallback_report_the_same_attributes() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let cases = [
+            ("readonly", "+r", true, false),
+            ("system", "+s", false, true),
+        ];
+        for (name, flag, _, _) in cases {
+            let path = root.join(name);
+            fs::write(&path, b"").unwrap();
+            assert!(Command::new("attrib")
+                .arg(flag)
+                .arg(path)
+                .status()
+                .unwrap()
+                .success());
+        }
+
+        let provider = LocalProvider::new(root.to_owned());
+        let options = ListOptions {
+            max_workers: Some(0),
+        };
+        let mut bulk = provider.list(&VPath::root(), options).unwrap();
+        let mut refused = Some(Err(io::Error::from_raw_os_error(50)));
+        let mut fallback = windows_listing_source(root.to_owned(), move || (refused.take(), 1))
+            .map(|item| windows_listing_entry(root, item));
+        let read_attributes = |entries: &mut dyn Iterator<Item = Result<DirEntry>>| {
+            entries
+                .map(|entry| {
+                    let entry = entry.unwrap();
+                    (entry.name.display(), entry.metadata.attributes)
+                })
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let bulk = read_attributes(&mut bulk);
+        let fallback = read_attributes(&mut fallback);
+        let read_only_path = root.join("readonly");
+        assert!(Command::new("attrib")
+            .arg("-r")
+            .arg(read_only_path)
+            .status()
+            .unwrap()
+            .success());
+
+        assert_eq!(bulk, fallback);
+        for (name, _, readonly, system) in cases {
+            assert_eq!(bulk[name].readonly, Some(readonly), "{name}");
+            assert_eq!(bulk[name].system, Some(system), "{name}");
+            assert_eq!(bulk[name].executable, None, "{name}");
+        }
     }
 
     #[test]

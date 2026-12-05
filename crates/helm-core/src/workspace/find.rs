@@ -71,8 +71,8 @@ fn parent_of(path: &VPath) -> Option<VPath> {
     ))
 }
 
-/// The wall clock and local time zone `find.start` resolves date criteria
-/// with, once, at submission (see [`crate::find::resolve_modified`]).
+/// Wall clock for file colour windows and the clock and time zone used by
+/// `find.start` to resolve date criteria at submission.
 #[derive(Clone)]
 pub(super) struct FindTime {
     wall: Arc<dyn WallClock>,
@@ -94,10 +94,9 @@ impl FindTime {
 }
 
 impl Workspace {
-    /// Replace the wall clock and local zone `find.start` resolves relative
-    /// ages and calendar days with (default: the system clock and the OS
-    /// local zone). Tests inject a stepped clock and explicit zone rules;
-    /// only later submissions are affected.
+    /// Replace the wall clock for file colour windows and the clock and local
+    /// zone that `find.start` uses to resolve relative ages and calendar days.
+    /// Existing searches keep their resolved criteria.
     pub fn set_find_time(&mut self, wall: Arc<dyn WallClock>, zone: Arc<dyn ZoneRules>) {
         self.find_time = FindTime { wall, zone };
     }
@@ -111,7 +110,59 @@ impl Workspace {
     pub fn query_find_window(&self, offset: u64, len: u32) -> Option<WindowResult> {
         self.find_session
             .as_ref()
-            .map(|s| s.query_window(offset, len))
+            .map(|session| session.query_window_by(offset, len, |row| row, self.window_colors()))
+    }
+
+    fn window_colors(&self) -> Option<crate::file_colors::FileColorEvaluator<'_>> {
+        self.file_colors
+            .for_window(|| self.find_time.wall.now_unix_seconds())
+    }
+
+    pub(crate) fn query_file_color_preview(
+        &self,
+        rules: &[helm_api::FileColorRule],
+        tab: TabId,
+        offset: u64,
+        len: u32,
+    ) -> Result<helm_api::FileColorPreviewResult> {
+        use crate::file_colors::{
+            FileColorError, FileColorStore, MAX_PREVIEW_ROWS, STORE_FILE_NAME,
+        };
+
+        let file = self
+            .find_tab(tab)
+            .ok_or(CoreError::UnknownTab(tab.get()))?
+            .file()?;
+        let fallback;
+        let store = match &self.file_color_store {
+            Some(store) => store,
+            None => {
+                fallback = FileColorStore::at(STORE_FILE_NAME);
+                &fallback
+            }
+        };
+        let draft = match store.draft(rules) {
+            Ok(draft) => draft,
+            Err(FileColorError::Invalid(issue)) => {
+                return Ok(helm_api::FileColorPreviewResult {
+                    window: None,
+                    issues: vec![issue.as_ref().into()],
+                });
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let colors = draft.for_window(|| self.find_time.wall.now_unix_seconds());
+        let len = len.min(MAX_PREVIEW_ROWS);
+        // Read retained rows directly. The normal window query may reconcile
+        // a rescan, settle a remote failure, or schedule Git work.
+        let window = match self.fed_view_of(tab) {
+            Some(view) => view.window(offset, len, colors),
+            None => file.query_window_with_colors(offset, len, None, colors).0,
+        };
+        Ok(helm_api::FileColorPreviewResult {
+            window: Some(window),
+            issues: Vec::new(),
+        })
     }
 
     /// True when the active tab is in find-results mode, regardless of
@@ -214,7 +265,7 @@ impl Workspace {
             .is_some();
         if fed {
             if let Some(view) = self.fed_view_of(tab) {
-                let window = view.window(offset, len);
+                let window = view.window(offset, len, self.window_colors());
                 self.git_changes.markers.forget_tab(tab);
                 return Ok(window);
             }
@@ -233,7 +284,8 @@ impl Workspace {
             .map(|pending| (pending.epoch, &pending.entries));
         let found = self.find_tab(tab).ok_or(CoreError::UnknownTab(tab.get()))?;
         let file = found.file()?;
-        let (mut window, ids) = file.query_window_with_ids(offset, len, pending);
+        let (mut window, ids) =
+            file.query_window_with_colors(offset, len, pending, self.window_colors());
         if self.usage.is_some() {
             if let Some(usage) = self.usage_window_for(file.path(), &window.rows) {
                 window.usage = Some(Box::new(usage));

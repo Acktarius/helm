@@ -26,6 +26,13 @@ pub use favorite_health::{
 #[cfg(test)]
 mod favorite_health_tests;
 pub mod favorites_interchange;
+#[cfg(test)]
+mod file_color_dispatch_tests;
+#[cfg(test)]
+mod file_color_window_tests;
+pub mod file_colors;
+#[cfg(test)]
+mod file_colors_store_tests;
 mod find;
 pub mod folder_tree;
 mod hotlist_store;
@@ -251,6 +258,7 @@ mod listing_tests {
             usage: _,
             git: _,
             initial_read_count: _,
+            file_colors_recheck_at: _,
             source_id: _,
             rows,
             total,
@@ -339,6 +347,7 @@ mod listing_tests {
                     match_line: None,
                     match_column: None,
                     entry_token: None,
+                    file_color: None,
                 }),
                 0..40,
             )

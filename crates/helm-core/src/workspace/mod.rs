@@ -422,6 +422,8 @@ pub struct Workspace {
     /// focused workspaces, but `hotlist.add` refuses rather than claiming an
     /// in-memory-only favorite was saved.
     hotlist_store: Option<crate::HotlistStore>,
+    file_color_store: Option<crate::file_colors::FileColorStore>,
+    file_colors: crate::file_colors::FileColorSnapshot,
     /// Durable folder-suggestions store, shared with the `helm-suggestions`
     /// thread. An empty store leaves session recents on their own path:
     /// visits are not learned and drop does not promote them.
@@ -970,6 +972,13 @@ impl Workspace {
         );
 
         let cmdline = cmdline::workspace::CmdlineRuns::new(initial_settings.as_ref());
+        let file_color_store = initial_settings
+            .as_ref()
+            .map(|store| crate::file_colors::FileColorStore::beside_settings(store.path()));
+        let file_colors = file_color_store.as_ref().map_or_else(
+            crate::file_colors::FileColorSnapshot::default,
+            crate::file_colors::FileColorStore::load,
+        );
         let mut workspace = Self {
             git_changes: git_changes::GitChanges::new(
                 bus.global_sender(),
@@ -1000,6 +1009,8 @@ impl Workspace {
                     .is_none_or(|settings| settings.navigation.record_recent_folders),
             )),
             hotlist_store: None,
+            file_color_store,
+            file_colors,
             suggestions: suggestions::empty_suggestions_state(),
             visit_origin_override: std::sync::Mutex::new(None),
             saved_search_store: None,
@@ -1170,6 +1181,11 @@ impl Workspace {
     ///
     /// [`Self::set_connection_store`]: crate::Workspace::set_connection_store
     pub fn set_settings_store(&mut self, store: crate::SettingsStore) {
+        if self.file_color_store.is_none() {
+            self.set_file_color_store(crate::file_colors::FileColorStore::beside_settings(
+                store.path(),
+            ));
+        }
         let settings = store.load();
         self.git_changes
             .set_enabled(settings.as_ref().is_ok_and(|settings| settings.vcs.git));
@@ -1187,6 +1203,52 @@ impl Workspace {
         }
         self.cmdline.attach_history(&store);
         self.settings_store = Some(store);
+    }
+
+    /// Load the file colour rules once from an explicit store path.
+    pub fn set_file_color_store(&mut self, store: crate::file_colors::FileColorStore) {
+        self.file_colors = store.load();
+        self.file_color_store = Some(store);
+    }
+
+    pub fn file_color_rules(&self) -> &crate::file_colors::FileColorSnapshot {
+        &self.file_colors
+    }
+
+    /// Fetch the current file and its complete revision for editing.
+    pub(crate) fn query_file_color_rules(&self) -> helm_api::FileColorRulesResult {
+        self.file_color_store.as_ref().map_or_else(
+            || self.file_color_rules().into(),
+            |store| (&store.load_for_edit()).into(),
+        )
+    }
+
+    pub(crate) fn set_file_color_rules(
+        &mut self,
+        expected_revision: &str,
+        rules: &[helm_api::FileColorRule],
+        dry_run: bool,
+        replace_unloadable: bool,
+    ) -> Result<helm_api::FileColorSaveResult> {
+        let store = self
+            .file_color_store
+            .as_ref()
+            .ok_or(CoreError::FileColorStoreMissing)?;
+        let (draft, stored) = store.apply(expected_revision, rules, dry_run, replace_unloadable)?;
+        let result = helm_api::FileColorSaveResult {
+            revision: draft.revision().to_owned(),
+            rules: draft.rules().to_vec(),
+            stored: stored.as_ref().map(Into::into),
+        };
+        if !dry_run {
+            self.file_colors = draft;
+            let _ = self
+                .global_event_sender()
+                .send(TaggedEvent::FileColorsChanged {
+                    revision: result.revision.clone(),
+                });
+        }
+        Ok(result)
     }
 
     /// The workspace's settings store, if one was injected.

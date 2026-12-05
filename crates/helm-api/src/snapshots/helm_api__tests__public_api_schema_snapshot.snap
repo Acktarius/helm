@@ -42,6 +42,9 @@ expression: rendered
     "query_result_favorite_mutation",
     "query_result_favorite_relocation",
     "query_result_favorite_target_resolution",
+    "query_result_file_color_preview",
+    "query_result_file_color_rules",
+    "query_result_file_color_rules_saved",
     "query_result_file_outcome_window",
     "query_result_find",
     "query_result_find_extension_groups",
@@ -214,6 +217,15 @@ expression: rendered
       "$ref": "#/definitions/QueryResult"
     },
     "query_result_favorite_target_resolution": {
+      "$ref": "#/definitions/QueryResult"
+    },
+    "query_result_file_color_preview": {
+      "$ref": "#/definitions/QueryResult"
+    },
+    "query_result_file_color_rules": {
+      "$ref": "#/definitions/QueryResult"
+    },
+    "query_result_file_color_rules_saved": {
       "$ref": "#/definitions/QueryResult"
     },
     "query_result_file_outcome_window": {
@@ -980,6 +992,8 @@ expression: rendered
         {
           "type": "string",
           "enum": [
+            "FileColorRulesReplaceRequired",
+            "FileColorRulesIo",
             "ProjectPlaceStale",
             "ProjectPlacesDisabled",
             "ProjectPlacesUnsupportedRoute",
@@ -990,6 +1004,50 @@ expression: rendered
             "FolderTargetStale",
             "TransferCaptureBusy"
           ]
+        },
+        {
+          "type": "object",
+          "required": [
+            "FileColorRuleInvalid"
+          ],
+          "properties": {
+            "FileColorRuleInvalid": {
+              "type": "object",
+              "required": [
+                "issue"
+              ],
+              "properties": {
+                "issue": {
+                  "$ref": "#/definitions/FileColorValidationIssue"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "FileColorRulesConflict"
+          ],
+          "properties": {
+            "FileColorRulesConflict": {
+              "type": "object",
+              "required": [
+                "actual",
+                "expected"
+              ],
+              "properties": {
+                "actual": {
+                  "type": "string"
+                },
+                "expected": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
         },
         {
           "description": "Requires explicit confirmation to run outside Helm Undo.",
@@ -4084,6 +4142,42 @@ expression: rendered
               "properties": {
                 "enabled": {
                   "type": "boolean"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Check the revision and atomically replace the ordered file colour rules.",
+          "type": "object",
+          "required": [
+            "SetFileColorRules"
+          ],
+          "properties": {
+            "SetFileColorRules": {
+              "type": "object",
+              "required": [
+                "expected_revision",
+                "rules"
+              ],
+              "properties": {
+                "dry_run": {
+                  "default": false,
+                  "type": "boolean"
+                },
+                "expected_revision": {
+                  "type": "string"
+                },
+                "replace_unloadable": {
+                  "default": false,
+                  "type": "boolean"
+                },
+                "rules": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/definitions/FileColorRule"
+                  }
                 }
               }
             }
@@ -8323,6 +8417,27 @@ expression: rendered
       "description": "Subscription events pushed from core to frontends.\n\nEvery variant is strictly invalidation-shaped: it carries only the address of queryable state and, where needed, a monotonic generation. Listing variants name a pane/tab; global state must not invent either. No event carries data a consumer could not recover by re-issuing its matching query, which is what keeps a missed event recoverable (ADR-0004) — see `helm_core::dispatch`'s event-recovery tests.",
       "oneOf": [
         {
+          "description": "Re-query rules and bounded windows after a successful write.",
+          "type": "object",
+          "required": [
+            "FileColorsChanged"
+          ],
+          "properties": {
+            "FileColorsChanged": {
+              "type": "object",
+              "required": [
+                "revision"
+              ],
+              "properties": {
+                "revision": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "Re-query the view's bounded folder tree window.",
           "type": "object",
           "required": [
@@ -11225,6 +11340,331 @@ expression: rendered
         "record_health": {
           "default": true,
           "type": "boolean"
+        }
+      }
+    },
+    "FileColor": {
+      "description": "The first enabled file colour rule that matched a content row.",
+      "type": "object",
+      "required": [
+        "rule_id",
+        "slot"
+      ],
+      "properties": {
+        "rule_id": {
+          "type": "string"
+        },
+        "slot": {
+          "$ref": "#/definitions/FileColorSlot"
+        }
+      }
+    },
+    "FileColorKind": {
+      "type": "string",
+      "enum": [
+        "file",
+        "dir",
+        "symlink"
+      ]
+    },
+    "FileColorLimits": {
+      "type": "object",
+      "required": [
+        "max_file_bytes",
+        "max_name_patterns",
+        "max_pattern_chars",
+        "max_preview_rows",
+        "max_rules"
+      ],
+      "properties": {
+        "max_file_bytes": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "max_name_patterns": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "max_pattern_chars": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "max_preview_rows": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "max_rules": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        }
+      }
+    },
+    "FileColorLoadState": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "missing",
+            "loaded"
+          ]
+        },
+        {
+          "type": "object",
+          "required": [
+            "load_failed"
+          ],
+          "properties": {
+            "load_failed": {
+              "type": "object",
+              "required": [
+                "message",
+                "path"
+              ],
+              "properties": {
+                "message": {
+                  "type": "string"
+                },
+                "path": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "FileColorPreviewResult": {
+      "type": "object",
+      "required": [
+        "issues"
+      ],
+      "properties": {
+        "issues": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FileColorValidationIssue"
+          }
+        },
+        "window": {
+          "description": "Present for a valid draft, with the draft's slot and rule id on each matching row.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/WindowResult"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "FileColorRule": {
+      "description": "A rule in evaluation order. All specified conditions must match.",
+      "type": "object",
+      "required": [
+        "color",
+        "id",
+        "name"
+      ],
+      "properties": {
+        "color": {
+          "$ref": "#/definitions/FileColorSlot"
+        },
+        "enabled": {
+          "default": true,
+          "type": "boolean"
+        },
+        "executable": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "extensions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "hidden": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FileColorKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "max_size": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "min_size": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "names": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "newer_than": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "older_than": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "readonly": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "system": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "FileColorRulesResult": {
+      "type": "object",
+      "required": [
+        "limits",
+        "revision",
+        "rules",
+        "status"
+      ],
+      "properties": {
+        "limits": {
+          "$ref": "#/definitions/FileColorLimits"
+        },
+        "revision": {
+          "description": "Opaque revision echoed when saving an edit.",
+          "type": "string"
+        },
+        "rules": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FileColorRule"
+          }
+        },
+        "status": {
+          "$ref": "#/definitions/FileColorLoadState"
+        }
+      }
+    },
+    "FileColorSaveResult": {
+      "type": "object",
+      "required": [
+        "revision",
+        "rules"
+      ],
+      "properties": {
+        "revision": {
+          "type": "string"
+        },
+        "rules": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FileColorRule"
+          }
+        },
+        "stored": {
+          "description": "During a dry run, the current store alongside the proposed rules and revision.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FileColorRulesResult"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "FileColorSlot": {
+      "description": "Semantic colour role resolved by the active frontend theme.",
+      "type": "string",
+      "enum": [
+        "red",
+        "orange",
+        "yellow",
+        "green",
+        "teal",
+        "blue",
+        "purple",
+        "pink",
+        "muted"
+      ]
+    },
+    "FileColorValidationIssue": {
+      "type": "object",
+      "required": [
+        "field",
+        "fix",
+        "message",
+        "path"
+      ],
+      "properties": {
+        "field": {
+          "type": "string"
+        },
+        "fix": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "rule_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rule_index": {
+          "description": "One-based index into the submitted rule list, when applicable.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 0.0
         }
       }
     },
@@ -21152,6 +21592,55 @@ expression: rendered
           "additionalProperties": false
         },
         {
+          "description": "Read the file colour store for editing, including a failed load.",
+          "type": "string",
+          "enum": [
+            "FileColorRules"
+          ]
+        },
+        {
+          "description": "Evaluate draft rules against retained rows only. `len` is capped at 200.",
+          "type": "object",
+          "required": [
+            "FileColorPreview"
+          ],
+          "properties": {
+            "FileColorPreview": {
+              "type": "object",
+              "required": [
+                "len",
+                "offset",
+                "rules",
+                "tab"
+              ],
+              "properties": {
+                "len": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0.0
+                },
+                "offset": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "rules": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/definitions/FileColorRule"
+                  }
+                },
+                "tab": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "type": "object",
           "required": [
             "GitChanges"
@@ -23333,6 +23822,43 @@ expression: rendered
     "QueryResult": {
       "description": "The answer to a [`Query`] — one variant per `Query` case, so a transport that carries \"the response to whatever was asked\" has a single result type to serialize.",
       "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "FileColorRules"
+          ],
+          "properties": {
+            "FileColorRules": {
+              "$ref": "#/definitions/FileColorRulesResult"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "FileColorPreview"
+          ],
+          "properties": {
+            "FileColorPreview": {
+              "$ref": "#/definitions/FileColorPreviewResult"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answers [`Command::SetFileColorRules`].",
+          "type": "object",
+          "required": [
+            "FileColorRulesSaved"
+          ],
+          "properties": {
+            "FileColorRulesSaved": {
+              "$ref": "#/definitions/FileColorSaveResult"
+            }
+          },
+          "additionalProperties": false
+        },
         {
           "type": "object",
           "required": [
@@ -26052,6 +26578,17 @@ expression: rendered
           "type": [
             "string",
             "null"
+          ]
+        },
+        "file_color": {
+          "description": "Semantic colour assigned by the first matching rule.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/FileColor"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "is_dir": {
@@ -29548,6 +30085,14 @@ expression: rendered
               "$ref": "#/definitions/EnumerationPhase"
             }
           ]
+        },
+        "file_colors_recheck_at": {
+          "description": "Unix seconds at which a visible file colour may change with age.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
         },
         "generation": {
           "description": "The listing's current generation counter (see `helm_core::ListingSession::generation`). `0` when the window was produced with no session context (e.g. `ListingTable::query_window` called directly, outside a `ListingSession`) — a real session always overwrites this with its own monotonically increasing counter.",
