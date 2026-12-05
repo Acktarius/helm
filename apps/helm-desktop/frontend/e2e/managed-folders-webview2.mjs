@@ -80,7 +80,7 @@ try {
 
   async function command(title) {
     await keyboard.press("Control+p");
-    await expect(palette.getByRole("textbox")).toBeFocused();
+    await expect(palette.getByRole("combobox", { name: "Filter commands" })).toBeFocused();
     await keyboard.type(title);
     await expect(palette.getByRole("option", { name: new RegExp(title, "i") }).first()).toHaveAttribute("aria-selected", "true");
     await keyboard.press("Enter");

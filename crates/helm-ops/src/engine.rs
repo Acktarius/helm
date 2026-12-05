@@ -2299,6 +2299,11 @@ impl JobRecord {
         }
     }
 
+    /// A terminal state can be visible while the worker is still arming Undo.
+    fn terminal_finalized(&self) -> bool {
+        self.state.is_terminal() && !self.running
+    }
+
     /// The terminal state this job's outcome deserves.
     fn settle(&self) -> JobState {
         if self.failures.is_empty() && self.skipped == 0 {
@@ -5002,7 +5007,7 @@ impl Engine {
         Some(())
     }
 
-    /// Remove one finished job from History (and durably from the journal).
+    /// Remove one finalized job from History (and durably from the journal).
     ///
     /// Refuses unknown or still-active jobs. Never disturbs the global Undo
     /// slot or any active/paused/parked work.
@@ -5014,10 +5019,10 @@ impl Engine {
                     message: format!("unknown job {id}"),
                 });
             };
-            if !record.state.is_terminal() {
+            if !record.terminal_finalized() {
                 return Err(OpsError::InvalidRequest {
                     message: format!(
-                        "job {id} is still active ({:?}) and cannot be removed from history",
+                        "job {id} is still active or finalizing ({:?}) and cannot be removed from history",
                         record.state
                     ),
                 });
@@ -5030,7 +5035,7 @@ impl Engine {
             let mut jobs = lock(&self.shared.jobs);
             let removable = jobs
                 .get(&id.get())
-                .is_some_and(|record| record.state.is_terminal());
+                .is_some_and(JobRecord::terminal_finalized);
             if !removable {
                 return Err(OpsError::InvalidRequest {
                     message: format!("job {id} is no longer removable from history"),
@@ -5061,7 +5066,7 @@ impl Engine {
         Ok(())
     }
 
-    /// Remove every finished job from History (and durably from the journal),
+    /// Remove every finalized job from History (and durably from the journal),
     /// returning how many jobs were cleared.
     ///
     /// Active, queued, paused, and awaiting-decision jobs are untouched, and
@@ -5070,7 +5075,7 @@ impl Engine {
         let terminal_ids: Vec<u64> = {
             let jobs = lock(&self.shared.jobs);
             jobs.iter()
-                .filter(|(_, record)| record.state.is_terminal())
+                .filter(|(_, record)| record.terminal_finalized())
                 .map(|(&id, _)| id)
                 .collect()
         };
@@ -5086,10 +5091,7 @@ impl Engine {
             let mut dropped_rows = 0u64;
             let mut last_event = None;
             for id in terminal_ids {
-                if jobs
-                    .get(&id)
-                    .is_some_and(|record| record.state.is_terminal())
-                {
+                if jobs.get(&id).is_some_and(JobRecord::terminal_finalized) {
                     if let Some(record) = jobs.remove(&id) {
                         removed += 1;
                         dropped_rows =
@@ -5266,7 +5268,7 @@ impl Engine {
         loop {
             let record = jobs.get(&id.get())?;
             let state = record.state;
-            if (state.is_terminal() && !record.running) || blocked(state) {
+            if record.terminal_finalized() || blocked(state) {
                 return Some(state);
             }
             jobs = self

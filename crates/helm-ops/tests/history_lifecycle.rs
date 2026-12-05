@@ -165,6 +165,60 @@ fn clear_history_removes_only_terminal_jobs_and_preserves_undo_and_ids() {
     );
 }
 
+#[cfg(feature = "test-support")]
+fn assert_history_cleanup_preserves_settling_undo(clear: bool) {
+    use helm_vfs::VfsProvider;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("queue.jsonl");
+    let vfs = fixture();
+    let engine = open_engine(&vfs, &path, None);
+    let (reached, release) = engine.hold_terminal_finalization();
+    let copy = engine
+        .submit(JobSpec::new(
+            JobRequest::Copy {
+                sources: vec![vp("/a.txt")],
+                destination: vp("/dst"),
+            },
+            ConflictPolicy::Fail,
+        ))
+        .expect("submit copy");
+    assert_eq!(reached.recv_timeout(Duration::from_secs(20)).unwrap(), copy);
+    assert_eq!(engine.job(copy).unwrap().state, JobState::Completed);
+    let untouched = if clear {
+        engine.clear_history().expect("clear settled history") == 0
+    } else {
+        engine.dismiss_history_job(copy).is_err()
+    };
+    release.send(()).unwrap();
+    assert_eq!(engine.wait(copy), Some(JobState::Completed));
+    assert!(untouched, "history cleanup removed a job still arming Undo");
+
+    engine
+        .dismiss_history_job(copy)
+        .expect("dismiss settled job");
+    drop(engine);
+    let reopened = open_engine(&vfs, &path, None);
+    assert!(reopened.job(copy).is_none());
+    assert!(vfs.read(&vp("/dst/a.txt")).is_ok());
+    let undo = reopened.submit_undo().expect("undo dismissed copy");
+    assert_eq!(reopened.wait(undo), Some(JobState::Completed));
+    assert!(vfs.read(&vp("/dst/a.txt")).is_err());
+    assert!(vfs.read(&vp("/a.txt")).is_ok());
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn clear_history_leaves_jobs_still_arming_undo() {
+    assert_history_cleanup_preserves_settling_undo(true);
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn dismiss_history_refuses_jobs_still_arming_undo() {
+    assert_history_cleanup_preserves_settling_undo(false);
+}
+
 #[test]
 fn dismiss_history_job_removes_one_terminal_job_and_refuses_active_or_unknown() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -353,6 +407,35 @@ fn count_retention_automatically_compacts_small_jobs_on_open_past_threshold() {
     assert!(std::fs::metadata(&path).expect("meta").len() < 32 * 1024 * 1024);
     let reopened = open_engine(&vfs, &path, None);
     assert_eq!(reopened.queue_summary().history_total, 50);
+}
+
+#[test]
+fn history_ignores_a_terminal_timestamp_outside_system_time() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("queue.jsonl");
+    let vfs = fixture();
+    let job = {
+        let engine = open_engine_with_clock(&vfs, &path, Arc::new(SteppedWallClock::at(123)));
+        let job = engine
+            .submit(JobSpec::new(
+                JobRequest::CreateFile {
+                    path: vp("/dated.txt"),
+                },
+                ConflictPolicy::Fail,
+            ))
+            .expect("submit dated job");
+        assert_eq!(engine.wait(job), Some(JobState::Completed));
+        job
+    };
+    let journal = std::fs::read_to_string(&path).expect("read completed job");
+    let recorded = "\"finished_at_unix_secs\":123";
+    assert!(journal.contains(recorded));
+    let journal = journal.replace(recorded, &format!("\"finished_at_unix_secs\":{}", u64::MAX));
+    std::fs::write(&path, journal).expect("write out-of-range timestamp");
+    let reopened = open_engine(&vfs, &path, Some(124));
+    let recovered = reopened.job(job).expect("job still in history");
+    assert_eq!(recovered.state, JobState::Completed);
+    assert_eq!(recovered.finish_time, None);
 }
 
 #[test]

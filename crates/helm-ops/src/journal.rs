@@ -3437,7 +3437,7 @@ fn fold(records: Vec<Record>) -> Recovered {
                         undo_unavailable_reasons: Vec::new(),
                         reverse_items: Vec::new(),
                         retired: Some(totals),
-                        finish_time: finished_at_unix_secs.map(unix_secs_to_system_time),
+                        finish_time: finished_at_unix_secs.and_then(unix_secs_to_system_time),
                         acknowledged_issue_version,
                     },
                 );
@@ -3833,8 +3833,10 @@ fn fold(records: Vec<Record>) -> Recovered {
                 if let Some(entry) = jobs.get_mut(&job) {
                     entry.state = state;
                     entry.parked = None;
-                    if let Some(secs) = finished_at_unix_secs {
-                        entry.finish_time = Some(unix_secs_to_system_time(secs));
+                    if let Some(finish_time) =
+                        finished_at_unix_secs.and_then(unix_secs_to_system_time)
+                    {
+                        entry.finish_time = Some(finish_time);
                     }
                 }
                 if let Some(items) = progress.get_mut(&job) {
@@ -4073,8 +4075,8 @@ pub(crate) fn system_time_to_unix_secs(time: std::time::SystemTime) -> Option<u6
         .map(|duration| duration.as_secs())
 }
 
-fn unix_secs_to_system_time(secs: u64) -> std::time::SystemTime {
-    std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs)
+fn unix_secs_to_system_time(secs: u64) -> Option<std::time::SystemTime> {
+    std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(secs))
 }
 
 fn current_unix_secs() -> Option<u64> {

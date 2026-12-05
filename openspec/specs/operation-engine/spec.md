@@ -373,11 +373,15 @@ The engine SHALL provide independently paged unfinished and terminal views, fixe
 - **THEN** the job's recorded failures stay inspectable, and the job no longer contributes to the unreviewed issue count
 
 ### Requirement: Terminal history can be dismissed or cleared without touching active work or Undo
-The engine SHALL support dismissing a single terminal job and clearing all terminal jobs from Operations History. Both operations SHALL persist their dismissal durably before removing the jobs from memory, SHALL refuse or skip any active, paused, queued, or parked job, and SHALL preserve the global Undo slot and pending overwrite backups.
+The engine SHALL support dismissing a single finalized job and clearing all finalized jobs from Operations History. Both operations SHALL persist their dismissal durably before removing the jobs from memory, SHALL refuse or skip any job still active or finalizing its Undo receipt, and SHALL preserve the global Undo slot and pending overwrite backups.
 
 #### Scenario: Clearing history preserves active work and Undo
 - **WHEN** the user clears Operations History while a job is paused or parked and the global Undo slot is ready
 - **THEN** finished jobs are removed from history and stay absent across reopen, while active/parked work and the Undo slot remain intact
+
+#### Scenario: History cleanup arrives during Undo finalization
+- **WHEN** a job has a terminal outcome and the engine is still finalizing its Undo receipt
+- **THEN** History cleanup leaves the job eligible to finish finalization and the resulting Undo remains usable after the settled job is dismissed
 
 ### Requirement: Provider recovery observation preserves operation safety
 Operations SHALL expose bounded references to a provider-owned recovery attempt when their execution is actually waiting on it. Observations SHALL retain confirmed bytes, totals only when known, and typed current outcome; they SHALL NOT change existing journals, destination validation, cleanup, Undo or byte-exact SFTP resume guarantees. A terminated operation MUST NOT be labelled Waiting or automatically restarted because its location reconnects. Metrics SHALL use authoritative progress samples and disclose unavailable speed or estimates rather than inventing values.
