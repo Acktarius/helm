@@ -31,3 +31,7 @@ Reports and plans are easier to judge when the folders are one keystroke away fr
 - `helm-api`: windowed report query reused from `managed-folders-report` (bounded window, no full list in the frontend).
 - `helm-desktop` and `helm-tui` views; command-registry entries `managed.*`; Settings page; Playwright and PTY coverage.
 - Docs: user guide.
+
+## Decision record
+
+This change is recorded as [ADR-0174](../../../../docs/adr/0174-review-managed-folders-through-shared-operations.md).
