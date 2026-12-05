@@ -239,13 +239,10 @@ impl ApplyChecks {
         for_move: bool,
     ) -> Result<CheckedFolder, Vec<String>> {
         let path = Path::new(&folder.path);
-        let Some(root) = self
-            .config
-            .roots
-            .iter()
-            .find(|root| root.id == folder.root)
-            .and_then(|root| root.path.as_deref())
-        else {
+        let Some(root_config) = self.config.roots.iter().find(|root| root.id == folder.root) else {
+            return Err(vec!["The managed location is unavailable.".into()]);
+        };
+        let Some(root) = root_config.path.as_deref() else {
             return Err(vec!["The managed location is unavailable.".into()]);
         };
         let Some(name) = path.file_name() else {
@@ -288,6 +285,7 @@ impl ApplyChecks {
             provider: &local,
             documents: &self.documents,
             config: &self.config,
+            root: Some(root_config),
             now: now(),
         };
         let mut fingerprint = None;

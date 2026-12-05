@@ -1,0 +1,88 @@
+.shell-overlay.managed-folders {
+  width: min(58rem, 92vw);
+  height: min(44rem, 80vh);
+}
+
+.managed-folders h3 {
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.managed-folders__groups,
+.managed-folders__pager {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.managed-folders__groups [aria-pressed="true"] {
+  background: var(--surface-hover);
+  border-color: var(--border-subtle);
+  font-weight: 600;
+}
+
+.managed-folders__body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--space-2) var(--space-4);
+}
+
+.managed-folders .managed-folders__list {
+  flex: 1 1 auto;
+  min-height: 2rem;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-1);
+}
+
+.managed-folders__list:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+.managed-folders .managed-folders__row {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.managed-folders__path {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.managed-folders__meta,
+.managed-folders__reason {
+  color: var(--text-secondary);
+}
+
+.managed-folders__meta,
+.managed-folders__reason,
+.managed-folders__messages {
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.managed-folders__meta,
+.managed-folders__numbers {
+  font-variant-numeric: tabular-nums;
+}
+
+.managed-folders__messages {
+  flex: 0 0 auto;
+  margin: var(--space-1) 0;
+}
+
+.managed-folders__actions {
+  align-items: center;
+}
+
+.managed-folders__pager {
+  margin-right: auto;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}

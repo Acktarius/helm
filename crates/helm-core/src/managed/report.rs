@@ -26,6 +26,7 @@ pub(super) fn scan_root(
         provider,
         documents,
         config,
+        root: Some(root),
         now,
     };
     let mut folders = Vec::new();
@@ -100,6 +101,7 @@ pub(super) struct Inspection<'a> {
     pub provider: &'a dyn VfsProvider,
     pub documents: &'a Documents,
     pub config: &'a Config,
+    pub root: Option<&'a EffectiveRoot>,
     pub now: DateTime<Utc>,
 }
 
@@ -107,6 +109,26 @@ pub(super) struct Inspection<'a> {
 pub(super) struct NoteFacts {
     pub lease_process: Option<LeaseProcess>,
     pub pin_error: Option<String>,
+    pub retention: Option<NoteRetention>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct NoteRetention {
+    created: DateTime<Utc>,
+    requested: Option<DateTime<Utc>>,
+}
+
+impl NoteRetention {
+    pub(super) fn resolve(self, days: u32, max_days: u32) -> Option<(DateTime<Utc>, bool)> {
+        let earliest = self.created.checked_add_days(Days::new(u64::from(days)))?;
+        let latest = self
+            .created
+            .checked_add_days(Days::new(u64::from(max_days)))
+            .unwrap_or(DateTime::<Utc>::MAX_UTC);
+        let requested = self.requested.unwrap_or(earliest);
+        let effective = requested.clamp(earliest, latest);
+        Some((effective, effective != requested))
+    }
 }
 
 impl Inspection<'_> {
@@ -315,27 +337,28 @@ impl Inspection<'_> {
         folder.reason = lease.reason;
         folder.created = Some(lease.created.to_rfc3339());
         folder.age_seconds = Some(self.age_seconds(lease.created));
-        let Some(default) = self.config.kinds.get(&lease.kind) else {
+        let Some(days) = self.config.keep_days(self.root, &lease.kind) else {
             folder.state = ManagedLeaseState::Invalid;
             folder
                 .reasons
                 .push(format!("{} names an unknown type {:?}. Fix: run helm-cli managed config show and adopt this folder with a configured type.", lease::FILE_NAME, lease.kind));
             return facts;
         };
+        let retention = NoteRetention {
+            created: lease.created,
+            requested: lease.retain_until,
+        };
+        facts.retention = Some(retention);
         folder.kind = Some(lease.kind);
-        folder.retain_until = match default {
+        folder.retain_until = match days {
             Some(days) => {
-                let earliest = lease.created.checked_add_days(Days::new(u64::from(*days)));
-                let latest = lease
-                    .created
-                    .checked_add_days(Days::new(u64::from(self.config.max_retain_days)));
-                if let Some(earliest) = earliest {
-                    let latest = latest.unwrap_or(DateTime::<Utc>::MAX_UTC);
-                    let requested = lease.retain_until.unwrap_or(earliest);
-                    let effective = requested.clamp(earliest, latest);
-                    if requested != effective {
+                if let Some((effective, clamped)) =
+                    retention.resolve(days, self.config.max_retain_days)
+                {
+                    if clamped {
                         folder.reasons.push(
-                            "Retention was clamped to the type default or policy limit.".into(),
+                            "Retention was clamped to the configured keep time or policy limit."
+                                .into(),
                         );
                     }
                     if folder.pins.is_empty() {

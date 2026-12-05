@@ -1731,6 +1731,14 @@ pub enum Query {
         #[serde(default)]
         refresh: bool,
     },
+    /// What affected folders would report after this unsaved retention edit.
+    ManagedRetentionPreview {
+        edit: ManagedConfigEdit,
+        offset: usize,
+        limit: usize,
+        #[serde(default)]
+        refresh: bool,
+    },
     GitSettings,
     GitChanges {
         offset: usize,

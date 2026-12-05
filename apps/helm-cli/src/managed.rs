@@ -2,10 +2,10 @@ use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand, ValueEnum};
 use helm_api::{
-    ManagedApplyCommand, ManagedApplyOutcome, ManagedConfigEdit, ManagedFolderCommand, ManagedPlan,
-    ManagedPlanQuery, ManagedPurgeCommand, ManagedPurgeMode, ManagedPurgeStatus,
-    ManagedRecoveryEntry, ManagedRecoveryStatus, ManagedReportQuery, ManagedRestoreCommand,
-    ManagedRootMode, ManagedSessionShell, ManagedVerdict,
+    ManagedApplyCommand, ManagedApplyOutcome, ManagedConfigEdit, ManagedFolderCommand,
+    ManagedLocationDraft, ManagedPlan, ManagedPlanQuery, ManagedPurgeCommand, ManagedPurgeMode,
+    ManagedPurgeStatus, ManagedRecoveryEntry, ManagedRecoveryStatus, ManagedReportQuery,
+    ManagedRestoreCommand, ManagedRootMode, ManagedSessionShell, ManagedVerdict,
 };
 use helm_core::managed::{self, ManagedStore, NeverTouchEdit};
 
@@ -271,6 +271,20 @@ enum ConfigAction {
         path: Option<String>,
         #[arg(long, value_enum)]
         mode: Mode,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Add a folder and optionally give one type a keep time just at this location.
+    AddLocation {
+        id: String,
+        #[arg(long)]
+        path: String,
+        #[arg(long, value_enum, default_value = "observe")]
+        mode: Mode,
+        #[arg(long)]
+        kind: Option<String>,
+        #[arg(long)]
+        retain_days: Option<u32>,
         #[arg(long)]
         dry_run: bool,
     },
@@ -798,6 +812,25 @@ fn config(store: &ManagedStore, action: ConfigAction, json: bool) -> Result<(), 
                 id,
                 path,
                 mode: mode.into(),
+            },
+            dry_run,
+        ),
+        ConfigAction::AddLocation {
+            id,
+            path,
+            mode,
+            kind,
+            retain_days,
+            dry_run,
+        } => (
+            ManagedConfigEdit::AddLocation {
+                draft: ManagedLocationDraft {
+                    id,
+                    path,
+                    mode: mode.into(),
+                    kind,
+                    retain_days,
+                },
             },
             dry_run,
         ),

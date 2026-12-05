@@ -288,6 +288,343 @@ fn settings_preview_uses_the_loader_and_never_saves_a_draft() {
     assert_eq!(reset["source"]["kind"], "default");
 }
 
+#[test]
+fn managed_tool_detection_observes_local_markers_without_enabling_the_tool() {
+    let temp = tempfile::tempdir().unwrap();
+    let config = temp.path().join("config");
+    let marker = temp.path().join("Cargo.toml");
+    let mut workspace = Workspace::start(temp.path(), &config);
+    let mut cargo_tool = || {
+        let value = workspace.query(json!("ManagedSettings"));
+        value["ManagedSettings"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["id"] == "cargo")
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(cargo_tool()["detected"], false);
+    std::fs::write(&marker, "[workspace]\n").unwrap();
+    let cargo = cargo_tool();
+    assert_eq!(cargo["detected"], true);
+    assert_eq!(cargo["active"], false);
+    assert!(!config.join("managed.toml").exists());
+    std::fs::remove_file(marker).unwrap();
+    assert_eq!(cargo_tool()["detected"], false);
+}
+
+#[test]
+fn location_keep_time_is_shared_by_preview_and_save_and_only_changes_one_root() {
+    let base = tempfile::tempdir().unwrap();
+    let config = base.path().join("config");
+    let existing = base.path().join("existing");
+    let added = base.path().join("added");
+    for (root, note) in [(&existing, "existing-note"), (&added, "added-note")] {
+        let folder = root.join(note);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join(".helm-lease.json"),
+            serde_json::to_vec(&json!({
+                "schema": "helm.lease/v1", "kind": "tmp", "path": folder.canonicalize().unwrap(),
+                "created": "2000-01-01T00:00:00Z", "producer": "managed-view-test"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    }
+    managed(
+        &config,
+        &[
+            "config",
+            "add-root",
+            "existing",
+            "--mode",
+            "observe",
+            "--path",
+            existing.to_str().unwrap(),
+        ],
+    );
+    let portable = config.join("managed.toml");
+    let local = config.join("managed.local.toml");
+    let before = std::fs::read(&portable).unwrap();
+    let before_local = std::fs::read(&local).unwrap();
+    let change = managed(
+        &config,
+        &[
+            "config",
+            "add-location",
+            "added",
+            "--path",
+            added.to_str().unwrap(),
+            "--kind",
+            "tmp",
+            "--retain-days",
+            "12",
+            "--dry-run",
+        ],
+    );
+    assert_eq!(change["dryRun"], true);
+    assert_eq!(std::fs::read(&portable).unwrap(), before);
+    assert_eq!(std::fs::read(&local).unwrap(), before_local);
+
+    let mut workspace = Workspace::start(base.path(), &config);
+    let draft =
+        json!({"id":"added", "mode":"observe", "path":added, "kind":"tmp", "retainDays":12});
+    let request = json!({"ManagedSettingsPreview": {"draft": draft, "offset": 0, "limit": 1}});
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let preview = loop {
+        let result = workspace.query(request.clone());
+        let preview = &result["ManagedReportWindow"];
+        if preview["pending"] == false {
+            break preview.clone();
+        }
+        assert!(Instant::now() < deadline, "{result:#}");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(
+        preview["rows"][0]["folder"]["retainUntil"],
+        "2000-01-13T00:00:00+00:00"
+    );
+    assert_eq!(std::fs::read(&portable).unwrap(), before);
+    assert_eq!(std::fs::read(&local).unwrap(), before_local);
+
+    workspace.request(
+        "command",
+        json!({"EditManagedSettings": {"edit": {"action":"add-location", "draft":draft}}}),
+        "result: ",
+    );
+    let report = managed(&config, &["report"]);
+    assert_eq!(
+        report["roots"][0]["folders"][0]["retainUntil"],
+        "2000-01-02T00:00:00+00:00"
+    );
+    let rows = workspace.report(None, 0, 3);
+    let added_row = rows["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["root"] == "added")
+        .unwrap();
+    let proposed = &preview["rows"][0];
+    for field in ["path", "kind", "retainUntil", "size", "state"] {
+        assert_eq!(
+            added_row["folder"][field], proposed["folder"][field],
+            "{field}"
+        );
+    }
+    assert_eq!(added_row["group"], proposed["group"]);
+    assert!(added.join("added-note").is_dir());
+
+    managed(&config, &["config", "reset", "root.added.retain_days"]);
+    let report = managed(&config, &["report"]);
+    assert_eq!(
+        report["roots"][0]["folders"][0]["retainUntil"],
+        "2000-01-02T00:00:00+00:00"
+    );
+    assert_eq!(
+        report["roots"][1]["folders"][0]["retainUntil"],
+        "2000-01-02T00:00:00+00:00"
+    );
+}
+
+#[test]
+fn retention_settings_preview_is_bounded_and_follows_exact_location_and_shared_type_edits() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path();
+    let config = base.join("config");
+    let start = std::time::SystemTime::now() - Duration::from_secs(10 * 86_400);
+    let created = chrono::DateTime::<chrono::Utc>::from(start);
+    let root_a = base.join("kept-here");
+    let root_b = base.join("shared-time");
+    for (root, name, kind) in [
+        (&root_a, "edited-folder", "tmp"),
+        (&root_a, "second-folder", "tmp"),
+        (&root_a, "unbound-note", "tmp"),
+        (&root_a, "mismatched-note", "tmp"),
+        (&root_a, "own-keep-date", "tmp"),
+        (&root_a, "another-type", "evidence"),
+        (&root_b, "shared-folder", "tmp"),
+    ] {
+        let folder = root.join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        let note = folder.join(".helm-lease.json");
+        let mut contents = json!({
+            "schema":"helm.lease/v1", "kind": kind, "path": folder.canonicalize().unwrap(),
+            "created": created.to_rfc3339(), "producer":"preview-test",
+        });
+        if name == "own-keep-date" {
+            contents["retainUntil"] = (created + chrono::TimeDelta::days(50)).to_rfc3339().into();
+        } else if name == "unbound-note" {
+            contents.as_object_mut().unwrap().remove("path");
+        } else if name == "mismatched-note" {
+            contents["path"] = json!(base.join("moved-from"));
+        }
+        std::fs::write(&note, serde_json::to_vec(&contents).unwrap()).unwrap();
+        #[cfg(unix)]
+        for path in [&note, &folder] {
+            std::fs::File::open(path)
+                .unwrap()
+                .set_times(std::fs::FileTimes::new().set_modified(start))
+                .unwrap();
+        }
+    }
+    managed(&config, &["config", "set", "kind.tmp.retain_days", "30"]);
+    managed(
+        &config,
+        &[
+            "config",
+            "add-location",
+            "kept-here",
+            "--path",
+            root_a.to_str().unwrap(),
+            "--kind",
+            "tmp",
+            "--retain-days",
+            "30",
+        ],
+    );
+    managed(
+        &config,
+        &[
+            "config",
+            "add-location",
+            "shared-time",
+            "--path",
+            root_b.to_str().unwrap(),
+            "--kind",
+            "tmp",
+        ],
+    );
+    let mut ws = Workspace::start(base, &config);
+    let before = ws.report(None, 0, 10);
+    assert_eq!(before["counts"]["active"], 5);
+    assert_eq!(before["counts"]["blocked"], 2);
+    let mismatched = before["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["folder"]["state"] == "path-mismatch")
+        .unwrap();
+    assert!(mismatched["folder"]["retainUntil"].is_null());
+    let portable = config.join("managed.toml");
+    let local = config.join("managed.local.toml");
+    let before_portable = std::fs::read(&portable).unwrap();
+    let before_local = std::fs::read(&local).unwrap();
+    let mut preview = |edit: &Value, offset, refresh| {
+        let mut request = json!({"ManagedRetentionPreview": {"edit": edit, "offset": offset, "limit": 1, "refresh": refresh}});
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let value = ws.query(request.clone());
+            if value["ManagedReportWindow"]["pending"] == false {
+                break value["ManagedReportWindow"].clone();
+            }
+            assert!(Instant::now() < deadline, "{value:#}");
+            request["ManagedRetentionPreview"]["refresh"] = false.into();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let location_edit =
+        json!({"action":"set", "setting":"root.kept-here.retain_days", "value":"1"});
+    let shared_edit = json!({"action":"set", "setting":"kind.tmp.retain_days", "value":"1"});
+    let after_one_day = (created + chrono::TimeDelta::days(1)).to_rfc3339();
+    let mut found_unbound = false;
+    for offset in 0..3 {
+        let proposal = preview(&location_edit, offset, offset == 0);
+        assert_eq!(proposal["total"], 3);
+        assert_eq!(proposal["rows"].as_array().unwrap().len(), 1);
+        let row = &proposal["rows"][0];
+        assert_eq!(row["root"], "kept-here");
+        assert_eq!(row["folder"]["retainUntil"], after_one_day);
+        assert!(
+            matches!(row["group"].as_str(), Some("reclaimable" | "blocked")),
+            "{row:#}"
+        );
+        assert_ne!(row["folder"]["state"], "path-mismatch");
+        if row["folder"]["state"] == "unbound" {
+            assert_eq!(row["group"], "blocked");
+            found_unbound = true;
+        }
+    }
+    assert!(found_unbound);
+    let proposal = preview(&shared_edit, 0, true);
+    assert_eq!(proposal["total"], 1);
+    assert_eq!(proposal["rows"][0]["root"], "shared-time");
+    let reset = json!({"action":"reset", "setting":"kind.tmp.retain_days"});
+    let proposal = preview(&reset, 0, true);
+    assert_eq!(proposal["total"], 1);
+    assert_eq!(proposal["rows"][0]["folder"]["retainUntil"], after_one_day);
+    assert_eq!(std::fs::read(&portable).unwrap(), before_portable);
+    assert_eq!(std::fs::read(&local).unwrap(), before_local);
+    ws.request(
+        "command",
+        json!({"EditManagedSettings": {"edit": location_edit}}),
+        "result: ",
+    );
+    let after = ws.report(None, 0, 10);
+    assert_eq!(
+        after["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["folder"]["retainUntil"] == after_one_day)
+            .count(),
+        3
+    );
+    assert!(root_a.join("edited-folder/.helm-lease.json").is_file());
+}
+
+#[test]
+fn retention_settings_show_the_shared_source_and_track_only_location_overrides() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("work");
+    std::fs::create_dir(&root).unwrap();
+    let config = temp.path().join("config");
+    managed(&config, &["config", "set", "kind.tmp.retain_days", "30"]);
+    managed(
+        &config,
+        &[
+            "config",
+            "add-location",
+            "work",
+            "--path",
+            root.to_str().unwrap(),
+            "--kind",
+            "tmp",
+        ],
+    );
+    let mut ws = Workspace::start(&root, &config);
+    let mut read_keep = || {
+        ws.query(json!("ManagedSettings"))["ManagedSettings"]["values"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|value| value["key"] == "root.work.retain_days")
+            .unwrap()
+            .clone()
+    };
+    for (override_value, owned) in [
+        ("unset", false),
+        ("30", true),
+        ("5", true),
+        ("unset", false),
+    ] {
+        managed(
+            &config,
+            &["config", "set", "root.work.retain_days", override_value],
+        );
+        let keep = read_keep();
+        assert_eq!(keep["source"]["kind"], "user");
+        assert_eq!(
+            Path::new(keep["source"]["path"].as_str().unwrap()),
+            config.join("managed.toml")
+        );
+        assert_eq!(keep["defaultValue"], 30);
+        assert_eq!(keep["value"], if override_value == "5" { 5 } else { 30 });
+        assert_eq!(keep["hasLocationOverride"], owned);
+    }
+}
+
 #[cfg(any(
     windows,
     all(target_os = "linux", target_env = "gnu"),

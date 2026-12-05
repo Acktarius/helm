@@ -262,6 +262,8 @@ fn blocked_preview_releases_the_workspace_and_pages_one_scan() {
         id: "preview".into(),
         mode: ManagedRootMode::Observe,
         path: preview_root.display().to_string(),
+        kind: None,
+        retain_days: None,
     };
     let lock = fixture.store.lock_writer().unwrap();
     let root = VPath::from_os_path(&fixture.root).unwrap();
@@ -350,6 +352,8 @@ fn draft_preview_observes_completed_workspace_undo() {
         id: "preview".into(),
         mode: ManagedRootMode::Observe,
         path: preview_root.display().to_string(),
+        kind: None,
+        retain_days: None,
     };
     let root = VPath::from_os_path(&fixture.root).unwrap();
     let mut workspace =

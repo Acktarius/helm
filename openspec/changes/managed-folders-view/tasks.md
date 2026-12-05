@@ -4,9 +4,9 @@
 
 ## 2. Frontends
 
-- [ ] 2.1 Desktop view with groups, open, pin, plan and confirm-apply.
-- [ ] 2.1a Desktop Settings section with an empty state, guided add-location flow with location-specific retention and preview, tool switches, inline validation with fixes, reset per value, a source label for each value that has a supplying file, and search entries. Review against every rule in `docs/settings-ux.md`.
-- [ ] 2.2 TUI view and Settings section with the same actions and flow.
+- [x] 2.1 Desktop view with groups, open, pin, plan and confirm-apply.
+- [x] 2.1a Desktop Settings section with an empty state, guided add-location flow with location-specific retention and preview, tool switches, inline validation with fixes, reset per value, a source label for each value that has a supplying file, and search entries. Review against every rule in `docs/settings-ux.md`.
+- [x] 2.2 TUI view and Settings section with the same actions and flow.
 
 ## 3. Product loop
 

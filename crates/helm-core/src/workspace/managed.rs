@@ -9,10 +9,11 @@ use helm_api::{
     ManagedQuarantineWindow, ManagedReportWindow, ManagedRestoreCommand, ManagedSettingsSnapshot,
     ManagedVerdict, MANAGED_WINDOW_LIMIT,
 };
-use helm_vfs::VPath;
+use helm_vfs::{ProviderKind, VPath};
 
 use super::Workspace;
 use crate::command::{CommandId, NoArgs, Registry};
+use crate::listing_deadline::{classify_listing_budget, ListingBudgetClass};
 use crate::managed::{maps_to_local_path, ManagedInventory, ManagedStore, QuarantineInventory};
 use crate::{CoreError, Result};
 
@@ -26,7 +27,7 @@ pub(super) struct ManagedWorkspace {
     quarantine_cursor: u64,
     quarantine_dirty: bool,
     preview: Work<ManagedInventory>,
-    preview_draft: Option<ManagedLocationDraft>,
+    preview_edit: Option<ManagedConfigEdit>,
     preview_cursor: u64,
     plan: Work<Review>,
     mutation: Work<ManagedMutation>,
@@ -132,6 +133,7 @@ impl Review {
 
 pub(super) fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     registry.attach_handler(CommandId::new("managed.view"), |_, NoArgs| Ok(()))?;
+    registry.attach_handler(CommandId::new("managed.tools"), |_, NoArgs| Ok(()))?;
     registry.attach_handler(CommandId::new("managed.open"), Workspace::open_managed)?;
     registry.attach_handler(CommandId::new("managed.pin"), |ws, args| {
         ws.pin_managed(args, true)
@@ -368,7 +370,31 @@ impl Workspace {
 
     pub(crate) fn managed_settings(&mut self) -> Result<ManagedSettingsSnapshot> {
         self.managed_config_available()?;
-        Ok(self.managed_store()?.settings_snapshot()?)
+        let local_folder = self
+            .column(self.active_side())
+            .active()
+            .file()
+            .ok()
+            .and_then(|tab| {
+                let path = tab.path();
+                let (provider, relative) = self.mounts.resolve(path).ok()?;
+                if provider.kind() != ProviderKind::Local
+                    || classify_listing_budget(
+                        provider.kind(),
+                        path,
+                        &self.cached_drive_locations(),
+                    ) == ListingBudgetClass::Network
+                {
+                    return None;
+                }
+                let native = provider.to_os_path(&relative).ok()?;
+                // Require a native path in the local namespace. Windows UNC
+                // mounts have native paths too, but do not use that namespace.
+                VPath::from_os_path(&native).ok().map(|_| native)
+            });
+        Ok(self
+            .managed_store()?
+            .settings_snapshot(local_folder.as_deref())?)
     }
 
     pub(crate) fn edit_managed_settings(
@@ -381,7 +407,7 @@ impl Workspace {
         if !dry_run {
             self.managed.report_stale = true;
             self.managed.quarantine_dirty = true;
-            self.managed.preview_draft = None;
+            self.managed.preview_edit = None;
         }
         Ok(change)
     }
@@ -393,21 +419,51 @@ impl Workspace {
         limit: usize,
         refresh: bool,
     ) -> Result<ManagedReportWindow> {
+        self.preview_managed_settings(
+            ManagedConfigEdit::AddLocation { draft },
+            offset,
+            limit,
+            refresh,
+        )
+    }
+
+    pub(crate) fn preview_managed_retention(
+        &mut self,
+        edit: ManagedConfigEdit,
+        offset: usize,
+        limit: usize,
+        refresh: bool,
+    ) -> Result<ManagedReportWindow> {
+        if !edit.affects_retention() {
+            return Err(refusal("Choose a keep-time setting for this preview."));
+        }
+        self.preview_managed_settings(edit, offset, limit, refresh)
+    }
+
+    fn preview_managed_settings(
+        &mut self,
+        edit: ManagedConfigEdit,
+        offset: usize,
+        limit: usize,
+        refresh: bool,
+    ) -> Result<ManagedReportWindow> {
+        if refresh {
+            self.managed.preview_edit = None;
+        }
         self.managed.preview.poll();
         let cursor = self
             .engine()
             .map_or(0, |engine| engine.terminal_sequence_cursor());
         if !self.managed.preview.pending()
-            && (refresh
-                || self.managed.preview_draft.as_ref() != Some(&draft)
+            && (self.managed.preview_edit.as_ref() != Some(&edit)
                 || self.managed.preview_cursor != cursor)
         {
             let store = self.managed_store()?;
-            let proposed = draft.clone();
+            let proposed = edit.clone();
             self.managed.preview = Work::start("helm-managed-preview", move || {
-                Ok(store.preview_location(proposed)?)
+                Ok(store.preview_settings(proposed)?)
             })?;
-            self.managed.preview_draft = Some(draft);
+            self.managed.preview_edit = Some(edit);
             self.managed.preview_cursor = cursor;
         }
         match &self.managed.preview {

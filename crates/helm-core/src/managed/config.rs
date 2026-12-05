@@ -134,6 +134,10 @@ pub struct Root {
     pub id: String,
     pub mode: ManagedRootMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retain_days: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quarantine_days: Option<u32>,
 }
 
@@ -158,6 +162,10 @@ pub struct EffectiveRoot {
     pub id: String,
     pub mode: ManagedRootMode,
     pub path: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retain_days: Option<u32>,
     pub quarantine_days: Option<u32>,
 }
 
@@ -172,6 +180,21 @@ pub struct Config {
     pub sessions: SessionRoots,
     #[serde(skip)]
     pub(super) profile_catalog: BTreeMap<String, profiles::Profile>,
+}
+
+impl Config {
+    /// An unknown type has no policy. A known type such as Cache can have no expiry.
+    pub(super) fn keep_days(
+        &self,
+        root: Option<&EffectiveRoot>,
+        kind: &str,
+    ) -> Option<Option<u32>> {
+        let shared = *self.kinds.get(kind)?;
+        let local = root
+            .filter(|root| root.kind.as_deref() == Some(kind))
+            .and_then(|root| root.retain_days);
+        Some(local.or(shared))
+    }
 }
 
 impl Documents {
@@ -264,6 +287,40 @@ impl Documents {
         let mut roots: Vec<EffectiveRoot> = Vec::new();
         for root in &self.portable.root {
             check_id(&portable, "root.id", &root.id, &mut root_ids)?;
+            if let Some(kind) = &root.kind {
+                if !kinds.contains_key(kind) {
+                    return Err(invalid(
+                        &portable,
+                        &format!("root.{}.kind", root.id),
+                        format!("unknown folder type {kind:?}"),
+                        "choose a type listed in Managed Folders settings",
+                    ));
+                }
+            }
+            if let Some(days) = root.retain_days {
+                let keep_setting = format!("root.{}.retain_days", root.id);
+                if root
+                    .kind
+                    .as_ref()
+                    .and_then(|kind| kinds.get(kind))
+                    .is_none_or(Option::is_none)
+                {
+                    return Err(invalid(
+                        &portable,
+                        &keep_setting,
+                        "this folder type has no keep time",
+                        "reset Keep for to the type default, or choose a type with a keep time",
+                    ));
+                }
+                if days == 0 || days > max_days {
+                    return Err(invalid(
+                        &portable,
+                        &keep_setting,
+                        "the keep time is outside the allowed range",
+                        format!("enter a whole number from 1 through {max_days} days"),
+                    ));
+                }
+            }
             let setting = format!("paths.{}", root.id);
             let path = self
                 .local
@@ -302,6 +359,8 @@ impl Documents {
                 id: root.id.clone(),
                 mode: root.mode,
                 path,
+                kind: root.kind.clone(),
+                retain_days: root.retain_days,
                 quarantine_days: root.quarantine_days,
             });
         }
@@ -379,6 +438,21 @@ impl Documents {
         let portable = dir.join(PORTABLE);
         let local = dir.join(LOCAL);
         match edit {
+            ManagedConfigEdit::AddLocation { draft } => {
+                let path = canonical_folder(
+                    Path::new(&draft.path),
+                    &local,
+                    &format!("paths.{}", draft.id),
+                )?;
+                self.local.paths.insert(draft.id.clone(), path);
+                self.portable.root.push(Root {
+                    id: draft.id,
+                    mode: draft.mode,
+                    kind: draft.kind,
+                    retain_days: draft.retain_days,
+                    quarantine_days: None,
+                });
+            }
             ManagedConfigEdit::AddRoot { id, mode, path } => {
                 if let Some(path) = path {
                     let canonical =
@@ -388,6 +462,8 @@ impl Documents {
                 self.portable.root.push(Root {
                     id,
                     mode,
+                    kind: None,
+                    retain_days: None,
                     quarantine_days: None,
                 });
             }
@@ -436,6 +512,7 @@ impl Documents {
                     ["policy", "max_retain_days"] => DEFAULT_MAX_DAYS.to_string(),
                     ["root", _, "mode"] => "observe".into(),
                     ["root", _, "quarantine_days"]
+                    | ["root", _, "kind" | "retain_days"]
                     | ["paths", _]
                     | ["sessions", "root" | "caches" | "scratch"] => "unset".into(),
                     ["kind", id, "retain_days"]
@@ -470,6 +547,21 @@ impl Documents {
             ManagedConfigEdit::Set { setting, value } => {
                 let parts: Vec<_> = setting.split('.').collect();
                 match parts.as_slice() {
+                    ["policy", "never_touch"] | ["local", "policy", "never_touch"] => {
+                        let (patterns, file) = if parts[0] == "local" {
+                            (&mut self.local.policy.never_touch, &local)
+                        } else {
+                            (&mut self.portable.policy.never_touch, &portable)
+                        };
+                        *patterns = serde_json::from_str(&value).map_err(|error| {
+                            invalid(
+                                file,
+                                &setting,
+                                format!("could not read the folder name patterns: {error}"),
+                                "enter a JSON array containing one string per pattern",
+                            )
+                        })?;
+                    }
                     ["policy", "max_retain_days"] => {
                         self.portable.policy.max_retain_days = days(&portable, &setting, &value)?
                     }
@@ -512,6 +604,26 @@ impl Documents {
                                 )
                             })?)
                         };
+                    }
+                    ["root", id, field @ ("kind" | "retain_days")] => {
+                        let root = self
+                            .portable
+                            .root
+                            .iter_mut()
+                            .find(|root| root.id == *id)
+                            .ok_or_else(|| missing(&portable, &setting, id))?;
+                        if *field == "kind" {
+                            root.kind = (value != "unset").then_some(value);
+                            if root.kind.is_none() {
+                                root.retain_days = None;
+                            }
+                        } else {
+                            root.retain_days = if value == "unset" {
+                                None
+                            } else {
+                                Some(days(&portable, &setting, &value)?)
+                            };
+                        }
                     }
                     ["sessions", key @ ("root" | "caches" | "scratch")] => {
                         let target = match *key {

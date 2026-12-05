@@ -842,6 +842,9 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
         CommandMeta::new::<NoArgs>(
             CommandId::new("managed.view"), "Managed Folders", Category::Ui, None,
         ).with_description("Report managed folders, review cleanup and return folders from quarantine."),
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("managed.tools"), "Managed Folder Tools", Category::Ui, None,
+        ).with_description("Open the tools used to set up managed session folders."),
         CommandMeta::new::<helm_api::ManagedPathArgs>(
             CommandId::new("managed.open"), "Open Managed Folder", Category::Navigation, None,
         ).internal(),

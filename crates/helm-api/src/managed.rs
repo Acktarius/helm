@@ -65,14 +65,11 @@ pub struct ManagedConfirmArgs {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
-#[serde(
-    tag = "state",
-    rename_all = "kebab-case",
-    rename_all_fields = "camelCase"
-)]
+#[serde(tag = "state", rename_all = "kebab-case")]
 pub enum ManagedPlanWindow {
     Idle,
     Pending,
+    #[serde(rename_all = "camelCase")]
     Ready {
         plan_id: String,
         expires: String,
@@ -90,14 +87,11 @@ pub enum ManagedPlanWindow {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
-#[serde(
-    tag = "state",
-    rename_all = "kebab-case",
-    rename_all_fields = "camelCase"
-)]
+#[serde(tag = "state", rename_all = "kebab-case")]
 pub enum ManagedMutation {
     Idle,
     Pending,
+    #[serde(rename_all = "camelCase")]
     Applied {
         quarantined_count: usize,
         quarantined_bytes: u64,
@@ -141,6 +135,10 @@ pub struct ManagedLocationDraft {
     pub id: String,
     pub mode: ManagedRootMode,
     pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retain_days: Option<u32>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
@@ -149,6 +147,17 @@ pub struct ManagedSettingsSnapshot {
     pub descriptions: Vec<ManagedSettingDescription>,
     pub values: Vec<ManagedSettingValue>,
     pub tools: Vec<ManagedProfileInfo>,
+    #[serde(default)]
+    pub kinds: Vec<ManagedLocationKind>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedLocationKind {
+    pub id: String,
+    pub label: String,
+    pub example: String,
+    pub retain_days: Option<u32>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
@@ -178,6 +187,9 @@ pub struct ManagedSettingValue {
     )]
     pub default_value: Option<serde_json::Value>,
     pub source: ManagedSettingSource,
+    /// Only present for a location's keep time. The effective source can be inherited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_location_override: Option<bool>,
 }
 
 fn present_default<'de, D: serde::Deserializer<'de>>(
@@ -522,6 +534,9 @@ pub struct ManagedProfileFolderLabel {
     rename_all_fields = "camelCase"
 )]
 pub enum ManagedConfigEdit {
+    AddLocation {
+        draft: ManagedLocationDraft,
+    },
     AddRoot {
         id: String,
         mode: ManagedRootMode,
@@ -548,6 +563,22 @@ pub enum ManagedConfigEdit {
         id: String,
         active: bool,
     },
+}
+
+impl ManagedConfigEdit {
+    pub fn affects_retention(&self) -> bool {
+        let setting = match self {
+            Self::Set { setting, .. } | Self::Reset { setting } => setting,
+            _ => return false,
+        };
+        let mut parts = setting.split('.');
+        matches!(
+            (parts.next(), parts.next(), parts.next(), parts.next()),
+            (Some("policy"), Some("max_retain_days"), None, None)
+                | (Some("root"), Some(_), Some("retain_days" | "kind"), None)
+                | (Some("kind"), Some(_), Some("retain_days"), None)
+        )
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
@@ -644,6 +675,69 @@ pub enum ManagedPin {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn managed_plan_and_mutation_schema_names_match_serialized_fields() {
+        fn check<T: JsonSchema + Serialize>(value: T, state: &str, fields: &[&str]) {
+            let encoded = serde_json::to_value(value).unwrap();
+            assert_eq!(encoded["state"], state);
+            let schema = serde_json::to_value(schemars::schema_for!(T)).unwrap();
+            let variant = schema["oneOf"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|variant| variant["properties"]["state"]["enum"][0] == state)
+                .unwrap();
+            let properties = variant["properties"].as_object().unwrap();
+            for field in fields {
+                assert!(
+                    encoded.get(field).is_some(),
+                    "missing wire field {state}.{field}"
+                );
+            }
+            let encoded = encoded.as_object().unwrap();
+            assert_eq!(
+                encoded.keys().collect::<Vec<_>>(),
+                properties.keys().collect::<Vec<_>>()
+            );
+        }
+
+        check(
+            ManagedPlanWindow::Ready {
+                plan_id: "digest".into(),
+                expires: "2030-01-01T00:00:00Z".into(),
+                quarantine_count: 2,
+                keep_count: 3,
+                report_only_count: 4,
+                bytes: 42,
+                total: 9,
+                offset: 0,
+                rows: vec![],
+            },
+            "ready",
+            &["planId", "quarantineCount", "keepCount", "reportOnlyCount"],
+        );
+        check(
+            ManagedMutation::Applied {
+                quarantined_count: 2,
+                quarantined_bytes: 42,
+                skipped_count: 1,
+                skips: vec![],
+                not_attempted: 3,
+                stop_reason: Some("permission refused".into()),
+                latest_receipt: Some("receipt.json".into()),
+            },
+            "applied",
+            &[
+                "quarantinedCount",
+                "quarantinedBytes",
+                "skippedCount",
+                "notAttempted",
+                "stopReason",
+                "latestReceipt",
+            ],
+        );
+    }
 
     #[test]
     fn managed_setting_default_round_trip_preserves_absent_and_unset() {

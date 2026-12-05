@@ -1,8 +1,8 @@
 /**
- * Static settings-search index and keyboard controller.
+ * Settings-search index and keyboard controller.
  *
- * The index is compile-time and finite: labels, descriptions and keywords
- * only. It never contains a stored value, a path, a credential or a command
+ * The index contains labels, descriptions and keywords only. It never
+ * contains a stored value, a path, a credential or a command
  * listing. Matching is a trimmed, case-insensitive substring over those
  * fields plus the section label; results keep index order.
  */
@@ -285,7 +285,7 @@ export interface SettingsSearchCallbacks {
 
 export class SettingsSearchController {
   readonly #callbacks: SettingsSearchCallbacks;
-  readonly #index: readonly SettingsSearchEntry[];
+  #index: readonly SettingsSearchEntry[];
   #query = "";
   #results: SettingsSearchEntry[] = [];
   #highlightIndex = 0;
@@ -299,6 +299,14 @@ export class SettingsSearchController {
     this.#query = query;
     this.#results = searchSettings(query, this.#index);
     this.#highlightIndex = 0;
+    this.#emit();
+  }
+
+  replaceIndex(index: readonly SettingsSearchEntry[]): void {
+    this.#index = index;
+    const activeId = this.#results[this.#highlightIndex]?.id;
+    this.#results = searchSettings(this.#query, index);
+    this.#highlightIndex = Math.max(0, this.#results.findIndex(entry => entry.id === activeId));
     this.#emit();
   }
 

@@ -1,8 +1,8 @@
 /**
  * Config UI overlay: a left sidebar (heading, search chrome, section nav,
  * "Helm" brand) beside a scrolling content panel and a sticky footer with
- * status + Done. Five sections (Appearance, Keymap, Tools, Version control,
- * General) mount through Switch/Match. Esc and Done both call `.close()`; the parent
+ * status + Done. The sections mount through Switch/Match. Esc and Done both
+ * call `.close()`; the parent
  * reacts to `onClose`. Done is additive on the existing Close control: same
  * `.shell-overlay__actions` > `.shell-overlay__btn` path two e2e specs click.
  *
@@ -12,7 +12,7 @@
  * control. Tab cycles search → section list → (the active section's
  * controls) → Done.
  */
-import { createSignal, For, Match, onMount, Show, Switch } from "solid-js";
+import { createEffect, createResource, createSignal, For, Match, onMount, Show, Switch } from "solid-js";
 
 import { type PhosphorIconName } from "../icons/phosphor";
 import { AppearanceSection } from "./AppearanceSection";
@@ -20,6 +20,8 @@ import { Glyph } from "./Glyph";
 import { closeShellDialog } from "./dialog";
 import { GeneralSection } from "./GeneralSection";
 import { KeymapSection } from "./KeymapSection";
+import { ManagedFoldersSettings } from "./ManagedFoldersSettings";
+import { loadManagedSettings, managedSettingsSearch } from "./managedSettings";
 import { ToolsSection } from "./ToolsSection";
 import { VcsSection, type VcsSectionProps } from "./VcsSection";
 import {
@@ -33,6 +35,7 @@ import {
 import { focusSettingWhenPresent, rafFocusClock } from "./focusSetting";
 import {
   SettingsSearchController,
+  SETTINGS_SEARCH_INDEX,
   type SettingsSearchEntry,
 } from "./settingsSearch";
 import { FOOTER_IDLE_COPY, SettingsSaveTracker, type SettingsSaveState } from "./settingsStatus";
@@ -44,6 +47,7 @@ const SECTION_ICONS: Record<SettingsSectionId, PhosphorIconName> = {
   tools: "wrench",
   vcs: "gitBranch",
   general: "gear",
+  managed: "folderPlus",
 };
 
 export interface SettingsOverlayProps {
@@ -58,6 +62,7 @@ export interface SettingsOverlayProps {
   onCommandRegistryChange: () => void;
   /** Open on this section instead of the default Appearance landing. */
   initialSection?: SettingsSectionId;
+  initialSettingId?: string;
   /** Exact command Keyboard Help asked to customize, if this is a handoff. */
   keymapTargetCommandId?: string | null;
   /**
@@ -85,6 +90,7 @@ export function SettingsOverlay(props: SettingsOverlayProps) {
   const saveTracker = new SettingsSaveTracker(setSaveState);
   let dialogRef: HTMLDialogElement | undefined;
   let sectionListRef: HTMLUListElement | undefined;
+  let initialSettingFocused = false;
   /** Set by Back so the one dialog close path can tell a contextual return
    *  from an ordinary dismissal — same shape as Help's customize handoff. */
   let returningToHelp = false;
@@ -95,6 +101,16 @@ export function SettingsOverlay(props: SettingsOverlayProps) {
       setSearchHighlight(highlightIndex);
     },
     onActivate: (entry) => activateSearchEntry(entry),
+  });
+  const [managedSettings, { refetch: refreshManagedSettings }] = createResource(loadManagedSettings);
+  createEffect(() => {
+    const snapshot = managedSettings()?.snapshot;
+    search.replaceIndex([...SETTINGS_SEARCH_INDEX, ...managedSettingsSearch(snapshot)]);
+    const target = props.initialSettingId;
+    if (snapshot && target && activeSection() === "managed" && !initialSettingFocused) {
+      initialSettingFocused = true;
+      focusSettingWhenPresent(dialogRef, target, rafFocusClock);
+    }
   });
 
   onMount(() => {
@@ -349,12 +365,8 @@ export function SettingsOverlay(props: SettingsOverlayProps) {
           role="group"
           aria-label={settingsSectionLabel(activeSection())}
         >
-          {/* One live component per section id. `Switch`/`Match` rather than
-              nested `Show`s now that all five are real: each `Match` names
-              exactly one section, so adding a fifth cannot accidentally fall
-              through to another section's controls. Only the active section
-              is mounted, so only it queries — a section nobody opened does
-              not read settings. */}
+          {/* One live component per section. The managed settings metadata
+              also supplies the descriptions and control IDs for search. */}
           <Switch>
               <Match when={activeSection() === "appearance"}>
                 <AppearanceSection trackWrite={(write) => saveTracker.track(write)} />
@@ -381,6 +393,14 @@ export function SettingsOverlay(props: SettingsOverlayProps) {
             </Match>
             <Match when={activeSection() === "general"}>
               <GeneralSection />
+            </Match>
+            <Match when={activeSection() === "managed"}>
+              <ManagedFoldersSettings
+                snapshot={managedSettings()?.snapshot}
+                loadError={managedSettings()?.error}
+                onReload={refreshManagedSettings}
+                trackWrite={(write) => saveTracker.track(write)}
+              />
             </Match>
           </Switch>
         </div>

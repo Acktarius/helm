@@ -5,13 +5,13 @@ use std::sync::Arc;
 use chrono::DateTime;
 use helm_api::{
     ManagedCheck, ManagedCheckStatus, ManagedConfigEdit, ManagedFolderGroup, ManagedLeaseState,
-    ManagedLocationDraft, ManagedQuarantineRow, ManagedQuarantineWindow, ManagedReportRow,
-    ManagedReportWindow, ManagedSize, ManagedVerdict, MANAGED_WINDOW_LIMIT,
+    ManagedQuarantineRow, ManagedQuarantineWindow, ManagedReportRow, ManagedReportWindow,
+    ManagedSize, ManagedVerdict, MANAGED_WINDOW_LIMIT,
 };
 use helm_platform::process_probe::{OsProcessProbe, ProcessProbe};
 use helm_vfs::{LocalProvider, VPath};
 
-use super::config::{invalid, Config, Documents, PORTABLE};
+use super::config::{invalid, Config, Documents, EffectiveRoot, PORTABLE};
 use super::plan::allows_quarantine;
 use super::plan_file::{canonicalize, check_git, decide_from_report, probe_facts, walk_candidate};
 use super::quarantine_store::QUARANTINE_DIRECTORY;
@@ -21,6 +21,20 @@ use super::{capture_folder_identity, now, ConfigView, ManagedError, ManagedStore
 pub(crate) struct ManagedInventory {
     groups: BTreeMap<ManagedFolderGroup, Vec<ManagedReportRow>>,
     issues: Vec<String>,
+}
+
+#[derive(Clone, Copy)]
+enum ScanScope<'a> {
+    All,
+    Location(&'a str),
+    ChangedRetention(&'a Config),
+}
+
+fn keep_rule(config: &Config, root: &EffectiveRoot, kind: &str) -> Option<(u32, u32)> {
+    config
+        .keep_days(Some(root), kind)
+        .flatten()
+        .map(|days| (days, config.max_retain_days))
 }
 
 pub(crate) struct QuarantineInventory {
@@ -89,29 +103,35 @@ impl ManagedStore {
             documents,
             effective,
         } = self.config()?;
-        Ok(self.scan_inventory(&documents, &effective, None))
+        Ok(self.scan_inventory(&documents, &effective, ScanScope::All))
     }
 
-    pub(crate) fn preview_location(
+    pub(crate) fn preview_settings(
         &self,
-        draft: ManagedLocationDraft,
+        edit: ManagedConfigEdit,
     ) -> Result<ManagedInventory, ManagedError> {
+        let location = match &edit {
+            ManagedConfigEdit::AddLocation { draft } => Some(draft.id.clone()),
+            _ if edit.affects_retention() => None,
+            _ => {
+                return Err(invalid(
+                    &self.dir.join(PORTABLE),
+                    "preview",
+                    "this edit has no retention preview",
+                    "choose a keep time or use the settings dry run",
+                ))
+            }
+        };
         let ConfigView {
             mut documents,
             effective,
         } = self.config()?;
-        let id = draft.id;
-        documents.edit(
-            &self.dir,
-            &effective,
-            ManagedConfigEdit::AddRoot {
-                id: id.clone(),
-                mode: draft.mode,
-                path: Some(draft.path),
-            },
-        )?;
-        let effective = documents.validate(&self.dir)?;
-        Ok(self.scan_inventory(&documents, &effective, Some(&id)))
+        documents.edit(&self.dir, &effective, edit)?;
+        let proposed = documents.validate(&self.dir)?;
+        let scope = location
+            .as_deref()
+            .map_or(ScanScope::ChangedRetention(&effective), ScanScope::Location);
+        Ok(self.scan_inventory(&documents, &proposed, scope))
     }
 
     pub(crate) fn open_path(&self, path: &Path) -> Result<PathBuf, ManagedError> {
@@ -201,7 +221,7 @@ impl ManagedStore {
         &self,
         documents: &Documents,
         config: &Config,
-        root_id: Option<&str>,
+        scope: ScanScope<'_>,
     ) -> ManagedInventory {
         let mut inventory = ManagedInventory {
             groups: BTreeMap::new(),
@@ -210,16 +230,30 @@ impl ManagedStore {
         let now = now();
         let mut budget = SIZE_BUDGET;
         let mut processes = None;
-        for root in config
-            .roots
-            .iter()
-            .filter(|root| root_id.is_none_or(|id| id == root.id))
-        {
+        for root in &config.roots {
+            let prior = match scope {
+                ScanScope::Location(id) if root.id != id => continue,
+                ScanScope::ChangedRetention(before) => {
+                    let Some(old_root) =
+                        before.roots.iter().find(|old_root| old_root.id == root.id)
+                    else {
+                        continue;
+                    };
+                    if !config.kinds.keys().any(|kind| {
+                        keep_rule(before, old_root, kind) != keep_rule(config, root, kind)
+                    }) {
+                        continue;
+                    }
+                    Some((before, old_root))
+                }
+                _ => None,
+            };
             let provider = LocalProvider::new(root.path.clone().unwrap_or_default());
             let inspection = Inspection {
                 provider: &provider,
                 documents,
                 config,
+                root: Some(root),
                 now,
             };
             let root_report = inspection.scan_root(
@@ -227,6 +261,22 @@ impl ManagedStore {
                 root,
                 &mut budget,
                 |path, mut folder, notes| {
+                    if let Some((before, old_root)) = prior {
+                        if !folder.pins.is_empty() {
+                            return;
+                        }
+                        let old_date = folder.kind.as_deref().zip(notes.retention).and_then(
+                            |(kind, dates)| {
+                                let (days, max_days) = keep_rule(before, old_root, kind)?;
+                                dates
+                                    .resolve(days, max_days)
+                                    .map(|(date, _)| date.to_rfc3339())
+                            },
+                        );
+                        if old_date == folder.retain_until {
+                            return;
+                        }
+                    }
                     let expired = folder
                         .retain_until
                         .as_deref()
@@ -297,16 +347,22 @@ impl ManagedStore {
                     .map(|reason| format!("{}: {reason}", root.id)),
             );
         }
-        let config_dir = canonicalize(&self.dir).unwrap_or_else(|_| self.dir.clone());
-        inventory.issues.extend(
-            super::quarantine_recovery::inspect_pending(config, &config_dir, root_id)
-                .into_iter()
-                .filter_map(|entry| {
-                    entry
-                        .reason
-                        .map(|reason| format!("{}: {reason}", entry.root))
-                }),
-        );
+        if !matches!(scope, ScanScope::ChangedRetention(_)) {
+            let root_id = match scope {
+                ScanScope::Location(id) => Some(id),
+                _ => None,
+            };
+            let config_dir = canonicalize(&self.dir).unwrap_or_else(|_| self.dir.clone());
+            inventory.issues.extend(
+                super::quarantine_recovery::inspect_pending(config, &config_dir, root_id)
+                    .into_iter()
+                    .filter_map(|entry| {
+                        entry
+                            .reason
+                            .map(|reason| format!("{}: {reason}", entry.root))
+                    }),
+            );
+        }
         inventory.issues.truncate(MANAGED_WINDOW_LIMIT);
         inventory
     }

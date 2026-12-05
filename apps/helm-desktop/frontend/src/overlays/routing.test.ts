@@ -23,6 +23,14 @@ describe("shellOverlayForCommand", () => {
     expect(shellOverlayForCommand("ui.settings_open")).toBe("settings");
   });
 
+  it("opens Managed Folders from its registry command in the palette", () => {
+    expect(shouldExecuteFromPalette("managed.view")).toBe(true);
+    expect(shellOverlayForCommand("managed.view")).toBe("managed-folders");
+    expect(shouldExecuteFromPalette("managed.tools")).toBe(true);
+    expect(shellOverlayForCommand("managed.tools")).toBe("managed-tools");
+    expect(shellOverlayForCommand("managed.apply")).toBeNull();
+  });
+
   it("opens the viewer after view.open", () => {
     expect(shellOverlayForCommand("view.open")).toBe("viewer");
   });

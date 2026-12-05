@@ -177,6 +177,7 @@ impl ManagedStore {
                 provider: &provider,
                 documents: &documents,
                 config: &config,
+                root: Some(root_config),
                 now: created,
             };
             for entry in entries {

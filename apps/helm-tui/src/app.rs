@@ -135,9 +135,16 @@ mod suggestions_tui_tests;
 #[path = "favorite_identity_tui_tests.rs"]
 mod favorite_identity_tui_tests;
 use quick_menu::QuickMenu;
+#[path = "app_managed.rs"]
+mod app_managed;
 #[cfg(test)]
 #[path = "help_screen_tests.rs"]
 mod help_screen_tests;
+#[path = "managed_folders.rs"]
+pub(crate) mod managed_folders;
+#[cfg(test)]
+#[path = "managed_folders_tests.rs"]
+mod managed_folders_tests;
 #[path = "multi_rename.rs"]
 mod multi_rename;
 #[cfg(test)]
@@ -632,6 +639,7 @@ pub struct App {
     palette: Option<PaletteState>,
     palette_needs_initial_refresh: bool,
     settings: Option<SettingsScreen>,
+    managed_folders: Option<managed_folders::ManagedFolders>,
     git_view: Option<git_changes::GitView>,
     svn_view: Option<svn_changes::SvnView>,
     git_setting: Option<bool>,
@@ -813,6 +821,7 @@ impl App {
             palette: None,
             palette_needs_initial_refresh: false,
             settings: None,
+            managed_folders: None,
             git_view: None,
             svn_view: None,
             git_setting: None,
@@ -898,6 +907,9 @@ impl App {
 
     pub fn handle_resize(&mut self, width: u16, height: u16) {
         self.palette_size.set((width, height));
+        if let Some(view) = &mut self.managed_folders {
+            view.invalidate_review();
+        }
         self.favorites_height.set(height);
         if matches!(self.mode, UiMode::FolderQuickMenu) && (width < 24 || height < 8) {
             self.close_quick_menu();
@@ -1300,6 +1312,7 @@ impl App {
             | UiMode::FavoriteManager
             | UiMode::PaneDetails
             | UiMode::Settings
+            | UiMode::ManagedFolders
             | UiMode::Help => return FeedOutcome::Ignored,
             UiMode::Normal => {}
         }
@@ -1489,6 +1502,9 @@ impl App {
                     message: format_actionable_api_error(&err),
                 }),
             };
+        }
+        if matches!(id.as_str(), "managed.view" | "managed.tools") {
+            return self.open_managed_command(id, args, binding_chord);
         }
         if id == "palette.open" {
             return match self.open_palette() {
@@ -2655,6 +2671,10 @@ impl App {
         let probe = self.read_find_index_probe();
         let mut screen = SettingsScreen::from_loaded(loaded, path, keymap_note);
         screen.set_index_availability(probe.as_ref().map(index_availability_label));
+        screen.install_managed(
+            self.query_managed_settings()
+                .map_err(|error| format_actionable_api_error(&error)),
+        );
         self.settings = Some(screen);
         if let Some(screen) = self.settings.as_mut() {
             screen.suggestions_diagnostic(self.shell.suggestions_error().map(ToString::to_string));
@@ -2801,6 +2821,9 @@ impl App {
             }
             crate::settings::SettingsAction::ClearSuggestions => {
                 self.clear_suggestions_from_settings()
+            }
+            crate::settings::SettingsAction::Managed(action) => {
+                self.apply_managed_settings_action(action)
             }
         }
     }
@@ -3288,6 +3311,9 @@ impl App {
         if matches!(self.mode, UiMode::Settings) {
             return self.handle_settings_key(event);
         }
+        if matches!(self.mode, UiMode::ManagedFolders) {
+            return self.handle_managed_key(event);
+        }
         if matches!(self.mode, UiMode::Help) {
             return self.handle_help_key(event);
         }
@@ -3440,7 +3466,7 @@ impl App {
             UiMode::FolderQuickMenu => return FeedOutcome::Ignored,
             UiMode::FavoriteManager => return FeedOutcome::Ignored,
             UiMode::PaneDetails => return FeedOutcome::Ignored,
-            UiMode::Settings => return FeedOutcome::Ignored,
+            UiMode::Settings | UiMode::ManagedFolders => return FeedOutcome::Ignored,
             UiMode::Help => return FeedOutcome::Ignored,
             UiMode::Normal => {}
         }
@@ -6775,6 +6801,31 @@ impl App {
             return FeedOutcome::Ignored;
         }
 
+        if event.code == KeyCode::Char('u')
+            && event.modifiers.is_empty()
+            && matches!(
+                self.mode,
+                UiMode::Jobs {
+                    view: JobPanelView::List,
+                    ..
+                }
+            )
+        {
+            return match self.query_undo() {
+                Ok(info) if info.state == helm_api::UndoState::Ready => {
+                    self.route_resolved_command("file.undo".into(), serde_json::Value::Null)
+                }
+                Ok(info) => self.record_outcome(FeedOutcome::Failed {
+                    message: info
+                        .disabled_reason
+                        .unwrap_or_else(|| "Undo unavailable".into()),
+                }),
+                Err(error) => self.record_outcome(FeedOutcome::Failed {
+                    message: format_undo_error(&error),
+                }),
+            };
+        }
+
         if event.code == KeyCode::Char('d') {
             let Some(job) = self.jobs_control_observation().cloned() else {
                 return FeedOutcome::Ignored;
@@ -7783,6 +7834,7 @@ impl App {
             return;
         }
         if matches!(self.mode, UiMode::Settings) {
+            self.poll_managed_settings();
             if let Some(screen) = &self.settings {
                 crate::settings::draw_settings(
                     frame,
@@ -7792,6 +7844,10 @@ impl App {
                     [self.git_setting_shortcut(), self.svn_setting_shortcut()],
                 );
             }
+            return;
+        }
+        if matches!(self.mode, UiMode::ManagedFolders) {
+            self.draw_managed_folders(frame, area, &theme);
             return;
         }
         if matches!(self.mode, UiMode::MultiRename) {
@@ -10823,13 +10879,37 @@ impl App {
         }
 
         self.draw_job_nested_surface(frame, jobs_area, selected_info.as_ref(), theme);
+        let actions = if area.width < 60 {
+            "d Details | Tab | Esc"
+        } else {
+            "Tab Views  ↑/↓ Select  d Details  Enter Actions  e Issues  Esc Browse"
+        };
+        let actions = if matches!(
+            self.mode,
+            UiMode::Jobs {
+                view: JobPanelView::List,
+                ..
+            }
+        ) {
+            let undo = match self.query_undo() {
+                Ok(info) if info.state == helm_api::UndoState::Ready => {
+                    format!(
+                        "u Undo latest {}",
+                        info.operation_label.as_deref().unwrap_or("operation")
+                    )
+                }
+                Ok(info) => format!(
+                    "Undo: {}",
+                    info.disabled_reason.as_deref().unwrap_or("Unavailable")
+                ),
+                Err(_) => "Undo unavailable".into(),
+            };
+            format!("{undo}  |  {actions}")
+        } else {
+            actions.into()
+        };
         frame.render_widget(
-            Paragraph::new(if area.width < 60 {
-                "d Details | Tab | Esc"
-            } else {
-                "Tab Views  ↑/↓ Select  d: Details  Enter: Actions  e: Issues  Esc: Browse"
-            })
-            .style(theme.muted),
+            Paragraph::new(actions).style(theme.muted),
             layout.quick_filter,
         );
         self.draw_activity(frame, layout.progress, theme);
@@ -11616,6 +11696,7 @@ impl App {
             UiMode::FavoriteManager => ("Favorites manager".to_string(), theme.muted),
             UiMode::PaneDetails => ("Esc Close".into(), theme.muted),
             UiMode::Settings => ("Settings".into(), theme.muted),
+            UiMode::ManagedFolders => ("Managed Folders".into(), theme.muted),
             UiMode::Help => ("Help".into(), theme.muted),
         };
         let text = if text.is_empty() && matches!(self.mode, UiMode::Normal) {
@@ -12913,7 +12994,7 @@ fn display_path(path: &helm_api::VPathRepr) -> String {
 /// combination (optionally plus Shift) is text too — except for ASCII letters and
 /// digits, which AltGr does not produce, so Ctrl+Alt+letter stays a shortcut. Not
 /// gated on `cfg(windows)`: other terminals do not send CONTROL|ALT for punctuation.
-fn is_text_input(modifiers: crossterm::event::KeyModifiers, character: char) -> bool {
+pub(crate) fn is_text_input(modifiers: crossterm::event::KeyModifiers, character: char) -> bool {
     use crossterm::event::KeyModifiers;
 
     const ALT_GR: KeyModifiers = KeyModifiers::CONTROL.union(KeyModifiers::ALT);

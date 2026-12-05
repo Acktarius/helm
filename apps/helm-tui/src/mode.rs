@@ -78,6 +78,8 @@ pub enum UiMode {
     PaneDetails,
     /// Full-screen settings. The shared store owns the values.
     Settings,
+    /// Full-screen managed folder report, plan review, or restore list.
+    ManagedFolders,
     /// Full-screen keyboard help. The live command catalog owns the rows.
     Help,
 }

@@ -18292,6 +18292,24 @@ expression: rendered
           "type": "object",
           "required": [
             "action",
+            "draft"
+          ],
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "add-location"
+              ]
+            },
+            "draft": {
+              "$ref": "#/definitions/ManagedLocationDraft"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "action",
             "id",
             "mode"
           ],
@@ -18571,14 +18589,55 @@ expression: rendered
         "id": {
           "type": "string"
         },
+        "kind": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "mode": {
           "$ref": "#/definitions/ManagedRootMode"
         },
         "path": {
           "type": "string"
+        },
+        "retainDays": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
         }
       },
       "additionalProperties": false
+    },
+    "ManagedLocationKind": {
+      "type": "object",
+      "required": [
+        "example",
+        "id",
+        "label"
+      ],
+      "properties": {
+        "example": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "retainDays": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        }
+      }
     },
     "ManagedMutation": {
       "oneOf": [
@@ -18613,36 +18672,36 @@ expression: rendered
         {
           "type": "object",
           "required": [
-            "not_attempted",
-            "quarantined_bytes",
-            "quarantined_count",
-            "skipped_count",
+            "notAttempted",
+            "quarantinedBytes",
+            "quarantinedCount",
+            "skippedCount",
             "skips",
             "state"
           ],
           "properties": {
-            "latest_receipt": {
+            "latestReceipt": {
               "type": [
                 "string",
                 "null"
               ]
             },
-            "not_attempted": {
+            "notAttempted": {
               "type": "integer",
               "format": "uint64",
               "minimum": 0.0
             },
-            "quarantined_bytes": {
+            "quarantinedBytes": {
               "type": "integer",
               "format": "uint64",
               "minimum": 0.0
             },
-            "quarantined_count": {
+            "quarantinedCount": {
               "type": "integer",
               "format": "uint",
               "minimum": 0.0
             },
-            "skipped_count": {
+            "skippedCount": {
               "type": "integer",
               "format": "uint",
               "minimum": 0.0
@@ -18659,7 +18718,7 @@ expression: rendered
                 "applied"
               ]
             },
-            "stop_reason": {
+            "stopReason": {
               "type": [
                 "string",
                 "null"
@@ -18800,11 +18859,11 @@ expression: rendered
           "required": [
             "bytes",
             "expires",
-            "keep_count",
+            "keepCount",
             "offset",
-            "plan_id",
-            "quarantine_count",
-            "report_only_count",
+            "planId",
+            "quarantineCount",
+            "reportOnlyCount",
             "rows",
             "state",
             "total"
@@ -18818,7 +18877,7 @@ expression: rendered
             "expires": {
               "type": "string"
             },
-            "keep_count": {
+            "keepCount": {
               "type": "integer",
               "format": "uint",
               "minimum": 0.0
@@ -18828,15 +18887,15 @@ expression: rendered
               "format": "uint",
               "minimum": 0.0
             },
-            "plan_id": {
+            "planId": {
               "type": "string"
             },
-            "quarantine_count": {
+            "quarantineCount": {
               "type": "integer",
               "format": "uint",
               "minimum": 0.0
             },
-            "report_only_count": {
+            "reportOnlyCount": {
               "type": "integer",
               "format": "uint",
               "minimum": 0.0
@@ -19353,6 +19412,13 @@ expression: rendered
           "description": "Id of the shared description record.",
           "type": "string"
         },
+        "hasLocationOverride": {
+          "description": "Only present for a location's keep time. The effective source can be inherited.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "key": {
           "description": "Editable key or a detail such as `root.<id>.id`.",
           "type": "string"
@@ -19375,6 +19441,13 @@ expression: rendered
           "type": "array",
           "items": {
             "$ref": "#/definitions/ManagedSettingDescription"
+          }
+        },
+        "kinds": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ManagedLocationKind"
           }
         },
         "tools": {
@@ -21991,6 +22064,43 @@ expression: rendered
               "properties": {
                 "draft": {
                   "$ref": "#/definitions/ManagedLocationDraft"
+                },
+                "limit": {
+                  "type": "integer",
+                  "format": "uint",
+                  "minimum": 0.0
+                },
+                "offset": {
+                  "type": "integer",
+                  "format": "uint",
+                  "minimum": 0.0
+                },
+                "refresh": {
+                  "default": false,
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "What affected folders would report after this unsaved retention edit.",
+          "type": "object",
+          "required": [
+            "ManagedRetentionPreview"
+          ],
+          "properties": {
+            "ManagedRetentionPreview": {
+              "type": "object",
+              "required": [
+                "edit",
+                "limit",
+                "offset"
+              ],
+              "properties": {
+                "edit": {
+                  "$ref": "#/definitions/ManagedConfigEdit"
                 },
                 "limit": {
                   "type": "integer",

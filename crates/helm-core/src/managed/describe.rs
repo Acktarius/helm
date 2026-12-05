@@ -95,6 +95,22 @@ pub fn settings() -> Vec<SettingDescription> {
             None,
         ),
         (
+            "root.<id>.kind",
+            "Type at this location",
+            "Chooses which folder notes the keep time for this location applies to.",
+            "A configured folder type, or unset",
+            "Use the type in each folder note",
+            None,
+        ),
+        (
+            "root.<id>.retain_days",
+            "Keep for",
+            "Sets how many days to keep folders of the chosen type here before they can be set aside.",
+            "Positive whole days up to the policy limit, or unset to use the type default",
+            "Use the type default",
+            Some("The keep time only applies to folders with matching folder notes in this location."),
+        ),
+        (
             "root.<id>.quarantine_days",
             "Days to keep quarantined folders",
             "Sets how long a folder must stay in quarantine before it can be purged.",
@@ -154,13 +170,14 @@ pub(super) fn api_settings() -> Vec<ManagedSettingDescription> {
         .into_iter()
         .map(|setting| {
             let synonyms: &[&str] = match setting.id {
-                "policy.max_retain_days" | "kind.retain_days" => {
+                "policy.max_retain_days" | "kind.retain_days" | "root.<id>.retain_days" => {
                     &["keep", "retention", "expiry", "age"]
                 }
                 "root.<id>.quarantine_days" => &["keep", "quarantine", "retention", "undo"],
                 "policy.never_touch" | "pin.path" => &["keep", "exclude", "protect"],
                 "profiles" => &["tools", "profile", "enable"],
                 "root.id" | "root.mode" | "paths.<id>" => &["folder", "location", "root"],
+                "root.<id>.kind" => &["type", "kind", "location", "folder note"],
                 _ => &[],
             };
             ManagedSettingDescription {

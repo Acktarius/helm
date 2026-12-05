@@ -9,7 +9,7 @@ import {
 } from "./settings";
 
 describe("SETTINGS_SECTIONS", () => {
-  it("lists the five sections in nav order, Version control beside Tools", () => {
+  it("lists the six sections in nav order, Version control beside Tools", () => {
     // Discriminating: order matters here (rendered top-to-bottom as a left
     // nav) so this asserts the exact sequence, not just set membership.
     expect(SETTINGS_SECTIONS.map((section) => section.id)).toEqual([
@@ -18,6 +18,7 @@ describe("SETTINGS_SECTIONS", () => {
       "tools",
       "vcs",
       "general",
+      "managed",
     ]);
     expect(SETTINGS_SECTIONS.map((section) => section.label)).toEqual([
       "Appearance",
@@ -25,6 +26,7 @@ describe("SETTINGS_SECTIONS", () => {
       "Tools",
       "Version control",
       "General",
+      "Managed Folders",
     ]);
   });
 

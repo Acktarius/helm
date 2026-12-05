@@ -284,6 +284,11 @@ impl FolderAction<'_> {
             provider: &provider,
             documents: self.documents,
             config: self.config,
+            root: self
+                .config
+                .roots
+                .iter()
+                .find(|root| root.path.as_deref() == path.parent()),
             now: now(),
         };
         let mut folder = report::blank(path);

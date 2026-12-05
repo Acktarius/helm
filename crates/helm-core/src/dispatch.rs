@@ -1751,6 +1751,15 @@ fn handle_query_core(
             .ok_or(CoreError::NoWorkspace)?
             .preview_managed_location(draft, offset, limit, refresh)
             .map(QueryResult::ManagedReportWindow),
+        Query::ManagedRetentionPreview {
+            edit,
+            offset,
+            limit,
+            refresh,
+        } => workspace
+            .ok_or(CoreError::NoWorkspace)?
+            .preview_managed_retention(edit, offset, limit, refresh)
+            .map(QueryResult::ManagedReportWindow),
         Query::GitChanges { offset, limit } => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
             Ok(QueryResult::GitChanges(
