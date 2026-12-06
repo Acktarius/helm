@@ -400,3 +400,44 @@ fn review6_long_filter_keeps_its_error_on_screen() {
     assert!(text.contains("extra `|`"), "{text}");
     assert!(text.contains("Filter:"), "{text}");
 }
+
+/// Review 6 round 2: a long valid filter's interpretation must not push a
+/// speed-limit error out of the fixed-height dialog.
+#[test]
+fn review6_long_filter_interpretation_keeps_the_limit_error_on_screen() {
+    let root = tempfile::tempdir().unwrap();
+    let destination = tempfile::tempdir().unwrap();
+    let mut app = open_copy_to_checked_destination(root.path(), destination.path());
+    let long = (0..40)
+        .map(|index| format!("pattern-number-{index}.txt"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    type_text(&mut app, &format!("{long} | {long}"));
+    key(&mut app, KeyCode::Tab);
+    key(&mut app, KeyCode::Tab);
+    clear_text(&mut app);
+    type_text(&mut app, "1K");
+    let text = render_at(&mut app, 70, 24);
+    assert!(text.contains("Include files:"), "{text}");
+    assert!(text.contains("Use 64 KiB/s"), "{text}");
+}
+
+/// User decision 2026-12-06: an untouched Verify follows the saved default,
+/// except where the destination cannot verify (the dialog shows it
+/// unavailable), which copies unverified. A Verify the user turned on stays on,
+/// so core refuses it with `verify_unavailable` instead of silently dropping it.
+#[test]
+fn review6_verify_choice_keeps_the_users_own_choice() {
+    use super::transfer_request::verify_choice;
+    use helm_api::{VerifyAvailability, VerifyUnavailableReason};
+    let unavailable = VerifyAvailability::Unavailable {
+        reason: VerifyUnavailableReason::StagedReadbackUnsupported,
+    };
+    let available = VerifyAvailability::Available;
+    assert_eq!(verify_choice(None, Some(&available)), None);
+    assert_eq!(verify_choice(None, None), None);
+    assert_eq!(verify_choice(None, Some(&unavailable)), Some(false));
+    assert_eq!(verify_choice(Some(true), Some(&available)), Some(true));
+    assert_eq!(verify_choice(Some(false), Some(&available)), Some(false));
+    assert_eq!(verify_choice(Some(true), Some(&unavailable)), Some(true));
+}

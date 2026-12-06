@@ -98,16 +98,10 @@ impl TransferDialog {
     fn options(&self) -> TransferOptions {
         TransferOptions {
             filter: self.filter.as_ref().ok().and_then(Clone::clone),
-            verify: if self.verify_chosen {
-                Some(self.verify && self.verify_available())
-            } else if matches!(
+            verify: verify_choice(
+                self.verify_chosen.then_some(self.verify),
                 self.validation.as_ref().and_then(|v| v.verify.as_ref()),
-                Some(VerifyAvailability::Unavailable { .. })
-            ) {
-                Some(false)
-            } else {
-                None
-            },
+            ),
             speed_limit: self.speed_limit.as_ref().ok().copied().flatten(),
         }
     }
@@ -1444,8 +1438,12 @@ impl App {
         }
         match &dialog.filter {
             Ok(Some(filter)) => {
-                text.push('\n');
-                text.push_str(&crate::transfer::filter_text(filter));
+                // One line per list, clipped, so a long interpretation cannot
+                // push a later error out of the dialog.
+                for line in crate::transfer::filter_text(filter).lines() {
+                    text.push('\n');
+                    text.push_str(&presentation::clip(line, usize::from(inner.width), "…"));
+                }
                 text.push_str("\nTotals before filtering. Transferred totals follow the scan.");
             }
             Err(error) => {
@@ -1536,6 +1534,20 @@ impl App {
                 footer,
             );
         }
+    }
+}
+
+/// The Verify value a confirmed dialog submits. `chosen` is the user's own
+/// toggle, if any.
+pub(super) fn verify_choice(
+    chosen: Option<bool>,
+    availability: Option<&VerifyAvailability>,
+) -> Option<bool> {
+    match chosen {
+        // Core refuses an explicit on where the destination cannot read back.
+        Some(on) => Some(on),
+        None if matches!(availability, Some(VerifyAvailability::Unavailable { .. })) => Some(false),
+        None => None,
     }
 }
 

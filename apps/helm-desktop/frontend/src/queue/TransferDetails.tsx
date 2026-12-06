@@ -7,7 +7,7 @@
  * Details from `ActivityRow` and `JobPanel` call `queue.openDetails`.
  */
 import { displayPath, displayPathText } from "../nativePath";
-import { For, Index, Show, createEffect, createMemo, createSignal, onMount } from "solid-js";
+import { For, Index, Show, createEffect, createMemo, createSignal, on, onMount } from "solid-js";
 
 import type { FailureDecision, FileOutcomeWindow, JobErrorWindow, JobInfo, Observation, ProviderRecoveryRef } from "../generated/api";
 import { PHOSPHOR_VIEWBOX, phosphorPaths } from "../icons/phosphor";
@@ -104,8 +104,19 @@ export function TransferDetails(props: TransferDetailsProps) {
   const [limitBusy, setLimitBusy] = createSignal(false);
   // The last observation's limits outlive the job's terminal transition, so a
   // request in flight when the job ends still shows its outcome against them.
-  const limitObservation = createMemo<Observation | undefined>(previous => props.observation ?? previous);
+  // Both are per job: switching Details to another job starts clean.
+  const limitSnapshot = createMemo<{ job: number; observation?: Observation }>(previous => ({
+    job: props.job.id,
+    observation: props.observation ?? (previous?.job === props.job.id ? previous.observation : undefined),
+  }));
+  const limitObservation = () => limitSnapshot().observation;
   const [limitRequested, setLimitRequested] = createSignal(false);
+  const jobId = createMemo(() => props.job.id);
+  createEffect(on(jobId, () => {
+    setLimitRequested(false);
+    setLimitError(undefined);
+    setLimitInput(undefined);
+  }, { defer: true }));
   const canSetLimit = () => props.onSetSpeedLimit && props.observation &&
     (props.job.verb === "copy" || props.job.verb === "move") &&
     ["Queued", "Running", "Paused", "AwaitingDecision"].includes(props.job.state);

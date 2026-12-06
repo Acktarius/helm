@@ -339,9 +339,11 @@ export class TransferRequests {
     const options: TransferOptions = {};
     if (s.filter) options.filter = s.filter;
     if (s.speedLimit != null) options.speed_limit = s.speedLimit;
-    // An untouched checkbox sends no choice, so the saved default at submission applies.
-    if (s.validation.verify != null && s.validation.verify !== "Available") options.verify = false;
-    else if (s.verifyChosen) options.verify = s.verify === true;
+    // The user's own choice is sent as made; core refuses Verify on where the
+    // destination cannot read back. An untouched box sends no choice, so the saved
+    // default applies, except where Verify shows unavailable: that copies unverified.
+    if (s.verifyChosen) options.verify = s.verify === true;
+    else if (s.validation.verify != null && s.validation.verify !== "Available") options.verify = false;
     this.#probe = true;
     this.#set({ ...s, confirming: true, confirmQueued: false, error: undefined });
     try {

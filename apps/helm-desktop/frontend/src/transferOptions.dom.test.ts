@@ -173,7 +173,8 @@ it("accepts whole bytes and binary K, M and G suffixes across the allowed range"
 });
 
 it("review6_ submits no Verify choice unless the user changed the checkbox", async () => {
-  const run = async (choose: (requests: TransferRequests) => void) => {
+  const run = async (choose: (requests: TransferRequests) => void, laterUnavailable = false) => {
+    let verify: TransferValidation["verify"] = "Available";
     const commands: Command[] = [];
     const requests = new TransferRequests(read => read(), async query => {
       if (query === "Settings") return { Settings: { transfer: { verify: true } } } as never;
@@ -181,7 +182,7 @@ it("review6_ submits no Verify choice unless the user changed the checkbox", asy
         return { TransferDraft: { capture: 1, count: 1, operation: "Copy", destination: "/out", origin: { kind: "pane", pane: "left" } } };
       }
       if (typeof query !== "string" && "ValidateTransfer" in query) {
-        return { TransferValidation: { capture: 1, destination: "/out", interpretation: "Directory", verify: "Available", destination_remote: false } };
+        return { TransferValidation: { capture: 1, destination: "/out", interpretation: "Directory", verify, destination_remote: false } };
       }
       return { TransferReleased: { capture: 1 } };
     }, async command => {
@@ -192,6 +193,12 @@ it("review6_ submits no Verify choice unless the user changed the checkbox", asy
     for (let i = 0; i < 12; i++) await Promise.resolve();
     expect(requests.state()?.verify).toBe(true);
     choose(requests);
+    if (laterUnavailable) {
+      verify = { Unavailable: { reason: "StagedReadbackUnsupported" } };
+      requests.edit("/archive");
+      requests.edit("/out");
+      for (let i = 0; i < 12; i++) await Promise.resolve();
+    }
     await requests.confirm();
     const confirm = commands[0] as Extract<Command, { ConfirmTransfer: unknown }>;
     return confirm.ConfirmTransfer.options?.verify;
@@ -199,6 +206,10 @@ it("review6_ submits no Verify choice unless the user changed the checkbox", asy
   expect(await run(() => {})).toBeUndefined();
   expect(await run(requests => requests.setVerify(false))).toBe(false);
   expect(await run(requests => { requests.setVerify(false); requests.setVerify(true); })).toBe(true);
+  // A destination that cannot verify: an untouched box copies unverified (it showed
+  // Verify unavailable), while a box the user ticked stays on and core refuses it.
+  expect(await run(() => {}, true)).toBe(false);
+  expect(await run(requests => { requests.setVerify(false); requests.setVerify(true); }, true)).toBe(true);
 });
 
 it("review6_ keeps the limit refusal and the confirmed rate after the job finishes", async () => {
@@ -256,5 +267,11 @@ it("review6_ keeps the limit refusal and the confirmed rate after the job finish
     setObservation(undefined);
     await Promise.resolve();
     expect(host.textContent).toContain("Job speed limit · No limit");
+
+    // Switching Details to another finished job drops the first job's request state.
+    setJob({ ...running, id: 10, verb: "delete", state: "Completed" });
+    await Promise.resolve();
+    expect(host.textContent).not.toContain("Job speed limit");
+    expect(host.textContent).not.toContain("This transfer has already ended.");
   } finally { dispose(); host.remove(); }
 });

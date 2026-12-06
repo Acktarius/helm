@@ -6,7 +6,7 @@ The transfer request dialog SHALL offer, without leaving the keyboard flow:
 - a Verify checkbox whose initial state is the `transfer.verify` setting;
 - a speed-limit field that is off by default.
 
-Parse errors SHALL be shown inline with the offending item and SHALL block confirmation, leaving the dialog open and editable. When the destination does not support verification, the Verify checkbox SHALL be unavailable with the typed reason. When the destination is remote, the dialog SHALL state that verification reads the copy back over the connection. Option changes SHALL perform no I/O beyond the destination validation the dialog already does. The options confirmed SHALL be exactly the ones submitted with the job. Abandoning the dialog SHALL discard them and create nothing.
+Parse errors SHALL be shown inline with the offending item and SHALL block confirmation, leaving the dialog open and editable. When the destination does not support verification, the Verify checkbox SHALL be unavailable with the typed reason. A Verify checkbox the user has not changed SHALL submit no choice, so the `transfer.verify` setting at confirmation applies, except where the checkbox is unavailable: there it SHALL submit Verify off, so the copy proceeds unverified as the dialog showed. A Verify choice the user made SHALL be submitted as made, so a Verify the user turned on is refused with `verify_unavailable` if the destination cannot verify. When the destination is remote, the dialog SHALL state that verification reads the copy back over the connection. Option changes SHALL perform no I/O beyond the destination validation the dialog already does. The options confirmed SHALL be exactly the ones submitted with the job. Abandoning the dialog SHALL discard them and create nothing.
 
 #### Scenario: Filter interpretation is visible before confirming
 - **WHEN** the user types `*.rs | target\` into the filter field
@@ -19,6 +19,14 @@ Parse errors SHALL be shown inline with the offending item and SHALL block confi
 #### Scenario: Confirmed options reach the job
 - **WHEN** the user enables Verify, sets a 10 MB/s limit and confirms
 - **THEN** exactly one job is submitted with `verify = true` and a speed limit of 10,485,760 bytes per second
+
+#### Scenario: An untouched Verify follows the saved setting
+- **WHEN** the dialog opens with `transfer.verify` off, the setting is changed to on before confirmation, and the user confirms without touching Verify
+- **THEN** the job is verified
+
+#### Scenario: An unavailable Verify copies unverified
+- **WHEN** `transfer.verify` is on, the destination cannot verify, and the user confirms without touching Verify
+- **THEN** exactly one unverified job is submitted
 
 #### Scenario: Options are keyboard-operable in both frontends
 - **WHEN** the desktop or TUI dialog is used with the keyboard alone
