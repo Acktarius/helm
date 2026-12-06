@@ -101,15 +101,40 @@ it("retains long-list scrolling, Tab, modified arrows and initial Enter", () => 
 
 it("UX-14: permanent delete is danger-styled; trash stays calm with Delete permanently set apart", () => {
   const permanent = mount("file.delete_permanent");
+  expect(permanent.dialog.classList.contains("confirm-delete--danger")).toBe(true);
+  expect(permanent.dialog.classList.contains("confirm-delete--trash")).toBe(false);
+  expect(permanent.dialog.getAttribute("data-delete-mode")).toBe("permanent");
   expect(permanent.button("accept").classList.contains("shell-overlay__btn--danger")).toBe(true);
+  expect(permanent.button("accept").classList.contains("confirm-delete__accept--danger")).toBe(true);
   expect(permanent.button("accept").classList.contains("shell-overlay__btn--primary")).toBe(false);
+  expect(permanent.button("accept").textContent).toContain("Delete permanently");
+  expect(permanent.button("accept").querySelector(".confirm-delete__keycap")?.textContent).toBe("Enter");
   expect(permanent.host.querySelector(".confirm-delete__warning--danger")).not.toBeNull();
+  expect(permanent.host.querySelector('[data-testid="confirm-delete-badge"]')?.textContent).toBe(
+    "Permanent · Skips Trash",
+  );
+  // Moving focus off the accept button hides the Enter keycap so it never lies.
+  key("ArrowLeft");
+  expect(document.activeElement).toBe(permanent.button("cancel"));
+  expect(permanent.button("accept").querySelector(".confirm-delete__keycap")).toBeNull();
+  key("ArrowRight");
+  expect(document.activeElement).toBe(permanent.button("accept"));
+  expect(permanent.button("accept").querySelector(".confirm-delete__keycap")?.textContent).toBe("Enter");
   dispose?.();
   document.body.innerHTML = "";
 
   const trash = mount("file.trash");
+  expect(trash.dialog.classList.contains("confirm-delete--trash")).toBe(true);
+  expect(trash.dialog.classList.contains("confirm-delete--danger")).toBe(false);
+  expect(trash.dialog.getAttribute("data-delete-mode")).toBe("trash");
   expect(trash.button("accept").classList.contains("shell-overlay__btn--primary")).toBe(true);
+  expect(trash.button("accept").classList.contains("confirm-delete__accept--danger")).toBe(false);
+  expect(trash.button("accept").textContent).toContain("Move to Trash");
+  expect(trash.button("accept").querySelector(".confirm-delete__keycap")?.textContent).toBe("Enter");
   expect(trash.host.querySelector(".confirm-delete__warning--danger")).toBeNull();
+  expect(trash.host.querySelector('[data-testid="confirm-delete-badge"]')?.textContent).toBe(
+    "Recoverable · Trash",
+  );
   const actions = [...trash.host.querySelectorAll(".shell-overlay__actions button")];
   expect(actions.map(b => b.getAttribute("data-testid"))).toEqual([
     "confirm-delete-permanent", "confirm-delete-cancel", "confirm-delete-accept",

@@ -104,6 +104,13 @@ mod tests {
                 args: serde_json::Value::Null,
             }
         );
+        assert_eq!(
+            resolve_one(&keymap, "Ctrl+S"),
+            Resolution::Command {
+                id: "ui.quick_filter_open".into(),
+                args: serde_json::Value::Null,
+            }
+        );
         assert_eq!(command_id(&resolve_one(&keymap, "Ctrl+P")), "palette.open");
         // UX-09: Ctrl+L edits the active pane's path inline.
         assert_eq!(
@@ -527,7 +534,7 @@ mod tests {
     /// To a Total Commander user these two keys mean *delete to the recycle
     /// bin* — recoverable, reflexive, pressed without looking. Binding them
     /// to an unrecoverable delete would meet the letter of §7.1 and invert
-    /// its meaning. Permanent delete stays at `Shift+Delete` only.
+    /// its meaning. Permanent delete stays at `Shift+Delete` and `Shift+F8` only.
     #[test]
     fn f8_and_delete_resolve_to_file_trash() {
         let keymap = default_keymap().expect("load");
@@ -540,10 +547,11 @@ mod tests {
         }
     }
 
-    /// The only delete that exists is the permanent one, and it is bound at
-    /// exactly one chord.
+    /// Permanent delete is bound only to the explicit shifted delete chords
+    /// (`Shift+Delete` and Total Commander's `Shift+F8`), never bare `F8` or
+    /// `Delete`.
     #[test]
-    fn permanent_delete_is_bound_only_at_shift_delete() {
+    fn permanent_delete_is_bound_only_at_shifted_delete_chords() {
         let keymap = default_keymap().expect("load");
         let mut chords: Vec<String> = keymap
             .bindings()
@@ -557,7 +565,10 @@ mod tests {
             })
             .collect();
         chords.sort();
-        assert_eq!(chords, vec!["Shift+Delete".to_string()]);
+        assert_eq!(
+            chords,
+            vec!["Shift+Delete".to_string(), "Shift+F8".to_string()]
+        );
     }
 
     #[test]

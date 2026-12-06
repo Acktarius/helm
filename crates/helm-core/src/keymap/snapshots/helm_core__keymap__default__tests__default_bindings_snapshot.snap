@@ -20,6 +20,7 @@ file.clipboard_paste -> Ctrl+V
 file.copy -> F5
 file.create -> Shift+F4
 file.delete_permanent -> Shift+Delete
+file.delete_permanent -> Shift+F8
 file.edit -> F4
 file.mkdir -> F7
 file.move -> F6
@@ -85,6 +86,7 @@ tree.panel_cycle -> Ctrl+Shift+F8
 ui.help_open -> F1
 ui.path_edit_open -> Ctrl+L
 ui.quick_filter_open -> Ctrl+F
+ui.quick_filter_open -> Ctrl+S
 ui.settings_open -> Ctrl+Comma
 view.open -> F3
 view.quick_search_open -> Ctrl+Shift+F

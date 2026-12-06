@@ -113,24 +113,41 @@ describe("the reason the prompt shows", () => {
 });
 
 describe("wording is keyed on the command id", () => {
-  it("file.trash never claims permanence", () => {
+  it("file.trash makes Enter -> Trash explicit and never claims permanence", () => {
     const wording = confirmDeleteWording("file.trash");
     expect(wording.title).toBe("Delete to Trash?");
+    expect(wording.badge).toBe("Recoverable · Trash");
+    expect(wording.acceptLabel).toBe("Move to Trash");
+    expect(wording.warning).toContain("Enter");
+    expect(wording.warning.toLowerCase()).toContain("trash");
+    expect(wording.hint).toContain("Enter");
+    expect(wording.hint.toLowerCase()).toContain("trash");
     expect(wording.warning.toLowerCase()).not.toContain("cannot be undone");
     expect(wording.warning.toLowerCase()).not.toContain("permanent");
+    expect(wording.danger).toBe(false);
   });
 
-  it("file.delete_permanent keeps the permanent-delete wording", () => {
+  it("file.delete_permanent makes Enter -> permanent delete unmistakable", () => {
     const wording = confirmDeleteWording("file.delete_permanent");
     expect(wording.title).toBe("Delete permanently?");
+    expect(wording.badge).toBe("Permanent · Skips Trash");
+    expect(wording.acceptLabel).toBe("Delete permanently");
+    expect(wording.warning).toContain("Enter");
     expect(wording.warning).toContain("cannot be undone");
+    expect(wording.warning.toLowerCase()).toContain("permanently");
+    expect(wording.hint).toContain("Enter");
+    expect(wording.hint.toLowerCase()).toContain("permanently");
+    expect(wording.danger).toBe(true);
   });
 
-  /** Discriminating: the two wordings must actually differ, not just exist. */
+  /** Discriminating: the two wordings must actually differ across every visual/copy slot. */
   it("the two commands' wordings differ", () => {
-    expect(confirmDeleteWording("file.trash")).not.toEqual(
-      confirmDeleteWording("file.delete_permanent"),
-    );
+    const trash = confirmDeleteWording("file.trash");
+    const permanent = confirmDeleteWording("file.delete_permanent");
+    expect(trash).not.toEqual(permanent);
+    expect(trash.acceptLabel).not.toBe(permanent.acceptLabel);
+    expect(trash.badge).not.toBe(permanent.badge);
+    expect(trash.hint).not.toBe(permanent.hint);
   });
 });
 

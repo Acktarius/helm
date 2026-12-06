@@ -2049,7 +2049,8 @@ expression: rendered
     },
     "binding_args_schema": null,
     "bindings": [
-      "Shift+Delete"
+      "Shift+Delete",
+      "Shift+F8"
     ]
   },
   {
@@ -14906,7 +14907,8 @@ expression: rendered
     },
     "binding_args_schema": null,
     "bindings": [
-      "Ctrl+F"
+      "Ctrl+F",
+      "Ctrl+S"
     ]
   },
   {

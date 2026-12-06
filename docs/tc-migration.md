@@ -34,7 +34,7 @@ helm-cli keymap list
 | Ctrl+F8 | Tree in place of the active panel, with Enter opening in the other panel | Same placement and Enter target. Helm applies it to the active tab and restores its file list when toggled back. |
 | Ctrl+Shift+F8 | Cycle separate tree panel layouts | Cycles **Off → One tree for both panes → A tree beside each pane → Off** and saves the layout. |
 | Alt+F10 | Open a modal tree dialog | Focuses the tree for the active pane. With the layout off, Helm shows a temporary tree unless the active tab already shows a tree. |
-| Shift+Del | Delete permanently | Permanent delete (confirm on desktop) |
+| Shift+Del / Shift+F8 | Delete permanently | Permanent delete (confirm on desktop and terminal) |
 | Enter | Open / enter | Open / enter dir or archive |
 | Backspace | Parent | Parent |
 | Ctrl+\\ | Root | Pane root |
@@ -295,7 +295,7 @@ rebind or the vanilla-TC preset where noted.
 
 | Chord | In TC | In Helm | Why |
 | ----- | ----- | ------- | --- |
-| **Ctrl+F** | FTP connect | Focus the active pane's live quick filter | Modern “find in view” expectation; type to filter, then Esc to clear and return to the rows. Connections live in the palette / connection manager / hotlist |
+| **Ctrl+F** | FTP connect | Focus the active pane's live quick filter | Modern “find in view” expectation; **Ctrl+S** and **Right Alt / Ctrl+Alt + typing** also open and incrementally narrow the pane like Total Commander's quick filter. Esc clears and returns to the rows. Connections live in the palette / connection manager / hotlist |
 | **Ctrl+L** | Calculate occupied space | **Edit path** inline in the active pane's breadcrumb bar | Browser/Explorer address-bar habit; Enter opens a typed `C:\…` path, Esc returns to the rows. Space already sizes the folder under the cursor. Kept by the vanilla-TC preset (no separate occupied-space command) |
 | **Ctrl+P** | Copy path to command line | **Commands** by default. With `vanilla-tc`, insert the active pane folder in the Command Dock. | The terminal **Commands** screen has a **Search:** field. **Copy Path to Clipboard** (`file.copy_path`) copies exact paths via the desktop palette or context menu. |
 | **Ctrl+Z** | Edit file comment | **Undo latest safe file job** | Helm does not implement TC's `descript.ion` comment editor. The familiar OS undo chord instead runs one workspace-global, pane-independent undo step; it refuses changed paths, collisions, active work, and unsupported recovery rather than guessing |

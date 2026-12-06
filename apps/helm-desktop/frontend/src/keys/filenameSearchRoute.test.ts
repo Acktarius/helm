@@ -26,3 +26,20 @@ it("edits an active prefix and reports refused commands", async () => {
   const result = await routeFilenameSearch({ action: "backspace" }, target, { executed, feed, current: () => true, execute: async () => { throw new Error("stale"); } });
   expect(feed).not.toHaveBeenCalled(); expect(result).toMatchObject({ kind: "failed", message: "stale" });
 });
+it("opens Quick Filter seeded with Right Alt / Ctrl+Alt text when unbound, letting explicit chords win", async () => {
+  const open = vi.fn(() => true);
+  const execute = vi.fn();
+  const bound = await routeFilenameSearch(null, null, {
+    executed, feed: async () => ({ kind: "executed", id: "file.copy" }), current: () => true, execute,
+    quickFilterSeed: { seed: "h", open },
+  });
+  expect(bound).toEqual({ kind: "executed", id: "file.copy" });
+  expect(open).not.toHaveBeenCalled();
+  const unbound = await routeFilenameSearch(null, null, {
+    executed, feed: async () => ({ kind: "unbound", sequence: ["Ctrl+Alt+H"] }), current: () => true, execute,
+    quickFilterSeed: { seed: "h", open },
+  });
+  expect(unbound).toEqual({ kind: "ignored" });
+  expect(open).toHaveBeenCalledTimes(1);
+  expect(execute).not.toHaveBeenCalled();
+});

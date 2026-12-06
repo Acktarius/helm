@@ -108,9 +108,13 @@ args = { pane = "left" }
 chord = "Ctrl+Equal"
 command = "nav.match_other_pane"
 
-# Deviation (§7.2): TC's Ctrl+F is FTP connect.
+# Deviation (§7.2): TC's Ctrl+F is FTP connect; Ctrl+S is TC's quick filter.
 [[binding]]
 chord = "Ctrl+F"
+command = "ui.quick_filter_open"
+
+[[binding]]
+chord = "Ctrl+S"
 command = "ui.quick_filter_open"
 
 [[binding]]
@@ -359,8 +363,8 @@ command = "select.all"
 #
 # `F8` and `Delete` bind to `file.trash` (recoverable). To a Total Commander
 # user they mean *delete to the recycle bin* — recoverable, reflexive, pressed
-# without looking. Permanent delete is `Shift+Delete` → `file.delete_permanent`
-# only; never F8 or Delete.
+# without looking. Permanent delete is `Shift+Delete` and `Shift+F8` →
+# `file.delete_permanent` only; never bare F8 or Delete.
 #
 # `Shift+Delete`, not `Shift+Del`: §7.1 writes the short form informally, and
 # the chord grammar names that key `Delete`. The short form is rejected as an
@@ -439,6 +443,10 @@ command = "file.trash"
 
 [[binding]]
 chord = "Shift+Delete"
+command = "file.delete_permanent"
+
+[[binding]]
+chord = "Shift+F8"
 command = "file.delete_permanent"
 
 # Native file clipboard actions; text controls retain their editing shortcuts.
