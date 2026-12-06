@@ -170,20 +170,48 @@ then confirm and apply them. Run `managed config validate --json` and
 `managed report --json` to verify the result. Pass `--config-dir PATH` to use
 an isolated configuration.
 
-Use `managed config add-location ID --path PATH --kind scratch --retain-days 12
---dry-run --json` to preview saving a location with a keep time for Scratch folders.
-The default mode watches existing folders. Saving updates configuration and moves no files.
-Only matching folder notes at this location use the new keep time. Set or reset
-`root.ID.retain_days` with `managed config set` or `managed config reset`, both
-with `--dry-run --json` for a preview. Reset restores the shared type default.
-Resetting `root.ID.kind` also clears its location-specific keep time. Cache folders
-have no age-based expiry. The setting `root.ID.quarantine_days` controls how long
-already set-aside folders stay in quarantine.
+Use `managed config add-location ID --path PATH --mode allocate --kinds all
+--auto-configure-tools --dry-run --json` to preview saving one unified managed
+location for all folder types (organized into `tmp/`, `scratch/`, `cache/`,
+`evidence/`, `worktree/` subfolders via `layout = by-kind`) and automatically
+wiring unset session slots, `sessions.auto_env`, and all bundled tool profiles.
+For a single-type watch location, pass `--mode observe --kind scratch
+--retain-days 12`. Saving updates configuration and moves no files. Only
+matching folder notes at this location use a location's keep time.
+
+New unified-root, auto-pruning, and session settings (all reachable via
+`managed config set` / `managed config reset` with `--dry-run --json`):
+
+- `root.ID.kinds` — `all` or a comma-separated list of folder types (e.g. `cache,scratch`).
+- `root.ID.layout` — `by-kind` (per-type subfolders inside one root) or `flat` (direct children; legacy default).
+- `kind.TYPE.auto_quarantine`, `kind.TYPE.auto_purge` — `true` or `false` (default `false`). **Ask explicitly before turning on unattended movement or deletion.**
+- `root.ID.auto_quarantine`, `root.ID.auto_purge` — `true`, `false`, or `unset` (inherits the folder type's rule). **Ask explicitly before enabling.**
+- `sessions.auto_env` — `true` or `false` (default `false`; turned on by `--auto-configure-tools`). Injects managed paths automatically into Helm-launched terminals (`F9`) and Command Dock runs.
+
+Set or reset `root.ID.retain_days` with `managed config set` or `managed config
+reset`, both with `--dry-run --json` for a preview. Reset restores the shared
+type default. Resetting `root.ID.kind` also clears its location-specific keep
+time. Cache folders have no age-based expiry. The setting
+`root.ID.quarantine_days` controls how long already set-aside folders stay in
+quarantine.
 
 Desktop and terminal Settings show affected folders before you save a keep-time
 change or reset. A location that inherits its type's keep time shows the file that
 supplies it. Use **Stop managing** to remove a location from the report. Its
 folders and files stay where they are.
+
+Use `helm-cli managed scan PATH --out PLAN.json --json` (read-only) to find
+existing build caches, test output, and optional scratch folders (`--include-scratch`)
+outside managed locations. Review the recommended actions (`move`,
+`move_and_link`, `watch_in_place`, `skip`), preview with
+`managed intake PLAN.json --dry-run --json`, and only run without `--dry-run`
+after the person approves. Relocated folders run through the operation queue
+and can be reversed with `helm-cli undo --queue QUEUE_PATH`.
+
+Use `helm-cli managed shell-hook print --shell pwsh|bash|zsh|fish --json` to
+inspect the optional external shell hook, `shell-hook install --dry-run --json`
+to preview edits to the person's shell profile, and `shell-hook remove --json`
+to undo it cleanly (restoring the original profile byte-for-byte).
 
 Run `helm-cli managed plan --json` without asking to preview cleanup. The
 command is read-only unless you pass `--out FILE` to save a copy. Nothing is
@@ -207,6 +235,11 @@ quarantine for you to review before a later purge.
 
 | The person says | Do |
 | --- | --- |
+| “Put all my build caches, scratch, and worktrees in one folder and set up my tools” | Preview with `managed config add-location main --path PATH --mode allocate --kinds all --auto-configure-tools --dry-run --json`, confirm, then drop `--dry-run`. |
+| “Automatically set managed paths in Helm terminals” | Preview `managed config set sessions.auto_env true --dry-run --json`, confirm, then apply. Undo with `false`. |
+| “Also set managed paths in my outside PowerShell / Bash / Zsh / Fish terminals” | Preview `managed shell-hook install --shell SHELL --dry-run --json`, confirm, then drop `--dry-run`. Undo with `managed shell-hook remove --shell SHELL`. |
+| “Find my existing build caches and move them into my managed folder” | Run `managed scan PATH --out PLAN.json --json`, show candidates and actions, confirm, then run `managed intake PLAN.json --queue QUEUE_PATH --json`. Undo with `helm-cli undo --queue QUEUE_PATH`. |
+| “Auto-quarantine old temporary folders” | Explain the risk first. Only on an explicit yes: `managed config set kind.tmp.auto_quarantine true --dry-run --json`, then apply. Undo with `false`. |
 | “Watch this location” | `managed config add-root ID --path PATH --mode observe` |
 | “Create scratch folders here” | Add the location with `--mode allocate`, or use `managed config set root.ID.mode allocate` |
 | “Leave the location available on my other machines” | `managed config set paths.ID unset` |

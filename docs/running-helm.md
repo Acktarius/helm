@@ -923,25 +923,43 @@ covered by Playwright against the real webview.
 
 ### Managed folders
 
-Helm starts with no managed locations. In the desktop app or `helm-tui`, press
-`Ctrl+P`, run **Open Settings**, and go to **Managed Folders**. Choose **Add a
-managed location**, enter the full path of an existing folder, and choose what it
-holds. **Keep for** applies to matching folder notes in that location. Review
-the folders and keep dates in **Preview**, then save. Setup watches the location
-and leaves its contents in place.
+Helm starts with no managed locations. In the desktop app or `helm-tui`, open
+**Tools → Managed Folders** (or press `Ctrl+P`, run **Open Settings**, and go
+to **Managed Folders**). Choose **Add a managed location**, enter the full path
+of an existing folder, and pick what it holds. The desktop wizard defaults to
+**All types (unified root)** (`mode = allocate`, `kinds = ["all"]`,
+`layout = by-kind`) with **Auto-configure tools** enabled and an optional
+**Pin to Favorites** switch. You can also narrow to selected types or one
+watched type. **Keep for** applies to matching folder notes in that location.
+Review the folders and keep dates in **Preview**, then save. After saving a
+location, Settings offers a one-click **Scan & Move existing folders** button.
 
-Search Settings for `keep` to find the location’s retention. Preview any change
-to that keep time before saving it. Settings displays the file supplying the
-value and offers **Reset to default** for a location’s override. Use **Stop
-managing** to remove a location from the report while leaving its folders and
-files in place. The **Managed Folder Tools** palette command opens the tool
-switches directly.
+Active managed locations and their **Quarantine** folders appear under the
+**Managed** group in the Locations menu (`Alt+F1` / `Alt+F2` on desktop,
+Locations picker in `helm-tui`, `Query::Locations` with `LocationKind::Managed`
+in core) without scanning managed trees on menu open. Opening a missing
+Quarantine folder creates `.helm-quarantine` only when the parent managed root
+is a real directory, refusing links and non-folders.
 
-Run **Managed Folders** from `Ctrl+P` to view Reclaimable, Active, Blocked,
-Worktrees, and Caches. Select a folder and press `Enter` to open it in the active
-pane. Use **Keep folder** to pin it and **Release folder** to remove your pin.
-In `helm-tui`, use the left and right arrows to change groups and `k` to keep or
-release the selected folder.
+Search Settings for `keep`, `auto`, or `hook` to find retention, per-kind
+auto-prune switches (`kind.<id>.auto_quarantine`, `kind.<id>.auto_purge`, and
+per-root overrides), automatic Helm terminal environment (`sessions.auto_env`),
+and the **External shell hook** card. Preview any keep-time change before
+saving it. Settings displays the file supplying the value and offers **Reset to
+default** for a location’s override. Use **Stop managing** to remove a location
+from the report while leaving its folders and files in place. The **Managed
+Folder Tools** palette command opens the tool switches directly.
+
+Run **Managed Folders** from the **Tools** menu or `Ctrl+P` to view
+Reclaimable, Active, Blocked, Worktrees, Caches, or the **Scan & Move** tab.
+The Tools menu entry shows a cached `{N} to review` badge when reclaimable
+folders are known, without blocking menu open on a disk scan. Select a folder
+and press `Enter` to open it in the active pane. Use **Keep folder** to pin it
+and **Release folder** to remove your pin. In `helm-tui`, use the left and
+right arrows to change groups, `k` to keep or release the selected folder, and
+`s` to scan the active pane folder for existing caches and reports (`Space` /
+`Enter` cycles `Move`, `Move + link`, `Watch`, `Skip`; `y` runs the reviewed
+intake).
 
 Before setting folders aside, navigate out of a folder you opened so the file
 pane no longer holds it open. Choose **Review Plan**, check the totals and
@@ -952,20 +970,25 @@ to review, `y` to confirm, and `r` to reach the list of set-aside folders. Press
 `Enter` on a receipt to restore it. Press `o` for Jobs history and `u` for the
 latest available Undo.
 
-From the CLI, add an existing absolute folder path, create a scratch folder, and
-inspect the report. Replace `C:\Dev\run` with your own folder on this machine.
+From the CLI, add one unified allocate location with auto-configured tools,
+create a scratch folder, and inspect the report. Replace `S:\managed` with your
+own folder on this machine.
 
 ```powershell
-helm-cli managed config add-root scratch --path 'C:\Dev\run' --mode allocate --dry-run --json
-helm-cli managed config add-root scratch --path 'C:\Dev\run' --mode allocate
+helm-cli managed config add-location main --path 'S:\managed' --mode allocate --kinds all --auto-configure-tools --dry-run --json
+helm-cli managed config add-location main --path 'S:\managed' --mode allocate --kinds all --auto-configure-tools
 helm-cli managed new scratch --why 'Parser repro'
-helm-cli managed report --root scratch --json
+helm-cli managed report --root main --json
 ```
 
-Use `observe` to report on an existing location, or `allocate` to allow
-`managed new`. Pass `--root ID` to `new` when more than one location can create
-folders. The report lists direct child folders. A pending size means the bounded
-scan could not finish. An unclassified folder has no lease or keep date.
+Unified roots organize allocations into per-kind subfolders (`tmp/`, `scratch/`,
+`cache/`, `evidence/`, `worktree/`) inside the root (`layout = by-kind`), while
+single-kind legacy roots remain flat (`layout = flat`). Use `observe` to report
+on an existing location, or `allocate` to allow `managed new`. Pass `--root ID`
+to `new` when more than one location can create folders. The report lists
+direct child folders (or direct children inside each kind subfolder for
+`by-kind` roots). A pending size means the bounded scan could not finish. An
+unclassified folder has no lease or keep date.
 
 Use `managed adopt PATH --kind scratch` to write a folder note deliberately.
 If an existing note is invalid or unreadable, use `managed adopt PATH --kind scratch
@@ -1048,15 +1071,58 @@ can write a [.helm-lease.json file](schemas/helm-lease-v1.schema.json) directly.
 When it has no path, Helm reports the note as unbound. When a recorded path
 points elsewhere, Helm reports a path mismatch.
 
-#### Start a tool session
+#### Scan and move existing folders
 
-Choose an allocate location for temporary folders and an existing managed
-location for tool caches. The example uses the previously enrolled `scratch`
-location for both. You can point `sessions.caches` at a separate location.
+Use `managed scan` to find existing build caches, test output, and optional
+scratch folders under one or more local directories. Scanning is bounded,
+skips managed roots, `.git`, links, and `never_touch` names, and never moves
+files.
 
 ```powershell
-helm-cli managed config set sessions.root scratch
-helm-cli managed config set sessions.caches scratch
+helm-cli managed scan 'S:\Projects' --out .\intake-plan.json --json
+helm-cli managed intake .\intake-plan.json --dry-run --json
+helm-cli managed intake .\intake-plan.json --queue .\queue --json
+# Undo the latest intake move:
+helm-cli undo --queue .\queue
+```
+
+Pass `--include-scratch` to also look for standalone scratch or temp folders.
+For each candidate, Helm recommends `move`, `move_and_link` (an NTFS directory
+junction on Windows without admin rights, or a symlink on Unix, keeping the
+original project path working), or `watch_in_place` (when the folder is on a
+different volume from your managed location). Cross-volume moves are not forced
+silently because they cannot be undone atomically. You can edit the saved JSON
+plan before running `managed intake`; intake checks the plan digest, executes
+confirmed relocations through `helm-ops` with a `.helm-lease.json` note, and
+records them on the global Undo journal.
+
+#### Start a tool session and shell hooks
+
+When you add a unified root with `--auto-configure-tools` (or enable
+**Auto-configure tools** in the wizard), Helm maps any unset `sessions.root`,
+`sessions.caches`, and `sessions.scratch` to that root, turns on
+`sessions.auto_env`, and enables all bundled tool profiles (`cargo`, `sccache`,
+`go`, `gradle`, `npm`, `pnpm`, `pip`, `uv`, `playwright`, plus advisory
+detection for `jest` and `vitest`). With `sessions.auto_env = true`, terminals
+launched from Helm (`F9`) and Command Dock child processes automatically receive
+the managed environment; Command Dock closes its session note on exit.
+
+To also apply the managed environment in external shells (PowerShell, Bash,
+Zsh, or Fish), preview and install the reversible shell hook:
+
+```powershell
+helm-cli managed shell-hook print --shell pwsh --json
+helm-cli managed shell-hook install --shell pwsh --dry-run --json
+helm-cli managed shell-hook install --shell pwsh --json
+# Remove it later and restore the original profile file byte-for-byte:
+helm-cli managed shell-hook remove --shell pwsh --json
+```
+
+You can also wire sessions manually or per-profile:
+
+```powershell
+helm-cli managed config set sessions.root main
+helm-cli managed config set sessions.caches main
 helm-cli managed profiles list --repo . --json
 helm-cli managed profiles enable cargo --dry-run --json
 helm-cli managed profiles enable cargo

@@ -1,9 +1,60 @@
 # Managed sessions in shells and agents
 
-Set `sessions.root` to an allocate location before starting a session.
-Use `helm-cli managed profiles list --repo .` to check which tools are detected,
+## Automatic setup (recommended)
+
+The fastest way to wire tools is to create one **unified managed location** with
+**Auto-configure tools** turned on — either in **Settings → Managed Folders →
+Add a managed location** (the default) or from the CLI:
+
+```powershell
+helm-cli managed config add-location main --path 'S:\managed' --mode allocate --kinds all --auto-configure-tools
+```
+
+This fills any unset `sessions.root`, `sessions.caches`, and `sessions.scratch`
+slots with `main`, enables `sessions.auto_env`, and enables all bundled tool
+profiles (`cargo`, `sccache`, `go`, `gradle`, `npm`, `pnpm`, `pip`, `uv`,
+`playwright`, plus advisory detection for `jest` and `vitest` — Jest and Vitest
+do not have a single global cache environment variable, so Helm reports their
+project folders in **Scan & Move** instead).
+
+With `sessions.auto_env = true`:
+
+- Terminals opened from Helm (`F9`) receive the managed environment
+  automatically without editing your shell profile.
+- Commands run from Helm's **Command Dock** receive the managed environment and
+  record their session close when the command exits.
+
+## External shell hook (optional, reversible)
+
+If you also want terminals opened **outside** Helm to pick up your managed
+paths automatically, preview and install Helm's marker-block hook. You can use
+**Settings → Managed Folders → External shell hook** in desktop or run
+`helm-cli managed shell-hook`:
+
+```powershell
+# Preview the exact snippet and target profile without writing:
+helm-cli managed shell-hook print --shell pwsh --json
+helm-cli managed shell-hook install --shell pwsh --dry-run --json
+
+# Install (idempotent — updates only the block between Helm's markers):
+helm-cli managed shell-hook install --shell pwsh --json
+
+# Remove later (restores the original profile file byte-for-byte):
+helm-cli managed shell-hook remove --shell pwsh --json
+```
+
+Supported `--shell` values are `pwsh`, `bash`, `zsh`, and `fish`. Pass
+`--profile PATH` to target a specific profile file. Helm refuses to edit
+symlinks or non-files and never touches lines outside its
+`# >>> helm managed-folders >>>` / `# <<< helm managed-folders <<<` markers.
+
+## Manual shell setup
+
+If you prefer not to install a profile hook, set `sessions.root` to an allocate
+location before starting a session. Use
+`helm-cli managed profiles list --repo .` to check which tools are detected,
 then enable the profiles you want. Supply `sessions.caches` or `sessions.scratch`
-if an enabled profile needs it. See [running Helm](running-helm.md#start-a-tool-session).
+if an enabled profile needs it. See [running Helm](running-helm.md#start-a-tool-session-and-shell-hooks).
 
 ## Shells
 

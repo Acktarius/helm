@@ -2510,11 +2510,41 @@ ignored entries, or run `helm-cli settings set vcs.git_dim_ignored true`.
 
 ## Managed folders
 
-Use `helm-cli managed` to track temporary folders, scratch work, worktrees,
-evidence and caches. Choose a folder you want Helm to watch and enroll it with
-`managed config add-root ID --path PATH --mode observe`. Choose `allocate` if
-you also want Helm to create folders there. Use `--dry-run --json` to preview a
-change. Helm starts with no enrolled locations.
+Use **Managed Folders** to keep temporary folders, scratch work, build caches,
+test output, and worktrees in one organized place. Helm starts with no managed
+locations. Open **Settings → Managed Folders** (or click **Tools → Managed
+Folders** in the toolbar) and choose **Add a managed location**.
+
+By default, the setup wizard creates one **unified location** for **All types**
+with per-type subfolders (`tmp/`, `scratch/`, `cache/`, `evidence/`,
+`worktree/`) and **Auto-configure tools** turned on. That wires Helm's bundled
+tool profiles (`cargo`, `sccache`, `go`, `gradle`, `npm`, `pnpm`, `pip`, `uv`,
+`playwright`, plus advisory detection for `jest` and `vitest`) and enables
+automatic environment setup for terminals opened from Helm (`F9`) and the
+Command Dock. You can also choose **Pin to Favorites** in the wizard, or open
+any active managed location and its **Quarantine** folder directly from the
+**Managed** group in the Locations menu (`Alt+F1` / `Alt+F2`).
+
+For shells opened outside Helm (PowerShell, Bash, Zsh, or Fish), you can
+optionally preview, install, or remove a reversible shell hook in **Settings →
+Managed Folders → External shell hook** or with `helm-cli managed shell-hook`.
+Helm only edits between its own marker lines, and removing the hook restores
+the original profile file byte for byte.
+
+To bring existing build caches, test reports, or scratch folders under
+management without hunting for them by hand, open **Managed Folders → Scan &
+Move** (or run `helm-cli managed scan` and `helm-cli managed intake`). Helm
+scans the folders you choose (skipping `.git`, links, already-managed folders,
+and `never_touch` names), shows measured sizes and a recommended action for
+each folder (**Move**, **Move + link**, **Watch in place**, or **Skip**), and
+only moves what you confirm. Every relocation runs through Helm's operation
+queue so **Undo** (`Ctrl+Z` or `helm-cli undo --queue`) can put moved folders
+and links back.
+
+From the CLI, you can also enroll a single-purpose watch location with
+`managed config add-root ID --path PATH --mode observe`, or use `allocate` if
+you want Helm to create folders there. Use `--dry-run --json` to preview any
+change.
 
 `managed new scratch --why "Parser repro"` creates a folder with a note that
 records why it exists and how long to keep it. `managed report` shows each
@@ -2524,16 +2554,21 @@ them with `managed adopt PATH --kind scratch`. Use `managed pin PATH` to keep a
 folder forever, and `managed unpin PATH` to release the user pin. The report
 does not move or delete files. See [running Helm](running-helm.md#managed-folders).
 
-Use `helm-cli managed plan` to preview cleanup. Helm shows which folders
-could be set aside, why it would keep others, and which it can only report on.
-The preview leaves all managed folders untouched. Save it with `--out FILE`
-outside the managed locations. The plan expires after an hour.
+The **Tools** menu includes a direct **Managed Folders** entry and shows a
+cached badge when folders are ready to review, without scanning disk when the
+menu opens. Use `helm-cli managed plan` to preview cleanup. Helm shows which
+folders could be set aside, why it would keep others, and which it can only
+report on. The preview leaves all managed folders untouched. Save it with
+`--out FILE` outside the managed locations. The plan expires after an hour.
 
 | What you want to do | Command and result |
 | --- | --- |
+| Scan existing project folders for caches and reports | `helm-cli managed scan PATH --out PLAN.json --json` lists candidates with sizes and recommended actions without changing disk. |
+| Move or watch reviewed scan candidates | `helm-cli managed intake PLAN.json --json` relocates confirmed folders (with a junction/symlink for `move_and_link`) through the operation queue so Undo can reverse them. |
+| Install or remove an external shell hook | `helm-cli managed shell-hook install --shell pwsh --dry-run --json` previews the marker block; drop `--dry-run` to install, or use `remove` to restore the original profile file. |
 | Set aside folders in a reviewed plan | `helm-cli managed apply FILE --json` rechecks each folder, explains skips, and moves eligible folders into the same location's quarantine. The report includes the receipt and queue paths. |
 | Get a specific folder back | `helm-cli managed restore RECEIPT_PATH` returns the folder to its original path. If that path is occupied, the folder stays in quarantine. |
-| Undo the latest eligible completed queue operation | `helm-cli undo --queue QUEUE_PATH` uses the queue path from the apply report. |
+| Undo the latest eligible completed queue operation | `helm-cli undo --queue QUEUE_PATH` uses the queue path from the apply or intake report. |
 | Preview what can be purged | `helm-cli managed purge --root ID --json` lists eligible folders. Set their keep period with `helm-cli managed config set root.ID.quarantine_days DAYS`. The default `unset` disables purge. `0` allows immediate eligibility. |
 | Clear eligible folders | Add `--yes` to the purge command for permanent deletion, or `--trash` to send them to the system trash. |
 | Reconcile an interrupted apply | `helm-cli managed recover --json` reports where each recovered folder ended up. `managed report --json` lets you inspect pending entries first. |
@@ -2545,9 +2580,10 @@ See the [managed-folder walkthrough](running-helm.md#managed-folders).
 
 Use a [managed tool session](running-helm.md#start-a-tool-session) to give
 each shell or agent its own temporary folder. Enable profiles for tools
-whose cache paths you want Helm to supply. For Cargo, each worktree gets
-its own build folder. When the session ends, use `managed close` to record
-the end time in its folder note.
+whose cache paths you want Helm to supply, or turn on **Auto-configure tools**
+when adding a unified location. For Cargo, each worktree gets its own build
+folder. When a manual session ends, use `managed close` to record the end time
+in its folder note.
 
 ## Honest limits (MVP)
 
