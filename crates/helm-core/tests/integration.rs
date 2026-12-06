@@ -208,6 +208,8 @@ mod share_browse_generations;
 mod smb_mount_assistance;
 mod smb_mount_assistance_command_contract;
 mod transfer_commands;
+mod transfer_filter_text;
+mod transfer_settings;
 mod transfer_validation;
 mod typed_network_routes;
 mod unavailable_recovery;

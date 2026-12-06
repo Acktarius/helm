@@ -61,7 +61,10 @@ describe("base.css holds no colour literals", () => {
   it("references colours only through var(--role-token), never a raw value", () => {
     const css = readFileSync(BASE_CSS_PATH, "utf8");
 
-    const matches = css.match(COLOR_LITERAL) ?? [];
+    // Attribute selectors name semantic slots. Only declaration values set
+    // colours, so a selector such as [data-file-color="red"] is not a literal.
+    const declarations = css.replace(/\/\*[\s\S]*?\*\//g, "").match(/[^{}]+(?=\})/g) ?? [];
+    const matches = declarations.flatMap(block => block.match(COLOR_LITERAL) ?? []);
 
     expect(matches).toEqual([]);
   });

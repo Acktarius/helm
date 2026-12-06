@@ -144,6 +144,7 @@ pub fn build_registry() -> Result<Registry<Workspace>> {
         registry.register_meta(meta)?;
     }
     attach_handlers(&mut registry)?;
+    super::managed::attach_handlers(&mut registry)?;
     Ok(registry)
 }
 
@@ -1423,6 +1424,10 @@ fn attach_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     registry.attach_handler::<NoArgs, _>(CommandId::new("ui.theme_cycle"), |ws, NoArgs| {
         ws.cycle_theme()
     })?;
+    registry
+        .attach_handler::<NoArgs, _>(CommandId::new("transfer.verify_toggle"), |ws, NoArgs| {
+            ws.toggle_transfer_verify()
+        })?;
     // UI entry-point: frontend focuses the active pane's quick-filter editor after Ok.
     registry.attach_handler::<NoArgs, _>(
         CommandId::new("ui.quick_filter_open"),
@@ -2083,7 +2088,12 @@ impl Workspace {
                 | helm_ops::JobRequest::Trash { targets: sources }
                 if !sources.is_empty()
         );
-        let spec = helm_ops::JobSpec::new(request, conflict);
+        let options = if request.transfer_destination().is_some() {
+            self.resolve_transfer_options(&helm_api::TransferOptions::default())
+        } else {
+            helm_ops::TransferOptions::default()
+        };
+        let spec = helm_ops::JobSpec::new(request, conflict).with_transfer_options(options);
         let id = if deferred {
             engine.submit_deferred(spec)
         } else {
@@ -2514,6 +2524,60 @@ impl Workspace {
             None,
             None,
             Box::default(),
+        )
+        .map(|_| ())
+    }
+
+    /// `transfer.verify_toggle`: flip the saved "Verify copies" default
+    /// (`transfer.verify`) through [`Self::update_settings`] — the palette's
+    /// route to that toggle (`docs/settings-ux.md` rule 9). Transfers already
+    /// built keep the choice they were submitted with.
+    pub(crate) fn toggle_transfer_verify(&self) -> Result<()> {
+        let current = crate::dispatch::settings_store(self)?
+            .load()
+            .map_err(CoreError::from)?
+            .transfer
+            .verify;
+        self.update_settings(
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Box::new(helm_api::SettingsUpdateExtras {
+                transfer: Some(helm_api::TransferSettingsUpdate {
+                    verify: Some(!current),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
         )
         .map(|_| ())
     }

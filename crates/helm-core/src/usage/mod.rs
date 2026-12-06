@@ -49,6 +49,7 @@ mod rescan_tests {
 
     fn dir_meta() -> Metadata {
         Metadata {
+            attributes: Default::default(),
             object_identity: None,
             file_type: FileType::Dir,
             is_hidden: false,
@@ -59,6 +60,7 @@ mod rescan_tests {
 
     fn file_meta(size: u64) -> Metadata {
         Metadata {
+            attributes: Default::default(),
             object_identity: None,
             file_type: FileType::File,
             is_hidden: false,

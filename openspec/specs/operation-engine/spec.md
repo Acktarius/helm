@@ -223,12 +223,15 @@ policy MUST fail closed on unexpected collisions (no silent overwrite).
 ### Requirement: Copy items negotiate the provider fast path
 For each copy item the engine SHALL consult the resolved provider's capabilities
 and use the fast-copy operation when source and destination resolve to the same
-provider advertising it, otherwise the generic streaming loop. A fast-path
-failure (unsupported, cross-device, runtime error) SHALL fall back to the generic
-loop for that item exactly once, silently — recorded at debug detail, never as an
-item error or a job failure. Pause and cancel SHALL be honoured within the same
-bounded delay on the fast path (control checked at least once per segment), and
-per-job progress SHALL keep reporting on the fast path with segment granularity.
+provider advertising it, otherwise the generic streaming loop. Two exceptions
+SHALL always use the generic streaming loop: an item of a job submitted with
+verification, and an item that starts while a per-job or global speed limit
+applies to it. A fast-path failure (unsupported, cross-device, runtime error)
+SHALL fall back to the generic loop for that item exactly once, silently —
+recorded at debug detail, never as an item error or a job failure. Pause and
+cancel SHALL be honoured within the same bounded delay on the fast path
+(control checked at least once per segment), and per-job progress SHALL keep
+reporting on the fast path with segment granularity.
 
 #### Scenario: Same-provider large file takes the fast path
 - **WHEN** a copy job runs between two paths on one local provider advertising fast copy
@@ -245,6 +248,10 @@ per-job progress SHALL keep reporting on the fast path with segment granularity.
 #### Scenario: Fault-injected providers keep generic coverage
 - **WHEN** an operation runs against a test provider without fast copy (FakeVfs)
 - **THEN** the generic loop executes with fault schedules honored exactly as before this change
+
+#### Scenario: Verified and limited items stream
+- **WHEN** a copy between two paths on one local provider advertising fast copy is submitted with verification, or starts under a speed limit
+- **THEN** its items use the generic streaming loop and report that mechanism
 
 ### Requirement: Fast-path copy ceremony must not break the large-file gate
 When a copy item successfully uses provider fast copy, the operation engine SHALL NOT
@@ -373,11 +380,15 @@ The engine SHALL provide independently paged unfinished and terminal views, fixe
 - **THEN** the job's recorded failures stay inspectable, and the job no longer contributes to the unreviewed issue count
 
 ### Requirement: Terminal history can be dismissed or cleared without touching active work or Undo
-The engine SHALL support dismissing a single terminal job and clearing all terminal jobs from Operations History. Both operations SHALL persist their dismissal durably before removing the jobs from memory, SHALL refuse or skip any active, paused, queued, or parked job, and SHALL preserve the global Undo slot and pending overwrite backups.
+The engine SHALL support dismissing a single finalized job and clearing all finalized jobs from Operations History. Both operations SHALL persist their dismissal durably before removing the jobs from memory, SHALL refuse or skip any job still active or finalizing its Undo receipt, and SHALL preserve the global Undo slot and pending overwrite backups.
 
 #### Scenario: Clearing history preserves active work and Undo
 - **WHEN** the user clears Operations History while a job is paused or parked and the global Undo slot is ready
 - **THEN** finished jobs are removed from history and stay absent across reopen, while active/parked work and the Undo slot remain intact
+
+#### Scenario: History cleanup arrives during Undo finalization
+- **WHEN** a job has a terminal outcome and the engine is still finalizing its Undo receipt
+- **THEN** History cleanup leaves the job eligible to finish finalization and the resulting Undo remains usable after the settled job is dismissed
 
 ### Requirement: Provider recovery observation preserves operation safety
 Operations SHALL expose bounded references to a provider-owned recovery attempt when their execution is actually waiting on it. Observations SHALL retain confirmed bytes, totals only when known, and typed current outcome; they SHALL NOT change existing journals, destination validation, cleanup, Undo or byte-exact SFTP resume guarantees. A terminated operation MUST NOT be labelled Waiting or automatically restarted because its location reconnects. Metrics SHALL use authoritative progress samples and disclose unavailable speed or estimates rather than inventing values.
@@ -495,3 +506,14 @@ The operation engine SHALL execute `JobRequest::ChangeAttributes`, `JobRequest::
 #### Scenario: SplitFile completion is undoable on a proof-capable local provider
 - **WHEN** `SplitFile` creates three part files on a local NTFS/Linux directory and `file.undo` runs
 - **THEN** the created part files are removed while the original source file remains untouched
+
+### Requirement: Copy and move requests carry transfer options
+`JobRequest::Copy`, `Move`, `CopyTo` and `MoveTo` SHALL carry `TransferOptions { filter, verify, speed_limit }`. Their defaults (no filter, no verification, no per-job limit) SHALL reproduce the behaviour before this change exactly. The options SHALL be fixed at acceptance, except for the per-job speed limit, which the speed-limit command may change. The options SHALL be visible in job queries as bounded data: pattern lists within their caps, the verify flag, and the limit in bytes per second.
+
+#### Scenario: Default options change nothing
+- **WHEN** the existing copy, move, conflict and recovery suites run with default transfer options
+- **THEN** their plans, outcomes, progress emissions and undo receipts are identical to before this change
+
+#### Scenario: Options are queryable
+- **WHEN** a filtered, verified, limited copy is queried while running
+- **THEN** the job query returns its filter lists, `verify = true` and its current limit

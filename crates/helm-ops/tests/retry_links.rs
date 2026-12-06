@@ -48,7 +48,7 @@ fn compaction_retains_retry_links_and_format_declaration() {
     let engine = open_engine(&path);
     let original = submit(&engine, "/original.txt", None);
     let unlinked = records(&path);
-    assert!(unlinked.iter().all(|record| record["Version"] != 11));
+    assert!(unlinked.iter().all(|record| record["Version"] != 12));
     assert!(unlinked
         .iter()
         .all(|record| record["Submitted"].get("retry_of").is_none()));
@@ -61,17 +61,17 @@ fn compaction_retains_retry_links_and_format_declaration() {
         .position(|record| record["Submitted"]["job"] == retry.get())
         .expect("retry submission");
     assert_eq!(linked[submission]["Submitted"]["retry_of"], original.get());
-    assert_eq!(linked[submission - 1]["Version"], 11);
+    assert_eq!(linked[submission - 1]["Version"], 12);
 
     let undeclared_path = dir.path().join("undeclared.jsonl");
     let undeclared: String = linked
         .iter()
-        .filter(|record| record["Version"] != 11)
+        .filter(|record| record["Version"] != 12)
         .map(|record| format!("{record}\n"))
         .collect();
     std::fs::write(&undeclared_path, undeclared).expect("write undeclared fixture");
-    let error = Journal::open(&undeclared_path).expect_err("retry link needs format 11");
-    assert!(error.to_string().contains("format 11"), "{error}");
+    let error = Journal::open(&undeclared_path).expect_err("retry link needs format 12");
+    assert!(error.to_string().contains("format 12"), "{error}");
 
     let mut journal = Journal::open(&path).expect("open linked journal");
     assert!(journal.compact().expect("compact journal"));
@@ -83,7 +83,7 @@ fn compaction_retains_retry_links_and_format_declaration() {
         .find(|record| record["Retired"]["job"] == retry.get())
         .expect("retired retry");
     assert_eq!(retired_retry["Retired"]["retry_of"], original.get());
-    assert_eq!(compacted[0]["Version"], 11);
+    assert_eq!(compacted[0]["Version"], 12);
 
     let reopened = open_engine(&path);
     assert_eq!(reopened.job(retry).expect("retry").retry_of, Some(original));

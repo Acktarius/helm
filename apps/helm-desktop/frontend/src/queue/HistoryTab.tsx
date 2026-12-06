@@ -47,6 +47,7 @@ import {
 } from "./historyFilter";
 import { groupHistory, type HistoryListItem } from "./historyGroups";
 import { historyRowPresentation } from "./historyRow";
+import { transferFacts } from "./transferFacts";
 
 /** How long typing in the path field pauses before core is asked. */
 const PATH_FILTER_DELAY_MS = 150;
@@ -387,6 +388,11 @@ function HistoryRow(props: {
           )}
         </Show>
       </span>
+      <Show when={transferFacts(props.job).length > 0}>
+        <ul class="history-row__transfer-facts" aria-label="Transfer outcomes">
+          <For each={transferFacts(props.job)}>{(fact) => <li>{fact}</li>}</For>
+        </ul>
+      </Show>
       <Show when={peek() && props.errors && props.errors.errors.length > 0 ? props.errors : undefined}>
         {(errors) => {
           const shown = () => errors().errors.slice(0, PEEK_ITEMS);

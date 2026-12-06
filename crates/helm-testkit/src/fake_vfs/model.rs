@@ -27,10 +27,10 @@ use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use helm_vfs::{
-    DeleteMode, DirEntry, FileType, GuardedBackupRestoreOutcome, GuardedDeleteOutcome,
-    GuardedRelocationOutcome, Metadata, MutationProof, ReadHandle, RenameOptions,
-    Result as VfsResult, SetAttributesRequest, StagingTag, TargetKind, UndoBackupTag, VPath,
-    VfsError, VfsName,
+    DeleteMode, DirEntry, EntryAttributes, FileType, GuardedBackupRestoreOutcome,
+    GuardedDeleteOutcome, GuardedRelocationOutcome, Metadata, MutationProof, ReadHandle,
+    RenameOptions, Result as VfsResult, SetAttributesRequest, StagingTag, TargetKind,
+    UndoBackupTag, VPath, VfsError, VfsName,
 };
 
 use super::handles::FakeReadSource;
@@ -119,9 +119,9 @@ pub struct NodeAttributes {
 pub(crate) struct Node {
     pub(crate) kind: NodeKind,
     pub(crate) is_hidden: bool,
+    pub(crate) entry_attributes: EntryAttributes,
     pub(crate) mtime: Option<i64>,
     pub(crate) atime: Option<i64>,
-    pub(crate) read_only: bool,
     pub(crate) archive: bool,
     pub(crate) posix_mode: Option<u32>,
     revision: u64,
@@ -133,9 +133,9 @@ impl Node {
         Self {
             kind: NodeKind::Dir,
             is_hidden,
+            entry_attributes: EntryAttributes::default(),
             mtime: None,
             atime: None,
-            read_only: false,
             archive: false,
             posix_mode: None,
             revision: 0,
@@ -147,9 +147,9 @@ impl Node {
         Self {
             kind: NodeKind::File(body),
             is_hidden,
+            entry_attributes: EntryAttributes::default(),
             mtime: None,
             atime: None,
-            read_only: false,
             archive: false,
             posix_mode: None,
             revision: 0,
@@ -161,9 +161,9 @@ impl Node {
         Self {
             kind: NodeKind::Symlink(target),
             is_hidden,
+            entry_attributes: EntryAttributes::default(),
             mtime: None,
             atime: None,
-            read_only: false,
             archive: false,
             posix_mode: None,
             revision: 0,
@@ -175,7 +175,7 @@ impl Node {
         NodeAttributes {
             mtime: self.mtime,
             atime: self.atime,
-            read_only: self.read_only,
+            read_only: self.entry_attributes.readonly.unwrap_or(false),
             hidden: self.is_hidden,
             archive: self.archive,
             posix_mode: self.posix_mode,
@@ -213,6 +213,7 @@ impl Node {
 
     fn metadata_with_type(&self, file_type: FileType) -> Metadata {
         Metadata {
+            attributes: self.entry_attributes,
             object_identity: Some(helm_vfs::ObjectIdentity([self.identity, 0, 0, 0])),
             file_type,
             is_hidden: self.is_hidden,
@@ -239,6 +240,7 @@ pub(crate) struct Tree {
     /// until green and then ignored.
     staged: BTreeMap<StageId, Staged>,
     next_stage: u64,
+    pub(crate) staged_readback_bytes: u64,
     /// Private journal-owned backups, unreachable from the public node map.
     undo_backups: BTreeMap<(Key, UndoBackupTag), Vec<(Key, Node)>>,
     /// Monotonic mutation revision. Never derived from wall time or metadata.
@@ -263,6 +265,7 @@ impl Tree {
             nodes,
             staged: BTreeMap::new(),
             next_stage: 0,
+            staged_readback_bytes: 0,
             undo_backups: BTreeMap::new(),
             next_revision,
         }
@@ -345,7 +348,7 @@ impl Tree {
             node.atime = Some(atime);
         }
         if let Some(read_only) = req.read_only {
-            node.read_only = read_only;
+            node.entry_attributes.readonly = Some(read_only);
         }
         if let Some(hidden) = req.hidden {
             node.is_hidden = hidden;
@@ -393,7 +396,10 @@ impl Tree {
             NodeKind::Dir => Err(VfsError::IsADirectory {
                 path: path.display(),
             }),
-            NodeKind::File(body) => Ok(ReadHandle::new(Box::new(FakeReadSource::new(body)))),
+            NodeKind::File(body) => Ok(ReadHandle::new(Box::new(FakeReadSource::new(
+                body,
+                self.proof_for_node(path.segments(), node),
+            )))),
             NodeKind::Symlink(_) => Err(VfsError::LinkRefused {
                 path: path.display(),
             }),
@@ -429,9 +435,14 @@ impl Tree {
         }
         let node_is_dir = self.require(&key, path)?.is_dir();
 
+        if mode == DeleteMode::EmptyDirectory && !node_is_dir {
+            return Err(VfsError::NotADirectory {
+                path: path.display(),
+            });
+        }
         if node_is_dir && self.contains_owned_undo_backup(&key) {
             let action = match mode {
-                DeleteMode::Single => "delete",
+                DeleteMode::Single | DeleteMode::EmptyDirectory => "delete",
                 DeleteMode::Recursive => "recursively delete",
             };
             return Err(VfsError::InvalidInput {
@@ -441,7 +452,7 @@ impl Tree {
                 ),
             });
         }
-        if node_is_dir && matches!(mode, DeleteMode::Single) && self.has_children(&key) {
+        if node_is_dir && mode != DeleteMode::Recursive && self.has_children(&key) {
             return Err(VfsError::DirectoryNotEmpty {
                 path: path.display(),
             });
@@ -576,6 +587,48 @@ impl Tree {
         Ok(buf.len())
     }
 
+    pub(crate) fn corrupt_staged_bytes(
+        &mut self,
+        id: StageId,
+        offsets: Vec<usize>,
+    ) -> VfsResult<()> {
+        let staged = self.staged.get_mut(&id).ok_or_else(|| VfsError::Other {
+            message: "staged write no longer exists".into(),
+        })?;
+        for offset in offsets {
+            let byte = staged
+                .bytes
+                .get_mut(offset)
+                .ok_or_else(|| VfsError::InvalidInput {
+                    message: format!("staged corruption offset {offset} is outside the file"),
+                })?;
+            *byte ^= 1;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn staged_bytes_remaining(&self, id: StageId, offset: usize) -> Option<u64> {
+        self.staged
+            .get(&id)
+            .map(|stage| stage.bytes.len().saturating_sub(offset) as u64)
+    }
+
+    pub(crate) fn read_staged(
+        &mut self,
+        id: StageId,
+        offset: usize,
+        buf: &mut [u8],
+    ) -> VfsResult<usize> {
+        let staged = self.staged.get(&id).ok_or_else(|| VfsError::Other {
+            message: "staged write no longer exists".into(),
+        })?;
+        let remaining = &staged.bytes[offset..];
+        let count = buf.len().min(remaining.len());
+        buf[..count].copy_from_slice(&remaining[..count]);
+        self.staged_readback_bytes = self.staged_readback_bytes.saturating_add(count as u64);
+        Ok(count)
+    }
+
     /// Publish a staging slot at `path`, atomically.
     ///
     /// The slot is consumed whatever the outcome: a publish that fails
@@ -671,6 +724,11 @@ impl Tree {
         }
         let key = path.segments().to_vec();
         let node = self.require(&key, path)?;
+        if mode == DeleteMode::EmptyDirectory && !node.is_dir() {
+            return Err(VfsError::NotADirectory {
+                path: path.display(),
+            });
+        }
         if node.is_dir()
             && self
                 .nodes

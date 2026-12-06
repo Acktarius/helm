@@ -134,7 +134,7 @@ fn job_row_shows_copy_paths_retry_coverage_links_and_legacy_refusal() {
         .lines()
         .filter_map(|line| {
             let mut record: Value = serde_json::from_str(line).expect("JSONL");
-            if record["Version"] == 11 || record.get("FailedItems").is_some() {
+            if record["Version"] == 12 || record.get("FailedItems").is_some() {
                 return None;
             }
             if let Some(submitted) = record.get_mut("Submitted").and_then(Value::as_object_mut) {

@@ -3,7 +3,7 @@
   "notApplicable": null,
   "rows": [
     {
-      "capability": "queue-persistence: durable failed items (format 11) and retention policy",
+      "capability": "queue-persistence: durable failed items (format 12) and retention policy",
       "library": "crates/helm-ops/src/journal.rs (FailedItems record, RetentionPolicy, compaction), crates/helm-ops/src/engine.rs (recovery, set_history_retention)",
       "runtimeOwner": "Engine terminal transition writes FailedItems; Journal::open_with at attach_queue_engine in helm-desktop, helm-tui and helm-cli; settings save dispatch calls set_history_retention",
       "writes": "queue.jsonl FailedItems / Submitted.retry_of records; compacted journal holding at most keep_jobs summaries",

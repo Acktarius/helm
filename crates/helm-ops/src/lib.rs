@@ -35,10 +35,12 @@
 
 mod engine;
 mod error;
+mod hashing;
 mod job;
 mod journal;
 mod native_path;
 mod plan;
+mod rate_limiter;
 mod reverse;
 mod runner;
 mod split_combine;
@@ -52,8 +54,8 @@ pub use engine::{
     JobSummary, JobUndoFacts, MutationTarget, Observation, PendingFailure, Phase,
     PreparedDeferredSubmission, Progress, QueueStateCounts, QueueSummary, QueueView, QueueWindow,
     RetentionOutcome, RetryProof, RevealPaths, RouteSummary, SourceSummary, SystemClock, Timing,
-    WorkTotal, WorkUnit, MAX_FILE_OUTCOMES_PER_ENGINE, MAX_FILE_OUTCOMES_PER_JOB,
-    MAX_FILE_OUTCOME_WINDOW,
+    VerificationProgress, WorkTotal, WorkUnit, MAX_FILE_OUTCOMES_PER_ENGINE,
+    MAX_FILE_OUTCOMES_PER_JOB, MAX_FILE_OUTCOME_WINDOW,
 };
 pub use error::{OpsError, Result, RetentionError, UndoSubmitError};
 pub use helm_api::{
@@ -61,8 +63,9 @@ pub use helm_api::{
     FailureDecision, FailureDecisions, JobState, ParkedDecisions,
 };
 pub use job::{
-    op_kind, Collision, ItemAction, Job, JobRequest, JobSpec, ParkedConflict, Plan, PlanItem,
-    ScanError,
+    op_kind, parse_transfer_speed_limit, validate_transfer_speed_limit, Collision, FilterCounts,
+    ItemAction, Job, JobRequest, JobSpec, ParkedConflict, Plan, PlanItem, ScanError,
+    TransferFilter, TransferOptions, MAX_TRANSFER_SPEED_LIMIT, MIN_TRANSFER_SPEED_LIMIT,
 };
 pub use journal::{
     replay, BackupState, Journal, Recovered, RecoveredBackup, RecoveredJob, RecoveredUndo,
@@ -77,7 +80,8 @@ pub use reverse::{
 };
 pub use runner::{
     execute, run_plan, BackupCheckpoint, Control, ControlState, CopyPathKind, Executed,
-    ItemContext, ItemMutation, OverwriteBackupContext, RunReport, PROGRESS_STEP,
+    ItemContext, ItemMutation, ManagedReceiptObligation, ManagedRelocation, OverwriteBackupContext,
+    RunReport, PROGRESS_STEP,
 };
 pub use split_combine::{CombineSource, SplitManifestKind, MAX_SPLIT_PARTS, MIN_SPLIT_PART_SIZE};
 pub use undo::{

@@ -1,8 +1,8 @@
 ## 1. Journal: durable failed items and retry links
 
-- [x] 1.1 Add `Record::FailedItems` (source, target, reason; at most 1,000 items; total count) to `crates/helm-ops/src/journal.rs`, appended and synced before the `Terminal` record of a job with failures, with format 11 declared lazily like formats 9/10; verify with `crates/helm-ops/tests/` tests that a job with three failures writes one record, a 5,000-failure job records 1,000 with total 5,000, a journal without failures keeps its old format, and a reader pinned to format 10 refuses a format-11 journal (`cargo test -p helm-ops --test integration`).
+- [x] 1.1 Add `Record::FailedItems` (source, target, reason; at most 1,000 items; total count) to `crates/helm-ops/src/journal.rs`, appended and synced before the `Terminal` record of a job with failures, with format 12 declared lazily like formats 9/10/11; verify with `crates/helm-ops/tests/` tests that a job with three failures writes one record, a 5,000-failure job records 1,000 with total 5,000, a journal without failures keeps its old format, and a reader pinned to format 11 refuses a format-12 journal (`cargo test -p helm-ops --test integration`).
 - [x] 1.2 Restore failures on open: recovered jobs fill their error list from `FailedItems` and carry a failure-details flag (`Recorded` / `Unavailable` for older journals with failures); compaction keeps `FailedItems` beside `Retired`; verify kill-and-reopen and compact-and-reopen tests return the same paths and reasons through `Query::JobErrors`, and an older-format fixture reports `Unavailable` rather than an empty list.
-- [x] 1.3 Add `retry_of` to the `Submitted` record (format 11) and derive `retried_as` (newest retrying job) on load; verify links survive reopen and compaction, and a link to a job removed from History reads as absent.
+- [x] 1.3 Add `retry_of` to the `Submitted` record (format 12) and derive `retried_as` (newest retrying job) on load; verify links survive reopen and compaction, and a link to a job removed from History reads as absent.
 
 ## 2. Retention policy and settings
 
@@ -19,7 +19,7 @@
 
 ## 4. Retry failed items
 
-- [x] 4.1 Add `JobRequest::TransferPairs { op: Copy | Move, pairs }` planned with `CopyTo` / `MoveTo` semantics per pair and journaled in format 11; verify planning, execution, conflict handling and kill-and-recover tests on `FakeVfs` and on a real temporary tree.
+- [x] 4.1 Add `JobRequest::TransferPairs { op: Copy | Move, pairs }` planned with `CopyTo` / `MoveTo` semantics per pair and journaled in format 12; verify planning, execution, conflict handling and kill-and-recover tests on `FakeVfs` and on a real temporary tree.
 - [x] 4.2 Add the per-operation retry rebuild (copy/move → `TransferPairs`, delete, trash, attributes, rename, multi-rename, mkdir, create file) with policies copied, typed `RetryRefusal` (not finished, not in History, nothing to retry, details unavailable, unsupported operation), and `Command::RetryFailed { job, dry_run }` plus the `queue.retry_failed` catalogue entry and core dispatch; verify one rebuild test per operation, each refusal, dry-run-submits-nothing, capped 1,000-of-5,000 reporting, and the retry linking both jobs (`cargo test -p helm-ops`, `cargo test -p helm-core`).
 - [x] 4.3 Add `helm-cli queue retry <job> [--dry-run] [--json]`; verify with an integration test that retries a copy whose three failed files became readable and asserts the files land.
 
@@ -43,7 +43,7 @@
 
 ## 8. Docs and related changes
 
-- [ ] 8.1 Update `docs/user-guide.md` (History filters, day headings, Retry, Show, retention settings, format-11 note) and `docs/running-helm.md` (`queue history`, `queue retry`, `queue reveal`, `QueueWindow` filter); mark the "No automatic history deletion or new retention setting" line in `design/workspace-refresh/OPERATIONS.md` superseded by this change; add a note to `openspec/changes/elevated-operation-retry/design.md` that durable failed-item records now exist (format 11) for it to extend; verify by reading the rendered sections and `openspec validate --strict` for both changes.
+- [ ] 8.1 Update `docs/user-guide.md` (History filters, day headings, Retry, Show, retention settings, format-12 note) and `docs/running-helm.md` (`queue history`, `queue retry`, `queue reveal`, `QueueWindow` filter); mark the "No automatic history deletion or new retention setting" line in `design/workspace-refresh/OPERATIONS.md` superseded by this change; add a note to `openspec/changes/elevated-operation-retry/design.md` that durable failed-item records now exist (format 12) for it to extend; verify by reading the rendered sections and `openspec validate --strict` for both changes.
 
 ## 9. Product loop and visual verification
 

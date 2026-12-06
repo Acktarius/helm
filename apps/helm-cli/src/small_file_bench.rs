@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use helm_api::{ConflictPolicy, JobState, TransferOperation};
-use helm_ops::{Engine, JobRequest, JobSpec, Journal};
+use helm_ops::{Engine, JobRequest, JobSpec, Journal, TransferOptions};
 use helm_vfs::{VPath, VfsName};
 
 use crate::{bench_multiplier, canonicalize_to_vpath, CliError};
@@ -41,7 +41,11 @@ pub(crate) fn run(
     );
     let source_path = canonicalize_to_vpath(&source)?;
     let mut seconds = Vec::with_capacity(iterations);
-    for sample in 0..iterations {
+    let mut verify_seconds = 0.0;
+    for (sample, verify) in (0..iterations)
+        .map(|sample| (sample, false))
+        .chain([(iterations, true)])
+    {
         let destination = root.path().join(format!("copy-{sample}"));
         std::fs::create_dir(&destination)?;
         let target: VPath = canonicalize_to_vpath(&destination)?;
@@ -51,28 +55,39 @@ pub(crate) fn run(
             .map_err(|error| CliError::Msg(error.to_string()))?;
         let started = Instant::now();
         let job = engine
-            .submit_deferred(JobSpec::new(
-                JobRequest::TransferChildren {
-                    operation: TransferOperation::Copy,
-                    parent: source_path.clone(),
-                    names: Arc::clone(&names),
-                    destination: target,
-                },
-                ConflictPolicy::Fail,
-            ))
+            .submit_deferred(
+                JobSpec::new(
+                    JobRequest::TransferChildren {
+                        operation: TransferOperation::Copy,
+                        parent: source_path.clone(),
+                        names: Arc::clone(&names),
+                        destination: target,
+                    },
+                    ConflictPolicy::Fail,
+                )
+                .with_transfer_options(TransferOptions {
+                    verify,
+                    ..TransferOptions::default()
+                }),
+            )
             .map_err(|error| CliError::Msg(error.to_string()))?;
         if engine.wait(job) != Some(JobState::Completed) {
             return Err(CliError::Msg(
                 "small-files copy did not complete cleanly".into(),
             ));
         }
-        seconds.push(started.elapsed().as_secs_f64());
-        let progress = engine
+        let elapsed = started.elapsed().as_secs_f64();
+        if verify {
+            verify_seconds = elapsed;
+        } else {
+            seconds.push(elapsed);
+        }
+        let summary = engine
             .job(job)
-            .ok_or_else(|| CliError::Msg("small-files lost its job".into()))?
-            .progress;
-        if progress.items_done != entries as u64
-            || progress.bytes_done != entries as u64 * FILE_BYTES as u64
+            .ok_or_else(|| CliError::Msg("small-files lost its job".into()))?;
+        if summary.progress.items_done != entries as u64
+            || summary.progress.bytes_done != entries as u64 * FILE_BYTES as u64
+            || summary.verified_files != if verify { entries as u64 } else { 0 }
         {
             return Err(CliError::Msg(
                 "small-files counters do not match the fixture".into(),
@@ -107,6 +122,11 @@ pub(crate) fn run(
             "minimum_seconds": best, "median_seconds": median, "maximum_seconds": seconds[iterations - 1],
             "files_per_second": entries as f64 / best, "budget_files_per_second": floor,
             "verified_files_per_sample": entries, "passed": passed,
+            "verify_on": {
+                "seconds": verify_seconds,
+                "files_per_second": entries as f64 / verify_seconds,
+                "verified_files": entries,
+            },
         })
     );
     if check && !passed {

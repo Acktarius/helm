@@ -26,7 +26,7 @@
 //! link by construction. The prohibition on callbacks is about `helm-api` —
 //! the wire — which sits above both this crate and its caller.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock, TryLockError};
 use std::thread;
@@ -48,12 +48,13 @@ use helm_api::{
 use crate::job::{op_kind, JobRequest, JobSpec, PlanItem};
 use crate::journal::{
     apply_history_retention, system_time_to_unix_secs, BackupState, FailedItemRecord, ItemOutcome,
-    Journal, LiveHistoryJob, RecoveredBackup, RecoveredUndo, RetentionPolicy,
+    Journal, LiveHistoryJob, RecoveredBackup, RecoveredUndo, RetentionPolicy, ReviewedSubmission,
     FAILED_ITEMS_RECORDED_MAX,
 };
+use crate::rate_limiter::{GlobalRate, RateLimiter};
 use crate::runner::{
-    execute_item, execute_item_with_split_stream, execute_pack_members, execute_trash_group,
-    pack_batch_end, BackupCheckpoint, Control, ControlState, Executed, ItemContext, ItemMutation,
+    execute_item_with_split_stream, execute_pack_members, execute_trash_group, pack_batch_end,
+    BackupCheckpoint, Control, ControlState, Executed, ItemContext, ItemMutation,
     OverwriteBackupContext,
 };
 use crate::{
@@ -114,7 +115,7 @@ const RATE_FRESHNESS: Duration = Duration::from_secs(5);
 /// finished cleanly, and refusing to answer any query for the rest of the
 /// process because one item panicked would be a worse failure than the one
 /// that caused it.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -172,6 +173,14 @@ struct JobFailure {
     error: VfsError,
 }
 
+/// The path a verification failure names; `None` for every other error.
+fn verify_failure_path(error: &VfsError) -> Option<&str> {
+    match error {
+        VfsError::VerifyMismatch { path } | VfsError::VerifyUnreadable { path, .. } => Some(path),
+        _ => None,
+    }
+}
+
 impl From<&crate::ScanError> for JobFailure {
     fn from(error: &crate::ScanError) -> Self {
         Self {
@@ -218,6 +227,9 @@ pub struct PendingFailure {
     pub source: Option<String>,
     pub target: String,
     pub reason: String,
+    /// Preserve the live typed error through a Retry, Skip or Abort decision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) verify_error: Option<ParkedVerifyFailure>,
     /// All failed paths when preparation of this same plan item was incomplete.
     pub scan_coverage: Vec<(String, String)>,
     pub scan_coverage_total: u64,
@@ -225,7 +237,21 @@ pub struct PendingFailure {
     pub unavailable_reasons: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct ParkedVerifyFailure {
+    pub(crate) kind: crate::journal::VerifyFailure,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    retry_target: Option<crate::journal::PathRecord>,
+}
+
 impl PendingFailure {
+    /// Verification classification for an observed failure.
+    pub fn verification_error(&self) -> Option<VfsError> {
+        self.verify_error
+            .as_ref()
+            .map(|error| error.kind.clone().into_error())
+    }
+
     fn bounded(&self) -> Self {
         // Display limits never change the durable evidence or action paths.
         let display_reason = |reason: &str| reason.chars().take(1024).collect::<String>();
@@ -238,6 +264,10 @@ impl PendingFailure {
             source: self.source.clone(),
             target: self.target.clone(),
             reason: display_reason(&self.reason),
+            verify_error: self.verify_error.as_ref().map(|error| ParkedVerifyFailure {
+                kind: error.kind.clone(),
+                retry_target: None,
+            }),
             scan_coverage: self
                 .scan_coverage
                 .iter()
@@ -319,6 +349,13 @@ pub struct JobSummary {
     pub retry: RetryAvailability,
     pub state: JobState,
     pub progress: Progress,
+    pub transfer_options: crate::TransferOptions,
+    pub filter_counts: Option<crate::FilterCounts>,
+    pub filter_matched_nothing: bool,
+    pub source_folders_kept: u64,
+    /// Files successfully published after a staged SHA-256 comparison.
+    pub verified_files: u64,
+    pub verify_failed_files: u64,
     /// Monotonic, bumped on every observable change. A consumer compares it
     /// with the last one it saw to know whether its view is stale.
     pub generation: u64,
@@ -584,6 +621,14 @@ pub struct CurrentItem {
     pub source: Option<String>,
     pub total: WorkTotal,
     pub transferred: WorkTotal,
+    /// Staged destination read-back, tracked separately from published bytes.
+    pub verification: Option<VerificationProgress>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VerificationProgress {
+    pub bytes_read: u64,
+    pub total_bytes: u64,
 }
 
 /// File outcomes, counted separately from plan-item counters
@@ -646,6 +691,10 @@ pub enum FileOutcomeResult {
     Succeeded,
     Skipped,
     Failed,
+    /// Published after successful staged read-back.
+    Verified,
+    /// Read-back failed or the staged bytes differed from the source.
+    VerifyFailed,
 }
 
 /// One row of a [`FileOutcomeWindow`]. Never a guess: a position whose detail
@@ -668,6 +717,11 @@ pub enum FileOutcomeRow {
     /// [`Observation::current_item`], read alongside this row by path, not
     /// folded into it.
     Pending { path: String, total: WorkTotal },
+    /// The staged destination is being read back before publication.
+    Verifying {
+        path: String,
+        readback: VerificationProgress,
+    },
     /// Settled, with its retained detail — including what this row's own
     /// item actually transferred and its known total (task 9.3). Never
     /// borrowed from a different row's [`Observation::current_item`]
@@ -779,6 +833,12 @@ struct FileOutcomeEntry {
 pub trait Clock: Send + Sync {
     fn now(&self) -> Instant;
 
+    /// Wait until the deadline or a control change. A stepped clock can
+    /// advance directly to the deadline instead of calling the wall waiter.
+    fn wait_for_transfer(&self, deadline: Instant, wait: &mut dyn FnMut(Duration)) {
+        wait(deadline.saturating_duration_since(self.now()));
+    }
+
     /// A wall-clock reading, for the one fact this crate needs to render
     /// rather than merely compare: [`JobRecord::finish_time`], stamped once
     /// when a job settles. `Instant` cannot answer this — it is deliberately
@@ -862,12 +922,22 @@ pub struct Timing {
 /// at. See `Engine::observation`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Observation {
+    pub is_copy_or_move: bool,
     pub route: RouteSummary,
     pub phase: Phase,
     pub unit: WorkUnit,
     pub total: WorkTotal,
     pub current_item: Option<CurrentItem>,
     pub file_outcomes: FileOutcomes,
+    pub filter_counts: Option<crate::FilterCounts>,
+    pub source_folders_kept: u64,
+    pub verified_files: u64,
+    pub verify_failed_files: u64,
+    /// Configured and effective transfer budgets, in bytes per second.
+    pub job_speed_limit: Option<u64>,
+    pub global_speed_limit: Option<u64>,
+    pub effective_speed_limit: Option<u64>,
+    pub waiting_for_speed_limit: bool,
     pub timing: Timing,
     /// A bounded reference to the provider-owned recovery attempt this
     /// job's execution is genuinely blocked on right now — `None` unless
@@ -1088,6 +1158,7 @@ fn record_may_mutate_folders(record: &JobRecord, target: MutationTarget<'_>) -> 
 pub struct JobUndoFacts {
     effects: Vec<crate::UndoEffect>,
     unavailable_reasons: Vec<String>,
+    managed_relocation: Option<crate::ManagedRelocation>,
 }
 
 /// Bounded, user-facing identity of the operation in the global undo slot.
@@ -1131,7 +1202,43 @@ impl JobUndoFacts {
     }
 }
 
-type ReviewedItem = Arc<dyn Fn(&crate::ItemContext<'_>) -> Executed + Send + Sync>;
+type ReviewedItem = Arc<
+    dyn Fn(&crate::ItemContext<'_>, &PlanItem, JobId, Option<[u8; 16]>) -> Executed + Send + Sync,
+>;
+
+struct ReviewedPlan {
+    items: Vec<PlanItem>,
+    run: ReviewedItem,
+    submission: ReviewedSubmission,
+}
+
+fn require_independent_relocations(items: &[PlanItem]) -> Result<()> {
+    let invalid = || OpsError::InvalidRequest {
+        message: "Reviewed relocation sources and destinations must be separate folders.".into(),
+    };
+    let mut paths = Vec::new();
+    for item in items {
+        if item.action() != crate::ItemAction::MoveEntry || !item.is_directory_step() {
+            return Err(invalid());
+        }
+        paths.push(item.source().ok_or_else(invalid)?);
+        paths.push(item.target());
+    }
+    paths.sort_unstable_by(|a, b| {
+        a.segments()
+            .iter()
+            .map(helm_vfs::VfsName::as_os_str)
+            .cmp(b.segments().iter().map(helm_vfs::VfsName::as_os_str))
+    });
+    if paths.is_empty()
+        || paths
+            .windows(2)
+            .any(|pair| pair[1].segments().starts_with(pair[0].segments()))
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
 
 struct JobRecord {
     reviewed: Option<ReviewedItem>,
@@ -1158,6 +1265,8 @@ struct JobRecord {
     /// when its item settles. Seeded by [`Engine::open`]; empty for every
     /// other job.
     recovered_in_flight: BTreeSet<usize>,
+    recovered_verified_copies: BTreeMap<usize, crate::journal::VerifiedCopy>,
+    recovered_move_sources: Option<HashMap<helm_vfs::VPath, helm_vfs::MutationProof>>,
     state: JobState,
     control: Control,
     progress: Progress,
@@ -1269,6 +1378,11 @@ struct JobRecord {
     /// `Executed::Expanded` splices new items in, exactly like
     /// `progress.items_total` does for the item-count aggregate.
     files_total: u64,
+    filter_counts: Option<crate::FilterCounts>,
+    source_folders_kept: u64,
+    verified_files: u64,
+    verify_failed_files: u64,
+    last_successful_copy: Option<usize>,
     /// How many paths the request named, for a job compaction retired: its
     /// kept request names only the first ([`crate::journal::RetiredTotals`]).
     source_count: Option<u64>,
@@ -1403,36 +1517,23 @@ pub(crate) fn count_file_items(items: &[PlanItem]) -> u64 {
     items.iter().filter(|item| is_file_item(item)).count() as u64
 }
 
-/// The path and size of the `pending_index`-th file-shaped item at or after
-/// `cursor` that is not in `finished_ahead` (already complete, see
-/// [`JobRecord::finished_ahead`]) — direct reuse of the job's existing
-/// plan/cursor state, per task 2.5's "do not keep a second copy of the plan"
-/// rule. The size (task 9.3) is
-/// [`PlanItem::known_bytes`], which is `WorkTotal::Unknown` for the one
-/// action whose plan size is a sentinel rather than a measurement (trash) —
-/// never the live [`Observation::current_item`] value either, not even for
-/// the one pending position that happens to be in flight right now: that is a
-/// different, separately-read field, not this row's own total. `None` only if
-/// fewer file-shaped items remain than `pending_index` implies, which should
-/// not happen when the caller's `total`/`files_settled_total` bookkeeping is
-/// accurate; callers treat that as [`FileOutcomeRow::Expired`] rather than
-/// panicking (this crate denies panics in production code).
-fn nth_pending_file(
-    items: &[PlanItem],
-    cursor: usize,
-    finished_ahead: &BTreeSet<usize>,
-    pending_index: u64,
-) -> Option<(String, WorkTotal)> {
-    items
+/// Locate a pending file in the existing plan. Its plan index also identifies
+/// any in-flight read-back for that file, even when a sibling is the current item.
+fn nth_pending_file(record: &JobRecord, pending_index: u64) -> Option<(usize, &PlanItem)> {
+    let cursor = record.cursor;
+    record
+        .items
         .get(cursor..)?
         .iter()
         .enumerate()
         .filter(|(offset, item)| {
-            !finished_ahead.contains(&cursor.saturating_add(*offset)) && is_file_item(item)
+            !record
+                .finished_ahead
+                .contains(&cursor.saturating_add(*offset))
+                && is_file_item(item)
         })
-        .map(|(_, item)| item)
         .nth(pending_index as usize)
-        .map(|item| (item.target().display(), item.known_bytes()))
+        .map(|(offset, item)| (cursor + offset, item))
 }
 
 /// Step `record`'s cursor over every item already recorded complete ahead of
@@ -1486,6 +1587,7 @@ fn shift_item_indices(indices: &mut [usize], at: usize, added: usize) {
 fn settle_index(record: &mut JobRecord, index: usize, count: usize) {
     for settled in index..index.saturating_add(count) {
         record.recovered_in_flight.remove(&settled);
+        record.recovered_verified_copies.remove(&settled);
     }
     if index == record.cursor {
         record.cursor = record.cursor.saturating_add(count);
@@ -1540,6 +1642,17 @@ fn start_in_flight(
             record.measured_files,
         );
     }
+}
+
+fn in_flight_entry(record: &JobRecord, index: usize) -> Option<&CurrentItem> {
+    if record.current_index == Some(index) {
+        return record.current_item.as_ref();
+    }
+    record
+        .other_in_flight
+        .iter()
+        .find(|(candidate, _)| *candidate == index)
+        .map(|(_, item)| item)
 }
 
 /// The live track of in-flight item `index`, whether or not it is the one
@@ -2309,6 +2422,14 @@ impl JobRecord {
             ),
             None => (items_total, bytes_total, files_total, files_settled_total),
         };
+        // Typed verify failures survive in the transfer history; failed-item
+        // records keep only their reason text.
+        let mut typed: Vec<VfsError> = job
+            .transfer_history
+            .failures
+            .into_iter()
+            .map(|(_, error)| error.into_error())
+            .collect();
         // A crash can leave a FailedItems record without the terminal
         // checkpoint it belongs to. An active job still replays its counters.
         let (failures, failure_count, failure_details) =
@@ -2318,18 +2439,36 @@ impl JobRecord {
                         .into_iter()
                         .map(|item| {
                             let (source, target, message) = item.into_parts();
+                            let shown = target.as_ref().map(VPath::display);
+                            let error = typed
+                                .iter()
+                                .position(|error| {
+                                    verify_failure_path(error).is_some()
+                                        && verify_failure_path(error) == shown.as_deref()
+                                })
+                                .map_or(VfsError::Other { message }, |at| typed.remove(at));
                             JobFailure {
                                 source,
                                 target,
-                                error: VfsError::Other { message },
+                                error,
                             }
                         })
                         .collect::<Vec<_>>(),
                     total,
                     FailureDetails::Recorded,
                 ),
+                // Journals without failed-item records (written before
+                // format 12) still list their typed verify failures.
                 None => (
-                    Vec::new(),
+                    typed
+                        .into_iter()
+                        .map(|error| JobFailure {
+                            source: None,
+                            target: verify_failure_path(&error)
+                                .and_then(|path| VPath::parse(path).ok()),
+                            error,
+                        })
+                        .collect::<Vec<_>>(),
                     job.failures,
                     if job.state.is_terminal() && job.failures > 0 {
                         FailureDetails::Unavailable
@@ -2365,12 +2504,20 @@ impl JobRecord {
                 conflict_policy: job.conflict,
                 error_policy: job.error,
                 retry_of: job.retry_of,
+                transfer_options: job.transfer_options,
             }),
             retry_ids: BTreeSet::new(),
+            filter_counts: job.filter_counts,
+            source_folders_kept: job.transfer_history.kept_folders,
+            verified_files: job.transfer_history.verified,
+            verify_failed_files: job.transfer_history.verify_failed,
+            last_successful_copy: job.last_successful_copy,
             items: job.items,
             cursor: job.cursor,
             finished_ahead: job.finished_beyond_cursor,
             recovered_in_flight: BTreeSet::new(),
+            recovered_verified_copies: job.verified_copies,
+            recovered_move_sources: Some(job.verified_move_sources),
             state,
             control: Control::default(),
             progress: Progress {
@@ -2413,6 +2560,7 @@ impl JobRecord {
             undo_facts: JobUndoFacts {
                 effects: job.undo_effects,
                 unavailable_reasons: job.undo_unavailable_reasons,
+                managed_relocation: None,
             },
             reverse_items: (!job.reverse_items.is_empty()).then_some(job.reverse_items),
             order_group: active_group(state, !state.is_terminal()),
@@ -2491,6 +2639,15 @@ impl JobRecord {
             retry: retry_availability(self),
             state: self.state,
             progress: self.progress,
+            transfer_options: self.spec.transfer_options.clone(),
+            filter_counts: self.filter_counts,
+            filter_matched_nothing: self.filter_counts.is_some()
+                && self.items.is_empty()
+                && self.failure_count() == 0
+                && self.pending_failures.is_empty(),
+            source_folders_kept: self.source_folders_kept,
+            verified_files: self.verified_files,
+            verify_failed_files: self.verify_failed_files,
             generation: self.generation,
             failure_count: self.failure_count(),
             skipped: self.skipped,
@@ -2521,6 +2678,11 @@ impl JobRecord {
             awaiting_resume: self.awaiting_resume,
             finish_time: self.finish_time,
         }
+    }
+
+    /// A terminal state can be visible while the worker is still arming Undo.
+    fn terminal_finalized(&self) -> bool {
+        self.state.is_terminal() && !self.running
     }
 
     /// The terminal state this job's outcome deserves.
@@ -2874,6 +3036,7 @@ struct Shared {
     /// [`SystemClock`]; tests substitute a stepped clock via
     /// [`Engine::with_clock`].
     clock: Arc<dyn Clock>,
+    global_rate: GlobalRate,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3082,7 +3245,8 @@ fn bind_item_mutations<'identity>(
                 let path = match &mutation {
                     ItemMutation::Created { target, .. }
                     | ItemMutation::Replaced { target, .. } => target,
-                    ItemMutation::Relocated { to, .. } => to,
+                    ItemMutation::Relocated { to, .. }
+                    | ItemMutation::ManagedRelocated { to, .. } => to,
                     ItemMutation::Trashed { original, .. } => original,
                     ItemMutation::ObservedEntry { .. } => continue,
                     ItemMutation::Irreversible { reason } => {
@@ -3113,6 +3277,19 @@ fn bind_item_mutations<'identity>(
                 to: EffectPath::new(identity, to),
                 identity: relocation_identity,
             },
+            ItemMutation::ManagedRelocated {
+                from,
+                to,
+                identity: relocation_identity,
+                receipt,
+            } => {
+                facts.managed_relocation = Some(receipt);
+                crate::UndoEffect::Relocated {
+                    from: EffectPath::new(identity.clone(), from),
+                    to: EffectPath::new(identity, to),
+                    identity: relocation_identity,
+                }
+            }
             ItemMutation::Replaced {
                 target,
                 backup,
@@ -3190,7 +3367,7 @@ fn undo_origin(request: &crate::JobRequest) -> Option<UndoOrigin> {
     }
 }
 
-fn slot_sequence(slot: &RecoveredUndo) -> Option<u64> {
+pub(crate) fn slot_sequence(slot: &RecoveredUndo) -> Option<u64> {
     match slot {
         RecoveredUndo::Empty => None,
         RecoveredUndo::Ready(receipt)
@@ -3260,7 +3437,14 @@ fn arm_terminal_job(shared: &Arc<Shared>, id: u64) {
 
     let obsolete = {
         let mut slot = lock(&shared.undo_slot);
-        if slot_sequence(&slot).is_some_and(|current| current >= candidate.submission_sequence) {
+        let unarmed = lock(&shared.journal)
+            .as_ref()
+            .and_then(|journal| journal.durable_undo().unarmed_sequence());
+        if slot_sequence(&slot)
+            .into_iter()
+            .chain(unarmed)
+            .any(|current| current >= candidate.submission_sequence)
+        {
             return;
         }
 
@@ -3339,6 +3523,8 @@ fn reverse_job_record(
         cursor: 0,
         finished_ahead: BTreeSet::new(),
         recovered_in_flight: BTreeSet::new(),
+        recovered_verified_copies: BTreeMap::new(),
+        recovered_move_sources: None,
         state: JobState::Queued,
         control: Control::default(),
         progress: Progress {
@@ -3381,6 +3567,11 @@ fn reverse_job_record(
         current_index: None,
         other_in_flight: Vec::new(),
         files_total: 0,
+        filter_counts: None,
+        source_folders_kept: 0,
+        verified_files: 0,
+        verify_failed_files: 0,
+        last_successful_copy: None,
         source_count: None,
         files_succeeded: 0,
         files_skipped: 0,
@@ -3879,6 +4070,7 @@ impl Engine {
                 next_outcome_seq: AtomicU64::new(0),
                 total_outcome_rows: AtomicU64::new(0),
                 clock: Arc::new(SystemClock),
+                global_rate: GlobalRate::default(),
             }),
         }
     }
@@ -3933,6 +4125,26 @@ impl Engine {
         // already terminal before this restart.
         let mut recovered_jobs = recovered.jobs;
         recovered_jobs.sort_by_key(|job| job.id.get());
+        let reviewed_undo = recovered_jobs
+            .iter()
+            .rev()
+            .find(|job| {
+                recovered
+                    .preserve_reviewed_relocations
+                    .contains(&job.id.get())
+                    && job.exact
+                    && matches!(
+                        job.request,
+                        JobRequest::MultiRename { .. } | JobRequest::Rename { .. }
+                    )
+                    && ((!job.undo_effects.is_empty()
+                        && job
+                            .undo_effects
+                            .iter()
+                            .all(|effect| matches!(effect, crate::UndoEffect::Relocated { .. })))
+                        || !job.undo_unavailable_reasons.is_empty())
+            })
+            .map(|job| job.id.get());
         let mut in_flight_items = recovered.in_flight_items;
 
         let mut jobs = BTreeMap::new();
@@ -3996,9 +4208,13 @@ impl Engine {
                 next_outcome_seq: AtomicU64::new(0),
                 total_outcome_rows: AtomicU64::new(0),
                 clock: Arc::new(SystemClock),
+                global_rate: GlobalRate::default(),
             }),
         };
         engine.recover_consuming_undo()?;
+        if let Some(job) = reviewed_undo {
+            arm_terminal_job(&engine.shared, job);
+        }
         engine.retry_pending_backup_cleanups_once();
         engine.retire_checkpointed_replacement_backups();
         Ok(engine)
@@ -4159,6 +4375,70 @@ impl Engine {
         lock(&self.shared.jobs)
             .get(&job.get())
             .map(|record| record.undo_facts.clone())
+    }
+
+    /// The attached journal must prove that a restore's Undo is obsolete.
+    /// A marker's job ID alone never supersedes a live matching relocation.
+    pub fn can_retire_relocation_receipt(
+        &self,
+        from: &VPath,
+        to: &VPath,
+        receipt: &crate::ManagedRelocation,
+        owner: Option<([u8; 16], JobId)>,
+    ) -> bool {
+        if lock(&self.shared.jobs)
+            .values()
+            .any(|job| job.running || !job.state.is_terminal())
+        {
+            return false;
+        }
+        let slot = lock(&self.shared.undo_slot);
+        match &*slot {
+            RecoveredUndo::Consuming { .. } => return false,
+            RecoveredUndo::Ready(receipt)
+                if receipt.effects().iter().any(|effect| {
+                    matches!(effect, crate::UndoEffect::Relocated { from: a, to: b, .. }
+                    if (a.path() == from && b.path() == to) || (a.path() == to && b.path() == from))
+                }) =>
+            {
+                return false
+            }
+            _ => {}
+        }
+        let journal = lock(&self.shared.journal);
+        let Some(journal) = journal.as_ref() else {
+            return false;
+        };
+        if !journal.managed_proofs_ready() {
+            return false;
+        }
+        let Some(proofs) = journal.managed_proofs() else {
+            return false;
+        };
+        match owner {
+            Some((incarnation, owner)) => {
+                journal.incarnation() == Some(incarnation)
+                    && journal.durable_undo().proves_obsolete(owner)
+                    && proofs.restored(owner, from, to, receipt)
+            }
+            None => proofs.returned(from, to, receipt),
+        }
+    }
+
+    pub fn forget_managed_receipt(&self, from: &VPath, to: &VPath, digest: &[u8; 32]) {
+        if let Some(proofs) = lock(&self.shared.journal)
+            .as_ref()
+            .and_then(Journal::managed_proofs)
+        {
+            let _ = proofs.forget(from, to, digest);
+        }
+    }
+
+    pub fn managed_receipt_obligations(&self) -> Vec<crate::ManagedReceiptObligation> {
+        let proofs = lock(&self.shared.journal)
+            .as_ref()
+            .and_then(Journal::managed_proofs);
+        proofs.map_or_else(Vec::new, |proofs| proofs.obligations())
     }
 
     /// Hold the next terminal worker after its job is visible but before undo
@@ -4415,6 +4695,9 @@ impl Engine {
             conflict_policy,
             error_policy,
             retry_of: Some(original),
+            // Verify, speed limit and filters are not carried over: a retry
+            // names each failed item exactly, often across several folders.
+            transfer_options: crate::TransferOptions::default(),
         };
         let job = self.submit(spec)?;
         Ok(RetryOutcome::Submitted {
@@ -4441,6 +4724,31 @@ impl Engine {
             .collect()
     }
 
+    fn validate_transfer_options(&self, spec: &JobSpec) -> Result<()> {
+        let options = &spec.transfer_options;
+        let Some(destination) = spec.request.transfer_destination() else {
+            if *options == crate::TransferOptions::default() {
+                return Ok(());
+            }
+            return Err(OpsError::InvalidRequest {
+                message: "transfer options require a copy or move request".into(),
+            });
+        };
+        options.validate()?;
+        if options.verify
+            && !self
+                .shared
+                .provider
+                .capabilities_at(destination)?
+                .staged_readback
+        {
+            return Err(OpsError::VerifyUnavailable {
+                destination: destination.clone(),
+            });
+        }
+        Ok(())
+    }
+
     /// Accept explicit copy/move/delete/trash or mkdir intent without probing storage.
     /// Planning uses the same bounded worker admission as execution; failures
     /// become job state.
@@ -4450,6 +4758,7 @@ impl Engine {
 
     /// Prepare native projection and journal encoding on an off-lock caller.
     pub fn prepare_deferred_submission(&self, spec: JobSpec) -> Result<PreparedDeferredSubmission> {
+        self.validate_transfer_options(&spec)?;
         if let JobRequest::TransferChildren { parent, names, .. } = &spec.request {
             crate::plan::validate_transfer_children(&*self.shared.provider, parent, names)?;
         }
@@ -4485,13 +4794,33 @@ impl Engine {
         })
     }
 
-    /// Durably accept a prepared intent before publishing its Preparing job.
-    pub fn submit_prepared_deferred(&self, prepared: PreparedDeferredSubmission) -> Result<JobId> {
+    /// Apply confirmed options to an already prepared destination and source set.
+    pub fn configure_prepared_transfer(
+        &self,
+        mut prepared: PreparedDeferredSubmission,
+        options: crate::TransferOptions,
+    ) -> Result<PreparedDeferredSubmission> {
+        self.check_prepared_owner(&prepared)?;
+        if prepared.spec.transfer_options != options {
+            prepared.spec.transfer_options = options;
+            self.validate_transfer_options(&prepared.spec)?;
+            prepared.encoded = Journal::prepare_submission(prepared.id, &prepared.spec)?;
+        }
+        Ok(prepared)
+    }
+
+    fn check_prepared_owner(&self, prepared: &PreparedDeferredSubmission) -> Result<()> {
         if !std::sync::Weak::ptr_eq(&prepared.owner, &Arc::downgrade(&self.shared)) {
             return Err(OpsError::InvalidRequest {
                 message: "prepared request belongs to another engine".into(),
             });
         }
+        Ok(())
+    }
+
+    /// Durably accept a prepared intent before publishing its Preparing job.
+    pub fn submit_prepared_deferred(&self, prepared: PreparedDeferredSubmission) -> Result<JobId> {
+        self.check_prepared_owner(&prepared)?;
         self.submit_inner(
             prepared.spec,
             true,
@@ -4508,7 +4837,71 @@ impl Engine {
         item: PlanItem,
         run: impl Fn(&crate::ItemContext<'_>) -> Executed + Send + Sync + 'static,
     ) -> Result<JobId> {
-        self.submit_inner(spec, false, None, Some((item, Arc::new(run))))
+        self.submit_inner(
+            spec,
+            false,
+            None,
+            Some(ReviewedPlan {
+                items: vec![item],
+                run: Arc::new(move |context, _, _, _| run(context)),
+                submission: ReviewedSubmission::default(),
+            }),
+        )
+    }
+
+    /// Queue reviewed items under one journal record and one Undo receipt.
+    /// Recovery can recover their observed results. It cannot run the live
+    /// proof callback again after a restart.
+    pub fn submit_reviewed_batch(
+        &self,
+        spec: JobSpec,
+        items: Vec<PlanItem>,
+        incarnation_seed: [u8; 16],
+        run: impl Fn(&crate::ItemContext<'_>, &PlanItem) -> Executed + Send + Sync + 'static,
+    ) -> Result<JobId> {
+        require_independent_relocations(&items)?;
+        self.submit_inner(
+            spec,
+            false,
+            None,
+            Some(ReviewedPlan {
+                items,
+                run: Arc::new(move |context, item, _, _| run(context, item)),
+                submission: ReviewedSubmission {
+                    preserve_relocations: true,
+                    incarnation_seed: Some(incarnation_seed),
+                },
+            }),
+        )
+    }
+
+    /// Submit a guarded restore whose durable metadata names this journal.
+    pub fn submit_reviewed_restore(
+        &self,
+        spec: JobSpec,
+        item: PlanItem,
+        incarnation_seed: [u8; 16],
+        run: impl Fn(&crate::ItemContext<'_>, JobId, [u8; 16]) -> Executed + Send + Sync + 'static,
+    ) -> Result<JobId> {
+        require_independent_relocations(std::slice::from_ref(&item))?;
+        self.submit_inner(
+            spec,
+            false,
+            None,
+            Some(ReviewedPlan {
+                items: vec![item],
+                run: Arc::new(move |context, _, job, incarnation| match incarnation {
+                    Some(incarnation) => run(context, job, incarnation),
+                    None => Executed::Failed(VfsError::Io {
+                        message: "The durable queue identity is unavailable.".into(),
+                    }),
+                }),
+                submission: ReviewedSubmission {
+                    preserve_relocations: true,
+                    incarnation_seed: Some(incarnation_seed),
+                },
+            }),
+        )
     }
 
     fn submit_inner(
@@ -4516,19 +4909,41 @@ impl Engine {
         spec: JobSpec,
         needs_scan: bool,
         prepared: Option<(JobId, crate::journal::PreparedSubmissionRecord)>,
-        reviewed: Option<(PlanItem, ReviewedItem)>,
+        reviewed: Option<ReviewedPlan>,
     ) -> Result<JobId> {
+        if prepared.is_none() {
+            self.validate_transfer_options(&spec)?;
+        }
+        if reviewed.is_some() && spec.transfer_options != crate::TransferOptions::default() {
+            return Err(OpsError::InvalidRequest {
+                message: "transfer options require a job planned by the transfer engine".into(),
+            });
+        }
         if prepared.is_none() && reviewed.is_none() {
             crate::plan::validate_exact_projections(&*self.shared.provider, &spec.request)?;
         }
         let _submission = lock(&self.shared.submission_lock);
-        let (reviewed_plan, reviewed) = reviewed.unzip();
-        let plan = if let Some(item) = reviewed_plan {
-            crate::Plan::new(vec![item], Vec::new())
+        let (plan, reviewed, submission) = if let Some(reviewed) = reviewed {
+            if reviewed.submission.incarnation_seed.is_some()
+                && lock(&self.shared.journal).is_none()
+            {
+                return Err(OpsError::Journal {
+                    message: "Undo for this restore requires a durable queue.".into(),
+                });
+            }
+            (
+                crate::Plan::new(reviewed.items, Vec::new()),
+                Some(reviewed.run),
+                reviewed.submission,
+            )
         } else if needs_scan {
-            crate::Plan::default()
+            (crate::Plan::default(), None, ReviewedSubmission::default())
         } else {
-            crate::plan::scan(&*self.shared.provider, &spec)?
+            (
+                crate::plan::scan(&*self.shared.provider, &spec)?,
+                None,
+                ReviewedSubmission::default(),
+            )
         };
         let id = prepared.as_ref().map_or_else(
             || self.shared.next_id.fetch_add(1, Ordering::Relaxed),
@@ -4566,6 +4981,8 @@ impl Engine {
             cursor: 0,
             finished_ahead: BTreeSet::new(),
             recovered_in_flight: BTreeSet::new(),
+            recovered_verified_copies: BTreeMap::new(),
+            recovered_move_sources: None,
             state: JobState::Queued,
             control: Control::default(),
             skipped: 0,
@@ -4592,6 +5009,11 @@ impl Engine {
             current_index: None,
             other_in_flight: Vec::new(),
             files_total: count_file_items(plan.items()),
+            filter_counts: plan.filter_counts(),
+            source_folders_kept: 0,
+            verified_files: 0,
+            verify_failed_files: 0,
+            last_successful_copy: None,
             source_count: None,
             files_succeeded: 0,
             files_skipped: 0,
@@ -4613,14 +5035,14 @@ impl Engine {
                 return journal.submitted_deferred(JobId::new(id), &record.spec, None);
             }
             if record.reviewed.is_some() {
-                return journal.submitted_reviewed(JobId::new(id), &record.spec, &record.items);
+                return journal.submitted_reviewed(
+                    JobId::new(id),
+                    &record.spec,
+                    &record.items,
+                    &submission,
+                );
             }
-            journal.submitted_with_scan_errors(
-                JobId::new(id),
-                &record.spec,
-                &record.items,
-                plan.scan_errors(),
-            )
+            journal.submitted_plan(JobId::new(id), &record.spec, &plan)
         })?;
 
         let mut jobs = lock(&self.shared.jobs);
@@ -4640,6 +5062,57 @@ impl Engine {
         });
         self.start_ready();
         Ok(JobId::new(id))
+    }
+
+    /// Change the byte budget shared by the engine's active transfers.
+    pub fn set_global_speed_limit(&self, limit: Option<u64>) -> Result<()> {
+        crate::job::validate_transfer_speed_limit(limit)?;
+        let jobs = lock(&self.shared.jobs);
+        {
+            let mut bucket = lock(&self.shared.global_rate);
+            if bucket.as_ref().map(RateLimiter::limit) == limit {
+                return Ok(());
+            }
+            RateLimiter::set(&mut bucket, limit, self.shared.clock.now());
+        }
+        for record in jobs.values().filter(|record| !record.state.is_terminal()) {
+            record.control.refresh_rate(
+                record.spec.transfer_options.speed_limit.is_some(),
+                limit.is_some(),
+            );
+        }
+        Ok(())
+    }
+
+    /// SetJobSpeedLimit changes the current limit of an unfinished transfer.
+    pub fn set_job_speed_limit(&self, job: JobId, limit: Option<u64>) -> Result<()> {
+        crate::job::validate_transfer_speed_limit(limit)?;
+        let event = {
+            let mut jobs = lock(&self.shared.jobs);
+            let record = jobs
+                .get_mut(&job.get())
+                .ok_or(OpsError::SpeedLimitJobNotFound { job })?;
+            if record.state.is_terminal() {
+                return Err(OpsError::TerminalTransferSpeedLimit { job });
+            }
+            if record.spec.request.transfer_destination().is_none() {
+                return Err(OpsError::NotTransferJob { job });
+            }
+
+            if record.spec.transfer_options.speed_limit == limit {
+                return Ok(());
+            }
+            journal_write(&self.shared, |journal| journal.job_speed_limit(job, limit))?;
+            Arc::make_mut(&mut record.spec).transfer_options.speed_limit = limit;
+            record.control.set_job_rate(limit);
+            let global_limited = lock(&self.shared.global_rate).is_some();
+            record.control.refresh_rate(limit.is_some(), global_limited);
+            self.shared.touch(&mut jobs, job.get())
+        };
+        if let Some(event) = event {
+            self.emit(event);
+        }
+        Ok(())
     }
 
     /// Ask a running job to stop at the next boundary. Resumable.
@@ -5055,7 +5528,15 @@ impl Engine {
         let record = jobs.get(&id.get())?;
         let phase = phase(record);
         let total = work_total(record);
+        let job_speed_limit = record.spec.transfer_options.speed_limit;
+        let transfer_destination = record.spec.request.transfer_destination();
+        let global_speed_limit = transfer_destination.and_then(|_| {
+            lock(&self.shared.global_rate)
+                .as_ref()
+                .map(RateLimiter::limit)
+        });
         Some(Observation {
+            is_copy_or_move: transfer_destination.is_some(),
             route: with_source_count(route_summary(&record.spec.request), record.source_count),
             phase,
             unit: record_unit(record),
@@ -5090,6 +5571,18 @@ impl Engine {
                     .saturating_add(record.files_failed)
                     == record.files_settled_total,
             },
+            filter_counts: record.filter_counts,
+            source_folders_kept: record.source_folders_kept,
+            verified_files: record.verified_files,
+            verify_failed_files: record.verify_failed_files,
+            job_speed_limit,
+            global_speed_limit,
+            effective_speed_limit: match (job_speed_limit, global_speed_limit) {
+                (Some(job), Some(global)) => Some(job.min(global)),
+                _ => job_speed_limit.or(global_speed_limit),
+            },
+            waiting_for_speed_limit: phase == Phase::Transferring
+                && record.control.waiting_for_speed_limit(),
             timing: timing_snapshot(&self.shared, record, phase, total),
             waiting: waiting_ref(&self.shared.provider, record, phase),
             // Same field, same lock hold as `summary()`'s `generation:
@@ -5521,7 +6014,7 @@ impl Engine {
         Some(())
     }
 
-    /// Remove one finished job from History (and durably from the journal).
+    /// Remove one finalized job from History (and durably from the journal).
     ///
     /// Refuses unknown or still-active jobs. Never disturbs the global Undo
     /// slot or any active/paused/parked work.
@@ -5533,10 +6026,10 @@ impl Engine {
                     message: format!("unknown job {id}"),
                 });
             };
-            if !record.state.is_terminal() {
+            if !record.terminal_finalized() {
                 return Err(OpsError::InvalidRequest {
                     message: format!(
-                        "job {id} is still active ({:?}) and cannot be removed from history",
+                        "job {id} is still active or finalizing ({:?}) and cannot be removed from history",
                         record.state
                     ),
                 });
@@ -5549,7 +6042,7 @@ impl Engine {
             let mut jobs = lock(&self.shared.jobs);
             let removable = jobs
                 .get(&id.get())
-                .is_some_and(|record| record.state.is_terminal());
+                .is_some_and(JobRecord::terminal_finalized);
             if !removable {
                 return Err(OpsError::InvalidRequest {
                     message: format!("job {id} is no longer removable from history"),
@@ -5587,7 +6080,7 @@ impl Engine {
         Ok(())
     }
 
-    /// Remove every finished job from History (and durably from the journal),
+    /// Remove every finalized job from History (and durably from the journal),
     /// returning how many jobs were cleared.
     ///
     /// Active, queued, paused, and awaiting-decision jobs are untouched, and
@@ -5596,7 +6089,7 @@ impl Engine {
         let terminal_ids: Vec<u64> = {
             let jobs = lock(&self.shared.jobs);
             jobs.iter()
-                .filter(|(_, record)| record.state.is_terminal())
+                .filter(|(_, record)| record.terminal_finalized())
                 .map(|(&id, _)| id)
                 .collect()
         };
@@ -5677,10 +6170,7 @@ impl Engine {
             let mut last_event = None;
             let mut retry_links = Vec::new();
             for id in terminal_ids {
-                if jobs
-                    .get(&id)
-                    .is_some_and(|record| record.state.is_terminal())
-                {
+                if jobs.get(&id).is_some_and(JobRecord::terminal_finalized) {
                     if let Some(record) = jobs.remove(&id) {
                         removed += 1;
                         dropped_rows =
@@ -5833,13 +6323,18 @@ impl Engine {
                 }
             } else {
                 let pending_index = index - settled;
-                match nth_pending_file(
-                    &record.items,
-                    record.cursor,
-                    &record.finished_ahead,
-                    pending_index,
-                ) {
-                    Some((path, total)) => FileOutcomeRow::Pending { path, total },
+                match nth_pending_file(record, pending_index) {
+                    Some((item_index, item)) => {
+                        let path = item.target().display();
+                        match in_flight_entry(record, item_index).and_then(|item| item.verification)
+                        {
+                            Some(readback) => FileOutcomeRow::Verifying { path, readback },
+                            None => FileOutcomeRow::Pending {
+                                path,
+                                total: item.known_bytes(),
+                            },
+                        }
+                    }
                     // Structural fallback: `total`/`settled` promised a
                     // file-shaped item here that the live plan no longer has.
                     // Should not happen; report it as unavailable rather than
@@ -5884,14 +6379,22 @@ impl Engine {
     /// a failing assertion into an unbounded hang, which is a far worse way to
     /// find out.
     pub fn wait(&self, id: JobId) -> Option<JobState> {
+        self.wait_until(id, |state| {
+            matches!(state, JobState::AwaitingDecision | JobState::Paused)
+        })
+    }
+
+    /// Keep a live reviewed operation's owner waiting through pauses.
+    pub fn wait_terminal(&self, id: JobId) -> Option<JobState> {
+        self.wait_until(id, |_| false)
+    }
+
+    fn wait_until(&self, id: JobId, blocked: impl Fn(JobState) -> bool) -> Option<JobState> {
         let mut jobs = lock(&self.shared.jobs);
         loop {
             let record = jobs.get(&id.get())?;
             let state = record.state;
-            if (state.is_terminal() && !record.running)
-                || state == JobState::AwaitingDecision
-                || state == JobState::Paused
-            {
+            if record.terminal_finalized() || blocked(state) {
                 return Some(state);
             }
             jobs = self
@@ -6043,6 +6546,7 @@ fn scan_pending_failures(
                 source: Some(error.path.display()),
                 target: error.path.display(),
                 reason: error.error.to_string(),
+                verify_error: None,
                 scan_coverage: Vec::new(),
                 scan_coverage_total: 0,
                 effects: Vec::new(),
@@ -6251,9 +6755,13 @@ fn finalize_pending_failure(
     record: &mut JobRecord,
     failure: &PendingFailure,
 ) {
-    let error = VfsError::Other {
-        message: failure.reason.clone(),
-    };
+    let error = failure
+        .verify_error
+        .clone()
+        .map(|failure| failure.kind.into_error())
+        .unwrap_or_else(|| VfsError::Other {
+            message: failure.reason.clone(),
+        });
     match failure.identity {
         FailureIdentity::Scan { ordinal } => record.failures.push(JobFailure {
             source: None,
@@ -6324,14 +6832,21 @@ fn prepare_deferred_plan(shared: &Arc<Shared>, id: u64) -> bool {
             return false;
         }
     };
-    if let Err(error) = journal_write(shared, |journal| {
-        journal.submitted_deferred_with_scan_errors(
-            JobId::new(id),
-            &spec,
-            Some(plan.items()),
-            plan.scan_errors(),
-        )
-    }) {
+    let written = {
+        let jobs = lock(&shared.jobs);
+        let Some(record) = jobs.get(&id) else {
+            return false;
+        };
+        // Take the journal lock while the current limit is known. A limit
+        // change must follow this plan write or be included in its request.
+        let mut journal = lock(&shared.journal);
+        let current_spec = record.spec.clone();
+        drop(jobs);
+        journal.as_mut().map_or(Ok(()), |journal| {
+            journal.submitted_deferred(JobId::new(id), &current_spec, Some(&plan))
+        })
+    };
+    if let Err(error) = written {
         fail_job(shared, id, &error);
         return false;
     }
@@ -6341,6 +6856,7 @@ fn prepare_deferred_plan(shared: &Arc<Shared>, id: u64) -> bool {
             return false;
         };
         record.items = plan.items().to_vec();
+        record.filter_counts = plan.filter_counts();
         record.progress.items_total = plan.item_count();
         record.progress.bytes_total = plan.total_bytes();
         record.files_total = count_file_items(plan.items());
@@ -6829,6 +7345,40 @@ fn run_item(
     split_stream: Option<&mut Option<crate::split_combine::SplitReadStream>>,
 ) -> Result<(Executed, u64)> {
     let item = &members[0];
+    let recovered_source = lock(&shared.jobs).get(&id).and_then(|record| {
+        (item.action() == crate::ItemAction::Remove
+            && item.is_guarded()
+            && !item.is_directory_step()
+            && record.spec.transfer_options.verify)
+            .then(|| {
+                record
+                    .recovered_move_sources
+                    .as_ref()
+                    .map(|proofs| proofs.get(item.target()).copied())
+            })
+            .flatten()
+    });
+    let recovered_copy = lock(&shared.jobs).get(&id).and_then(|record| {
+        let copy = record.recovered_verified_copies.get(&index)?;
+        control.bind_rate(
+            &shared.clock,
+            &shared.global_rate,
+            record.spec.transfer_options.speed_limit,
+        );
+        Some(copy.clone())
+    });
+    if let Some(copy) = recovered_copy {
+        // Check before recording another attempt. A second crash while
+        // checking the old publication must leave the same evidence intact.
+        if let Some(outcome) =
+            crate::runner::recognise_verified_publication(&*shared.provider, &control, &copy)
+        {
+            if matches!(outcome, Executed::Done { .. }) {
+                remember_move_source(shared, id, item, copy.source_proof);
+            }
+            return Ok((outcome, 0));
+        }
+    }
     // The ordering the whole recovery story rests on: the tag is durable
     // *before* the handle that creates the staging artefact exists. Recorded
     // afterwards, there would be a window in which the artefact is on disk
@@ -6893,6 +7443,7 @@ fn run_item(
                 record.sample_scope = Some(scope);
             }
             recovered_in_flight = record.recovered_in_flight.contains(&index);
+            record.recovered_verified_copies.remove(&index);
             start_in_flight(
                 record,
                 index,
@@ -6900,6 +7451,7 @@ fn run_item(
                     path: item.target().display(),
                     source: item.source().map(helm_vfs::VPath::display),
                     total: current_item_total,
+                    verification: None,
                     transferred: if streams_bytes {
                         WorkTotal::Known(0)
                     } else {
@@ -7062,14 +7614,87 @@ fn run_item(
     } else {
         None
     };
-    let reviewed = lock(&shared.jobs)
-        .get(&id)
-        .and_then(|record| record.reviewed.clone());
+    let (reviewed, verify, move_source, verify_retry_target) = lock(&shared.jobs).get(&id).map_or((None, false, false, None), |record| {
+        if item.action() == crate::ItemAction::CopyFile {
+            record.control.bind_rate(
+                &shared.clock,
+                &shared.global_rate,
+                record.spec.transfer_options.speed_limit,
+            );
+        }
+        (
+            record.reviewed.clone(),
+            record.spec.transfer_options.verify,
+            undo_origin(&record.spec.request) == Some(UndoOrigin::Move),
+            record.pending_failures.values().find_map(|failure| {
+                (failure.retry_requested
+                    && matches!(failure.identity, FailureIdentity::Item { index: at, .. } if at == index))
+                .then(|| failure.verify_error.as_ref().and_then(|error| error.retry_target.as_ref()).map(crate::journal::PathRecord::to_vpath))
+                .flatten()
+            }),
+        )
+    });
+    let report_verification = |readback| {
+        let event = {
+            let mut jobs = lock(&shared.jobs);
+            if let Some(current) = jobs
+                .get_mut(&id)
+                .and_then(|record| in_flight_entry_mut(record, index))
+            {
+                current.verification = readback;
+            }
+            shared.touch(&mut jobs, id)
+        };
+        if let Some(event) = event {
+            (shared.sink)(event);
+        }
+    };
+    let verified_move_proof = Mutex::new(None);
+    let checkpoint_verification = |target: &helm_vfs::VPath, bytes, digest, source_proof| {
+        *lock(&verified_move_proof) = source_proof;
+        let recorded = journal_write(shared, |journal| {
+            journal.verified_copy(JobId::new(id), index, target, bytes, digest, source_proof)
+        });
+        if let Err(error) = &recorded {
+            lock(&checkpoint_failure).get_or_insert_with(|| error.to_string());
+        }
+        recorded.map_err(|error| VfsError::Other {
+            message: error.to_string(),
+        })
+    };
+    let start_alternative = |target: &helm_vfs::VPath| {
+        let Some(tag) = ctx.staging_tag.as_ref() else {
+            return Ok(());
+        };
+        let recorded = journal_write(shared, |journal| {
+            journal.starting(JobId::new(id), index, tag.as_str(), target)
+        });
+        if let Err(error) = &recorded {
+            lock(&checkpoint_failure).get_or_insert_with(|| error.to_string());
+        }
+        recorded.map_err(|error| VfsError::Other {
+            message: error.to_string(),
+        })
+    };
     let mut outcome = if let Some(run) = reviewed {
         if ctx.control.state() == ControlState::Run {
-            run(&ctx)
+            let incarnation = lock(&shared.journal)
+                .as_ref()
+                .and_then(Journal::incarnation);
+            run(&ctx, item, JobId::new(id), incarnation)
         } else {
             Executed::Interrupted
+        }
+    } else if let Some(proof) = recovered_source {
+        if ctx.control.interrupted() {
+            Executed::Interrupted
+        } else if let Some(done) = recovered_in_flight
+            .then(|| crate::runner::already_removed(item, &ctx))
+            .flatten()
+        {
+            done
+        } else {
+            remove_recovered_move_source(shared, id, index, item, proof)
         }
     } else if is_pack_member {
         // `record.finalizing` is set from inside `sink` above, the moment its
@@ -7083,11 +7708,24 @@ fn run_item(
         let result = execute_pack_members(members, &ctx);
         set_finalizing(shared, id, false);
         result
-    } else if let Some(split_stream) = split_stream {
-        execute_item_with_split_stream(item, &ctx, recovered_in_flight, split_stream)
     } else {
-        execute_item(item, &ctx, recovered_in_flight)
+        execute_item_with_split_stream(
+            item,
+            &ctx,
+            recovered_in_flight,
+            split_stream.unwrap_or(&mut None),
+            verify.then_some(crate::runner::VerificationHooks {
+                progress: &report_verification,
+                checkpoint: &checkpoint_verification,
+                move_source,
+                retry_target: verify_retry_target.as_ref(),
+                start_alternative: &start_alternative,
+            }),
+        )
     };
+    if move_source && matches!(outcome, Executed::Done { .. }) {
+        remember_move_source(shared, id, item, *lock(&verified_move_proof));
+    }
     if let (Some(identity), Executed::Done { mutations, .. }) = (arrival_identity, &mut outcome) {
         mutations.push(ItemMutation::ObservedEntry {
             target: item.target().clone(),
@@ -7107,7 +7745,7 @@ fn run_item(
         let mut facts = bind_item_mutations(|| validated_provider_identity(shared), mutations);
         facts
             .unavailable_reasons
-            .push("a backup checkpoint failed; filesystem state requires recovery".to_owned());
+            .push("an item checkpoint failed; filesystem state requires recovery".to_owned());
         if let Some(record) = lock(&shared.jobs).get_mut(&id) {
             record_undo_facts(record, index, &facts);
         }
@@ -7140,6 +7778,73 @@ fn run_item(
     Ok((outcome, announced_bytes))
 }
 
+fn remember_move_source(
+    shared: &Arc<Shared>,
+    id: u64,
+    item: &PlanItem,
+    proof: Option<helm_vfs::MutationProof>,
+) {
+    if let Some((source, proof)) = item.source().zip(proof) {
+        if let Some(proofs) = lock(&shared.jobs)
+            .get_mut(&id)
+            .and_then(|record| record.recovered_move_sources.as_mut())
+        {
+            proofs.insert(source.clone(), proof);
+        }
+    }
+}
+
+fn remove_recovered_move_source(
+    shared: &Arc<Shared>,
+    id: u64,
+    index: usize,
+    item: &PlanItem,
+    proof: Option<helm_vfs::MutationProof>,
+) -> Executed {
+    let source = item.target();
+    let conflict = || {
+        Executed::ConflictFailed(VfsError::InvalidInput {
+            message: format!(
+                "cannot prove {} is the source of the recovered verified move",
+                source.display()
+            ),
+        })
+    };
+    let Some(proof) = proof else {
+        return conflict();
+    };
+    let tag = match helm_vfs::UndoBackupTag::new(format!("verified-move-{id}-{index}")) {
+        Ok(tag) => tag,
+        Err(error) => return Executed::Failed(error),
+    };
+    match shared.provider.delete_if_proof_matches(
+        source,
+        helm_vfs::DeleteMode::Single,
+        &proof,
+        &tag,
+    ) {
+        Ok(helm_vfs::GuardedDeleteOutcome::Deleted) => {
+            if let Some(proofs) = lock(&shared.jobs)
+                .get_mut(&id)
+                .and_then(|record| record.recovered_move_sources.as_mut())
+            {
+                proofs.remove(source);
+            }
+            Executed::Done {
+                bytes: item.bytes(),
+                mutations: vec![ItemMutation::Irreversible {
+                    reason: format!(
+                        "{} was permanently deleted and has no inverse",
+                        source.display()
+                    ),
+                }],
+            }
+        }
+        Ok(helm_vfs::GuardedDeleteOutcome::Stale) => conflict(),
+        Err(error) => Executed::Failed(error),
+    }
+}
+
 /// What one settled item hands back from its checkpoint for the work done
 /// after the jobs lock is released.
 #[derive(Default)]
@@ -7156,6 +7861,7 @@ struct Settled {
     /// The item failed under a stop-on-error policy. Applied like `parked`.
     failed_stop: bool,
     failure: Option<PendingFailure>,
+    transfer: Option<crate::journal::TransferOutcome>,
 }
 
 impl Settled {
@@ -7265,6 +7971,17 @@ fn checkpoint_item(
         !matches!(failure.identity,
         FailureIdentity::Item { index: at, .. } if at == index && failure.retry_requested)
     });
+    let (outcome, verify_retry_target) = match outcome {
+        Executed::RetryableVerifyBeside {
+            error,
+            proof,
+            target,
+        } => (
+            Executed::RetryableFailed { error, proof },
+            Some(crate::journal::PathRecord::of(&target)),
+        ),
+        outcome => (outcome, None),
+    };
     let retry_proof = match &outcome {
         Executed::RetryableFailed { proof, .. } => *proof,
         Executed::RetryableScanFailed(_) => RetryProof::BeforeMutation,
@@ -7315,6 +8032,19 @@ fn checkpoint_item(
             bytes,
             mut mutations,
         } => {
+            let verified =
+                item.action() == crate::ItemAction::CopyFile && record.spec.transfer_options.verify;
+            if item.action() == crate::ItemAction::CopyFile {
+                if verified {
+                    record.verified_files = record.verified_files.saturating_add(1);
+                    settled.transfer = Some(crate::journal::TransferOutcome::Verified);
+                }
+                record.last_successful_copy = Some(index);
+            }
+            if item.action() == crate::ItemAction::RemoveEmptySourceDir && mutations.is_empty() {
+                record.source_folders_kept = record.source_folders_kept.saturating_add(1);
+                settled.transfer = Some(crate::journal::TransferOutcome::SourceFolderKept);
+            }
             take_entry_observations(record, &mut mutations);
             let facts = bind_item_mutations(|| validated_provider_identity(shared), mutations);
             record_undo_facts(record, index, &facts);
@@ -7398,7 +8128,11 @@ fn checkpoint_item(
                         record,
                         index + offset,
                         member.target().display(),
-                        FileOutcomeResult::Succeeded,
+                        if verified {
+                            FileOutcomeResult::Verified
+                        } else {
+                            FileOutcomeResult::Succeeded
+                        },
                         transferred,
                         member.known_bytes(),
                     );
@@ -7554,6 +8288,12 @@ fn checkpoint_item(
             shift_pending_failures(&mut record.pending_failures, at, added);
             // The move was in flight, not the items replacing it.
             shift_finished_ahead(&mut record.recovered_in_flight, at, added);
+            record.recovered_verified_copies =
+                std::mem::take(&mut record.recovered_verified_copies)
+                    .into_iter()
+                    .filter(|(index, _)| *index != at)
+                    .map(|(index, copy)| (if index > at { index - 1 + added } else { index }, copy))
+                    .collect();
             shift_item_indices(&mut record.undo_effect_items, at, added);
             record.progress.items_total = record
                 .progress
@@ -7577,7 +8317,7 @@ fn checkpoint_item(
         // the start, which is what an item-boundary checkpoint means. For a
         // pack batch that means the whole archive encode runs again — never a
         // half-published dest.
-        Executed::Interrupted => {}
+        Executed::Interrupted | Executed::RetryableVerifyBeside { .. } => {}
     }
     // This item has settled (or, for `Interrupted`, will redo from scratch
     // either way) — whatever `current_item` said about it is no longer an
@@ -7592,6 +8332,9 @@ fn checkpoint_item(
     settle_in_flight(record, index, shared.clock.now());
     if let Some(failure) = &mut settled.failure {
         failure.retry_proof = retry_proof;
+        if let Some(error) = &mut failure.verify_error {
+            error.retry_target = verify_retry_target;
+        }
         failure.attempt_announced_bytes = announced_bytes;
         if retry_proof != RetryProof::Unknown {
             // These bytes never landed. Replay only sums Finished bytes, so
@@ -7608,6 +8351,7 @@ fn checkpoint_item(
                 &JobUndoFacts {
                     effects: Vec::new(),
                     unavailable_reasons: vec![reason],
+                    managed_relocation: None,
                 },
             );
         }
@@ -7634,6 +8378,8 @@ fn settle_failure(
     non_conflict: bool,
 ) {
     let item = &members[0];
+    let verify_error = crate::journal::VerifyFailure::from_error(&error);
+    let verify_failed = verify_error.is_some();
     if non_conflict && record.spec.error_policy == helm_api::ErrorPolicy::Ask {
         let failure = PendingFailure {
             decisions: None,
@@ -7647,6 +8393,10 @@ fn settle_failure(
             source: item.source().map(|p| p.display()),
             target: item.target().display(),
             reason: error.to_string(),
+            verify_error: verify_error.map(|kind| ParkedVerifyFailure {
+                kind,
+                retry_target: None,
+            }),
             scan_coverage: Vec::new(),
             scan_coverage_total: 0,
             effects: facts.effects,
@@ -7658,6 +8408,7 @@ fn settle_failure(
         settled.failure = Some(failure);
         return;
     }
+    settled.transfer = verify_error.map(crate::journal::TransferOutcome::VerifyFailed);
     settled
         .finished
         .push((index, ItemOutcome::Failed, 0, facts));
@@ -7681,12 +8432,18 @@ fn settle_failure(
         },
     );
     if count_as_file {
+        let result = if verify_failed {
+            record.verify_failed_files = record.verify_failed_files.saturating_add(1);
+            FileOutcomeResult::VerifyFailed
+        } else {
+            FileOutcomeResult::Failed
+        };
         push_file_outcome_row(
             shared,
             record,
             index,
             item.target().display(),
-            FileOutcomeResult::Failed,
+            result,
             // Bytes may well have been streamed before the fault —
             // `announced_bytes` counted them — but a failed publish is atomic,
             // so none of them landed at the destination: nothing was
@@ -7739,14 +8496,30 @@ fn record_item_failure(record: &mut JobRecord, index: usize, failure: JobFailure
 fn journal_settled(shared: &Arc<Shared>, id: u64, index: usize, settled: &Settled) -> Result<()> {
     for (finished, outcome, bytes, facts) in &settled.finished {
         journal_write(shared, |journal| {
-            journal.finished(
-                JobId::new(id),
-                *finished,
-                *outcome,
-                *bytes,
-                &facts.effects,
-                &facts.unavailable_reasons,
-            )
+            if let (ItemOutcome::Done, Some(receipt)) = (outcome, &facts.managed_relocation) {
+                journal.finished_managed_relocation(
+                    JobId::new(id),
+                    *finished,
+                    *bytes,
+                    &facts.effects,
+                    &facts.unavailable_reasons,
+                    receipt,
+                )
+            } else {
+                journal.finished(
+                    JobId::new(id),
+                    *finished,
+                    *outcome,
+                    *bytes,
+                    &facts.effects,
+                    &facts.unavailable_reasons,
+                    if *finished == index {
+                        settled.transfer.as_ref()
+                    } else {
+                        None
+                    },
+                )
+            }
         })?;
     }
     if let Some(failure) = &settled.failure {
@@ -7810,8 +8583,30 @@ fn serial_step(
                     earlier.action() == crate::ItemAction::MoveEntry
                         && item.source() == Some(earlier.target())
                 });
-            let blocked = (item.is_guarded() || dependent_rename)
-                && (record.failure_count() > 0 || record.skipped > 0);
+            let filtered_file_cleanup = item.is_guarded()
+                && record
+                    .spec
+                    .transfer_options
+                    .filter
+                    .as_ref()
+                    .is_some_and(crate::TransferFilter::is_active);
+            // A file moved by copy-then-delete on its own (a filtered move,
+            // or a verified overwrite) carries its kind, and its removal sits
+            // right after its own copy. That copy's publication is the proof;
+            // another file's failure is not. A tree expansion keeps the
+            // whole-job gate so a folder is never left half-moved.
+            let file_cleanup = item.is_guarded() && item.expected_source_kind().is_some();
+            let blocked = if filtered_file_cleanup || file_cleanup {
+                // Its immediately preceding copy must have published successfully.
+                !cursor.checked_sub(1).is_some_and(|previous| {
+                    record.last_successful_copy == Some(previous)
+                        && record.items.get(previous).and_then(PlanItem::source)
+                            == Some(item.target())
+                })
+            } else {
+                (item.is_guarded() || dependent_rename)
+                    && (record.failure_count() > 0 || record.skipped > 0)
+            };
             // Derived names cannot retarget a producer while its dependent
             // move still reads the original temp. Also close submit-time
             // Rename, whose choice did not pass the interactive predicate.
@@ -7931,6 +8726,7 @@ fn trash_group_step(
                 path: items[0].target().display(),
                 source: None,
                 total: items[0].known_bytes(),
+                verification: None,
                 transferred: WorkTotal::Unknown,
             },
             shared.clock.now(),
@@ -8029,9 +8825,20 @@ fn batch_step(
         width,
         policy,
     } = batch;
+    let recognizing: BTreeSet<_> =
+        lock(&shared.jobs)
+            .get(&id)
+            .map_or_else(BTreeSet::new, |record| {
+                indices
+                    .iter()
+                    .copied()
+                    .filter(|index| record.recovered_verified_copies.contains_key(index))
+                    .collect()
+            });
     let tags: Vec<(usize, StagingTag, &helm_vfs::VPath)> = indices
         .iter()
         .zip(&items)
+        .filter(|(index, _)| !recognizing.contains(index))
         .filter_map(|(&index, item)| {
             staging_tag_for(id, index).map(|tag| (index, tag, item.target()))
         })
@@ -8088,7 +8895,7 @@ fn batch_step(
                     policy,
                     control.clone(),
                     durable_undo_provider,
-                    false,
+                    recognizing.contains(&index),
                     None,
                 ) {
                     Ok(ran) => ran,
@@ -8262,6 +9069,7 @@ fn run_reverse_job(shared: Arc<Shared>, id: u64) {
         } else {
             None
         };
+        let relocated = matches!(outcome, ReverseItemOutcome::Relocated);
         let failure = reverse_failure(outcome);
         let (event, stop) = {
             let mut jobs = lock(&shared.jobs);
@@ -8285,13 +9093,20 @@ fn run_reverse_job(shared: Arc<Shared>, id: u64) {
         };
 
         if let Err(error) = journal_write(&shared, |journal| {
-            journal.finished_reverse(
-                JobId::new(id),
-                lock(&shared.jobs)
-                    .get(&id)
-                    .map_or(0, |record| record.cursor.saturating_sub(1)),
-                failure.is_none(),
-            )
+            let (index, source) = lock(&shared.jobs).get(&id).map_or((0, None), |record| {
+                let source = match record.spec.request {
+                    JobRequest::Undo { source_job_id } => Some(source_job_id),
+                    _ => None,
+                };
+                (record.cursor.saturating_sub(1), source)
+            });
+            journal.finished_reverse(JobId::new(id), index, failure.is_none())?;
+            if relocated {
+                if let Some(source) = source {
+                    journal.record_managed_inverse(source, &item)?;
+                }
+            }
+            Ok(())
         }) {
             fail_job(&shared, id, &error);
             return;
@@ -8970,6 +9785,11 @@ mod samples_capacity_tests {
             pending_failures: BTreeMap::new(),
             pending_scan_paths: Vec::new(),
             deferred_scan: false,
+            transfer_options: crate::TransferOptions::default(),
+            filter_counts: None,
+            verified_copies: BTreeMap::new(),
+            verified_move_sources: HashMap::new(),
+            transfer_history: crate::journal::TransferHistory::default(),
             id: JobId::new(1),
             request: JobRequest::Copy {
                 sources: Vec::new(),
@@ -8992,6 +9812,7 @@ mod samples_capacity_tests {
             parked: None,
             in_flight: Vec::new(),
             finished_beyond_cursor: std::collections::BTreeSet::new(),
+            last_successful_copy: None,
             exact: true,
             undo_effects: Vec::new(),
             undo_effect_items: Vec::new(),

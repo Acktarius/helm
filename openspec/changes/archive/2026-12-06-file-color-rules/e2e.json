@@ -1,0 +1,19 @@
+{
+  "change": "file-color-rules",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "Drive file colours through the real helm-cli binary on real files: colors add/edit/move/enable/disable/remove/reset/check/preview with --json and --dry-run against temp stores, then ls --json asserting each row's slot and rule id (zip, sparse 2 GiB file, recent and old mtimes), a malformed store that still lists with file_colors_error, and byte-identical text output (isolated LOCALAPPDATA so the user's real settings cannot affect the loop)",
+      "cmd": "\"C:/Program Files/Git/bin/bash.exe\" -c \"set -e -o pipefail; df -Pk /s | awk 'NR == 2 {exit !($4 >= 2621440)}'; export CARGO_TARGET_DIR=S:/cargo-tgt/file-color-rules CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0; cargo test -p helm-cli --test integration --no-run --jobs 2; iso=$(mktemp -d); LOCALAPPDATA=$iso RUST_TEST_THREADS=2 bash scripts/ci/test-module.sh helm-cli file_colors_product_loop --jobs 2\""
+    },
+    {
+      "name": "Save a rule through the terminal Settings editor (real key path and Ctrl+S into an isolated store), then read it back with the real helm-cli binary (colors list --json) and assert its id, name, slot and position",
+      "cmd": "\"C:/Program Files/Git/bin/bash.exe\" -c \"set -e -o pipefail; export CARGO_TARGET_DIR=S:/cargo-tgt/file-color-rules CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0; scratch=$(mktemp -d); export LOCALAPPDATA=$(cygpath -w $scratch); cargo build --jobs 2 -p helm-cli; HELM_CLI_BIN=S:/cargo-tgt/file-color-rules/debug/helm-cli.exe cargo test --jobs 2 -p helm-tui --lib app::file_color_settings_tests::file_color_settings_save_is_visible_in_helm_cli -- --ignored --exact --test-threads=2 > $scratch/out.txt 2>&1 || { cat $scratch/out.txt; exit 1; }; cat $scratch/out.txt; grep -q '1 passed' $scratch/out.txt\""
+    },
+    {
+      "name": "Drive the real desktop app (isolated instance over WebView2 CDP on Windows): open Settings, search 'highlight', add rules with core validation (10s refused), reorder and see the live preview change before saving, save, assert the panes' data-file-color slots (parent row none), capture Daylight and Night Helm screenshots, and read the saved rules back with the real helm-cli (colors list --json)",
+      "cmd": "\"C:/Program Files/Git/bin/bash.exe\" -c \"set -e -o pipefail; df -Pk /s | awk 'NR == 2 {exit !($4 >= 4194304)}'; export CARGO_TARGET_DIR=S:/cargo-tgt/file-color-rules CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0; (cd apps/helm-desktop/frontend && npm run build); cargo build -p helm-desktop -p helm-cli --release --jobs 2; node apps/helm-desktop/frontend/e2e/file-colors-webview2.mjs S:/cargo-tgt/file-color-rules/release/helm-desktop.exe S:/cargo-tgt/file-color-rules/release/helm-cli.exe --screenshots-dir .forge/sessions/20261205T080528Z-file-color-rules-d8751f/tasks/4.1\"",
+      "timeoutMs": 1800000
+    }
+  ]
+}

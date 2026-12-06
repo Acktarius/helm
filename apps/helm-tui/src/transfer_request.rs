@@ -1,13 +1,34 @@
 //! The editable transfer owns input; the prepared provider probe owns no UI lock.
 use super::*;
 use helm_api::{
-    TransferDraft, TransferInterpretation, TransferOperation, TransferRefusal, TransferValidation,
+    TransferDraft, TransferFilter, TransferInterpretation, TransferOperation, TransferOptions,
+    TransferRefusal, TransferValidation, VerifyAvailability, VerifyUnavailableReason,
 };
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 #[cfg(test)]
 #[path = "transfer_alias_tests.rs"]
 mod alias_tests;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TransferField {
+    Destination,
+    Filter,
+    Verify,
+    SpeedLimit,
+}
+
+impl TransferField {
+    fn cycle(self, backwards: bool) -> Self {
+        let fields = [
+            Self::Destination,
+            Self::Filter,
+            Self::Verify,
+            Self::SpeedLimit,
+        ];
+        fields[(self as usize + if backwards { fields.len() - 1 } else { 1 }) % fields.len()]
+    }
+}
 
 pub(super) struct TransferDialog {
     owner: u64,
@@ -23,6 +44,14 @@ pub(super) struct TransferDialog {
     dirty: bool,
     confirming: bool,
     cursor: usize,
+    options_field: TransferField,
+    filter_text: String,
+    filter: Result<Option<TransferFilter>, String>,
+    verify: bool,
+    /// The user toggled Verify; otherwise the saved default applies at submission.
+    verify_chosen: bool,
+    speed_text: String,
+    speed_limit: Result<Option<u64>, String>,
 }
 
 pub(super) struct TransferWorker {
@@ -61,6 +90,22 @@ impl Drop for FavoriteTransferPick {
 }
 
 impl TransferDialog {
+    fn verify_available(&self) -> bool {
+        self.validation.as_ref().and_then(|v| v.verify.as_ref())
+            == Some(&VerifyAvailability::Available)
+    }
+
+    fn options(&self) -> TransferOptions {
+        TransferOptions {
+            filter: self.filter.as_ref().ok().and_then(Clone::clone),
+            verify: verify_choice(
+                self.verify_chosen.then_some(self.verify),
+                self.validation.as_ref().and_then(|v| v.verify.as_ref()),
+            ),
+            speed_limit: self.speed_limit.as_ref().ok().copied().flatten(),
+        }
+    }
+
     fn refuse(&mut self, error: ApiError) {
         self.error = Some(format_api_error(&error));
         self.confirming = false;
@@ -194,6 +239,17 @@ impl App {
         }
         self.start_transfer_probe(None);
     }
+    fn default_verify(&self) -> bool {
+        self.shell.with_workspace(|ws, reg, km| {
+            match handle_query(Some(ws), reg, km, Query::Settings) {
+                Ok(QueryResult::Settings(snapshot)) => {
+                    snapshot.transfer.is_some_and(|transfer| transfer.verify)
+                }
+                _ => false,
+            }
+        })
+    }
+
     pub(super) fn open_transfer(&mut self, operation: TransferOperation) -> FeedOutcome {
         self.dismiss_transfer();
         match self
@@ -209,6 +265,13 @@ impl App {
                     suggestion_index: None,
                     destination: draft.destination.clone(),
                     cursor: draft.destination.len(),
+                    options_field: TransferField::Destination,
+                    filter_text: String::new(),
+                    filter: Ok(None),
+                    verify: self.default_verify(),
+                    verify_chosen: false,
+                    speed_text: "off".into(),
+                    speed_limit: Ok(None),
                     draft,
                     revision: 0,
                     validation: None,
@@ -397,6 +460,13 @@ impl App {
                     suggestion_index: None,
                     destination: draft.destination.clone(),
                     cursor: draft.destination.len(),
+                    options_field: TransferField::Destination,
+                    filter_text: String::new(),
+                    filter: Ok(None),
+                    verify: self.default_verify(),
+                    verify_chosen: false,
+                    speed_text: "off".into(),
+                    speed_limit: Ok(None),
                     draft,
                     revision: 0,
                     validation: None,
@@ -507,10 +577,11 @@ impl App {
                     .or(dialog.preview_alias.as_ref())
                     .map(alias_expectation);
                 if interpretation.is_some() {
-                    ws.prepare_transfer_confirmation(
+                    ws.prepare_transfer_confirmation_with_options(
                         dialog.draft.capture,
                         dialog.destination.clone(),
                         expectation,
+                        &dialog.options(),
                     )
                 } else {
                     ws.prepare_transfer_preview(
@@ -734,10 +805,11 @@ impl App {
                 let prepared = self.shell.with_workspace_mut(|ws, _| {
                     ws.finish_pick(Some(result), |ws| {
                         if interpretation.is_some() {
-                            ws.prepare_transfer_confirmation(
+                            ws.prepare_transfer_confirmation_with_options(
                                 dialog.draft.capture,
                                 dialog.destination.clone(),
                                 expectation,
+                                &dialog.options(),
                             )
                         } else {
                             ws.prepare_transfer_preview(
@@ -1006,7 +1078,12 @@ impl App {
         if event.kind != crossterm::event::KeyEventKind::Press {
             return FeedOutcome::Ignored;
         }
-        if self.is_field_show_target(event) {
+        if self
+            .transfer_dialog
+            .as_ref()
+            .is_some_and(|d| d.options_field == TransferField::Destination)
+            && self.is_field_show_target(event)
+        {
             if let Some((owner, revision, text)) = self.transfer_alias_field() {
                 return self.begin_field_target(
                     text,
@@ -1058,18 +1135,17 @@ impl App {
                 }
             }
             KeyCode::Enter => {
-                if self
-                    .transfer_dialog
-                    .as_ref()
-                    .is_some_and(|dialog| dialog.suggestion_index.is_some())
-                {
+                if self.transfer_dialog.as_ref().is_some_and(|dialog| {
+                    dialog.options_field == TransferField::Destination
+                        && dialog.suggestion_index.is_some()
+                }) {
                     self.choose_transfer_suggestion();
                     return FeedOutcome::Ignored;
                 }
                 let interpretation = self
                     .transfer_dialog
                     .as_ref()
-                    .filter(|d| !d.confirming)
+                    .filter(|d| !d.confirming && d.filter.is_ok() && d.speed_limit.is_ok())
                     .and_then(|d| d.validation.as_ref())
                     // Enter acknowledges the new displayed meaning; core still checks it fresh.
                     .filter(|v| {
@@ -1082,17 +1158,34 @@ impl App {
                 }
             }
             KeyCode::Tab
-                if self
-                    .transfer_dialog
-                    .as_ref()
-                    .and_then(|dialog| dialog.suggestions.as_ref())
-                    .and_then(alias_completions)
-                    .is_some() =>
+                if !event.modifiers.contains(KeyModifiers::SHIFT)
+                    && self
+                        .transfer_dialog
+                        .as_ref()
+                        .filter(|dialog| {
+                            dialog.options_field == TransferField::Destination && !dialog.confirming
+                        })
+                        .and_then(|dialog| dialog.suggestions.as_ref())
+                        .and_then(alias_completions)
+                        .is_some() =>
             {
                 self.choose_transfer_suggestion();
             }
-            KeyCode::Left | KeyCode::Right | KeyCode::Home | KeyCode::End => {
+            KeyCode::Tab | KeyCode::BackTab => {
                 if let Some(dialog) = &mut self.transfer_dialog {
+                    if !dialog.confirming {
+                        let backwards = event.code == KeyCode::BackTab
+                            || event.modifiers.contains(KeyModifiers::SHIFT);
+                        dialog.options_field = dialog.options_field.cycle(backwards);
+                        dialog.suggestions = None;
+                        dialog.suggestion_index = None;
+                    }
+                }
+            }
+            KeyCode::Left | KeyCode::Right | KeyCode::Home | KeyCode::End => {
+                if let Some(dialog) = self.transfer_dialog.as_mut().filter(|dialog| {
+                    dialog.options_field == TransferField::Destination && !dialog.confirming
+                }) {
                     dialog.cursor = match event.code {
                         KeyCode::Left => previous_boundary(&dialog.destination, dialog.cursor),
                         KeyCode::Right => next_boundary(&dialog.destination, dialog.cursor),
@@ -1103,7 +1196,48 @@ impl App {
             }
             KeyCode::Backspace | KeyCode::Delete | KeyCode::Char(_) => {
                 if let Some(dialog) = &mut self.transfer_dialog {
-                    if !dialog.confirming {
+                    if dialog.confirming {
+                        return FeedOutcome::Ignored;
+                    }
+                    match dialog.options_field {
+                        TransferField::Filter => {
+                            if !crate::transfer::edit_option_text(&mut dialog.filter_text, event) {
+                                return FeedOutcome::Ignored;
+                            }
+                            dialog.filter = if dialog.filter_text.trim().is_empty() {
+                                Ok(None)
+                            } else {
+                                let query = Query::ParseTransferFilter {
+                                    text: dialog.filter_text.clone(),
+                                    match_case: false,
+                                };
+                                self.shell.with_workspace(|ws, reg, km| {
+                                    match handle_query(Some(ws), reg, km, query) {
+                                        Ok(QueryResult::TransferFilter(filter)) => Ok(Some(filter)),
+                                        Err(error) => Err(format_api_error(&error)),
+                                        Ok(_) => Err("Could not check the filter.".into()),
+                                    }
+                                })
+                            };
+                            return FeedOutcome::Ignored;
+                        }
+                        TransferField::Verify => {
+                            if event.code == KeyCode::Char(' ') && dialog.verify_available() {
+                                dialog.verify = !dialog.verify;
+                                dialog.verify_chosen = true;
+                            }
+                            return FeedOutcome::Ignored;
+                        }
+                        TransferField::SpeedLimit => {
+                            if crate::transfer::edit_option_text(&mut dialog.speed_text, event) {
+                                dialog.speed_limit =
+                                    crate::transfer::parse_limit(&dialog.speed_text);
+                            }
+                            return FeedOutcome::Ignored;
+                        }
+                        TransferField::Destination => {}
+                    }
+                    {
                         match event.code {
                             KeyCode::Char('u') if event.modifiers == KeyModifiers::CONTROL => {
                                 dialog.destination.clear();
@@ -1156,7 +1290,7 @@ impl App {
         let width = area.width.min(78);
         let height = area
             .height
-            .min(if dialog.suggestions.is_some() { 17 } else { 11 });
+            .min(if dialog.suggestions.is_some() { 25 } else { 20 });
         let outer = Rect::new(
             area.x + area.width.saturating_sub(width) / 2,
             area.y + area.height.saturating_sub(height) / 2,
@@ -1254,6 +1388,84 @@ impl App {
                 .map(presentation::escape)
                 .unwrap_or_default()
         ));
+        if inner.height < 14 && dialog.options_field != TransferField::Destination {
+            text.clear();
+        }
+        let marker = |field| {
+            if dialog.options_field == field {
+                ">"
+            } else {
+                " "
+            }
+        };
+        let verify = dialog.verify && dialog.verify_available();
+        // Option text echoes on one line, keeping its end (where typing happens), so
+        // a long filter cannot push its parse error out of the fixed-height dialog.
+        // ponytail: counts chars, not display width; wide glyphs may still wrap.
+        let room = usize::from(inner.width).saturating_sub("> Speed limit: ".len());
+        let one_line = |value: &str| {
+            let value = presentation::escape(value);
+            let count = value.chars().count();
+            if count <= room {
+                value
+            } else {
+                let tail: String = value.chars().skip(count - room.saturating_sub(1)).collect();
+                format!("…{tail}")
+            }
+        };
+        text.push_str(&format!(
+            "\nOptions\n{} Filter: {}\n{} Verify: {}\n{} Speed limit: {}",
+            marker(TransferField::Filter),
+            one_line(&dialog.filter_text),
+            marker(TransferField::Verify),
+            if verify { "On" } else { "Off" },
+            marker(TransferField::SpeedLimit),
+            one_line(&dialog.speed_text)
+        ));
+        if let Some(validation) = &dialog.validation {
+            match &validation.verify {
+                Some(VerifyAvailability::Unavailable { reason: VerifyUnavailableReason::StagedReadbackUnsupported }) =>
+                    text.push_str("\nThis destination cannot read a staged copy back."),
+                Some(VerifyAvailability::Unavailable { reason: VerifyUnavailableReason::DestinationUnavailable }) =>
+                    text.push_str("\nVerification is unavailable until the destination is ready."),
+                _ if dialog.options_field == TransferField::Verify =>
+                    text.push_str("\nSpace toggles Verify. Copies take about twice as long. Local reads may come from memory."),
+                _ => {}
+            }
+            if validation.destination_remote == Some(true) {
+                text.push_str("\nVerification reads the copy back over the connection.");
+            }
+        }
+        match &dialog.filter {
+            Ok(Some(filter)) => {
+                // One line per list, clipped, so a long interpretation cannot
+                // push a later error out of the dialog.
+                for line in crate::transfer::filter_text(filter).lines() {
+                    text.push('\n');
+                    text.push_str(&presentation::clip(line, usize::from(inner.width), "…"));
+                }
+                text.push_str("\nTotals before filtering. Transferred totals follow the scan.");
+            }
+            Err(error) => {
+                text.push('\n');
+                text.push_str(&presentation::escape(error));
+            }
+            Ok(None) => {}
+        }
+        if verify {
+            text.push_str("\nCopies will be verified.");
+        }
+        match &dialog.speed_limit {
+            Ok(Some(rate)) => text.push_str(&format!(
+                " Limit: {}.",
+                crate::transfer::limit_text(Some(*rate))
+            )),
+            Err(error) => {
+                text.push('\n');
+                text.push_str(&presentation::escape(error));
+            }
+            Ok(None) => {}
+        }
         if let Some(window) = &dialog.suggestions {
             text.push_str(if alias_completions(window).is_some() {
                 "\nAlias names (Tab fills):"
@@ -1317,10 +1529,25 @@ impl App {
         if inner.height > 0 {
             let footer = Rect::new(inner.x, inner.bottom().saturating_sub(1), inner.width, 1);
             frame.render_widget(
-                Paragraph::new(format!("Enter {title}   Esc Cancel")).style(theme.muted),
+                Paragraph::new(format!("Tab Fields   Enter {title}   Esc Cancel"))
+                    .style(theme.muted),
                 footer,
             );
         }
+    }
+}
+
+/// The Verify value a confirmed dialog submits. `chosen` is the user's own
+/// toggle, if any.
+pub(super) fn verify_choice(
+    chosen: Option<bool>,
+    availability: Option<&VerifyAvailability>,
+) -> Option<bool> {
+    match chosen {
+        // Core refuses an explicit on where the destination cannot read back.
+        Some(on) => Some(on),
+        None if matches!(availability, Some(VerifyAvailability::Unavailable { .. })) => Some(false),
+        None => None,
     }
 }
 

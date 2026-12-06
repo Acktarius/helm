@@ -13,7 +13,7 @@ mod local_fast_copy;
 mod local_undo;
 mod local_write;
 mod mount;
-mod name;
+pub mod name;
 mod provider;
 mod sftp;
 mod sftp_conn;
@@ -38,11 +38,12 @@ pub use local::LocalProvider;
 pub use mount::{MountTable, MountedProvider};
 pub use name::VfsName;
 pub use provider::{
-    unsupported, Capabilities, DeleteMode, DirEntry, FastCopyMechanism, FastCopyOptions,
-    FastCopyProgress, FastCopyReport, FileType, GuardedBackupRestoreOutcome, GuardedDeleteOutcome,
-    GuardedRelocationOutcome, ListOptions, ListingStream, Metadata, MutationProof, ObjectIdentity,
-    ProviderKind, ProviderRecoveryOutcome, ProviderRecoveryRef, ProviderRecoveryStage, ReadHandle,
-    ReadSource, RenameOptions, RenamePublication, SetAttributesRequest, StagingTag, SyncDirectory,
+    unsupported, Capabilities, CheckVerdict, CheckedWrite, CheckedWriteError, DeleteMode, DirEntry,
+    EntryAttributes, FastCopyMechanism, FastCopyOptions, FastCopyProgress, FastCopyReport,
+    FileType, GuardedBackupRestoreOutcome, GuardedDeleteOutcome, GuardedRelocationOutcome,
+    ListOptions, ListingStream, Metadata, MutationProof, ObjectIdentity, ProviderKind,
+    ProviderRecoveryOutcome, ProviderRecoveryRef, ProviderRecoveryStage, ReadHandle, ReadSource,
+    RenameOptions, RenamePublication, SetAttributesRequest, StagedCheck, StagingTag, SyncDirectory,
     TargetKind, TryRecvResult, UndoBackupTag, VfsProvider, WatchEvent, WatchEventKind, WatchGuard,
     WatchSender, WatchStream, WriteHandle, WriteOptions, WritePublication, WriteSink,
     WATCH_CHANNEL_CAPACITY,
@@ -305,6 +306,7 @@ mod provider_tests {
         let stream = ListingStream::from_entries(vec![DirEntry {
             name: "a".into(),
             metadata: Metadata {
+                attributes: Default::default(),
                 object_identity: None,
                 file_type: FileType::File,
                 is_hidden: false,
@@ -317,3 +319,6 @@ mod provider_tests {
         assert_eq!(items[0].as_ref().expect("ok").name, VfsName::from("a"));
     }
 }
+
+#[cfg(test)]
+mod staged_readback_tests;

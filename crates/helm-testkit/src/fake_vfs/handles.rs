@@ -9,7 +9,8 @@
 use std::sync::{Arc, Mutex};
 
 use helm_vfs::{
-    MutationProof, ReadSource, Result as VfsResult, VPath, VfsError, WritePublication, WriteSink,
+    unsupported, CheckVerdict, MutationProof, ReadSource, Result as VfsResult, StagedCheck, VPath,
+    VfsError, WritePublication, WriteSink,
 };
 
 use super::consult;
@@ -18,7 +19,7 @@ use super::model::{FileBody, StageId, Tree};
 use super::util::lock_or_recover;
 
 /// Reads a snapshot of a file's content taken when the handle was opened.
-pub(crate) enum FakeReadSource {
+enum FakeReadBody {
     Bytes {
         bytes: Vec<u8>,
         pos: usize,
@@ -30,34 +31,71 @@ pub(crate) enum FakeReadSource {
     },
 }
 
+pub(crate) struct FakeReadSource {
+    body: FakeReadBody,
+    proof: MutationProof,
+}
+
 impl FakeReadSource {
-    pub(crate) fn new(body: &FileBody) -> Self {
-        match body {
-            FileBody::Declared(size) => Self::Zeros { remaining: *size },
-            FileBody::Bytes(bytes) => Self::Bytes {
+    pub(crate) fn new(body: &FileBody, proof: MutationProof) -> Self {
+        let body = match body {
+            FileBody::Declared(size) => FakeReadBody::Zeros { remaining: *size },
+            FileBody::Bytes(bytes) => FakeReadBody::Bytes {
                 bytes: bytes.clone(),
                 pos: 0,
             },
-        }
+        };
+        Self { body, proof }
     }
 }
 
 impl ReadSource for FakeReadSource {
     fn read_chunk(&mut self, buf: &mut [u8]) -> VfsResult<usize> {
-        match self {
-            Self::Bytes { bytes, pos } => {
+        match &mut self.body {
+            FakeReadBody::Bytes { bytes, pos } => {
                 let take = buf.len().min(bytes.len().saturating_sub(*pos));
                 buf[..take].copy_from_slice(&bytes[*pos..*pos + take]);
                 *pos += take;
                 Ok(take)
             }
-            Self::Zeros { remaining } => {
+            FakeReadBody::Zeros { remaining } => {
                 let take = (buf.len() as u64).min(*remaining) as usize;
                 buf[..take].fill(0);
                 *remaining -= take as u64;
                 Ok(take)
             }
         }
+    }
+
+    fn remaining_bytes(&self) -> Option<u64> {
+        Some(match &self.body {
+            FakeReadBody::Bytes { bytes, pos } => (bytes.len() - pos) as u64,
+            FakeReadBody::Zeros { remaining } => *remaining,
+        })
+    }
+
+    fn mutation_proof(&mut self) -> Option<MutationProof> {
+        (self.remaining_bytes() == Some(0)).then_some(self.proof)
+    }
+}
+
+/// Reads the live staging slot without cloning it or holding the tree lock
+/// across the check callback.
+struct StagedReadSource<'a> {
+    tree: &'a Mutex<Tree>,
+    stage: StageId,
+    offset: usize,
+}
+
+impl ReadSource for StagedReadSource<'_> {
+    fn read_chunk(&mut self, buf: &mut [u8]) -> VfsResult<usize> {
+        let count = lock_or_recover(self.tree).read_staged(self.stage, self.offset, buf)?;
+        self.offset += count;
+        Ok(count)
+    }
+
+    fn remaining_bytes(&self) -> Option<u64> {
+        lock_or_recover(self.tree).staged_bytes_remaining(self.stage, self.offset)
     }
 }
 
@@ -71,6 +109,7 @@ pub(crate) struct StagedWriteSink {
     /// Cleared by the first of `finish`/`abandon` to run, so the second is a
     /// no-op rather than a double-publish or a double-free.
     live: bool,
+    staged_readback: bool,
     sync_parent: Option<(VPath, helm_vfs::ObjectIdentity)>,
 }
 
@@ -80,6 +119,7 @@ impl StagedWriteSink {
         faults: Arc<Mutex<FaultSchedule>>,
         dest: VPath,
         stage: StageId,
+        staged_readback: bool,
     ) -> Self {
         Self {
             tree,
@@ -87,6 +127,7 @@ impl StagedWriteSink {
             dest,
             stage,
             live: true,
+            staged_readback,
             sync_parent: None,
         }
     }
@@ -191,6 +232,21 @@ impl WriteSink for StagedWriteSink {
     fn finish_with_proof(&mut self) -> VfsResult<WritePublication> {
         Ok(WritePublication {
             proof: Some(self.publish()?),
+        })
+    }
+
+    fn check_staged(&mut self, check: &mut StagedCheck<'_>) -> VfsResult<CheckVerdict> {
+        if !self.staged_readback {
+            return unsupported("staged_readback");
+        }
+        let corruptions = consult(&self.faults, &self.tree, OpKind::StagedReadback, &self.dest)?;
+        if !corruptions.is_empty() {
+            lock_or_recover(&self.tree).corrupt_staged_bytes(self.stage, corruptions)?;
+        }
+        check(&mut StagedReadSource {
+            tree: &self.tree,
+            stage: self.stage,
+            offset: 0,
         })
     }
 

@@ -89,6 +89,8 @@ pub enum OpKind {
     Write,
     /// One chunk offered to an open write handle.
     WriteChunk,
+    /// Opening a reader for a staged write, before it can publish.
+    StagedReadback,
     Mkdir,
     Delete,
     /// Moving an existing destination into an exact journal-owned backup.
@@ -122,6 +124,7 @@ impl fmt::Display for OpKind {
             Self::ReadBoundedNoFollow => "read_bounded_no_follow",
             Self::Write => "write",
             Self::WriteChunk => "write_chunk",
+            Self::StagedReadback => "staged_readback",
             Self::Mkdir => "mkdir",
             Self::Delete => "delete",
             Self::StashUndoBackup => "stash_undo_backup",
@@ -212,6 +215,8 @@ enum Effect {
     /// scenario, and a job that resolves the collision and copies again must
     /// be able to finish.
     Occupy { path: VPath, content: Vec<u8> },
+    /// Flip one bit at this offset before opening the staged reader.
+    CorruptStagedByte(usize),
     /// Kill the write handle where it stands: discard everything staged and
     /// refuse every later call on it, including `finish`.
     ///
@@ -371,6 +376,12 @@ impl FaultRule {
         Self::new(op, Effect::Fail(err))
     }
 
+    /// Flip the low bit of the staged byte at `offset` on the first
+    /// matching read-back. A retry stages fresh bytes.
+    pub fn corrupt_staged_byte(offset: usize) -> Self {
+        Self::new(OpKind::StagedReadback, Effect::CorruptStagedByte(offset))
+    }
+
     /// Accept at most `cap` bytes per chunk offered, without an error.
     ///
     /// Always targets [`OpKind::WriteChunk`]: a short accept is only
@@ -507,6 +518,7 @@ impl FaultRule {
             Effect::Hang(_) => "hang".to_owned(),
             Effect::Abandon => "abandon the handle during".to_owned(),
             Effect::Occupy { path, .. } => format!("create {} before", path.display()),
+            Effect::CorruptStagedByte(offset) => format!("corrupt byte {offset} before"),
         };
         let scope = match &self.scope {
             Scope::Path(path) => path.display(),
@@ -551,7 +563,7 @@ impl fmt::Display for FaultReport {
 
 /// Outcome of consulting the schedule before a whole-call operation.
 pub(crate) enum CallOutcome {
-    Proceed,
+    Proceed(Vec<usize>),
     Fail(VfsError),
 }
 
@@ -639,6 +651,7 @@ impl FaultSchedule {
         // cannot reach it, and that arm would silently *proceed* the day a new
         // failing effect is added.
         let mut failure: Option<(usize, VfsError)> = None;
+        let mut corruptions = Vec::new();
         let mut delay = Duration::ZERO;
         let mut hang: Option<HangGate> = None;
 
@@ -667,6 +680,11 @@ impl FaultSchedule {
                 // here with either effect never matched what it was aimed at
                 // and shows up unfired.
                 Effect::ShortWrite(_) | Effect::Abandon => {}
+                Effect::CorruptStagedByte(offset) => {
+                    if rule.fired == 0 {
+                        corruptions.push((index, *offset));
+                    }
+                }
                 Effect::Occupy { path, content } => {
                     if rule.fired == 0 {
                         self.occupants.push((path.clone(), content.clone()));
@@ -683,7 +701,15 @@ impl FaultSchedule {
                 self.rules[index].fired += 1;
                 CallOutcome::Fail(err)
             }
-            None => CallOutcome::Proceed,
+            None => CallOutcome::Proceed(
+                corruptions
+                    .into_iter()
+                    .map(|(index, offset)| {
+                        self.rules[index].fired += 1;
+                        offset
+                    })
+                    .collect(),
+            ),
         };
         (outcome, hang)
     }
@@ -750,7 +776,7 @@ impl FaultSchedule {
                     rule.fired += 1;
                 }
                 // A chunk is not a whole call; the rule stays unfired.
-                Effect::Occupy { .. } => {}
+                Effect::Occupy { .. } | Effect::CorruptStagedByte(_) => {}
             }
         }
 

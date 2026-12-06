@@ -79,7 +79,7 @@ impl Location {
             }
         }
         let base_identity = Self::check_base(root, &root_identity, &base)?;
-        let date = base.join(time.format("%Y-%m-%d").to_string());
+        let date = Self::date_path(root, time);
         match fs::create_dir(&date) {
             Ok(()) => sync_directory(&base)?,
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
@@ -165,7 +165,20 @@ impl Location {
         }
     }
 
+    pub fn date_path(root: &Path, time: DateTime<Utc>) -> PathBuf {
+        root.join(QUARANTINE_DIRECTORY)
+            .join(time.format("%Y-%m-%d").to_string())
+    }
+
+    #[cfg(test)]
     pub fn next_paths(&self, original: &Path) -> io::Result<(PathBuf, PathBuf, PathBuf, String)> {
+        Self::candidate_paths(&self.date, original)
+    }
+
+    pub fn candidate_paths(
+        date: &Path,
+        original: &Path,
+    ) -> io::Result<(PathBuf, PathBuf, PathBuf, String)> {
         let source_name = original
             .file_name()
             .and_then(|part| part.to_str())
@@ -180,9 +193,9 @@ impl Location {
         let id = format!("{:016x}", u64::from_le_bytes(random));
         let name = format!("{id}-{suffix}");
         Ok((
-            self.date.join(&name),
-            self.date.join(format!("{name}.pending.json")),
-            self.date.join(format!("{name}.receipt.json")),
+            date.join(&name),
+            date.join(format!("{name}.pending.json")),
+            date.join(format!("{name}.receipt.json")),
             id,
         ))
     }

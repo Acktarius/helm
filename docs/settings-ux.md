@@ -69,6 +69,7 @@ hands-on pass. A hands-on audit is a separate follow-up.
 | Overlay structure | Sections, search, keyboard navigation, truthful save states (rules 7, 9, 10) | No `Ctrl+,` to open Settings (UX-29) |
 | Appearance | Live sample listing (rule 3) | `Night Helm` and `Dark` look nearly identical with no explanation (UX-29, rule 2) |
 | Folder tree (2026-12-05) | Plain labels and help, live layout preview, keyboard choices, desktop **Reset to default** (Off), Settings search and **Cycle Folder Tree Layout** in Commands. CLI supports JSON reads and dry runs. | The terminal uses Commands to cycle the layout. Its Settings screen has no direct layout chooser. |
+| Copy and move (2026-12-05) | **Verify copies** and **Speed limit for all transfers** in General, each with a one-line explanation. Search finds them by label, id and the synonyms check, bandwidth and throttle. Each has **Reset to default**. The range error states the limits and `off`. The palette offers **Toggle Verify Copies**. CLI `settings set transfer.*` supports `--json` and `--dry-run` | Match case for transfer filters is CLI-only (`--match-case`); the dialogs have no control for it |
 | General | Validation messages name the problem (rule 6) | Mixed topics in one section; review grouping in the hands-on audit |
 | CLI | `helm-cli settings set` validates every field (rule 11); `settings show/set --json` and `set --dry-run` (rule 12) | — |
 

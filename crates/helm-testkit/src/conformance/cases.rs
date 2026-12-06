@@ -226,6 +226,8 @@ fn err_variant(err: &VfsError) -> &'static str {
         VfsError::NoMount { .. } => "NoMount",
         VfsError::HostKeyUntrusted { .. } => "HostKeyUntrusted",
         VfsError::HostKeyMismatch { .. } => "HostKeyMismatch",
+        VfsError::VerifyMismatch { .. } => "VerifyMismatch",
+        VfsError::VerifyUnreadable { .. } => "VerifyUnreadable",
     }
 }
 

@@ -424,6 +424,19 @@
   white-space: nowrap;
 }
 
+.history-row__transfer-facts {
+  display: flex;
+  flex-wrap: wrap;
+  grid-column: 2 / -1;
+  gap: var(--space-4);
+  min-width: 0;
+  margin: 2px 0 0;
+  padding: 0;
+  list-style: none;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
 /* ---- row buttons ---- */
 
 .history-btn {

@@ -177,3 +177,6 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | [0171](0171-find-git-ignore-and-line-jump.md) | Delegate Find ignore rules to installed Git and resolve hit jumps in core | Accepted | 2026-12-05 |
 | [0172](0172-folder-tree-one-store-many-views-no-watchers.md) | Folder tree: one workspace store with light views, refreshed without OS watchers | Accepted | 2026-12-05 |
 | [0173](0173-context-menus-target-a-row-without-changing-marks.md) | Context menus target a row without changing marks | Accepted | 2026-12-05 |
+| [0174](0174-review-managed-folders-through-shared-operations.md) | Review managed folders through shared operations | Accepted | 2026-12-05 |
+| [0175](0175-file-colours-semantic-slots-and-core-window-decoration.md) | File colours: semantic slots, evaluated by core at window decoration | Accepted | 2026-12-06 |
+| [0176](0176-verify-transfers-before-publishing.md) | Verify transfers before publishing the destination | Accepted | 2026-12-05 |

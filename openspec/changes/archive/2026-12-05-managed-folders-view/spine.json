@@ -1,0 +1,33 @@
+{
+  "change": "managed-folders-view",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "Browse and open managed folders from a bounded report",
+      "library": "helm-api managed report types and helm-core managed store and workspace",
+      "runtimeOwner": "Shared managed report query and managed.open workspace command",
+      "writes": "Active pane navigation",
+      "reads": "Managed location policy, report rows, leases, and the requested window",
+      "uiConsumer": "Desktop and TUI Managed folders view, and the CLI report query",
+      "evidence": "Bounded report and pane-navigation regressions, desktop Playwright and terminal PTY scenarios"
+    },
+    {
+      "capability": "Pin folders and confirm, apply, restore, and undo a reviewed cleanup",
+      "library": "helm-core managed commands and helm-ops operation queue",
+      "runtimeOwner": "Shared managed commands with the active workspace operation queue",
+      "writes": "Pinned-folder policy, guarded quarantine and restore, and durable operation history",
+      "reads": "Reviewed plan, live safety checks, current configuration, and quarantine receipt",
+      "uiConsumer": "Desktop and TUI Managed folders and Operations views, and helm-cli managed commands",
+      "evidence": "Native apply, restore and Undo regressions and full product-loop tests"
+    },
+    {
+      "capability": "Configure a location with a validated, read-only preview",
+      "library": "helm-core managed configuration loader, description records, and report",
+      "runtimeOwner": "Shared managed settings queries, dry run and save commands",
+      "writes": "Validated managed configuration after save",
+      "reads": "Current settings, source metadata, core descriptions, and proposed location",
+      "uiConsumer": "Desktop and TUI Managed folders Settings, and helm-cli managed config",
+      "evidence": "Keyboard-only desktop and terminal setup, search, preview, and overlap refusal"
+    }
+  ]
+}

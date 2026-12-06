@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en" data-theme="night-helm">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Helm · File colours design reference</title>
+  <link rel="stylesheet" href="file-colors-preview.css">
+  <script src="file-colors-preview.js" defer></script>
+</head>
+<body>
+<svg class="svg-library" aria-hidden="true">
+  <symbol id="folder" viewBox="0 0 24 24"><path d="M3 7V5h7l2 3h9v12H3Z"/></symbol>
+  <symbol id="file" viewBox="0 0 24 24"><path d="M5 3h9l5 5v13H5Zm8 0v6h6M8 13h8m-8 4h6"/></symbol>
+  <symbol id="archive" viewBox="0 0 24 24"><path d="M4 8h16v13H4zM3 3h18v5H3zM9 12h6"/></symbol>
+  <symbol id="program" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m7 9 3 3-3 3m6 0h4"/></symbol>
+  <symbol id="arrow" viewBox="0 0 24 24"><path d="M20 12H4m7-7-7 7 7 7"/></symbol>
+  <symbol id="caret" viewBox="0 0 24 24"><path d="m6 15 6-6 6 6"/></symbol>
+  <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+  <symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></symbol>
+  <symbol id="star" viewBox="0 0 24 24"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-2.9-5.6 2.9 1.1-6.2L3 9.6l6.2-.9Z"/></symbol>
+  <symbol id="eye" viewBox="0 0 24 24"><path d="M2 12s4-6 10-6 10 6 10 6-4 6-10 6S2 12 2 12Z"/><circle cx="12" cy="12" r="2.5"/></symbol>
+  <symbol id="gear" viewBox="0 0 24 24"><path d="m9 3-.8 2.8-2.7.6-2 2 1.4 2.5v2.2l-1.4 2.5 2 2 2.7.6L9 21h6l.8-2.8 2.7-.6 2-2-1.4-2.5v-2.2l1.4-2.5-2-2-2.7-.6L15 3Z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="monitor" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M12 16v4m-5 0h10"/></symbol>
+  <symbol id="keyboard" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h1m4 0h1m4 0h1M7 14h10"/></symbol>
+  <symbol id="tools" viewBox="0 0 24 24"><path d="m14 7 5-4v5l-3 3-4 .5L5 20l-2-2 8-8 .5-4 3-3v4Z"/></symbol>
+  <symbol id="branch" viewBox="0 0 24 24"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="5" r="2"/><path d="M6 7v10m0-4h5a7 7 0 0 0 7-6"/></symbol>
+  <symbol id="palette" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18h1a2 2 0 0 0 1-3.7 1.4 1.4 0 0 1 .8-2.5H18c2 0 3-1.4 3-3.1A9 9 0 0 0 12 3Z"/><path d="M7 10h.1M10 7h.1m4 0h.1m3 3h.1"/></symbol>
+  <symbol id="check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+  <symbol id="alert" viewBox="0 0 24 24"><path d="m12 3 10 18H2Zm0 6v5m0 3v.1"/></symbol>
+</svg>
+
+<main>
+  <header class="study-heading">
+    <div><h1>File colours</h1><p>Helm desktop design reference · Sample files and settings</p></div>
+    <a href="FILE-COLORS.md">Read the walkthrough</a>
+  </header>
+  <div class="study-controls">
+    <label for="frame">Frame</label>
+    <select id="frame">
+      <option value="C01">C01 · Night Helm listing</option>
+      <option value="C02">C02 · Daylight listing</option>
+      <option value="C03">C03 · Rules and live preview</option>
+      <option value="C04">C04 · Edit a rule</option>
+      <option value="C05">C05 · Validation</option>
+      <option value="C06">C06 · No rules</option>
+      <option value="C07">C07 · Broken file</option>
+      <option value="C08">C08 · Save conflict</option>
+      <option value="C09">C09 · Save failed</option>
+    </select>
+    <label for="theme">Theme</label>
+    <select id="theme"><option value="night-helm">Night Helm</option><option value="light">Daylight</option><option value="dark">Dark</option></select>
+    <button id="reset-frame" type="button">Reset frame</button>
+  </div>
+  <p id="frame-note" class="frame-note"></p>
+
+  <section class="app" id="app" aria-label="Proposed Helm workspace">
+    <div class="app-content" id="app-content">
+      <div class="toolbar">
+        <span class="navigation" aria-hidden="true"><svg><use href="#arrow"/></svg><svg class="flip"><use href="#arrow"/></svg><svg class="up"><use href="#arrow"/></svg></span>
+        <span><svg aria-hidden="true"><use href="#folder"/></svg>Locations</span>
+        <span><svg aria-hidden="true"><use href="#star"/></svg>Favorites</span>
+        <span><svg aria-hidden="true"><use href="#eye"/></svg>Quick view</span>
+        <span><svg aria-hidden="true"><use href="#search"/></svg>Find files</span>
+        <button id="open-settings" type="button"><svg aria-hidden="true"><use href="#gear"/></svg>Settings</button>
+      </div>
+      <div class="workspace" id="workspace"></div>
+      <div class="activity"><span>No active operations</span><span>History　　Undo</span></div>
+      <div class="function-bar" aria-hidden="true">
+        <span><kbd>F3</kbd> View</span><span><kbd>F4</kbd> Edit</span><span><kbd>F5</kbd> Copy</span><span><kbd>F6</kbd> Move</span>
+        <span><kbd>F7</kbd> New folder</span><span><kbd>F8</kbd> Delete</span><span><kbd>F9</kbd> Terminal</span><span><kbd>Ctrl+P</kbd> Commands</span>
+      </div>
+    </div>
+
+    <div id="settings-layer" class="settings-layer" hidden>
+      <section id="settings" class="settings" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+        <aside class="settings-sidebar">
+          <h2 id="settings-title">Settings</h2>
+          <div class="settings-search">
+            <input id="settings-search" type="search" aria-label="Search Settings" placeholder="Find a setting…">
+            <svg aria-hidden="true"><use href="#search"/></svg>
+          </div>
+          <nav id="settings-nav" aria-label="Settings sections">
+            <span><svg aria-hidden="true"><use href="#monitor"/></svg>Appearance</span>
+            <button type="button" aria-current="page" id="file-colours-nav"><svg aria-hidden="true"><use href="#palette"/></svg>File colours</button>
+            <span><svg aria-hidden="true"><use href="#keyboard"/></svg>Keymap</span>
+            <span><svg aria-hidden="true"><use href="#tools"/></svg>Tools</span>
+            <span><svg aria-hidden="true"><use href="#branch"/></svg>Version control</span>
+            <span><svg aria-hidden="true"><use href="#gear"/></svg>General</span>
+          </nav>
+          <nav id="search-results" aria-label="Search results" hidden>
+            <button type="button" id="search-result">File colours</button>
+            <p id="search-empty" hidden>No matches. Clear the search to see sections.</p>
+          </nav>
+          <p class="brand">Helm</p>
+        </aside>
+
+        <div class="settings-main">
+          <header class="settings-header">
+            <div><h2>File colours</h2><p>Colour file names and extensions. The first enabled rule that matches wins.</p></div>
+            <button type="button" class="icon-button" id="close-settings" aria-label="Close Settings"><svg aria-hidden="true"><use href="#close"/></svg></button>
+          </header>
+          <div id="store-notice" class="notice" hidden></div>
+
+          <div class="settings-body">
+            <section id="rule-manager" class="rule-manager" aria-labelledby="rules-title">
+              <div class="section-heading">
+                <h3 id="rules-title" tabindex="-1">Rules</h3>
+                <button type="button" id="add-rule"><svg aria-hidden="true"><use href="#plus"/></svg>Add rule</button>
+              </div>
+              <ol id="rule-list" class="rule-list" aria-label="Rules in match order"></ol>
+              <div id="rule-actions" class="rule-actions">
+                <button type="button" data-action="edit">Edit</button>
+                <button type="button" data-action="duplicate">Duplicate</button>
+                <button type="button" data-action="delete">Delete</button>
+                <div class="move-actions">
+                  <button type="button" data-action="up" class="icon-button" aria-label="Move selected rule up" title="Move up (Alt+Up)"><svg aria-hidden="true"><use href="#caret"/></svg></button>
+                  <button type="button" data-action="down" class="icon-button" aria-label="Move selected rule down" title="Move down (Alt+Down)"><svg class="flip" aria-hidden="true"><use href="#caret"/></svg></button>
+                </div>
+              </div>
+              <p class="rule-hint" id="reorder-hint"><kbd>Alt</kbd> + <kbd>↑</kbd> / <kbd>↓</kbd> to move the focused rule</p>
+              <button type="button" id="reset-rules" class="text-button">Reset to default</button>
+              <div class="empty-state" id="empty-state" hidden>
+                <h4>No rules</h4>
+                <p>Add rules to spot types of files by colour.</p>
+                <button type="button" id="suggest-rules">Add suggested rules</button>
+              </div>
+            </section>
+
+            <form id="rule-editor" class="rule-editor" novalidate hidden>
+              <div class="section-heading"><h3 id="editor-title">Edit rule</h3><label class="enabled"><input type="checkbox" name="enabled"> Enabled</label></div>
+              <label class="field">Rule name<input name="name" required aria-describedby="name-error"><small id="name-error" class="field-error" hidden></small></label>
+              <fieldset class="slot-picker"><legend>Colour</legend><div id="slot-options"></div></fieldset>
+
+              <fieldset class="condition-fields">
+                <legend>Conditions</legend>
+                <p class="field-hint">All conditions you set must match. Leave a field blank to skip it.</p>
+                <div class="field-grid">
+                  <label class="field">Names or patterns<input name="names" placeholder="*.tar.gz, README.md" aria-describedby="pattern-hint names-error"><small id="names-error" class="field-error" hidden></small></label>
+                  <label class="field">Extensions<input name="extensions" placeholder="zip, 7z"></label>
+                </div>
+                <p id="pattern-hint" class="field-hint">Use commas between entries. A name pattern or an extension can match.</p>
+                <label class="field kind-field">Entry kind<select name="kind"><option value="">Any kind</option><option value="file">File</option><option value="dir">Folder</option><option value="symlink">Symbolic link</option></select></label>
+                <div class="attributes" id="attributes"></div>
+                <p id="platform-hint" class="field-hint">Executable is unknown on Windows. Use an extension rule for .exe. Unknown attributes match only Any.</p>
+                <div class="field-grid">
+                  <label class="field">Size at least<input name="min" placeholder="100 MiB" aria-describedby="min-error"><small id="min-error" class="field-error" hidden></small></label>
+                  <label class="field">Size below<input name="max" placeholder="1 GiB" aria-describedby="max-error"><small id="max-error" class="field-error" hidden></small></label>
+                  <label class="field">Modified within<input name="within" placeholder="1h" aria-describedby="within-error"><small id="within-error" class="field-error" hidden></small></label>
+                  <label class="field">Modified at least this long ago<input name="older" placeholder="30d" aria-describedby="older-error"><small id="older-error" class="field-error" hidden></small></label>
+                </div>
+                <p class="field-hint">Size applies to files. Use m, h, d or w for age.</p>
+                <p id="condition-error" class="field-error" hidden></p>
+              </fieldset>
+            </form>
+
+            <section class="preview" aria-labelledby="preview-title">
+              <h3 id="preview-title">Live preview</h3>
+              <p class="preview-path">Active pane · C:\Projects\Helm</p>
+              <div class="preview-list" id="preview-list"></div>
+              <p id="preview-note" class="preview-note">The workspace uses your saved rules until you save this draft.</p>
+            </section>
+          </div>
+        </div>
+
+        <footer class="settings-footer">
+          <p id="save-status" role="status" aria-live="polite"></p>
+          <div class="editor-actions" id="editor-actions" hidden>
+            <button type="button" id="cancel-edit">Cancel</button>
+            <button type="submit" form="rule-editor" class="primary" id="apply-edit">Apply to draft</button>
+          </div>
+          <div class="footer-actions" id="footer-actions">
+            <button type="button" id="done-settings">Done</button>
+            <button type="button" id="save-rules" class="primary">Save rules</button>
+          </div>
+        </footer>
+      </section>
+    </div>
+  </section>
+</main>
+</body>
+</html>

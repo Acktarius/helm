@@ -103,6 +103,7 @@ fn expired_bound_lease_is_the_only_folder_that_needs_probes() {
             provider: &vfs,
             documents: &documents,
             config: &config,
+            root: None,
             now,
         }
         .inspect_notes(&relative, path, &mut report);

@@ -28,9 +28,10 @@ use crate::error::{Result, VfsError};
 use crate::local_write::{is_staging_name, staging_basename, staging_prefix_for};
 use crate::name::VfsName;
 use crate::provider::{
-    unsupported, Capabilities, DeleteMode, DirEntry, FileType, ListOptions, ListingStream,
-    Metadata, ReadHandle, ReadSource, RenameOptions, SetAttributesRequest, StagingTag, TargetKind,
-    VfsProvider, WriteHandle, WriteOptions, WriteSink,
+    unsupported, Capabilities, CheckVerdict, DeleteMode, DirEntry, EntryAttributes, FileType,
+    ListOptions, ListingStream, Metadata, ReadHandle, ReadSource, RenameOptions,
+    SetAttributesRequest, StagedCheck, StagingTag, TargetKind, VfsProvider, WriteHandle,
+    WriteOptions, WriteSink,
 };
 use crate::sftp_conn::{is_reconnectable, SftpConnectOptions, SftpConnection};
 use crate::vpath::VPath;
@@ -118,17 +119,24 @@ impl SftpProvider {
     }
 
     fn map_meta(attrs: &russh_sftp::protocol::FileAttributes, name: &str) -> Metadata {
-        let file_type = match attrs.file_type() {
-            russh_sftp::protocol::FileType::Dir => FileType::Dir,
-            russh_sftp::protocol::FileType::Symlink => FileType::Symlink {
+        use russh_sftp::protocol::FileType as SftpFileType;
+
+        let remote_type = attrs.file_type();
+        let file_type = match remote_type {
+            SftpFileType::Dir => FileType::Dir,
+            SftpFileType::Symlink => FileType::Symlink {
                 // Target kind not resolved in this browse slice.
                 target: None::<TargetKind>,
             },
-            russh_sftp::protocol::FileType::File | russh_sftp::protocol::FileType::Other => {
-                FileType::File
-            }
+            SftpFileType::File | SftpFileType::Other => FileType::File,
         };
+        let attributes = attrs
+            .permissions
+            .map_or_else(EntryAttributes::default, |mode| {
+                EntryAttributes::from_posix_mode(mode, matches!(remote_type, SftpFileType::File))
+            });
         Metadata {
+            attributes,
             object_identity: None,
             file_type,
             is_hidden: name.starts_with('.'),
@@ -210,7 +218,7 @@ impl VfsProvider for SftpProvider {
         Capabilities {
             list: true,
             metadata: true,
-            metadata_no_follow: false,
+            metadata_no_follow: true,
             read: true,
             read_bounded_no_follow: false,
             write: true,
@@ -219,6 +227,7 @@ impl VfsProvider for SftpProvider {
             rename: true,
             watch: false,
             atomic_publish: true,
+            staged_readback: true,
             fast_copy: false,
             strong_mutation_proof: false,
             undo_backup: false,
@@ -276,6 +285,10 @@ impl VfsProvider for SftpProvider {
     }
 
     fn metadata(&self, path: &VPath) -> Result<Metadata> {
+        self.metadata_no_follow(path)
+    }
+
+    fn metadata_no_follow(&self, path: &VPath) -> Result<Metadata> {
         refuse_staging_path(path)?;
         let remote = self.remote_path(path)?;
         self.conn.run_with_reconnect(|| {
@@ -841,9 +854,14 @@ async fn delete_remote(
         .await
         .map_err(|err| SftpProvider::map_sftp_err(err, path))?;
 
+    if mode == DeleteMode::EmptyDirectory && !attrs.is_dir() {
+        return Err(VfsError::NotADirectory {
+            path: path.display(),
+        });
+    }
     if attrs.is_dir() {
         match mode {
-            DeleteMode::Single => {
+            DeleteMode::Single | DeleteMode::EmptyDirectory => {
                 if dir_has_children(sftp, path, remote).await? {
                     return Err(VfsError::DirectoryNotEmpty {
                         path: path.display(),
@@ -1265,6 +1283,44 @@ impl WriteSink for SftpWriteSink {
         }
     }
 
+    fn check_staged(&mut self, check: &mut StagedCheck<'_>) -> Result<CheckVerdict> {
+        // Each write chunk has already flushed its acknowledgements. Open a
+        // separate read handle, leaving the writer ready for normal publication.
+        let file = self.conn.run_with_reconnect(|| {
+            self.conn.runtime().block_on(async {
+                let guard = self.conn.lock().await?;
+                let state = SftpConnection::session_ref(&guard)?;
+                state
+                    .sftp
+                    .open(&self.staging_remote)
+                    .await
+                    .map_err(|err| VfsError::Io {
+                        message: format!(
+                            "cannot read staged bytes for {}: {err}",
+                            self.path_display
+                        ),
+                    })
+            })
+        })?;
+        let mut reader = SftpReadSource {
+            conn: Arc::clone(&self.conn),
+            file: Mutex::new(file),
+            remote_path: self.staging_remote.clone(),
+            path_display: self.path_display.clone(),
+            offset: 0,
+        };
+        let verdict = check(&mut reader);
+        let close = self.conn.runtime().block_on(await_io(
+            &self.path_display,
+            reader.file.get_mut().shutdown(),
+        ));
+        let verdict = verdict?;
+        if verdict == CheckVerdict::Match {
+            close?;
+        }
+        Ok(verdict)
+    }
+
     fn abandon(&mut self) {
         self.conn.runtime().block_on(async {
             if let Some(mut file) = self.file.lock().await.take() {
@@ -1338,6 +1394,28 @@ fn parent_remote_path(remote: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::{listing_has_children, parent_remote_path, rename_aside_remote_path};
+
+    #[test]
+    fn attributes_from_sftp_permissions_preserve_known_and_unknown_values() {
+        use russh_sftp::protocol::FileAttributes;
+
+        let cases = [
+            (Some(0o100_555), Some(true), Some(true)),
+            (Some(0o100_644), Some(false), Some(false)),
+            (Some(0o040_755), Some(false), Some(false)),
+            (None, None, None),
+        ];
+        for (permissions, readonly, executable) in cases {
+            let attrs = FileAttributes {
+                permissions,
+                ..FileAttributes::empty()
+            };
+            let attributes = super::SftpProvider::map_meta(&attrs, "entry").attributes;
+            assert_eq!(attributes.readonly, readonly);
+            assert_eq!(attributes.system, None);
+            assert_eq!(attributes.executable, executable);
+        }
+    }
 
     #[test]
     fn listing_with_only_dot_entries_is_empty() {

@@ -1,6 +1,7 @@
 import { displayPath } from "./nativePath";
 import { createSignal } from "solid-js";
-import type { AliasCompletionWindow, AliasPathError, Command, FolderSearchArgs, FolderSearchRow, FolderSearchWindow, Query, QueryResult, ResolvedAliasPath, TransferDraft, TransferOperation, TransferValidation } from "./generated/api";
+import type { AliasCompletionWindow, AliasPathError, Command, FolderSearchArgs, FolderSearchRow, FolderSearchWindow, Query, QueryResult, ResolvedAliasPath, TransferDraft, TransferOperation, TransferFilter, TransferOptions, TransferValidation } from "./generated/api";
+import { parseSpeedLimit } from "./transferOptions";
 import { trackStarting } from "./queue/starting";
 import { aliasError, aliasErrorText, aliasExpectation } from "./overlays/aliasPath";
 import { DynamicTargetPreview, resolvedDestination, type DynamicDetail } from "./overlays/dynamicTarget";
@@ -21,6 +22,17 @@ export interface TransferRequestState {
   /** Enter arrived before the selection or destination was checked; confirm when it is. */
   confirmQueued?: boolean;
   error?: string;
+  filterInput?: string;
+  filter?: TransferFilter;
+  filterError?: string;
+  filterPending?: boolean;
+  verify?: boolean;
+  /** The user changed Verify; otherwise the saved default applies at submission. */
+  verifyChosen?: boolean;
+  speedInput?: string;
+  speedError?: string;
+  speedLimit?: number | null;
+  optionsLoading?: boolean;
   accepted: boolean;
   suggestions?: FolderSearchWindow;
   aliasCompletions?: AliasCompletionWindow;
@@ -46,6 +58,7 @@ export class TransferRequests {
   #lifecycle: { owner: number; hooks: TransferRequestLifecycle } | undefined;
   #dynamic: DynamicTargetPreview;
   #detailGeneration = 0;
+  #filterGeneration = 0;
 
   constructor(
     private readonly capture: <T>(read: () => Promise<T>) => Promise<T>,
@@ -65,7 +78,7 @@ export class TransferRequests {
       void this.query({ ReleaseTransfer: { capture: previous.draft.capture } }).catch(() => undefined);
     }
     const owner = ++this.#owner;
-    this.#set({ owner, operation, destination: "", revision: 0, confirming: false, accepted: false });
+    this.#set({ owner, operation, destination: "", revision: 0, confirming: false, accepted: false, optionsLoading: true });
     try {
       // Enqueued immediately, before another workspace command can change the chosen set.
       const result = await this.capture(() => this.query({ PrepareTransfer: { operation } }));
@@ -76,6 +89,7 @@ export class TransferRequests {
         return null;
       }
       this.#set(s => s && { ...s, draft, destination: displayPath(draft.destination) });
+      void this.#loadVerify(owner);
       this.#dirty = true;
       void this.#validate();
     } catch (error) { this.#error(owner, error); }
@@ -97,7 +111,8 @@ export class TransferRequests {
         return false;
       }
       this.#lifecycle = { owner, hooks };
-      this.#set({ owner, operation: draft.operation, draft, destination: displayPath(draft.destination), previewAlias: previewAlias?.(), revision: 0, confirming: false, accepted: false });
+      this.#set({ owner, operation: draft.operation, draft, destination: displayPath(draft.destination), previewAlias: previewAlias?.(), revision: 0, confirming: false, accepted: false, optionsLoading: true });
+      void this.#loadVerify(owner);
       this.#dirty = true;
       void this.#validate();
       return true;
@@ -262,23 +277,79 @@ export class TransferRequests {
     this.#set(s => s && { ...s, dynamicDetail: { resolving: false, error: { kind: { DynamicTarget: { error: { kind: "cancelled" } } }, reason: "Cancellation requested", action: "Retry", target: null } } });
   }
 
+  async #loadVerify(owner: number): Promise<void> {
+    let verify: boolean | undefined;
+    try {
+      const result = await this.query("Settings");
+      if (typeof result === "object" && "Settings" in result) verify = result.Settings.transfer?.verify ?? false;
+    } catch {
+      // Leave the visible choice off if the settings snapshot is unavailable.
+    }
+    const current = this.state();
+    if (current?.owner !== owner) return;
+    this.#set({ ...current, verify, optionsLoading: false });
+    if (!this.#probe && !this.#dirty) this.#confirmIfQueued();
+  }
+
+  async editFilter(text: string): Promise<void> {
+    const s = this.state();
+    if (!s?.draft || s.confirming || s.accepted) return;
+    const generation = ++this.#filterGeneration;
+    this.#set({ ...s, filterInput: text, filter: undefined, filterPending: !!text.trim(), filterError: undefined, confirmQueued: false });
+    if (!text.trim()) return;
+    let filter: TransferFilter | undefined;
+    let filterError: string | undefined;
+    try {
+      const result = await this.query({ ParseTransferFilter: { text } });
+      if (typeof result === "string" || !("TransferFilter" in result)) throw new Error("Could not check the filter.");
+      filter = result.TransferFilter;
+    } catch (error) {
+      filterError = error instanceof Error ? error.message : String(error);
+    }
+    const current = this.state();
+    if (current?.owner !== s.owner || this.#filterGeneration !== generation) return;
+    this.#set({ ...current, filter, filterError, filterPending: false });
+  }
+
+  setVerify(verify: boolean): void {
+    this.#set(s => s?.validation?.verify === "Available" && !s.confirming && !s.optionsLoading
+      ? { ...s, verify, verifyChosen: true, confirmQueued: false } : s);
+  }
+
+  editSpeedLimit(text: string): void {
+    const parsed = parseSpeedLimit(text);
+    this.#set(s => s?.draft && !s.confirming ? {
+      ...s, speedInput: text, speedLimit: "value" in parsed ? parsed.value : undefined,
+      speedError: "error" in parsed ? parsed.error : undefined, confirmQueued: false,
+    } : s);
+  }
+
   async confirm(): Promise<void> {
     const s = this.state();
-    if (!s || s.confirming || s.accepted) return;
+    if (!s || s.confirming || s.accepted || s.filterPending || s.filterError || s.speedError) return;
     // UX audit 2026-11-17 (D2/D3): an Enter before the selection and the
     // destination have been checked is remembered, not dropped; the first
     // passing check then confirms it (`#confirmIfQueued`).
-    if (!s.draft || this.#probe || this.#dirty || (!s.validation && !s.error)) {
+    if (!s.draft || s.optionsLoading || this.#probe || this.#dirty || (!s.validation && !s.error)) {
       if (!s.confirmQueued) this.#set({ ...s, confirmQueued: true });
       return;
     }
     // A changed meaning is acknowledged by another explicit, freshly checked confirmation.
     if (s.resolvingSuggestion || (s.validation?.refusal != null && s.validation.refusal !== "InterpretationChanged") || !s.validation?.interpretation) return;
+    const options: TransferOptions = {};
+    if (s.filter) options.filter = s.filter;
+    if (s.speedLimit != null) options.speed_limit = s.speedLimit;
+    // The user's own choice is sent as made; core refuses Verify on where the
+    // destination cannot read back. An untouched box sends no choice, so the saved
+    // default applies, except where Verify shows unavailable: that copies unverified.
+    if (s.verifyChosen) options.verify = s.verify === true;
+    else if (s.validation.verify != null && s.validation.verify !== "Available") options.verify = false;
     this.#probe = true;
     this.#set({ ...s, confirming: true, confirmQueued: false, error: undefined });
     try {
       const result = await trackStarting(s.operation === "Copy" ? "file.copy" : "file.move", this.send({ ConfirmTransfer: {
         capture: s.draft.capture, destination: s.destination, interpretation: s.validation.interpretation,
+        ...(Object.keys(options).length ? { options } : {}),
         ...(s.validation.alias ? { alias_expectation: aliasExpectation(s.validation.alias) } : {}),
       } }));
       if (this.state()?.owner !== s.owner) return;
@@ -325,7 +396,7 @@ export class TransferRequests {
   /** Honour an early Enter once the current destination has been checked. */
   #confirmIfQueued(): void {
     const s = this.state();
-    if (!s?.confirmQueued) return;
+    if (!s?.confirmQueued || s.optionsLoading) return;
     const refusal = s.validation?.refusal;
     // A refusal (including a changed meaning, which needs a fresh explicit
     // confirmation) or an error is shown to the user instead of copying.

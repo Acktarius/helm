@@ -68,6 +68,7 @@ import {
 } from "./context-menu/contextMenuAutorun";
 import { autorunRequested, enableInstrumentationForAutorun, runAcceptance } from "./acceptance";
 import {
+  onFileColorsChanged,
   onFolderTreeChanged,
   onJobUpdated,
   onListingInvalidated,
@@ -161,6 +162,7 @@ import { hotlistPickerSource, routeExecutedShellOverlay } from "./overlays/routi
 import { createShellCommandActivator } from "./shellCommandRoute";
 import { GitChangesOverlay } from "./overlays/GitChangesOverlay";
 import { SvnChangesOverlay } from "./overlays/SvnChangesOverlay";
+import { ManagedFoldersOverlay } from "./overlays/ManagedFoldersOverlay";
 import { SettingsOverlay } from "./overlays/SettingsOverlay";
 import { loadSettingsSnapshot, updateSettings } from "./overlays/setting-controls";
 import { findSourceLabels } from "./overlays/findIndex";
@@ -235,6 +237,7 @@ import {
   visibleStopOutcome,
   type StopOutcomeLine,
 } from "./panel/recoveryPane";
+import { createDesktopRecoveryPoll } from "./panel/liveRecoveryPoll";
 import { restoreSummaryText, summarizeRestore } from "./overlays/restoreSummary";
 import { MountChoiceOverlay } from "./overlays/MountChoiceOverlay";
 import { ambiguousMountCandidates } from "./overlays/mountChoice";
@@ -936,6 +939,7 @@ function App(props: AppProps) {
       ? result.SvnSettings : undefined;
   });
   const [svnChangesOpen, setSvnChangesOpen] = createSignal(false);
+  const [managedFoldersOpen, setManagedFoldersOpen] = createSignal(false);
 
   async function openGitChanges() {
     try {
@@ -1521,18 +1525,7 @@ function App(props: AppProps) {
     }
   }
 
-  /**
-   * While any tab is genuinely mid-retry, re-read the retry observation on a
-   * slow poll: core documents that a live retry's stage/next-retry fields
-   * move WITHOUT a recovery generation bump, so events alone would leave the
-   * N13 banner's hint stale. This only re-reads state — it never starts,
-   * schedules or counts down a retry; the provider is the one retry owner.
-   */
-  createEffect(() => {
-    if (!recoveryRows().some((row) => liveRetryFor(row) != null)) return;
-    const timer = setInterval(() => void refreshRecoverySnapshot(), 2000);
-    onCleanup(() => clearInterval(timer));
-  });
+  createDesktopRecoveryPoll(workspace, recoveryRows, refreshRecoverySnapshot);
 
   /** The recovery half of the pane shell — a getter surface, like `catalogueShell`. */
   const recoveryShell = {
@@ -1546,6 +1539,7 @@ function App(props: AppProps) {
   // groups 4-7's own tasks). Same mutual-exclusion / chord-suppression
   // membership as the other discoverability overlays.
   const [settingsOpen, setSettingsOpen] = createSignal(false);
+  const [settingsTargetId, setSettingsTargetId] = createSignal<string>();
   const [settingsMenuOpen, setSettingsMenuOpen] = createSignal(false);
   const [settingsEntrySection, setSettingsEntrySection] = createSignal<SettingsSectionId | undefined>(
     undefined,
@@ -4684,6 +4678,12 @@ function App(props: AppProps) {
         setLocationsPane(resolveLocationsPane(pane));
         setLocationsOpen(true);
       } else if (target === "settings") setSettingsOpen(true);
+      else if (target === "managed-folders") setManagedFoldersOpen(true);
+      else if (target === "managed-tools") {
+        setSettingsEntrySection("managed");
+        setSettingsTargetId("managed.tools-heading");
+        setSettingsOpen(true);
+      }
       else if (target === "help") helpLifecycle.open();
       else if (target === "viewer") setViewerOpen(true);
       else if (target === "diff" || target === "sync") setComparisonOpen({ kind: target, args: comparisonArgs });
@@ -5567,7 +5567,7 @@ function App(props: AppProps) {
     historyOpen: historyOpen(),
     locationsOpen: locationsOpen(),
     addNetworkLocationOpen: networkLocationDraft() != null,
-    settingsOpen: settingsOpen() || gitChangesOpen() || svnChangesOpen(),
+    settingsOpen: settingsOpen() || gitChangesOpen() || svnChangesOpen() || managedFoldersOpen(),
     settingsMenuOpen: settingsMenuOpen(),
     helpHandoffActive: helpHandoffOpen(),
     viewerOpen: viewerOpen() || (quickViewEnabled() && document.querySelector(".quick-view-window[open]") != null),
@@ -6035,14 +6035,15 @@ function App(props: AppProps) {
     // visible tabs so active Size cells, share bars, and footers refresh.
     let disposedSpaceUsageListener = false;
     let unlistenSpaceUsage: (() => void) | undefined;
-    void onSpaceUsageChanged(() => {
+    const refreshVisibleWindows = () => {
       recordEvent();
       const ws = workspace();
       if (ws) {
         setStale(ws.left.active_tab, (n) => n + 1);
         setStale(ws.right.active_tab, (n) => n + 1);
       }
-    }).then((unlisten) => {
+    };
+    void onSpaceUsageChanged(refreshVisibleWindows).then((unlisten) => {
       if (disposedSpaceUsageListener) unlisten();
       else unlistenSpaceUsage = unlisten;
     });
@@ -6050,6 +6051,8 @@ function App(props: AppProps) {
       disposedSpaceUsageListener = true;
       unlistenSpaceUsage?.();
     });
+    const fileColorsListener = onFileColorsChanged(refreshVisibleWindows);
+    onCleanup(() => { void fileColorsListener.then(unlisten => unlisten()).catch(() => undefined); });
 
     // Initial reads: tabs restored Unavailable at startup are already facts
     // before any event, and the restore report is what drives the count
@@ -6563,8 +6566,22 @@ function App(props: AppProps) {
           onJump={() => void refetch()}
         />
       </Show>
+      <Show when={managedFoldersOpen()}>
+        <ManagedFoldersOverlay
+          onClose={() => setManagedFoldersOpen(false)}
+          onOpenFolder={() => {
+            setManagedFoldersOpen(false);
+            void Promise.resolve(refetch()).then(() => focusPaneRows(resolveActiveSide()));
+          }}
+          onOperations={(job) => {
+            setManagedFoldersOpen(false);
+            queue.openPanel(job);
+          }}
+        />
+      </Show>
       <Show when={settingsOpen()}>
         <SettingsOverlay
+          activeSide={workspace()?.active_side}
           folderTree={folderTreeLayout()}
           onFolderTreeSaved={setFolderTreeLayout}
           gitSettings={gitSettings()}
@@ -6588,6 +6605,7 @@ function App(props: AppProps) {
           }}
           onHistorySettingsSaved={() => void queue.syncAfterHistoryCleared().catch(() => {})}
           initialSection={settingsEntrySection()}
+          initialSettingId={settingsTargetId()}
           keymapTargetCommandId={keymapTargetCommandId()}
           onBackToHelp={
             helpHandoffOpen() ? () => void helpKeymapHandoff.back() : undefined
@@ -6597,6 +6615,7 @@ function App(props: AppProps) {
             const contextual = helpKeymapHandoff.active();
             setSettingsOpen(false);
             setSettingsEntrySection(undefined);
+            setSettingsTargetId(undefined);
             setKeymapTargetCommandId(null);
             // The General section may have toggled fn_bar_hidden — reflect it live.
             void refreshShellSettings();
@@ -6824,6 +6843,10 @@ function App(props: AppProps) {
                   onClose={() => queue.closeDetails()}
                   onAction={(target, action) => {
                     void queue.runJobAction(target, action);
+                  }}
+                  onSetSpeedLimit={async (id, limit) => {
+                    await dispatch({ SetJobSpeedLimit: { job: id, limit } });
+                    await queue.refreshTransferDetail(id);
                   }}
                   onResolveFailure={(decision, observed) => queue.resolveFailure(observed.id, decision, observed.generation)}
                   onLoadFileOutcomes={(id, offset, len) => {

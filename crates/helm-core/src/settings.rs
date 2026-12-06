@@ -798,6 +798,8 @@ pub struct FindSettings {
 /// ([`SCHEMA_VERSION`]), not runtime state: saving always writes it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Settings {
+    /// Copy and move defaults.
+    pub transfer: TransferSettings,
     /// Independently enabled version control integrations.
     pub vcs: VcsSettings,
     /// `[favorites]` section. Machine-local health recording defaults on.
@@ -868,6 +870,28 @@ fn history_jobs_error(value: i64) -> SettingsError {
         value,
         min: 10,
         max: 100_000,
+    }
+}
+
+/// Defaults for new copies and moves, and the shared live byte limit.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct TransferSettings {
+    pub verify: bool,
+    pub speed_limit: Option<u64>,
+}
+
+/// Validate a transfer setting using the same inclusive range as the engine.
+pub fn validate_transfer_speed_limit(limit: Option<u64>) -> Result<(), SettingsError> {
+    helm_ops::validate_transfer_speed_limit(limit).map_err(|_| {
+        invalid_transfer_speed_limit(limit.map_or_else(|| "off".into(), |rate| rate.to_string()))
+    })
+}
+
+fn invalid_transfer_speed_limit(value: String) -> SettingsError {
+    SettingsError::InvalidChoice {
+        key: "transfer.speed_limit".into(),
+        value,
+        expected: "off or 64 KiB/s to 100 GiB/s in bytes per second".into(),
     }
 }
 
@@ -957,6 +981,7 @@ impl SettingsStore {
     /// or the new one, never a partial.
     pub fn save(&self, settings: &Settings) -> Result<(), SettingsError> {
         settings.history.retention_policy()?;
+        validate_transfer_speed_limit(settings.transfer.speed_limit)?;
         validate_editor_line_args(settings.tools.editor_line_args.as_deref())?;
         validate_suggestion_exclusions(&settings.navigation.suggestion_exclusions)?;
         validate_pane_split_percent(i64::from(settings.ui.pane_split_percent))?;
@@ -980,6 +1005,7 @@ impl SettingsStore {
 
         let doc = RawSettingsDocOut {
             history: settings.history,
+            transfer: settings.transfer,
             vcs: &settings.vcs,
             favorites: settings.favorites.clone(),
             version: SCHEMA_VERSION,
@@ -1075,6 +1101,8 @@ impl SettingsStore {
 #[derive(Debug, Deserialize)]
 struct RawSettingsDoc {
     #[serde(default)]
+    transfer: RawTransferSettings,
+    #[serde(default)]
     vcs: VcsSettings,
     #[serde(default)]
     favorites: FavoritesSettings,
@@ -1120,6 +1148,13 @@ impl TryFrom<RawHistorySettings> for HistorySettings {
         settings.retention_policy()?;
         Ok(settings)
     }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct RawTransferSettings {
+    verify: bool,
+    speed_limit: Option<i64>,
 }
 
 fn default_version() -> u64 {
@@ -1249,6 +1284,8 @@ struct RawNavigationSettings {
 /// so defaults are spelled out, never omitted.
 #[derive(Debug, Serialize)]
 struct RawSettingsDocOut<'a> {
+    #[serde(skip_serializing_if = "transfer_settings_are_default")]
+    transfer: TransferSettings,
     vcs: &'a VcsSettings,
     favorites: FavoritesSettings,
     version: u32,
@@ -1261,6 +1298,10 @@ struct RawSettingsDocOut<'a> {
     find: RawFindSettingsOut,
     navigation: RawNavigationSettingsOut<'a>,
     history: HistorySettings,
+}
+
+fn transfer_settings_are_default(settings: &TransferSettings) -> bool {
+    *settings == TransferSettings::default()
 }
 
 #[derive(Debug, Serialize)]
@@ -1493,8 +1534,20 @@ fn parse_settings_toml(path: &Path, source: &str) -> Result<Settings, SettingsEr
         None => None,
     };
 
+    let speed_limit = doc
+        .transfer
+        .speed_limit
+        .map(|limit| {
+            u64::try_from(limit).map_err(|_| invalid_transfer_speed_limit(limit.to_string()))
+        })
+        .transpose()?;
+    validate_transfer_speed_limit(speed_limit)?;
     let settings = Settings {
         history: doc.history.try_into()?,
+        transfer: TransferSettings {
+            verify: doc.transfer.verify,
+            speed_limit,
+        },
         favorites: doc.favorites,
         ui: UiSettings {
             theme,

@@ -218,18 +218,18 @@ fn fake_recovery_reuses_the_saved_pairs_and_completed_item() {
     let recovered = replayed.jobs.iter().find(|job| job.id == id).unwrap();
     assert_eq!(recovered.request, request);
     assert_eq!(recovered.cursor, 1);
-    let version = prefix.find("{\"Version\":11}").unwrap();
+    let version = prefix.find("{\"Version\":12}").unwrap();
     assert!(version < prefix.find("\"TransferPairs\"").unwrap());
     let wrong_version = tmp.path().join("old-version.jsonl");
     std::fs::write(
         &wrong_version,
-        prefix.replace("{\"Version\":11}", "{\"Version\":10}"),
+        prefix.replace("{\"Version\":12}", "{\"Version\":11}"),
     )
     .unwrap();
     assert!(Journal::open(&wrong_version).is_err());
     assert!(Journal::open(&journal).unwrap().compact().unwrap());
     let compacted = std::fs::read_to_string(&journal).unwrap();
-    assert_eq!(compacted.lines().next(), Some("{\"Version\":11}"));
+    assert_eq!(compacted.lines().next(), Some("{\"Version\":12}"));
     assert_eq!(
         helm_ops::replay(&journal)
             .unwrap()

@@ -113,7 +113,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
-use helm_api::{JobId, JobState, Row, TabId};
+use helm_api::{JobId, Row, TabId};
 use helm_ops::{FileOutcomeResult, FileOutcomeRow, MAX_FILE_OUTCOME_WINDOW};
 use helm_vfs::{VPath, VfsName};
 
@@ -404,37 +404,24 @@ impl Proof {
     }
 }
 
-/// Whether this terminal job proves its whole captured set at once.
-///
-/// [`JobState::is_clean_success`] is the whole test, and it is a stronger
-/// statement than it looks. The engine settles a finished job to `Completed`
-/// **only** when it recorded no failure and skipped nothing at all
-/// (`helm_ops`' `JobRecord::settle`); anything refused, left alone or
-/// abandoned settles `CompletedWithErrors`, `Failed` or `Cancelled` instead.
-/// So a `Completed` job did every item it planned, and it planned an item for
-/// every source it accepted — a source that could not even be scanned records
-/// a failure, which is already not `Completed`.
-///
-/// Two things this deliberately does **not** consult, both measured rather
-/// than assumed:
-///
-/// - [`helm_ops::FileOutcomes`]' `failed`/`skipped`/`pending` counters. They
-///   count *file-shaped* items only — a directory step counts as none — so
-///   they are strictly weaker here than the state, which counts every plan
-///   item. `Completed` already implies all three are zero.
-/// - `FileOutcomes::split_known`. It guards against reading a recovered job's
-///   fabricated succeeded/skipped/failed split, which matters to anyone who
-///   reads those counters; this reads none of them. A job recovered from a
-///   journal still carries its real aggregate skip and failure counts
-///   (`JobRecord`'s recovery seeds `skipped` and `failures` from the
-///   journal), so its terminal state is honest too.
-///
-/// `succeeded` is likewise not compared against the captured source count:
-/// one directory source expands to many file items and contributes none of
-/// its own, so the two numbers have no reason to match even for a job that
-/// did everything asked of it.
-fn whole_job_proven(state: JobState) -> bool {
-    state.is_clean_success()
+/// A clean terminal state proves every planned step ran without skips or
+/// failures. The scan counts rule out entries and folders omitted by the
+/// filter. The cleanup count rules out source folders kept by a Move.
+fn whole_job_proven(summary: &helm_ops::JobSummary) -> bool {
+    summary.state.is_clean_success()
+        && summary.source_folders_kept == 0
+        && summary.filter_counts.map_or_else(
+            || !has_active_filter(summary),
+            |counts| !crate::dispatch::to_api_filter_counts(counts).has_omissions(),
+        )
+}
+
+fn has_active_filter(summary: &helm_ops::JobSummary) -> bool {
+    summary
+        .transfer_options
+        .filter
+        .as_ref()
+        .is_some_and(helm_ops::TransferFilter::is_active)
 }
 
 /// Add every destination in `wanted` that `rows` prove succeeded to `found`.
@@ -445,7 +432,7 @@ fn collect_proven(rows: &[FileOutcomeRow], wanted: &HashSet<String>, found: &mut
     for row in rows {
         if let FileOutcomeRow::Settled {
             path,
-            result: FileOutcomeResult::Succeeded,
+            result: FileOutcomeResult::Succeeded | FileOutcomeResult::Verified,
             ..
         } = row
         {
@@ -1034,10 +1021,18 @@ impl Workspace {
             match engine.job(capture.job) {
                 Some(summary) if !summary.state.is_terminal() => still_running.push(capture),
                 Some(summary) => {
-                    let proof = if whole_job_proven(summary.state) {
+                    let filtered = has_active_filter(&summary);
+                    let proof = if whole_job_proven(&summary) {
                         Proof::WholeJob
+                    } else if filtered
+                        && summary.verb == "move"
+                        && !summary.state.is_clean_success()
+                    {
+                        // A copy-then-delete row proves publication. The delete
+                        // has no row of its own and may have failed or been skipped.
+                        Proof::Rows(HashSet::new())
                     } else {
-                        Proof::Rows(proven_destinations(&engine, &capture))
+                        Proof::Rows(proven_destinations(&engine, &capture, filtered))
                     };
                     let report = self.apply_reconciliation(capture, &proof);
                     // Retained for the tab so a frontend that was not the one
@@ -1796,12 +1791,18 @@ pub(super) struct PreviousSelection {
 ///
 /// Stops as soon as every captured destination is accounted for, at the end
 /// of the job's rows, or at [`MAX_RECONCILED_ROWS`] — whichever comes first.
-fn proven_destinations(engine: &helm_ops::Engine, capture: &CapturedOperation) -> HashSet<String> {
+fn proven_destinations(
+    engine: &helm_ops::Engine,
+    capture: &CapturedOperation,
+    filtered: bool,
+) -> HashSet<String> {
     let wanted: HashSet<String> = capture
         .sources
         .iter()
         // A staged Cut remains independent of current marks and cursor.
         .chain(capture.cut_sources.iter())
+        // File outcome rows cannot tell whether a filtered folder was copied in full.
+        .filter(|source| !filtered || !source.row.is_dir)
         .map(|source| source.destination.clone())
         // The cursor's own row need not be marked at all (a rename is driven
         // from the cursor), so its destination is asked about in its own right.
@@ -1809,6 +1810,7 @@ fn proven_destinations(engine: &helm_ops::Engine, capture: &CapturedOperation) -
             capture
                 .cursor
                 .iter()
+                .filter(|cursor| !filtered || !cursor.row.is_dir)
                 .map(|cursor| cursor.destination.clone()),
         )
         .collect();
@@ -1834,8 +1836,54 @@ fn proven_destinations(engine: &helm_ops::Engine, capture: &CapturedOperation) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    use helm_api::JobState;
     use helm_ops::{FileOutcomeResult, FileOutcomeRow, WorkTotal};
     use helm_testkit::FakeVfs;
+
+    #[test]
+    fn review5_active_filter_without_counts_cannot_prove_whole_selection() {
+        let mut summary = helm_ops::JobSummary {
+            id: JobId::new(1),
+            retry_of: None,
+            retried_as: None,
+            verb: "move",
+            kind: helm_api::OpKind::Move,
+            source: None,
+            destination: None,
+            retry: helm_api::RetryAvailability::Unavailable {
+                reason: helm_api::RetryRefusal::NothingToRetry,
+            },
+            state: JobState::Completed,
+            progress: Default::default(),
+            transfer_options: Default::default(),
+            filter_counts: None,
+            filter_matched_nothing: false,
+            source_folders_kept: 0,
+            verified_files: 0,
+            verify_failed_files: 0,
+            generation: 0,
+            failure_count: 0,
+            skipped: 0,
+            parked_on: None,
+            parked_failure: None,
+            decisions: None,
+            pending_failure_count: 0,
+            awaiting_resume: false,
+            finish_time: None,
+        };
+        summary.transfer_options.filter = Some(helm_ops::TransferFilter::default());
+        assert!(whole_job_proven(&summary));
+        summary
+            .transfer_options
+            .filter
+            .as_mut()
+            .unwrap()
+            .exclude_files = vec!["*.log".into()];
+        assert!(!whole_job_proven(&summary));
+
+        summary.filter_counts = Some(helm_ops::FilterCounts::default());
+        assert!(whole_job_proven(&summary));
+    }
 
     /// R2 / task 3.11: partial Cut outcomes do not depend on current marks or cursor.
     #[test]
@@ -1908,6 +1956,7 @@ mod tests {
             &registry,
             Command::SubmitJob {
                 submission: JobSubmission::Move {
+                    options: Default::default(),
                     sources: vec!["/src/a".into(), "/src/b".into()],
                     destination: "/dst".into(),
                 },
@@ -2030,6 +2079,7 @@ mod tests {
                 match_line: None,
                 match_column: None,
                 entry_token: None,
+                file_color: None,
             },
             stamp: 1,
             destination: destination.to_owned(),
@@ -2206,6 +2256,7 @@ mod tests {
 #[cfg(test)]
 mod tab_lifetime_tests {
     use super::*;
+    use helm_api::JobState;
     use helm_testkit::FakeVfs;
     use std::sync::Arc;
 

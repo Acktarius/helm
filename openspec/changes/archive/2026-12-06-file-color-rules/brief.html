@@ -1,0 +1,85 @@
+<!-- forge-brief-specs-hash:3854c14b3caac26a -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Brief: file colours</title>
+<style>
+  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; max-width: 48rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.55; color: #1b1b1b; background: #fff; }
+  h1 { font-size: 1.6rem; margin-bottom: .2rem; }
+  h2 { font-size: 1.15rem; margin-top: 2rem; border-bottom: 1px solid #ddd; padding-bottom: .2rem; }
+  code { background: #f3f3f3; padding: 0 .25rem; border-radius: 3px; }
+  table { border-collapse: collapse; width: 100%; }
+  td, th { border: 1px solid #ddd; padding: .35rem .5rem; text-align: left; vertical-align: top; }
+  .muted { color: #555; }
+</style>
+</head>
+<body>
+<h1>File colours</h1>
+<p class="muted">Change: file-color-rules · Total Commander's "Define colors by file type"</p>
+
+<h2>TL;DR</h2>
+<p>You can colour file names by rules: archives orange, programs green, files changed in the last hour yellow, and so on. Total Commander, Directory Opus, Far Manager and terminal file managers all do this, and users coming from them use it to scan a folder at a glance. With no rules, which is the default, Helm looks and behaves exactly as today.</p>
+
+<h2>What you'll get</h2>
+<ul>
+  <li><strong>Ordered rules</strong>: each rule has a name, one colour, an on/off switch and optional conditions. The first enabled rule that matches decides a file's colour.</li>
+  <li><strong>Conditions</strong>: name patterns or extensions, file or folder or link, hidden / read-only / system / executable, a size range, and "changed within" or "older than" an age such as <code>1h</code> or <code>30d</code>.</li>
+  <li><strong>Nine named colours</strong> (red, orange, yellow, green, teal, blue, purple, pink, muted) instead of hex values. Each theme defines its own shade of each, so a rule stays readable in both light and dark themes.</li>
+  <li><strong>A File colours section in Settings</strong> on the desktop and in the terminal app: list, reorder with the keyboard, edit, a live preview on the files you are looking at, suggested starter rules, and reset.</li>
+  <li><strong><code>helm-cli colors</code></strong> to list, add, edit, reorder, enable, disable, remove, check and preview rules from scripts, with <code>--json</code> and <code>--dry-run</code>. <code>helm-cli ls --json</code> shows each row's colour.</li>
+  <li>Selection, the cursor, cut-pending files and Git markers always stay visible: a rule only colours the name text.</li>
+</ul>
+
+<h2>How it works</h2>
+<p>Rules live in their own file, <code>file-colors.toml</code>, next to the settings. Helm's core checks the rules only for the rows a pane is about to show (a few dozen at a time), using facts the folder listing already has: name, size, date and attribute bits. It never reads files or asks the disk anything extra, so a folder with a million files costs the same as one with fifty. Every app (desktop, terminal, CLI) gets the same answer from the core. For age rules, the core also says when the next colour could change, and the pane refreshes once at that moment instead of running a timer.</p>
+<pre class="mermaid">
+flowchart TD
+  F[file-colors.toml] --> C[Core loads and checks the rules]
+  C -- broken file --> B[Browse with no colours, show one notice]
+  P[Pane asks for its visible rows] --> W[Core builds the rows]
+  C --> W
+  W --> E[First matching rule per row: colour + rule name]
+  E --> D[Desktop / terminal / helm-cli show the colour]
+  E --> R[If an age rule could flip, report when: pane re-asks once then]
+</pre>
+
+<h2>What changes for you</h2>
+<ul>
+  <li>Nothing until you add a rule: Settings → "File colours", the terminal Settings screen, or <code>helm-cli colors add</code>.</li>
+  <li>A new file <code>file-colors.toml</code> (with an example file in the repo) that you can share or keep in version control.</li>
+  <li>Before the desktop Settings section is built, you will be asked to approve a mockup of it.</li>
+</ul>
+
+<h2>Risks and open questions</h2>
+<ul>
+  <li>Attributes differ by system. Windows knows read-only and system but not "executable"; Linux and macOS know read-only and executable from the file's permission bits but not "system". Anything Helm does not know never matches, and the editor says so next to each condition.</li>
+  <li>Hidden files keep their existing faded look, which also fades their rule colour.</li>
+  <li>A pane that is hidden or minimised updates age colours the next time it is shown, not at the exact minute.</li>
+  <li>If another program edits <code>file-colors.toml</code> while Helm runs, Helm refuses to overwrite it and offers "Reload from file". There is no live reload.</li>
+  <li>The cloud-storage change also edits the file information that providers return; whichever lands second merges the two.</li>
+</ul>
+
+<h2>Out of scope</h2>
+<ul>
+  <li>Importing Total Commander's colour settings (its colours are raw RGB values that do not map cleanly onto the nine colours; the migration guide explains the manual mapping).</li>
+  <li>Custom hex colours, background fills, bold text, coloured icons, or colouring the size and date columns.</li>
+  <li>Conditions on file content, Git status, folder total size or calendar days ("today").</li>
+  <li>Sorting, filtering or selecting by colour. Per-folder rule sets.</li>
+</ul>
+
+<h2>Work overview</h2>
+<table>
+  <tr><th>Group</th><th>What</th><th>Tasks</th></tr>
+  <tr><td>1</td><td>Providers report read-only / system / executable from data they already read; test fixtures can declare them</td><td>2</td></tr>
+  <tr><td>2</td><td>Core: rule file, loader and checks, evaluation for visible rows, API types and commands</td><td>4</td></tr>
+  <tr><td>3</td><td><code>helm-cli colors</code>, <code>ls --json</code>, a benchmark for the largest rule set</td><td>3</td></tr>
+  <tr><td>4</td><td>Desktop: theme colours (contrast-checked), coloured rows, File colours Settings section</td><td>3</td></tr>
+  <tr><td>5</td><td>Terminal app: coloured rows and a File colours settings screen</td><td>2</td></tr>
+  <tr><td>6</td><td>User guide, TC migration notes, settings guide, roadmap; final checks</td><td>2</td></tr>
+</table>
+
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<script>mermaid.initialize({ startOnLoad: true });</script>
+</body>
+</html>

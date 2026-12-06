@@ -118,6 +118,8 @@ pub struct Capabilities {
     /// atomicity universally is what leaves a truncated file wearing the name
     /// of a good one.
     pub atomic_publish: bool,
+    /// Whether writes can stream back staged bytes before atomic publication.
+    pub staged_readback: bool,
     /// Whether [`VfsProvider::fast_copy`] is implemented and honours its
     /// staged-then-atomic-publish contract.
     ///
@@ -629,6 +631,8 @@ pub struct RenamePublication {
 /// Delete semantics for [`VfsProvider::delete`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DeleteMode {
+    /// Remove only an empty real directory. Never unlink a file or symlink.
+    EmptyDirectory,
     /// Delete a single node (non-recursive).
     #[default]
     Single,
@@ -661,6 +665,28 @@ pub enum FileType {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ObjectIdentity(pub [u64; 4]);
 
+/// Entry flags available from the provider's existing metadata sample.
+/// Each flag is `None` when the provider cannot determine it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct EntryAttributes {
+    /// Whether the entry has the read-only attribute or lacks all write bits.
+    pub readonly: Option<bool>,
+    /// Whether the entry has the Windows system attribute.
+    pub system: Option<bool>,
+    /// Whether the entry is a regular file with at least one execute bit.
+    pub executable: Option<bool>,
+}
+
+impl EntryAttributes {
+    pub(crate) fn from_posix_mode(mode: u32, is_file: bool) -> Self {
+        Self {
+            readonly: Some(mode & 0o222 == 0),
+            system: None,
+            executable: Some(is_file && mode & 0o111 != 0),
+        }
+    }
+}
+
 /// Metadata for a VFS node.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Metadata {
@@ -669,6 +695,8 @@ pub struct Metadata {
     pub object_identity: Option<ObjectIdentity>,
     pub file_type: FileType,
     pub is_hidden: bool,
+    /// Flags the provider can report without another lookup.
+    pub attributes: EntryAttributes,
     pub size: u64,
     /// Unix epoch seconds; `None` when unknown.
     pub mtime: Option<i64>,
@@ -813,6 +841,13 @@ pub trait WriteSink: Send {
         Ok(WritePublication::default())
     }
 
+    /// Run the check once with a reader over the staged bytes, without
+    /// publishing. Release the reader before returning so the staging file
+    /// can be published or removed.
+    fn check_staged(&mut self, _check: &mut StagedCheck<'_>) -> Result<CheckVerdict> {
+        unsupported("staged_readback")
+    }
+
     /// Discard everything accepted so far without publishing anything.
     ///
     /// MUST leave no artefact any provider operation can observe — not at the
@@ -821,6 +856,32 @@ pub trait WriteSink: Send {
     /// to hand an error to.
     fn abandon(&mut self);
 }
+
+/// Decision made by a check over the staged bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckVerdict {
+    Match,
+    Mismatch,
+}
+
+/// Outcome of checking a staged write and, on a match, publishing it.
+#[derive(Debug)]
+pub enum CheckedWrite {
+    Published(WritePublication),
+    Mismatch,
+}
+
+/// Distinguishes failure to check a staged write from failure to publish it.
+#[derive(Debug, thiserror::Error)]
+pub enum CheckedWriteError {
+    #[error("staged read-back failed: {0}")]
+    Readback(#[source] VfsError),
+    #[error(transparent)]
+    Publication(VfsError),
+}
+
+/// Check over a chunk reader positioned at the start of the staged data.
+pub type StagedCheck<'a> = dyn FnMut(&mut dyn ReadSource) -> Result<CheckVerdict> + 'a;
 
 /// Provider-supplied byte source behind a [`ReadHandle`].
 ///
@@ -833,6 +894,19 @@ pub trait ReadSource: Send {
     /// bytes to come MUST NOT return `Ok(0)`. MUST NOT report more than
     /// `buf.len()`; [`ReadHandle::read`] enforces that.
     fn read_chunk(&mut self, buf: &mut [u8]) -> Result<usize>;
+
+    /// Exact bytes left when the provider can know this without a payload read.
+    fn remaining_bytes(&self) -> Option<u64> {
+        None
+    }
+
+    /// Request a proof of the entry from the bytes and identity of this read.
+    fn enable_mutation_proof(&mut self) {}
+
+    /// Return the proof from a complete read, if the provider could derive one.
+    fn mutation_proof(&mut self) -> Option<MutationProof> {
+        None
+    }
 }
 
 /// Streaming read handle returned by [`VfsProvider::read`].
@@ -875,6 +949,21 @@ impl ReadHandle {
         Ok(read)
     }
 
+    /// Exact bytes left when known by this reader.
+    pub fn remaining_bytes(&self) -> Option<u64> {
+        self.source.remaining_bytes()
+    }
+
+    /// Start collecting a mutation proof as bytes are read.
+    pub fn enable_mutation_proof(&mut self) {
+        self.source.enable_mutation_proof();
+    }
+
+    /// Finish the proof for this complete read.
+    pub fn mutation_proof(&mut self) -> Option<MutationProof> {
+        self.source.mutation_proof()
+    }
+
     /// Drain the handle to end of stream.
     ///
     /// Convenience for tests and small files; the streaming [`Self::read`] is
@@ -890,6 +979,24 @@ impl ReadHandle {
             }
             out.extend_from_slice(&buf[..read]);
         }
+    }
+}
+
+impl ReadSource for ReadHandle {
+    fn read_chunk(&mut self, buf: &mut [u8]) -> Result<usize> {
+        self.read(buf)
+    }
+
+    fn remaining_bytes(&self) -> Option<u64> {
+        ReadHandle::remaining_bytes(self)
+    }
+
+    fn enable_mutation_proof(&mut self) {
+        ReadHandle::enable_mutation_proof(self);
+    }
+
+    fn mutation_proof(&mut self) -> Option<MutationProof> {
+        ReadHandle::mutation_proof(self)
     }
 }
 
@@ -1028,6 +1135,45 @@ impl WriteHandle {
         let published = self.sink.finish_with_proof();
         self.published = published.is_ok();
         published
+    }
+
+    /// Read the staged bytes in chunks and publish only after a match.
+    ///
+    /// The check must propagate read errors and return a match only after
+    /// checking the complete stream. A mismatch or error abandons staging.
+    /// A match uses the same publication path and proof as
+    /// [`Self::finish_with_proof`].
+    pub fn finish_after_check(
+        self,
+        check: impl FnMut(&mut dyn ReadSource) -> Result<CheckVerdict>,
+    ) -> std::result::Result<CheckedWrite, CheckedWriteError> {
+        self.finish_after_check_before_publish(check, || Ok(()))
+    }
+
+    /// Run `before_publish` after read-back has completed successfully and
+    /// before the destination is changed. The caller can take an overwrite
+    /// backup here without touching the occupant on mismatch or read error.
+    pub fn finish_after_check_before_publish(
+        mut self,
+        mut check: impl FnMut(&mut dyn ReadSource) -> Result<CheckVerdict>,
+        before_publish: impl FnOnce() -> Result<()>,
+    ) -> std::result::Result<CheckedWrite, CheckedWriteError> {
+        if self.poisoned {
+            return Err(CheckedWriteError::Publication(Self::poisoned_error()));
+        }
+        match self
+            .sink
+            .check_staged(&mut check)
+            .map_err(CheckedWriteError::Readback)?
+        {
+            CheckVerdict::Match => {
+                before_publish().map_err(CheckedWriteError::Publication)?;
+                self.finish_with_proof()
+                    .map(CheckedWrite::Published)
+                    .map_err(CheckedWriteError::Publication)
+            }
+            CheckVerdict::Mismatch => Ok(CheckedWrite::Mismatch),
+        }
     }
 
     /// Discard the write without publishing. Equivalent to dropping the
@@ -2054,6 +2200,9 @@ pub trait VfsProvider {
     /// [`VfsError::DirectoryNotEmpty`] and removes nothing — the caller has
     /// to say `Recursive` to mean it.
     ///
+    /// [`DeleteMode::EmptyDirectory`] removes only an empty real directory
+    /// and refuses files and symlinks with [`VfsError::NotADirectory`].
+    ///
     /// [`DeleteMode::Recursive`] removes `path` and everything beneath it. On
     /// a non-directory it behaves exactly like `Single`.
     ///
@@ -2168,6 +2317,14 @@ pub trait VfsProvider {
         unsupported("relocate_if_identity_matches")
     }
 
+    /// Whether both paths route to the same provider before a target exists.
+    ///
+    /// Routing providers override this method. A guarded relocation still
+    /// checks the endpoints, filesystem identity, and mutation capabilities.
+    fn shares_relocation_provider(&self, _from: &VPath, _to: &VPath) -> bool {
+        true
+    }
+
     /// Whether this exact source/destination pair supports guarded relocation.
     fn supports_guarded_relocation(&self, from: &VPath, to: &VPath) -> bool {
         let _ = (from, to);
@@ -2257,6 +2414,7 @@ mod listing_stream_tests {
         DirEntry {
             name: VfsName::from(name),
             metadata: Metadata {
+                attributes: Default::default(),
                 object_identity: None,
                 file_type: FileType::File,
                 is_hidden: false,
@@ -2468,6 +2626,7 @@ mod metadata_tests {
 
     fn meta(file_type: FileType, is_hidden: bool) -> Metadata {
         Metadata {
+            attributes: Default::default(),
             object_identity: None,
             file_type,
             is_hidden,
@@ -2544,6 +2703,26 @@ mod metadata_tests {
 
 #[cfg(test)]
 mod handle_tests {
+
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn review2_h_read_handle_trait_object_retains_source_mutation_proof() {
+        let dir = tempfile::tempdir().expect("fixture directory");
+        let bytes = b"proof-bearing read";
+        std::fs::write(dir.path().join("source"), bytes).expect("fixture file");
+        let provider = crate::LocalProvider::new(dir.path().to_path_buf());
+        let path = VPath::parse("/source").expect("path");
+        let mut handle = provider.read(&path).expect("read handle");
+        let reader: &mut dyn ReadSource = &mut handle;
+        reader.enable_mutation_proof();
+        let mut buffer = [0; 128];
+        assert_eq!(reader.read_chunk(&mut buffer), Ok(bytes.len()));
+        assert_eq!(reader.read_chunk(&mut buffer), Ok(0));
+        let proof = reader
+            .mutation_proof()
+            .expect("complete read supplied proof");
+        assert_eq!(provider.mutation_proof_matches(&path, &proof), Ok(true));
+    }
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;

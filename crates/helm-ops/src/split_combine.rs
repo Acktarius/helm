@@ -9,9 +9,9 @@ use std::collections::BTreeMap;
 use helm_api::ConflictPolicy;
 use helm_vfs::{FileType, ListOptions, VPath, VfsError, VfsName, VfsProvider, WriteOptions};
 use serde::{Deserialize, Serialize};
-use sha2::Digest;
 
 use crate::error::{OpsError, Result};
+use crate::hashing::Sha256Hasher;
 use crate::job::{Collision, PlanItem};
 use crate::runner::{
     failed_publish_with_proof, occupant, published_mutation, record_backup_published, resolve,
@@ -88,7 +88,7 @@ pub(crate) struct SplitReadStream {
     contiguous_from_zero: bool,
     manifest: SplitManifestKind,
     crc32: Option<crc32fast::Hasher>,
-    sha256: Option<sha2::Sha256>,
+    sha256: Option<Sha256Hasher>,
 }
 
 impl SplitReadStream {
@@ -105,7 +105,7 @@ impl SplitReadStream {
             contiguous_from_zero: true,
             manifest,
             crc32: (manifest == SplitManifestKind::Crc).then(crc32fast::Hasher::new),
-            sha256: (manifest == SplitManifestKind::Sha256).then(sha2::Sha256::new),
+            sha256: (manifest == SplitManifestKind::Sha256).then(Sha256Hasher::new),
         })
     }
 
@@ -781,7 +781,7 @@ fn recognise_own_combine(
     let mut left_buf = vec![0u8; CHUNK];
     let mut right_buf = vec![0u8; CHUNK];
     let mut crc_hasher = expected.crc.as_ref().map(|_| crc32fast::Hasher::new());
-    let mut sha_hasher = expected.sha256.as_ref().map(|_| sha2::Sha256::new());
+    let mut sha_hasher = expected.sha256.as_ref().map(|_| Sha256Hasher::new());
     let mut total_bytes: u64 = 0;
 
     for part in &payload.parts {
@@ -826,10 +826,7 @@ fn recognise_own_combine(
         }
     }
     if let Some(exp_sha) = expected.sha256 {
-        let mut actual_sha = [0u8; 32];
-        if let Some(h) = sha_hasher {
-            actual_sha.copy_from_slice(&h.finalize());
-        }
+        let actual_sha = sha_hasher.map_or([0; 32], Sha256Hasher::finalize);
         if actual_sha != exp_sha {
             return None;
         }
@@ -1309,10 +1306,7 @@ pub(crate) fn execute_split_manifest(
                     format_crc_manifest(&payload.source_name, c.position, crc)
                 }
                 SplitManifestKind::Sha256 => {
-                    let mut digest = [0u8; 32];
-                    if let Some(h) = c.sha256 {
-                        digest.copy_from_slice(&h.finalize());
-                    }
+                    let digest = c.sha256.map_or([0; 32], Sha256Hasher::finalize);
                     format_sha256_manifest(&payload.source_name, &digest)
                 }
                 SplitManifestKind::None => String::new(),
@@ -1452,7 +1446,7 @@ fn compute_manifest_from_source(
     }
     let mut reader = ctx.provider.read(source)?;
     let mut crc = (payload.kind == SplitManifestKind::Crc).then(crc32fast::Hasher::new);
-    let mut sha = (payload.kind == SplitManifestKind::Sha256).then(sha2::Sha256::new);
+    let mut sha = (payload.kind == SplitManifestKind::Sha256).then(Sha256Hasher::new);
     let mut buf = vec![0u8; CHUNK];
     let mut total: u64 = 0;
     loop {
@@ -1500,10 +1494,7 @@ fn compute_manifest_from_source(
             crc.map_or(0, crc32fast::Hasher::finalize),
         ),
         SplitManifestKind::Sha256 => {
-            let mut digest = [0u8; 32];
-            if let Some(h) = sha {
-                digest.copy_from_slice(&h.finalize());
-            }
+            let digest = sha.map_or([0; 32], Sha256Hasher::finalize);
             format_sha256_manifest(&payload.source_name, &digest)
         }
         SplitManifestKind::None => String::new(),
@@ -1657,7 +1648,7 @@ pub(crate) fn execute_combine_files(
     };
 
     let mut crc_hasher = expected.crc.as_ref().map(|_| crc32fast::Hasher::new());
-    let mut sha_hasher = expected.sha256.as_ref().map(|_| sha2::Sha256::new());
+    let mut sha_hasher = expected.sha256.as_ref().map(|_| Sha256Hasher::new());
     let mut buf = vec![0u8; CHUNK];
     let mut total_bytes: u64 = 0;
     let mut last_announced: u64 = 0;
@@ -1758,10 +1749,7 @@ pub(crate) fn execute_combine_files(
     }
 
     if let Some(exp_sha) = expected.sha256 {
-        let mut actual_sha = [0u8; 32];
-        if let Some(h) = sha_hasher {
-            actual_sha.copy_from_slice(&h.finalize());
-        }
+        let actual_sha = sha_hasher.map_or([0; 32], Sha256Hasher::finalize);
         if actual_sha != exp_sha {
             drop(writer);
             let proof = atomic_proof_for(ctx, item, &target);

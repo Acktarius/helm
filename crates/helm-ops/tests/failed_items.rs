@@ -47,10 +47,10 @@ fn failed_items(records: &[Value], id: JobId) -> &Value {
     let versions: Vec<_> = records
         .iter()
         .enumerate()
-        .filter(|(_, line)| line["Version"] == 11)
+        .filter(|(_, line)| line["Version"] == 12)
         .map(|(index, _)| index)
         .collect();
-    assert_eq!(versions.len(), 1, "one format 11 declaration");
+    assert_eq!(versions.len(), 1, "one format 12 declaration");
     assert!(versions[0] < index);
     assert!(records[index + 1..]
         .iter()
@@ -117,17 +117,17 @@ fn failing_copy_records_exact_pairs_and_job_error_reasons_before_terminal() {
     }
 
     drop(engine);
-    drop(Journal::open(&path).expect("current reader opens format 11"));
+    drop(Journal::open(&path).expect("current reader opens format 12"));
     assert_eq!(records(&path), written, "reader keeps the complete journal");
 
     let without_declaration: String = written
         .iter()
-        .filter(|line| line["Version"] != 11)
+        .filter(|line| line["Version"] != 12)
         .map(|line| format!("{line}\n"))
         .collect();
     std::fs::write(&path, without_declaration).expect("remove the format declaration");
     let error = Journal::open(&path).expect_err("undeclared failed items must be refused");
-    assert!(error.to_string().contains("format 11"), "{error}");
+    assert!(error.to_string().contains("format 12"), "{error}");
 }
 
 const FAILED_ITEMS_CHILD: &str = "HELM_FAILED_ITEMS_CHILD_PATH";
@@ -244,7 +244,7 @@ fn legacy_journal_keeps_the_failure_count_without_inventing_rows() {
     drop(engine);
     let legacy: String = records(&path)
         .iter()
-        .filter(|line| line.get("FailedItems").is_none() && line["Version"] != 11)
+        .filter(|line| line.get("FailedItems").is_none() && line["Version"] != 12)
         .map(|line| format!("{line}\n"))
         .collect();
     std::fs::write(&path, legacy).expect("write legacy fixture");

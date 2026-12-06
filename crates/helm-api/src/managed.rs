@@ -19,6 +19,209 @@ pub struct ManagedReportQuery {
     pub root: Option<String>,
 }
 
+pub const MANAGED_WINDOW_LIMIT: usize = 256;
+
+#[derive(
+    Clone, Copy, Debug, Deserialize, Eq, JsonSchema, Ord, PartialEq, PartialOrd, Serialize,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum ManagedFolderGroup {
+    Reclaimable,
+    Active,
+    Blocked,
+    Worktrees,
+    Caches,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedReportWindow {
+    pub pending: bool,
+    pub total: usize,
+    pub offset: usize,
+    pub counts: BTreeMap<ManagedFolderGroup, usize>,
+    pub rows: Vec<ManagedReportRow>,
+    pub issues: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedReportRow {
+    pub root: String,
+    pub group: ManagedFolderGroup,
+    pub folder: ManagedFolderReport,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ManagedPathArgs {
+    pub path: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ManagedConfirmArgs {
+    pub plan_id: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(tag = "state", rename_all = "kebab-case")]
+pub enum ManagedPlanWindow {
+    Idle,
+    Pending,
+    #[serde(rename_all = "camelCase")]
+    Ready {
+        plan_id: String,
+        expires: String,
+        quarantine_count: usize,
+        keep_count: usize,
+        report_only_count: usize,
+        bytes: u64,
+        total: usize,
+        offset: usize,
+        rows: Vec<ManagedPlannedFolder>,
+    },
+    Failed {
+        error: crate::ApiError,
+    },
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(tag = "state", rename_all = "kebab-case")]
+pub enum ManagedMutation {
+    Idle,
+    Pending,
+    #[serde(rename_all = "camelCase")]
+    Applied {
+        quarantined_count: usize,
+        quarantined_bytes: u64,
+        skipped_count: usize,
+        skips: Vec<ManagedAppliedFolder>,
+        not_attempted: u64,
+        stop_reason: Option<String>,
+        latest_receipt: Option<PathBuf>,
+    },
+    Restored {
+        job: Option<crate::JobId>,
+        report: ManagedRestoreReport,
+    },
+    Failed {
+        error: crate::ApiError,
+    },
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedQuarantineWindow {
+    pub pending: bool,
+    pub total: usize,
+    pub offset: usize,
+    pub rows: Vec<ManagedQuarantineRow>,
+    pub issues: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedQuarantineRow {
+    pub receipt: PathBuf,
+    pub original: PathBuf,
+    pub quarantined_at: String,
+    pub bytes: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ManagedLocationDraft {
+    pub id: String,
+    pub mode: ManagedRootMode,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retain_days: Option<u32>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedSettingsSnapshot {
+    pub descriptions: Vec<ManagedSettingDescription>,
+    pub values: Vec<ManagedSettingValue>,
+    pub tools: Vec<ManagedProfileInfo>,
+    #[serde(default)]
+    pub kinds: Vec<ManagedLocationKind>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedLocationKind {
+    pub id: String,
+    pub label: String,
+    pub example: String,
+    pub retain_days: Option<u32>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedSettingDescription {
+    pub id: String,
+    pub label: String,
+    pub description: String,
+    pub allowed_values: String,
+    pub default: String,
+    pub risk_note: Option<String>,
+    pub synonyms: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedSettingValue {
+    /// Editable key or a detail such as `root.<id>.id`.
+    pub key: String,
+    /// Id of the shared description record.
+    pub description_id: String,
+    pub value: serde_json::Value,
+    #[serde(
+        default,
+        deserialize_with = "present_default",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub default_value: Option<serde_json::Value>,
+    pub source: ManagedSettingSource,
+    /// Only present for a location's keep time. The effective source can be inherited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_location_override: Option<bool>,
+}
+
+fn present_default<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<serde_json::Value>, D::Error> {
+    serde_json::Value::deserialize(deserializer).map(Some)
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum ManagedSettingSource {
+    Default,
+    User { path: PathBuf },
+    Machine { path: PathBuf },
+    Project { path: PathBuf },
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedConfigChange {
+    pub dry_run: bool,
+    pub files: Vec<ManagedConfigFileChange>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedConfigFileChange {
+    pub file: String,
+    pub before: Option<serde_json::Value>,
+    pub after: serde_json::Value,
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ManagedPlanQuery {
@@ -299,7 +502,7 @@ pub struct SkippedManagedProfile {
     pub reason: String,
 }
 
-#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ManagedProfileInfo {
     pub id: String,
@@ -317,20 +520,23 @@ pub enum ManagedProfileSource {
     User,
 }
 
-#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 pub struct ManagedProfileFolderLabel {
     pub path: String,
     pub kind: String,
     pub exists: bool,
 }
 
-#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(
     tag = "action",
     rename_all = "kebab-case",
     rename_all_fields = "camelCase"
 )]
 pub enum ManagedConfigEdit {
+    AddLocation {
+        draft: ManagedLocationDraft,
+    },
     AddRoot {
         id: String,
         mode: ManagedRootMode,
@@ -343,6 +549,9 @@ pub enum ManagedConfigEdit {
         setting: String,
         value: String,
     },
+    Reset {
+        setting: String,
+    },
     AddKind {
         id: String,
         retain_days: Option<u32>,
@@ -354,6 +563,22 @@ pub enum ManagedConfigEdit {
         id: String,
         active: bool,
     },
+}
+
+impl ManagedConfigEdit {
+    pub fn affects_retention(&self) -> bool {
+        let setting = match self {
+            Self::Set { setting, .. } | Self::Reset { setting } => setting,
+            _ => return false,
+        };
+        let mut parts = setting.split('.');
+        matches!(
+            (parts.next(), parts.next(), parts.next(), parts.next()),
+            (Some("policy"), Some("max_retain_days"), None, None)
+                | (Some("root"), Some(_), Some("retain_days" | "kind"), None)
+                | (Some("kind"), Some(_), Some("retain_days"), None)
+        )
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
@@ -403,7 +628,7 @@ pub struct ManagedRootReport {
     pub reasons: Vec<String>,
 }
 
-#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ManagedFolderReport {
     pub path: String,
@@ -450,6 +675,85 @@ pub enum ManagedPin {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn managed_plan_and_mutation_schema_names_match_serialized_fields() {
+        fn check<T: JsonSchema + Serialize>(value: T, state: &str, fields: &[&str]) {
+            let encoded = serde_json::to_value(value).unwrap();
+            assert_eq!(encoded["state"], state);
+            let schema = serde_json::to_value(schemars::schema_for!(T)).unwrap();
+            let variant = schema["oneOf"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|variant| variant["properties"]["state"]["enum"][0] == state)
+                .unwrap();
+            let properties = variant["properties"].as_object().unwrap();
+            for field in fields {
+                assert!(
+                    encoded.get(field).is_some(),
+                    "missing wire field {state}.{field}"
+                );
+            }
+            let encoded = encoded.as_object().unwrap();
+            assert_eq!(
+                encoded.keys().collect::<Vec<_>>(),
+                properties.keys().collect::<Vec<_>>()
+            );
+        }
+
+        check(
+            ManagedPlanWindow::Ready {
+                plan_id: "digest".into(),
+                expires: "2030-01-01T00:00:00Z".into(),
+                quarantine_count: 2,
+                keep_count: 3,
+                report_only_count: 4,
+                bytes: 42,
+                total: 9,
+                offset: 0,
+                rows: vec![],
+            },
+            "ready",
+            &["planId", "quarantineCount", "keepCount", "reportOnlyCount"],
+        );
+        check(
+            ManagedMutation::Applied {
+                quarantined_count: 2,
+                quarantined_bytes: 42,
+                skipped_count: 1,
+                skips: vec![],
+                not_attempted: 3,
+                stop_reason: Some("permission refused".into()),
+                latest_receipt: Some("receipt.json".into()),
+            },
+            "applied",
+            &[
+                "quarantinedCount",
+                "quarantinedBytes",
+                "skippedCount",
+                "notAttempted",
+                "stopReason",
+                "latestReceipt",
+            ],
+        );
+    }
+
+    #[test]
+    fn managed_setting_default_round_trip_preserves_absent_and_unset() {
+        let absent = serde_json::json!({
+            "key": "sessions.root",
+            "descriptionId": "sessions.root",
+            "value": "scratch",
+            "source": {"kind": "default"}
+        });
+        let mut unset = absent.clone();
+        unset["defaultValue"] = serde_json::Value::Null;
+        for value in [absent, unset] {
+            let setting: ManagedSettingValue = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(serde_json::to_value(setting).unwrap(), value);
+        }
+    }
 
     #[test]
     fn adopt_replacement_defaults_to_false_and_round_trips() {

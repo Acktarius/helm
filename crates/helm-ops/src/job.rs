@@ -170,6 +170,16 @@ pub fn op_kind(request: &JobRequest) -> OpKind {
 }
 
 impl JobRequest {
+    pub fn transfer_destination(&self) -> Option<&VPath> {
+        match self {
+            Self::TransferChildren { destination, .. }
+            | Self::Copy { destination, .. }
+            | Self::Move { destination, .. } => Some(destination),
+            Self::CopyTo { target, .. } | Self::MoveTo { target, .. } => Some(target),
+            _ => None,
+        }
+    }
+
     /// A short, stable label for logs, journal records and error messages.
     pub fn verb(&self) -> &'static str {
         match self {
@@ -223,6 +233,117 @@ impl JobRequest {
 // to take a serde dependency to share its version, while `helm-ops` already
 // has one for the journal.
 
+/// Basename wildcard patterns using Find's matching rules.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TransferFilter {
+    pub include: Vec<String>,
+    pub exclude_files: Vec<String>,
+    pub exclude_folders: Vec<String>,
+    pub match_case: bool,
+}
+
+impl TransferFilter {
+    /// Whether the scan should apply any basename patterns.
+    pub fn is_active(&self) -> bool {
+        !(self.include.is_empty()
+            && self.exclude_files.is_empty()
+            && self.exclude_folders.is_empty())
+    }
+
+    pub fn validate(&self) -> crate::Result<()> {
+        for (field, patterns) in [
+            ("include", &self.include),
+            ("exclude_files", &self.exclude_files),
+            ("exclude_folders", &self.exclude_folders),
+        ] {
+            if let Some(excess) = patterns.get(helm_api::FIND_MAX_EXCLUDE_PATTERNS) {
+                Self::validate_pattern(field, helm_api::FIND_MAX_EXCLUDE_PATTERNS, excess)?;
+            }
+            for (index, pattern) in patterns.iter().enumerate() {
+                Self::validate_pattern(field, index, pattern)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Validate one entry before adding it to a typed filter.
+    pub fn validate_pattern(field: &'static str, index: usize, pattern: &str) -> crate::Result<()> {
+        use helm_api::{FIND_EXCLUDE_PATTERN_MAX_BYTES, FIND_MAX_EXCLUDE_PATTERNS};
+
+        let invalid = |reason| crate::OpsError::InvalidTransferPattern {
+            field,
+            index,
+            reason,
+        };
+        if index >= FIND_MAX_EXCLUDE_PATTERNS {
+            return Err(invalid("at most 64 patterns are allowed"));
+        }
+        if pattern.len() > FIND_EXCLUDE_PATTERN_MAX_BYTES {
+            return Err(invalid("a pattern may contain at most 255 bytes"));
+        }
+        if pattern.trim().is_empty() {
+            return Err(invalid("a pattern cannot be blank"));
+        }
+        if pattern.contains(['/', '\\', ';', '\0']) {
+            return Err(invalid(
+                "use one basename pattern without path separators, semicolons or NUL",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Options shared by all copy and move requests.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TransferOptions {
+    pub filter: Option<TransferFilter>,
+    pub verify: bool,
+    /// Bytes per second. `None` turns off the per-job limit.
+    pub speed_limit: Option<u64>,
+}
+
+pub const MIN_TRANSFER_SPEED_LIMIT: u64 = 64 * 1024;
+pub const MAX_TRANSFER_SPEED_LIMIT: u64 = 100 * 1024 * 1024 * 1024;
+
+impl TransferOptions {
+    pub fn validate(&self) -> crate::Result<()> {
+        if let Some(filter) = &self.filter {
+            filter.validate()?;
+        }
+        validate_transfer_speed_limit(self.speed_limit)
+    }
+}
+
+/// Parse bytes per second with binary K/M/G suffixes, or an explicit off.
+/// The inner option is the configured rate. The outer option reports whether the text parsed.
+pub fn parse_transfer_speed_limit(value: &str) -> Option<Option<u64>> {
+    let value = value.trim();
+    if value.eq_ignore_ascii_case("off") {
+        return Some(None);
+    }
+    let (number, unit) = match value.as_bytes().last() {
+        Some(b'K' | b'k') => (&value[..value.len() - 1], 1024),
+        Some(b'M' | b'm') => (&value[..value.len() - 1], 1024 * 1024),
+        Some(b'G' | b'g') => (&value[..value.len() - 1], 1024 * 1024 * 1024),
+        _ => (value, 1),
+    };
+    number
+        .parse::<u64>()
+        .ok()
+        .and_then(|number| number.checked_mul(unit))
+        .map(Some)
+}
+
+/// Validate a per-job or global limit in bytes per second.
+pub fn validate_transfer_speed_limit(rate: Option<u64>) -> crate::Result<()> {
+    if let Some(limit) = rate {
+        if !(MIN_TRANSFER_SPEED_LIMIT..=MAX_TRANSFER_SPEED_LIMIT).contains(&limit) {
+            return Err(crate::OpsError::InvalidTransferSpeedLimit { limit });
+        }
+    }
+    Ok(())
+}
+
 /// A submitted job: what was asked for, and how it should behave.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobSpec {
@@ -231,6 +352,7 @@ pub struct JobSpec {
     pub error_policy: ErrorPolicy,
     /// The original job whose failures this submission retries.
     pub retry_of: Option<JobId>,
+    pub transfer_options: TransferOptions,
 }
 
 impl JobSpec {
@@ -241,12 +363,18 @@ impl JobSpec {
             conflict_policy,
             error_policy: ErrorPolicy::default(),
             retry_of: None,
+            transfer_options: TransferOptions::default(),
         }
     }
 
     /// Override the error policy.
     pub fn with_error_policy(mut self, policy: ErrorPolicy) -> Self {
         self.error_policy = policy;
+        self
+    }
+
+    pub fn with_transfer_options(mut self, options: TransferOptions) -> Self {
+        self.transfer_options = options;
         self
     }
 }
@@ -306,6 +434,9 @@ pub enum ItemAction {
     SplitManifest,
     /// Stream ordered parts into one atomically published destination file.
     CombineFiles,
+    /// Remove an empty source directory after a filtered move. A directory
+    /// with remaining entries is a successful no-op.
+    RemoveEmptySourceDir,
 }
 
 impl ItemAction {
@@ -385,9 +516,28 @@ pub struct PlanItem {
     is_dir: bool,
     /// A supplied name must not silently merge into an existing directory.
     named_target: bool,
+    expected_source_kind: Option<MoveLeafKind>,
     /// Action-specific payload for [`ItemAction::SetAttributes`],
     /// [`ItemAction::SplitFile`], and [`ItemAction::CombineFiles`].
     payload: Option<Box<ItemPayload>>,
+}
+
+/// The kind selected by a filtered move. A link's target can change
+/// independently of the link itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum MoveLeafKind {
+    File,
+    Symlink,
+}
+
+impl MoveLeafKind {
+    pub(crate) fn from_file_type(file_type: FileType) -> Option<Self> {
+        match file_type {
+            FileType::File => Some(Self::File),
+            FileType::Symlink { .. } => Some(Self::Symlink),
+            FileType::Dir => None,
+        }
+    }
 }
 
 impl PlanItem {
@@ -402,6 +552,7 @@ impl PlanItem {
             guarded: false,
             is_dir: false,
             named_target: false,
+            expected_source_kind: None,
             payload: None,
         }
     }
@@ -417,6 +568,7 @@ impl PlanItem {
             guarded: false,
             is_dir: false,
             named_target: false,
+            expected_source_kind: None,
             payload: None,
         }
     }
@@ -432,6 +584,7 @@ impl PlanItem {
             guarded: false,
             is_dir: false,
             named_target: false,
+            expected_source_kind: None,
             payload: None,
         }
     }
@@ -454,8 +607,18 @@ impl PlanItem {
             guarded: false,
             is_dir: false,
             named_target: false,
+            expected_source_kind: None,
             payload: None,
         }
+    }
+
+    pub(crate) fn with_expected_source_kind(mut self, kind: Option<MoveLeafKind>) -> Self {
+        self.expected_source_kind = kind;
+        self
+    }
+
+    pub(crate) fn expected_source_kind(&self) -> Option<MoveLeafKind> {
+        self.expected_source_kind
     }
 
     /// Remove `target`.
@@ -469,8 +632,15 @@ impl PlanItem {
             guarded: false,
             is_dir: false,
             named_target: false,
+            expected_source_kind: None,
             payload: None,
         }
+    }
+
+    pub(crate) fn remove_empty_source_dir(target: VPath) -> Self {
+        let mut item = Self::remove(target, 0).as_directory();
+        item.action = ItemAction::RemoveEmptySourceDir;
+        item
     }
 
     /// Move `target` into the OS trash. Always zero *byte progress* — trash
@@ -491,6 +661,7 @@ impl PlanItem {
             guarded: false,
             is_dir: false,
             named_target: false,
+            expected_source_kind: None,
             payload: None,
         }
     }
@@ -507,6 +678,7 @@ impl PlanItem {
             guarded: false,
             is_dir: false,
             named_target: false,
+            expected_source_kind: None,
             payload: None,
         }
     }
@@ -522,6 +694,7 @@ impl PlanItem {
             guarded: false,
             is_dir: false,
             named_target: false,
+            expected_source_kind: None,
             payload: None,
         }
     }
@@ -537,6 +710,7 @@ impl PlanItem {
             guarded: false,
             is_dir: false,
             named_target: false,
+            expected_source_kind: None,
             payload: Some(Box::new(ItemPayload::Attributes(attributes))),
         }
     }
@@ -559,6 +733,7 @@ impl PlanItem {
             guarded: false,
             is_dir: false,
             named_target: false,
+            expected_source_kind: None,
             payload: Some(Box::new(ItemPayload::SplitPart(
                 crate::split_combine::SplitPartPayload {
                     offset,
@@ -587,6 +762,7 @@ impl PlanItem {
             guarded: false,
             is_dir: false,
             named_target: false,
+            expected_source_kind: None,
             payload: Some(Box::new(ItemPayload::SplitManifest(
                 crate::split_combine::SplitManifestPayload {
                     kind,
@@ -615,6 +791,7 @@ impl PlanItem {
             guarded: false,
             is_dir: false,
             named_target: false,
+            expected_source_kind: None,
             payload: Some(Box::new(ItemPayload::Combine(
                 crate::split_combine::CombineItemPayload {
                     parts,
@@ -704,8 +881,12 @@ impl PlanItem {
 
     /// Record that something already exists where this item would land.
     pub fn with_collision(mut self, collision: Collision) -> Self {
-        self.collision = Some(collision);
+        self.set_collision(collision);
         self
+    }
+
+    pub(crate) fn set_collision(&mut self, collision: Collision) {
+        self.collision = Some(collision);
     }
 
     pub fn action(&self) -> ItemAction {
@@ -727,7 +908,10 @@ impl PlanItem {
     }
 
     pub(crate) fn strict_target(&mut self) {
-        if matches!(self.action, ItemAction::Remove | ItemAction::Trash) {
+        if matches!(
+            self.action,
+            ItemAction::Remove | ItemAction::RemoveEmptySourceDir | ItemAction::Trash
+        ) {
             return;
         }
         self.named_target = true;
@@ -794,7 +978,12 @@ pub(crate) fn apply_named_target(items: &mut [PlanItem], index: usize, target: V
         item.action = ItemAction::CreateDir;
     }
     for child in &mut items[index + 1..] {
-        if directory && matches!(child.action, ItemAction::Remove | ItemAction::Trash) {
+        if directory
+            && matches!(
+                child.action,
+                ItemAction::Remove | ItemAction::RemoveEmptySourceDir | ItemAction::Trash
+            )
+        {
             // Expanded move cleanup addresses sources, never destinations.
             continue;
         }
@@ -843,11 +1032,34 @@ pub struct ScanError {
 pub struct Plan {
     items: Vec<PlanItem>,
     scan_errors: Vec<ScanError>,
+    filter_counts: Option<FilterCounts>,
+}
+
+/// Entries observed and left out by a transfer filter. Pruned directories
+/// are counted without enumerating their contents.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FilterCounts {
+    pub files_excluded: u64,
+    pub folders_pruned: u64,
+    pub folders_not_created: u64,
 }
 
 impl Plan {
     pub fn new(items: Vec<PlanItem>, scan_errors: Vec<ScanError>) -> Self {
-        Self { items, scan_errors }
+        Self {
+            items,
+            scan_errors,
+            filter_counts: None,
+        }
+    }
+
+    pub(crate) fn with_filter_counts(mut self, counts: FilterCounts) -> Self {
+        self.filter_counts = Some(counts);
+        self
+    }
+
+    pub fn filter_counts(&self) -> Option<FilterCounts> {
+        self.filter_counts
     }
 
     pub fn items(&self) -> &[PlanItem] {

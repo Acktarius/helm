@@ -355,6 +355,7 @@ impl ShellState {
             }
         }
         if let helm_api::Command::ConfirmTransfer {
+            options,
             alias_expectation,
             capture,
             destination,
@@ -370,10 +371,11 @@ impl ShellState {
                         .and_then(|e| e.dynamic_resolution.clone()),
                 )],
                 |ws, _, _| {
-                    ws.prepare_transfer_confirmation(
+                    ws.prepare_transfer_confirmation_with_options(
                         capture,
                         destination.clone(),
                         alias_expectation,
+                        &options,
                     )
                     .map_err(helm_api::ApiError::from)
                 },

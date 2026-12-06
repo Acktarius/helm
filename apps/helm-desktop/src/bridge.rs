@@ -193,6 +193,7 @@ pub(crate) fn dispatch(state: &ShellState, command: Command) -> BridgeResult<Opt
         );
     }
     if let Command::ConfirmTransfer {
+        options,
         alias_expectation,
         capture,
         destination,
@@ -210,10 +211,11 @@ pub(crate) fn dispatch(state: &ShellState, command: Command) -> BridgeResult<Opt
             )],
             |workspace| {
                 workspace
-                    .prepare_transfer_confirmation(
+                    .prepare_transfer_confirmation_with_options(
                         *capture,
                         destination.clone(),
                         alias_expectation.clone(),
+                        options,
                     )
                     .map_err(ApiError::from)
             },
@@ -533,6 +535,14 @@ fn ask_in_workspace(
     keymap: &helm_core::Keymap,
     query: Query,
 ) -> BridgeResult<QueryResult> {
+    if matches!(&query, Query::RecoverySnapshot { .. }) {
+        // A settled remote pane can hold its window for minutes. Observe the
+        // provider on the existing recovery cadence without reading rows.
+        for side in [helm_api::PaneSide::Left, helm_api::PaneSide::Right] {
+            let tab = workspace.column(side).active().id();
+            workspace.poll_live_remote_recovery(tab);
+        }
+    }
     helm_core::handle_query(Some(workspace), registry, keymap, query)
 }
 
@@ -568,6 +578,7 @@ pub(crate) async fn dispatch_async(
     command: Command,
 ) -> BridgeResult<Option<QueryResult>> {
     if let Command::ConfirmTransfer {
+        options,
         alias_expectation,
         capture,
         destination,
@@ -585,7 +596,12 @@ pub(crate) async fn dispatch_async(
             )],
             |workspace| {
                 workspace
-                    .prepare_transfer_confirmation(capture, destination.clone(), alias_expectation)
+                    .prepare_transfer_confirmation_with_options(
+                        capture,
+                        destination.clone(),
+                        alias_expectation,
+                        &options,
+                    )
                     .map_err(ApiError::from)
             },
         )?;
@@ -743,6 +759,10 @@ mod dropped_favorite_tests;
 #[cfg(test)]
 #[path = "transfer_confirmation_tests.rs"]
 mod transfer_confirmation_tests;
+
+#[cfg(test)]
+#[path = "remote_recovery_bridge_tests.rs"]
+mod remote_recovery_bridge_tests;
 
 #[cfg(test)]
 mod tests {

@@ -28,12 +28,13 @@
  * nothing.
  */
 import { createSignal, For, onMount, Show } from "solid-js";
+import { TransferSettingsGroup } from "./TransferSettingsGroup";
 import { FindIndexSettingRow } from "./FindIndexSettingRow";
 import { HistorySettingsGroup } from "./HistorySettingsGroup";
 import { historyLimitsFrom, type HistoryLimits } from "./historySettings";
 import { SuggestionSettingsGroup } from "./SuggestionSettingsGroup";
 
-import type { FindIndexSetting, SortDirection, SortKey } from "../generated/api";
+import type { FindIndexSetting, SortDirection, SortKey, TransferSettingsSnapshot } from "../generated/api";
 import { configProblems, loadConfigDiagnostics, type ConfigProblem } from "./diagnostics";
 import {
   createConfirmDeleteController,
@@ -90,6 +91,7 @@ export function GeneralSection(props: { onHistorySettingsSaved?: () => void }) {
   const [sortDirectionHighlight, setSortDirectionHighlight] = createSignal(0);
   const [error, setError] = createSignal<string | null>(null);
   const [problems, setProblems] = createSignal<ConfigProblem[]>([]);
+  const [transfer, setTransfer] = createSignal<TransferSettingsSnapshot | null>();
   const [loaded, setLoaded] = createSignal(false);
   const [indexDefault, setIndexDefault] = createSignal<FindIndexSetting>("off");
   const [historyLimits, setHistoryLimits] = createSignal<HistoryLimits | null>(null);
@@ -136,6 +138,7 @@ export function GeneralSection(props: { onHistorySettingsSaved?: () => void }) {
         sortDirection.initialize(settings.sortDirection);
         setIndexDefault(snapshot.find?.use_system_index ?? "off");
         setHistoryLimits(historyLimitsFrom(snapshot));
+        setTransfer(snapshot.transfer);
         setLoaded(true);
       })
       .catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)));
@@ -164,6 +167,7 @@ export function GeneralSection(props: { onHistorySettingsSaved?: () => void }) {
           <p class="appearance-group__label">Search</p>
         </div>
         <FindIndexSettingRow initial={indexDefault()} />
+        <TransferSettingsGroup initial={transfer()} />
         <div class="appearance-group__head">
           <p class="appearance-group__label">Listing</p>
         </div>

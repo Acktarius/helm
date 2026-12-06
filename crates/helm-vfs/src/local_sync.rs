@@ -232,6 +232,7 @@ impl SyncDirectory for Directory {
                 };
                 Ok(Some(DirEntry {
                     metadata: Metadata {
+                        attributes: local_entry_attributes(&meta),
                         file_type,
                         object_identity: local_object_identity(&meta),
                         size: meta.len(),
@@ -290,7 +291,7 @@ impl SyncDirectory for Directory {
         let (mount, identity) = inspect(&file, path)?;
         same_mount(self.mount, mount, path)?;
         Ok((
-            ReadHandle::new(Box::new(LocalReadSource::new(file, path.clone()))),
+            ReadHandle::new(Box::new(LocalReadSource::new(file, path.clone(), None))),
             identity,
         ))
     }

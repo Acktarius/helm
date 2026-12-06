@@ -4,6 +4,7 @@ import type { FolderSearchRow } from "../generated/api";
 import type { TransferRequests } from "../transferRequest";
 import { closeShellDialog } from "../overlays/dialog";
 import { transferRefusal, transferSummary } from "../transferRequestText";
+import { filterText, speedLimitText, verifyUnavailable } from "../transferOptions";
 import { trapTabFocus } from "../overlays/focusTrap";
 import { isTextEntryKey } from "./textInput";
 import { DynamicTargetDetail } from "../overlays/DynamicTargetDetail";
@@ -19,6 +20,8 @@ export function TransferRequestDialog(props: { requests: TransferRequests; resto
   const opener = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
   const state = props.requests.state;
   const owner = state()!.owner;
+  const verify = () => state()?.validation?.verify === "Available" && state()?.verify === true;
+  const invalidOptions = () => !!(state()?.filterPending || state()?.filterError || state()?.speedError);
   const listId = `transfer-destinations-${owner}`;
   const [highlight, setHighlight] = createSignal(-1);
   const dynamic = () => {
@@ -147,10 +150,40 @@ export function TransferRequestDialog(props: { requests: TransferRequests; resto
         : state()?.confirmQueued ? "Starting as soon as the destination is checked…" : "Checking destination…"}</p>
       <Show when={state()?.error}><p role="alert">{state()?.error}</p></Show>
       <p id="transfer-request-refusal" class="shell-overlay__error" role="status">{state()?.validation?.refusal ? transferRefusal(state()!.validation!.refusal!) : ""}</p>
+      <Show when={state()?.draft}>
+        <fieldset class="name-prompt__field transfer-request__options" disabled={state()?.confirming}>
+          <legend class="name-prompt__label">Options</legend>
+          <label class="name-prompt__field"><span class="name-prompt__label">Filter</span>
+            <input class="name-prompt__input" aria-label="Filter" value={state()?.filterInput ?? ""}
+              placeholder="*.txt | target/" spellcheck={false} aria-invalid={!!state()?.filterError}
+              aria-describedby="transfer-filter-status" onInput={e => void props.requests.editFilter(e.currentTarget.value)} />
+          </label>
+          <p id="transfer-filter-status" aria-live="polite" class={state()?.filterError ? "shell-overlay__error" : "shell-overlay__hint"}>
+            {state()?.filterError ?? (state()?.filter ? filterText(state()!.filter!) : "")}
+          </p>
+          <label><input type="checkbox" checked={verify()} aria-describedby="transfer-verify-help"
+            disabled={state()?.optionsLoading || state()?.validation?.verify !== "Available"}
+            onChange={e => props.requests.setVerify(e.currentTarget.checked)} /> Verify</label>
+          <p id="transfer-verify-help" class="shell-overlay__hint">
+            {verifyUnavailable(state()?.validation?.verify) ?? "Checks the copy Helm wrote before it replaces anything. A disk may serve the read from memory. Copies take about twice as long."}
+            <Show when={state()?.validation?.destination_remote}> Verification reads the copy back over the connection.</Show>
+          </p>
+          <label class="name-prompt__field"><span class="name-prompt__label">Speed limit</span>
+            <input class="name-prompt__input" aria-label="Speed limit" value={state()?.speedInput ?? "off"}
+              spellcheck={false} aria-invalid={!!state()?.speedError} aria-describedby="transfer-speed-status"
+              onInput={e => props.requests.editSpeedLimit(e.currentTarget.value)} />
+          </label>
+          <p id="transfer-speed-status" class="shell-overlay__error" aria-live="polite">{state()?.speedError}</p>
+        </fieldset>
+        <Show when={state()?.filter}><p class="shell-overlay__hint">Item count and size are before filtering. Transferred totals will be known after the scan.</p></Show>
+        <Show when={verify() || state()?.speedLimit != null}>
+          <p class="shell-overlay__hint">{verify() ? "Copies will be verified. " : ""}{state()?.speedLimit != null ? `Limited to ${speedLimitText(state()?.speedLimit)}.` : ""}</p>
+        </Show>
+      </Show>
       <div class="name-prompt__actions">
         <button type="button" class="name-prompt__btn" onClick={() => closeShellDialog(dialog)}>Cancel</button>
         <button type="button" class="name-prompt__btn name-prompt__btn--primary"
-          disabled={!state()?.validation?.interpretation || (state()?.validation?.refusal != null && state()?.validation?.refusal !== "InterpretationChanged") || state()?.confirming || state()?.resolvingSuggestion}
+          disabled={invalidOptions() || state()?.optionsLoading || !state()?.validation?.interpretation || (state()?.validation?.refusal != null && state()?.validation?.refusal !== "InterpretationChanged") || state()?.confirming || state()?.resolvingSuggestion}
           onClick={() => void props.requests.confirm()}>{state()?.operation === "Move" ? "Move" : "Copy"}</button>
       </div>
     </div>

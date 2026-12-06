@@ -242,6 +242,7 @@ impl Wire {
     fn copy(&mut self, names: &[&str], conflict: ConflictPolicy) -> JobId {
         self.submit(
             JobSubmission::Copy {
+                options: Default::default(),
                 sources: names.iter().map(|name| rp(&source(name))).collect(),
                 destination: rp(DEST_DIR),
             },
@@ -366,6 +367,7 @@ impl Wire {
     fn move_out(&mut self, names: &[&str]) -> JobId {
         self.submit(
             JobSubmission::Move {
+                options: Default::default(),
                 sources: names.iter().map(|name| rp(&source(name))).collect(),
                 destination: rp(DEST_DIR),
             },
@@ -1066,6 +1068,7 @@ fn a_completed_move_clears_the_mark_of_the_source_it_moved() {
 
     let job = wire.submit(
         JobSubmission::Move {
+            options: Default::default(),
             sources: moved.iter().map(|name| rp(&source(name))).collect(),
             destination: rp(DEST_DIR),
         },
@@ -1245,6 +1248,7 @@ fn a_clean_copy_clears_a_marked_directorys_mark() {
 
     let job = wire.submit(
         JobSubmission::Copy {
+            options: Default::default(),
             sources: vec![rp(&source(dir)), rp(&source(files[0]))],
             destination: rp(DEST_DIR),
         },
@@ -1412,6 +1416,7 @@ fn a_directory_source_keeps_its_mark_when_the_job_did_not_finish_clean() {
 
     let job = wire.submit(
         JobSubmission::Copy {
+            options: Default::default(),
             sources: vec![rp(&source(dir)), rp(&source(files[0]))],
             destination: rp(DEST_DIR),
         },
@@ -1479,6 +1484,7 @@ fn a_job_whose_rows_expired_keeps_those_marks() {
 
     let job = wire.submit(
         JobSubmission::Copy {
+            options: Default::default(),
             sources,
             destination: rp(DEST_DIR),
         },
@@ -1522,6 +1528,7 @@ fn a_source_named_twice_counts_as_one_mark() {
     // proof — where a duplicate would otherwise be counted twice.
     let job = wire.submit(
         JobSubmission::Copy {
+            options: Default::default(),
             sources: vec![rp(&source(all[0])), rp(&source(all[0]))],
             destination: rp(DEST_DIR),
         },

@@ -26,6 +26,13 @@ pub use favorite_health::{
 #[cfg(test)]
 mod favorite_health_tests;
 pub mod favorites_interchange;
+#[cfg(test)]
+mod file_color_dispatch_tests;
+#[cfg(test)]
+mod file_color_window_tests;
+pub mod file_colors;
+#[cfg(test)]
+mod file_colors_store_tests;
 mod find;
 pub mod folder_tree;
 mod hotlist_store;
@@ -48,6 +55,7 @@ mod session_store;
 mod settings;
 mod store_lock;
 pub mod suggestions;
+mod transfer_filter;
 pub(crate) mod usage;
 mod view_shape;
 mod viewer;
@@ -168,11 +176,11 @@ pub use session_store::{
 };
 pub use settings::{
     default_path as settings_default_path, parse_folder_tree_layout, resolve_folder_suggestions,
-    CursorStyleChoice, EditorRule, FavoritesSettings, FindSettings, HistorySettings, KeymapPreset,
-    KeymapSettings, NavigationSettings, PanelSettings, SafetySettings, SelectionStyleChoice,
-    Settings, SettingsError, SettingsStore, ThemeChoice, ToolsSettings, UiSettings, UseSystemIndex,
-    ViewerDefaultMode, ViewerSettings, SCHEMA_VERSION, SELECTION_OPACITY_DEFAULT,
-    SELECTION_OPACITY_MAX, SELECTION_OPACITY_MIN,
+    validate_transfer_speed_limit, CursorStyleChoice, EditorRule, FavoritesSettings, FindSettings,
+    HistorySettings, KeymapPreset, KeymapSettings, NavigationSettings, PanelSettings,
+    SafetySettings, SelectionStyleChoice, Settings, SettingsError, SettingsStore, ThemeChoice,
+    ToolsSettings, TransferSettings, UiSettings, UseSystemIndex, ViewerDefaultMode, ViewerSettings,
+    SCHEMA_VERSION, SELECTION_OPACITY_DEFAULT, SELECTION_OPACITY_MAX, SELECTION_OPACITY_MIN,
 };
 pub use viewer::{
     run_pdf_worker_if_requested, PdfCancellation, PdfPreviewPort, ProcessPdfPreviewPort,
@@ -251,6 +259,7 @@ mod listing_tests {
             usage: _,
             git: _,
             initial_read_count: _,
+            file_colors_recheck_at: _,
             source_id: _,
             rows,
             total,
@@ -339,6 +348,7 @@ mod listing_tests {
                     match_line: None,
                     match_column: None,
                     entry_token: None,
+                    file_color: None,
                 }),
                 0..40,
             )

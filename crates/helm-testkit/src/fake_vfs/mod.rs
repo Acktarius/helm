@@ -131,6 +131,7 @@ pub struct FakeVfs {
     /// What [`VfsProvider::parallel_items`] reports. One unless a test opts
     /// in, so every deterministic test keeps its serial schedule.
     parallel_items: usize,
+    staged_readback: bool,
     set_mtime: bool,
     set_windows_attrs: bool,
     set_posix_mode: bool,
@@ -158,6 +159,17 @@ impl FakeVfs {
         FakeVfsBuilder::new()
     }
 
+    /// Mount this fixture at the namespace root for dispatch-level tests and benches.
+    pub fn into_workspace(
+        self,
+        left: VPath,
+        right: VPath,
+    ) -> Result<helm_core::Workspace, helm_core::CoreError> {
+        let mut mounts = helm_vfs::MountTable::new();
+        mounts.mount(VPath::root(), Arc::new(self));
+        helm_core::Workspace::new(mounts, left, right)
+    }
+
     pub(crate) fn from_nodes(nodes: BTreeMap<Key, Node>) -> Self {
         let clock = TestClock::new(Duration::ZERO);
         Self {
@@ -168,6 +180,7 @@ impl FakeVfs {
             clock,
             scripts: Mutex::new(HashMap::new()),
             parallel_items: 1,
+            staged_readback: true,
             set_mtime: true,
             set_windows_attrs: true,
             set_posix_mode: true,
@@ -236,6 +249,18 @@ impl FakeVfs {
         self.schedule(FaultRule::from(fault).on_path(path));
     }
 
+    /// Enable or disable checked publication on this fake instance.
+    pub fn with_staged_readback(mut self, enabled: bool) -> Self {
+        self.staged_readback = enabled;
+        self
+    }
+
+    /// Bytes returned to staged checks. Ordinary file reads are tracked
+    /// separately by [`Self::call_count`] with [`OpKind::Read`].
+    pub fn staged_readback_bytes(&self) -> u64 {
+        lock_or_recover(&self.tree).staged_readback_bytes
+    }
+
     /// Add a rule to the fault schedule. See [`FaultRule`] for the shape.
     pub fn schedule(&self, rule: FaultRule) {
         lock_or_recover(&self.faults).push(rule);
@@ -276,7 +301,7 @@ impl FakeVfs {
 
     /// Consult the schedule before performing a whole-call operation.
     fn check(&self, op: OpKind, path: &VPath) -> VfsResult<()> {
-        consult(&self.faults, &self.tree, op, path)
+        consult(&self.faults, &self.tree, op, path).map(drop)
     }
 
     /// How many writes have been accepted but neither published nor
@@ -354,7 +379,7 @@ pub(crate) fn consult(
     tree: &Mutex<Tree>,
     op: OpKind,
     path: &VPath,
-) -> VfsResult<()> {
+) -> VfsResult<Vec<usize>> {
     let (outcome, hang, occupants) = {
         let mut schedule = lock_or_recover(faults);
         let (outcome, hang) = schedule.before_call(op, path);
@@ -374,7 +399,7 @@ pub(crate) fn consult(
         }
     }
     match outcome {
-        CallOutcome::Proceed => Ok(()),
+        CallOutcome::Proceed(corruptions) => Ok(corruptions),
         CallOutcome::Fail(err) => Err(err),
     }
 }
@@ -440,6 +465,7 @@ impl helm_vfs::SyncDirectory for SyncBinding<'_> {
             Arc::clone(&self.fixture.faults),
             path.clone(),
             stage,
+            self.fixture.staged_readback,
         )
         .with_sync_parent(self.directory.clone(), self.identity);
         Ok(WriteHandle::new(Box::new(sink)))
@@ -565,6 +591,7 @@ impl VfsProvider for FakeVfs {
             rename: true,
             watch: true,
             atomic_publish: true,
+            staged_readback: self.staged_readback,
             // FakeVfs stays on the generic streaming path so fault schedules
             // keep their meaning (f75 task 1.2).
             fast_copy: false,
@@ -611,6 +638,7 @@ impl VfsProvider for FakeVfs {
             Arc::clone(&self.faults),
             path.clone(),
             stage,
+            self.staged_readback,
         ))))
     }
 
@@ -799,6 +827,157 @@ size = 40
         let mut names: Vec<String> = stream.map(|r| r.expect("entry").name.display()).collect();
         names.sort();
         assert_eq!(names, vec!["notes.md".to_owned(), "readme.txt".to_owned()]);
+    }
+
+    #[test]
+    fn fixture_attributes_from_builder_preserve_explicit_and_unset_flags() {
+        let flags = helm_vfs::EntryAttributes {
+            readonly: Some(true),
+            system: Some(false),
+            executable: Some(true),
+        };
+        let path = VPath::parse("/declared").expect("fixture path");
+        let vfs = FakeVfs::builder()
+            .file("/declared", 1)
+            .file("/undeclared", 1)
+            .entry_attributes(&path, flags)
+            .expect("declared entry")
+            .build();
+
+        assert_fixture_attributes(
+            &vfs,
+            [("declared", flags), ("undeclared", Default::default())],
+        );
+    }
+
+    #[test]
+    fn fixture_attributes_from_toml_preserve_explicit_and_unset_flags() {
+        let readonly = true;
+        let system = false;
+        let executable = true;
+        let vfs = FakeVfs::from_toml(&format!(
+            r#"
+[entry."/readonly"]
+kind = "file"
+size = 1
+readonly = {readonly}
+
+[entry."/dir"]
+kind = "dir"
+system = {system}
+executable = {executable}
+
+[entry."/unset"]
+kind = "file"
+size = 1
+"#
+        ))
+        .expect("fixture");
+        assert_fixture_attributes(
+            &vfs,
+            [
+                (
+                    "readonly",
+                    helm_vfs::EntryAttributes {
+                        readonly: Some(readonly),
+                        ..Default::default()
+                    },
+                ),
+                (
+                    "dir",
+                    helm_vfs::EntryAttributes {
+                        readonly: None,
+                        system: Some(system),
+                        executable: Some(executable),
+                    },
+                ),
+                ("unset", Default::default()),
+            ],
+        );
+    }
+
+    #[test]
+    fn readonly_fixture_flags_follow_set_attributes() {
+        let vfs = FakeVfs::from_toml(
+            r#"
+[entry."/readonly"]
+kind = "file"
+size = 1
+readonly = true
+
+[entry."/unknown"]
+kind = "file"
+size = 1
+"#,
+        )
+        .expect("fixture");
+        assert_fixture_attributes(
+            &vfs,
+            [
+                (
+                    "readonly",
+                    helm_vfs::EntryAttributes {
+                        readonly: Some(true),
+                        ..Default::default()
+                    },
+                ),
+                ("unknown", Default::default()),
+            ],
+        );
+
+        for (name, read_only) in [("readonly", false), ("unknown", true)] {
+            let path = VPath::parse(&format!("/{name}")).expect("fixture path");
+            vfs.set_attributes(
+                &path,
+                &SetAttributesRequest {
+                    read_only: Some(read_only),
+                    ..Default::default()
+                },
+            )
+            .expect("set read-only");
+        }
+        let expected = [("readonly", false), ("unknown", true)].map(|(name, read_only)| {
+            (
+                name,
+                helm_vfs::EntryAttributes {
+                    readonly: Some(read_only),
+                    ..Default::default()
+                },
+            )
+        });
+        assert_fixture_attributes(&vfs, expected);
+    }
+
+    fn assert_fixture_attributes<const N: usize>(
+        vfs: &FakeVfs,
+        expected: [(&str, helm_vfs::EntryAttributes); N],
+    ) {
+        let root = VPath::root();
+        let listed = vfs
+            .list(&root, ListOptions::default())
+            .expect("listing")
+            .map(|entry| {
+                let entry = entry.expect("listed entry");
+                (entry.name.display(), entry.metadata.attributes)
+            })
+            .collect::<std::collections::BTreeMap<_, _>>();
+        assert_eq!(listed.len(), expected.len());
+        for (name, flags) in expected {
+            let path = VPath::parse(&format!("/{name}")).expect("fixture path");
+            assert_eq!(listed[name], flags, "{name}");
+            assert_eq!(
+                vfs.metadata(&path).expect("metadata").attributes,
+                flags,
+                "{name}"
+            );
+            assert_eq!(
+                vfs.metadata_no_follow(&path)
+                    .expect("metadata without following")
+                    .attributes,
+                flags,
+                "{name}"
+            );
+        }
     }
 
     #[test]
@@ -994,3 +1173,6 @@ hidden = true
         assert_eq!(stream.count(), 0);
     }
 }
+
+#[cfg(test)]
+mod staged_readback_tests;

@@ -159,6 +159,7 @@ pub(crate) const fn stable_identity_supported() -> bool {
 }
 
 pub(crate) struct EntryState {
+    pub(crate) directory_empty: Option<bool>,
     /// Content/shape plus identity fields that survive a same-filesystem
     /// rename. Persisted in the ownership marker.
     pub(crate) fingerprint: [u8; 32],
@@ -197,6 +198,7 @@ pub(crate) fn capture_entry_state(
     let mut hasher = blake3::Hasher::new();
     hasher.update(b"helm-local-stable-entry-v2\0");
 
+    let mut directory_empty = None;
     if before.file_type().is_symlink() {
         hasher.update(b"symlink\0");
         let target = fs::read_link(real).map_err(|err| map_io_error(&err, path))?;
@@ -235,6 +237,7 @@ pub(crate) fn capture_entry_state(
             let entry = entry.map_err(|err| map_io_error(&err, path))?;
             names.push(os_str_bytes(&entry.file_name()));
         }
+        directory_empty = Some(names.is_empty());
         names.sort_unstable();
         hasher.update(&(names.len() as u64).to_le_bytes());
         for name in names {
@@ -257,6 +260,7 @@ pub(crate) fn capture_entry_state(
         before_fingerprint.update_full_identity(&mut proof_hasher);
     }
     Ok(EntryState {
+        directory_empty,
         fingerprint: *hasher.finalize().as_bytes(),
         proof_fingerprint: *proof_hasher.finalize().as_bytes(),
     })
@@ -279,7 +283,7 @@ pub(crate) fn file_proof_hasher() -> blake3::Hasher {
 /// between changes the content, so a later recapture does not match and Undo
 /// refuses.
 pub(crate) fn streamed_file_proof(
-    mut hasher: blake3::Hasher,
+    hasher: blake3::Hasher,
     file: fs::File,
     published: &Path,
 ) -> Option<MutationProof> {
@@ -303,11 +307,42 @@ pub(crate) fn streamed_file_proof(
         let _ = (file, published);
         written
     };
+    Some(proof_with_fingerprint(hasher, fingerprint))
+}
+
+fn proof_with_fingerprint(
+    mut hasher: blake3::Hasher,
+    fingerprint: MetadataFingerprint,
+) -> MutationProof {
     fingerprint.update_full_identity(&mut hasher);
     let finalized = hasher.finalize();
     let mut token = [0_u8; MutationProof::TOKEN_LEN];
     token.copy_from_slice(&finalized.as_bytes()[..MutationProof::TOKEN_LEN]);
-    Some(MutationProof::new(PROOF_SCHEME, token))
+    MutationProof::new(PROOF_SCHEME, token)
+}
+
+pub(crate) struct ReadProof {
+    before: MetadataFingerprint,
+    hash: blake3::Hasher,
+}
+
+impl ReadProof {
+    pub(crate) fn start(file: &fs::File) -> Option<Self> {
+        Some(Self {
+            before: open_fingerprint(file).ok()??,
+            hash: file_proof_hasher(),
+        })
+    }
+
+    pub(crate) fn update(&mut self, bytes: &[u8]) {
+        self.hash.update(bytes);
+    }
+
+    pub(crate) fn finish(self, file: &fs::File, bytes: u64) -> Option<MutationProof> {
+        let after = open_fingerprint(file).ok()??;
+        (self.before == after && after.length == bytes)
+            .then(|| proof_with_fingerprint(self.hash, after))
+    }
 }
 
 pub(crate) fn capture_marker_fingerprint(real: &Path, path: &VPath) -> Result<[u8; 32]> {

@@ -450,7 +450,7 @@ fn archive_failures_are_unsupported_and_legacy_details_take_precedence() {
     let mut legacy = String::new();
     for line in std::fs::read_to_string(&journal).unwrap().lines() {
         let record: serde_json::Value = serde_json::from_str(line).unwrap();
-        if record.get("FailedItems").is_none() && record["Version"] != 11 {
+        if record.get("FailedItems").is_none() && record["Version"] != 12 {
             legacy.push_str(line);
             legacy.push('\n');
         }

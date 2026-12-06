@@ -204,6 +204,7 @@ impl VfsProvider for TarArchiveProvider {
             rename: true,
             watch: false,
             atomic_publish: true,
+            staged_readback: false,
             fast_copy: false,
             strong_mutation_proof: false,
             undo_backup: false,
@@ -222,6 +223,7 @@ impl VfsProvider for TarArchiveProvider {
     fn metadata(&self, path: &VPath) -> Result<Metadata> {
         if path.segments().is_empty() {
             return Ok(Metadata {
+                attributes: Default::default(),
                 object_identity: None,
                 file_type: FileType::Dir,
                 is_hidden: false,
@@ -364,8 +366,13 @@ impl VfsProvider for TarArchiveProvider {
                 path: path.display(),
             });
         }
+        if mode == DeleteMode::EmptyDirectory && (!is_dir || is_file) {
+            return Err(VfsError::NotADirectory {
+                path: path.display(),
+            });
+        }
         if is_dir && !is_file {
-            if mode == DeleteMode::Single && dir_has_children(&members, &key) {
+            if mode != DeleteMode::Recursive && dir_has_children(&members, &key) {
                 return Err(VfsError::DirectoryNotEmpty {
                     path: path.display(),
                 });
@@ -722,6 +729,7 @@ fn list_entries(members: &[TarMember], path: &VPath) -> Result<Vec<DirEntry>> {
             name: VfsName::from(name.as_str()),
             metadata: match kind {
                 ChildKind::Dir => Metadata {
+                    attributes: Default::default(),
                     object_identity: None,
                     file_type: FileType::Dir,
                     is_hidden: name.starts_with('.'),
@@ -729,6 +737,7 @@ fn list_entries(members: &[TarMember], path: &VPath) -> Result<Vec<DirEntry>> {
                     mtime: None,
                 },
                 ChildKind::File { size } => Metadata {
+                    attributes: Default::default(),
                     object_identity: None,
                     file_type: FileType::File,
                     is_hidden: name.starts_with('.'),
@@ -757,6 +766,7 @@ fn child_from_rest(rest: &str, entry_is_dir: bool, size: u64) -> Option<(&str, C
 fn lookup_metadata(members: &[TarMember], path: &VPath, key: &str) -> Result<Metadata> {
     if dir_exists(members, key) {
         return Ok(Metadata {
+            attributes: Default::default(),
             object_identity: None,
             file_type: FileType::Dir,
             is_hidden: path
@@ -769,6 +779,7 @@ fn lookup_metadata(members: &[TarMember], path: &VPath, key: &str) -> Result<Met
     }
     if let Some(member) = members.iter().find(|m| m.key == key && !m.is_dir) {
         return Ok(Metadata {
+            attributes: Default::default(),
             object_identity: None,
             file_type: FileType::File,
             is_hidden: path

@@ -27,6 +27,7 @@ thiserror = { workspace = true }
 
 [dev-dependencies]
 helm-testkit = { path = "../../crates/helm-testkit" }
+insta = { workspace = true }
 tempfile = "3"
 
 [lints]

@@ -322,6 +322,7 @@ fn intersect_capabilities(
         rename: a.rename && b.rename,
         watch: a.watch && b.watch,
         atomic_publish: a.atomic_publish && b.atomic_publish,
+        staged_readback: a.staged_readback && b.staged_readback,
         fast_copy: a.fast_copy && b.fast_copy,
         strong_mutation_proof: a.strong_mutation_proof && b.strong_mutation_proof,
         undo_backup: a.undo_backup && b.undo_backup,
@@ -930,6 +931,16 @@ impl VfsProvider for MountedProvider {
         source.relocate_checked_directory(&from, &to, identity, parent, guard_tag)
     }
 
+    fn shares_relocation_provider(&self, from: &VPath, to: &VPath) -> bool {
+        let Ok((source, from)) = self.route(from) else {
+            return false;
+        };
+        let Ok((destination, to)) = self.route(to) else {
+            return false;
+        };
+        Arc::ptr_eq(&source, &destination) && source.shares_relocation_provider(&from, &to)
+    }
+
     fn supports_guarded_relocation(&self, from: &VPath, to: &VPath) -> bool {
         let Ok((from_provider, from_relative)) = self.route(from) else {
             return false;
@@ -1098,6 +1109,7 @@ mod tests {
             rename: true,
             watch: true,
             atomic_publish: true,
+            staged_readback: false,
             fast_copy: false,
             strong_mutation_proof: false,
             undo_backup: false,
@@ -1122,6 +1134,7 @@ mod tests {
             rename: true,
             watch: false,
             atomic_publish: false,
+            staged_readback: false,
             fast_copy: false,
             strong_mutation_proof: false,
             undo_backup: false,

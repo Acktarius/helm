@@ -341,7 +341,42 @@ binary. It simulates a process that gave up partway, **not** an I/O error from t
 | `helm-cli queue resolve-named <JOB> --name NAME [--generation N] --queue DIR` | Answer one collision with the exact supplied basename; no `--all` |
 | `helm-cli queue resolve-failure <JOB> --decision retry\|skip\|skip-all\|abort [--generation N] --queue DIR` | Answer the current parked failure; `skip-all` affects this job only |
 | `helm-cli queue recover [--resume] --queue DIR` | Report what a killed run left; `--resume` restarts it |
+| `helm-cli jobs speed-limit <JOB> <RATE\|off> --queue DIR [--json]` | Change the limit saved on an unfinished transfer before resuming the named queue |
+| `helm-cli jobs errors <JOB> --queue DIR [--json]` | Read a page of recorded failures, including verification failure kinds |
 | `helm-cli undo --queue DIR` | Query the queue-global undo slot, submit one reverse job when ready, wait, and report its domain result |
+
+For `copy` and `move`, pass `--filter '*.txt | *.bak node_modules/'` to select
+text files, skip backups and prune `node_modules`. Quote patterns with spaces
+inside the filter. Alternatively, pass semicolon-separated basename patterns to
+`--include`, `--exclude-files` and `--exclude-folders`. Add `--match-case` to
+make the typed lists case-sensitive. Moves leave excluded entries at the source.
+
+Both commands use the saved `transfer.verify` unless you pass `--verify` or
+`--no-verify`. Verification compares the bytes Helm read with the bytes it
+reads back before publishing. The disk may serve that read from memory.
+A move done by renaming has no copied bytes to verify. Use `--settings-store PATH`
+to select a settings file.
+
+`--speed-limit 20M` caps one job. Rates are bytes per second and the suffixes
+`K`, `M` and `G` use powers of 1024. The range is 64 KiB/s to 100 GiB/s.
+`off` clears the per-job limit. A saved `transfer.speed_limit` caps all
+transfers in the session, and the lower of the two limits applies.
+
+```sh
+helm-cli copy ./project ./dest --filter '*.txt | node_modules/' --verify --json
+helm-cli move ./inbox ./archive --include '*.log;*.txt' --speed-limit 20M --json
+helm-cli jobs speed-limit 1 off --queue ./queue --json
+helm-cli settings set transfer.speed_limit 20M --dry-run --json
+```
+
+With `--wait --json`, the transfer summary includes the filter and counts, the
+number of files that passed or failed verification, and the job, global and
+effective limits in bytes per second. A JSON limit of `null` means off.
+Use `jobs speed-limit --queue DIR` once the previous queue process has exited.
+Set `HELM_SETTINGS_FILE` to use an alternate settings file for both
+`jobs speed-limit` and queue commands that start or continue work. To change
+a live workspace's limits, send `SetJobSpeedLimit` or `UpdateSettings` to that
+workspace through its `command-nowait` input.
 
 `queue history` accepts `problems`, `completed`, and `cancelled` for `--status`.
 Repeat `--type` to match any of `copy`, `move`, `delete-and-trash`, `rename`,
@@ -888,9 +923,37 @@ covered by Playwright against the real webview.
 
 ### Managed folders
 
-Helm starts with no managed locations. Add an existing absolute folder path, then
-create a scratch folder and inspect the report. Replace `C:\Dev\run` with your
-own folder on this machine.
+Helm starts with no managed locations. In the desktop app or `helm-tui`, press
+`Ctrl+P`, run **Open Settings**, and go to **Managed Folders**. Choose **Add a
+managed location**, enter the full path of an existing folder, and choose what it
+holds. **Keep for** applies to matching folder notes in that location. Review
+the folders and keep dates in **Preview**, then save. Setup watches the location
+and leaves its contents in place.
+
+Search Settings for `keep` to find the location’s retention. Preview any change
+to that keep time before saving it. Settings displays the file supplying the
+value and offers **Reset to default** for a location’s override. Use **Stop
+managing** to remove a location from the report while leaving its folders and
+files in place. The **Managed Folder Tools** palette command opens the tool
+switches directly.
+
+Run **Managed Folders** from `Ctrl+P` to view Reclaimable, Active, Blocked,
+Worktrees, and Caches. Select a folder and press `Enter` to open it in the active
+pane. Use **Keep folder** to pin it and **Release folder** to remove your pin.
+In `helm-tui`, use the left and right arrows to change groups and `k` to keep or
+release the selected folder.
+
+Before setting folders aside, navigate out of a folder you opened so the file
+pane no longer holds it open. Choose **Review Plan**, check the totals and
+reasons, then choose **Confirm Set Aside**. Use **Quarantine** to restore an
+earlier folder. Open **Operations** to see the completed job, and use **Undo**
+or `Ctrl+Z` to reverse the latest undoable operation. In `helm-tui`, press `p`
+to review, `y` to confirm, and `r` to reach the list of set-aside folders. Press
+`Enter` on a receipt to restore it. Press `o` for Jobs history and `u` for the
+latest available Undo.
+
+From the CLI, add an existing absolute folder path, create a scratch folder, and
+inspect the report. Replace `C:\Dev\run` with your own folder on this machine.
 
 ```powershell
 helm-cli managed config add-root scratch --path 'C:\Dev\run' --mode allocate --dry-run --json
@@ -3540,6 +3603,19 @@ only if that is the displayed interpretation. `TransferConfirmation.job` is
 `null` on a typed refusal. `query-api {"ReleaseTransfer":{"capture":1}}` abandons
 the request with no job. The capture/validation/confirmation fields and path
 grammar are documented in [core-guide.md](core-guide.md#captured-copy-and-move-requests).
+
+**Transfer wire compatibility (API v2).** `Copy`, `Move`, `CopyTo`, `MoveTo`,
+`ConfirmTransfer` and `ImportFiles` accept optional transfer options. Omission
+preserves legacy request decoding. The saved verification setting supplies
+the default when no choice is sent. Settings, job summaries and transfer
+details also gained optional fields. Strict out-of-tree clients must update
+their decoders to handle the new command, query, result, refusal and file
+verification variants. The interim `TransferOptionsUnavailable` kind was
+removed before release. Transfer destination previews add optional `verify`
+and `destination_remote` fields. The first reports staged read-back
+availability with a typed reason when unavailable. The second identifies
+destinations where verification reads the staged copy back over the
+connection. Decoders can still read older previews that omit both fields.
 
 ```bash
 mkdir -p /tmp/helm-fileops-demo/inbox /tmp/helm-fileops-demo/outbox

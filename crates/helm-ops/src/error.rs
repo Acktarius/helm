@@ -53,6 +53,28 @@ pub enum OpsError {
     #[error("invalid request: {message}")]
     InvalidRequest { message: String },
 
+    #[error("invalid request: {field}[{index}]: {reason}")]
+    InvalidTransferPattern {
+        field: &'static str,
+        index: usize,
+        reason: &'static str,
+    },
+
+    #[error("invalid request: speed_limit {limit} must be between 64 KiB/s and 100 GiB/s")]
+    InvalidTransferSpeedLimit { limit: u64 },
+
+    #[error("cannot change the speed limit of finished job {job}")]
+    TerminalTransferSpeedLimit { job: helm_api::JobId },
+
+    #[error("no such job: {job}")]
+    SpeedLimitJobNotFound { job: helm_api::JobId },
+
+    #[error("{job} is not a copy or move")]
+    NotTransferJob { job: helm_api::JobId },
+
+    #[error("verify_unavailable: {} does not support staged read-back", destination.display())]
+    VerifyUnavailable { destination: helm_vfs::VPath },
+
     /// The queue's own durable record could not be read or written.
     ///
     /// Separate from [`Self::Vfs`] because it is not about the user's files at

@@ -3,6 +3,7 @@ use super::*;
 #[test]
 fn command_refused_parser_retains_typed_payload_and_normal_settling() {
     let command = Command::ConfirmTransfer {
+        options: Default::default(),
         capture: 42,
         destination: "@archive".into(),
         interpretation: helm_api::TransferInterpretation::Directory,

@@ -76,6 +76,9 @@ mod parked_work_tests;
 #[cfg(test)]
 #[path = "queued_recovery_fixture.rs"]
 mod queued_recovery_fixture;
+#[cfg(test)]
+#[path = "transfer_options_tests.rs"]
+mod transfer_options_tests;
 #[path = "transfer_request.rs"]
 mod transfer_request;
 #[cfg(test)]
@@ -141,9 +144,16 @@ mod suggestions_tui_tests;
 #[path = "favorite_identity_tui_tests.rs"]
 mod favorite_identity_tui_tests;
 use quick_menu::QuickMenu;
+#[path = "app_managed.rs"]
+mod app_managed;
 #[cfg(test)]
 #[path = "help_screen_tests.rs"]
 mod help_screen_tests;
+#[path = "managed_folders.rs"]
+pub(crate) mod managed_folders;
+#[cfg(test)]
+#[path = "managed_folders_tests.rs"]
+mod managed_folders_tests;
 #[path = "multi_rename.rs"]
 mod multi_rename;
 #[cfg(test)]
@@ -397,7 +407,7 @@ pub enum FeedOutcome {
 }
 
 /// Per-pane scroll + last window request (for overscan reuse later).
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Default)]
 struct PaneScroll {
     top: u64,
     /// Last observed listing total for this side. Lets the page keys clamp
@@ -408,6 +418,16 @@ struct PaneScroll {
     /// build_pane derive cursor TRAVEL direction (reveal margins follow it)
     /// without threading command ids through the render path.
     cursor: Option<u64>,
+    cached: std::cell::RefCell<Option<CachedPaneWindow>>,
+}
+
+#[derive(Debug)]
+struct CachedPaneWindow {
+    tab: TabSnapshot,
+    scroll_top: u64,
+    body_height: u16,
+    request: WindowRequest,
+    window: WindowResult,
 }
 
 #[derive(Debug, Clone)]
@@ -606,6 +626,7 @@ pub struct App {
     conflict_dialog: Option<ConflictDialog>,
     left_scroll: PaneScroll,
     right_scroll: PaneScroll,
+    live_frame_now: Option<i64>,
     /// Travel hint for the next reveal: cursor commands declare how the
     /// cursor moved (directional steps get context-row margins; page keys
     /// and absolute jumps keep bare visibility so a kept screen line is
@@ -640,6 +661,8 @@ pub struct App {
     palette: Option<PaletteState>,
     palette_needs_initial_refresh: bool,
     settings: Option<SettingsScreen>,
+    file_colors_settings: Option<file_color_settings::Screen>,
+    managed_folders: Option<managed_folders::ManagedFolders>,
     git_view: Option<git_changes::GitView>,
     svn_view: Option<svn_changes::SvnView>,
     git_setting: Option<bool>,
@@ -690,6 +713,8 @@ pub struct App {
     /// Rendered issue version, committed only after the backend flush succeeds.
     rendered_issues: Option<(JobId, u64)>,
     transfer_path_scroll: u16,
+    job_limit_draft: Option<(JobId, String)>,
+    job_limit_error: Option<(JobId, String)>,
     displayed_activity: Vec<JobId>,
     job_cache: std::collections::HashMap<JobId, JobInfo>,
     job_generations: std::collections::HashMap<JobId, u64>,
@@ -779,6 +804,16 @@ impl PaneRender {
 
 impl App {
     pub fn new(shell: ShellState) -> Self {
+        let file_colors_notice =
+            shell.with_workspace(|ws, _, _| match ws.file_color_rules().status() {
+                helm_core::file_colors::FileColorLoadStatus::LoadFailed { path, .. } => {
+                    Some(format!(
+                "File colours could not load {}. Open File colours in Settings for details.",
+                path.display(),
+            ))
+                }
+                _ => None,
+            });
         let app = Self {
             filename_search_mode: std::cell::Cell::new(helm_api::QuickSearchMode::Typing),
             dynamic_work: None,
@@ -806,6 +841,7 @@ impl App {
             conflict_dialog: None,
             left_scroll: PaneScroll::default(),
             right_scroll: PaneScroll::default(),
+            live_frame_now: None,
             active_side: std::cell::Cell::new(PaneSide::Left),
             pending_travel: std::cell::Cell::new(None),
             page_rows: std::cell::Cell::new(1),
@@ -825,6 +861,8 @@ impl App {
             palette: None,
             palette_needs_initial_refresh: false,
             settings: None,
+            file_colors_settings: None,
+            managed_folders: None,
             git_view: None,
             svn_view: None,
             git_setting: None,
@@ -852,7 +890,7 @@ impl App {
             pane_details: None,
             pane_cursor_names: [None, None],
             should_quit: false,
-            last_error: None,
+            last_error: file_colors_notice,
             name_prompt_open_in_editor: false,
             last_editor_notice_seq: 0,
             queue_jobs: Vec::new(),
@@ -870,6 +908,8 @@ impl App {
             transfer_observation: None,
             rendered_issues: None,
             transfer_path_scroll: 0,
+            job_limit_draft: None,
+            job_limit_error: None,
             displayed_activity: Vec::new(),
             job_cache: std::collections::HashMap::new(),
             job_generations: std::collections::HashMap::new(),
@@ -905,11 +945,16 @@ impl App {
 
     /// Apply terminal geometry immediately, before the next event refresh.
     pub fn handle_focus_gained(&self) {
+        self.invalidate_pane_windows();
         let _ = self.shell.dispatch_command(helm_api::Command::AppFocused);
     }
 
     pub fn handle_resize(&mut self, width: u16, height: u16) {
+        self.invalidate_pane_windows();
         self.palette_size.set((width, height));
+        if let Some(view) = &mut self.managed_folders {
+            view.invalidate_review();
+        }
         self.favorites_height.set(height);
         if matches!(self.mode, UiMode::FolderQuickMenu) && (width < 24 || height < 8) {
             self.close_quick_menu();
@@ -999,8 +1044,14 @@ impl App {
                 }
                 ApiEvent::ListingInvalidated { .. }
                 | ApiEvent::ListingUpdated { .. }
-                | ApiEvent::GitMarkersChanged { .. } => {
+                | ApiEvent::FileColorsChanged { .. } => {
                     saw_listing = true;
+                }
+                ApiEvent::GitMarkersChanged { tab, .. } => {
+                    saw_listing = true;
+                    if let Some(editor) = &mut self.file_colors_settings {
+                        editor.refresh_git_markers(&self.shell, tab);
+                    }
                 }
                 ApiEvent::LocationsChanged { .. } => {
                     // Invalidation only; visible routes read their shared
@@ -1060,6 +1111,9 @@ impl App {
         }
         if comparison_changed {
             self.refresh_comparison();
+        }
+        if saw_listing || saw_job {
+            self.invalidate_pane_windows();
         }
         if project_changed {
             if let Err(error) = self.refresh_favorites_search() {
@@ -1305,6 +1359,7 @@ impl App {
             | UiMode::FavoriteManager
             | UiMode::PaneDetails
             | UiMode::Settings
+            | UiMode::ManagedFolders
             | UiMode::Help => return FeedOutcome::Ignored,
             UiMode::Normal => {}
         }
@@ -1505,6 +1560,9 @@ impl App {
                     message: format_actionable_api_error(&err),
                 }),
             };
+        }
+        if matches!(id.as_str(), "managed.view" | "managed.tools") {
+            return self.open_managed_command(id, args, binding_chord);
         }
         if id == "palette.open" {
             return match self.open_palette() {
@@ -2671,6 +2729,10 @@ impl App {
         let probe = self.read_find_index_probe();
         let mut screen = SettingsScreen::from_loaded(loaded, path, keymap_note);
         screen.set_index_availability(probe.as_ref().map(index_availability_label));
+        screen.install_managed(
+            self.query_managed_settings()
+                .map_err(|error| format_actionable_api_error(&error)),
+        );
         self.settings = Some(screen);
         if let Some(screen) = self.settings.as_mut() {
             screen.suggestions_diagnostic(self.shell.suggestions_error().map(ToString::to_string));
@@ -2768,6 +2830,12 @@ impl App {
 
     fn handle_settings_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
         use crossterm::event::{KeyCode, KeyModifiers};
+        if let Some(editor) = self.file_colors_settings.as_mut() {
+            if editor.handle_key(event, &self.shell) {
+                self.file_colors_settings = None;
+            }
+            return FeedOutcome::Ignored;
+        }
         if event.code == KeyCode::Char('g') && event.modifiers == KeyModifiers::CONTROL {
             self.toggle_git_setting();
             return FeedOutcome::Ignored;
@@ -2801,6 +2869,13 @@ impl App {
             }
             crate::settings::SettingsAction::Save => self.commit_settings(),
             crate::settings::SettingsAction::Retry => self.retry_settings(),
+            crate::settings::SettingsAction::OpenFileColors => {
+                if let Err(error) = self.open_file_colors_settings() {
+                    if let Some(screen) = self.settings.as_mut() {
+                        screen.fail_io(format_actionable_api_error(&error));
+                    }
+                }
+            }
             crate::settings::SettingsAction::AskClearSuggestions => {
                 match self.query_suggestions_status() {
                     Ok(window) => {
@@ -2817,6 +2892,9 @@ impl App {
             }
             crate::settings::SettingsAction::ClearSuggestions => {
                 self.clear_suggestions_from_settings()
+            }
+            crate::settings::SettingsAction::Managed(action) => {
+                self.apply_managed_settings_action(action)
             }
         }
     }
@@ -3273,6 +3351,7 @@ impl App {
     pub fn handle_key(&mut self, event: crossterm::event::KeyEvent) -> FeedOutcome {
         use crossterm::event::{KeyCode, KeyModifiers};
 
+        self.invalidate_pane_windows();
         self.command_dock.attached_status = None;
         if self.git_view.is_some() {
             return self.handle_git_key(event);
@@ -3314,6 +3393,9 @@ impl App {
         }
         if matches!(self.mode, UiMode::Settings) {
             return self.handle_settings_key(event);
+        }
+        if matches!(self.mode, UiMode::ManagedFolders) {
+            return self.handle_managed_key(event);
         }
         if matches!(self.mode, UiMode::Help) {
             return self.handle_help_key(event);
@@ -3468,7 +3550,7 @@ impl App {
             UiMode::FolderQuickMenu => return FeedOutcome::Ignored,
             UiMode::FavoriteManager => return FeedOutcome::Ignored,
             UiMode::PaneDetails => return FeedOutcome::Ignored,
-            UiMode::Settings => return FeedOutcome::Ignored,
+            UiMode::Settings | UiMode::ManagedFolders => return FeedOutcome::Ignored,
             UiMode::Help => return FeedOutcome::Ignored,
             UiMode::Normal => {}
         }
@@ -6833,12 +6915,91 @@ impl App {
             return FeedOutcome::Ignored;
         }
 
+        if matches!(
+            self.mode,
+            UiMode::Jobs {
+                view: JobPanelView::Details { .. },
+                ..
+            }
+        ) {
+            if let Some((id, draft)) = &mut self.job_limit_draft {
+                let id = *id;
+                match event.code {
+                    KeyCode::Esc => {
+                        self.job_limit_draft = None;
+                        self.job_limit_error = None;
+                    }
+                    KeyCode::Enter => {
+                        let outcome = crate::transfer::parse_limit(draft).and_then(|limit| {
+                            self.shell
+                                .dispatch_command(Command::SetJobSpeedLimit { job: id, limit })
+                                .map_err(|error| format_typed_api_error(&error))
+                        });
+                        match outcome {
+                            Ok(_) => {
+                                self.job_limit_draft = None;
+                                self.job_limit_error = None;
+                            }
+                            Err(error) => self.job_limit_error = Some((id, error)),
+                        }
+                    }
+                    _ => {
+                        if crate::transfer::edit_option_text(draft, event) {
+                            self.job_limit_error = None;
+                        }
+                    }
+                }
+                return FeedOutcome::Ignored;
+            }
+            if event.code == KeyCode::Char('s') {
+                if let Some(job) = self.inspected_job.as_ref() {
+                    let id = job.id;
+                    if self
+                        .job_cache
+                        .get(&id)
+                        .is_some_and(crate::transfer::can_set_limit)
+                    {
+                        self.job_limit_draft = Some((id, String::new()));
+                        self.job_limit_error = None;
+                    }
+                }
+                return FeedOutcome::Ignored;
+            }
+        }
+
+        if event.code == KeyCode::Char('u')
+            && event.modifiers.is_empty()
+            && matches!(
+                self.mode,
+                UiMode::Jobs {
+                    view: JobPanelView::List,
+                    ..
+                }
+            )
+        {
+            return match self.query_undo() {
+                Ok(info) if info.state == helm_api::UndoState::Ready => {
+                    self.route_resolved_command("file.undo".into(), serde_json::Value::Null)
+                }
+                Ok(info) => self.record_outcome(FeedOutcome::Failed {
+                    message: info
+                        .disabled_reason
+                        .unwrap_or_else(|| "Undo unavailable".into()),
+                }),
+                Err(error) => self.record_outcome(FeedOutcome::Failed {
+                    message: format_undo_error(&error),
+                }),
+            };
+        }
+
         if event.code == KeyCode::Char('d') {
             let Some(job) = self.jobs_control_observation().cloned() else {
                 return FeedOutcome::Ignored;
             };
             self.inspected_job = Some(job.clone());
             self.transfer_observation = None;
+            self.job_limit_draft = None;
+            self.job_limit_error = None;
             self.transfer_path_scroll = 0;
             self.job_actions_body = Some(SafetyDialog::new(
                 serde_json::Value::Null,
@@ -7683,6 +7844,32 @@ impl App {
 
     /// Draw the responsive shell into `frame`.
     /// The shipping draw adapter commits issue visibility only after output succeeds.
+    fn invalidate_pane_windows(&self) {
+        self.left_scroll.cached.borrow_mut().take();
+        self.right_scroll.cached.borrow_mut().take();
+    }
+
+    pub fn render_live<B: ratatui::backend::Backend>(
+        &mut self,
+        terminal: &mut ratatui::Terminal<B>,
+    ) -> std::io::Result<()> {
+        use helm_core::WallClock;
+        self.render_live_at(terminal, helm_core::SystemWallClock.now_unix_seconds())
+    }
+
+    fn render_live_at<B: ratatui::backend::Backend>(
+        &mut self,
+        terminal: &mut ratatui::Terminal<B>,
+        now: i64,
+    ) -> std::io::Result<()> {
+        // The input loop already services ongoing work. Idle draws can reuse
+        // a settled browse window until its single core-reported deadline.
+        self.live_frame_now = Some(now);
+        let result = self.render(terminal);
+        self.live_frame_now = None;
+        result
+    }
+
     pub fn render<B: ratatui::backend::Backend>(
         &mut self,
         terminal: &mut ratatui::Terminal<B>,
@@ -7841,7 +8028,10 @@ impl App {
             return;
         }
         if matches!(self.mode, UiMode::Settings) {
-            if let Some(screen) = &self.settings {
+            self.poll_managed_settings();
+            if let Some(screen) = &self.file_colors_settings {
+                screen.draw(frame, area, &theme, self.dim_git_ignored());
+            } else if let Some(screen) = &self.settings {
                 crate::settings::draw_settings(
                     frame,
                     area,
@@ -7850,6 +8040,10 @@ impl App {
                     [self.git_setting_shortcut(), self.svn_setting_shortcut()],
                 );
             }
+            return;
+        }
+        if matches!(self.mode, UiMode::ManagedFolders) {
+            self.draw_managed_folders(frame, area, &theme);
             return;
         }
         if matches!(self.mode, UiMode::MultiRename) {
@@ -10331,6 +10525,17 @@ impl App {
         #[cfg(test)]
         self.bump_query_count(|counts| counts.workspace += 1);
         let rendered = self.shell.with_workspace(|ws, reg, km| {
+            for (index, (side, scroll)) in [
+                (PaneSide::Left, &self.left_scroll),
+                (PaneSide::Right, &self.right_scroll),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if !replaced[index] && layout.pane_area(side).is_some() {
+                    self.poll_cached_pane_recovery(ws, side, scroll);
+                }
+            }
             let snapshot = match handle_query(Some(ws), reg, km, Query::Workspace)? {
                 QueryResult::Workspace(s) => s,
                 other => {
@@ -10411,6 +10616,9 @@ impl App {
             PaneSide::Right => &self.right_scroll,
         };
         self.shell.with_workspace(|ws, reg, km| {
+            if body_height > 0 {
+                self.poll_cached_pane_recovery(ws, side, pane_scroll);
+            }
             let snapshot = query_workspace(ws, reg, km)?;
             let pane = pane_snapshot(&snapshot, side);
             let tab = find_tab(&pane.tabs, pane.active_tab).ok_or_else(|| {
@@ -10429,6 +10637,36 @@ impl App {
             render.tabs = pane.tabs.clone();
             Ok(render)
         })
+    }
+
+    fn poll_cached_pane_recovery(
+        &self,
+        ws: &mut helm_core::Workspace,
+        side: PaneSide,
+        scroll: &PaneScroll,
+    ) {
+        let Some(now) = self.live_frame_now else {
+            return;
+        };
+        let cached = scroll.cached.borrow();
+        let Some(cached) = cached.as_ref() else {
+            return;
+        };
+        if matches!(
+            cached.tab.route,
+            helm_api::PaneRoute::File {
+                remote: Some(_),
+                ..
+            }
+        ) && ws.column(side).active().id() == cached.tab.tab
+            && cached
+                .window
+                .file_colors_recheck_at
+                .is_none_or(|deadline| now < deadline)
+            && !ws.tab_has_pending_rescan(cached.tab.tab)
+        {
+            ws.poll_live_remote_recovery(cached.tab.tab);
+        }
     }
 
     fn fetch_filter_target(
@@ -10479,6 +10717,7 @@ impl App {
             self.page_rows.set(visible_rows);
         }
         if !matches!(tab.route, helm_api::PaneRoute::File { .. }) {
+            scroll.cached.borrow_mut().take();
             if body_height > 0 {
                 self.fetch_network_pane(ws, reg, km, tab, body_height)?;
             }
@@ -10514,6 +10753,7 @@ impl App {
 
         // Hidden panes retain identity without issuing content queries.
         if body_height == 0 {
+            scroll.cached.borrow_mut().take();
             return Ok(PaneRender {
                 tab: tab_id,
                 path: display_path(tab.path.as_ref().ok_or_else(not_file_route)?),
@@ -10530,6 +10770,29 @@ impl App {
             });
         }
 
+        let live_now = self
+            .live_frame_now
+            .filter(|_| !ws.tab_has_pending_rescan(tab_id));
+        if live_now.is_none() {
+            scroll.cached.borrow_mut().take();
+        }
+        let cached_window = live_now.and_then(|now| {
+            let mut cached = scroll.cached.borrow_mut();
+            let previous = cached.as_ref()?;
+            if &previous.tab == tab
+                && previous.scroll_top == scroll.top
+                && previous.body_height == body_height
+                && previous
+                    .window
+                    .file_colors_recheck_at
+                    .is_none_or(|deadline| now < deadline)
+            {
+                Some((previous.request, previous.window.clone()))
+            } else {
+                cached.take();
+                None
+            }
+        });
         let mut scroll_top = scroll.top;
         let mut request = window_for(
             Viewport {
@@ -10538,12 +10801,12 @@ impl App {
             },
             view_len_hint(tab.total.ok_or_else(not_file_route)?),
         );
-        #[cfg(test)]
-        self.bump_query_count(|counts| {
-            counts.list_window += 1;
-            counts.list_rows_requested += request.len;
-        });
-        let mut window = query_list_window(ws, reg, km, tab_id, &request)?;
+        let mut window = if let Some((cached_request, cached_window)) = cached_window {
+            request = cached_request;
+            cached_window
+        } else {
+            self.query_pane_window(ws, reg, km, tab_id, &request)?
+        };
 
         if let Some(cursor) = window.cursor_index {
             // Travel comes from the PREVIOUS rendered frame's cursor for
@@ -10589,12 +10852,28 @@ impl App {
                     },
                     length,
                 );
-                #[cfg(test)]
-                self.bump_query_count(|counts| {
-                    counts.list_window += 1;
-                    counts.list_rows_requested += request.len;
-                });
-                window = query_list_window(ws, reg, km, tab_id, &request)?;
+                window = self.query_pane_window(ws, reg, km, tab_id, &request)?;
+            }
+        }
+
+        if let Some(now) = live_now {
+            if window.enumeration_phase == EnumerationPhase::Complete
+                && window.quick_search.is_none()
+            {
+                let mut cached = scroll.cached.borrow_mut();
+                if cached.is_none() || cached.as_ref().is_some_and(|last| last.request != request) {
+                    let mut window = window.clone();
+                    window.file_colors_recheck_at = window
+                        .file_colors_recheck_at
+                        .filter(|deadline| *deadline > now);
+                    *cached = Some(CachedPaneWindow {
+                        tab: tab.clone(),
+                        scroll_top,
+                        body_height,
+                        request,
+                        window,
+                    });
+                }
             }
         }
 
@@ -10630,6 +10909,22 @@ impl App {
             chrome: Some(chrome),
             summary: Some(summary),
         })
+    }
+
+    fn query_pane_window(
+        &self,
+        ws: &mut helm_core::Workspace,
+        reg: &helm_core::Registry<helm_core::Workspace>,
+        km: &helm_core::Keymap,
+        tab: helm_api::TabId,
+        request: &WindowRequest,
+    ) -> Result<WindowResult, ApiError> {
+        #[cfg(test)]
+        self.bump_query_count(|counts| {
+            counts.list_window += 1;
+            counts.list_rows_requested += request.len;
+        });
+        query_list_window(ws, reg, km, tab, request)
     }
 
     fn draw_pane(
@@ -10858,7 +11153,19 @@ impl App {
             };
             frame.render_widget(Paragraph::new(message).style(theme.muted), inner);
         } else {
-            let detail_height = 4_u16.min(inner.height);
+            let history_facts = selected_info
+                .as_ref()
+                .filter(|job| self.queue_view == QueueView::History && job.transfer.is_some())
+                .and_then(|job| {
+                    let observation = self.query_transfer_detail(job.id).ok()?;
+                    (observation.generation == job.generation)
+                        .then(|| crate::transfer::transfer_facts(job, &observation).join("\n"))
+                });
+            let detail_height = if history_facts.is_some() {
+                10_u16.min(inner.height.saturating_sub(3))
+            } else {
+                4_u16.min(inner.height)
+            };
             let list_height = inner.height.saturating_sub(detail_height).min(128);
             self.page_rows.set(u32::from(list_height.max(1)));
             let list_area = Rect::new(inner.x, inner.y, inner.width, list_height);
@@ -10875,10 +11182,15 @@ impl App {
                 .map(|job| {
                     let marker = if Some(job.id) == selected { ">" } else { " " };
                     ListItem::new(format!(
-                        "{marker} #{} {} [{}]",
+                        "{marker} #{} {} [{}]{}",
                         job.id,
                         job.verb,
-                        job_state_marker(job)
+                        job_state_marker(job),
+                        if self.queue_view == QueueView::History {
+                            crate::transfer::history_outcomes(job)
+                        } else {
+                            String::new()
+                        }
                     ))
                     .style(if Some(job.id) == selected {
                         theme.selection
@@ -10895,8 +11207,11 @@ impl App {
                     "Selected job outside this page\n"
                 };
                 frame.render_widget(
-                    Paragraph::new(format!("{off_page}{}", job_detail_text(job)))
-                        .style(job_style(job, theme)),
+                    Paragraph::new(match &history_facts {
+                        Some(facts) => format!("{off_page}{}\n{facts}", job_detail_text(job)),
+                        None => format!("{off_page}{}", job_detail_text(job)),
+                    })
+                    .style(job_style(job, theme)),
                     detail_area,
                 );
             }
@@ -10927,13 +11242,36 @@ impl App {
         }
 
         self.draw_job_nested_surface(frame, jobs_area, selected_info.as_ref(), theme);
+        let actions = if area.width < 60 {
+            "d Details | Tab | Esc"
+        } else {
+            "Tab Views  ↑/↓ Select  d: Details  Enter: Actions  e: Issues  Esc: Browse"
+        };
+        let actions = if matches!(
+            self.mode,
+            UiMode::Jobs {
+                view: JobPanelView::List,
+                ..
+            }
+        ) {
+            match self.query_undo() {
+                Ok(info) if info.state == helm_api::UndoState::Ready => {
+                    if area.width < 100 {
+                        "u Undo  Esc: Browse  Tab Views  d: Details".into()
+                    } else {
+                        format!(
+                            "{actions}  |  u Undo latest {}",
+                            info.operation_label.as_deref().unwrap_or("operation")
+                        )
+                    }
+                }
+                _ => actions.into(),
+            }
+        } else {
+            actions.into()
+        };
         frame.render_widget(
-            Paragraph::new(if area.width < 60 {
-                "d Details | Tab | Esc"
-            } else {
-                "Tab Views  ↑/↓ Select  d: Details  Enter: Actions  e: Issues  Esc: Browse"
-            })
-            .style(theme.muted),
+            Paragraph::new(actions).style(theme.muted),
             layout.quick_filter,
         );
         self.draw_activity(frame, layout.progress, theme);
@@ -11048,6 +11386,23 @@ impl App {
                 return;
             }
         };
+        if let Some((_, draft)) = self.job_limit_draft.as_ref().filter(|(job, _)| *job == id) {
+            let error = self
+                .job_limit_error
+                .as_ref()
+                .filter(|(job, _)| *job == id)
+                .map_or("", |(_, error)| error.as_str());
+            frame.render_widget(
+                Paragraph::new(format!(
+                    "Job speed limit: {}\nGlobal speed limit: {}\nNew limit: {}_\nEnter Apply · Ctrl+U Clear · Esc Cancel\n{error}",
+                    crate::transfer::limit_text(observation.job_speed_limit),
+                    crate::transfer::limit_text(observation.global_speed_limit),
+                    presentation::escape(draft),
+                )).wrap(ratatui::widgets::Wrap { trim: false }).style(theme.primary),
+                body,
+            );
+            return;
+        }
         if let Some(offset) = files_offset {
             let window = match self.query_file_outcomes(id, offset, u32::from(body.height).min(128))
             {
@@ -11121,7 +11476,18 @@ impl App {
                 Paragraph::new("Overview (full paths scroll below)").style(theme.muted),
                 header,
             );
-            let lines = crate::transfer::overview(&current, &observation)
+            let mut overview = crate::transfer::overview(&current, &observation);
+            if crate::transfer::can_set_limit(&current) {
+                overview.insert(
+                    1,
+                    format!(
+                        "Job speed limit: {} · Global speed limit: {}\ns Change job speed limit",
+                        crate::transfer::limit_text(observation.job_speed_limit),
+                        crate::transfer::limit_text(observation.global_speed_limit)
+                    ),
+                );
+            }
+            let lines = overview
                 .into_iter()
                 .flat_map(|line| {
                     line.lines()
@@ -11531,9 +11897,15 @@ impl App {
                 .iter()
                 .map(|error| {
                     Line::from(presentation::escape(&format!(
-                        "{}: {}",
+                        "{}: {}{}",
                         display_path_text(error.path.as_str()),
-                        display_path_text(&error.reason)
+                        display_path_text(&error.reason),
+                        match error.kind {
+                            Some(helm_api::ItemFailureKind::VerifyMismatch) => " (verify_mismatch)",
+                            Some(helm_api::ItemFailureKind::VerifyUnreadable) =>
+                                " (verify_unreadable)",
+                            None => "",
+                        }
                     )))
                 })
                 .collect()
@@ -11720,6 +12092,7 @@ impl App {
             UiMode::FavoriteManager => ("Favorites manager".to_string(), theme.muted),
             UiMode::PaneDetails => ("Esc Close".into(), theme.muted),
             UiMode::Settings => ("Settings".into(), theme.muted),
+            UiMode::ManagedFolders => ("Managed Folders".into(), theme.muted),
             UiMode::Help => ("Help".into(), theme.muted),
         };
         let text = if text.is_empty() && matches!(self.mode, UiMode::Normal) {
@@ -13035,7 +13408,7 @@ fn display_path(path: &helm_api::VPathRepr) -> String {
 /// combination (optionally plus Shift) is text too — except for ASCII letters and
 /// digits, which AltGr does not produce, so Ctrl+Alt+letter stays a shortcut. Not
 /// gated on `cfg(windows)`: other terminals do not send CONTROL|ALT for punctuation.
-fn is_text_input(modifiers: crossterm::event::KeyModifiers, character: char) -> bool {
+pub(crate) fn is_text_input(modifiers: crossterm::event::KeyModifiers, character: char) -> bool {
     use crossterm::event::KeyModifiers;
 
     const ALT_GR: KeyModifiers = KeyModifiers::CONTROL.union(KeyModifiers::ALT);
@@ -13289,7 +13662,11 @@ fn pane_rows_at_width(pane: &PaneRender, theme: &TuiTheme, width: u16) -> Vec<Li
 }
 
 fn visible_pane_git(pane: &PaneRender) -> Option<&helm_api::GitWindow> {
-    pane.window.as_ref()?.git.as_deref().filter(|git| {
+    visible_window_git(pane.window.as_ref()?)
+}
+
+fn visible_window_git(window: &WindowResult) -> Option<&helm_api::GitWindow> {
+    window.git.as_deref().filter(|git| {
         !matches!(
             git.state,
             helm_api::GitScanState::Pending | helm_api::GitScanState::Unavailable
@@ -13477,6 +13854,28 @@ struct RowDetails<'a> {
     dim_ignored: bool,
 }
 
+fn file_row_styles(
+    row: &Row,
+    marker: Option<helm_api::GitMarker>,
+    dim_ignored: bool,
+    theme: &TuiTheme,
+) -> (Style, Option<ratatui::style::Color>) {
+    if row.is_parent {
+        return (theme.directory, None);
+    }
+    if row.selected {
+        return (theme.selection, None);
+    }
+    if dim_ignored && marker == Some(helm_api::GitMarker::Ignored) {
+        return (theme.muted, None);
+    }
+    let slot = row
+        .file_color
+        .as_ref()
+        .and_then(|color| theme.file_color(color.slot));
+    (row_style(row, theme), slot)
+}
+
 fn format_row_with_details(
     row: &Row,
     details: RowDetails<'_>,
@@ -13504,14 +13903,7 @@ fn format_row_with_details(
         },
     );
     let cut = Span::styled(if row.pending_cut { "~" } else { " " }, theme.warning);
-    let name_style = if details.dim_ignored
-        && details.marker == Some(helm_api::GitMarker::Ignored)
-        && !row.selected
-    {
-        theme.muted
-    } else {
-        row_style(row, theme)
-    };
+    let (kind_style, slot) = file_row_styles(row, details.marker, details.dim_ignored, theme);
     if row.is_parent {
         // The parent entry is navigation, identified by the wire flag: an
         // up-arrow and `..`, no mark, and empty Ext/Size/Modified cells.
@@ -13560,17 +13952,18 @@ fn format_row_with_details(
     } else {
         presentation::clip(&row.name, budget, &suffix)
     };
-    let displayed_name = format!("{link_tag}{clipped}");
-    let name = Span::styled(
-        presentation::padded(&displayed_name, columns.name, false),
-        name_style,
-    );
+    let name_style = slot.map_or(kind_style, |color| kind_style.fg(color));
+    let name = Span::styled(presentation::padded(&clipped, budget, false), name_style);
     let metadata_style = if row.selected {
         theme.selection
     } else {
         theme.muted
     };
-    let mut spans = vec![cursor, mark, cut, name];
+    let mut spans = vec![cursor, mark, cut];
+    if !link_tag.is_empty() {
+        spans.push(Span::styled(link_tag, kind_style));
+    }
+    spans.push(name);
     if columns.git_width > 0 {
         let text = details
             .marker
@@ -13583,7 +13976,11 @@ fn format_row_with_details(
     if columns.extended {
         spans.push(Span::styled(
             format!(" {}", presentation::padded(extension, 7, false)),
-            metadata_style,
+            if slot.is_some() {
+                name_style
+            } else {
+                metadata_style
+            },
         ));
     }
     if columns.size {
@@ -14062,6 +14459,7 @@ mod tests {
                         match_line: None,
                         match_column: None,
                         entry_token: None,
+                        file_color: None,
                     })
                     .collect::<Vec<_>>();
                     for cursor in [1, 3] {
@@ -14076,6 +14474,7 @@ mod tests {
                                 usage: None,
                                 git: None,
                                 initial_read_count: None,
+                                file_colors_recheck_at: None,
                                 source_id: 0,
                                 rows: rows.clone(),
                                 total: rows.len() as u64,
@@ -14182,6 +14581,7 @@ mod tests {
             match_line: None,
             match_column: None,
             entry_token: None,
+            file_color: None,
         };
         assert_eq!(format_size(&dir(4096, false)), "<DIR>");
         assert_eq!(format_size(&dir(2048, true)), format_bytes(2048));
@@ -14207,6 +14607,7 @@ mod tests {
                 match_line: None,
                 match_column: None,
                 entry_token: None,
+                file_color: None,
             }
         }
         fn marker(row: &Row) -> String {
@@ -21501,6 +21902,7 @@ theme = \"dark\"
                 reg,
                 Command::SubmitJob {
                     submission: JobSubmission::Copy {
+                        options: Default::default(),
                         sources: vec![VPathRepr::from(source)],
                         destination: VPathRepr::from(destination),
                     },
@@ -21664,6 +22066,7 @@ theme = \"dark\"
                     match_line: None,
                     match_column: None,
                     entry_token: None,
+                    file_color: None,
                 };
                 let original = row.name.clone();
                 let line = format_row_at_width(&row, true, true, &theme, width);
@@ -21723,6 +22126,7 @@ theme = \"dark\"
                     match_line: None,
                     match_column: None,
                     entry_token: None,
+                    file_color: None,
                 })
                 .collect::<Vec<_>>();
             let pane = PaneRender {
@@ -21746,6 +22150,7 @@ theme = \"dark\"
                     usage: None,
                     git: None,
                     initial_read_count: None,
+                    file_colors_recheck_at: None,
                     source_id: 0,
                     total: rows.len() as u64,
                     rows,
@@ -22447,6 +22852,7 @@ theme = \"dark\"
                 usage: None,
                 git: None,
                 initial_read_count: None,
+                file_colors_recheck_at: None,
                 source_id: 0,
                 rows: Vec::new(),
                 total: 0,
@@ -22503,6 +22909,7 @@ theme = \"dark\"
             match_line: None,
             match_column: None,
             entry_token: None,
+            file_color: None,
         });
         pane.catalogue = Some(helm_api::PaneRoute::Unavailable {
             path: "/remote/offline".into(),
@@ -25814,6 +26221,7 @@ theme = \"dark\"
             .shell
             .dispatch_command(Command::SubmitJob {
                 submission: JobSubmission::Copy {
+                    options: Default::default(),
                     sources: vec![VPathRepr::from(source.display())],
                     destination: VPathRepr::from("/dst"),
                 },
@@ -26050,6 +26458,7 @@ theme = \"dark\"
                 .shell
                 .dispatch_command(Command::SubmitJob {
                     submission: JobSubmission::Copy {
+                        options: Default::default(),
                         sources: names.iter().map(|name| VPathRepr::from(*name)).collect(),
                         destination: VPathRepr::from("/dst"),
                     },
@@ -27505,6 +27914,7 @@ theme = \"dark\"
                 .shell
                 .dispatch_command(Command::SubmitJob {
                     submission: JobSubmission::Copy {
+                        options: Default::default(),
                         sources: names
                             .iter()
                             .map(|name| path(&root.path().join(name)))
@@ -27777,6 +28187,7 @@ theme = \"dark\"
                 .shell
                 .dispatch_command(Command::SubmitJob {
                     submission: JobSubmission::Copy {
+                        options: Default::default(),
                         sources: names
                             .iter()
                             .map(|name| path(&root.path().join(name)))
@@ -28009,6 +28420,7 @@ theme = \"dark\"
         let fixture = fixture();
         let mut app = open_app(fixture.path());
         let failed = JobInfo {
+            transfer: None,
             id: JobId::new(76),
             verb: "copy".to_string(),
             state: JobState::Failed,
@@ -28032,6 +28444,7 @@ theme = \"dark\"
             retry: None,
         };
         let running = JobInfo {
+            transfer: None,
             id: JobId::new(77),
             state: JobState::Running,
             failure_count: 0,
@@ -28094,6 +28507,7 @@ theme = \"dark\"
         let fixture = fixture();
         let mut app = open_app(fixture.path());
         let job = JobInfo {
+            transfer: None,
             id: JobId::new(77),
             verb: "copy".to_string(),
             state: JobState::Running,
@@ -28155,6 +28569,7 @@ theme = \"dark\"
         let fixture = fixture();
         let mut app = open_app(fixture.path());
         let first = JobInfo {
+            transfer: None,
             id: JobId::new(91),
             verb: "copy".to_string(),
             state: JobState::Running,
@@ -28178,6 +28593,7 @@ theme = \"dark\"
             retry: None,
         };
         let second = JobInfo {
+            transfer: None,
             id: JobId::new(92),
             ..first.clone()
         };
@@ -28227,6 +28643,7 @@ theme = \"dark\"
         let fixture = fixture();
         let mut app = open_app(fixture.path());
         let replacement = JobInfo {
+            transfer: None,
             id: JobId::new(102),
             verb: "copy".to_string(),
             state: JobState::Completed,
@@ -28460,6 +28877,7 @@ theme = \"dark\"
                 match_line: None,
                 match_column: None,
                 entry_token: None,
+                file_color: None,
             })
             .collect();
         let window = WindowResult {
@@ -28468,6 +28886,7 @@ theme = \"dark\"
             usage: None,
             git: None,
             initial_read_count: None,
+            file_colors_recheck_at: None,
             source_id: 0,
             rows,
             total: 60,
@@ -28511,6 +28930,7 @@ theme = \"dark\"
             usage: None,
             git: None,
             initial_read_count: None,
+            file_colors_recheck_at: None,
             source_id: 0,
             rows: Vec::new(),
             total: 0,
@@ -30550,6 +30970,7 @@ theme = \"dark\"
                     reg,
                     Command::SubmitJob {
                         submission: helm_api::JobSubmission::Copy {
+                            options: Default::default(),
                             sources: names.iter().map(|n| path(&root.path().join(n))).collect(),
                             destination: path(&destination),
                         },
@@ -30681,6 +31102,7 @@ theme = \"dark\"
                     reg,
                     Command::SubmitJob {
                         submission: JobSubmission::Copy {
+                            options: Default::default(),
                             sources: names
                                 .iter()
                                 .map(|name| path(&root.path().join(name)))
@@ -30829,6 +31251,7 @@ theme = \"dark\"
                     reg,
                     Command::SubmitJob {
                         submission: JobSubmission::Copy {
+                            options: Default::default(),
                             sources: vec![VPathRepr::from(vpath_str(source))],
                             destination: VPathRepr::from(vpath_str(destination_dir)),
                         },
@@ -30942,6 +31365,7 @@ theme = \"dark\"
                     reg,
                     Command::SubmitJob {
                         submission: JobSubmission::Copy {
+                            options: Default::default(),
                             sources: vec![VPathRepr::from(vpath_str(source))],
                             destination: VPathRepr::from(vpath_str(destination_dir)),
                         },
@@ -31048,6 +31472,7 @@ theme = \"dark\"
                     reg,
                     Command::SubmitJob {
                         submission: JobSubmission::Copy {
+                            options: Default::default(),
                             sources: vec![VPathRepr::from(vpath_str(source))],
                             destination: VPathRepr::from(vpath_str(destination_dir)),
                         },
@@ -31318,6 +31743,7 @@ theme = \"dark\"
         let fixture = fixture();
         let mut app = open_app(fixture.path());
         let first = JobInfo {
+            transfer: None,
             id: JobId::new(91),
             verb: "copy".into(),
             state: JobState::Running,
@@ -31339,6 +31765,7 @@ theme = \"dark\"
             retry: None,
         };
         let second = JobInfo {
+            transfer: None,
             id: JobId::new(92),
             ..first.clone()
         };
@@ -31945,3 +32372,14 @@ mod folder_tree_tui_tests;
 #[cfg(test)]
 #[path = "folder_tree_tui_focus_tests.rs"]
 mod folder_tree_tui_focus_tests;
+
+#[cfg(test)]
+#[path = "file_color_render_tests.rs"]
+mod file_color_render_tests;
+
+#[path = "file_color_settings.rs"]
+mod file_color_settings;
+
+#[cfg(test)]
+#[path = "file_color_settings_tests.rs"]
+mod file_color_settings_tests;

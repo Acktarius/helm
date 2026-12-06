@@ -1,4 +1,7 @@
 //! Helm frontend API types (commands, queries, events) — v2.
+//! Copy and move options, transfer settings, and bounded verification and
+//! throttle observations extend API v2. Strict enum decoders need the new
+//! command, query, result, refusal and file outcome variants.
 //!
 //! Versioned Command / Query / Event contract for all frontends.
 //!
@@ -564,6 +567,8 @@ mod catalogue;
 mod diff;
 mod favorite_health;
 mod favorites;
+mod file_colors;
+pub use file_colors::*;
 mod sync;
 pub use diff::*;
 pub use sync::*;
@@ -846,6 +851,12 @@ pub enum Category {
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum Command {
+    /// Validate or save managed-folder settings through the same loader as the CLI.
+    EditManagedSettings {
+        edit: ManagedConfigEdit,
+        #[serde(default)]
+        dry_run: bool,
+    },
     /// Save the folder tree layout and apply it to the open workspace.
     SetFolderTreeLayout {
         layout: FolderTreeLayout,
@@ -857,6 +868,15 @@ pub enum Command {
     },
     SetGitDimIgnored {
         enabled: bool,
+    },
+    /// Check the revision and atomically replace the ordered file colour rules.
+    SetFileColorRules {
+        expected_revision: String,
+        rules: Vec<FileColorRule>,
+        #[serde(default)]
+        dry_run: bool,
+        #[serde(default)]
+        replace_unloadable: bool,
     },
     OpenGitChanges {
         pane: PaneSide,
@@ -926,6 +946,8 @@ pub enum Command {
     /// URLs, relative paths, stale destinations and oversized batches refuse
     /// before submission. The worker checks existence and permissions.
     ImportFiles {
+        #[serde(default, skip_serializing_if = "TransferOptions::is_default")]
+        options: TransferOptions,
         destination: FileDestination,
         sources: Vec<String>,
         intent: FileTransferIntent,
@@ -1005,11 +1027,18 @@ pub enum Command {
     /// Revalidate the displayed destination against a captured chosen set and
     /// submit exactly one interactive job. A refused confirmation creates none.
     ConfirmTransfer {
+        #[serde(default, skip_serializing_if = "TransferOptions::is_default")]
+        options: TransferOptions,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         alias_expectation: Option<AliasPathExpectation>,
         capture: u64,
         destination: String,
         interpretation: TransferInterpretation,
+    },
+    /// Change the speed limit of an unfinished transfer. None turns it off.
+    SetJobSpeedLimit {
+        job: JobId,
+        limit: Option<u64>,
     },
     /// Ask a running job to stop at the next boundary. Resumable.
     PauseJob {
@@ -1650,6 +1679,18 @@ pub enum TransferRefusal {
     IdentityUnavailable,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum VerifyAvailability {
+    Available,
+    Unavailable { reason: VerifyUnavailableReason },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum VerifyUnavailableReason {
+    StagedReadbackUnsupported,
+    DestinationUnavailable,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct TransferValidation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1661,6 +1702,12 @@ pub struct TransferValidation {
     /// Normalized logical destination (directory or exact path as interpreted).
     pub resolved_destination: Option<String>,
     pub refusal: Option<TransferRefusal>,
+    /// Whether the resolved destination supports verifying the staged copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verify: Option<VerifyAvailability>,
+    /// Whether read-back would go through a remote provider connection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination_remote: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1747,12 +1794,59 @@ pub enum SvnChangesPage {
 /// Synchronous-feeling reads with bounded payloads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum Query {
+    /// An offset into the current report, optionally limited to one group.
+    ManagedReportWindow {
+        group: Option<ManagedFolderGroup>,
+        offset: usize,
+        limit: usize,
+        #[serde(default)]
+        refresh: bool,
+    },
+    /// Review the plan kept in core. Decisions and reasons are paged.
+    ManagedPlanWindow {
+        offset: usize,
+        limit: usize,
+    },
+    /// Completion of the latest managed apply or restore. Live jobs use Operations.
+    ManagedMutation,
+    ManagedQuarantineWindow {
+        offset: usize,
+        limit: usize,
+        #[serde(default)]
+        refresh: bool,
+    },
+    ManagedSettings,
+    /// What a proposed location would report, using an unsaved configuration.
+    ManagedSettingsPreview {
+        draft: ManagedLocationDraft,
+        offset: usize,
+        limit: usize,
+        #[serde(default)]
+        refresh: bool,
+    },
+    /// What affected folders would report after this unsaved retention edit.
+    ManagedRetentionPreview {
+        edit: ManagedConfigEdit,
+        offset: usize,
+        limit: usize,
+        #[serde(default)]
+        refresh: bool,
+    },
     FolderTree {
         view: FolderTreeView,
         offset: usize,
         len: usize,
     },
     GitSettings,
+    /// Read the file colour store for editing, including a failed load.
+    FileColorRules,
+    /// Evaluate draft rules against retained rows only. `len` is capped at 200.
+    FileColorPreview {
+        rules: Vec<FileColorRule>,
+        tab: TabId,
+        offset: u64,
+        len: u32,
+    },
     GitChanges {
         offset: usize,
         limit: usize,
@@ -1825,6 +1919,12 @@ pub enum Query {
     },
     /// Hydrated folder-picker shortcuts, independent of folder-store health.
     FolderPickerBindings,
+    /// Interpret a transfer filter without reading the filesystem.
+    ParseTransferFilter {
+        text: String,
+        #[serde(default)]
+        match_case: bool,
+    },
     /// Replaces the workspace's one retained transfer capture. No provider I/O.
     PrepareTransfer {
         operation: TransferOperation,
@@ -2603,6 +2703,16 @@ impl Query {
 /// type to serialize.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum QueryResult {
+    FileColorRules(FileColorRulesResult),
+    FileColorPreview(Box<FileColorPreviewResult>),
+    /// Answers [`Command::SetFileColorRules`].
+    FileColorRulesSaved(FileColorSaveResult),
+    ManagedReportWindow(ManagedReportWindow),
+    ManagedPlanWindow(ManagedPlanWindow),
+    ManagedMutation(ManagedMutation),
+    ManagedQuarantineWindow(ManagedQuarantineWindow),
+    ManagedSettings(ManagedSettingsSnapshot),
+    ManagedSettingsChange(ManagedConfigChange),
     FolderTree(FolderTreeResult),
     GitSettings {
         installed: bool,
@@ -2634,6 +2744,7 @@ pub enum QueryResult {
     BindingPreview(BindingPreview),
     FolderPickerBindings(FolderPickerBindings),
     TransferDraft(TransferDraft),
+    TransferFilter(TransferFilter),
     TransferValidation(TransferValidation),
     TransferConfirmation(TransferConfirmation),
     TransferReleased {
@@ -5246,6 +5357,8 @@ pub enum ChordResolution {
 /// `helm_core::dispatch`'s event-recovery tests.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum Event {
+    /// Re-query rules and bounded windows after a successful write.
+    FileColorsChanged { revision: String },
     /// Re-query the view's bounded folder tree window.
     FolderTreeChanged {
         view: FolderTreeView,
@@ -5320,6 +5433,28 @@ pub enum Event {
     GitMarkersChanged { tab: TabId, generation: u64 },
 }
 
+/// Semantic colour role resolved by the active frontend theme.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FileColorSlot {
+    Red,
+    Orange,
+    Yellow,
+    Green,
+    Teal,
+    Blue,
+    Purple,
+    Pink,
+    Muted,
+}
+
+/// The first enabled file colour rule that matched a content row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FileColor {
+    pub slot: FileColorSlot,
+    pub rule_id: String,
+}
+
 /// One row in a directory listing window.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Row {
@@ -5352,6 +5487,9 @@ pub struct Row {
     pub match_line: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub match_column: Option<u64>,
+    /// Semantic colour assigned by the first matching rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_color: Option<FileColor>,
     /// Whether this entry is in the owning tab's selection set.
     ///
     /// The listing engine (`helm_core::listing::ListingTable`) always emits
@@ -5569,6 +5707,9 @@ pub enum GitMarker {
 /// `rows.len()` MUST NOT exceed the requested `len` (enforced by core).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct WindowResult {
+    /// Unix seconds at which a visible file colour may change with age.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_colors_recheck_at: Option<i64>,
     /// Bounded display acknowledgement and keyboard-range baseline for these rows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selection_context: Option<SelectionWindowContext>,
@@ -6496,6 +6637,91 @@ impl ConflictDecision {
     }
 }
 
+/// Optional overrides for a copy or move.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TransferOptions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<TransferFilter>,
+    /// None uses the saved default. Some(false) explicitly disables verification.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verify: Option<bool>,
+    /// Bytes per second. None means no per-job limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed_limit: Option<u64>,
+}
+
+impl TransferOptions {
+    fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
+// Caps and pattern rules are enforced at submission (engine admission), which
+// answers a typed `InvalidTransferPattern { field, index }`, not a decode error.
+/// Three bounded lists of basename patterns.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TransferFilter {
+    #[serde(default)]
+    #[schemars(length(max = 64))]
+    pub include: Vec<String>,
+    #[serde(default)]
+    #[schemars(length(max = 64))]
+    pub exclude_files: Vec<String>,
+    #[serde(default)]
+    #[schemars(length(max = 64))]
+    pub exclude_folders: Vec<String>,
+    #[serde(default)]
+    pub match_case: bool,
+}
+
+impl TransferFilter {
+    /// Whether the transfer requests any basename patterns.
+    pub fn is_active(&self) -> bool {
+        !(self.include.is_empty()
+            && self.exclude_files.is_empty()
+            && self.exclude_folders.is_empty())
+    }
+}
+
+/// Filter counts report scan decisions, separately from skipped work and failures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FilterCounts {
+    pub files_excluded: u64,
+    pub folders_pruned: u64,
+    pub folders_not_created: u64,
+}
+
+impl FilterCounts {
+    /// Whether the scan excluded any part of the selection.
+    pub fn has_omissions(self) -> bool {
+        self.files_excluded != 0 || self.folders_pruned != 0 || self.folders_not_created != 0
+    }
+}
+
+/// Bounded transfer facts for queue entries.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TransferSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<TransferFilter>,
+    #[serde(default)]
+    pub filter_matched_nothing: bool,
+    #[serde(flatten)]
+    pub progress: TransferCounts,
+}
+
+/// Copy and move outcomes available while running and after settlement.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TransferCounts {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter_counts: Option<FilterCounts>,
+    #[serde(default)]
+    pub source_folders_kept: u64,
+    #[serde(default)]
+    pub verified_files: u64,
+    #[serde(default)]
+    pub verify_failed_files: u64,
+}
+
 /// What a caller is asking the queue to do.
 ///
 /// One variant per thing a person can mean. A move's destination is a
@@ -6505,20 +6731,28 @@ pub enum JobSubmission {
     Copy {
         sources: Vec<VPathRepr>,
         destination: VPathRepr,
+        #[serde(default, skip_serializing_if = "TransferOptions::is_default")]
+        options: TransferOptions,
     },
     Move {
         sources: Vec<VPathRepr>,
         destination: VPathRepr,
+        #[serde(default, skip_serializing_if = "TransferOptions::is_default")]
+        options: TransferOptions,
     },
     /// Copy one source to this exact path, with strict no-replace publication.
     CopyTo {
         source: VPathRepr,
         target: VPathRepr,
+        #[serde(default, skip_serializing_if = "TransferOptions::is_default")]
+        options: TransferOptions,
     },
     /// Move one source to this exact path, retaining the move operation kind.
     MoveTo {
         source: VPathRepr,
         target: VPathRepr,
+        #[serde(default, skip_serializing_if = "TransferOptions::is_default")]
+        options: TransferOptions,
     },
     Delete {
         targets: Vec<VPathRepr>,
@@ -6593,6 +6827,8 @@ pub struct JobConflict {
 /// failures themselves come through [`Query::JobErrors`], which is windowed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct JobInfo {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transfer: Option<TransferSummary>,
     pub id: JobId,
     /// A short label — `"copy"`, `"move"` — for a queue listing.
     pub verb: String,
@@ -6725,6 +6961,8 @@ pub struct JobFailure {
     pub target: VPathRepr,
     pub reason: String,
     pub origin: FailureOrigin,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<ItemFailureKind>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -6777,6 +7015,16 @@ impl JobInfo {
 pub struct JobError {
     pub path: VPathRepr,
     pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<ItemFailureKind>,
+}
+
+/// Typed verification failures reported alongside the human-readable reason.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ItemFailureKind {
+    VerifyMismatch,
+    VerifyUnreadable,
 }
 
 /// A bounded window over a job's recorded failures, with the total beside it
@@ -7010,6 +7258,15 @@ pub struct CurrentItem {
     pub path: VPathRepr,
     pub total: WorkTotal,
     pub transferred: WorkTotal,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification: Option<VerificationProgress>,
+}
+
+/// Bytes read back from the staged destination during verification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct VerificationProgress {
+    pub bytes_read: u64,
+    pub total_bytes: u64,
 }
 
 /// File outcomes, counted separately from plan-item counters — wire mirror
@@ -7078,6 +7335,17 @@ pub struct Timing {
 /// not a fact to render.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Observation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transfer: Option<TransferCounts>,
+    /// Configured and effective transfer budgets, in bytes per second.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_speed_limit: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub global_speed_limit: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_speed_limit: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_for_speed_limit: Option<bool>,
     pub route: RouteSummary,
     pub phase: Phase,
     pub unit: WorkUnit,
@@ -7115,6 +7383,10 @@ pub enum FileOutcomeResult {
     Succeeded,
     Skipped,
     Failed,
+    #[serde(rename = "verified")]
+    Verified,
+    #[serde(rename = "verify_failed")]
+    VerifyFailed,
 }
 
 /// One row of a [`FileOutcomeWindow`] — wire mirror of
@@ -7150,6 +7422,12 @@ pub enum FileOutcomeRow {
         result: FileOutcomeResult,
         transferred: WorkTotal,
         total: WorkTotal,
+    },
+    /// The staged destination is being read back before publication.
+    #[serde(rename = "verifying")]
+    Verifying {
+        path: VPathRepr,
+        readback: VerificationProgress,
     },
     /// A settled position whose row detail is no longer retained — evicted,
     /// or (for a job recovered from the journal) never captured in this
@@ -7490,6 +7768,8 @@ pub struct EditorRuleSnapshot {
 /// Boxed fields of `UpdateSettings`, flattened into the command on the wire.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SettingsUpdateExtras {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transfer: Option<TransferSettingsUpdate>,
     #[serde(flatten)]
     pub cmdline: CmdlineSettingsUpdate,
     /// Omit to keep the current template, send null to clear it.
@@ -7504,6 +7784,26 @@ pub struct SettingsUpdateExtras {
 fn present_editor_line_args<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<Option<Vec<String>>>, D::Error> {
+    Option::deserialize(deserializer).map(Some)
+}
+
+/// A partial update to the transfer defaults.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TransferSettingsUpdate {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verify: Option<bool>,
+    /// Omit to keep the current value, send null to turn the limit off.
+    #[serde(
+        default,
+        deserialize_with = "present_transfer_speed_limit",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub speed_limit: Option<Option<u64>>,
+}
+
+fn present_transfer_speed_limit<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<u64>>, D::Error> {
     Option::deserialize(deserializer).map(Some)
 }
 
@@ -7643,6 +7943,8 @@ pub struct SafetySettingsSnapshot {
 /// by the settings store, so there is no invalid-value case to preserve.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SettingsSnapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transfer: Option<TransferSettingsSnapshot>,
     #[serde(default)]
     pub favorites: FavoritesSettingsSnapshot,
     #[serde(default)]
@@ -7695,6 +7997,14 @@ pub struct HistorySettingsUpdate {
 
 fn is_false(value: &bool) -> bool {
     !value
+}
+
+/// Saved copy and move defaults.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TransferSettingsSnapshot {
+    #[serde(default)]
+    pub verify: bool,
+    pub speed_limit: Option<u64>,
 }
 
 /// Favorite health recording, additive in settings schema version 1.
@@ -7844,6 +8154,14 @@ pub struct PresentedHostKey {
     pub fingerprint: String,
 }
 
+/// Why the single-line transfer filter could not be parsed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TransferFilterProblem {
+    ExtraSeparator,
+    UnclosedQuote,
+}
+
 /// Machine-readable classification of an [`ApiError`].
 ///
 /// Maps 1:1 onto `helm_core::CoreError`'s variants (see that crate's
@@ -7852,6 +8170,37 @@ pub struct PresentedHostKey {
 /// every failure into one stringly-typed variant.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 pub enum ApiErrorKind {
+    InvalidTransferPattern {
+        field: String,
+        index: usize,
+    },
+    /// The text parser could not interpret this item.
+    InvalidTransferFilter {
+        index: usize,
+        problem: TransferFilterProblem,
+    },
+    InvalidTransferSpeedLimit {
+        limit: u64,
+        min: u64,
+        max: u64,
+    },
+    TerminalTransferSpeedLimit {
+        job: JobId,
+    },
+    NotTransferJob {
+        job: JobId,
+    },
+    #[serde(rename = "verify_unavailable")]
+    VerifyUnavailable,
+    FileColorRuleInvalid {
+        issue: Box<FileColorValidationIssue>,
+    },
+    FileColorRulesConflict {
+        expected: Box<str>,
+        actual: Box<str>,
+    },
+    FileColorRulesReplaceRequired,
+    FileColorRulesIo,
     /// Requires explicit confirmation to run outside Helm Undo.
     CmdlineConfirmationRequired {
         pattern: String,
@@ -7918,6 +8267,8 @@ pub enum ApiErrorKind {
     CommandNotWired,
     /// The given `args` didn't fit the command's registered argument type.
     InvalidArguments,
+    ManagedSetting,
+    ManagedOperation,
     /// Catalog construction registered the same id twice.
     DuplicateCommand,
     /// A key chord string failed to parse.
@@ -8462,6 +8813,9 @@ pub struct PublicApiSurface {
     pub query_result_find_skipped: QueryResult,
     pub query_result_saved_searches: QueryResult,
     pub query_result_saved_search: QueryResult,
+    pub query_result_file_color_rules: QueryResult,
+    pub query_result_file_color_preview: QueryResult,
+    pub query_result_file_color_rules_saved: QueryResult,
     pub query_result_recent_searches: QueryResult,
     pub query_result_recent_search: QueryResult,
     pub query_result_multi_rename_preview: QueryResult,
@@ -8668,6 +9022,7 @@ mod tests {
             usage: None,
             git: None,
             initial_read_count: None,
+            file_colors_recheck_at: None,
             source_id: 0,
             rows: vec![Row {
                 name: "readme.md".into(),
@@ -8683,6 +9038,7 @@ mod tests {
                 match_line: None,
                 match_column: None,
                 entry_token: Some("oid:0000000000000001".into()),
+                file_color: None,
             }],
             total: 1,
             generation: 7,
@@ -8716,6 +9072,7 @@ mod tests {
             usage: None,
             git: None,
             initial_read_count: None,
+            file_colors_recheck_at: None,
             source_id: 0,
             rows: Vec::new(),
             total: 0,
@@ -8745,6 +9102,7 @@ mod tests {
                 usage: None,
                 git: None,
                 initial_read_count: None,
+                file_colors_recheck_at: None,
                 source_id: 0,
                 rows: Vec::new(),
                 total: 0,
@@ -8777,6 +9135,7 @@ mod tests {
             usage: None,
             git: None,
             initial_read_count: None,
+            file_colors_recheck_at: None,
             source_id: 0,
             rows: Vec::new(),
             total: 0,
@@ -8800,6 +9159,7 @@ mod tests {
             usage: None,
             git: None,
             initial_read_count: None,
+            file_colors_recheck_at: None,
             source_id: 0,
             rows: Vec::new(),
             total: 0,
@@ -8846,6 +9206,7 @@ mod tests {
             match_line: None,
             match_column: None,
             entry_token: Some("oid:0000000000000001".into()),
+            file_color: None,
         };
         let json = serde_json::to_string(&row).expect("Row should serialize");
         let round_tripped: Row = serde_json::from_str(&json).expect("Row should deserialize");
@@ -9597,7 +9958,47 @@ mod tests {
             })),
             error: None,
         };
+        let file_color_rule: FileColorRule = serde_json::from_value(serde_json::json!({
+            "id": "archives", "name": "Archives", "color": "orange", "extensions": ["zip"]
+        }))
+        .expect("file colour rule");
+        let file_color_rules = FileColorRulesResult {
+            rules: vec![],
+            revision: "broken-revision".into(),
+            status: FileColorLoadState::LoadFailed {
+                path: "file-colors.toml".into(),
+                message: "expected a rule table".into(),
+            },
+            limits: FileColorLimits {
+                max_file_bytes: 64 * 1024,
+                max_rules: 128,
+                max_name_patterns: 256,
+                max_pattern_chars: 255,
+                max_preview_rows: 200,
+            },
+        };
         let surface = PublicApiSurface {
+            query_result_file_color_rules: QueryResult::FileColorRules(file_color_rules.clone()),
+            query_result_file_color_preview: QueryResult::FileColorPreview(Box::new(
+                FileColorPreviewResult {
+                    window: None,
+                    issues: vec![FileColorValidationIssue {
+                        path: "file-colors.toml".into(),
+                        rule_index: Some(1),
+                        rule_id: Some("archives".into()),
+                        field: "min_size/max_size".into(),
+                        message: "size range is empty".into(),
+                        fix: "make min_size smaller".into(),
+                    }],
+                },
+            )),
+            query_result_file_color_rules_saved: QueryResult::FileColorRulesSaved(
+                FileColorSaveResult {
+                    revision: "draft-revision".into(),
+                    rules: vec![file_color_rule],
+                    stored: Some(file_color_rules),
+                },
+            ),
             folder_tree_commands: FolderTreeCommandContracts {
                 node: TreeNodeArgs::default(),
                 cursor: TreeCursorArgs {
@@ -10222,6 +10623,7 @@ quick_search: None,
                 usage: None,
                 git: None,
                 initial_read_count: None,
+                file_colors_recheck_at: None,
                 source_id: 0,
                 rows: vec![Row {
                     name: "src".into(),
@@ -10235,6 +10637,7 @@ quick_search: None,
                     match_line: None,
                     match_column: None,
                     entry_token: Some("oid:0000000000000001".into()),
+                    file_color: None,
                 }],
                 total: 1,
                 generation: 5,
@@ -10426,6 +10829,7 @@ quick_search: None,
                 args: Value::Null,
             }),
             query_result_jobs: QueryResult::Jobs(vec![JobInfo {
+                transfer: None,
                 id: JobId::new(3),
                 verb: "copy".into(),
                 state: JobState::Running,
@@ -10453,6 +10857,7 @@ quick_search: None,
                 retry: None,
             }]),
             query_result_job: QueryResult::Job(Some(JobInfo {
+                transfer: None,
                 id: JobId::new(4),
                 verb: "move".into(),
                 state: JobState::AwaitingDecision,
@@ -10485,6 +10890,7 @@ quick_search: None,
             })),
             query_result_job_errors: QueryResult::JobErrors(JobErrorWindow {
                 errors: vec![JobError {
+                    kind: None,
                     path: VPathRepr::from("/dst/b.txt"),
                     reason: "permission denied".into(),
                 }],
@@ -10492,6 +10898,7 @@ quick_search: None,
             }),
             query_result_queue_window: QueryResult::QueueWindow(QueueWindow {
                 jobs: vec![JobInfo {
+                    transfer: None,
                     id: JobId::new(6),
                     verb: "copy".into(),
                     state: JobState::Running,
@@ -10540,6 +10947,11 @@ quick_search: None,
                 order_generation: 2,
             }),
             query_result_transfer_detail: QueryResult::TransferDetail(Observation {
+                transfer: None,
+                job_speed_limit: None,
+                global_speed_limit: None,
+                effective_speed_limit: None,
+                waiting_for_speed_limit: None,
                 route: RouteSummary::Transfer {
                     sources: SourceSummary {
                         count: 2,
@@ -10551,6 +10963,7 @@ quick_search: None,
                 unit: WorkUnit::Bytes,
                 total: WorkTotal::Known(4096),
                 current_item: Some(CurrentItem {
+                    verification: None,
                     path: VPathRepr::from("/src/a.txt"),
                     total: WorkTotal::Known(2048),
                     transferred: WorkTotal::Known(512),
@@ -10592,6 +11005,7 @@ quick_search: None,
             query_result_job_queued: QueryResult::JobQueued(JobId::new(5)),
             query_result_settings: QueryResult::Settings(SettingsSnapshot {
                 history: Default::default(),
+                transfer: None,
                 favorites: FavoritesSettingsSnapshot::default(),
                 navigation: NavigationSettingsSnapshot::default(),
                 ui: UiSettingsSnapshot {
@@ -10732,6 +11146,7 @@ quick_search: None,
                     usage: None,
                     git: None,
                     initial_read_count: None,
+                    file_colors_recheck_at: None,
                     source_id: 0,
                     rows: vec![Row {
                         name: "/home/me/projects/readme.md".into(),
@@ -10745,6 +11160,7 @@ quick_search: None,
                         match_line: None,
                         match_column: None,
                         entry_token: Some("oid:0000000000000001".into()),
+                        file_color: None,
                     }],
                     total: 1,
                     generation: 2,
@@ -11083,6 +11499,7 @@ quick_search: None,
             query_result_connection_attempt_subscribers:
                 QueryResult::ConnectionAttemptSubscribers { subscribers: 2 },
             job_submission: JobSubmission::Copy {
+                options: Default::default(),
                 sources: vec![VPathRepr::from("/a.txt")],
                 destination: VPathRepr::from("/dst"),
             },
@@ -11103,6 +11520,7 @@ quick_search: None,
                 usage: None,
                 git: None,
                 initial_read_count: None,
+                file_colors_recheck_at: None,
                 source_id: 0,
                 rows: Vec::new(),
                 total: 0,
@@ -11130,6 +11548,7 @@ quick_search: None,
                 match_line: None,
                 match_column: None,
                 entry_token: Some("oid:0000000000000001".into()),
+                file_color: None,
             },
             path: VPathRepr::from("/docs"),
             provider_kind: ProviderKind::Virtual,
@@ -11260,6 +11679,7 @@ quick_search: None,
     #[test]
     fn everything_a_job_event_omits_is_present_in_the_query_result() {
         let info = JobInfo {
+            transfer: None,
             id: JobId::new(42),
             verb: "copy".into(),
             state: JobState::Running,
@@ -11308,6 +11728,7 @@ quick_search: None,
     #[test]
     fn a_job_that_only_skipped_is_a_clean_outcome_but_not_a_clean_success() {
         let job = |state: JobState, failure_count: u64, skipped: u64| JobInfo {
+            transfer: None,
             id: JobId::new(1),
             verb: "copy".to_owned(),
             state,
@@ -11392,6 +11813,7 @@ quick_search: None,
     #[test]
     fn the_whole_conflict_protocol_is_plain_data() {
         let asked = QueryResult::Job(Some(JobInfo {
+            transfer: None,
             id: JobId::new(1),
             verb: "copy".into(),
             state: JobState::AwaitingDecision,
@@ -11929,6 +12351,7 @@ quick_search: None,
     fn settings_query_result_round_trips_theme_and_first_run() {
         let result = QueryResult::Settings(SettingsSnapshot {
             history: Default::default(),
+            transfer: None,
             favorites: FavoritesSettingsSnapshot::default(),
             navigation: NavigationSettingsSnapshot::default(),
             ui: UiSettingsSnapshot {
@@ -12018,6 +12441,7 @@ quick_search: None,
     fn settings_snapshot_new_sections_round_trip() {
         let snapshot = SettingsSnapshot {
             history: Default::default(),
+            transfer: None,
             favorites: FavoritesSettingsSnapshot::default(),
             navigation: NavigationSettingsSnapshot::default(),
             ui: UiSettingsSnapshot {
@@ -12247,6 +12671,7 @@ quick_search: None,
             usage: None,
             git: None,
             initial_read_count: None,
+            file_colors_recheck_at: None,
             source_id: 0,
             rows: vec![],
             total: 0,
@@ -12272,6 +12697,7 @@ quick_search: None,
             usage: None,
             git: None,
             initial_read_count: None,
+            file_colors_recheck_at: None,
             source_id: 0,
             rows: vec![],
             total: 0,
@@ -12528,6 +12954,7 @@ quick_search: None,
             usage: Some(Box::new(usage)),
             git: None,
             initial_read_count: None,
+            file_colors_recheck_at: None,
             source_id: 1,
             rows: vec![],
             total: 2,

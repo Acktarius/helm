@@ -109,6 +109,15 @@ pub(super) fn merge(settings: &mut Settings, command: Command) -> Result<()> {
     if let Some(fn_bar_hidden) = fn_bar_hidden {
         settings.ui.fn_bar_hidden = fn_bar_hidden;
     }
+    if let Some(transfer) = dock.transfer {
+        if let Some(speed_limit) = transfer.speed_limit {
+            crate::settings::validate_transfer_speed_limit(speed_limit)?;
+            settings.transfer.speed_limit = speed_limit;
+        }
+        if let Some(verify) = transfer.verify {
+            settings.transfer.verify = verify;
+        }
+    }
     if let Some(visible) = dock.cmdline.command_dock {
         settings.ui.command_dock = visible;
     }
@@ -237,25 +246,47 @@ pub(super) struct PublishedSettings {
 }
 #[derive(Default)]
 pub(super) struct SettingsPublications {
-    current: std::sync::Mutex<Option<PublishedSettings>>,
+    state: std::sync::Mutex<PublicationState>,
     consumed: std::sync::atomic::AtomicU64,
 }
+
+#[derive(Default)]
+struct PublicationState {
+    current: Option<PublishedSettings>,
+    engine: std::sync::Weak<helm_ops::Engine>,
+}
+
 impl SettingsPublications {
     pub(super) fn publish(&self, settings: Settings) -> u64 {
-        let mut current = self.current.lock().unwrap_or_else(|p| p.into_inner());
-        let sequence = current
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let sequence = state
+            .current
             .as_ref()
             .map_or(1, |published| published.sequence.wrapping_add(1));
-        *current = Some(PublishedSettings {
+        if let Some(engine) = state.engine.upgrade() {
+            // The store validated this value with the same rule as the engine.
+            let _ = engine.set_global_speed_limit(settings.transfer.speed_limit);
+        }
+        state.current = Some(PublishedSettings {
             sequence,
             settings: Arc::new(settings),
         });
         sequence
     }
+
+    pub(super) fn attach_engine(&self, engine: &Arc<helm_ops::Engine>) {
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(published) = &state.current {
+            let _ = engine.set_global_speed_limit(published.settings.transfer.speed_limit);
+        }
+        state.engine = Arc::downgrade(engine);
+    }
+
     pub(super) fn latest(&self) -> Option<PublishedSettings> {
-        self.current
+        self.state
             .lock()
             .unwrap_or_else(|p| p.into_inner())
+            .current
             .clone()
     }
 }

@@ -7,7 +7,7 @@
  * Details from `ActivityRow` and `JobPanel` call `queue.openDetails`.
  */
 import { displayPath, displayPathText } from "../nativePath";
-import { For, Index, Show, createEffect, createSignal, onMount } from "solid-js";
+import { For, Index, Show, createEffect, createMemo, createSignal, on, onMount } from "solid-js";
 
 import type { FailureDecision, FileOutcomeWindow, JobErrorWindow, JobInfo, Observation, ProviderRecoveryRef } from "../generated/api";
 import { PHOSPHOR_VIEWBOX, phosphorPaths } from "../icons/phosphor";
@@ -16,6 +16,8 @@ import { Glyph } from "../overlays/Glyph";
 import { waitingRef } from "./bandText";
 import { CollisionComparison } from "./CollisionComparison";
 import { FailureQuestion } from "./FailureQuestion";
+import { parseSpeedLimit, speedLimitText } from "../transferOptions";
+import { transferFacts } from "./transferFacts";
 import { controlsFor, type JobAction } from "./controls";
 import { jobActionBusy, type PendingAction } from "./store";
 import {
@@ -46,6 +48,7 @@ export interface TransferDetailsProps {
   fileOutcomesOffset?: number;
   jobErrors?: JobErrorWindow;
   onClose: () => void;
+  onSetSpeedLimit?: (job: number, limit: number | null) => Promise<void>;
   onAction: (job: JobInfo, action: JobAction) => void;
   onResolveFailure?: (decision: FailureDecision, observed: JobInfo) => Promise<void>;
   onLoadFileOutcomes: (jobId: number, offset: number, len: number) => void;
@@ -96,6 +99,42 @@ function RouteRow(props: { label: string; path: string }) {
 
 export function TransferDetails(props: TransferDetailsProps) {
   let dialogRef: HTMLDialogElement | undefined;
+  const [limitInput, setLimitInput] = createSignal<string>();
+  const [limitError, setLimitError] = createSignal<string>();
+  const [limitBusy, setLimitBusy] = createSignal(false);
+  // The last observation's limits outlive the job's terminal transition, so a
+  // request in flight when the job ends still shows its outcome against them.
+  // Both are per job: switching Details to another job starts clean.
+  const limitSnapshot = createMemo<{ job: number; observation?: Observation }>(previous => ({
+    job: props.job.id,
+    observation: props.observation ?? (previous?.job === props.job.id ? previous.observation : undefined),
+  }));
+  const limitObservation = () => limitSnapshot().observation;
+  const [limitRequested, setLimitRequested] = createSignal(false);
+  const jobId = createMemo(() => props.job.id);
+  createEffect(on(jobId, () => {
+    setLimitRequested(false);
+    setLimitError(undefined);
+    setLimitInput(undefined);
+  }, { defer: true }));
+  const canSetLimit = () => props.onSetSpeedLimit && props.observation &&
+    (props.job.verb === "copy" || props.job.verb === "move") &&
+    ["Queued", "Running", "Paused", "AwaitingDecision"].includes(props.job.state);
+  const showLimit = () => canSetLimit() || (limitRequested() && limitObservation() != null);
+  async function setLimit() {
+    if (limitBusy() || !canSetLimit()) return;
+    const parsed = parseSpeedLimit(limitInput() ?? String(props.observation?.job_speed_limit ?? "off"));
+    if ("error" in parsed) { setLimitError(parsed.error); return; }
+    setLimitRequested(true);
+    setLimitBusy(true);
+    setLimitError(undefined);
+    try {
+      await props.onSetSpeedLimit?.(props.job.id, parsed.value);
+      setLimitInput(undefined);
+    } catch (reason) {
+      setLimitError(reason instanceof Error ? reason.message : String(reason));
+    } finally { setLimitBusy(false); }
+  }
   const [tab, setTab] = createSignal<"files" | "issues">("files");
   const [stopBusy, setStopBusy] = createSignal(false);
   const [stopOutcome, setStopOutcome] = createSignal<{ attempt: number; text: string } | null>(null);
@@ -354,6 +393,25 @@ export function TransferDetails(props: TransferDetailsProps) {
           </dl>
         </section>
 
+        <Show when={transferFacts(props.job, props.observation).length > 0 || showLimit()}>
+          <section class="transfer-details__block" aria-label="Transfer options">
+            <For each={transferFacts(props.job, props.observation)}>{fact => <p>{fact}</p>}</For>
+            <Show when={showLimit()}>
+              <p>Job speed limit · {speedLimitText(limitObservation()?.job_speed_limit)}</p>
+              <p>Global speed limit · {speedLimitText(limitObservation()?.global_speed_limit)}</p>
+              <label class="name-prompt__field">Change job speed limit
+                <input class="name-prompt__input" value={limitInput() ?? String(limitObservation()?.job_speed_limit ?? "off")}
+                  disabled={limitBusy() || !canSetLimit()} aria-invalid={!!limitError()} aria-describedby="job-speed-limit-status"
+                  onInput={event => { setLimitInput(event.currentTarget.value); setLimitError(undefined); }}
+                  onKeyDown={event => {
+                    if (event.key === "Enter") { event.preventDefault(); event.stopPropagation(); void setLimit(); }
+                  }} />
+              </label>
+              <button type="button" class="shell-overlay__btn" disabled={limitBusy() || !canSetLimit()} onClick={() => void setLimit()}>Apply speed limit</button>
+              <p id="job-speed-limit-status" role="status" class="shell-overlay__error">{limitError()}</p>
+            </Show>
+          </section>
+        </Show>
         <section class="transfer-details__block" aria-label={presented().currentFile.label}>
           <div class="transfer-details__block-head">
             <h3 class="transfer-details__block-title">{presented().currentFile.label}</h3>
@@ -511,7 +569,7 @@ export function TransferDetails(props: TransferDetailsProps) {
                 <For each={props.jobErrors?.errors ?? []}>
                   {(err) => (
                     <li>
-                      {displayPath(err.path)}: {displayPathText(err.reason)}
+                      {displayPath(err.path)}: {displayPathText(err.reason)}{err.kind ? ` (${err.kind})` : ""}
                     </li>
                   )}
                 </For>

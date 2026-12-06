@@ -253,6 +253,27 @@ impl Default for FindOptions {
 }
 
 /// One find hit, enough to jump (full path + display name).
+///
+/// Callers can construct a hit and leave unavailable attributes unknown.
+///
+/// ```
+/// # fn main() -> Result<(), helm_vfs::VPathError> {
+/// let hit = helm_core::FindHit {
+///     path: helm_vfs::VPath::parse("/notes.txt")?,
+///     display_name: "notes.txt".into(),
+///     size: 42,
+///     is_dir: false,
+///     is_symlink: false,
+///     is_hidden: false,
+///     attributes: helm_vfs::EntryAttributes::default(),
+///     mtime: None,
+///     match_line: None,
+///     match_column: None,
+/// };
+/// assert_eq!(hit.display_name, "notes.txt");
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FindHit {
     pub path: VPath,
@@ -261,6 +282,8 @@ pub struct FindHit {
     pub is_dir: bool,
     pub is_symlink: bool,
     pub is_hidden: bool,
+    /// Retained provider attributes, with unavailable flags left as `None`.
+    pub attributes: helm_vfs::EntryAttributes,
     pub mtime: Option<i64>,
     pub match_line: Option<u64>,
     pub match_column: Option<u64>,
@@ -275,6 +298,7 @@ impl FindHit {
             is_dir: entry.metadata.is_dir(),
             is_symlink: entry.metadata.is_symlink(),
             is_hidden: entry.metadata.is_hidden,
+            attributes: entry.metadata.attributes,
             mtime: entry.metadata.mtime,
             match_line: None,
             match_column: None,
@@ -307,6 +331,7 @@ impl FindHit {
             // hit's name is a full path and its listing slot is not one an
             // inline rename draft can be captured from.
             entry_token: None,
+            file_color: None,
         }
     }
 }
@@ -1171,7 +1196,7 @@ impl FindSession {
 
     /// Bounded window over current hits. Never blocks on provider I/O.
     pub fn query_window(&self, offset: u64, len: u32) -> WindowResult {
-        self.query_window_by(offset, len, |row| row)
+        self.query_window_by(offset, len, |row| row, None)
     }
 
     /// [`Self::query_window`] over a view whose row `r` shows hit
@@ -1183,13 +1208,21 @@ impl FindSession {
         offset: u64,
         len: u32,
         hit_id: impl Fn(usize) -> usize,
+        mut colors: Option<crate::file_colors::FileColorEvaluator<'_>>,
     ) -> WindowResult {
         let hits = lock_or_recover(&self.shared.hits);
         let total = hits.len() as u64;
         let start = offset.min(total) as usize;
         let end = start.saturating_add(len as usize).min(hits.len());
         let rows: Vec<Row> = (start..end)
-            .filter_map(|row| hits.get(hit_id(row)).map(FindHit::to_row))
+            .filter_map(|row| hits.get(hit_id(row)))
+            .map(|hit| {
+                let mut row = hit.to_row();
+                if let Some(colors) = &mut colors {
+                    row.file_color = colors.color_for(&row, &hit.display_name, hit.attributes);
+                }
+                row
+            })
             .collect();
         #[cfg(test)]
         self.shared
@@ -1223,6 +1256,7 @@ impl FindSession {
             usage: None,
             git: None,
             initial_read_count: None,
+            file_colors_recheck_at: colors.and_then(|colors| colors.recheck_at()),
             source_id: self.shared.source_id,
             rows,
             total,
@@ -2168,6 +2202,7 @@ fn archive_member_entry(info: &ArchiveMemberInfo) -> DirEntry {
     DirEntry {
         name: VfsName::from(info.name.as_str()),
         metadata: Metadata {
+            attributes: Default::default(),
             object_identity: None,
             file_type: if info.is_dir {
                 FileType::Dir

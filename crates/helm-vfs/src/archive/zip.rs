@@ -143,6 +143,7 @@ impl VfsProvider for ZipArchiveProvider {
             rename: true,
             watch: false,
             atomic_publish: true,
+            staged_readback: false,
             fast_copy: false,
             strong_mutation_proof: false,
             undo_backup: false,
@@ -162,6 +163,7 @@ impl VfsProvider for ZipArchiveProvider {
     fn metadata(&self, path: &VPath) -> Result<Metadata> {
         if path.segments().is_empty() {
             return Ok(Metadata {
+                attributes: Default::default(),
                 object_identity: None,
                 file_type: FileType::Dir,
                 is_hidden: false,
@@ -315,8 +317,13 @@ impl VfsProvider for ZipArchiveProvider {
                 path: path.display(),
             });
         }
+        if mode == DeleteMode::EmptyDirectory && (!is_dir || is_file) {
+            return Err(VfsError::NotADirectory {
+                path: path.display(),
+            });
+        }
         if is_dir && !is_file {
-            if mode == DeleteMode::Single && dir_has_children(&mut archive, &key) {
+            if mode != DeleteMode::Recursive && dir_has_children(&mut archive, &key) {
                 return Err(VfsError::DirectoryNotEmpty {
                     path: path.display(),
                 });
@@ -672,6 +679,7 @@ fn list_entries<R: Read + std::io::Seek>(
             name: VfsName::from(name.as_str()),
             metadata: match kind {
                 ChildKind::Dir { mtime } => Metadata {
+                    attributes: Default::default(),
                     object_identity: None,
                     file_type: FileType::Dir,
                     is_hidden: name.starts_with('.'),
@@ -679,6 +687,7 @@ fn list_entries<R: Read + std::io::Seek>(
                     mtime,
                 },
                 ChildKind::File { size, mtime } => Metadata {
+                    attributes: Default::default(),
                     object_identity: None,
                     file_type: FileType::File,
                     is_hidden: name.starts_with('.'),
@@ -722,6 +731,7 @@ fn lookup_metadata<R: Read + std::io::Seek>(
 ) -> Result<Metadata> {
     if dir_exists(archive, key) {
         return Ok(Metadata {
+            attributes: Default::default(),
             object_identity: None,
             file_type: FileType::Dir,
             is_hidden: path
@@ -736,6 +746,7 @@ fn lookup_metadata<R: Read + std::io::Seek>(
         Ok(file) => {
             if is_dir_name(&member_name(&file)) {
                 return Ok(Metadata {
+                    attributes: Default::default(),
                     object_identity: None,
                     file_type: FileType::Dir,
                     is_hidden: path
@@ -747,6 +758,7 @@ fn lookup_metadata<R: Read + std::io::Seek>(
                 });
             }
             Ok(Metadata {
+                attributes: Default::default(),
                 object_identity: None,
                 file_type: FileType::File,
                 is_hidden: path

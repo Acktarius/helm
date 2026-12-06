@@ -66,6 +66,10 @@ export function overallPercent(job: JobInfo, observation: Observation | undefine
 
 export function currentFilePercent(observation: Observation | undefined): number | undefined {
   const item = observation?.current_item;
+  if (item?.verification) {
+    const { bytes_read, total_bytes } = item.verification;
+    return total_bytes > 0 ? Math.min(100, Math.round(bytes_read / total_bytes * 100)) : undefined;
+  }
   if (!item || item.total === "Unknown" || item.transferred === "Unknown") return undefined;
   if (item.total.Known <= 0) return undefined;
   return Math.min(100, Math.round((item.transferred.Known / item.total.Known) * 100));
@@ -140,6 +144,7 @@ function totalWorkText(job: JobInfo): string {
 function currentFileBytes(observation: Observation): string | undefined {
   const item = observation.current_item;
   if (!item) return undefined;
+  if (item.verification) return `${formatBytes(item.verification.bytes_read)} of ${formatBytes(item.verification.total_bytes)}`;
   if (item.total === "Unknown" || item.transferred === "Unknown") return "Size unknown";
   return `${formatBytes(item.transferred.Known)} of ${formatBytes(item.total.Known)}`;
 }
@@ -159,9 +164,10 @@ export function detailsPresentation(
     bytesText: observation ? bytesText(job, observation) : undefined,
   };
 
+  const verifying = observation?.current_item?.verification != null;
   const finalizing = observation?.phase === "Finalizing";
   const currentFile: DetailsTrack = {
-    label: CURRENT_FILE_TRACK_LABEL,
+    label: verifying ? "Verifying" : CURRENT_FILE_TRACK_LABEL,
     kind: observation?.current_item == null && !finalizing ? "omitted" : filePercent == null ? "indeterminate" : "known",
     percent: filePercent,
     bytesText: observation ? currentFileBytes(observation) : undefined,
@@ -170,7 +176,7 @@ export function detailsPresentation(
   };
 
   const item = observation?.current_item;
-  const smallFile = !finalizing && job.progress.items_total > 1 && observation != null
+  const smallFile = !verifying && !finalizing && job.progress.items_total > 1 && observation != null
     && (job.verb === "copy" || job.verb === "move")
     && (item ? item.total !== "Unknown" && item.total.Known <= 1024 * 1024
       && item.transferred !== "Unknown" && (item.transferred.Known === 0 || item.transferred.Known >= item.total.Known)

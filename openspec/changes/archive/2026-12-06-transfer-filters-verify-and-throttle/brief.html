@@ -1,0 +1,88 @@
+<!-- forge-brief-specs-hash:b5f1586025af0ebe -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Brief: copy and move filters, verify and speed limits</title>
+<style>
+  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; color: #1b1b1b; background: #fff; max-width: 48rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.55; }
+  h1 { font-size: 1.6rem; margin-bottom: .2rem; }
+  h2 { font-size: 1.15rem; margin-top: 2rem; border-bottom: 1px solid #ddd; padding-bottom: .2rem; }
+  table { border-collapse: collapse; width: 100%; margin: .5rem 0; }
+  th, td { border: 1px solid #ddd; padding: .4rem .6rem; text-align: left; vertical-align: top; }
+  th { background: #f4f4f4; }
+  .muted { color: #555; }
+</style>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<script>mermaid.initialize({ startOnLoad: true });</script>
+</head>
+<body>
+<h1>Copy and move: filters, verify and speed limits</h1>
+<p class="muted">Helm change: transfer-filters-verify-and-throttle</p>
+
+<h2>TL;DR</h2>
+<p>Today F5/F6 copy and move everything you picked, never check the copy, and run at full speed. After this change the copy dialog has three options Total Commander users know: copy only files that match a pattern (and skip folders like <code>node_modules</code>), check each copy before it gets its final name, and cap the transfer speed, also while a job is running.</p>
+
+<h2>What you'll get</h2>
+<ul>
+  <li><strong>Filter:</strong> type <code>*.jpg *.raw | *.tmp node_modules\</code> in the copy dialog. Only matching files are copied, skipped folders are never even read, and empty folders are not created. The dialog shows how it understood your text as you type. The job reports how many files and folders it left out.</li>
+  <li><strong>Filtered move:</strong> moves only the matching files and keeps any source folder that still holds something.</li>
+  <li><strong>Verify:</strong> each file is re-read after writing and compared with what was read from the source <em>before</em> it is given its final name. A bad copy is thrown away and never appears; the file it would have replaced stays untouched; the failure is listed per file and can be retried. A verified move deletes the source only after a good copy.</li>
+  <li><strong>Speed limit:</strong> per job (set in the dialog, or changed later in job Details or with <code>helm-cli jobs speed-limit</code>) and a global setting for all transfers. Changes take effect within a fraction of a second. Pause and cancel keep working while a job is throttled.</li>
+  <li>New settings: “Verify copies by default” and “Speed limit for all transfers”.</li>
+  <li>The same options in the desktop app, the terminal app and <code>helm-cli copy/move</code> (with <code>--json</code>).</li>
+</ul>
+
+<h2>How it works</h2>
+<p>The filter is applied once, while Helm walks the source before copying, so excluded things never become part of the job. Verify hashes the bytes as Helm reads them, then asks the destination to read its not-yet-published copy back; only a match publishes the file. The speed limit is a “token bucket”: each chunk of 64 KiB waits for tokens that refill at the chosen rate. With no limit set it costs nothing measurable. The options are saved in the job journal, so a job resumed after a crash keeps its filter, verify and limit.</p>
+<pre class="mermaid">
+flowchart LR
+  A[F5 with options] --> B[Walk sources<br/>apply filter, prune folders]
+  B --> C[Copy chunk<br/>wait for speed tokens<br/>hash bytes]
+  C --> D{Verify on?}
+  D -- no --> P[Publish file]
+  D -- yes --> E[Read back staged copy<br/>compare hashes]
+  E -- match --> P
+  E -- mismatch --> F[Discard copy<br/>report, offer retry<br/>old file untouched]
+</pre>
+
+<h2>What changes for you</h2>
+<ul>
+  <li>The F5/F6 dialog gains an Options area: filter text, a Verify checkbox and a speed limit.</li>
+  <li>Job Details and history show filter counts, verify results and the speed limit; a running job's limit can be changed there.</li>
+  <li>Settings → General gets a “Copy and move” group.</li>
+  <li>Verified copies are slower (about 2×) and do not use the operating system's fast copy shortcuts. Verify is off unless you turn it on.</li>
+  <li>Without options, copy and move behave exactly as today.</li>
+</ul>
+
+<h2>Risks and open questions</h2>
+<ul>
+  <li>On a local disk, the read-back may come from memory rather than the disk, so verify proves Helm wrote the right bytes, not that the disk stored them. The dialog and guide say this.</li>
+  <li>Over SFTP, verify downloads each uploaded file again, doubling network time.</li>
+  <li>A limit set while a big file is already on the fast path may let one 64 MiB burst through before it bites.</li>
+  <li>The job journal gets a new format: older Helm builds will refuse to resume a newer job rather than run it without its options.</li>
+  <li>Moving the shared wildcard matcher out of Find must not change Find; Find's tests guard it.</li>
+  <li>Open: is 64 KiB/s the right lowest limit? The spec says so; Total Commander allows lower.</li>
+</ul>
+
+<h2>Out of scope</h2>
+<ul>
+  <li>Gitignore-style or full-path patterns, regex, size/date filters, saved filter templates.</li>
+  <li>A “preview what the filter would copy” command.</li>
+  <li>Verify for packing, archive destinations or rename-only moves; checksum manifests.</li>
+  <li>Per-server speed limits or schedules.</li>
+</ul>
+
+<h2>Work overview</h2>
+<table>
+  <tr><th>Group</th><th>What</th><th>Size</th></tr>
+  <tr><td>1. Shared pieces</td><td>Share Find's wildcard matcher and one SHA-256 hasher; ADR</td><td>3 tasks</td></tr>
+  <tr><td>2. Read-back</td><td>Destinations can read back an unpublished copy (local disk, SFTP, test fake)</td><td>2 tasks</td></tr>
+  <tr><td>3. Copy engine</td><td>Options, filter, verify, speed limit, progress fields, crash-safe journal</td><td>6 tasks</td></tr>
+  <tr><td>4. Core, API, settings</td><td>Filter text parser, settings, wire types</td><td>3 tasks</td></tr>
+  <tr><td>5. Command line</td><td>Flags, <code>jobs speed-limit</code>, end-to-end runs, speed bench</td><td>3 tasks</td></tr>
+  <tr><td>6. Desktop and terminal app</td><td>Dialog options, Details, settings</td><td>2 tasks</td></tr>
+  <tr><td>7. Docs</td><td>User guide, TC migration, CLI and settings docs</td><td>1 task</td></tr>
+</table>
+</body>
+</html>

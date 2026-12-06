@@ -40,13 +40,13 @@
 | Test harness | `helm-testkit` | FakeVfs, fixtures (`toml`), fault injection |
 | Windows Command Dock paths | `dunce` 1.0.5 | Converts ordinary drive paths to shell-friendly text when the Windows verbatim prefix can safely be removed. |
 | Property tests | `proptest` | Where present (e.g. core, vfs) |
-| Pattern matching | `regex` 1.13 | Find name patterns (ADR-0073) and opt-in single-line viewer search with compile and line limits (`helm-core`) |
+| Pattern matching | `regex` 1.13 and the basename wildcard matcher in `helm-vfs::name` | Find regex patterns (ADR-0073) and opt-in single-line viewer search use compile and line limits in `helm-core`. Find exclusions and transfer filters share the existing basename wildcard matcher. No new crate. |
 | Markdown preview | `pulldown-cmark` 0.13 (MIT) | CommonMark event parser with HTML output features disabled. Core keeps typed blocks and applies input, event, and nesting limits. |
 | Delimited table preview | `csv-core` 0.1.13 (MIT option) | Incremental CSV parser with caller-owned buffers and configurable delimiter. Its sole parser dependency, `memchr`, is already in the workspace. |
 | PDF page preview | `hayro` 0.9.0 (MIT or Apache-2.0) | Isolated CPU rendering with embedded fonts and CMaps, hard process memory caps, and bounded PNG output. See [ADR-0152](adr/0152-isolate-bounded-pdf-page-rendering.md). |
 | Rename image metadata | [`kamadak-exif` 0.6.2 (BSD-2-Clause)](https://docs.rs/crate/kamadak-exif/0.6.2) | Reads EXIF without decoding images. Core supplies a VFS header prefix of at most 256 KiB when the rename mask requests image fields. |
 | Content digests | `blake3` 1.8 | Fixed-size local VFS mutation proofs, collision-safe private undo-backup names, favorites-import source/connection snapshot digests and exact favorite target guards |
-| Split/combine manifest checksums | `crc32fast` 1.5 + `sha2` 0.10 (direct deps on `helm-ops`, already in `Cargo.lock`) | Pure-Rust streaming CRC-32 (TC-compatible `.crc`) and SHA-256 (`.sha256`) manifests for `file.split` and `file.combine`; no new third-party crates added to the lockfile |
+| Split/combine checksums and transfer verification | `crc32fast` 1.5 + `sha2` 0.10 (direct deps on `helm-ops`, already in `Cargo.lock`) | Pure-Rust streaming CRC-32 for TC-compatible `.crc` manifests. Split/combine `.sha256` manifests and staged transfer verification share the SHA-256 hasher in `helm-ops`. No new crate. |
 | Favorite state event nonces | Workspace `rand` 0.10 `SysRng` | Fallible secure OS entropy; recording drops an update on entropy failure |
 | FS watching (planned) | `notify` | Debounced per-pane subscriptions |
 | Archives | `zip`, `tar`/`flate2`, `sevenz-rust` `0.6.1`, `unrar` `0.5.8` (optional) | Behind VFS. Pack create supports `.zip` / `.tar` / `.tar.gz` / `.tgz` only (not 7z/rar). `unrar` is a **default-off** `helm-vfs` feature (`unrar = ["dep:unrar", "dep:tempfile"]`) — R5 license isolation; enable with `cargo build -p helm-vfs --features unrar` (or `helm-cli`/`helm-core` `unrar` feature). Without it, `.rar` is not enterable. |

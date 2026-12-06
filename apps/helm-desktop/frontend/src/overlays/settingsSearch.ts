@@ -1,8 +1,8 @@
 /**
- * Static settings-search index and keyboard controller.
+ * Settings-search index and keyboard controller.
  *
- * The index is compile-time and finite: labels, descriptions and keywords
- * only. It never contains a stored value, a path, a credential or a command
+ * The index contains labels, descriptions and keywords only. It never
+ * contains a stored value, a path, a credential or a command
  * listing. Matching is a trimmed, case-insensitive substring over those
  * fields plus the section label; results keep index order.
  */
@@ -12,6 +12,7 @@ import {
   type SettingsSectionId,
 } from "./settings";
 
+import { GLOBAL_LIMIT_HELP, GLOBAL_LIMIT_LABEL, VERIFY_HELP, VERIFY_LABEL } from "../transferOptions";
 import { INDEX_SETTING_HELP, INDEX_SETTING_LABEL } from "./findIndex";
 import { FOLDER_TREE_HELP, FOLDER_TREE_LABEL } from "./folderTreeSetting";
 
@@ -77,6 +78,13 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     label: FOLDER_TREE_LABEL,
     description: FOLDER_TREE_HELP,
     keywords: ["tree", "sidebar", "navigation pane", "directory tree", "ui.folder_tree"],
+  },
+  {
+    id: "file-colors",
+    section: "file-colors",
+    label: "File colours",
+    description: "Colour file names and extensions with rules.",
+    keywords: ["colour", "color", "highlight", "colour by file type", "file-colors"],
   },
   {
     id: "keymap.preset",
@@ -147,6 +155,20 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     label: INDEX_SETTING_LABEL,
     description: INDEX_SETTING_HELP,
     keywords: ["Everything", "locate", "Spotlight", "index", "folder search", "Find", "find.use_system_index"],
+  },
+  {
+    id: "transfer.verify",
+    section: "general",
+    label: VERIFY_LABEL,
+    description: VERIFY_HELP,
+    keywords: ["check", "bandwidth", "throttle", "transfer.verify"],
+  },
+  {
+    id: "transfer.speed_limit",
+    section: "general",
+    label: GLOBAL_LIMIT_LABEL,
+    description: GLOBAL_LIMIT_HELP,
+    keywords: ["check", "bandwidth", "throttle", "transfer.speed_limit"],
   },
   {
     id: "general.show-hidden",
@@ -307,7 +329,7 @@ export interface SettingsSearchCallbacks {
 
 export class SettingsSearchController {
   readonly #callbacks: SettingsSearchCallbacks;
-  readonly #index: readonly SettingsSearchEntry[];
+  #index: readonly SettingsSearchEntry[];
   #query = "";
   #results: SettingsSearchEntry[] = [];
   #highlightIndex = 0;
@@ -321,6 +343,14 @@ export class SettingsSearchController {
     this.#query = query;
     this.#results = searchSettings(query, this.#index);
     this.#highlightIndex = 0;
+    this.#emit();
+  }
+
+  replaceIndex(index: readonly SettingsSearchEntry[]): void {
+    this.#index = index;
+    const activeId = this.#results[this.#highlightIndex]?.id;
+    this.#results = searchSettings(this.#query, index);
+    this.#highlightIndex = Math.max(0, this.#results.findIndex(entry => entry.id === activeId));
     this.#emit();
   }
 

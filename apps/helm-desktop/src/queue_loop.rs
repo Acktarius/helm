@@ -278,6 +278,7 @@ fn submit_copy(
         state,
         Command::SubmitJob {
             submission: JobSubmission::Copy {
+                options: Default::default(),
                 sources: vec![VPathRepr::from(source)],
                 destination: VPathRepr::from(destination),
             },

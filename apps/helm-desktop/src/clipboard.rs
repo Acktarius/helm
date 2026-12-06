@@ -188,6 +188,20 @@ pub async fn clipboard_finish(
 fn clean_move(state: JobState, failures: u64, skipped: u64) -> bool {
     state == JobState::Completed && failures == 0 && skipped == 0
 }
+fn move_covers_clipboard_offer(transfer: Option<&helm_api::TransferSummary>) -> bool {
+    transfer.is_some_and(|transfer| {
+        let filtered = transfer
+            .filter
+            .as_ref()
+            .is_some_and(helm_api::TransferFilter::is_active);
+        transfer.progress.source_folders_kept == 0
+            && transfer
+                .progress
+                .filter_counts
+                .map_or(!filtered, |counts| !counts.has_omissions())
+    })
+}
+
 #[tauri::command]
 pub async fn clipboard_reconcile(
     app: AppHandle,
@@ -231,7 +245,9 @@ pub async fn clipboard_reconcile(
                 )
                 .map_err(|error| error.reason)?;
                 if let QueryResult::Job(Some(info)) = result {
-                    if clean_move(info.state, info.failure_count, info.skipped) {
+                    if clean_move(info.state, info.failure_count, info.skipped)
+                        && move_covers_clipboard_offer(info.transfer.as_ref())
+                    {
                         if let Some(token) = token {
                             let cleared =
                                 on_native(&app, move || native::clear(epoch, &token)).await?;
@@ -319,6 +335,51 @@ mod tests {
         assert!(!super::clean_move(helm_api::JobState::Cancelled, 0, 0));
     }
 
+    #[test]
+    fn review5_missing_transfer_summary_keeps_clipboard_offer() {
+        assert!(!super::move_covers_clipboard_offer(None));
+    }
+
+    #[test]
+    fn review5_active_filter_without_counts_keeps_clipboard_offer() {
+        let mut transfer = helm_api::TransferSummary {
+            filter: Some(helm_api::TransferFilter::default()),
+            ..Default::default()
+        };
+        assert!(super::move_covers_clipboard_offer(Some(&transfer)));
+        transfer.filter.as_mut().unwrap().include = vec!["*.txt".into()];
+        assert!(!super::move_covers_clipboard_offer(Some(&transfer)));
+    }
+
+    #[test]
+    fn review4_filtered_move_keeps_clipboard_offer_if_any_source_was_left() {
+        let excluded = ["skip.log"];
+        let counts = helm_api::FilterCounts {
+            files_excluded: excluded.len() as u64,
+            folders_pruned: 0,
+            folders_not_created: 0,
+        };
+        let mut transfer = helm_api::TransferSummary {
+            filter: Some(helm_api::TransferFilter {
+                exclude_files: excluded.map(String::from).into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        transfer.progress.filter_counts = Some(counts);
+        assert!(!super::move_covers_clipboard_offer(Some(&transfer)));
+
+        transfer
+            .progress
+            .filter_counts
+            .as_mut()
+            .unwrap()
+            .files_excluded = 0;
+        assert!(super::move_covers_clipboard_offer(Some(&transfer)));
+        transfer.progress.source_folders_kept = ["source-folder"].len() as u64;
+        assert!(!super::move_covers_clipboard_offer(Some(&transfer)));
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     #[ignore = "Explicit native GTK test: requires DISPLAY and runs alone"]
@@ -379,6 +440,7 @@ mod tests {
             panic!("workspace")
         };
         let command = helm_api::Command::ImportFiles {
+            options: Default::default(),
             destination: helm_api::FileDestination {
                 pane: helm_api::PaneSide::Left,
                 tab: workspace.left.active_tab,

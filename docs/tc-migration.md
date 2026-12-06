@@ -104,6 +104,19 @@ actions and Keyboard Help show live scoped bindings after a rebind. Outside
 the picker, the ordinary F5/F6 bindings still apply. Unavailable remote
 destinations show why and do not connect automatically.
 
+## Copy and move options: "Only files of this type", Verify, speed limit
+
+Each TC copy option has a Helm counterpart in the **F5** / **F6** dialog's
+**Options** area. Reach it with **Tab**.
+
+| In TC | In Helm | Difference |
+| ----- | ------- | ---------- |
+| **Only files of this type** (`*.txt *.doc \| *.bak node_modules\`) | **Filter** field, same text form | Patterns match names only, never paths. Excluded folders are not entered. Folders are created only when they receive files. A filtered Move leaves non-empty source folders in place |
+| **Verify** (copy, then compare) | **Verify** checkbox; default in Settings → Copy and move → **Verify copies** | Helm compares SHA-256 hashes **before** publishing, so a failed check leaves the old destination file untouched. A local read-back may come from the memory cache. Unavailable where the destination cannot read a copy back |
+| Speed limit for background transfers | **Speed limit** per job (dialog, or **Details** while it runs), plus **Speed limit for all transfers** in Settings | Rates are 1024-based (`512K`, `10M`, `off`). When both limits are set, the lower one applies |
+
+See [Copy and move options](user-guide.md#copy-and-move-options-filter-verify-speed-limit).
+
 ## Directory hotlist quick access
 
 TC has no equivalent of Helm's personal alias paths. Directory Opus users can
@@ -238,6 +251,20 @@ CLI process exits with its receipt, so a later process cannot undo that import.
 Use one `helm-cli workspace` session for scripted import and Undo. The terminal
 has no import wizard: use the CLI against the same store, then **Ctrl+R** in
 **Manage Favorites** to reload. See the [source, privacy and platform limits](user-guide.md#favorites-import-and-export).
+
+## Define colors by file type
+
+Total Commander's **Configuration → Colors → Define colors by file type** maps
+to Helm's [File colours](user-guide.md#file-colours). Recreate the rules in the
+same order. Use a name pattern for a mask such as `*.tar.gz`, or an extension
+for a type such as `zip`. For a saved search, carry over the name, entry type,
+attribute, size or relative modified-age conditions that Helm supports. Choose
+the closest theme colour slot for each rule. The first enabled match wins.
+
+Import from the `[Colors]` section of `wincmd.ini` is deferred. Total Commander
+stores exact colour values, so mapping them to Helm's nine theme slots requires
+a colour choice. Some filters also refer to saved searches whose conditions
+must be read from Total Commander's search settings.
 
 ## Deliberate deviations (§7.2)
 

@@ -86,6 +86,13 @@ sort_direction = "asc"
 confirm_permanent_delete = true
 confirm_trash = true
 
+# [transfer]
+# Read each copied file back before publishing it. Copies take about twice as long.
+# verify = false
+# Cap all copies and moves together, including running transfers. Omit for off.
+# Valid range is 65536 (64 KiB/s) to 107374182400 (100 GiB/s).
+# speed_limit = 20971520
+
 [find]
 # Record successfully submitted find criteria (at most 10, newest first) in
 # the recent-searches history beside saved-searches.json. Off by default:

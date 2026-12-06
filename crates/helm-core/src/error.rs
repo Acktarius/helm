@@ -6,6 +6,16 @@ use thiserror::Error;
 /// Errors from helm-core operations (listing engine, …).
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum CoreError {
+    #[error(transparent)]
+    FileColors(#[from] crate::file_colors::FileColorError),
+    #[error("No file colour rules store is configured")]
+    FileColorStoreMissing,
+    #[error("{reason}")]
+    Managed {
+        reason: String,
+        setting: Option<String>,
+        fix: Option<String>,
+    },
     #[error("Confirm {pattern}. This command runs outside Helm Undo.")]
     CmdlineConfirmation { pattern: &'static str },
     #[error("The folder {path} has no local shell path")]
@@ -409,6 +419,12 @@ pub enum CoreError {
     /// The operation engine refused the request.
     #[error("operation engine: {0}")]
     Ops(String),
+    #[error("{reason}")]
+    Transfer {
+        kind: Box<helm_api::ApiErrorKind>,
+        reason: String,
+        target: Option<String>,
+    },
     /// `select.restore_previous` (change `pane-operation-reconciliation`,
     /// `selection-model`'s "Previous copy selection can be explicitly
     /// restored") found nothing it could safely restore: no snapshot exists
@@ -977,6 +993,18 @@ impl From<helm_api::FavoritesInterchangeError> for CoreError {
 impl From<CoreError> for helm_api::ApiError {
     fn from(err: CoreError) -> Self {
         let reason = sanitize_display_text(&err.to_string());
+        if let CoreError::Managed { setting, fix, .. } = err {
+            return helm_api::ApiError {
+                kind: if setting.is_some() {
+                    helm_api::ApiErrorKind::ManagedSetting
+                } else {
+                    helm_api::ApiErrorKind::ManagedOperation
+                },
+                target: setting.as_deref().map(sanitize_display_text),
+                reason,
+                action: fix.as_deref().map(sanitize_display_text),
+            };
+        }
         let (kind, target, action) = classify(&err);
         helm_api::ApiError {
             kind,
@@ -1354,8 +1382,36 @@ pub(crate) fn suggestion_failure(err: crate::suggestions::SuggestionStoreError) 
 }
 
 fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<&'static str>) {
+    use crate::file_colors::FileColorError;
     use helm_api::ApiErrorKind as Kind;
     match err {
+        CoreError::FileColors(error) => match error {
+            FileColorError::Invalid(issue) => (
+                Kind::FileColorRuleInvalid { issue: Box::new(issue.as_ref().into()) },
+                Some(issue.path.to_string_lossy().into_owned()),
+                None,
+            ),
+            FileColorError::Conflict { path, expected, actual } => (
+                Kind::FileColorRulesConflict {
+                    expected: expected.as_str().into(),
+                    actual: actual.as_str().into(),
+                },
+                Some(path.to_string_lossy().into_owned()),
+                Some("Reload the rules and try again."),
+            ),
+            FileColorError::ReplaceRequired { path } => (
+                Kind::FileColorRulesReplaceRequired,
+                Some(path.to_string_lossy().into_owned()),
+                Some("Choose Replace with my edits to overwrite the broken file."),
+            ),
+            FileColorError::Io { path, .. } => (
+                Kind::FileColorRulesIo,
+                Some(path.to_string_lossy().into_owned()),
+                None,
+            ),
+        },
+        CoreError::FileColorStoreMissing => (Kind::FileColorRulesIo, None, None),
+        CoreError::Managed { .. } => (Kind::ManagedOperation, None, None),
         CoreError::NotFileRoute => (Kind::NotFileRoute, None, None),
         CoreError::UnavailableRoute { cause, target } => (
             Kind::UnavailableRoute { cause: *cause },
@@ -1711,6 +1767,7 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Some("select an entry, or move the cursor onto one"),
         ),
         CoreError::Ops(_) => (Kind::Ops, None, None),
+        CoreError::Transfer { kind, target, .. } => (kind.as_ref().clone(), target.clone(), None),
         // Its own kind, not the generic refusal it borrowed while none
         // existed (task 2.4). Never `ContextScopeStale`: that kind tells a
         // frontend to re-prepare a context-menu scope, which is not the
@@ -2203,7 +2260,9 @@ pub(crate) fn vfs_target(err: &VfsError) -> Option<String> {
         | VfsError::NotADirectory { path }
         | VfsError::IsADirectory { path }
         | VfsError::LinkRefused { path }
-        | VfsError::NotRegularFile { path } => Some(path.clone()),
+        | VfsError::NotRegularFile { path }
+        | VfsError::VerifyMismatch { path }
+        | VfsError::VerifyUnreadable { path, .. } => Some(path.clone()),
         VfsError::Unsupported { op } => Some((*op).to_owned()),
         // The destination is the useful half: a caller told "cannot rename
         // across a boundary" wants to know where it was trying to land.

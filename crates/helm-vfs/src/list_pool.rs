@@ -461,6 +461,7 @@ mod tests {
         DirEntry {
             name: VfsName::from(name),
             metadata: Metadata {
+                attributes: Default::default(),
                 object_identity: None,
                 file_type: FileType::File,
                 is_hidden: false,

@@ -86,10 +86,13 @@ pub use attributes_split::{
     SplitArgs,
 };
 mod cmdline;
+mod colors;
 mod directory_sync;
 #[cfg(feature = "dev-fixtures")]
 mod dynamic_bench;
 mod dynamic_cli;
+#[cfg(feature = "dev-fixtures")]
+mod file_colors_bench;
 mod file_diff;
 mod find_index_cli;
 mod folder_tree_bench;
@@ -101,6 +104,7 @@ mod settings_cli;
 mod small_file_bench;
 mod space_usage_bench;
 mod suggestions;
+mod transfer_cli;
 pub use suggestions::SuggestionsAction;
 #[cfg(test)]
 mod suggestions_cli_tests;
@@ -1136,6 +1140,8 @@ pub struct QueueLocation {
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Subcommand)]
 pub enum Commands {
+    /// Manage rules that colour file names in directory listings.
+    Colors(colors::ColorsArgs),
     /// Import or export favorite folders through the shared core commands.
     Hotlist {
         #[command(subcommand)]
@@ -1166,6 +1172,8 @@ pub enum Commands {
         on_conflict: CliConflictPolicy,
         #[command(flatten)]
         queue: QueueArgs,
+        #[command(flatten)]
+        transfer: transfer_cli::TransferArgs,
     },
     /// Move paths into a destination directory, as a queued job.
     #[command(name = "move")]
@@ -1178,11 +1186,18 @@ pub enum Commands {
         on_conflict: CliConflictPolicy,
         #[command(flatten)]
         queue: QueueArgs,
+        #[command(flatten)]
+        transfer: transfer_cli::TransferArgs,
     },
     /// Operation-queue inspection and control.
     Queue {
         #[command(subcommand)]
         action: QueueAction,
+    },
+    /// Inspect failed items or adjust a transfer's speed limit.
+    Jobs {
+        #[command(subcommand)]
+        action: transfer_cli::JobsAction,
     },
     /// Undo the latest reversible file job in a durable queue and wait.
     Undo {
@@ -1225,6 +1240,12 @@ pub enum Commands {
         /// Maximum number of rows to return.
         #[arg(long, default_value_t = 50)]
         len: u32,
+        /// Output the window and its file colours as JSON.
+        #[arg(long)]
+        json: bool,
+        /// Rules file to use. Defaults to file-colors.toml in Helm's data directory.
+        #[arg(long)]
+        file_colors_store: Option<PathBuf>,
     },
     /// Re-sort a real local directory (`SetSort` + `ListWindow`) and print
     /// the resulting bounded window of rows.
@@ -2424,6 +2445,7 @@ fn run_main_inner() -> Result<i32, CliError> {
             line,
         } => return cmdline::run(&path, yes, terminal, settings_store, line),
         Commands::Hotlist { action } => hotlist::run(action),
+        Commands::Colors(args) => colors::run(args),
         Commands::Suggestions { action } => suggestions::run(action),
         Commands::ProjectPlaces { action } => project_places::run(action),
         Commands::Managed(args) => managed::run(args),
@@ -2433,10 +2455,26 @@ fn run_main_inner() -> Result<i32, CliError> {
             fixture,
             offset,
             len,
+            json,
+            file_colors_store,
         } => {
-            let out = run_ls(provider, &path, fixture.as_deref(), offset, len)?;
-            print!("{out}");
-            Ok(())
+            if json {
+                run_ls_json(
+                    provider,
+                    &path,
+                    fixture.as_deref(),
+                    offset,
+                    len,
+                    file_colors_store,
+                )
+            } else {
+                let out = match provider {
+                    CliProvider::Local => format_ls_local(&path, offset, len, file_colors_store)?,
+                    CliProvider::Fake => run_ls(provider, &path, fixture.as_deref(), offset, len)?,
+                };
+                print!("{out}");
+                Ok(())
+            }
         }
         Commands::Sort {
             path,
@@ -2912,22 +2950,27 @@ fn run_main_inner() -> Result<i32, CliError> {
             paths,
             on_conflict,
             queue,
-        } => {
-            let (sources, destination) = split_destination(&paths)?;
-            let out = run_copy(sources, destination, on_conflict.into(), queue.options())?;
-            print!("{out}");
-            Ok(())
-        }
+            transfer,
+        } => transfer_cli::run(
+            &paths,
+            on_conflict.into(),
+            queue.options(),
+            transfer,
+            helm_api::TransferOperation::Copy,
+        ),
         Commands::MoveCmd {
             paths,
             on_conflict,
             queue,
-        } => {
-            let (sources, destination) = split_destination(&paths)?;
-            let out = run_move(sources, destination, on_conflict.into(), queue.options())?;
-            print!("{out}");
-            Ok(())
-        }
+            transfer,
+        } => transfer_cli::run(
+            &paths,
+            on_conflict.into(),
+            queue.options(),
+            transfer,
+            helm_api::TransferOperation::Move,
+        ),
+        Commands::Jobs { action } => transfer_cli::jobs(action),
         Commands::Queue { action } => match run_queue(action) {
             Ok(out) => {
                 print!("{out}");
@@ -4293,22 +4336,38 @@ fn query_content_window(
     offset: u64,
     len: u32,
 ) -> Result<WindowResult, CliError> {
-    let window = query_list_window(ws, ctx, tab, offset, len)?;
+    let offset = content_window_offset(ws, ctx, tab, offset)?;
+    query_list_window(ws, ctx, tab, offset, len)
+}
+
+fn content_window_offset(
+    ws: &mut Workspace,
+    ctx: &DispatchContext,
+    tab: TabId,
+    offset: u64,
+) -> Result<u64, CliError> {
     // Callers pass a content offset. The wire offset is a view index, so
     // the same content slice starts one row later when the view leads with
-    // the parent entry. This is the only conversion.
-    if window.has_parent_entry {
-        query_list_window(ws, ctx, tab, offset + 1, len)
-    } else {
-        Ok(window)
-    }
+    // a parent entry. Inspect the flag without colouring any rows.
+    let window = query_list_window(ws, ctx, tab, 0, 0)?;
+    Ok(offset.saturating_add(u64::from(window.has_parent_entry)))
 }
 
 /// List a real local directory: open a [`Workspace`] on it
 /// ([`open_workspace_at`]), then query its bounded window through
 /// `handle_query` and include Git markers when enabled for the worktree.
 pub fn run_ls_local(os_path: &Path, offset: u64, len: u32) -> Result<String, CliError> {
+    format_ls_local(os_path, offset, len, None)
+}
+
+fn format_ls_local(
+    os_path: &Path,
+    offset: u64,
+    len: u32,
+    file_colors_store: Option<PathBuf>,
+) -> Result<String, CliError> {
     let (mut ws, ctx, tab_id) = open_workspace_at(os_path)?;
+    let _ = attach_ls_colors(&mut ws, file_colors_store);
     if let Some(settings) = helm_core::SettingsStore::open_default()
         .ok()
         .filter(|store| store.load().is_ok_and(|settings| settings.vcs.git))
@@ -4328,6 +4387,56 @@ pub fn run_ls_local(os_path: &Path, offset: u64, len: u32) -> Result<String, Cli
         }
         std::thread::sleep(Duration::from_millis(25));
     }
+}
+
+fn attach_ls_colors(ws: &mut Workspace, store: Option<PathBuf>) -> Option<String> {
+    use helm_core::file_colors::FileColorLoadStatus;
+
+    match colors::store_for_path(store) {
+        Ok(store) => ws.set_file_color_store(store),
+        Err(error) => return Some(error.to_string()),
+    }
+    match ws.file_color_rules().status() {
+        FileColorLoadStatus::LoadFailed { message, .. } => Some(message.clone()),
+        FileColorLoadStatus::Missing | FileColorLoadStatus::Loaded => None,
+    }
+}
+
+#[derive(serde::Serialize)]
+struct LsJson {
+    total: u64,
+    generation: u64,
+    complete: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    file_colors_recheck_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    file_colors_error: Option<String>,
+    rows: Vec<helm_api::Row>,
+}
+
+fn run_ls_json(
+    provider: CliProvider,
+    path: &Path,
+    fixture: Option<&Path>,
+    offset: u64,
+    len: u32,
+    store: Option<PathBuf>,
+) -> Result<(), CliError> {
+    let (mut ws, ctx, tab) = match provider {
+        CliProvider::Local => open_workspace_at(path)?,
+        CliProvider::Fake => open_ls_fake(fixture)?,
+    };
+    let file_colors_error = attach_ls_colors(&mut ws, store);
+    let mut window = query_content_window(&mut ws, &ctx, tab, offset, len)?;
+    window.rows.retain(|row| !row.is_parent);
+    colors::print_json(&LsJson {
+        total: window.total,
+        generation: window.generation,
+        complete: window.complete,
+        file_colors_recheck_at: window.file_colors_recheck_at,
+        file_colors_error,
+        rows: window.rows,
+    })
 }
 
 fn format_git_window(window: &WindowResult, git: &helm_api::GitWindow) -> String {
@@ -5727,6 +5836,11 @@ pub fn run_watch_local(os_path: &Path, take: Option<u64>) -> Result<(), CliError
                 io::stdout().flush()?;
                 printed += 1;
             }
+            Some(Event::FileColorsChanged { revision }) => {
+                println!("FileColorsChanged revision={revision}");
+                io::stdout().flush()?;
+                printed += 1;
+            }
             Some(Event::FolderTreeChanged { view, generation }) => {
                 println!("FolderTreeChanged view={view:?} generation={generation}");
                 io::stdout().flush()?;
@@ -6820,6 +6934,70 @@ fn job_has_settled(info: &JobInfo) -> bool {
         || info.state == JobState::AwaitingDecision
 }
 
+struct WorkspaceQueueJob {
+    info: JobInfo,
+    waiting_for_speed_limit: bool,
+    verification_bytes_read: u64,
+}
+
+fn wait_for_workspace_queue(
+    mut poll: impl FnMut() -> Result<(Vec<WorkspaceQueueJob>, UndoState), CliError>,
+    now: impl Fn() -> Instant,
+    mut wait: impl FnMut(),
+) -> Result<Vec<JobInfo>, CliError> {
+    let mut deadline = now() + SESSION_COMPLETE_TIMEOUT;
+    let mut previous_progress = std::collections::HashMap::new();
+    loop {
+        let (jobs, undo_state) = poll()?;
+        let unsettled = jobs.iter().find(|job| !job_has_settled(&job.info));
+        let all_terminal = jobs.iter().all(|job| job.info.state.is_terminal());
+        if unsettled.is_none() && (!all_terminal || undo_state != UndoState::Busy) {
+            return Ok(jobs.into_iter().map(|job| job.info).collect());
+        }
+
+        let mut progressed = false;
+        for job in &jobs {
+            let progress = job.info.progress;
+            let previous = previous_progress.insert(
+                job.info.id,
+                (
+                    progress.items_done,
+                    progress.bytes_done,
+                    job.verification_bytes_read,
+                ),
+            );
+            progressed |= previous.is_some_and(|(items, bytes, verification)| {
+                progress.items_done > items
+                    || progress.bytes_done > bytes
+                    || job.verification_bytes_read > verification
+            });
+        }
+        let observed_at = now();
+        if progressed || jobs.iter().any(|job| job.waiting_for_speed_limit) {
+            deadline = observed_at + SESSION_COMPLETE_TIMEOUT;
+        } else if observed_at >= deadline {
+            let detail = unsettled
+                .or_else(|| jobs.last())
+                .map_or_else(String::new, |job| {
+                    let info = &job.info;
+                    format!(
+                        " for {}, state={:?}, bytes={}/{}, waiting_for_speed_limit={}",
+                        info.id,
+                        info.state,
+                        info.progress.bytes_done,
+                        info.progress.bytes_total,
+                        job.waiting_for_speed_limit,
+                    )
+                });
+            return Err(CliError::Msg(format!(
+                "timed out after {SESSION_COMPLETE_TIMEOUT:?} without progress waiting for the queued \
+                 file operation to finish{detail}; undo={undo_state:?}"
+            )));
+        }
+        wait();
+    }
+}
+
 /// Wait for every job the scripted session has queued to stop moving, and stop
 /// the session if any of them ended badly.
 ///
@@ -6850,30 +7028,41 @@ fn settle_workspace_queue(
     ctx: &DispatchContext,
     reported_through: &mut Option<JobId>,
 ) -> Result<(), CliError> {
-    let deadline = Instant::now() + SESSION_COMPLETE_TIMEOUT;
-    let jobs = loop {
-        let jobs = workspace_jobs(ws, ctx)?;
-        let undo_busy = match handle_query(Some(ws), &ctx.registry, &ctx.keymap, Query::Undo)
-            .map_err(|e| CliError::Msg(describe_api_error(&e)))?
-        {
-            QueryResult::Undo(info) => info.state == UndoState::Busy,
-            other => {
-                unreachable!("Query::Undo always answers with QueryResult::Undo, got {other:?}")
-            }
-        };
-        let all_settled = jobs.iter().all(job_has_settled);
-        let all_terminal = jobs.iter().all(|info| info.state.is_terminal());
-        if all_settled && (!all_terminal || !undo_busy) {
-            break jobs;
-        }
-        if Instant::now() >= deadline {
-            return Err(CliError::Msg(format!(
-                "timed out after {SESSION_COMPLETE_TIMEOUT:?} waiting for the queued \
-                 file operation to finish"
-            )));
-        }
-        std::thread::sleep(WAIT_SLEEP_TICK);
-    };
+    let jobs = wait_for_workspace_queue(
+        || {
+            let jobs = workspace_jobs(ws, ctx)?;
+            let undo_state = match handle_query(Some(ws), &ctx.registry, &ctx.keymap, Query::Undo)
+                .map_err(|e| CliError::Msg(describe_api_error(&e)))?
+            {
+                QueryResult::Undo(info) => info.state,
+                other => {
+                    unreachable!("Query::Undo always answers with QueryResult::Undo, got {other:?}")
+                }
+            };
+            let jobs = jobs
+                .into_iter()
+                .map(|info| {
+                    let observation = ws
+                        .engine()
+                        .filter(|_| info.state == JobState::Running && info.transfer.is_some())
+                        .and_then(|engine| engine.observation(info.id));
+                    WorkspaceQueueJob {
+                        info,
+                        waiting_for_speed_limit: observation
+                            .as_ref()
+                            .is_some_and(|observation| observation.waiting_for_speed_limit),
+                        verification_bytes_read: observation
+                            .and_then(|observation| observation.current_item)
+                            .and_then(|item| item.verification)
+                            .map_or(0, |verification| verification.bytes_read),
+                    }
+                })
+                .collect();
+            Ok((jobs, undo_state))
+        },
+        Instant::now,
+        || std::thread::sleep(WAIT_SLEEP_TICK),
+    )?;
 
     for info in &jobs {
         if info.is_clean_outcome() {
@@ -7654,6 +7843,9 @@ pub fn run_workspace(
 /// The suggestions store uses the shared core default when not overridden.
 #[derive(Debug, Clone, Default, Args)]
 pub struct WorkspaceFixtures {
+    /// Managed settings directory for this workspace (defaults to Helm's data directory).
+    #[arg(long = "managed-config-dir", value_name = "DIR")]
+    pub managed_config: Option<PathBuf>,
     /// Suggestions TOML path; defaults to the shared core resolver.
     #[arg(long, value_name = "PATH")]
     pub suggestions_store: Option<PathBuf>,
@@ -7797,6 +7989,9 @@ pub fn run_workspace_with_queue(
         )?,
     };
     report_workspace_restore(&restore_report);
+    if let Some(dir) = &fixtures.managed_config {
+        ws.set_managed_store(helm_core::managed::ManagedStore::at(dir));
+    }
     #[cfg(feature = "dev-fixtures")]
     if let Some(date) = fixtures.fixed_local_date {
         ws.set_local_calendar(Arc::new(dynamic_cli::FixedCalendar(date)));
@@ -9146,7 +9341,7 @@ const SETTINGS_FIELD_NAMES: &str =
      find.record_recent_searches, find.use_system_index, favorites.record_health, navigation.record_recent_folders, \
      navigation.folder_suggestions, navigation.suggest_network_folders, \
      navigation.suggest_removable_folders, navigation.suggestion_exclusions, \
-     navigation.project_places, history.keep_days, history.keep_jobs, vcs.git, vcs.git_dim_ignored, vcs.svn";
+     navigation.project_places, transfer.verify, transfer.speed_limit, history.keep_days, history.keep_jobs, vcs.git, vcs.git_dim_ignored, vcs.svn";
 
 /// Parse a settings boolean value strictly (`true`/`false`), naming `field`
 /// on refusal. Shared by every boolean settings field rather than repeating
@@ -9282,6 +9477,7 @@ fn settings_update_command(field: &str, value: &str) -> Result<Command, CliError
             _ => Command::SetSvnEnabled { enabled },
         });
     }
+    let mut transfer = helm_api::TransferSettingsUpdate::default();
     let mut theme = None;
     let mut first_run_seen = None;
     let mut pane_split_percent = None;
@@ -9437,6 +9633,10 @@ fn settings_update_command(field: &str, value: &str) -> Result<Command, CliError
             suggestion_exclusions = Some(parse_suggestion_exclusions_value(value)?)
         }
         "navigation.project_places" => project_places = Some(parse_settings_bool(field, value)?),
+        "transfer.verify" => transfer.verify = Some(parse_settings_bool(field, value)?),
+        "transfer.speed_limit" => {
+            transfer.speed_limit = Some(transfer_cli::parse_speed_limit(value)?);
+        }
         "history.keep_days" => {
             history_keep_days = Some(parse_history_limit(field, value, "0..=3650")?)
         }
@@ -9458,6 +9658,7 @@ fn settings_update_command(field: &str, value: &str) -> Result<Command, CliError
         column_widths,
         fn_bar_hidden,
         dock: Box::new(helm_api::SettingsUpdateExtras {
+            transfer: (transfer != helm_api::TransferSettingsUpdate::default()).then_some(transfer),
             cmdline: helm_api::CmdlineSettingsUpdate {
                 command_dock,
                 shell,
@@ -10615,6 +10816,11 @@ fn run_bench_inner(check: bool, entries: usize, multiplier: f64) -> Result<(), C
             });
         }
     }
+    measurements.push(BenchMeasurement {
+        id: "file-colors-window",
+        elapsed: file_colors_bench::measure(samples)?,
+        strict_budget: Duration::from_millis(5),
+    });
     for m in &measurements {
         println!("{}", m.report_line(multiplier));
     }
@@ -10693,6 +10899,7 @@ fn newest_file_bench_rows(entries: usize) -> (Vec<helm_api::Row>, Option<String>
                 match_line: None,
                 match_column: None,
                 entry_token: None,
+                file_color: None,
             }
         })
         .collect();
@@ -10835,14 +11042,36 @@ fn wait_for_session_complete(session: &ListingSession) -> Result<(), CliError> {
 /// — see [`query_window_output`]'s doc comment for the same reasoning).
 #[cfg(feature = "dev-fixtures")]
 pub fn run_ls_fake(fixture: &Path, offset: u64, len: u32) -> Result<String, CliError> {
-    use helm_testkit::FakeVfs;
-
-    let toml_src = std::fs::read_to_string(fixture)?;
-    let vfs = FakeVfs::from_toml(&toml_src).map_err(|e| CliError::Fixture(e.to_string()))?;
+    let vfs = load_ls_fixture(fixture)?;
     let root = VPath::parse("/").map_err(|e| CliError::Path(e.to_string()))?;
 
     let window = list_window(&vfs, &root, offset, len)?;
     Ok(format_window(&window))
+}
+
+#[cfg(feature = "dev-fixtures")]
+fn load_ls_fixture(fixture: &Path) -> Result<helm_testkit::FakeVfs, CliError> {
+    let toml = std::fs::read_to_string(fixture)?;
+    helm_testkit::FakeVfs::from_toml(&toml).map_err(|error| CliError::Fixture(error.to_string()))
+}
+
+#[cfg(feature = "dev-fixtures")]
+fn open_ls_fake(fixture: Option<&Path>) -> Result<(Workspace, DispatchContext, TabId), CliError> {
+    let fixture = fixture
+        .ok_or_else(|| CliError::Msg("`--provider fake` requires `--fixture <toml>`".into()))?;
+    let root = VPath::root();
+    let mut ws = load_ls_fixture(fixture)?.into_workspace(root.clone(), root)?;
+    let ctx = DispatchContext::with_stores(None, None)?;
+    wait_workspace_ready(&mut ws, &ctx)?;
+    let tab = active_tab_id(&mut ws, &ctx, PaneSide::Left)?;
+    Ok((ws, ctx, tab))
+}
+
+#[cfg(not(feature = "dev-fixtures"))]
+fn open_ls_fake(_fixture: Option<&Path>) -> Result<(Workspace, DispatchContext, TabId), CliError> {
+    Err(CliError::Msg(
+        "`--provider fake` requires the `dev-fixtures` feature".into(),
+    ))
 }
 
 #[cfg(not(feature = "dev-fixtures"))]
@@ -11228,7 +11457,14 @@ impl QueueSession {
     /// mean guessing that a mistyped path was meant as a new queue, and the
     /// journal's own error names the path it could not open.
     pub fn open(location: Option<&Path>) -> Result<Self, CliError> {
-        Self::open_inner(location, None)
+        Self::open_inner(location, None, None)
+    }
+
+    fn open_for_queue_work(queue: &Path, settings_file: Option<PathBuf>) -> Result<Self, CliError> {
+        let settings_file =
+            settings_file.or_else(|| std::env::var_os("HELM_SETTINGS_FILE").map(PathBuf::from));
+        let settings = settings_store_from_flag(settings_file)?;
+        Self::open_inner(Some(queue), None, Some(&settings))
     }
 
     /// Like [`Self::open`], but inject a trash backend.
@@ -11241,12 +11477,13 @@ impl QueueSession {
         location: Option<&Path>,
         trash: Arc<dyn helm_platform::trash::Trash>,
     ) -> Result<Self, CliError> {
-        Self::open_inner(location, Some(trash))
+        Self::open_inner(location, Some(trash), None)
     }
 
     fn open_inner(
         location: Option<&Path>,
         trash: Option<Arc<dyn helm_platform::trash::Trash>>,
+        settings: Option<&helm_core::SettingsStore>,
     ) -> Result<Self, CliError> {
         // Before anything is opened or queued: a mistyped crash threshold is a
         // crash that will never come, and the caller would read the clean exit
@@ -11273,7 +11510,7 @@ impl QueueSession {
         // `wire_path` submits — and so do dynamic archive mounts.
         let cwd = std::env::current_dir()
             .map_err(|err| CliError::Msg(format!("cannot read the working directory: {err}")))?;
-        let (mut ws, ctx) = open_workspace_pair(&cwd)?;
+        let (mut ws, ctx) = open_workspace_pair_with_drives(&cwd, DriveCache::native(), settings)?;
         let engine = open_engine(dir, &ws, trash)?;
         ws.attach_engine(Arc::new(engine));
         Ok(Self {
@@ -11653,6 +11890,7 @@ impl QueueSession {
         wait: bool,
     ) -> Result<JobId, CliError> {
         let submission = JobSubmission::Copy {
+            options: Default::default(),
             sources: wire_paths(sources)?,
             destination: wire_path(destination)?,
         };
@@ -11668,6 +11906,7 @@ impl QueueSession {
         wait: bool,
     ) -> Result<JobId, CliError> {
         let submission = JobSubmission::Move {
+            options: Default::default(),
             sources: wire_paths(sources)?,
             destination: wire_path(destination)?,
         };
@@ -11821,7 +12060,7 @@ impl QueueSession {
     /// Format a bounded JSON summary for one submitted or settled job.
     pub(crate) fn job_summary_json(&mut self, id: JobId) -> Result<String, CliError> {
         let info = self.job(id)?;
-        let value = serde_json::json!({
+        let mut value = serde_json::json!({
             "job_id": id.get(),
             "verb": info.verb,
             "state": info.state,
@@ -11831,6 +12070,13 @@ impl QueueSession {
             "skipped": info.skipped,
             "failure_count": info.failure_count,
         });
+        if let Some(transfer) = info.transfer {
+            let limits = self.detail(id)?;
+            value["transfer"] = serde_json::json!(transfer);
+            value["job_speed_limit"] = serde_json::json!(limits.job_speed_limit);
+            value["global_speed_limit"] = serde_json::json!(limits.global_speed_limit);
+            value["effective_speed_limit"] = serde_json::json!(limits.effective_speed_limit);
+        }
         let rendered = serde_json::to_string(&value)
             .map_err(|err| CliError::Msg(format!("encode job summary JSON: {err}")))?;
         Ok(format!("{rendered}\n"))
@@ -12840,7 +13086,7 @@ pub fn run_queue(action: QueueAction) -> Result<String, CliError> {
             QueueSession::open(Some(&at.queue))?.pause(JobId::new(job))
         }
         QueueAction::Resume { job, at } => {
-            QueueSession::open(Some(&at.queue))?.resume(JobId::new(job))
+            QueueSession::open_for_queue_work(&at.queue, None)?.resume(JobId::new(job))
         }
         QueueAction::Cancel { job, at } => {
             QueueSession::open(Some(&at.queue))?.cancel(JobId::new(job))
@@ -12850,24 +13096,38 @@ pub fn run_queue(action: QueueAction) -> Result<String, CliError> {
             decision,
             all,
             at,
-        } => QueueSession::open(Some(&at.queue))?.resolve(JobId::new(job), decision.into(), all),
+        } => QueueSession::open_for_queue_work(&at.queue, None)?.resolve(
+            JobId::new(job),
+            decision.into(),
+            all,
+        ),
         QueueAction::ResolveNamed {
             job,
             name,
             generation,
             at,
-        } => QueueSession::open(Some(&at.queue))?.resolve_named(JobId::new(job), name, generation),
+        } => QueueSession::open_for_queue_work(&at.queue, None)?.resolve_named(
+            JobId::new(job),
+            name,
+            generation,
+        ),
         QueueAction::ResolveFailure {
             job,
             decision,
             generation,
             at,
-        } => QueueSession::open(Some(&at.queue))?.resolve_failure(
+        } => QueueSession::open_for_queue_work(&at.queue, None)?.resolve_failure(
             JobId::new(job),
             decision.into(),
             generation,
         ),
-        QueueAction::Recover { resume, at } => QueueSession::open(Some(&at.queue))?.recover(resume),
+        QueueAction::Recover { resume, at } => {
+            if resume {
+                QueueSession::open_for_queue_work(&at.queue, None)?.recover(true)
+            } else {
+                QueueSession::open(Some(&at.queue))?.recover(false)
+            }
+        }
         QueueAction::ClearHistory { at } => QueueSession::open(Some(&at.queue))?.clear_history(),
         QueueAction::Dismiss { job, at } => {
             QueueSession::open(Some(&at.queue))?.dismiss_history_job(JobId::new(job))
@@ -13079,6 +13339,173 @@ mod favorite_identity_output_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn review5_recovery_engine_uses_saved_global_transfer_limit() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source");
+        let destination = root.path().join("destination");
+        std::fs::create_dir(&destination).unwrap();
+        let payload = vec![0xec; 16 * 1024 * 1024];
+        std::fs::write(&source, &payload).unwrap();
+
+        let rate = 8 * 1024 * 1024;
+        let settings_file = root.path().join("settings.toml");
+        let mut settings = helm_core::Settings::default();
+        settings.transfer.speed_limit = Some(rate);
+        helm_core::SettingsStore::at(&settings_file)
+            .save(&settings)
+            .unwrap();
+
+        let mut initial = QueueSession::open(Some(root.path())).unwrap();
+        // Hold the original engine at a low global rate so dropping it leaves
+        // an unfinished job with no per-job limit in the journal.
+        initial
+            .ws
+            .engine()
+            .unwrap()
+            .set_global_speed_limit(Some(64 * 1024))
+            .unwrap();
+        let job = initial
+            .submit_copy(&[source], &destination, ConflictPolicy::Fail, false)
+            .unwrap();
+        drop(initial);
+
+        let mut recovery =
+            QueueSession::open_for_queue_work(root.path(), Some(settings_file)).unwrap();
+        assert!(recovery.job(job).unwrap().awaiting_resume);
+        recovery.recover(true).unwrap();
+        let observation = recovery.detail(job).unwrap();
+        assert_eq!(observation.job_speed_limit, None);
+        assert_eq!(observation.effective_speed_limit, Some(rate));
+        assert_eq!(std::fs::read(destination.join("source")).unwrap(), payload);
+    }
+
+    fn review5_workspace_job(
+        bytes_done: u64,
+        bytes_total: u64,
+        state: JobState,
+    ) -> WorkspaceQueueJob {
+        let info = JobInfo {
+            id: JobId::new(1),
+            verb: "copy".into(),
+            state,
+            progress: helm_api::JobProgress {
+                bytes_done,
+                bytes_total,
+                items_done: u64::from(state.is_terminal()),
+                items_total: 1,
+                ..Default::default()
+            },
+            transfer: Some(Default::default()),
+            generation: 1,
+            failure_count: 0,
+            skipped: 0,
+            parked_on: None,
+            parked_failure: None,
+            decisions: None,
+            pending_failure_count: 0,
+            awaiting_resume: false,
+            finish_time: None,
+            kind: None,
+            source: None,
+            destination: None,
+            retry_of: None,
+            retried_as: None,
+            retry: None,
+        };
+        WorkspaceQueueJob {
+            info,
+            waiting_for_speed_limit: false,
+            verification_bytes_read: 0,
+        }
+    }
+
+    #[test]
+    fn review5_workspace_settle_allows_progress_past_the_original_deadline() {
+        let start = Instant::now();
+        let tick = SESSION_COMPLETE_TIMEOUT / 2;
+        let polls = std::cell::Cell::new(0_u32);
+        let chunks = [b"one", b"two", b"end"];
+        let total = chunks.iter().map(|chunk| chunk.len() as u64).sum();
+        let jobs = wait_for_workspace_queue(
+            || {
+                let completed = polls.get() as usize;
+                let state = if completed == chunks.len() {
+                    JobState::Completed
+                } else {
+                    JobState::Running
+                };
+                let bytes = chunks[..completed]
+                    .iter()
+                    .map(|chunk| chunk.len() as u64)
+                    .sum();
+                Ok((
+                    vec![review5_workspace_job(bytes, total, state)],
+                    UndoState::Ready,
+                ))
+            },
+            || start + tick * polls.get(),
+            || polls.set(polls.get() + 1),
+        )
+        .unwrap();
+        assert_eq!(polls.get() as usize, chunks.len());
+        assert_eq!(jobs[0].progress.bytes_done, total);
+        assert_eq!(jobs[0].state, JobState::Completed);
+    }
+
+    #[test]
+    fn review5_workspace_settle_allows_speed_limit_waits() {
+        let start = Instant::now();
+        let polls = std::cell::Cell::new(0);
+        let waits = [true, true, true, false];
+        let payload = b"one throttled chunk";
+        let total = payload.len() as u64;
+        let jobs = wait_for_workspace_queue(
+            || {
+                let waiting = waits[polls.get() as usize];
+                let (state, done) = if waiting {
+                    (JobState::Running, 0)
+                } else {
+                    (JobState::Completed, total)
+                };
+                let mut job = review5_workspace_job(done, total, state);
+                job.waiting_for_speed_limit = waiting;
+                Ok((vec![job], UndoState::Ready))
+            },
+            || start + SESSION_COMPLETE_TIMEOUT * polls.get(),
+            || polls.set(polls.get() + 1),
+        )
+        .unwrap();
+        assert_eq!(polls.get() as usize, waits.len() - 1);
+        assert_eq!(jobs[0].progress.bytes_done, total);
+    }
+
+    #[test]
+    fn review5_workspace_settle_reports_stalled_job_and_undo_state() {
+        let start = Instant::now();
+        let polls = std::cell::Cell::new(0);
+        let written = b"first";
+        let remaining = b"second";
+        let done = written.len() as u64;
+        let total = done + remaining.len() as u64;
+        let error = wait_for_workspace_queue(
+            || {
+                Ok((
+                    vec![review5_workspace_job(done, total, JobState::Running)],
+                    UndoState::Busy,
+                ))
+            },
+            || start + SESSION_COMPLETE_TIMEOUT * polls.get(),
+            || polls.set(polls.get() + 1),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("state=Running"), "{error}");
+        assert!(error.contains(&format!("bytes={done}/{total}")), "{error}");
+        assert!(error.contains("waiting_for_speed_limit=false"), "{error}");
+        assert!(error.contains("undo=Busy"), "{error}");
+    }
 
     /// The credential fixture is a *presence* store: it must report the account
     /// it was given, refuse to hand back any real secret, and — the property
@@ -16477,6 +16904,7 @@ mod tests {
                 usage: None,
                 git: None,
                 initial_read_count: None,
+                file_colors_recheck_at: None,
                 source_id: 0,
                 rows: Vec::new(),
                 total: 0,
@@ -16548,6 +16976,7 @@ mod tests {
             match_line: None,
             match_column: None,
             entry_token: None,
+            file_color: None,
         }
     }
 
@@ -16562,6 +16991,7 @@ mod tests {
             usage: None,
             git: None,
             initial_read_count: None,
+            file_colors_recheck_at: None,
             source_id: 0,
             rows: vec![
                 sample_row("..", 0, true),
@@ -16585,6 +17015,11 @@ mod tests {
 
     fn sample_observation(waiting: Option<helm_api::ProviderRecoveryRef>) -> Observation {
         Observation {
+            transfer: None,
+            job_speed_limit: None,
+            global_speed_limit: None,
+            effective_speed_limit: None,
+            waiting_for_speed_limit: None,
             route: helm_api::RouteSummary::Transfer {
                 sources: helm_api::SourceSummary {
                     count: 1,

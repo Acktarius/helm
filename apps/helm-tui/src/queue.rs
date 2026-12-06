@@ -297,6 +297,11 @@ mod tests {
             .cloned()
             .map(|job| {
                 let observation = helm_api::Observation {
+                    transfer: None,
+                    job_speed_limit: None,
+                    global_speed_limit: None,
+                    effective_speed_limit: None,
+                    waiting_for_speed_limit: None,
                     route: helm_api::RouteSummary::Create {
                         path: "/fixture".into(),
                     },
@@ -352,6 +357,11 @@ mod tests {
             0,
         );
         let mut observation = helm_api::Observation {
+            transfer: None,
+            job_speed_limit: None,
+            global_speed_limit: None,
+            effective_speed_limit: None,
+            waiting_for_speed_limit: None,
             route: helm_api::RouteSummary::Transfer {
                 sources: helm_api::SourceSummary {
                     count: 100,
@@ -363,6 +373,7 @@ mod tests {
             unit: helm_api::WorkUnit::Bytes,
             total: helm_api::WorkTotal::Known(500000),
             current_item: Some(helm_api::CurrentItem {
+                verification: None,
                 path: "/dst/file".into(),
                 total: helm_api::WorkTotal::Known(5000),
                 transferred: helm_api::WorkTotal::Known(0),
@@ -443,6 +454,11 @@ mod tests {
         };
         let mut job = job(5, JobState::Running, JobProgress::default(), 0);
         let mut observation = helm_api::Observation {
+            transfer: None,
+            job_speed_limit: None,
+            global_speed_limit: None,
+            effective_speed_limit: None,
+            waiting_for_speed_limit: None,
             route: helm_api::RouteSummary::Create {
                 path: "/zero".into(),
             },
@@ -514,6 +530,7 @@ mod tests {
 
     fn job(id: u64, state: JobState, progress: JobProgress, failures: u64) -> JobInfo {
         JobInfo {
+            transfer: None,
             id: JobId::new(id),
             verb: "copy".to_string(),
             state,

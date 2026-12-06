@@ -90,6 +90,7 @@ fn submit_copy(
         state,
         Command::SubmitJob {
             submission: JobSubmission::Copy {
+                options: Default::default(),
                 sources: vec![VPathRepr::from(vpath_str(source))],
                 destination: VPathRepr::from(vpath_str(destination_dir)),
             },

@@ -40,11 +40,12 @@ persisting filter state across restarts.
 
 ## Decisions
 
-1. **One `FailedItems` record per terminal job, new format version (11).**
+1. **One `FailedItems` record per terminal job, new format version (12).**
    `Record::FailedItems { version: u16, job, items: Vec<FailedItemRecord { source: Option<PathRecord>,
    target: PathRecord, reason: String }>, total: u64 }`, appended and synced before the `Terminal` record
    when the job has failures; capped at 1,000 items (`FAILED_ITEMS_RECORDED_MAX`). Declared lazily like
-   format 9/10 (`FAILED_ITEMS_FORMAT_VERSION = 11`). Compaction copies it next to the job's `Retired`
+   format 9/10/11 (`RETRY_HISTORY_FORMAT_VERSION = 12`; format 11 is the transfer-options format from
+   `transfer-filters-verify-and-throttle`). Compaction copies it next to the job's `Retired`
    record. Recovery fills `JobRecord.failures` from it and sets a `failure_details: Recorded |
    Unavailable` flag; `Unavailable` when a failed job has no record (older journal).
    *Why not keep `Item`/`Finished` records:* they carry no reason and compaction exists to drop them.
@@ -83,13 +84,13 @@ persisting filter state across restarts.
    `retried_as: Option<u64>`, `retry: Option<RetryAvailability>`
    (`Available { covered, total } | Unavailable { reason: RetryRefusal }`). Paths come from the stored
    request (`RouteSummary` logic reused, not duplicated). Links are journaled: the retry job's
-   `Submitted` record gains `retry_of: Option<u64>` (format 11); `retried_as` is derived on load from
+   `Submitted` record gains `retry_of: Option<u64>` (format 12); `retried_as` is derived on load from
    the newest job naming it.
 
 6. **Retry rebuild per operation** in helm-ops (`fn retry_request(original: &JobRequest, items:
    &[FailedItem]) -> Result<JobRequest, RetryRefusal>`):
    copy/move → new `JobRequest::TransferPairs { op: Copy | Move, pairs: Vec<(VPath, VPath)> }`
-   (journaled in format 11), each pair planned with `CopyTo`/`MoveTo` semantics. Needed because failed
+   (journaled in format 12), each pair planned with `CopyTo`/`MoveTo` semantics. Needed because failed
    files deep in a copied tree have different target folders, while `Copy`/`Move` take one destination
    and `CopyTo`/`MoveTo` take one pair. Delete/trash → `Delete`/`Trash` on the failed paths;
    attributes → the same `ChangeAttributes` on the failed paths; rename / mkdir / create file → the
@@ -137,7 +138,7 @@ persisting filter state across restarts.
 ## Migration Plan
 
 Additive API; new journal format declared lazily, so journals without failures or retries keep their
-current format. Rollback = older build refuses a format-11 journal (as today with 10).
+current format. Rollback = older build refuses a format-12 journal (as today with 11).
 
 ## Open Questions
 

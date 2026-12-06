@@ -77,10 +77,15 @@ impl FedView<'_> {
 
     /// One window of the view: rows in this tab's order, marks decorated,
     /// the cursor clamped to the last row (`None` with no hits).
-    pub(super) fn window(&self, offset: u64, len: u32) -> WindowResult {
-        let mut window = self
-            .session
-            .query_window_by(offset, len, |row| self.state.hit_id(row));
+    pub(super) fn window(
+        &self,
+        offset: u64,
+        len: u32,
+        colors: Option<crate::file_colors::FileColorEvaluator<'_>>,
+    ) -> WindowResult {
+        let mut window =
+            self.session
+                .query_window_by(offset, len, |row| self.state.hit_id(row), colors);
         let start = offset.min(window.total) as usize;
         for (index, row) in window.rows.iter_mut().enumerate() {
             row.selected = self.state.selected.contains(&self.hit_id(start + index));

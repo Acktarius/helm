@@ -29,7 +29,438 @@
 //! user will be asked to send us when a copy goes wrong, and a format that
 //! `cat` explains is worth more here than the bytes it costs.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+use managed_receipt_proofs::{Checkpoint as ManagedReceiptCheckpoint, ProofStore};
+
+mod managed_receipt_proofs {
+    use std::collections::{BTreeMap, HashSet};
+    #[cfg(unix)]
+    use std::fs::File;
+    use std::fs::{self, OpenOptions};
+    use std::io::{self, Read, Write};
+    use std::path::{Path, PathBuf};
+
+    use helm_api::JobId;
+    use helm_vfs::VPath;
+    use serde::{Deserialize, Serialize};
+    use sha2::{Digest, Sha256};
+
+    use crate::{ManagedReceiptObligation, ManagedRelocation, ReversePlanItem};
+
+    use super::{ItemOutcome, Journal, PathRecord, Record, RequestRecord};
+
+    const DIRECTORY: &str = ".helm-managed-receipt-proofs";
+    const PROOF_BYTES: u64 = 256 * 1024;
+    const MAX_PROOF_ENTRIES: usize = 200_000;
+
+    #[derive(Clone, Debug, Deserialize, Serialize)]
+    #[serde(deny_unknown_fields)]
+    struct Proof {
+        incarnation: [u8; 16],
+        from: PathRecord,
+        to: PathRecord,
+        job: JobId,
+        receipt: ManagedRelocation,
+        returned: bool,
+        #[serde(default)]
+        retired: bool,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    pub(super) struct ReceiptRoute {
+        pub from: VPath,
+        pub to: VPath,
+        pub digest: [u8; 32],
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    pub(super) struct Checkpoint {
+        pub route: ReceiptRoute,
+        pub job: JobId,
+        generation: Option<[u8; 16]>,
+    }
+
+    impl Checkpoint {
+        pub(super) fn from_record(record: &Record) -> Option<Self> {
+            let Record::Finished {
+                job,
+                outcome: ItemOutcome::Done,
+                effects,
+                managed_receipt: Some(receipt),
+                ..
+            } = record
+            else {
+                return None;
+            };
+            let [crate::UndoEffect::Relocated { from, to, .. }] = effects.as_slice() else {
+                return None;
+            };
+            Some(Self::new(JobId::new(*job), from.path(), to.path(), receipt))
+        }
+
+        fn new(job: JobId, from: &VPath, to: &VPath, receipt: &ManagedRelocation) -> Self {
+            Self {
+                route: ReceiptRoute {
+                    from: from.clone(),
+                    to: to.clone(),
+                    digest: receipt.digest,
+                },
+                job,
+                generation: receipt.restore_generation,
+            }
+        }
+
+        fn receipt(&self) -> ManagedRelocation {
+            ManagedRelocation {
+                digest: self.route.digest,
+                restore_generation: self.generation,
+            }
+        }
+    }
+
+    impl Proof {
+        fn checkpoint(&self) -> Checkpoint {
+            Checkpoint::new(
+                self.job,
+                &self.from.to_vpath(),
+                &self.to.to_vpath(),
+                &self.receipt,
+            )
+        }
+    }
+
+    pub(crate) struct ProofStore {
+        directory: PathBuf,
+        incarnation: [u8; 16],
+    }
+
+    impl ProofStore {
+        pub(super) fn new(journal: &Path, incarnation: [u8; 16]) -> Self {
+            let mut name = JOURNAL_PREFIX.to_owned();
+            name.push_str(&hex(&incarnation));
+            Self {
+                directory: journal.with_file_name(DIRECTORY).join(name),
+                incarnation,
+            }
+        }
+
+        fn file(&self, from: &VPath, to: &VPath) -> io::Result<PathBuf> {
+            let key = serde_json::to_vec(&(PathRecord::of(from), PathRecord::of(to)))?;
+            Ok(self.directory.join(hex(&Sha256::digest(key))))
+        }
+
+        fn check_directory(&self, create: bool) -> io::Result<()> {
+            let base = self
+                .directory
+                .parent()
+                .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+            for path in [base, self.directory.as_path()] {
+                if create {
+                    match fs::create_dir(path) {
+                        Ok(()) => {
+                            if let Some(parent) = path.parent() {
+                                sync_directory(parent)?;
+                            }
+                        }
+                        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                        Err(error) => return Err(error),
+                    }
+                }
+                let (metadata, link) = helm_platform::fs_no_follow::metadata(path)?;
+                if link || !metadata.is_dir() {
+                    return Err(io::Error::other(
+                        "Managed receipt proof directory is not a plain folder.",
+                    ));
+                }
+            }
+            Ok(())
+        }
+
+        fn read(path: &Path) -> io::Result<Proof> {
+            let file =
+                helm_platform::fs_no_follow::open_regular_file(path).map_err(io::Error::other)?;
+            let mut bytes = Vec::new();
+            file.take(PROOF_BYTES + 1).read_to_end(&mut bytes)?;
+            if bytes.len() as u64 > PROOF_BYTES {
+                return Err(io::Error::other(
+                    "Managed receipt proof exceeds its size limit.",
+                ));
+            }
+            Ok(serde_json::from_slice(&bytes)?)
+        }
+
+        fn get(&self, from: &VPath, to: &VPath) -> Option<Proof> {
+            self.get_verified(from, to).ok().flatten()
+        }
+
+        fn get_verified(&self, from: &VPath, to: &VPath) -> io::Result<Option<Proof>> {
+            let path = self.file(from, to)?;
+            match self
+                .check_directory(false)
+                .and_then(|()| fs::symlink_metadata(&path))
+            {
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(error) => return Err(error),
+            }
+            let actual = Self::read(&path)?;
+            if actual.incarnation == self.incarnation
+                && actual.from.exact
+                && actual.to.exact
+                && actual.from.to_vpath() == *from
+                && actual.to.to_vpath() == *to
+            {
+                Ok(Some(actual))
+            } else {
+                Err(io::Error::other(
+                    "Managed receipt proof does not match its verified route.",
+                ))
+            }
+        }
+
+        fn write(&self, proof: &Proof) -> io::Result<()> {
+            self.check_directory(true)?;
+            let path = self.file(&proof.from.to_vpath(), &proof.to.to_vpath())?;
+            let temp = path.with_extension("tmp");
+            match fs::remove_file(&temp) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+            let mut output = OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(&temp)?;
+            serde_json::to_writer(&mut output, proof)?;
+            output.write_all(b"\n")?;
+            output.sync_all()?;
+            drop(output);
+            fs::rename(&temp, &path)?;
+            sync_directory(&self.directory)
+        }
+
+        pub(super) fn completed(&self, checkpoint: &Checkpoint) -> io::Result<()> {
+            let ReceiptRoute { from, to, .. } = &checkpoint.route;
+            if let Some(previous) = self.get_verified(from, to)? {
+                // A later restore of the same receipt replaces the earlier
+                // generation. Replay never overwrites it or its acknowledgement.
+                if previous.job.get() > checkpoint.job.get() || previous.checkpoint() == *checkpoint
+                {
+                    return Ok(());
+                }
+                if previous.job == checkpoint.job {
+                    return Err(io::Error::other("Conflicting proofs for one managed move."));
+                }
+            }
+            self.write(&Proof {
+                incarnation: self.incarnation,
+                from: PathRecord::of(from),
+                to: PathRecord::of(to),
+                job: checkpoint.job,
+                receipt: checkpoint.receipt(),
+                returned: false,
+                retired: false,
+            })
+        }
+
+        pub(crate) fn reverse_completed(
+            &self,
+            job: JobId,
+            item: &ReversePlanItem,
+        ) -> io::Result<()> {
+            let ReversePlanItem::Relocate {
+                source,
+                destination,
+                ..
+            } = item
+            else {
+                return Ok(());
+            };
+            let Some(mut proof) = self
+                .get_verified(destination.path(), source.path())?
+                .filter(|proof| proof.job == job)
+            else {
+                return Ok(());
+            };
+            if !proof.returned && !proof.retired {
+                proof.returned = true;
+                self.write(&proof)?;
+            }
+            Ok(())
+        }
+
+        pub(crate) fn restored(
+            &self,
+            job: JobId,
+            from: &VPath,
+            to: &VPath,
+            receipt: &ManagedRelocation,
+        ) -> bool {
+            self.get(from, to).is_some_and(|proof| {
+                proof.job == job && !proof.retired && !proof.returned && proof.receipt == *receipt
+            })
+        }
+
+        pub(crate) fn returned(
+            &self,
+            from: &VPath,
+            to: &VPath,
+            receipt: &ManagedRelocation,
+        ) -> bool {
+            self.get(from, to)
+                .is_some_and(|proof| !proof.retired && proof.returned && proof.receipt == *receipt)
+        }
+
+        pub(crate) fn forget(&self, from: &VPath, to: &VPath, digest: &[u8; 32]) -> io::Result<()> {
+            for (from, to) in [(from, to), (to, from)] {
+                if let Some(mut proof) = self
+                    .get_verified(from, to)?
+                    .filter(|proof| !proof.retired && &proof.receipt.digest == digest)
+                {
+                    proof.retired = true;
+                    self.write(&proof)?;
+                }
+            }
+            Ok(())
+        }
+
+        fn indexed(&self) -> impl Iterator<Item = Proof> + '_ {
+            let entries = self
+                .check_directory(false)
+                .and_then(|()| fs::read_dir(&self.directory))
+                .ok();
+            entries
+                .into_iter()
+                .flatten()
+                .take(MAX_PROOF_ENTRIES)
+                .filter_map(|entry| {
+                    let path = entry.ok()?.path();
+                    let proof = Self::read(&path).ok()?;
+                    (proof.incarnation == self.incarnation
+                        && proof.from.exact
+                        && proof.to.exact
+                        && self
+                            .file(&proof.from.to_vpath(), &proof.to.to_vpath())
+                            .ok()?
+                            == path)
+                        .then_some(proof)
+                })
+        }
+
+        pub(crate) fn obligations(&self) -> Vec<ManagedReceiptObligation> {
+            self.indexed()
+                .filter(|proof| !proof.retired)
+                .map(|proof| ManagedReceiptObligation {
+                    from: proof.from.to_vpath(),
+                    to: proof.to.to_vpath(),
+                    receipt: proof.receipt,
+                    owner: (!proof.returned).then_some((proof.incarnation, proof.job)),
+                })
+                .collect()
+        }
+
+        pub(super) fn acknowledged(&self) -> HashSet<Checkpoint> {
+            self.indexed()
+                .filter(|proof| proof.retired)
+                .map(|proof| proof.checkpoint())
+                .collect()
+        }
+
+        /// Remove only the same acknowledgements after the journal that no
+        /// longer references them has been published.
+        pub(super) fn prune(&self, acknowledged: HashSet<Checkpoint>) {
+            if acknowledged.is_empty() {
+                return;
+            }
+            for checkpoint in acknowledged {
+                let ReceiptRoute { from, to, .. } = &checkpoint.route;
+                if self
+                    .get(from, to)
+                    .is_some_and(|proof| proof.retired && proof.checkpoint() == checkpoint)
+                {
+                    if let Ok(path) = self.file(from, to) {
+                        let _ = fs::remove_file(path);
+                    }
+                }
+            }
+            let _ = sync_directory(&self.directory);
+        }
+
+        pub(super) fn recover(&self, records: &[Record]) -> io::Result<()> {
+            for checkpoint in records.iter().filter_map(Checkpoint::from_record) {
+                self.completed(&checkpoint)?;
+            }
+            self.recover_reverses(records)
+        }
+
+        /// An admitted reverse relocation can report Done only after the actual
+        /// move succeeds. Recreate any missing returned flag from its synced
+        /// checkpoint, but never recreate a forward proof already retired.
+        fn recover_reverses(&self, records: &[Record]) -> io::Result<()> {
+            match self.check_directory(false) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+                Err(error) => return Err(error),
+            }
+            let mut sources = BTreeMap::new();
+            let mut items = BTreeMap::new();
+            for record in records {
+                match record {
+                    Record::Submitted {
+                        job,
+                        request: RequestRecord::Undo { source_job },
+                        ..
+                    } => {
+                        sources.insert(*job, JobId::new(*source_job));
+                    }
+                    Record::ReverseItem { job, item, .. } => {
+                        items.entry(*job).or_insert_with(Vec::new).push(item)
+                    }
+                    Record::Finished {
+                        job,
+                        index,
+                        outcome: ItemOutcome::Done,
+                        ..
+                    } => {
+                        if let Some(source) = sources.get(job) {
+                            if let Some(item) = items.get(job).and_then(|items| items.get(*index)) {
+                                self.reverse_completed(*source, item)?;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Ok(())
+        }
+    }
+
+    const JOURNAL_PREFIX: &str = "queue-";
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    fn sync_directory(path: &Path) -> io::Result<()> {
+        #[cfg(unix)]
+        File::open(path)?.sync_all()?;
+        #[cfg(not(unix))]
+        let _ = path;
+        Ok(())
+    }
+
+    impl Journal {
+        pub(crate) fn managed_proofs(&self) -> Option<ProofStore> {
+            self.incarnation()
+                .map(|incarnation| ProofStore::new(&self.path, incarnation))
+        }
+    }
+}
+
+#[cfg(all(test, windows))]
+#[path = "../tests/support/reviewed_view_unit.rs"]
+mod reviewed_view_tests;
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -40,7 +471,9 @@ use serde::{Deserialize, Serialize};
 use crate::error::{OpsError, Result, RetentionError};
 use helm_api::{ConflictDecision, ConflictPolicy, ErrorPolicy, JobState};
 
-use crate::job::{ItemAction, JobRequest, PlanItem};
+use crate::job::{
+    FilterCounts, ItemAction, JobRequest, JobSpec, MoveLeafKind, Plan, PlanItem, TransferOptions,
+};
 use crate::reverse::ReversePlanItem;
 use crate::undo::{BackupOwnership, UndoReceipt, UndoUnavailable};
 
@@ -50,10 +483,13 @@ use crate::undo::{BackupOwnership, UndoReceipt, UndoUnavailable};
 /// than guessed at: acting on a half-understood record is how a recovery
 /// deletes the wrong file.
 const FORMAT_VERSION: u32 = RETRY_HISTORY_FORMAT_VERSION;
-/// Format 11: terminal failed-item details and links to the original job.
-const RETRY_HISTORY_FORMAT_VERSION: u32 = 11;
+/// Format 12: terminal failed-item details and links to the original job.
+const RETRY_HISTORY_FORMAT_VERSION: u32 = 12;
 const FAILED_ITEMS_RECORD_VERSION: u16 = 1;
 pub(crate) const FAILED_ITEMS_RECORDED_MAX: usize = 1_000;
+/// Format 11: transfer options, filter counts, limit changes and verified copies.
+/// Declared lazily in the same synced write as the first such record.
+const TRANSFER_FORMAT_VERSION: u32 = 11;
 /// Format 10: durable issue acknowledgement and explicit history dismissal.
 /// Declared lazily before the first such record.
 const HISTORY_LIFECYCLE_FORMAT_VERSION: u32 = 10;
@@ -126,7 +562,7 @@ impl FailedItemRecord {
 /// malformed/foreign overlays refuse opening rather than using display text.
 /// Historical `exact: false` records remain inexact and cannot be resumed.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-struct PathRecord {
+pub(crate) struct PathRecord {
     segments: Vec<String>,
     #[serde(default = "yes")]
     exact: bool,
@@ -164,12 +600,16 @@ impl<'de> Deserialize<'de> for PathRecord {
     }
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 fn yes() -> bool {
     true
 }
 
 impl PathRecord {
-    fn of(path: &helm_vfs::VPath) -> Self {
+    pub(crate) fn of(path: &helm_vfs::VPath) -> Self {
         Self::of_names(path.segments())
     }
 
@@ -198,7 +638,7 @@ impl PathRecord {
         }
     }
 
-    fn to_vpath(&self) -> helm_vfs::VPath {
+    pub(crate) fn to_vpath(&self) -> helm_vfs::VPath {
         let names = if self.native_segments.is_empty() {
             self.segments
                 .iter()
@@ -258,6 +698,8 @@ enum Record {
         version: u16,
         job: u64,
         errors: Vec<(PathRecord, String)>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        filter_counts: Option<FilterCounts>,
     },
     PendingFailure {
         version: u16,
@@ -276,12 +718,28 @@ enum Record {
         deferred_scan: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         reviewed: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        preserve_reviewed_relocations: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        queue_incarnation: Option<[u8; 16]>,
         job: u64,
         request: RequestRecord,
         conflict: ConflictPolicy,
         error: ErrorPolicy,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         retry_of: Option<JobId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        transfer_options: Option<TransferOptions>,
+    },
+    JobSpeedLimit {
+        job: u64,
+        limit: Option<u64>,
+    },
+    /// A matching staged check completed before the provider may publish.
+    VerifiedCopy {
+        job: u64,
+        index: usize,
+        copy: VerifiedCopy,
     },
     /// One item of a job's plan, in execution order.
     Item {
@@ -298,6 +756,11 @@ enum Record {
         /// panic).
         #[serde(default)]
         is_dir: bool,
+        // Earlier filtered plans recorded only the regular-file requirement.
+        #[serde(default, skip_serializing_if = "is_false")]
+        require_regular_source: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_source_kind: Option<MoveLeafKind>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         attributes: Option<AttributesRecord>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -314,7 +777,11 @@ enum Record {
         item: ReversePlanItem,
     },
     /// A job's plan is complete and it may start.
-    Planned { job: u64 },
+    Planned {
+        job: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        filter_counts: Option<FilterCounts>,
+    },
     /// About to execute an item. Written and **made durable before the write
     /// handle exists**, so the staging artefact a kill would leave is already
     /// named by something that survives the kill.
@@ -327,7 +794,10 @@ enum Record {
     /// [`Self::Started`] for several items of one job at once, made durable by
     /// one write **before any of their write handles exists**. Their
     /// [`Self::Finished`] records may then arrive in any order. Format 4.
-    StartedBatch { job: u64, items: Vec<StartedItem> },
+    StartedBatch {
+        job: u64,
+        items: Vec<StartedItem>,
+    },
     /// The checkpoint: an item finished. The provider's publish is atomic, so
     /// this records a fact the medium already guarantees.
     Finished {
@@ -339,6 +809,11 @@ enum Record {
         effects: Vec<crate::UndoEffect>,
         #[serde(default)]
         unavailable_reasons: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        transfer: Option<TransferOutcome>,
+        /// Same durable checkpoint as the guarded managed relocation.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        managed_receipt: Option<crate::ManagedRelocation>,
     },
     /// A move that could not rename grew into these items.
     Expanded {
@@ -373,7 +848,7 @@ enum Record {
         index: usize,
         target: PathRecord,
     },
-    /// Failed items and their uncapped count, synced before Terminal. Format 11.
+    /// Failed items and their uncapped count, synced before Terminal. Format 12.
     FailedItems {
         version: u16,
         job: u64,
@@ -393,6 +868,8 @@ enum Record {
     /// no checkpoints. The request keeps only the first path of each list;
     /// [`RetiredTotals::source_count`] keeps how many there were. Format 5.
     Retired {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        queue_incarnation: Option<[u8; 16]>,
         job: u64,
         request: RequestRecord,
         conflict: ConflictPolicy,
@@ -406,6 +883,12 @@ enum Record {
         failures: u64,
         skipped: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        transfer_options: Option<TransferOptions>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        filter_counts: Option<FilterCounts>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        transfer_history: Option<TransferHistory>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         finished_at_unix_secs: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         acknowledged_issue_version: Option<u64>,
@@ -413,13 +896,23 @@ enum Record {
     /// Durable record that the user reviewed `job`'s terminal issues up to
     /// `version` (format 10). Survives restarts so acknowledged failures do
     /// not re-trigger the attention badge on every launch.
-    IssuesAcknowledged { job: u64, version: u64 },
-    /// Durable record removing finished jobs from History (single dismiss or
-    /// bulk Clear History, format 10). Also acts as a job-id watermark when
-    /// compaction drops all older finished jobs.
-    HistoryDismissed { jobs: Vec<u64> },
+    IssuesAcknowledged {
+        job: u64,
+        version: u64,
+    },
+    /// Durable record removing finished jobs from History (format 10).
+    /// Compaction uses it to retain the job-id watermark and queue identity
+    /// even when the last History row is removed.
+    HistoryDismissed {
+        jobs: Vec<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        queue_incarnation: Option<[u8; 16]>,
+    },
     /// Complete semantic receipt, durable before any slot can name it ready.
-    UndoReceipt { version: u16, receipt: UndoReceipt },
+    UndoReceipt {
+        version: u16,
+        receipt: UndoReceipt,
+    },
     /// Commit that makes a previously durable receipt the global ready slot.
     UndoReady {
         version: u16,
@@ -475,6 +968,79 @@ enum Record {
     },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum VerifyFailure {
+    Mismatch { path: String },
+    Unreadable { path: String, message: String },
+}
+
+impl VerifyFailure {
+    pub(crate) fn from_error(error: &helm_vfs::VfsError) -> Option<Self> {
+        match error {
+            helm_vfs::VfsError::VerifyMismatch { path } => {
+                Some(Self::Mismatch { path: path.clone() })
+            }
+            helm_vfs::VfsError::VerifyUnreadable { path, message } => Some(Self::Unreadable {
+                path: path.clone(),
+                message: message.chars().take(1024).collect(),
+            }),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn into_error(self) -> helm_vfs::VfsError {
+        match self {
+            Self::Mismatch { path } => helm_vfs::VfsError::VerifyMismatch { path },
+            Self::Unreadable { path, message } => {
+                helm_vfs::VfsError::VerifyUnreadable { path, message }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) enum TransferOutcome {
+    Verified,
+    SourceFolderKept,
+    VerifyFailed(VerifyFailure),
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct TransferHistory {
+    pub(crate) kept_folders: u64,
+    pub(crate) verified: u64,
+    pub(crate) verify_failed: u64,
+    pub(crate) failures: Vec<(u64, VerifyFailure)>,
+}
+
+impl TransferHistory {
+    fn record_failure(&mut self, ordinal: u64, failure: VerifyFailure) {
+        self.verify_failed += 1;
+        if self.failures.len() < 128 {
+            self.failures.push((ordinal, failure));
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct VerifiedCopy {
+    target: PathRecord,
+    pub(crate) bytes: u64,
+    pub(crate) digest: [u8; 32],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) source_proof: Option<helm_vfs::MutationProof>,
+}
+
+impl VerifiedCopy {
+    pub(crate) fn target(&self) -> helm_vfs::VPath {
+        self.target.to_vpath()
+    }
+}
+
+fn stored_options(options: &TransferOptions) -> Option<&TransferOptions> {
+    (options != &TransferOptions::default()).then_some(options)
+}
+
 impl Record {
     /// Minimum header format for this record in a compacted journal.
     /// Native path overlays in any payload additionally require format 6.
@@ -495,6 +1061,7 @@ impl Record {
                 request: RequestRecord::TransferPairs { .. },
                 ..
             } => RETRY_HISTORY_FORMAT_VERSION,
+            record if record.requires_transfer_format() => TRANSFER_FORMAT_VERSION,
             Self::IssuesAcknowledged { .. }
             | Self::HistoryDismissed { .. }
             | Self::Retired {
@@ -548,6 +1115,36 @@ impl Record {
             } => DECISION_FORMAT_VERSION,
             _ => RETIRED_FORMAT_VERSION,
         }
+    }
+
+    fn requires_transfer_format(&self) -> bool {
+        matches!(
+            self,
+            Self::Submitted {
+                transfer_options: Some(_),
+                ..
+            } | Self::Retired {
+                transfer_options: Some(_),
+                ..
+            } | Self::Retired {
+                filter_counts: Some(_),
+                ..
+            } | Self::Planned {
+                filter_counts: Some(_),
+                ..
+            } | Self::ScanCoverage {
+                filter_counts: Some(_),
+                ..
+            } | Self::Item {
+                expected_source_kind: Some(_),
+                ..
+            } | Self::Item {
+                require_regular_source: true,
+                ..
+            } | Self::JobSpeedLimit { .. }
+                | Self::VerifiedCopy { .. }
+        ) || matches!(self, Self::Expanded { items, .. }
+            if items.iter().any(|item| item.expected_source_kind.is_some()))
     }
 
     fn compact_request(&self) -> Option<&RequestRecord> {
@@ -615,6 +1212,8 @@ struct ExpandedItem {
     guarded: bool,
     #[serde(default)]
     is_dir: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    expected_source_kind: Option<MoveLeafKind>,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -1310,6 +1909,61 @@ pub struct Journal {
     /// ([`Self::begin_compaction`]); no second one starts meanwhile.
     compacting: bool,
     retention: RetentionPolicy,
+    incarnation: QueueIncarnation,
+    durable_undo: DurableUndo,
+    /// Keep durable move checkpoints when a derived receipt proof write failed.
+    managed_proofs_need_replay: bool,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum QueueIncarnation {
+    Missing,
+    Known([u8; 16]),
+    Inconsistent,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum DurableUndo {
+    Empty(Option<u64>),
+    Ready(u64),
+    Unavailable(u64),
+    Spent(u64),
+    Consuming,
+}
+
+impl DurableUndo {
+    fn from_replay(state: &RecoveredUndo, frontier: Option<u64>) -> Self {
+        match state {
+            RecoveredUndo::Empty => Self::Empty(frontier),
+            RecoveredUndo::Ready(receipt) => Self::Ready(receipt.submission_sequence()),
+            RecoveredUndo::Unavailable(descriptor) => {
+                Self::Unavailable(descriptor.submission_sequence())
+            }
+            RecoveredUndo::Spent(receipt) => Self::Spent(receipt.submission_sequence()),
+            RecoveredUndo::Consuming { .. } => Self::Consuming,
+        }
+    }
+
+    pub(crate) fn proves_obsolete(self, job: JobId) -> bool {
+        match self {
+            Self::Ready(sequence) | Self::Unavailable(sequence) => sequence > job.get(),
+            Self::Spent(sequence) => sequence >= job.get(),
+            Self::Empty(_) | Self::Consuming => false,
+        }
+    }
+
+    pub(crate) fn unarmed_sequence(self) -> Option<u64> {
+        match self {
+            Self::Empty(sequence) => sequence,
+            _ => None,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct ReviewedSubmission {
+    pub preserve_relocations: bool,
+    pub incarnation_seed: Option<[u8; 16]>,
 }
 
 /// Limits on finished jobs kept in History. `None` means no age limit.
@@ -1408,8 +2062,11 @@ impl Journal {
                 error: ErrorPolicy,
                 #[serde(skip_serializing_if = "Option::is_none")]
                 retry_of: Option<JobId>,
+                #[serde(skip_serializing_if = "Option::is_none")]
+                transfer_options: Option<&'a TransferOptions>,
             },
         }
+        let transfer_options = stored_options(&spec.transfer_options);
         let capacity = match &spec.request {
             JobRequest::TransferChildren {
                 parent,
@@ -1436,6 +2093,7 @@ impl Journal {
                 conflict: spec.conflict_policy,
                 error: spec.error_policy,
                 retry_of: spec.retry_of,
+                transfer_options,
             },
         )
         .map_err(|error| OpsError::Journal {
@@ -1443,6 +2101,8 @@ impl Journal {
         })?;
         let required_format = if requires_retry_history_format(spec) {
             RETRY_HISTORY_FORMAT_VERSION
+        } else if transfer_options.is_some() {
+            TRANSFER_FORMAT_VERSION
         } else if matches!(
             spec.request,
             JobRequest::ChangeAttributes { .. }
@@ -1502,10 +2162,17 @@ impl Journal {
         policy: RetentionPolicy,
     ) -> std::result::Result<u64, RetentionError> {
         let records = read_records(path.as_ref(), None)?.records;
+        let proofs = match queue_incarnation(&records) {
+            QueueIncarnation::Known(incarnation) => {
+                Some(ProofStore::new(path.as_ref(), incarnation))
+            }
+            _ => None,
+        };
         let plan = compacted(
             &records,
             policy,
             current_unix_secs(),
+            &read_acknowledged(proofs.as_ref()),
             CompactionReason::Retention {
                 jobs: &BTreeMap::new(),
                 dry_run: true,
@@ -1537,14 +2204,29 @@ impl Journal {
         // itself is intact, the half-written copy is not.
         let _ = std::fs::remove_file(compact_temp_path(&path));
         let mut read = read_records(&path, None)?;
-        if let Some(records) = compacted(
-            &read.records,
-            policy,
-            now_unix_secs,
-            CompactionReason::Open(read.valid_bytes),
-        )
-        .and_then(|plan| plan.records)
-        {
+        let incarnation = queue_incarnation(&read.records);
+        let proofs = if let QueueIncarnation::Known(incarnation) = incarnation {
+            Some(managed_receipt_proofs::ProofStore::new(&path, incarnation))
+        } else {
+            None
+        };
+        let managed_proofs_need_replay = proofs
+            .as_ref()
+            .is_some_and(|proofs| proofs.recover(&read.records).is_err());
+        let mut acknowledged = read_acknowledged(proofs.as_ref());
+        let open_compaction = if managed_proofs_need_replay {
+            None
+        } else {
+            compacted(
+                &read.records,
+                policy,
+                now_unix_secs,
+                &acknowledged,
+                CompactionReason::Open(read.valid_bytes),
+            )
+            .and_then(|plan| plan.records)
+        };
+        if let Some(records) = open_compaction {
             // Best effort: a journal that cannot be rewritten (a full disk is
             // the likely reason) still opens exactly as it was.
             let written = write_compact_copy(&path, &records, false)
@@ -1559,6 +2241,10 @@ impl Journal {
                     needs_separator: false,
                 };
             }
+        }
+        if let Some(proofs) = &proofs {
+            preserve_replayed_acknowledgements(&read.records, &mut acknowledged);
+            proofs.prune(acknowledged);
         }
         let existed = path.exists();
         // Replay discards a torn tail; remove those same bytes before writing
@@ -1589,6 +2275,9 @@ impl Journal {
             compacted_len: read.valid_bytes,
             compacting: false,
             retention: policy,
+            incarnation,
+            durable_undo: DurableUndo::Empty(None),
+            managed_proofs_need_replay,
         };
         if read.needs_separator {
             journal
@@ -1610,7 +2299,9 @@ impl Journal {
             // Older readers must refuse rather than treat these as empty plans.
             journal.append(&Record::Version(DEFERRED_FORMAT_VERSION))?;
         }
-        journal.recovered = Some(fold(read.records));
+        let recovered = fold(read.records);
+        journal.durable_undo = DurableUndo::from_replay(&recovered.undo, recovered.undo_sequence);
+        journal.recovered = Some(recovered);
         Ok(journal)
     }
 
@@ -1633,18 +2324,48 @@ impl Journal {
     pub fn compact_at(&mut self, now_unix_secs: Option<u64>) -> Result<bool> {
         self.sync()?;
         let read = read_records(&self.path, None)?;
+        let (proofs, mut acknowledged) = self.acknowledged_receipts(&read.records)?;
         let Some(records) = compacted(
             &read.records,
             self.retention,
             now_unix_secs,
+            &acknowledged,
             CompactionReason::Explicit,
         )
         .and_then(|plan| plan.records) else {
+            if let Some(proofs) = &proofs {
+                preserve_replayed_acknowledgements(&read.records, &mut acknowledged);
+                proofs.prune(acknowledged);
+            }
             self.compacted_len = read.valid_bytes;
             return Ok(false);
         };
         self.replace_with_compacted(&records)?;
+        if let Some(proofs) = &proofs {
+            preserve_replayed_acknowledgements(&records, &mut acknowledged);
+            proofs.prune(acknowledged);
+        }
         Ok(true)
+    }
+
+    /// The managed receipt proof store and the checkpoints a verified
+    /// cleanup already acknowledged. Replays the move checkpoints into the
+    /// store first when an earlier proof write failed.
+    fn acknowledged_receipts(
+        &mut self,
+        records: &[Record],
+    ) -> Result<(Option<ProofStore>, HashSet<ManagedReceiptCheckpoint>)> {
+        let proofs = self.managed_proofs();
+        if self.managed_proofs_need_replay {
+            if let Some(proofs) = &proofs {
+                proofs.recover(records).map_err(|error| {
+                    Self::io(&self.path, "recover managed receipt proofs from", &error)
+                })?;
+            }
+            self.managed_proofs_need_replay = false;
+        }
+        let acknowledged = read_acknowledged(proofs.as_ref());
+        Ok((proofs, acknowledged))
     }
 
     fn replace_with_compacted(&mut self, records: &[Record]) -> Result<()> {
@@ -1672,7 +2393,7 @@ impl Journal {
     /// the job itself, a Cancel included — for as long as it took to parse
     /// and rewrite a 120 MB journal.
     pub(crate) fn begin_compaction(&mut self) -> Option<CompactionSnapshot> {
-        if self.compacting {
+        if self.compacting || self.managed_proofs_need_replay {
             return None;
         }
         let len = self.file.metadata().ok()?.len();
@@ -1710,14 +2431,21 @@ impl Journal {
     }
 
     fn commit_compaction(&mut self, prepared: PreparedCompaction) -> Result<()> {
+        if self.managed_proofs_need_replay {
+            return Err(OpsError::Journal {
+                message: "A managed receipt proof still needs its move checkpoint.".into(),
+            });
+        }
         self.sync()?;
         let PreparedCompaction {
             mut copy,
             mut len,
             snapshot_len,
             format,
+            mut acknowledged,
         } = prepared;
         let tail = read_tail(&self.path, snapshot_len)?;
+        preserve_replayed_acknowledgements(&tail, &mut acknowledged);
         let mut final_format = format;
         let mut out = std::io::BufWriter::new(&mut copy);
         for record in tail {
@@ -1757,6 +2485,9 @@ impl Journal {
         self.file = copy;
         self.format = final_format;
         self.compacted_len = len;
+        if let Some(proofs) = self.managed_proofs() {
+            proofs.prune(acknowledged);
+        }
         Ok(())
     }
 
@@ -1782,6 +2513,10 @@ impl Journal {
     /// [`Self::finished`] — write several records then sync once so a
     /// multi-thousand-item plan does not pay one fsync per line.
     fn write_record(&mut self, record: &Record) -> Result<()> {
+        if self.format < TRANSFER_FORMAT_VERSION && record.requires_transfer_format() {
+            self.write_record(&Record::Version(TRANSFER_FORMAT_VERSION))?;
+            self.format = TRANSFER_FORMAT_VERSION;
+        }
         if record.compact_request().is_some() && self.format < CHILDREN_FORMAT_VERSION {
             self.write_record(&Record::Version(CHILDREN_FORMAT_VERSION))?;
             self.format = CHILDREN_FORMAT_VERSION;
@@ -1834,35 +2569,29 @@ impl Journal {
         error: ErrorPolicy,
         items: &[PlanItem],
     ) -> Result<()> {
-        let spec = crate::JobSpec::new(request.clone(), conflict).with_error_policy(error);
-        self.submitted_with_scan_errors(job, &spec, items, &[])
+        self.submitted_plan(
+            job,
+            &JobSpec::new(request.clone(), conflict).with_error_policy(error),
+            &Plan::new(items.to_vec(), Vec::new()),
+        )
     }
 
-    pub(crate) fn submitted_with_scan_errors(
-        &mut self,
-        job: JobId,
-        spec: &crate::JobSpec,
-        items: &[PlanItem],
-        errors: &[crate::ScanError],
-    ) -> Result<()> {
+    pub(crate) fn submitted_plan(&mut self, job: JobId, spec: &JobSpec, plan: &Plan) -> Result<()> {
         self.declare_submission(spec)?;
-        // One fsync for the whole submission, not one per planned item: a
-        // large tree copy would otherwise spend its life in sync_data.
-        // Durability of the plan before any item runs is what matters, and
-        // that holds as long as this method does not return until the sync
-        // completes.
+        // One fsync for the whole submission, not one per planned item.
         self.write_record(&Record::Submitted {
             deferred_scan: false,
             reviewed: false,
+            preserve_reviewed_relocations: false,
+            queue_incarnation: None,
             job: job.get(),
             request: RequestRecord::of(&spec.request),
             conflict: spec.conflict_policy,
             error: spec.error_policy,
             retry_of: spec.retry_of,
+            transfer_options: stored_options(&spec.transfer_options).cloned(),
         })?;
-        self.write_plan_items(job, items)?;
-        self.scan_coverage(job, errors)?;
-        self.write_record(&Record::Planned { job: job.get() })?;
+        self.write_plan(job, plan)?;
         self.sync()
     }
 
@@ -1871,21 +2600,57 @@ impl Journal {
         job: JobId,
         spec: &crate::JobSpec,
         items: &[PlanItem],
+        review: &ReviewedSubmission,
     ) -> Result<()> {
+        let incarnation = match (self.incarnation, review.incarnation_seed) {
+            (QueueIncarnation::Known(id), Some(_)) | (QueueIncarnation::Missing, Some(id)) => {
+                Some(id)
+            }
+            (QueueIncarnation::Inconsistent, Some(_)) => {
+                return Err(OpsError::Journal {
+                    message: "The queue records disagree about its identity.".into(),
+                })
+            }
+            _ => None,
+        };
         self.declare_submission(spec)?;
         self.declare_format(REVIEWED_FORMAT_VERSION)?;
         self.write_record(&Record::Submitted {
             deferred_scan: false,
             reviewed: true,
+            preserve_reviewed_relocations: review.preserve_relocations,
+            queue_incarnation: incarnation,
             job: job.get(),
             request: RequestRecord::of(&spec.request),
             conflict: spec.conflict_policy,
             error: spec.error_policy,
             retry_of: spec.retry_of,
+            transfer_options: None,
         })?;
         self.write_plan_items(job, items)?;
-        self.write_record(&Record::Planned { job: job.get() })?;
+        self.write_record(&Record::Planned {
+            job: job.get(),
+            filter_counts: None,
+        })?;
+        if let Some(id) = incarnation {
+            self.incarnation = QueueIncarnation::Known(id);
+        }
         self.sync()
+    }
+
+    pub(crate) fn incarnation(&self) -> Option<[u8; 16]> {
+        match self.incarnation {
+            QueueIncarnation::Known(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn durable_undo(&self) -> DurableUndo {
+        self.durable_undo
+    }
+
+    pub(crate) fn managed_proofs_ready(&self) -> bool {
+        !self.managed_proofs_need_replay
     }
 
     /// Persist an accepted request before its worker scans storage. Repeating
@@ -1894,40 +2659,90 @@ impl Journal {
     pub(crate) fn submitted_deferred(
         &mut self,
         job: JobId,
-        spec: &crate::JobSpec,
-        items: Option<&[PlanItem]>,
-    ) -> Result<()> {
-        self.submitted_deferred_with_scan_errors(job, spec, items, &[])
-    }
-
-    pub(crate) fn submitted_deferred_with_scan_errors(
-        &mut self,
-        job: JobId,
-        spec: &crate::JobSpec,
-        items: Option<&[PlanItem]>,
-        errors: &[crate::ScanError],
+        spec: &JobSpec,
+        plan: Option<&Plan>,
     ) -> Result<()> {
         self.declare_submission(spec)?;
         self.write_record(&Record::Submitted {
             deferred_scan: true,
             reviewed: false,
+            preserve_reviewed_relocations: false,
+            queue_incarnation: None,
             job: job.get(),
             request: RequestRecord::of(&spec.request),
             conflict: spec.conflict_policy,
             error: spec.error_policy,
             retry_of: spec.retry_of,
+            transfer_options: stored_options(&spec.transfer_options).cloned(),
         })?;
-        if let Some(items) = items {
-            self.write_plan_items(job, items)?;
-            self.scan_coverage(job, errors)?;
-            self.write_record(&Record::Planned { job: job.get() })?;
+        if let Some(plan) = plan {
+            self.write_plan(job, plan)?;
         }
         self.sync()
+    }
+
+    fn write_plan(&mut self, job: JobId, plan: &Plan) -> Result<()> {
+        self.write_plan_items(job, plan.items())?;
+        // ScanCoverage can commit the plan without its following Planned record.
+        if !plan.scan_errors().is_empty() {
+            self.decision_record(&Record::ScanCoverage {
+                version: 1,
+                job: job.get(),
+                errors: plan
+                    .scan_errors()
+                    .iter()
+                    .map(|e| (PathRecord::of(&e.path), e.error.to_string()))
+                    .collect(),
+                filter_counts: plan.filter_counts(),
+            })?;
+        }
+        self.write_record(&Record::Planned {
+            job: job.get(),
+            filter_counts: plan.filter_counts(),
+        })
+    }
+
+    pub(crate) fn job_speed_limit(&mut self, job: JobId, limit: Option<u64>) -> Result<()> {
+        self.append(&Record::JobSpeedLimit {
+            job: job.get(),
+            limit,
+        })
+    }
+
+    pub(crate) fn verified_copy(
+        &mut self,
+        job: JobId,
+        index: usize,
+        target: &helm_vfs::VPath,
+        bytes: u64,
+        digest: [u8; 32],
+        source_proof: Option<helm_vfs::MutationProof>,
+    ) -> Result<()> {
+        self.append(&Record::VerifiedCopy {
+            job: job.get(),
+            index,
+            copy: VerifiedCopy {
+                target: PathRecord::of(target),
+                bytes,
+                digest,
+                source_proof,
+            },
+        })
     }
 
     /// A plan is committed only after all Item records and Planned are synced.
     /// Bound temporary encoding storage rather than issuing one syscall per item.
     fn write_plan_items(&mut self, job: JobId, items: &[PlanItem]) -> Result<()> {
+        // Items are encoded straight into the buffer, past `write_record`'s
+        // transition check, so declare format 11 here for leaf-kind items.
+        if self.format < TRANSFER_FORMAT_VERSION
+            && items
+                .iter()
+                .any(|item| item.expected_source_kind().is_some())
+        {
+            self.write_record(&Record::Version(TRANSFER_FORMAT_VERSION))?;
+            self.format = TRANSFER_FORMAT_VERSION;
+        }
         let mut buffer = Vec::with_capacity(64 * 1024);
         for item in items {
             let start = buffer.len();
@@ -1941,6 +2756,8 @@ impl Journal {
                     bytes: item.bytes(),
                     guarded: item.is_guarded(),
                     is_dir: item.is_directory_step(),
+                    require_regular_source: false,
+                    expected_source_kind: item.expected_source_kind(),
                     attributes: item.attributes().map(AttributesRecord::of),
                     split_part: item.split_part_payload().map(|p| SplitPartRecord {
                         offset: p.offset,
@@ -2009,20 +2826,6 @@ impl Journal {
         Ok(())
     }
 
-    fn scan_coverage(&mut self, job: JobId, errors: &[crate::ScanError]) -> Result<()> {
-        if !errors.is_empty() {
-            self.decision_record(&Record::ScanCoverage {
-                version: 1,
-                job: job.get(),
-                errors: errors
-                    .iter()
-                    .map(|e| (PathRecord::of(&e.path), e.error.to_string()))
-                    .collect(),
-            })?;
-        }
-        Ok(())
-    }
-
     pub(crate) fn pending_failure(
         &mut self,
         job: JobId,
@@ -2059,6 +2862,8 @@ impl Journal {
         self.write_record(&Record::Submitted {
             deferred_scan: false,
             reviewed: false,
+            preserve_reviewed_relocations: false,
+            queue_incarnation: None,
             job: job.get(),
             request: RequestRecord::Undo {
                 source_job: source_job.get(),
@@ -2066,6 +2871,7 @@ impl Journal {
             conflict: ConflictPolicy::Fail,
             error: ErrorPolicy::Stop,
             retry_of: None,
+            transfer_options: None,
         })?;
         for item in items {
             self.write_record(&Record::ReverseItem {
@@ -2074,7 +2880,10 @@ impl Journal {
                 item: item.clone(),
             })?;
         }
-        self.write_record(&Record::Planned { job: job.get() })?;
+        self.write_record(&Record::Planned {
+            job: job.get(),
+            filter_counts: None,
+        })?;
         self.sync()
     }
 
@@ -2157,6 +2966,7 @@ impl Journal {
         self.sync()
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn finished(
         &mut self,
         job: JobId,
@@ -2165,6 +2975,7 @@ impl Journal {
         bytes: u64,
         effects: &[crate::UndoEffect],
         unavailable_reasons: &[String],
+        transfer: Option<&TransferOutcome>,
     ) -> Result<()> {
         // Write without syncing: the next [`Self::starting`] or
         // [`Self::terminal`] fsync covers it. Losing a trailing Finished
@@ -2177,7 +2988,45 @@ impl Journal {
             bytes,
             effects: effects.to_vec(),
             unavailable_reasons: unavailable_reasons.to_vec(),
+            transfer: transfer.cloned(),
+            managed_receipt: None,
         })
+    }
+
+    pub(crate) fn finished_managed_relocation(
+        &mut self,
+        job: JobId,
+        index: usize,
+        bytes: u64,
+        effects: &[crate::UndoEffect],
+        unavailable_reasons: &[String],
+        receipt: &crate::ManagedRelocation,
+    ) -> Result<()> {
+        let record = Record::Finished {
+            job: job.get(),
+            index,
+            outcome: ItemOutcome::Done,
+            bytes,
+            effects: effects.to_vec(),
+            unavailable_reasons: unavailable_reasons.to_vec(),
+            transfer: None,
+            managed_receipt: Some(receipt.clone()),
+        };
+        let checkpoint =
+            managed_receipt_proofs::Checkpoint::from_record(&record).ok_or_else(|| {
+                OpsError::Journal {
+                    message: "Managed receipt proof requires one verified relocation.".into(),
+                }
+            })?;
+        let proofs = self.managed_proofs().ok_or_else(|| OpsError::Journal {
+            message: "Managed relocation requires a known durable queue.".into(),
+        })?;
+        self.append(&record)?;
+        if let Err(error) = proofs.completed(&checkpoint) {
+            self.managed_proofs_need_replay = true;
+            return Err(Self::io(&self.path, "record managed relocation in", &error));
+        }
+        Ok(())
     }
 
     /// Bounded non-mutating checkpoints: unchanged per-item wire records,
@@ -2194,6 +3043,8 @@ impl Journal {
                     bytes: 0,
                     effects: Vec::new(),
                     unavailable_reasons: Vec::new(),
+                    transfer: None,
+                    managed_receipt: None,
                 },
             )
             .map_err(|err| OpsError::Journal {
@@ -2220,7 +3071,28 @@ impl Journal {
             bytes: 0,
             effects: Vec::new(),
             unavailable_reasons: Vec::new(),
+            transfer: None,
+            managed_receipt: None,
         })
+    }
+
+    pub(crate) fn record_managed_inverse(
+        &mut self,
+        job: JobId,
+        item: &ReversePlanItem,
+    ) -> Result<()> {
+        let Some(proofs) = self.managed_proofs() else {
+            return Ok(());
+        };
+        if let Err(error) = proofs.reverse_completed(job, item) {
+            self.managed_proofs_need_replay = true;
+            return Err(Self::io(
+                &self.path,
+                "record a completed managed inverse for",
+                &error,
+            ));
+        }
+        Ok(())
     }
 
     pub(crate) fn expanded(&mut self, job: JobId, index: usize, items: &[PlanItem]) -> Result<()> {
@@ -2236,6 +3108,7 @@ impl Journal {
                     bytes: item.bytes(),
                     guarded: item.is_guarded(),
                     is_dir: item.is_directory_step(),
+                    expected_source_kind: item.expected_source_kind(),
                 })
                 .collect(),
         })
@@ -2307,6 +3180,7 @@ impl Journal {
         }
         self.history_lifecycle_record(&Record::HistoryDismissed {
             jobs: jobs.to_vec(),
+            queue_incarnation: None,
         })
     }
 
@@ -2367,7 +3241,9 @@ impl Journal {
         self.append(&Record::UndoReceipt {
             version: UNDO_RECORD_VERSION,
             receipt: receipt.clone(),
-        })
+        })?;
+        self.durable_undo = DurableUndo::Empty(Some(receipt.submission_sequence()));
+        Ok(())
     }
 
     /// Arm the exact receipt only after [`Self::record_undo_receipt`] is durable.
@@ -2376,7 +3252,9 @@ impl Journal {
             version: UNDO_RECORD_VERSION,
             source_job: receipt.source_job_id().get(),
             submission_sequence: receipt.submission_sequence(),
-        })
+        })?;
+        self.durable_undo = DurableUndo::Ready(receipt.submission_sequence());
+        Ok(())
     }
 
     /// Durably replace the global slot with an explicit unavailable barrier.
@@ -2384,7 +3262,9 @@ impl Journal {
         self.append(&Record::UndoUnavailable {
             version: UNDO_RECORD_VERSION,
             descriptor: descriptor.clone(),
-        })
+        })?;
+        self.durable_undo = DurableUndo::Unavailable(descriptor.submission_sequence());
+        Ok(())
     }
 
     /// Durably consume one exact ready receipt.
@@ -2396,7 +3276,9 @@ impl Journal {
             version: UNDO_RECORD_VERSION,
             source_job: receipt.source_job_id().get(),
             submission_sequence: receipt.submission_sequence(),
-        })
+        })?;
+        self.durable_undo = DurableUndo::Spent(receipt.submission_sequence());
+        Ok(())
     }
 
     /// Durably stop offering a slot before its reverse job is committed.
@@ -2410,7 +3292,9 @@ impl Journal {
             source_job: receipt.source_job_id().get(),
             submission_sequence: receipt.submission_sequence(),
             reverse_job: reverse_job.get(),
-        })
+        })?;
+        self.durable_undo = DurableUndo::Consuming;
+        Ok(())
     }
 
     /// Make one exact backup ownership fact durable before any VFS mutation.
@@ -2467,6 +3351,8 @@ pub struct Recovered {
     pub last_id: u64,
     /// Durable workspace-global undo slot reconstructed from journal records.
     pub undo: RecoveredUndo,
+    undo_sequence: Option<u64>,
+    unarmed_undo: Option<Record>,
     /// Exact overwrite backups that may still exist on their providers.
     pub pending_backups: Vec<RecoveredBackup>,
     /// Exact obsolete backups whose provider cleanup has not completed durably.
@@ -2477,6 +3363,7 @@ pub struct Recovered {
     /// expansion. Such an item may have published before the kill (F18).
     /// Jobs with none, or whose plan was never committed, are absent.
     pub in_flight_items: BTreeMap<u64, BTreeSet<usize>>,
+    pub(crate) preserve_reviewed_relocations: BTreeSet<u64>,
 }
 
 /// Last durable checkpoint for one exact overwrite backup.
@@ -2525,6 +3412,11 @@ pub struct RecoveredJob {
     /// Accepted request whose complete plan was never committed. Never execute
     /// any partial items until this request has been re-scanned and committed.
     pub deferred_scan: bool,
+    pub transfer_options: TransferOptions,
+    pub filter_counts: Option<FilterCounts>,
+    pub(crate) verified_copies: BTreeMap<usize, VerifiedCopy>,
+    pub(crate) transfer_history: TransferHistory,
+    pub(crate) verified_move_sources: HashMap<helm_vfs::VPath, helm_vfs::MutationProof>,
     pub id: JobId,
     pub request: JobRequest,
     pub conflict: ConflictPolicy,
@@ -2554,6 +3446,9 @@ pub struct RecoveredJob {
     /// out of order ahead of a lower one that did not. Resume must not run
     /// them again. Always empty for a journal without batch records.
     pub finished_beyond_cursor: BTreeSet<usize>,
+    /// The last published copy recorded by replay, used to guard its
+    /// immediately following per-file source removal.
+    pub(crate) last_successful_copy: Option<usize>,
     /// False when any path in this job could not be recorded faithfully. Such
     /// a job is not resumed; see [`PathRecord`].
     pub exact: bool,
@@ -2626,10 +3521,10 @@ fn structural_children(line: &[u8]) -> bool {
 }
 
 fn read_records(path: &Path, limit: Option<u64>) -> Result<ReadRecords> {
-    read_records_up_to(path, limit, FORMAT_VERSION)
+    read_records_through(path, limit, FORMAT_VERSION)
 }
 
-fn read_records_up_to(path: &Path, limit: Option<u64>, max_format: u32) -> Result<ReadRecords> {
+fn read_records_through(path: &Path, limit: Option<u64>, max_format: u32) -> Result<ReadRecords> {
     if !path.exists() {
         return Ok(ReadRecords {
             records: Vec::new(),
@@ -2732,6 +3627,14 @@ fn read_records_up_to(path: &Path, limit: Option<u64>, max_format: u32) -> Resul
             });
         }
 
+        if format_version < TRANSFER_FORMAT_VERSION && record.requires_transfer_format() {
+            return Err(OpsError::Journal {
+                message: format!(
+                    "queue journal at {} contains a transfer record before format 11 transition",
+                    path.display()
+                ),
+            });
+        }
         if format_version < UNDO_FORMAT_VERSION
             && (record.undo_version().is_some()
                 || record.backup_version().is_some()
@@ -2887,7 +3790,7 @@ fn read_records_up_to(path: &Path, limit: Option<u64>, max_format: u32) -> Resul
         {
             return Err(OpsError::Journal {
                 message: format!(
-                    "queue journal at {} contains a retry link before format 11 transition",
+                    "queue journal at {} contains a retry link before format 12 transition",
                     path.display(),
                 ),
             });
@@ -2906,7 +3809,7 @@ fn read_records_up_to(path: &Path, limit: Option<u64>, max_format: u32) -> Resul
         {
             return Err(OpsError::Journal {
                 message: format!(
-                    "queue journal at {} contains transfer pairs before format 11 transition",
+                    "queue journal at {} contains transfer pairs before format 12 transition",
                     path.display()
                 ),
             });
@@ -2921,7 +3824,7 @@ fn read_records_up_to(path: &Path, limit: Option<u64>, max_format: u32) -> Resul
             if format_version < RETRY_HISTORY_FORMAT_VERSION {
                 return Err(OpsError::Journal {
                     message: format!(
-                        "queue journal at {} contains a failed-items record before format 11 transition",
+                        "queue journal at {} contains a failed-items record before format 12 transition",
                         path.display()
                     ),
                 });
@@ -2982,11 +3885,13 @@ struct ItemProgress {
     /// [`Self::in_flight`], which keeps an older entry for an index a later
     /// run re-started and finished.
     in_flight_items: BTreeSet<usize>,
+    verified_copies: BTreeMap<usize, VerifiedCopy>,
 }
 
 impl ItemProgress {
     fn finish(&mut self, cursor: &mut usize, index: usize, effects: Vec<crate::UndoEffect>) {
         self.in_flight_items.remove(&index);
+        self.verified_copies.remove(&index);
         if let Some(at) = self.in_flight.iter().rposition(|entry| entry.0 == index) {
             self.in_flight.remove(at);
         } else if !self.batched {
@@ -3030,6 +3935,11 @@ impl ItemProgress {
             .filter(|&key| key != index)
             .map(shift)
             .collect();
+        self.verified_copies = std::mem::take(&mut self.verified_copies)
+            .into_iter()
+            .filter(|(key, _)| *key != index)
+            .map(|(key, copy)| (shift(key), copy))
+            .collect();
         // The replaced item's own completion, if any, does not carry over to
         // the items that replace it: none of them has run.
         self.finished = std::mem::take(&mut self.finished)
@@ -3056,6 +3966,8 @@ fn fold(records: Vec<Record>) -> Recovered {
     let mut undo = RecoveredUndo::Empty;
     let mut undo_sequence = None;
     let mut reviewed_jobs = BTreeSet::new();
+    let mut unarmed_undo = None;
+    let mut preserved_relocations = BTreeSet::new();
     let mut dismissed_jobs = BTreeSet::new();
 
     for record in records {
@@ -3071,16 +3983,24 @@ fn fold(records: Vec<Record>) -> Recovered {
             Record::Submitted {
                 deferred_scan,
                 reviewed,
+                preserve_reviewed_relocations,
                 job,
                 request,
                 conflict,
                 error,
                 retry_of,
+                transfer_options,
+                ..
             } => {
                 last_id = last_id.max(job);
                 let exact = request.is_exact();
                 if reviewed {
                     reviewed_jobs.insert(job);
+                }
+                if reviewed && preserve_reviewed_relocations {
+                    preserved_relocations.insert(job);
+                } else {
+                    preserved_relocations.remove(&job);
                 }
                 progress.insert(job, ItemProgress::default());
                 jobs.insert(
@@ -3089,6 +4009,11 @@ fn fold(records: Vec<Record>) -> Recovered {
                         pending_failures: BTreeMap::new(),
                         pending_scan_paths: Vec::new(),
                         deferred_scan,
+                        transfer_options: transfer_options.unwrap_or_default(),
+                        filter_counts: None,
+                        verified_copies: BTreeMap::new(),
+                        verified_move_sources: HashMap::new(),
+                        transfer_history: TransferHistory::default(),
                         id: JobId::new(job),
                         request: request.to_request(),
                         conflict,
@@ -3108,6 +4033,7 @@ fn fold(records: Vec<Record>) -> Recovered {
                         parked: None,
                         in_flight: Vec::new(),
                         finished_beyond_cursor: BTreeSet::new(),
+                        last_successful_copy: None,
                         exact,
                         undo_effects: Vec::new(),
                         undo_effect_items: Vec::new(),
@@ -3118,6 +4044,18 @@ fn fold(records: Vec<Record>) -> Recovered {
                         acknowledged_issue_version: None,
                     },
                 );
+            }
+            Record::JobSpeedLimit { job, limit } => {
+                if let Some(entry) = jobs.get_mut(&job) {
+                    entry.transfer_options.speed_limit = limit;
+                }
+            }
+            Record::VerifiedCopy { job, index, copy } => {
+                if let Some(state) = progress.get_mut(&job) {
+                    if state.in_flight_items.contains(&index) && copy.target.exact {
+                        state.verified_copies.insert(index, copy);
+                    }
+                }
             }
             Record::Retired {
                 job,
@@ -3131,8 +4069,12 @@ fn fold(records: Vec<Record>) -> Recovered {
                 bytes_done,
                 failures,
                 skipped,
+                transfer_options,
+                filter_counts,
+                transfer_history,
                 finished_at_unix_secs,
                 acknowledged_issue_version,
+                ..
             } => {
                 last_id = last_id.max(job);
                 // No `progress` entry: a stray checkpoint for a retired job
@@ -3145,6 +4087,11 @@ fn fold(records: Vec<Record>) -> Recovered {
                         pending_failures: BTreeMap::new(),
                         pending_scan_paths: Vec::new(),
                         deferred_scan: false,
+                        transfer_options: transfer_options.unwrap_or_default(),
+                        filter_counts,
+                        verified_copies: BTreeMap::new(),
+                        verified_move_sources: HashMap::new(),
+                        transfer_history: transfer_history.unwrap_or_default(),
                         id: JobId::new(job),
                         exact: request.is_exact(),
                         request: request.to_request(),
@@ -3165,12 +4112,13 @@ fn fold(records: Vec<Record>) -> Recovered {
                         parked: None,
                         in_flight: Vec::new(),
                         finished_beyond_cursor: BTreeSet::new(),
+                        last_successful_copy: None,
                         undo_effects: Vec::new(),
                         undo_effect_items: Vec::new(),
                         undo_unavailable_reasons: Vec::new(),
                         reverse_items: Vec::new(),
                         retired: Some(totals),
-                        finish_time: finished_at_unix_secs.map(unix_secs_to_system_time),
+                        finish_time: finished_at_unix_secs.and_then(unix_secs_to_system_time),
                         acknowledged_issue_version,
                     },
                 );
@@ -3183,6 +4131,8 @@ fn fold(records: Vec<Record>) -> Recovered {
                 bytes,
                 guarded,
                 is_dir,
+                require_regular_source,
+                expected_source_kind,
                 attributes,
                 split_part,
                 split_manifest,
@@ -3196,7 +4146,7 @@ fn fold(records: Vec<Record>) -> Recovered {
                     {
                         entry.exact = false;
                     }
-                    entry.items.push(rebuild(
+                    let item = rebuild(
                         action,
                         source.as_ref(),
                         &target,
@@ -3207,7 +4157,13 @@ fn fold(records: Vec<Record>) -> Recovered {
                         split_part,
                         split_manifest.as_ref(),
                         combine.as_ref(),
-                    ));
+                    );
+                    entry.items.push(
+                        item.with_expected_source_kind(
+                            expected_source_kind
+                                .or(require_regular_source.then_some(MoveLeafKind::File)),
+                        ),
+                    );
                 }
             }
             Record::ReverseItem { job, item, .. } => {
@@ -3215,13 +4171,19 @@ fn fold(records: Vec<Record>) -> Recovered {
                     entry.reverse_items.push(item);
                 }
             }
-            Record::ScanCoverage { job, errors, .. } => {
+            Record::ScanCoverage {
+                job,
+                errors,
+                filter_counts,
+                ..
+            } => {
                 if let Some(entry) = jobs.get_mut(&job) {
                     // Both submission writers emit every Item before syncing
                     // ScanCoverage. Keep that complete original plan when the
                     // crash prefix ends here: rescanning would erase accepted
                     // Scan answers and could turn a skipped source into work.
                     entry.deferred_scan = false;
+                    entry.filter_counts = filter_counts;
                     for (ordinal, (path, reason)) in errors.into_iter().enumerate() {
                         if !path.exact {
                             entry.exact = false;
@@ -3241,6 +4203,7 @@ fn fold(records: Vec<Record>) -> Recovered {
                                     source: Some(path.display()),
                                     target: path.display(),
                                     reason,
+                                    verify_error: None,
                                     scan_coverage: Vec::new(),
                                     scan_coverage_total: 0,
                                     effects: Vec::new(),
@@ -3326,6 +4289,11 @@ fn fold(records: Vec<Record>) -> Recovered {
                                 entry.pending_failures.insert(identity, failure);
                             }
                         } else {
+                            if let Some(error) = failure.verify_error {
+                                entry
+                                    .transfer_history
+                                    .record_failure(entry.failures, error.kind);
+                            }
                             entry.failures += 1;
                             if let crate::FailureIdentity::Item { index, end } = identity {
                                 for at in index..end {
@@ -3361,9 +4329,10 @@ fn fold(records: Vec<Record>) -> Recovered {
                     };
                 }
             }
-            Record::Planned { job } => {
+            Record::Planned { job, filter_counts } => {
                 if let Some(entry) = jobs.get_mut(&job) {
                     entry.deferred_scan = false;
+                    entry.filter_counts = filter_counts;
                 }
             }
             Record::Started {
@@ -3376,6 +4345,7 @@ fn fold(records: Vec<Record>) -> Recovered {
                     if !target.exact {
                         entry.exact = false;
                     }
+                    state.verified_copies.remove(&index);
                     state.in_flight.push((index, target.to_vpath(), tag));
                     state.in_flight_items.insert(index);
                 }
@@ -3387,6 +4357,7 @@ fn fold(records: Vec<Record>) -> Recovered {
                         if !item.target.exact {
                             entry.exact = false;
                         }
+                        state.verified_copies.remove(&item.index);
                         state.in_flight_items.insert(item.index);
                         state
                             .in_flight
@@ -3401,11 +4372,28 @@ fn fold(records: Vec<Record>) -> Recovered {
                 bytes,
                 effects,
                 unavailable_reasons,
+                transfer,
+                ..
             } => {
                 if let (Some(entry), Some(state)) = (jobs.get_mut(&job), progress.get_mut(&job)) {
                     // The item is no longer in flight: whatever it staged was
                     // either published or released by the handle's own
                     // cleanup.
+                    if outcome == ItemOutcome::Done {
+                        if let Some(item) = entry.items.get(index) {
+                            if item.action() == ItemAction::Remove && item.is_guarded() {
+                                entry.verified_move_sources.remove(item.target());
+                            }
+                            if let Some((source, proof)) = item.source().cloned().zip(
+                                state
+                                    .verified_copies
+                                    .get(&index)
+                                    .and_then(|copy| copy.source_proof),
+                            ) {
+                                entry.verified_move_sources.insert(source, proof);
+                            }
+                        }
+                    }
                     state.finish(&mut entry.cursor, index, effects);
                     entry.pending_failures.retain(|_, failure| !matches!(failure.identity,
                         crate::FailureIdentity::Item { index: at, .. } if at == index && failure.retry_requested));
@@ -3415,8 +4403,26 @@ fn fold(records: Vec<Record>) -> Recovered {
                     entry.items_done += 1;
                     entry.bytes_done = entry.bytes_done.saturating_add(bytes);
                     entry.undo_unavailable_reasons.extend(unavailable_reasons);
+                    match transfer {
+                        Some(TransferOutcome::Verified) => entry.transfer_history.verified += 1,
+                        Some(TransferOutcome::SourceFolderKept) => {
+                            entry.transfer_history.kept_folders += 1
+                        }
+                        Some(TransferOutcome::VerifyFailed(error)) => {
+                            entry.transfer_history.record_failure(entry.failures, error)
+                        }
+                        None => {}
+                    }
                     match outcome {
-                        ItemOutcome::Done => {}
+                        ItemOutcome::Done => {
+                            if entry
+                                .items
+                                .get(index)
+                                .is_some_and(|item| item.action() == ItemAction::CopyFile)
+                            {
+                                entry.last_successful_copy = Some(index);
+                            }
+                        }
                         ItemOutcome::Skipped => {
                             entry.skipped += 1;
                             entry.bytes_skipped = entry.bytes_skipped.and_then(|sum| {
@@ -3452,6 +4458,7 @@ fn fold(records: Vec<Record>) -> Recovered {
                                 None,
                                 None,
                             )
+                            .with_expected_source_kind(item.expected_source_kind)
                         })
                         .collect();
                     if index < entry.items.len() {
@@ -3567,8 +4574,10 @@ fn fold(records: Vec<Record>) -> Recovered {
                 if let Some(entry) = jobs.get_mut(&job) {
                     entry.state = state;
                     entry.parked = None;
-                    if let Some(secs) = finished_at_unix_secs {
-                        entry.finish_time = Some(unix_secs_to_system_time(secs));
+                    if let Some(finish_time) =
+                        finished_at_unix_secs.and_then(unix_secs_to_system_time)
+                    {
+                        entry.finish_time = Some(finish_time);
                     }
                 }
                 if let Some(items) = progress.get_mut(&job) {
@@ -3583,25 +4592,31 @@ fn fold(records: Vec<Record>) -> Recovered {
                     entry.acknowledged_issue_version = Some(prev.max(version));
                 }
             }
-            Record::HistoryDismissed { jobs: dismissed } => {
+            Record::HistoryDismissed {
+                jobs: dismissed, ..
+            } => {
                 for job in dismissed {
                     last_id = last_id.max(job);
                     dismissed_jobs.insert(job);
                 }
             }
-            Record::UndoReceipt { receipt, .. } => {
+            Record::UndoReceipt { version, receipt } => {
                 let sequence = receipt.submission_sequence();
                 let source_job = receipt.source_job_id().get();
-                receipts.insert((sequence, source_job), receipt);
                 if undo_sequence.is_none_or(|current| sequence >= current) {
                     undo = RecoveredUndo::Empty;
                     undo_sequence = Some(sequence);
+                    unarmed_undo = Some(Record::UndoReceipt {
+                        version,
+                        receipt: receipt.clone(),
+                    });
                 }
+                receipts.insert((sequence, source_job), receipt);
             }
             Record::UndoReady {
+                version,
                 source_job,
                 submission_sequence,
-                ..
             } => {
                 if undo_sequence.is_none_or(|current| submission_sequence >= current) {
                     undo = receipts
@@ -3609,6 +4624,12 @@ fn fold(records: Vec<Record>) -> Recovered {
                         .cloned()
                         .map_or(RecoveredUndo::Empty, RecoveredUndo::Ready);
                     undo_sequence = Some(submission_sequence);
+                    unarmed_undo =
+                        matches!(undo, RecoveredUndo::Empty).then_some(Record::UndoReady {
+                            version,
+                            source_job,
+                            submission_sequence,
+                        });
                 }
             }
             Record::UndoUnavailable { descriptor, .. } => {
@@ -3616,12 +4637,13 @@ fn fold(records: Vec<Record>) -> Recovered {
                 if undo_sequence.is_none_or(|current| sequence >= current) {
                     undo = RecoveredUndo::Unavailable(descriptor);
                     undo_sequence = Some(sequence);
+                    unarmed_undo = None;
                 }
             }
             Record::UndoSpent {
+                version,
                 source_job,
                 submission_sequence,
-                ..
             } => {
                 if undo_sequence.is_none_or(|current| submission_sequence >= current) {
                     let receipt = match &undo {
@@ -3637,13 +4659,19 @@ fn fold(records: Vec<Record>) -> Recovered {
                         .cloned()
                         .map_or(RecoveredUndo::Empty, RecoveredUndo::Spent);
                     undo_sequence = Some(submission_sequence);
+                    unarmed_undo =
+                        matches!(undo, RecoveredUndo::Empty).then_some(Record::UndoSpent {
+                            version,
+                            source_job,
+                            submission_sequence,
+                        });
                 }
             }
             Record::UndoSpendPrepared {
+                version,
                 source_job,
                 submission_sequence,
                 reverse_job,
-                ..
             } => {
                 last_id = last_id.max(reverse_job);
                 if undo_sequence.is_none_or(|current| submission_sequence >= current) {
@@ -3660,6 +4688,13 @@ fn fold(records: Vec<Record>) -> Recovered {
                         _ => RecoveredUndo::Empty,
                     };
                     undo_sequence = Some(submission_sequence);
+                    unarmed_undo =
+                        matches!(undo, RecoveredUndo::Empty).then_some(Record::UndoSpendPrepared {
+                            version,
+                            source_job,
+                            submission_sequence,
+                            reverse_job,
+                        });
                 }
             }
             Record::BackupOwned { ownership, .. } => {
@@ -3745,6 +4780,9 @@ fn fold(records: Vec<Record>) -> Recovered {
                 .extend(std::iter::repeat_n(index, effects.len()));
             entry.undo_effects.extend(effects);
         }
+        if !entry.deferred_scan {
+            entry.verified_copies = state.verified_copies;
+        }
         entry.finished_beyond_cursor = state.finished;
     }
 
@@ -3752,11 +4790,14 @@ fn fold(records: Vec<Record>) -> Recovered {
 
     Recovered {
         jobs: jobs.into_values().collect(),
-        last_id,
+        last_id: last_id.max(undo_sequence.unwrap_or_default()),
         undo,
+        undo_sequence,
+        unarmed_undo,
         pending_backups: pending_backups.into_values().collect(),
         pending_backup_cleanups: pending_backup_cleanups.into_values().collect(),
         in_flight_items,
+        preserve_reviewed_relocations: preserved_relocations,
     }
 }
 
@@ -3766,8 +4807,8 @@ pub(crate) fn system_time_to_unix_secs(time: std::time::SystemTime) -> Option<u6
         .map(|duration| duration.as_secs())
 }
 
-fn unix_secs_to_system_time(secs: u64) -> std::time::SystemTime {
-    std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs)
+fn unix_secs_to_system_time(secs: u64) -> Option<std::time::SystemTime> {
+    std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(secs))
 }
 
 fn current_unix_secs() -> Option<u64> {
@@ -3782,7 +4823,9 @@ impl Record {
             Self::Submitted { job, .. }
             | Self::Item { job, .. }
             | Self::ReverseItem { job, .. }
-            | Self::Planned { job }
+            | Self::Planned { job, .. }
+            | Self::JobSpeedLimit { job, .. }
+            | Self::VerifiedCopy { job, .. }
             | Self::Started { job, .. }
             | Self::StartedBatch { job, .. }
             | Self::Finished { job, .. }
@@ -3823,20 +4866,36 @@ pub(crate) fn apply_history_retention(
     jobs: &BTreeMap<u64, LiveHistoryJob>,
     dry_run: bool,
 ) -> std::result::Result<Vec<u64>, RetentionError> {
-    let records = match &journal {
-        Some(journal) => read_records(&journal.path, None)?.records,
-        None => Vec::new(),
+    let mut journal = journal;
+    let (records, proofs, mut acknowledged) = match journal.as_deref_mut() {
+        Some(journal) => {
+            let records = read_records(&journal.path, None)?.records;
+            let (proofs, acknowledged) = if dry_run {
+                let proofs = journal.managed_proofs();
+                let acknowledged = read_acknowledged(proofs.as_ref());
+                (proofs, acknowledged)
+            } else {
+                journal.acknowledged_receipts(&records)?
+            };
+            (records, proofs, acknowledged)
+        }
+        None => (Vec::new(), None, HashSet::new()),
     };
     let plan = compacted(
         &records,
         policy,
         now,
+        &acknowledged,
         CompactionReason::Retention { jobs, dry_run },
     )
     .ok_or(RetentionError::Busy)?;
     if let Some(journal) = journal.filter(|_| !dry_run) {
         if let Some(records) = plan.records {
             journal.replace_with_compacted(&records)?;
+            if let Some(proofs) = &proofs {
+                preserve_replayed_acknowledgements(&records, &mut acknowledged);
+                proofs.prune(acknowledged);
+            }
         }
         journal.retention = policy;
     }
@@ -3869,14 +4928,21 @@ struct Compaction {
 ///   jobs become one [`Record::Retired`] each, with any saved failure details.
 /// - Older, dismissed, or age-expired finished jobs are dropped. A watermark
 ///   preserves the highest job id when needed so future job ids never regress.
+/// - Live managed receipt checkpoints and their reverse jobs remain durable
+///   until a verified cleanup acknowledges the exact receipt generation.
 /// - The undo slot and pending backups are re-emitted from their final
 ///   state: the same fold, fewer records.
 fn compacted(
     records: &[Record],
     policy: RetentionPolicy,
     now_unix_secs: Option<u64>,
+    acknowledged: &HashSet<ManagedReceiptCheckpoint>,
     reason: CompactionReason<'_>,
 ) -> Option<Compaction> {
+    let incarnation = queue_incarnation(records);
+    if incarnation == QueueIncarnation::Inconsistent {
+        return None;
+    }
     let global = fold(
         records
             .iter()
@@ -3893,6 +4959,8 @@ fn compacted(
     let mut already_retired = BTreeSet::new();
     let mut ack_after_retired = BTreeSet::new();
     let mut reverse_jobs = BTreeSet::new();
+    let mut reverse_sources = BTreeMap::new();
+    let mut preserved_relocations = BTreeSet::new();
     let mut dismissed = BTreeSet::new();
     let mut dismissed_record_count = 0usize;
     let mut last_dismissed_jobs: Option<&[u64]> = None;
@@ -3903,10 +4971,24 @@ fn compacted(
     let mut resubmitted = BTreeSet::new();
     for (at, record) in records.iter().enumerate() {
         match record {
-            Record::Submitted { job, .. } => {
+            Record::Submitted {
+                job,
+                reviewed,
+                preserve_reviewed_relocations,
+                request,
+                ..
+            } => {
                 max_seen_id = max_seen_id.max(*job);
                 finished.insert(*job, false);
                 finished_at.remove(job);
+                if let RequestRecord::Undo { source_job } = request {
+                    reverse_sources.insert(*job, *source_job);
+                }
+                if *reviewed && *preserve_reviewed_relocations {
+                    preserved_relocations.insert(*job);
+                } else {
+                    preserved_relocations.remove(job);
+                }
                 if last_submitted.insert(*job, at).is_some() {
                     resubmitted.insert(*job);
                 }
@@ -3952,7 +5034,7 @@ fn compacted(
                     ack_after_retired.insert(*job);
                 }
             }
-            Record::HistoryDismissed { jobs } => {
+            Record::HistoryDismissed { jobs, .. } => {
                 dismissed_record_count += 1;
                 last_dismissed_jobs = Some(jobs.as_slice());
                 for job in jobs {
@@ -3986,11 +5068,48 @@ fn compacted(
         }
     }
 
+    let live_record =
+        |job: u64, index: usize| last_submitted.get(&job).is_none_or(|&first| index >= first);
+    let checkpoints: BTreeMap<_, _> = records
+        .iter()
+        .enumerate()
+        .filter_map(|(index, record)| {
+            let checkpoint = ManagedReceiptCheckpoint::from_record(record)?;
+            live_record(checkpoint.job.get(), index).then_some((index, checkpoint))
+        })
+        .collect();
+    let mut latest = HashMap::new();
+    for checkpoint in checkpoints.values() {
+        let job = latest
+            .entry(&checkpoint.route)
+            .or_insert(checkpoint.job.get());
+        *job = (*job).max(checkpoint.job.get());
+    }
+    let mut settled_checkpoints = BTreeSet::new();
+    let mut live_managed_jobs = BTreeSet::new();
+    for (index, checkpoint) in &checkpoints {
+        if acknowledged.contains(checkpoint)
+            || latest
+                .get(&checkpoint.route)
+                .is_some_and(|job| *job > checkpoint.job.get())
+        {
+            settled_checkpoints.insert(*index);
+        } else {
+            live_managed_jobs.insert(checkpoint.job.get());
+        }
+    }
+
     let mut pinned: BTreeSet<u64> = finished
         .iter()
         .filter(|(_, done)| !**done)
         .map(|(job, _)| *job)
         .collect();
+    let undo_sequence = global.undo_sequence;
+    pinned.extend(
+        preserved_relocations
+            .into_iter()
+            .filter(|job| undo_sequence.is_none_or(|sequence| *job > sequence)),
+    );
     pinned.extend(
         global
             .pending_backups
@@ -4002,6 +5121,11 @@ fn compacted(
     if !global.pending_backups.is_empty() || !global.pending_backup_cleanups.is_empty() {
         pinned.extend(&reverse_jobs);
     }
+    pinned.extend(
+        reverse_sources
+            .iter()
+            .filter_map(|(&reverse, source)| live_managed_jobs.contains(source).then_some(reverse)),
+    );
 
     let is_expired = |job: u64| policy.is_expired(finished_at.get(&job).copied(), now_unix_secs);
 
@@ -4065,6 +5189,7 @@ fn compacted(
     if !removed.iter().any(has_records)
         && resubmitted.is_disjoint(&pinned)
         && retained.iter().all(|job| already_retired.contains(job))
+        && settled_checkpoints.is_empty()
         && retained.iter().all(|job| !ack_after_retired.contains(job))
         && dismissed_unchanged
     {
@@ -4077,12 +5202,29 @@ fn compacted(
     let mut out = vec![Record::Version(RETIRED_FORMAT_VERSION)];
     let mut by_job: BTreeMap<u64, Vec<Record>> = BTreeMap::new();
     for (at, record) in records.iter().enumerate() {
-        let live = |job: u64| last_submitted.get(&job).is_none_or(|&first| at >= first);
         match record.job() {
-            Some(job) if !live(job) => {}
-            Some(job) if pinned.contains(&job) => out.push(record.clone()),
-            Some(job) if retained.contains(&job) => {
-                by_job.entry(job).or_default().push(record.clone());
+            Some(job) if !live_record(job, at) => {}
+            Some(job) if pinned.contains(&job) => {
+                let mut record = record.clone();
+                if settled_checkpoints.contains(&at) {
+                    if let Record::Finished {
+                        managed_receipt, ..
+                    } = &mut record
+                    {
+                        *managed_receipt = None;
+                    }
+                }
+                out.push(record);
+            }
+            Some(job) => {
+                if retained.contains(&job) {
+                    by_job.entry(job).or_default().push(record.clone());
+                }
+                // Orphan checkpoints are placed before History summaries, so
+                // old readers do not count them as completed items a second time.
+                if checkpoints.contains_key(&at) && !settled_checkpoints.contains(&at) {
+                    out.push(record.clone());
+                }
             }
             _ => {}
         }
@@ -4101,11 +5243,28 @@ fn compacted(
     if !out_dismissed.is_empty() {
         out.push(Record::HistoryDismissed {
             jobs: out_dismissed,
+            queue_incarnation: match incarnation {
+                QueueIncarnation::Known(id) => Some(id),
+                _ => None,
+            },
         });
+    } else if let QueueIncarnation::Known(id) = incarnation {
+        if let Some(slot) = out.iter_mut().find_map(|record| match record {
+            Record::Submitted {
+                queue_incarnation, ..
+            }
+            | Record::Retired {
+                queue_incarnation, ..
+            } => Some(queue_incarnation),
+            _ => None,
+        }) {
+            *slot = Some(id);
+        }
     }
 
     match global.undo {
-        RecoveredUndo::Empty | RecoveredUndo::Consuming { .. } => {}
+        RecoveredUndo::Empty => out.extend(global.unarmed_undo),
+        RecoveredUndo::Consuming { .. } => {}
         RecoveredUndo::Unavailable(descriptor) => out.push(Record::UndoUnavailable {
             version: UNDO_RECORD_VERSION,
             descriptor,
@@ -4174,6 +5333,44 @@ fn compacted(
     })
 }
 
+fn read_acknowledged(proofs: Option<&ProofStore>) -> HashSet<ManagedReceiptCheckpoint> {
+    proofs.map_or_else(HashSet::new, ProofStore::acknowledged)
+}
+
+fn preserve_replayed_acknowledgements(
+    records: &[Record],
+    pending_prune: &mut HashSet<ManagedReceiptCheckpoint>,
+) {
+    if !pending_prune.is_empty() {
+        for checkpoint in records
+            .iter()
+            .filter_map(ManagedReceiptCheckpoint::from_record)
+        {
+            pending_prune.remove(&checkpoint);
+        }
+    }
+}
+
+fn queue_incarnation(records: &[Record]) -> QueueIncarnation {
+    let mut ids = records.iter().filter_map(|record| match record {
+        Record::Submitted {
+            queue_incarnation, ..
+        }
+        | Record::Retired {
+            queue_incarnation, ..
+        }
+        | Record::HistoryDismissed {
+            queue_incarnation, ..
+        } => *queue_incarnation,
+        _ => None,
+    });
+    match ids.next() {
+        None => QueueIncarnation::Missing,
+        Some(first) if ids.all(|id| id == first) => QueueIncarnation::Known(first),
+        Some(_) => QueueIncarnation::Inconsistent,
+    }
+}
+
 fn undo_ready_records(receipt: UndoReceipt) -> [Record; 2] {
     let ready = Record::UndoReady {
         version: UNDO_RECORD_VERSION,
@@ -4234,6 +5431,7 @@ fn retire(records: Vec<Record>) -> Option<Record> {
             .count() as u64;
     let (request, source_count) = request.trimmed();
     Some(Record::Retired {
+        queue_incarnation: None,
         job: job.id.get(),
         request,
         conflict: job.conflict,
@@ -4258,6 +5456,10 @@ fn retire(records: Vec<Record>) -> Option<Record> {
         bytes_done: job.bytes_done,
         failures: job.failures,
         skipped: job.skipped,
+        transfer_options: stored_options(&job.transfer_options).cloned(),
+        filter_counts: job.filter_counts,
+        transfer_history: (job.transfer_history != TransferHistory::default())
+            .then_some(job.transfer_history),
         finished_at_unix_secs: job.finish_time.and_then(system_time_to_unix_secs),
         acknowledged_issue_version: job.acknowledged_issue_version,
     })
@@ -4284,6 +5486,7 @@ pub(crate) struct PreparedCompaction {
     len: u64,
     snapshot_len: u64,
     format: u32,
+    acknowledged: HashSet<ManagedReceiptCheckpoint>,
 }
 
 impl CompactionSnapshot {
@@ -4291,21 +5494,29 @@ impl CompactionSnapshot {
     /// lock; `Ok(None)` when there is nothing to drop.
     pub(crate) fn prepare(self) -> Result<Option<PreparedCompaction>> {
         let read = read_records(&self.path, Some(self.len))?;
+        let proofs = match queue_incarnation(&read.records) {
+            QueueIncarnation::Known(incarnation) => Some(ProofStore::new(&self.path, incarnation)),
+            _ => None,
+        };
+        let mut acknowledged = read_acknowledged(proofs.as_ref());
         let Some(records) = compacted(
             &read.records,
             self.retention,
             current_unix_secs(),
+            &acknowledged,
             CompactionReason::Explicit,
         )
         .and_then(|plan| plan.records) else {
             return Ok(None);
         };
+        preserve_replayed_acknowledgements(&records, &mut acknowledged);
         let (copy, len) = write_compact_copy(&self.path, &records, true)?;
         Ok(Some(PreparedCompaction {
             copy,
             len,
             snapshot_len: self.len,
             format: records_format(&records),
+            acknowledged,
         }))
     }
 }
@@ -4455,6 +5666,7 @@ fn rebuild(
                 item
             }
         }
+        ItemAction::RemoveEmptySourceDir => PlanItem::remove_empty_source_dir(target),
         ItemAction::Trash => PlanItem::trash(target),
         ItemAction::PackMember => PlanItem::pack_member(
             source.map_or_else(empty_path, PathRecord::to_vpath),
@@ -4689,11 +5901,14 @@ mod tests {
                     let expected = serde_json::to_vec(&Record::Submitted {
                         deferred_scan: true,
                         reviewed: false,
+                        preserve_reviewed_relocations: false,
+                        queue_incarnation: None,
                         job: 17,
                         request: RequestRecord::of(&spec.request),
                         conflict: spec.conflict_policy,
                         error,
                         retry_of: None,
+                        transfer_options: None,
                     })
                     .expect("existing format");
                     let mut actual =
@@ -4744,11 +5959,14 @@ mod tests {
                 let mut expected = serde_json::to_vec(&Record::Submitted {
                     deferred_scan: true,
                     reviewed: false,
+                    preserve_reviewed_relocations: false,
+                    queue_incarnation: None,
                     job: 17,
                     request: RequestRecord::of(&spec.request),
                     conflict: spec.conflict_policy,
                     error: spec.error_policy,
                     retry_of: None,
+                    transfer_options: None,
                 })
                 .expect("ordinary format");
                 expected.push(b'\n');
@@ -4912,7 +6130,7 @@ mod tests {
 
         journal.finish_compaction(prepared);
         journal
-            .finished(new, 0, ItemOutcome::Done, 1, &[], &[])
+            .finished(new, 0, ItemOutcome::Done, 1, &[], &[], None)
             .expect("after swap");
         journal.sync().expect("sync");
         assert!(journal.file.metadata().expect("meta").len() < COMPACT_MIN_BYTES);
@@ -4992,7 +6210,12 @@ mod phase3_plan_write_tests {
         let job = JobId::new(1);
         let mut journal = Journal::open(&path).expect("journal");
         journal
-            .submitted_reviewed(job, &request, &[PlanItem::create_dir(target)])
+            .submitted_reviewed(
+                job,
+                &request,
+                &[PlanItem::create_dir(target)],
+                &ReviewedSubmission::default(),
+            )
             .expect("reviewed submission");
         let pending = replay(&path).expect("pending replay");
         assert_eq!(pending.jobs[0].state, JobState::Cancelled);
@@ -5016,7 +6239,7 @@ mod phase3_plan_write_tests {
         );
         let original = JobId::new(1);
         journal
-            .submitted_with_scan_errors(original, &spec, &[], &[])
+            .submitted_plan(original, &spec, &Plan::new(Vec::new(), Vec::new()))
             .expect("submit");
         journal
             .terminal(original, JobState::Completed, None)
@@ -5040,7 +6263,7 @@ mod phase3_plan_write_tests {
         let mut retry_spec = spec;
         retry_spec.retry_of = Some(original);
         journal
-            .submitted_with_scan_errors(retry, &retry_spec, &[], &[])
+            .submitted_plan(retry, &retry_spec, &Plan::new(Vec::new(), Vec::new()))
             .expect("retry");
         journal.finish_compaction(Ok(Some(prepared)));
 
@@ -5061,11 +6284,13 @@ mod phase3_plan_write_tests {
     }
 
     #[test]
-    fn format_10_reader_refuses_transfer_pairs_submission() {
+    fn format_11_reader_refuses_transfer_pairs_submission() {
         let dir = tempfile::tempdir().expect("directory");
         let path = dir.path().join("queue.jsonl");
         let mut journal = Journal::open(&path).expect("journal");
-        journal.history_dismissed(&[1]).expect("write format 10");
+        journal
+            .job_speed_limit(JobId::new(1), Some(crate::MIN_TRANSFER_SPEED_LIMIT))
+            .expect("write format 11");
         let request = JobRequest::TransferPairs {
             op: helm_api::TransferOperation::Move,
             pairs: vec![(
@@ -5079,44 +6304,259 @@ mod phase3_plan_write_tests {
         journal
             .submit_prepared(prepared)
             .expect("deferred submission");
-        let error = read_records_up_to(&path, None, HISTORY_LIFECYCLE_FORMAT_VERSION)
+        let error = read_records_through(&path, None, TRANSFER_FORMAT_VERSION)
             .err()
-            .expect("format 10 refuses format 11");
-        assert!(error.to_string().contains("10 -> 11"), "{error}");
+            .expect("format 11 refuses format 12");
+        assert!(error.to_string().contains("11 -> 12"), "{error}");
         let recovered = fold(read_records(&path, None).expect("current format").records);
         assert_eq!(recovered.jobs[0].request, request);
         assert!(recovered.jobs[0].deferred_scan);
     }
 
     #[test]
-    fn a_reader_pinned_to_format_10_refuses_the_written_format_11_transition() {
+    fn a_reader_pinned_to_format_11_refuses_the_written_format_12_transition() {
         let dir = tempfile::tempdir().expect("directory");
         let path = dir.path().join("queue.jsonl");
         let mut journal = Journal::open(&path).expect("journal");
-        journal.history_dismissed(&[1]).expect("write format 10");
-        let earlier = read_records_up_to(&path, None, HISTORY_LIFECYCLE_FORMAT_VERSION)
-            .expect("format 10 accepts its own records");
+        journal
+            .job_speed_limit(JobId::new(1), Some(crate::MIN_TRANSFER_SPEED_LIMIT))
+            .expect("write format 11");
+        let earlier = read_records_through(&path, None, TRANSFER_FORMAT_VERSION)
+            .expect("format 11 accepts its own records");
         let job = JobId::new(2);
         let target = helm_vfs::VPath::parse("/failed").expect("target");
         let items = vec![FailedItemRecord::new(None, Some(&target), "failed".into())];
         let total = items.len() as u64;
         journal
             .failed_items(job, items, total)
-            .expect("write format 11");
+            .expect("write format 12");
         journal
             .terminal(job, JobState::Failed, None)
             .expect("terminal");
 
-        assert_eq!(earlier.format_version, HISTORY_LIFECYCLE_FORMAT_VERSION);
-        let error = read_records_up_to(&path, None, HISTORY_LIFECYCLE_FORMAT_VERSION)
+        assert_eq!(earlier.format_version, TRANSFER_FORMAT_VERSION);
+        let error = read_records_through(&path, None, TRANSFER_FORMAT_VERSION)
             .err()
-            .expect("format 10 refuses format 11");
-        assert!(error.to_string().contains("10 -> 11"), "{error}");
+            .expect("format 11 refuses format 12");
+        assert!(error.to_string().contains("11 -> 12"), "{error}");
         let current = read_records(&path, None).expect("current reader");
         assert!(current.records.iter().any(|record| matches!(
             record,
             Record::FailedItems { job: id, items, total: actual, .. }
                 if *id == job.get() && items.len() as u64 == total && *actual == total
         )));
+    }
+
+    #[test]
+    fn transfer_and_retry_formats_are_declared_lazily_in_increasing_order() {
+        let count = |path: &Path, version: u32| {
+            let line = format!("{{\"Version\":{version}}}\n");
+            std::fs::read_to_string(path)
+                .expect("read queue")
+                .matches(&line)
+                .count()
+        };
+        let target = helm_vfs::VPath::parse("/failed").expect("target");
+        let failed = || vec![FailedItemRecord::new(None, Some(&target), "failed".into())];
+
+        // A transfer (11) journal gains format 12 once, at the first retry-history record.
+        let dir = tempfile::tempdir().expect("directory");
+        let path = dir.path().join("queue.jsonl");
+        let mut journal = Journal::open(&path).expect("journal");
+        journal
+            .job_speed_limit(JobId::new(1), Some(crate::MIN_TRANSFER_SPEED_LIMIT))
+            .expect("write format 11");
+        journal
+            .failed_items(JobId::new(2), failed(), 1)
+            .expect("write format 12");
+        journal
+            .failed_items(JobId::new(3), failed(), 1)
+            .expect("stay at format 12");
+        drop(journal);
+        assert_eq!(count(&path, TRANSFER_FORMAT_VERSION), 1);
+        assert_eq!(count(&path, RETRY_HISTORY_FORMAT_VERSION), 1);
+        let read = read_records(&path, None).expect("current reader");
+        assert_eq!(read.format_version, RETRY_HISTORY_FORMAT_VERSION);
+
+        // A format-12 journal writes no Version record for a later transfer record.
+        let dir = tempfile::tempdir().expect("directory");
+        let path = dir.path().join("queue.jsonl");
+        let mut journal = Journal::open(&path).expect("journal");
+        journal
+            .failed_items(JobId::new(1), failed(), 1)
+            .expect("write format 12");
+        journal
+            .job_speed_limit(JobId::new(2), Some(crate::MIN_TRANSFER_SPEED_LIMIT))
+            .expect("transfer record in a format-12 journal");
+        drop(journal);
+        assert_eq!(count(&path, TRANSFER_FORMAT_VERSION), 0);
+        assert_eq!(count(&path, RETRY_HISTORY_FORMAT_VERSION), 1);
+        let read = read_records(&path, None).expect("current reader");
+        assert!(read
+            .records
+            .iter()
+            .any(|record| matches!(record, Record::JobSpeedLimit { job: 2, .. })));
+    }
+}
+
+#[cfg(test)]
+mod transfer_journal {
+    use super::*;
+    use helm_vfs::VPath;
+
+    #[test]
+    fn previous_reader_refuses_the_transfer_transition() {
+        let dir = tempfile::tempdir().expect("queue directory");
+        let path = dir.path().join("queue");
+        let mut journal = Journal::open(&path).expect("journal");
+        let spec = JobSpec::new(
+            JobRequest::CopyTo {
+                source: VPath::parse("/source").expect("source"),
+                target: VPath::parse("/target").expect("target"),
+            },
+            ConflictPolicy::Fail,
+        )
+        .with_error_policy(ErrorPolicy::Continue);
+        let plain = Journal::prepare_submission(JobId::new(1), &spec).expect("plain request");
+        journal
+            .submit_prepared(plain)
+            .expect("accept plain request");
+        assert!(read_records_through(&path, None, ATTRIBUTES_SPLIT_FORMAT_VERSION).is_ok());
+
+        let verified = spec.with_transfer_options(TransferOptions {
+            verify: true,
+            ..TransferOptions::default()
+        });
+        let job = JobId::new(2);
+        let prepared = Journal::prepare_submission(job, &verified).expect("verify request");
+        journal
+            .submit_prepared(prepared)
+            .expect("accept verify request");
+        journal
+            .job_speed_limit(job, Some(crate::MIN_TRANSFER_SPEED_LIMIT))
+            .expect("set limit");
+        drop(journal);
+
+        let error = read_records_through(&path, None, ATTRIBUTES_SPLIT_FORMAT_VERSION)
+            .err()
+            .expect("format 9 reader must reject the transition");
+        assert!(error.to_string().contains("invalid format transition"));
+        let text = std::fs::read_to_string(&path).expect("read queue");
+        let transition = format!("{{\"Version\":{TRANSFER_FORMAT_VERSION}}}\n");
+        assert_eq!(text.matches(&transition).count(), 1);
+        assert!(
+            text.find(&transition).expect("transition precedes")
+                < text.find("\"transfer_options\"").expect("options")
+        );
+        std::fs::write(&path, text.replace(&transition, "")).expect("remove transition");
+        assert!(replay(&path)
+            .expect_err("transfer record without transition is invalid")
+            .to_string()
+            .contains("before format 11 transition"));
+    }
+    #[test]
+    fn review4journal_batched_plan_items_declare_format_11_first() {
+        let dir = tempfile::tempdir().expect("queue directory");
+        let path = dir.path().join("queue");
+        let mut journal = Journal::open(&path).expect("journal");
+        let item = PlanItem::move_entry(
+            VPath::parse("/source").expect("source"),
+            VPath::parse("/dst/source").expect("target"),
+            4,
+        )
+        .with_expected_source_kind(Some(crate::job::MoveLeafKind::File));
+        journal
+            .write_plan_items(JobId::new(1), &[item])
+            .expect("write plan items");
+        journal.sync().expect("sync");
+        drop(journal);
+        let text = std::fs::read_to_string(&path).expect("read queue");
+        let transition = format!("{{\"Version\":{TRANSFER_FORMAT_VERSION}}}");
+        assert!(
+            text.find(&transition).expect("transition written")
+                < text
+                    .find("\"expected_source_kind\"")
+                    .expect("leaf kind written")
+        );
+        replay(&path).expect("journal reopens");
+    }
+    #[test]
+    fn review3journal_leaf_kind_records_require_format_11() {
+        let path_record = "{\"segments\":[\"source\"],\"exact\":true}";
+        let target = "{\"segments\":[\"dst\",\"source\"],\"exact\":true}";
+        let head = format!(
+            "{{\"Version\":9}}
+{{\"Submitted\":{{\"job\":41,\"request\":{{\"Move\":{{\"sources\":[{path_record}],\"destination\":{{\"segments\":[\"dst\"],\"exact\":true}}}}}},\"conflict\":\"Fail\",\"error\":\"Continue\"}}}}
+"
+        );
+        let item = format!(
+            "{{\"Item\":{{\"job\":41,\"action\":\"MoveEntry\",\"source\":{path_record},\"target\":{target},\"bytes\":4,\"guarded\":false,\"expected_source_kind\":\"File\"}}}}
+"
+        );
+        let plain_item = item.replace(",\"expected_source_kind\":\"File\"", "");
+        let expanded = format!(
+            "{{\"Expanded\":{{\"job\":41,\"index\":0,\"items\":[{{\"action\":\"Remove\",\"source\":null,\"target\":{path_record},\"bytes\":4,\"guarded\":true,\"expected_source_kind\":\"Symlink\"}}]}}}}
+"
+        );
+        let dir = tempfile::tempdir().expect("queue directory");
+        let path = dir.path().join("queue");
+        for text in [
+            format!("{head}{item}"),
+            format!(
+                "{head}{plain_item}{{\"Planned\":{{\"job\":41}}}}
+{expanded}"
+            ),
+        ] {
+            std::fs::write(&path, text).expect("write queue");
+            assert!(replay(&path)
+                .expect_err("a leaf kind without the transition is invalid")
+                .to_string()
+                .contains("before format 11 transition"));
+        }
+    }
+    #[test]
+    fn compaction_keeps_completed_transfer_options_and_filter_counts() {
+        let dir = tempfile::tempdir().expect("queue directory");
+        let path = dir.path().join("queue");
+        let mut journal = Journal::open(&path).expect("journal");
+        let omitted = ["omit.tmp"];
+        let spec = JobSpec::new(
+            JobRequest::CopyTo {
+                source: VPath::parse("/omit.tmp").expect("source"),
+                target: VPath::parse("/target").expect("target"),
+            },
+            ConflictPolicy::Fail,
+        )
+        .with_error_policy(ErrorPolicy::Continue)
+        .with_transfer_options(TransferOptions {
+            filter: Some(crate::TransferFilter {
+                exclude_files: omitted.iter().map(|name| (*name).to_owned()).collect(),
+                ..crate::TransferFilter::default()
+            }),
+            ..TransferOptions::default()
+        });
+        let counts = FilterCounts {
+            files_excluded: omitted.len() as u64,
+            ..FilterCounts::default()
+        };
+        let job = JobId::new(1);
+        let plan = Plan::default().with_filter_counts(counts);
+        journal
+            .submitted_plan(job, &spec, &plan)
+            .expect("filtered plan");
+        let limit = Some(crate::MIN_TRANSFER_SPEED_LIMIT);
+        journal.job_speed_limit(job, limit).expect("new limit");
+        journal
+            .terminal(job, JobState::Completed, None)
+            .expect("settle job");
+        assert!(journal.compact().expect("compact completed job"));
+        let retired = replay(&path).expect("replay").jobs.pop().expect("job");
+        assert!(retired.retired.is_some());
+        assert_eq!(
+            retired.transfer_options.filter,
+            spec.transfer_options.filter
+        );
+        assert_eq!(retired.transfer_options.speed_limit, limit);
+        assert_eq!(retired.filter_counts, Some(counts));
     }
 }

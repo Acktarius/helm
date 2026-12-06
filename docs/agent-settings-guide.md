@@ -41,12 +41,13 @@ Helm's data directory:
 | `settings.toml` | Theme, density, icon size, folder tree, sorting, viewer, confirmations, navigation, privacy | `helm-cli settings set <FIELD> <VALUE>` |
 | `keymap.toml` | Key binding overrides on top of the preset | `helm-cli keymap set/unset/reset/preset` |
 | `hotlist.toml` | Favorites, pairs, groups | Desktop Favorites, `helm-cli hotlist import/export` |
+| `file-colors.toml` | Rules that colour file names in listings | `helm-cli colors list/add/edit/move/enable/disable/remove/reset` |
 | `connections.toml` | Saved remote connections (no passwords) | `helm-cli connections save/delete` |
 | `<project>/.helm/places.toml` | Project places, committed with the project | Edit, then `helm-cli project-places check <file>` |
 | `session.toml` | Open panes and tabs | Do not edit; Helm writes it |
 
-Every store command accepts `--store PATH` (or `--settings-store`, `--keymap-store`,
-`--hotlist-store`), so you can try a change on a copy first.
+Store commands accept a path override such as `--store PATH` or
+`--file-colors-store PATH` so you can try a change on a copy first.
 
 ## Common requests
 
@@ -56,6 +57,7 @@ Every store command accepts `--store PATH` (or `--settings-store`, `--keymap-sto
 | "Rows are too small" | `helm-cli settings set ui.density comfortable`, and maybe `ui.icon_size large` |
 | "Show a folder tree beside my panes" | Preview with `helm-cli settings set ui.folder_tree shared --dry-run --json`, then apply with `helm-cli settings set ui.folder_tree shared --json` when approved. Use `per_pane` for one tree beside each pane or `off` to hide the panels. In desktop, use **Settings → Appearance → Folder tree**. **Reset to default** selects **Off**. **Cycle Folder Tree Layout** in Commands also saves the choice. See [Folder tree](user-guide.md#folder-tree). |
 | "Show hidden files" | `helm-cli settings set panel.show_hidden true` (new tabs; `Ctrl+H` toggles the current one) |
+| "Make archives orange" | Run `helm-cli colors add --name Archives --color orange --extensions zip,7z --dry-run --json`. After approval, drop `--dry-run` and verify with `helm-cli colors preview <DIR> --json`. Undo with `helm-cli colors remove archives`. |
 | "Sort by newest first" | `settings set panel.sort_key mtime` and `settings set panel.sort_direction desc` |
 | "Open files in VS Code" | `helm-cli settings set tools.editor code` (one executable, no shell syntax) |
 | "Open Find hits at their match in VS Code" | `helm-cli settings set tools.editor_line_args '["--goto","{path}:{line}:{column}"]' --json --dry-run` |
@@ -63,6 +65,8 @@ Every store command accepts `--store PATH` (or `--settings-store`, `--keymap-sto
 | "Bind a key to a command" | `keymap preview <CHORD> <COMMAND>` to see what it displaces, confirm, then `keymap set` |
 | "Undo my key changes" | `helm-cli keymap reset` (all) or `keymap reset --chord <CHORD>` |
 | "Stop asking before deleting" | Explain the risk first. Only on an explicit yes: `settings set safety.confirm_permanent_delete false` |
+| "Check my copies" | Preview with `helm-cli settings set transfer.verify true --dry-run --json`. New copy and move requests start with verification enabled. Helm reads the copied data back before publishing it, which takes about twice as long. Reset with `transfer.verify false`. In the app, the palette command **Toggle Verify Copies** (`transfer.verify_toggle`) flips it. |
+| "Limit transfer bandwidth" | Preview with `helm-cli settings set transfer.speed_limit 20M --dry-run --json`. The limit caps the combined speed of all copies and moves, including running transfers. Use `off` or 64 KiB/s through 100 GiB/s. Numbers are bytes per second. `K`, `M`, and `G` use powers of 1024. Reset with `transfer.speed_limit off`. |
 | "Keep fewer operations in History" | Read `history.keep_days` and `history.keep_jobs` with `helm-cli settings get <field> --json`. Preview a lower limit before saving. See [Operations History retention](#operations-history-retention). |
 | "Don't remember my searches" | `helm-cli settings set find.record_recent_searches false` (clears the history) |
 | "Show my Git changes" | `helm-cli settings set vcs.git true`, then the person opens **Git Changes** from the toolbar **Tools** menu (Version control). Refused with `Git is unavailable` when Git is not installed: say so and suggest installing Git and restarting Helm. Undo with `vcs.git false` |
@@ -122,6 +126,37 @@ previewed first; when it would remove entries, Helm asks before saving.
   to preview the setting without writing it. For one search that must use the
   index, pass `--index require` to `helm-cli find`.
 
+## File colour requests
+
+Use these examples in a scratch folder containing `sample.zip` and `sample.txt`.
+Start without a `file-colors.toml` there and run the commands in order.
+
+```bash
+helm-cli colors list --file-colors-store ./file-colors.toml --json
+helm-cli colors add --id archives --name Archives --color orange --kind file --extensions zip,7z --file-colors-store ./file-colors.toml --dry-run --json
+```
+
+The dry run checks the rule and shows the current and proposed rules. After the
+person approves, save by running the same command without `--dry-run`.
+
+```bash
+helm-cli colors add --id archives --name Archives --color orange --kind file --extensions zip,7z --file-colors-store ./file-colors.toml --json
+```
+
+| The person says | Do |
+| --- | --- |
+| "Can you make archives blue?" | `helm-cli colors edit archives --color blue --file-colors-store ./file-colors.toml --dry-run --json` |
+| "Can you turn off that rule?" | `helm-cli colors disable archives --file-colors-store ./file-colors.toml --dry-run --json` |
+| "Check this rules file." | `helm-cli colors check ./file-colors.toml --file-colors-store ./file-colors.toml --json` |
+| "Which rule colours the files in this folder?" | `helm-cli colors preview . --len 20 --file-colors-store ./file-colors.toml --json` |
+| "Include the colours in a JSON listing." | `helm-cli ls . --len 20 --file-colors-store ./file-colors.toml --json` |
+
+The preview reports matches in `window.rows`. A JSON listing reports them in
+`rows`. A matching row gives the winning slot and rule ID in `file_color`.
+For a real edit, use the person's store after confirmation and read the rules
+back after saving. See [File colours](user-guide.md#file-colours) for matching
+rules and platform limits.
+
 ## Managed folders
 
 Read the current settings with `helm-cli managed config show --json` and the
@@ -133,6 +168,21 @@ Preview settings changes, allocation, adoption and pins with `--dry-run --json`,
 then confirm and apply them. Run `managed config validate --json` and
 `managed report --json` to verify the result. Pass `--config-dir PATH` to use
 an isolated configuration.
+
+Use `managed config add-location ID --path PATH --kind scratch --retain-days 12
+--dry-run --json` to preview saving a location with a keep time for Scratch folders.
+The default mode watches existing folders. Saving updates configuration and moves no files.
+Only matching folder notes at this location use the new keep time. Set or reset
+`root.ID.retain_days` with `managed config set` or `managed config reset`, both
+with `--dry-run --json` for a preview. Reset restores the shared type default.
+Resetting `root.ID.kind` also clears its location-specific keep time. Cache folders
+have no age-based expiry. The setting `root.ID.quarantine_days` controls how long
+already set-aside folders stay in quarantine.
+
+Desktop and terminal Settings show affected folders before you save a keep-time
+change or reset. A location that inherits its type's keep time shows the file that
+supplies it. Use **Stop managing** to remove a location from the report. Its
+folders and files stay where they are.
 
 Run `helm-cli managed plan --json` without asking to preview cleanup. The
 command is read-only unless you pass `--out FILE` to save a copy. Nothing is
