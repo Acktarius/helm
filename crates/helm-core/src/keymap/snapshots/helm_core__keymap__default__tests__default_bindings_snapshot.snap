@@ -20,6 +20,7 @@ file.clipboard_paste -> Ctrl+V
 file.copy -> F5
 file.create -> Shift+F4
 file.delete_permanent -> Shift+Delete
+file.delete_permanent -> Shift+F8
 file.edit -> F4
 file.mkdir -> F7
 file.move -> F6

@@ -245,15 +245,20 @@ export function confirmDeleteReasonText(commandId: string, reason: string | unde
 
 const ORDINARY_TRASH_REFUSAL = /^delete to trash of `[\s\S]*` requires confirmation$/;
 
-/** The prompt's title and its permanence line, keyed on the command id the
- *  gate is confirming. */
+/** The prompt's copy and tone, keyed on the command id the gate is confirming. */
 export interface ConfirmDeleteWording {
   /** The dialog's heading. */
   title: string;
-  /** The line under the heading describing what accepting does. */
+  /** Compact mode pill beside the heading so Trash vs Permanent is unmistakable at a glance. */
+  badge: string;
+  /** The line under the heading describing explicitly what pressing Enter does. */
   warning: string;
-  /** True only for the irreversible prompt: its warning and accept are
-   *  styled as danger. A trash prompt is recoverable and stays calm (UX-14). */
+  /** Keyboard hint summarizing what Enter, arrows, and Esc do. */
+  hint: string;
+  /** Label on the default focused accept button. */
+  acceptLabel: string;
+  /** True only for the irreversible prompt: its chrome, warning, badge and accept
+   *  button are styled as danger. A trash prompt is recoverable and stays calm (UX-14). */
   danger: boolean;
 }
 
@@ -272,13 +277,19 @@ export function confirmDeleteWording(commandId: string): ConfirmDeleteWording {
   if (commandId === "file.trash") {
     return {
       title: "Delete to Trash?",
-      warning: "This sends the selected items to the trash.",
+      badge: "Recoverable · Trash",
+      warning: "Press Enter to move the selected items to Trash. You can restore them from Trash later.",
+      hint: "Enter moves to Trash · Left/Right chooses · Esc cancels",
+      acceptLabel: "Move to Trash",
       danger: false,
     };
   }
   return {
     title: "Delete permanently?",
-    warning: "This does not go to the trash and cannot be undone.",
+    badge: "Permanent · Skips Trash",
+    warning: "Press Enter to permanently delete the selected items. They skip Trash and cannot be undone.",
+    hint: "Enter deletes permanently · Left/Right chooses · Esc cancels",
+    acceptLabel: "Delete permanently",
     danger: true,
   };
 }

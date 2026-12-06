@@ -39,8 +39,9 @@
  * gets the same whole-and-unelided treatment — it is what makes a `file.trash`
  * prompt honest about a target the OS trash could not take (ADR-0029).
  */
-import { onMount, Show } from "solid-js";
+import { createSignal, onMount, Show } from "solid-js";
 
+import { PHOSPHOR_VIEWBOX, phosphorPaths } from "../icons/phosphor";
 import { closeShellDialog } from "../overlays/dialog";
 import {
   confirmDeleteReasonText,
@@ -71,6 +72,11 @@ export function ConfirmDeletePrompt(props: ConfirmDeletePromptProps) {
    *  event asynchronously, so a second Enter can still reach this handler
    *  after the first has decided. One prompt, one answer. */
   let answered = false;
+  /** Tracks which action Enter will trigger right now so the `Enter` keycap
+   *  stays attached to the accept button only while focus is on it (or on the
+   *  dialog/body, where Enter also confirms). Moving focus to Cancel or the
+   *  secondary Delete permanently button hides the cap so it never lies. */
+  const [focusedAction, setFocusedAction] = createSignal<"accept" | "cancel" | "permanent">("accept");
 
   onMount(() => {
     // Modal *and* focused, as one tested decision (`confirmDelete.ts`) rather
@@ -137,26 +143,67 @@ export function ConfirmDeletePrompt(props: ConfirmDeletePromptProps) {
     <dialog
       ref={dialogRef}
       class="shell-overlay confirm-delete"
+      classList={{
+        "confirm-delete--danger": wording().danger,
+        "confirm-delete--trash": !wording().danger,
+      }}
       data-testid="confirm-delete-prompt"
+      data-delete-mode={wording().danger ? "permanent" : "trash"}
       tabIndex={-1}
       aria-label={wording().title}
       onClose={onDialogClose}
+      onFocus={(event) => {
+        if (event.target === event.currentTarget) setFocusedAction("accept");
+      }}
       onKeyDown={onKeyDown}
     >
-      <header class="shell-overlay__header">
-        <h2 class="shell-overlay__title">{wording().title}</h2>
+      <header
+        class="shell-overlay__header confirm-delete__header"
+        classList={{ "confirm-delete__header--danger": wording().danger }}
+      >
+        <div class="confirm-delete__title-row">
+          <span
+            class="confirm-delete__icon"
+            classList={{
+              "confirm-delete__icon--danger": wording().danger,
+              "confirm-delete__icon--trash": !wording().danger,
+            }}
+            aria-hidden="true"
+          >
+            <svg viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
+              <path d={wording().danger ? phosphorPaths.warning : phosphorPaths.arrowCounterClockwise} />
+            </svg>
+          </span>
+          <h2 class="shell-overlay__title">{wording().title}</h2>
+          <span
+            class="confirm-delete__badge"
+            classList={{
+              "confirm-delete__badge--danger": wording().danger,
+              "confirm-delete__badge--trash": !wording().danger,
+            }}
+            data-testid="confirm-delete-badge"
+          >
+            {wording().badge}
+          </span>
+        </div>
         <p
           class="confirm-delete__warning"
           classList={{ "confirm-delete__warning--danger": wording().danger }}
+          data-testid="confirm-delete-warning"
         >
           {wording().warning}
         </p>
-        <p class="shell-overlay__hint">Left/Right to choose, Enter to activate, Esc to cancel.</p>
+        <p class="shell-overlay__hint" data-testid="confirm-delete-hint">
+          {wording().hint}
+        </p>
       </header>
       <div
         class="shell-overlay__body"
         tabIndex={0}
         aria-label="What would be deleted"
+        onFocus={(event) => {
+          if (event.target === event.currentTarget) setFocusedAction("accept");
+        }}
       >
         <p class="confirm-delete__targets" data-testid="confirm-delete-target">
           {confirmDeleteTargetText(props.request.target)}
@@ -184,6 +231,7 @@ export function ConfirmDeletePrompt(props: ConfirmDeletePromptProps) {
             type="button"
             class="shell-overlay__btn shell-overlay__btn--danger confirm-delete__permanent"
             data-testid="confirm-delete-permanent"
+            onFocus={() => setFocusedAction("permanent")}
             onClick={() => answer("permanent")}
           >
             Delete permanently
@@ -193,6 +241,7 @@ export function ConfirmDeletePrompt(props: ConfirmDeletePromptProps) {
           type="button"
           class="shell-overlay__btn"
           data-testid="confirm-delete-cancel"
+          onFocus={() => setFocusedAction("cancel")}
           onClick={() => answer("no")}
         >
           Cancel
@@ -200,15 +249,20 @@ export function ConfirmDeletePrompt(props: ConfirmDeletePromptProps) {
         <button
           ref={acceptRef}
           type="button"
-          class="shell-overlay__btn"
+          class="shell-overlay__btn confirm-delete__accept"
           classList={{
             "shell-overlay__btn--primary": !wording().danger,
             "shell-overlay__btn--danger": wording().danger,
+            "confirm-delete__accept--danger": wording().danger,
           }}
           data-testid="confirm-delete-accept"
+          onFocus={() => setFocusedAction("accept")}
           onClick={() => answer("yes")}
         >
-          Delete
+          <span>{wording().acceptLabel}</span>
+          <Show when={focusedAction() === "accept"}>
+            <kbd class="confirm-delete__keycap" aria-hidden="true">Enter</kbd>
+          </Show>
         </button>
       </div>
     </dialog>

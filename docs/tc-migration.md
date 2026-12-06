@@ -34,7 +34,7 @@ helm-cli keymap list
 | Ctrl+F8 | Tree in place of the active panel, with Enter opening in the other panel | Same placement and Enter target. Helm applies it to the active tab and restores its file list when toggled back. |
 | Ctrl+Shift+F8 | Cycle separate tree panel layouts | Cycles **Off → One tree for both panes → A tree beside each pane → Off** and saves the layout. |
 | Alt+F10 | Open a modal tree dialog | Focuses the tree for the active pane. With the layout off, Helm shows a temporary tree unless the active tab already shows a tree. |
-| Shift+Del | Delete permanently | Permanent delete (confirm on desktop) |
+| Shift+Del / Shift+F8 | Delete permanently | Permanent delete (confirm on desktop and terminal) |
 | Enter | Open / enter | Open / enter dir or archive |
 | Backspace | Parent | Parent |
 | Ctrl+\\ | Root | Pane root |
