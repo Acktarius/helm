@@ -32,6 +32,13 @@ it("seeds Quick Filter on Right Alt or Ctrl+Alt typing including AltGr-mapped Eu
   expect(quickFilterSeedInput(key("|", { ctrlKey: true, altKey: true, code: "KeyW" }), true)).toBe("w");
   // US keyboard Right Alt without Ctrl
   expect(quickFilterSeedInput(key("h", { altKey: true, code: "KeyH" }), true)).toBe("h");
+  // Windows Chromium AltGraph quirk: ctrlKey and altKey are cleared while AltGraph modifier state is true
+  const altGraph = { getModifierState: (name: string) => name === "AltGraph" };
+  expect(quickFilterSeedInput(key("t", { code: "KeyT", ...altGraph }), true)).toBe("t");
+  expect(quickFilterSeedInput(key("[", { code: "KeyF", ...altGraph }), true)).toBe("f");
+  expect(quickFilterSeedInput(key("t", { code: "KeyT", ...altGraph }), false)).toBe("t");
+  // AltGraph must never fall through into plain-typing Jump-to
+  expect(filenameSearchInput(key("t", { code: "KeyT", ...altGraph }), "typing", false)).toBeNull();
   // Left Alt alone, plain typing, modifier keys, and editable targets do not seed Quick Filter
   expect(quickFilterSeedInput(key("h", { altKey: true, code: "KeyH" }), false)).toBeNull();
   expect(quickFilterSeedInput(key("h", { code: "KeyH" }), false)).toBeNull();

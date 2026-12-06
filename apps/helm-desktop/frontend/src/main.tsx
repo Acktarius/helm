@@ -5610,7 +5610,8 @@ function App(props: AppProps) {
       return;
     }
     const list = event.target instanceof HTMLElement && event.target.matches(".panel__scroller[data-source-id]") ? event.target : null;
-    if (event.code === "AltRight") rightAltDown = true;
+    if (isRightAltEvent(event)) rightAltDown = true;
+    else if (rightAltDown && !event.altKey && typeof event.getModifierState === "function" && !event.getModifierState("AltGraph")) rightAltDown = false;
     const activation = pointerPaneAction;
     const clickRevision = pointerRevision;
     const clickedPane = activation && list?.dataset.pane === activation.scope.pane &&
@@ -5618,8 +5619,23 @@ function App(props: AppProps) {
     const dockEntryAllowed = () => clickRevision === pointerRevision &&
       dockEntryCurrent(clickedPane?.scope) && !shouldSuppressChords(overlayChordState());
     const filterSeed = list ? quickFilterSeedInput(event, rightAltDown) : null;
-    const candidate = filterSeed || !list ? null : filenameSearchInput(event, filenameSearchMode(), list.dataset.searchActive === "true");
     const listTarget = list ? { pane: list.dataset.pane as PaneSide, tab: Number(list.dataset.tab), source_id: Number(list.dataset.sourceId) } : null;
+    // Right Alt / AltGraph has no chord syntax in core: open and focus Quick
+    // Filter synchronously so the very next typed letter lands in the filter
+    // box instead of racing an async chord-resolution IPC into Jump-to.
+    const immediateRightAltFilter = filterSeed != null && listTarget != null &&
+      (rightAltDown || event.getModifierState?.("AltGraph") === true) &&
+      resolver.sequence.length === 0 &&
+      !shouldSuppressChords({ ...overlayChordState(), confirmDeleteOpen: confirmDeleteGate.pending() !== null });
+    if (immediateRightAltFilter) {
+      event.preventDefault();
+      if (list?.dataset.searchActive === "true") {
+        void execute("cursor.quick_search", { action: "clear", ...listTarget }).catch(() => undefined);
+      }
+      focusQuickFilter(listTarget.pane, filterSeed);
+      return;
+    }
+    const candidate = filterSeed || !list ? null : filenameSearchInput(event, filenameSearchMode(), list.dataset.searchActive === "true");
     const searchTarget = candidate ? listTarget : null;
     if (candidate || filterSeed) event.preventDefault();
     await routeKeyDown(event, {
@@ -5706,9 +5722,12 @@ function App(props: AppProps) {
   }
 
   let rightAltDown = false;
+  function isRightAltEvent(event: KeyboardEvent): boolean {
+    return event.code === "AltRight" || event.key === "AltGraph" || (event.key === "Alt" && event.location === 2);
+  }
 
   function onKeyUp(event: KeyboardEvent) {
-    if (event.code === "AltRight") rightAltDown = false;
+    if (isRightAltEvent(event)) rightAltDown = false;
     resolver.release(event);
   }
 
@@ -5743,13 +5762,18 @@ function App(props: AppProps) {
       if (event.key === "Shift" || event.key === "Control") pointerDrag.modifiers(event.shiftKey, event.ctrlKey);
     };
     const blockBrowserCtrlAccelerators = (event: KeyboardEvent) => {
+      if (isRightAltEvent(event)) rightAltDown = true;
       if (event.ctrlKey && claimsBrowserAccelerator(event)) event.preventDefault();
+    };
+    const clearRightAltOnKeyUp = (event: KeyboardEvent) => {
+      if (isRightAltEvent(event)) rightAltDown = false;
     };
     window.addEventListener("mousemove", moveDragPointer, {passive: false});
     window.addEventListener("mousedown", resetDragClick, true);
     window.addEventListener("mouseup", releaseDragPointer);
     window.addEventListener("click", afterDragClick, true);
     window.addEventListener("keydown", blockBrowserCtrlAccelerators, true);
+    window.addEventListener("keyup", clearRightAltOnKeyUp, true);
     window.addEventListener("keydown", cancelDragOnEscape, true);
     window.addEventListener("keydown", updateDragModifiers, true);
     window.addEventListener("keyup", updateDragModifiers, true);
@@ -5767,6 +5791,7 @@ function App(props: AppProps) {
       window.removeEventListener("mouseup", releaseDragPointer);
       window.removeEventListener("click", afterDragClick, true);
       window.removeEventListener("keydown", blockBrowserCtrlAccelerators, true);
+      window.removeEventListener("keyup", clearRightAltOnKeyUp, true);
       window.removeEventListener("keydown", cancelDragOnEscape, true);
       window.removeEventListener("keydown", updateDragModifiers, true);
       window.removeEventListener("keyup", updateDragModifiers, true);

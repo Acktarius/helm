@@ -10,9 +10,14 @@ export interface FilenameSearchInput { action: QuickSearchAction; text?: string 
 /**
  * Right Alt (AltGr / Ctrl+Alt on European Windows layouts, or AltRight on US
  * layouts) + a printable key opens the pane's incremental Quick Filter seeded
- * with that letter. Uses `event.code` for AltGr-remapped letters (e.g.
- * Slovenian Right Alt+F → `[` / Right Alt+D → `Đ`) so filtering starts with
- * the intended letter while preserving QWERTZ/AZERTY plain letters (`event.key`).
+ * with that letter.
+ *
+ * On Windows European layouts Chromium sets `getModifierState("AltGraph")` and
+ * may clear both `ctrlKey` and `altKey` on the printable keydown, so we check
+ * `AltGraph` and tracked `rightAltDown` directly rather than requiring `altKey`.
+ * Uses `event.code` for AltGr-remapped letters (e.g. Slovenian Right Alt+F →
+ * `[` / Right Alt+D → `Đ`) so filtering starts with the intended letter while
+ * preserving QWERTZ/AZERTY plain letters (`event.key`).
  */
 export function quickFilterSeedInput(event: TextInputKeyEvent, rightAltDown: boolean): string | null {
   if (
@@ -25,7 +30,8 @@ export function quickFilterSeedInput(event: TextInputKeyEvent, rightAltDown: boo
   ) {
     return null;
   }
-  const rightAltOrCtrlAlt = (event.ctrlKey && event.altKey) || (event.altKey && !event.ctrlKey && rightAltDown);
+  const altGraph = event.getModifierState?.("AltGraph") === true;
+  const rightAltOrCtrlAlt = altGraph || (event.ctrlKey && event.altKey) || (rightAltDown && !event.ctrlKey);
   if (!rightAltOrCtrlAlt) return null;
   if (/^[a-zA-Z0-9]$/.test(event.key)) return event.key;
   const letter = event.code ? /^Key([A-Z])$/.exec(event.code) : null;
@@ -38,7 +44,15 @@ export function quickFilterSeedInput(event: TextInputKeyEvent, rightAltDown: boo
 
 /** A candidate only: bound commands retain priority over printable text. */
 export function filenameSearchInput(event: TextInputKeyEvent, choice: QuickSearchMode, active: boolean): FilenameSearchInput | null {
-  if (choice === "off" || isTextEntryKey(event) || isEditableTarget(event.target) || event.metaKey) return null;
+  if (
+    choice === "off" ||
+    isTextEntryKey(event) ||
+    isEditableTarget(event.target) ||
+    event.metaKey ||
+    event.getModifierState?.("AltGraph") === true
+  ) {
+    return null;
+  }
   if (active && !event.ctrlKey && !event.altKey) {
     if (event.key === "Backspace") return { action: "backspace" };
     if (event.key === "Escape") return { action: "clear" };

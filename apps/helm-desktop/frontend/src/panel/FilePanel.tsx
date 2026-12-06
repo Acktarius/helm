@@ -522,11 +522,13 @@ export function FilePanel(props: FilePanelProps) {
       projectionState.editDraft(seed);
       void applyFilter(seed);
     }
-    queueMicrotask(() => {
+    const applyFocus = () => {
       if (!filterInput) return;
       filterInput.focus();
       if (seed !== undefined) filterInput.setSelectionRange(seed.length, seed.length);
-    });
+    };
+    applyFocus();
+    queueMicrotask(applyFocus);
   }
   // UX-13: an empty filter bar the user left open does not follow the pane
   // into another folder.

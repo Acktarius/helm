@@ -18,7 +18,13 @@ export async function routeFilenameSearch(
 ): Promise<FeedOutcome> {
   const editing = candidate?.action === "backspace" || candidate?.action === "clear";
   const outcome = editing ? null : await deps.feed();
-  if (outcome != null && outcome.kind !== "unbound") return outcome;
+  if (
+    outcome != null &&
+    outcome.kind !== "unbound" &&
+    !(deps.quickFilterSeed != null && (outcome.kind === "ignored" || outcome.kind === "failed"))
+  ) {
+    return outcome;
+  }
   if (deps.quickFilterSeed != null && deps.current()) {
     return deps.quickFilterSeed.open() ? { kind: "ignored" } : (outcome ?? { kind: "ignored" });
   }
