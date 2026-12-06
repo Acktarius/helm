@@ -105,6 +105,7 @@ export interface CoreEventHandlers {
   onSpaceUsage?: (generation: number) => void;
   onCmdlineRun?: (run: number, generation: number) => void;
   onFolderTree?: (view: FolderTreeView, generation: number) => void;
+  onTrash?: (pane: PaneSide, tab: number, generation: number) => void;
 }
 
 /**
@@ -171,7 +172,22 @@ export function routeCoreEvent(event: CoreEvent, handlers: CoreEventHandlers): v
     return;
   }
   if ("FileColorsChanged" in event) return;
+  if ("TrashUpdated" in event) {
+    const { pane, tab, generation } = event.TrashUpdated;
+    handlers.onTrash?.(pane, tab, generation);
+    return;
+  }
   event satisfies never;
+}
+
+/** Trash invalidation carries only `(pane, tab, generation)`; UI re-queries `TrashWindow`. */
+export function onTrashUpdated(
+  callback: (pane: PaneSide, tab: number, generation: number) => void,
+): Promise<UnlistenFn> {
+  const ignore = () => undefined;
+  return listen<CoreEvent>(CHANNEL, ({ payload }) => {
+    routeCoreEvent(payload, { onListing: ignore, onJob: ignore, onLocations: ignore, onTrash: callback });
+  });
 }
 
 /** File colours are global. Re-query the visible listing windows on change. */

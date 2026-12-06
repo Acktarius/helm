@@ -74,7 +74,7 @@
 
 ## 5. Desktop
 
-- [ ] 5.1 Regenerate the desktop API types. Then add:
+- [x] 5.1 Regenerate the desktop API types. Then add:
   - the pinned Trash entry in the Locations switcher;
   - a Trash panel with name, original location, deleted date and size columns;
   - source status, truncation and the unsupported state with Open Trash in Finder;
@@ -84,7 +84,7 @@
   - core confirmation text, and the reused conflict dialog without Overwrite.
 
   Verify: Vitest tests, the contrast and row-motion gates, and `vite build`.
-- [ ] 5.2 Run a Windows desktop check over CDP: open Trash, restore a uniquely named temporary file, and check that `F8` shows the `AlreadyInTrash` hint. Before `Shift+Delete`, assert the pane route and the prompt text (destructive guard). Verify: native evidence recorded. Linux and macOS desktop are not claimed unless they are run.
+- [x] 5.2 Run a Windows desktop check over CDP: open Trash, restore a uniquely named temporary file, and check that `F8` shows the `AlreadyInTrash` hint. Before `Shift+Delete`, assert the pane route and the prompt text (destructive guard). Verify: native evidence recorded. Linux and macOS desktop are not claimed unless they are run.
 
 ## 6. TUI
 

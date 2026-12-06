@@ -80,7 +80,7 @@
  * set — a subset of what was named, never a substitute.
  */
 import { displayPathText } from "../nativePath";
-import type { ApiError, ChosenScope } from "../generated/api";
+import type { ApiError, ChosenScope, TrashCapture } from "../generated/api";
 
 /** An open prompt: the command core refused, and what it named. */
 export interface ConfirmDeleteRequest {
@@ -103,6 +103,8 @@ export interface ConfirmDeleteRequest {
    */
   reason?: string;
   capture?: ChosenScope;
+  /** Captured Trash inventory generation & selection revision for `trash.purge` / `trash.empty`. */
+  trashCapture?: TrashCapture;
 }
 
 /**
@@ -132,7 +134,7 @@ export interface ChosenSetMark {
  * for it and a re-dispatch its schema may refuse outright.
  */
 export function confirmableDeleteCommand(id: string): boolean {
-  return id === "file.delete_permanent" || id === "file.trash";
+  return id === "file.delete_permanent" || id === "file.trash" || id === "trash.purge" || id === "trash.empty";
 }
 
 /**
@@ -233,8 +235,16 @@ export function confirmDeleteTargetText(target: string): string {
  * target list and the actions.
  */
 export function confirmDeleteReasonText(commandId: string, reason: string | undefined): string | null {
-  if (commandId !== "file.trash") return null;
   if (typeof reason !== "string" || reason.length === 0) return null;
+  if (commandId === "trash.purge" || commandId === "trash.empty") {
+    return displayPathText(reason);
+  }
+  if (commandId === "file.delete_permanent") {
+    // On a Trash route, Shift+Delete (`file.delete_permanent`) returns core's
+    // Trash purge confirmation text naming Trash — show it whole.
+    return reason.includes("Trash") ? displayPathText(reason) : null;
+  }
+  if (commandId !== "file.trash") return null;
   // Core's ordinary setting-gated refusal (`ConfirmationSubject::Trash`) is an
   // internal sentence — "delete to trash of `/C/…` requires confirmation" —
   // that only restates the prompt itself (UX-14). Only a reason that adds
@@ -273,7 +283,7 @@ export interface ConfirmDeleteWording {
  * `reason`'s to state ({@link confirmDeleteReasonText}) — this heading
  * describes the command, not any one target's outcome.
  */
-export function confirmDeleteWording(commandId: string): ConfirmDeleteWording {
+export function confirmDeleteWording(commandId: string, reason?: string): ConfirmDeleteWording {
   if (commandId === "file.trash") {
     return {
       title: "Delete to Trash?",
@@ -282,6 +292,30 @@ export function confirmDeleteWording(commandId: string): ConfirmDeleteWording {
       hint: "Enter moves to Trash · Left/Right chooses · Esc cancels",
       acceptLabel: "Move to Trash",
       danger: false,
+    };
+  }
+  if (commandId === "trash.empty") {
+    return {
+      title: "Empty Trash permanently?",
+      badge: "Permanent · Cannot be undone",
+      warning:
+        "Press Enter to permanently delete every item currently in Trash (including items hidden by any active filter). This cannot be undone.",
+      hint: "Enter empties Trash · Left/Right chooses · Esc cancels",
+      acceptLabel: "Empty Trash",
+      danger: true,
+    };
+  }
+  if (
+    commandId === "trash.purge" ||
+    (commandId === "file.delete_permanent" && typeof reason === "string" && reason.includes("Trash"))
+  ) {
+    return {
+      title: "Delete permanently from Trash?",
+      badge: "Permanent · Cannot be undone",
+      warning: "Press Enter to permanently delete the chosen items from Trash. This cannot be undone.",
+      hint: "Enter deletes permanently · Left/Right chooses · Esc cancels",
+      acceptLabel: "Delete permanently",
+      danger: true,
     };
   }
   return {
@@ -501,7 +535,12 @@ export class ConfirmDeleteGate {
     this.callbacks.onError(null);
     try {
       const args = confirmedDeleteArgs();
-      await this.execute(commandId, request.capture == null ? args : { ...args, capture: request.capture });
+      const payload = request.trashCapture != null
+        ? { ...args, capture: request.trashCapture }
+        : request.capture == null
+          ? args
+          : { ...args, capture: request.capture };
+      await this.execute(commandId, payload);
       this.callbacks.onDeleted(commandId);
     } catch (err) {
       this.callbacks.onError(err instanceof Error ? err.message : String(err));

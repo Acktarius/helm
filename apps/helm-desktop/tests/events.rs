@@ -148,6 +148,9 @@ fn opening_a_workspace_produces_listing_events() {
             Event::RecoveryChanged { .. } => {
                 panic!("opening a workspace must not emit recovery events")
             }
+            Event::TrashUpdated { .. } => {
+                panic!("opening a workspace must not emit trash events")
+            }
             Event::ProjectPlacesChanged { .. }
             | Event::DiffChanged { .. }
             | Event::SyncChanged { .. }
@@ -191,7 +194,8 @@ fn a_directory_change_produces_an_event_for_that_tab() {
             | Event::FolderTreeChanged { .. }
             | Event::GitMarkersChanged { .. }
             | Event::SpaceUsageChanged { .. }
-            | Event::FileColorsChanged { .. } => false,
+            | Event::FileColorsChanged { .. }
+            | Event::TrashUpdated { .. } => false,
         })
     });
 
@@ -210,7 +214,8 @@ fn a_directory_change_produces_an_event_for_that_tab() {
             | Event::FolderTreeChanged { .. }
             | Event::GitMarkersChanged { .. }
             | Event::SpaceUsageChanged { .. }
-            | Event::FileColorsChanged { .. } => false,
+            | Event::FileColorsChanged { .. }
+            | Event::TrashUpdated { .. } => false,
         }),
         "a change under the watched directory must invalidate that tab; saw {events:?}"
     );

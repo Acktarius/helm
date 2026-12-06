@@ -5,13 +5,14 @@ import { matchSwitcherActions } from "./locationsSwitcher";
 
 describe("matchSwitcherActions", () => {
   it("offers every action when nothing is typed", () => {
-    expect(matchSwitcherActions("")).toEqual(["browse", "favorites", "connect", "manage"]);
+    expect(matchSwitcherActions("")).toEqual(["browse", "favorites", "connect", "manage", "trash"]);
   });
 
   it("finds an action by any part of its label, ignoring case", () => {
     expect(matchSwitcherActions("conn")).toEqual(["connect"]);
     expect(matchSwitcherActions(" MANAGE ")).toEqual(["manage"]);
     expect(matchSwitcherActions("net")).toEqual(["browse"]);
+    expect(matchSwitcherActions("trash")).toEqual(["trash"]);
   });
 
   it("offers nothing when no label matches, so Enter has nothing to open", () => {

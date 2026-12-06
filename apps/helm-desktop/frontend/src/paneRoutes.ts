@@ -9,7 +9,12 @@ export function paneRouteLabel(route: PaneRoute): string {
     // N14 (workspace-network-recovery task 5.1): the pane body is
     // `UnavailablePanel`; the tab label keeps naming the retained path.
     case "unavailable": return displayPath(route.path);
+    case "trash": return "Trash";
   }
+}
+
+export function isTrashRoute(route: PaneRoute): route is Extract<PaneRoute, { kind: "trash" }> {
+  return route.kind === "trash";
 }
 
 type FileTabSnapshot = TabSnapshot & { path: string; total: number };

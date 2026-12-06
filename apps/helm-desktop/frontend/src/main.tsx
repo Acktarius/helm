@@ -6,7 +6,7 @@ import { paneInitialReading, renderedFileSource } from "./panel/fileSource";
 import { guardInitialReadDispatch } from "./panel/initialReadGuard";
 import { closedTabIsActive } from "./panel/findResultsExit";
 import { fedPaneRestrictionFor, guardFedPaneDispatch } from "./panel/fedPaneRestrictions";
-import type { ColumnWidths, TabSnapshot, FileSource, FileDestination, FileToolPurpose, ProviderKind } from "./generated/api";
+import type { ColumnWidths, TabSnapshot, FileSource, FileDestination, FileToolPurpose, ProviderKind, TrashCapture } from "./generated/api";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { NativeDragController, type NativeDragEvent } from "./panel/nativeDrag";
@@ -75,6 +75,7 @@ import {
   onLocationsChanged,
   onRecoveryChanged,
   onSpaceUsageChanged,
+  onTrashUpdated,
 } from "./events";
 import { createJobRefreshCoalescer } from "./queue/refreshCoalescer";
 import {
@@ -91,7 +92,12 @@ import {
   shouldShowIntro,
 } from "./intro/registry";
 import { ConfirmDeletePrompt } from "./keys/ConfirmDeletePrompt";
-import { ConfirmDeleteGate, type ConfirmDeleteRequest } from "./keys/confirmDelete";
+import {
+  ConfirmDeleteGate,
+  confirmationRequiredReason,
+  confirmationRequiredTarget,
+  type ConfirmDeleteRequest,
+} from "./keys/confirmDelete";
 import { claimsBrowserAccelerator, CommandKeyHold, routeKeyDown } from "./keys/keyboardRoute";
 import { applyFilenameSearchMode, filenameSearchInput, filenameSearchMode, quickFilterSeedInput } from "./keys/quickSearchInput";
 import { routeFilenameSearch } from "./keys/filenameSearchRoute";
@@ -116,7 +122,7 @@ import {
 import { isCursorOrSelectionOnly, paneChromeIdentity, reordersActiveWindow } from "./refreshClass";
 import { createSingleFlightTrailingRequest } from "./listingRefreshGate";
 import { ChordResolver, type ExecutedPane } from "./keys/resolver";
-import { fileTabSnapshot, paneRouteLabel } from "./paneRoutes";
+import { fileTabSnapshot, isTrashRoute, paneRouteLabel } from "./paneRoutes";
 import { HistoryOverlay } from "./overlays/HistoryOverlay";
 import { HotlistOverlay } from "./overlays/HotlistOverlay";
 import { FavoritesQuickMenu } from "./overlays/FavoritesQuickMenu";
@@ -145,6 +151,7 @@ import { FunctionKeyBar } from "./fnbar/FunctionKeyBar";
 import { fnBarHiddenFromSettings } from "./fnbar/fnBar";
 import {
   CATALOGUE_UNAVAILABLE_COMMAND_IDS,
+  TRASH_UNAVAILABLE_COMMAND_IDS,
   catalogueRouteUnavailableReason,
 } from "./fnbar/shortcutRoster";
 import { Toolbar } from "./toolbar/Toolbar";
@@ -227,6 +234,8 @@ import { FolderTree, treeViewAddress, type SubscribeFolderTree } from "./panel/F
 import { FolderTreeColumn } from "./panel/FolderTreeColumn";
 import type { FolderTreeLayout } from "./generated/api";
 import { CataloguePanel, type OpenTarget } from "./panel/CataloguePanel.tsx";
+import { TrashPanel } from "./panel/TrashPanel.tsx";
+import { buildTrashCapture } from "./panel/trashPanel";
 import { UnavailablePanel } from "./panel/UnavailablePanel";
 import { RecoveryBanner } from "./panel/RecoveryBanner";
 import {
@@ -539,6 +548,17 @@ function Pane(props: {
     onStopRetrying: (row: RecoveryTabSnapshot) => void;
     onOpenConnections: () => void;
   };
+  /** Everything the Trash route panel needs from the shell. */
+  trash: {
+    otherPaneIsFile: boolean;
+    onRunTrashCommand: (
+      commandId: "trash.restore" | "trash.restore_to" | "trash.purge" | "trash.empty",
+      capture: TrashCapture,
+    ) => Promise<void>;
+    onBack: () => void;
+    onError: (message: string | null) => void;
+    onFocusPane: (side: PaneSide) => void;
+  };
   /** Ctrl+Q: replace listing with quick-view in the inactive pane. */
   showQuickView: boolean;
   quickViewRevision: number;
@@ -785,38 +805,55 @@ function Pane(props: {
         {(tab) => (
           <Show when={fileTabSnapshot(tab())} fallback={
             <Show
-              when={unavailableRoute(tab().route)}
+              when={isTrashRoute(tab().route)}
               fallback={
-                <CataloguePanel
-                  route={tab().route}
-                  side={props.pane.side}
-                  revision={props.catalogue.revision}
-                  commandGateway={coreCommands}
-                  refreshWorkspace={props.refreshWorkspace}
-                  onBack={props.catalogue.onBack}
-                  onNetworkLocation={props.catalogue.onNetworkLocation}
-                  onChooseMount={props.catalogue.onChooseMount}
-                  onOpened={props.catalogue.onOpened}
-                  onOpenFailure={props.catalogue.onOpenFailure}
-                />
+                <Show
+                  when={unavailableRoute(tab().route)}
+                  fallback={
+                    <CataloguePanel
+                      route={tab().route}
+                      side={props.pane.side}
+                      revision={props.catalogue.revision}
+                      commandGateway={coreCommands}
+                      refreshWorkspace={props.refreshWorkspace}
+                      onBack={props.catalogue.onBack}
+                      onNetworkLocation={props.catalogue.onNetworkLocation}
+                      onChooseMount={props.catalogue.onChooseMount}
+                      onOpened={props.catalogue.onOpened}
+                      onOpenFailure={props.catalogue.onOpenFailure}
+                    />
+                  }
+                >
+                  {(route) => (
+                    <UnavailablePanel
+                      route={route()}
+                      side={props.pane.side}
+                      tab={tab().tab}
+                      row={props.recovery.rowOf(props.pane.side, tab().tab)}
+                      stopOutcome={visibleStopOutcome(
+                        props.recovery.stopOutcomeOf(tab().tab),
+                        props.recovery.rowOf(props.pane.side, tab().tab),
+                      )}
+                      commandGateway={coreCommands}
+                      refreshWorkspace={props.refreshWorkspace}
+                      onOpenConnections={props.recovery.onOpenConnections}
+                      onStopRetrying={props.recovery.onStopRetrying}
+                    />
+                  )}
+                </Show>
               }
             >
-              {(route) => (
-                <UnavailablePanel
-                  route={route()}
-                  side={props.pane.side}
-                  tab={tab().tab}
-                  row={props.recovery.rowOf(props.pane.side, tab().tab)}
-                  stopOutcome={visibleStopOutcome(
-                    props.recovery.stopOutcomeOf(tab().tab),
-                    props.recovery.rowOf(props.pane.side, tab().tab),
-                  )}
-                  commandGateway={coreCommands}
-                  refreshWorkspace={props.refreshWorkspace}
-                  onOpenConnections={props.recovery.onOpenConnections}
-                  onStopRetrying={props.recovery.onStopRetrying}
-                />
-              )}
+              <TrashPanel
+                side={props.pane.side}
+                tab={tab().tab}
+                revision={props.revisionOf(tab().tab)}
+                otherPaneIsFile={props.trash.otherPaneIsFile}
+                commandGateway={coreCommands}
+                onRunTrashCommand={props.trash.onRunTrashCommand}
+                onBack={props.trash.onBack}
+                onError={props.trash.onError}
+                onFocusPane={props.trash.onFocusPane}
+              />
             </Show>
           }>
             {(fileTab) => (
@@ -1313,18 +1350,65 @@ function App(props: AppProps) {
    * The active pane's route kind when it is a catalogue, else null — the one
    * place the shell asks "are file commands available here?".
    */
-  const activeCatalogueRouteKind = (): "network" | "server" | null => {
+  const activeRouteKind = (): "file" | "network" | "server" | "unavailable" | "trash" | null => {
     const ws = workspace.error != null ? null : workspace();
     if (ws == null) return null;
     const pane = ws.active_side === "left" ? ws.left : ws.right;
     const route = pane.tabs.find((tab) => tab.tab === pane.active_tab)?.route;
-    // An Unavailable route is not a catalogue either — it renders through
-    // `UnavailablePanel` (workspace-network-recovery task 5.1), not through
-    // this narrow "network | server" check.
-    return route == null || (route.kind !== "network" && route.kind !== "server")
-      ? null
-      : route.kind;
+    return route?.kind ?? null;
   };
+  coreCommands.setTrashRouteActiveCheck(() => activeRouteKind() === "trash");
+
+  const activeCatalogueRouteKind = (): "network" | "server" | null => {
+    const kind = activeRouteKind();
+    return kind === "network" || kind === "server" ? kind : null;
+  };
+
+  const paneHasFileRoute = (side: PaneSide): boolean => {
+    const ws = workspace.error != null ? null : workspace();
+    if (ws == null) return false;
+    const pane = side === "left" ? ws.left : ws.right;
+    const tab = pane.tabs.find((t) => t.tab === pane.active_tab);
+    return tab?.route.kind === "file";
+  };
+
+  async function runTrashCommand(
+    commandId: "trash.restore" | "trash.restore_to" | "trash.purge" | "trash.empty",
+    capture: TrashCapture,
+  ): Promise<void> {
+    setMessage(null);
+    const mark = confirmDeleteGate.mark(capture.tab);
+    const args = commandId === "trash.purge" || commandId === "trash.empty"
+      ? { capture, confirmed: false }
+      : { capture };
+    try {
+      await execute(commandId, args);
+      handleExecutedCommand(commandId);
+    } catch (err) {
+      const target = confirmationRequiredTarget(err);
+      if (target != null && (commandId === "trash.purge" || commandId === "trash.empty")) {
+        confirmDeleteGate.request(
+          {
+            commandId,
+            target,
+            reason: confirmationRequiredReason(err) ?? undefined,
+            trashCapture: capture,
+          },
+          mark,
+        );
+        return;
+      }
+      setMessage(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  function focusTrashPane(side: PaneSide): void {
+    const ws = workspace.error != null ? null : workspace();
+    if (ws == null || ws.active_side === side) return;
+    void execute("pane.focus", { pane: side })
+      .then(() => { handleExecutedCommand("pane.focus"); })
+      .catch(() => undefined);
+  }
 
   const catalogueShell = {
     get revision() {
@@ -5054,6 +5138,31 @@ function App(props: AppProps) {
       await routeShellActivation(id, result.ChosenScope);
       return;
     }
+    if (
+      id === "trash.restore" ||
+      id === "trash.restore_to" ||
+      id === "trash.purge" ||
+      id === "trash.empty"
+    ) {
+      const side = resolveActiveSide();
+      const tab = activeTabId();
+      if (tab == null) {
+        setMessage("No active Trash tab.");
+        return;
+      }
+      try {
+        const res = await coreCommands.capture(() =>
+          query({ TrashWindow: { pane: side, tab, offset: 0, len: 0 } }),
+        );
+        if ("TrashWindow" in res) {
+          await runTrashCommand(id, buildTrashCapture(res.TrashWindow));
+          return;
+        }
+      } catch (err) {
+        setMessage(err instanceof Error ? err.message : String(err));
+        return;
+      }
+    }
     await activateAtResolvedPane(id);
   }
 
@@ -6012,6 +6121,12 @@ function App(props: AppProps) {
       setStale(tab, (n) => n + 1);
     });
 
+    void onTrashUpdated((_side, tab) => {
+      recordEvent();
+      setRevisions(tab, (n) => (n ?? 0) + 1);
+      confirmDeleteGate.noteListingInvalidated(tab);
+    });
+
     // JobUpdated re-queries queue state; only an authoritative terminal result
     // asks for reconciled pane state (Copy need not emit a source listing event).
     // Coalesced: a many-small-files copy publishes events far faster than
@@ -6215,6 +6330,13 @@ function App(props: AppProps) {
                   favoritesPickerBinding={pickerBindingHint(fnBarCommands() ?? [])}
                   catalogue={catalogueShell}
                   recovery={recoveryShell}
+                  trash={{
+                    otherPaneIsFile: paneHasFileRoute("right"),
+                    onRunTrashCommand: runTrashCommand,
+                    onBack: () => void activateShellCommand("nav.history_back"),
+                    onError: setMessage,
+                    onFocusPane: focusTrashPane,
+                  }}
                   refreshWorkspace={refreshWorkspaceForChrome}
                   showQuickView={paneShowsQuickView(
                     quickViewEnabled(),
@@ -6289,6 +6411,13 @@ function App(props: AppProps) {
                   favoritesPickerBinding={pickerBindingHint(fnBarCommands() ?? [])}
                   catalogue={catalogueShell}
                   recovery={recoveryShell}
+                  trash={{
+                    otherPaneIsFile: paneHasFileRoute("left"),
+                    onRunTrashCommand: runTrashCommand,
+                    onBack: () => void activateShellCommand("nav.history_back"),
+                    onError: setMessage,
+                    onFocusPane: focusTrashPane,
+                  }}
                   refreshWorkspace={refreshWorkspaceForChrome}
                   showQuickView={paneShowsQuickView(
                     quickViewEnabled(),
@@ -6985,7 +7114,14 @@ function App(props: AppProps) {
       <Show when={!fnBarHidden()}>
         <FunctionKeyBar
           commands={fnBarCommands() ?? []}
-          unavailableIds={activeCatalogueRouteKind() == null ? undefined : CATALOGUE_UNAVAILABLE_COMMAND_IDS}
+          routeKind={activeRouteKind() ?? undefined}
+          unavailableIds={
+            activeRouteKind() === "trash"
+              ? TRASH_UNAVAILABLE_COMMAND_IDS
+              : activeCatalogueRouteKind() == null
+                ? undefined
+                : CATALOGUE_UNAVAILABLE_COMMAND_IDS
+          }
           unavailableReason={(() => {
             const kind = activeCatalogueRouteKind();
             return kind == null ? undefined : catalogueRouteUnavailableReason(kind);

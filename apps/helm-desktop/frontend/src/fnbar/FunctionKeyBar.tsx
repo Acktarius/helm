@@ -25,13 +25,19 @@ import { For } from "solid-js";
 
 import type { CommandInfo } from "../generated/api";
 import { fnBarButtonTestId } from "./fnBar";
-import { SHORTCUT_DESTRUCTIVE_COMMAND_ID, shortcutRosterButtons } from "./shortcutRoster";
+import {
+  SHORTCUT_DESTRUCTIVE_COMMAND_ID,
+  shortcutRosterButtonsForRoute,
+  trashRouteUnavailableReason,
+} from "./shortcutRoster";
 
 export interface FunctionKeyBarProps {
   /** The live registry from `Query::Commands`; labels and caps derive from it. */
   commands: readonly CommandInfo[];
   /** Dispatch a command id through the shell's one gateway + routing. */
   onActivate: (id: string) => void;
+  /** Active pane route kind so Trash shows F6/Shift+Delete meanings and disables F8. */
+  routeKind?: "file" | "network" | "server" | "unavailable" | "trash";
   /**
    * Ids the active pane's route makes unavailable, with the reason to show.
    * Core refuses them anyway; the bar must not offer them as enabled.
@@ -41,7 +47,10 @@ export interface FunctionKeyBarProps {
 }
 
 export function FunctionKeyBar(props: FunctionKeyBarProps) {
-  const buttons = () => shortcutRosterButtons(props.commands);
+  const buttons = () => shortcutRosterButtonsForRoute(props.commands, props.routeKind);
+
+  const reasonFor = (id: string): string | undefined =>
+    props.routeKind === "trash" ? trashRouteUnavailableReason(id) : props.unavailableReason;
 
   return (
     <div
@@ -60,8 +69,8 @@ export function FunctionKeyBar(props: FunctionKeyBarProps) {
               button.keyCap ? `${button.fullTitle} (${button.keyCap})` : button.fullTitle
             }
             title={
-              props.unavailableIds?.includes(button.id) && props.unavailableReason
-                ? `${button.fullTitle} · ${props.unavailableReason}`
+              props.unavailableIds?.includes(button.id) && reasonFor(button.id)
+                ? `${button.fullTitle} · ${reasonFor(button.id)}`
                 : button.keyCap
                   ? `${button.fullTitle} · ${button.keyCap}`
                   : button.fullTitle
@@ -73,7 +82,9 @@ export function FunctionKeyBar(props: FunctionKeyBarProps) {
             <span
               class="fnbar__cap"
               classList={{
-                "fnbar__cap--danger": button.id === SHORTCUT_DESTRUCTIVE_COMMAND_ID,
+                "fnbar__cap--danger":
+                  button.id === SHORTCUT_DESTRUCTIVE_COMMAND_ID ||
+                  button.id === "trash.purge",
               }}
               aria-hidden="true"
             >

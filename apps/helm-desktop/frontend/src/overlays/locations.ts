@@ -52,7 +52,8 @@ export type LocationActivation =
         | "locations.open"
         | "connections.connect"
         | "locations.open_smb_assist"
-        | "locations.browse_network";
+        | "locations.browse_network"
+        | "trash.open";
     }
   | {
       kind: "network-location";
@@ -67,7 +68,8 @@ export interface LocationActivationHandlers {
       | "locations.open"
       | "connections.connect"
       | "locations.open_smb_assist"
-      | "locations.browse_network",
+      | "locations.browse_network"
+      | "trash.open",
   ) => void;
   onNetworkLocation: (draft: NetworkLocationDraft) => void;
 }
