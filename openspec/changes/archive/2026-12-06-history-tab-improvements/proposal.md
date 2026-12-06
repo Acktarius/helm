@@ -58,3 +58,7 @@ None.
   setting" is superseded; a note in `openspec/changes/elevated-operation-retry/design.md` that
   durable failure records now exist.
 - Older Helm builds refuse a journal written in the new format, as with every earlier format change.
+
+## Decision record
+
+This change is recorded as ADR-0177 (docs/adr/0177-history-keeps-failed-items-and-retries-them-as-linked-jobs.md).

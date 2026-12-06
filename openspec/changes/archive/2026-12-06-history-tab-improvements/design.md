@@ -129,7 +129,12 @@ persisting filter state across restarts.
 - [Path filter misses later sources of compacted multi-source jobs] → Documented limit; failed items
   are matched, which covers the "what failed here" case.
 - [Linear scan per History window with 100,000 summaries] → One pass with no allocation per row;
-  bench `helm-cli bench` row added for a 100k-summary History filter.
+  each finished job keeps its lower-cased search paths (about 10–25 MB per 100,000 jobs) so the path
+  filter stays under the 30 ms type-to-filter budget; `helm-cli bench` rows for path and status.
+- [A retry runs with default transfer options] → Verify, per-job speed limit and file filter of the
+  original copy/move are not carried over (verify support is checked per destination, and a retry
+  names pairs across many folders). Documented in the user guide; follow-up: carry the options and
+  check verify per pair.
 - [Retry of move after a partial move] → Fresh planning re-reads the source; missing sources fail
   again with a clear reason instead of being skipped silently.
 - [Lowering retention during an undo submission] → typed `Busy`, nothing removed, the save still
