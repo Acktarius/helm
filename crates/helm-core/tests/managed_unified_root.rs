@@ -930,3 +930,332 @@ fn t2_4_shell_hook_install_idempotent_remove_byte_exact_and_dry_run() {
         );
     }
 }
+
+#[test]
+fn t3_2_discovery_scan_finds_profile_and_scratch_skips_protected_and_cancels() {
+    use helm_api::{ManagedIntakeAction, ManagedScanRequest};
+    use std::sync::atomic::AtomicBool;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let cfg_dir = tmp.path().join("cfg");
+    let workspace_dir = tmp.path().join("projects");
+    let unified = workspace_dir.join("managed-root");
+    let rust_repo = workspace_dir.join("rust-app");
+    let pw_repo = workspace_dir.join("web-app");
+    let protected_repo = workspace_dir.join("protected-app");
+    let scratch_dir = workspace_dir.join("scratch");
+    let linked_outside = tmp.path().join("outside-secret");
+    fs::create_dir_all(&cfg_dir).unwrap();
+    fs::create_dir_all(&unified).unwrap();
+    fs::create_dir_all(rust_repo.join("target").join("debug")).unwrap();
+    fs::write(rust_repo.join("Cargo.toml"), "[package]\nname = \"a\"\n").unwrap();
+    fs::write(
+        rust_repo.join("target").join("debug").join("bin"),
+        vec![1u8; 2048],
+    )
+    .unwrap();
+
+    fs::create_dir_all(pw_repo.join("playwright-report")).unwrap();
+    fs::write(pw_repo.join("playwright.config.ts"), "export default {};\n").unwrap();
+    fs::write(
+        pw_repo.join("playwright-report").join("index.html"),
+        vec![2u8; 512],
+    )
+    .unwrap();
+
+    // Already inside managed root — must be skipped!
+    fs::create_dir_all(unified.join("nested-repo").join("target")).unwrap();
+    fs::write(
+        unified.join("nested-repo").join("Cargo.toml"),
+        "[package]\n",
+    )
+    .unwrap();
+
+    // Protected by policy.never_touch
+    fs::create_dir_all(protected_repo.join("coverage")).unwrap();
+    fs::write(
+        protected_repo.join("jest.config.js"),
+        "module.exports = {};\n",
+    )
+    .unwrap();
+    fs::write(protected_repo.join("coverage").join("lcov.info"), b"SF:a\n").unwrap();
+
+    // Standalone opt-in scratch directory
+    fs::create_dir_all(&scratch_dir).unwrap();
+    fs::write(scratch_dir.join("notes.txt"), b"scratch").unwrap();
+
+    // Directory link pointing outside — must never be followed
+    fs::create_dir_all(linked_outside.join("target")).unwrap();
+    fs::write(linked_outside.join("Cargo.toml"), "[package]\n").unwrap();
+    helm_platform::dir_link::create_dir_link(&workspace_dir.join("ext-link"), &linked_outside)
+        .expect("create link");
+
+    let store = ManagedStore::at(&cfg_dir);
+    let add_unified: ManagedConfigEdit = serde_json::from_value(json!({
+        "action": "add-location",
+        "draft": {
+            "id": "main",
+            "mode": "allocate",
+            "path": unified.display().to_string(),
+            "kinds": ["all"]
+        }
+    }))
+    .unwrap();
+    store.edit_config(add_unified, false).unwrap();
+    store
+        .edit_never_touch(
+            helm_core::managed::NeverTouchEdit::Add {
+                pattern: "coverage".into(),
+                local: false,
+            },
+            false,
+        )
+        .unwrap();
+
+    let cancel = AtomicBool::new(false);
+    let report = store
+        .scan(
+            &ManagedScanRequest {
+                roots: vec![workspace_dir.display().to_string()],
+                include_scratch: false,
+                max_depth: None,
+                max_entries: None,
+                target_root: None,
+            },
+            &cancel,
+        )
+        .expect("scan");
+
+    assert!(!report.incomplete);
+    assert!(report.skipped_managed_roots >= 1);
+    assert!(report.skipped_protected >= 1);
+    assert_eq!(report.candidates.len(), 2, "got {:?}", report.candidates);
+
+    let cargo_cand = report
+        .candidates
+        .iter()
+        .find(|c| c.tool.as_deref() == Some("cargo"))
+        .expect("cargo candidate");
+    assert_eq!(cargo_cand.kind, "cache");
+    assert_eq!(cargo_cand.bytes, Some(2048));
+    assert_eq!(
+        cargo_cand.recommended_action,
+        ManagedIntakeAction::MoveAndLink
+    );
+
+    let pw_cand = report
+        .candidates
+        .iter()
+        .find(|c| c.tool.as_deref() == Some("playwright"))
+        .expect("playwright candidate");
+    assert_eq!(pw_cand.kind, "evidence");
+    assert_eq!(pw_cand.bytes, Some(512));
+    assert_eq!(pw_cand.recommended_action, ManagedIntakeAction::Move);
+
+    // With include_scratch: true, standalone scratch/ is also discovered
+    let with_scratch = store
+        .scan(
+            &ManagedScanRequest {
+                roots: vec![workspace_dir.display().to_string()],
+                include_scratch: true,
+                max_depth: None,
+                max_entries: None,
+                target_root: None,
+            },
+            &cancel,
+        )
+        .expect("scan with scratch");
+    assert!(with_scratch
+        .candidates
+        .iter()
+        .any(|c| c.kind == "scratch" && c.path.ends_with("scratch")));
+
+    // Pre-cancelled scan stops promptly and marks incomplete
+    let cancelled = AtomicBool::new(true);
+    let partial = store
+        .scan(
+            &ManagedScanRequest {
+                roots: vec![workspace_dir.display().to_string()],
+                include_scratch: false,
+                max_depth: None,
+                max_entries: None,
+                target_root: None,
+            },
+            &cancelled,
+        )
+        .expect("cancelled scan");
+    assert!(partial.incomplete);
+}
+
+#[test]
+fn t3_3_intake_plan_move_move_and_link_watch_in_place_and_undo() {
+    use helm_api::{
+        ManagedIntakeAction, ManagedIntakeChoice, ManagedIntakeItemStatus, ManagedReportQuery,
+    };
+    use helm_ops::Engine;
+    use helm_vfs::{MountTable, MountedProvider, VfsProvider};
+    use std::sync::Arc;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let cfg_dir = tmp.path().join("cfg");
+    let unified = tmp.path().join("unified");
+    let rust_repo = tmp.path().join("rust-app");
+    let pw_repo = tmp.path().join("web-app");
+    let watch_dir = tmp.path().join("big-cache");
+    let queue_dir = tmp.path().join("ops-queue");
+    fs::create_dir_all(&cfg_dir).unwrap();
+    fs::create_dir_all(&unified).unwrap();
+    fs::create_dir_all(rust_repo.join("target")).unwrap();
+    fs::write(rust_repo.join("Cargo.toml"), "[package]\n").unwrap();
+    fs::write(
+        rust_repo.join("target").join("build.bin"),
+        b"compiled-bytes",
+    )
+    .unwrap();
+    fs::create_dir_all(pw_repo.join("playwright-report")).unwrap();
+    fs::write(
+        pw_repo.join("playwright-report").join("index.html"),
+        b"<html>ok</html>",
+    )
+    .unwrap();
+    fs::create_dir_all(&watch_dir).unwrap();
+    fs::write(watch_dir.join("item.dat"), b"keep-in-place").unwrap();
+
+    let store = ManagedStore::at(&cfg_dir);
+    let add_unified: ManagedConfigEdit = serde_json::from_value(json!({
+        "action": "add-location",
+        "draft": {
+            "id": "main",
+            "mode": "allocate",
+            "path": unified.display().to_string(),
+            "kinds": ["all"]
+        }
+    }))
+    .unwrap();
+    store.edit_config(add_unified, false).unwrap();
+
+    let pw_path = pw_repo.join("playwright-report");
+    let target_path = rust_repo.join("target");
+
+    let plan = store
+        .build_intake_plan(vec![
+            ManagedIntakeChoice {
+                path: pw_path.display().to_string(),
+                kind: "evidence".into(),
+                tool: Some("playwright".into()),
+                target_root: Some("main".into()),
+                action: ManagedIntakeAction::Move,
+            },
+            ManagedIntakeChoice {
+                path: target_path.display().to_string(),
+                kind: "cache".into(),
+                tool: Some("cargo".into()),
+                target_root: Some("main".into()),
+                action: ManagedIntakeAction::MoveAndLink,
+            },
+            ManagedIntakeChoice {
+                path: watch_dir.display().to_string(),
+                kind: "cache".into(),
+                tool: None,
+                target_root: None,
+                action: ManagedIntakeAction::WatchInPlace,
+            },
+        ])
+        .expect("build plan");
+    assert!(plan.integrity.is_some());
+
+    // Tampered digest is refused
+    let mut tampered = plan.clone();
+    tampered.items[0].action = ManagedIntakeAction::Skip;
+    let provider: Arc<dyn VfsProvider + Send + Sync> =
+        Arc::new(MountedProvider::new(MountTable::platform_local()));
+    fs::create_dir_all(&queue_dir).unwrap();
+    let journal = helm_ops::Journal::open(queue_dir.join("journal.jsonl")).expect("open journal");
+    let identity = helm_ops::ProviderIdentity::new(
+        provider
+            .stable_undo_identity()
+            .expect("local platform mounts provide stable undo identity"),
+    );
+    let engine = Arc::new(
+        Engine::open_with_provider_identity(Arc::clone(&provider), identity, journal, |_| {})
+            .expect("open engine"),
+    );
+    assert!(store
+        .intake_in_workspace(tampered, Arc::clone(&engine), false)
+        .is_err());
+
+    // Dry run validates without touching disk or config
+    let dry = store
+        .intake_in_workspace(plan.clone(), Arc::clone(&engine), true)
+        .expect("dry run");
+    assert!(dry.dry_run);
+    assert!(pw_path.exists());
+    assert!(!helm_platform::dir_link::is_dir_link(&target_path).unwrap());
+
+    // Execute confirmed plan
+    let report = store
+        .intake_in_workspace(plan, Arc::clone(&engine), false)
+        .expect("execute intake");
+    assert!(!report.dry_run);
+    assert!(report.job.is_some());
+
+    let moved = &report.items[0];
+    assert_eq!(moved.status, ManagedIntakeItemStatus::Moved);
+    assert!(!pw_path.exists(), "playwright-report moved out of repo");
+    let moved_dest = std::path::PathBuf::from(moved.destination.as_ref().unwrap());
+    assert!(moved_dest.join(".helm-lease.json").is_file());
+    assert!(moved_dest.join("index.html").is_file());
+
+    let linked = &report.items[1];
+    assert_eq!(linked.status, ManagedIntakeItemStatus::MovedAndLinked);
+    assert!(
+        helm_platform::dir_link::is_dir_link(&target_path).unwrap(),
+        "repo/target must now be a directory link"
+    );
+    assert_eq!(
+        fs::read(target_path.join("build.bin")).expect("read through link"),
+        b"compiled-bytes"
+    );
+    let linked_dest = std::path::PathBuf::from(linked.destination.as_ref().unwrap());
+    assert!(linked_dest.join(".helm-lease.json").is_file());
+
+    let watched = &report.items[2];
+    assert_eq!(watched.status, ManagedIntakeItemStatus::WatchedInPlace);
+    assert!(watch_dir.join("item.dat").is_file());
+    let managed_report = store
+        .report(ManagedReportQuery { root: None })
+        .expect("report");
+    assert!(
+        managed_report
+            .roots
+            .iter()
+            .any(|r| r.id == watched.observed_root_id.as_deref().unwrap_or("")),
+        "watch_in_place must add an explicit observe root"
+    );
+
+    // Global Undo restores both moved and moved_and_link folders and removes link + leases!
+    let undo_job = engine.submit_undo().expect("submit undo");
+    let undo_state = engine.wait_terminal(undo_job);
+    assert_eq!(undo_state, Some(helm_api::JobState::Completed));
+
+    assert!(
+        pw_path.join("index.html").is_file(),
+        "playwright-report restored"
+    );
+    assert!(
+        !pw_path.join(".helm-lease.json").exists(),
+        "lease removed on undo"
+    );
+    assert!(!moved_dest.exists());
+
+    assert!(
+        !helm_platform::dir_link::is_dir_link(&target_path).unwrap(),
+        "junction/symlink removed on undo"
+    );
+    assert!(target_path.join("build.bin").is_file(), "target restored");
+    assert!(
+        !target_path.join(".helm-lease.json").exists(),
+        "lease removed on undo"
+    );
+    assert!(!linked_dest.exists());
+}

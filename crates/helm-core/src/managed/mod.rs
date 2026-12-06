@@ -1,6 +1,7 @@
 mod actions;
 mod config;
 mod describe;
+mod intake;
 mod lease;
 pub mod plan;
 mod plan_file;

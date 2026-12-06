@@ -290,6 +290,7 @@ fn preflight_reverse_plan_impl(
                         return Err(ReversePreflightError::Failed { item_index, error });
                     }
                 }
+                virtual_paths.insert(target.path().clone(), None);
             }
             ReversePlanItem::Relocate {
                 source,

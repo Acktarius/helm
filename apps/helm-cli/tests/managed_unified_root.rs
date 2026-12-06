@@ -127,3 +127,111 @@ fn cli_unified_root_auto_tools_and_shell_hook_round_trip() {
     assert_eq!(removed["changed"], true);
     assert_eq!(fs::read(&profile).unwrap(), original);
 }
+
+#[test]
+fn t3_4_cli_scan_confirm_intake_and_undo_loop() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let cfg = tmp.path().join("cfg");
+    let unified = tmp.path().join("unified");
+    let workspace = tmp.path().join("workspace");
+    let rust_repo = workspace.join("rust-app");
+    let pw_repo = workspace.join("web-app");
+    let plan_file = tmp.path().join("intake-plan.json");
+
+    fs::create_dir_all(&cfg).unwrap();
+    fs::create_dir_all(&unified).unwrap();
+    fs::create_dir_all(rust_repo.join("target")).unwrap();
+    fs::write(rust_repo.join("Cargo.toml"), "[package]\nname = \"app\"\n").unwrap();
+    fs::write(rust_repo.join("target").join("artifact.o"), b"obj").unwrap();
+    fs::create_dir_all(pw_repo.join("playwright-report")).unwrap();
+    fs::write(pw_repo.join("playwright.config.ts"), "export default {};\n").unwrap();
+    fs::write(pw_repo.join("playwright-report").join("index.html"), b"ok").unwrap();
+
+    helm_cli_json(
+        &cfg,
+        &[
+            "config",
+            "add-location",
+            "main",
+            "--path",
+            &unified.display().to_string(),
+            "--mode",
+            "allocate",
+            "--all-kinds",
+        ],
+    );
+
+    // 1. Scan workspace and write a digest-bound intake plan
+    let scanned = helm_cli_json(
+        &cfg,
+        &[
+            "scan",
+            &workspace.display().to_string(),
+            "--out",
+            &plan_file.display().to_string(),
+        ],
+    );
+    assert_eq!(scanned["incomplete"], false);
+    assert_eq!(scanned["candidates"].as_array().unwrap().len(), 2);
+    assert!(plan_file.is_file());
+
+    // 2. Dry run intake leaves disk untouched
+    let dry = helm_cli_json(
+        &cfg,
+        &["intake", &plan_file.display().to_string(), "--dry-run"],
+    );
+    assert_eq!(dry["dryRun"], true);
+    assert!(pw_repo.join("playwright-report").is_dir());
+
+    // 3. Confirmed intake moves playwright-report and moves+links target
+    let applied = helm_cli_json(&cfg, &["intake", &plan_file.display().to_string()]);
+    assert_eq!(applied["dryRun"], false);
+    assert!(!pw_repo.join("playwright-report").exists());
+    assert!(helm_platform::dir_link::is_dir_link(&rust_repo.join("target")).unwrap());
+    assert_eq!(
+        fs::read(rust_repo.join("target").join("artifact.o")).unwrap(),
+        b"obj"
+    );
+
+    // 4. Global Undo via `helm-cli undo --queue <cfg/managed-queue>` restores both folders!
+    let undo_output = Command::new(env!("CARGO_BIN_EXE_helm-cli"))
+        .args([
+            "undo",
+            "--queue",
+            &cfg.join("managed-queue").display().to_string(),
+        ])
+        .output()
+        .expect("run helm-cli undo");
+    assert!(
+        undo_output.status.success(),
+        "helm-cli undo failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&undo_output.stdout),
+        String::from_utf8_lossy(&undo_output.stderr),
+    );
+    assert!(
+        pw_repo
+            .join("playwright-report")
+            .join("index.html")
+            .is_file(),
+        "playwright-report restored by helm-cli undo"
+    );
+    assert!(
+        !pw_repo
+            .join("playwright-report")
+            .join(".helm-lease.json")
+            .exists(),
+        "lease removed by helm-cli undo"
+    );
+    assert!(
+        !helm_platform::dir_link::is_dir_link(&rust_repo.join("target")).unwrap(),
+        "junction/symlink removed by helm-cli undo"
+    );
+    assert_eq!(
+        fs::read(rust_repo.join("target").join("artifact.o")).unwrap(),
+        b"obj"
+    );
+    assert!(
+        !rust_repo.join("target").join(".helm-lease.json").exists(),
+        "target lease removed by helm-cli undo"
+    );
+}

@@ -203,6 +203,35 @@ enum ManagedAction {
         #[command(subcommand)]
         action: ShellHookAction,
     },
+    /// Scan local folders for build outputs, caches, and test artifacts to move into a managed root.
+    Scan {
+        /// Local folders to scan.
+        #[arg(required = true)]
+        roots: Vec<PathBuf>,
+        /// Also detect standalone tmp/temp/scratch folders.
+        #[arg(long)]
+        include_scratch: bool,
+        /// Maximum directory depth to descend.
+        #[arg(long)]
+        max_depth: Option<u32>,
+        /// Maximum entries to visit before stopping.
+        #[arg(long)]
+        max_entries: Option<u64>,
+        /// Target managed root id for recommendations.
+        #[arg(long)]
+        target_root: Option<String>,
+        /// Save a digest-bound intake plan file ready for `managed intake`.
+        #[arg(long, value_name = "FILE")]
+        out: Option<PathBuf>,
+    },
+    /// Execute a reviewed, digest-bound intake plan through Helm's undoable Operations queue.
+    Intake {
+        /// Path to the intake plan JSON file.
+        plan: PathBuf,
+        /// Preview planned destinations and actions without changing disk or config.
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -715,6 +744,98 @@ pub fn run(args: ManagedArgs) -> Result<(), CliError> {
         ManagedAction::Config { action } => return config(&store, action, args.json),
         ManagedAction::Profiles { action } => return profiles(&store, action, args.json),
         ManagedAction::ShellHook { action } => return shell_hook(&store, action, args.json),
+        ManagedAction::Scan {
+            roots,
+            include_scratch,
+            max_depth,
+            max_entries,
+            target_root,
+            out,
+        } => {
+            let cancel = std::sync::atomic::AtomicBool::new(false);
+            let request = helm_api::ManagedScanRequest {
+                roots: roots.iter().map(|p| p.display().to_string()).collect(),
+                include_scratch,
+                max_depth,
+                max_entries,
+                target_root,
+            };
+            let report = store.scan(&request, &cancel).map_err(fail)?;
+            if let Some(out_path) = out.as_deref() {
+                let plan = store.plan_from_scan(&report).map_err(fail)?;
+                store.save_intake_plan(&plan, out_path).map_err(fail)?;
+            }
+            if args.json {
+                print_json(serde_json::to_value(report))?;
+            } else {
+                let total = crate::format_binary_bytes(report.total_bytes, false);
+                println!(
+                    "Found {} candidate folder(s) totaling {total}.",
+                    report.candidates.len()
+                );
+                if report.incomplete {
+                    if let Some(reason) = &report.incomplete_reason {
+                        println!("Scan incomplete: {}", crate::escape_cli_controls(reason));
+                    }
+                }
+                for cand in &report.candidates {
+                    let size = cand
+                        .bytes
+                        .map(|b| crate::format_binary_bytes(b, false))
+                        .unwrap_or_else(|| "pending".into());
+                    println!(
+                        "  {}  [{}]  {size}  {:?}  {}",
+                        crate::escape_cli_controls(&cand.path),
+                        crate::escape_cli_controls(&cand.kind),
+                        cand.recommended_action,
+                        crate::escape_cli_controls(&cand.reason)
+                    );
+                }
+                if let Some(out_path) = out.as_deref() {
+                    println!(
+                        "Saved intake plan to {}. Review it and run: helm-cli managed intake {}",
+                        crate::escape_cli_controls(&out_path.to_string_lossy()),
+                        crate::escape_cli_controls(&out_path.to_string_lossy()),
+                    );
+                }
+            }
+            return Ok(());
+        }
+        ManagedAction::Intake { plan, dry_run } => {
+            let loaded = store.load_intake_plan(&plan).map_err(fail)?;
+            let open_queue = |queue: &Path| {
+                let session = crate::QueueSession::open(Some(queue))
+                    .map_err(|error| managed::ManagedError::Quarantine(error.to_string()))?;
+                session.ws.engine().cloned().ok_or_else(|| {
+                    managed::ManagedError::Quarantine(
+                        "The managed queue could not be opened.".into(),
+                    )
+                })
+            };
+            let report = store.intake(loaded, open_queue, dry_run).map_err(fail)?;
+            if args.json {
+                print_json(serde_json::to_value(report))?;
+            } else {
+                let total = crate::format_binary_bytes(report.moved_bytes, false);
+                if report.dry_run {
+                    println!("Dry run: would relocate {total}. No files were changed.");
+                } else {
+                    println!("Relocated {total}.");
+                }
+                for item in &report.items {
+                    println!(
+                        "  {}  {:?}{}",
+                        crate::escape_cli_controls(&item.path),
+                        item.status,
+                        item.destination
+                            .as_deref()
+                            .map(|d| format!(" -> {}", crate::escape_cli_controls(d)))
+                            .unwrap_or_default()
+                    );
+                }
+            }
+            return Ok(());
+        }
         ManagedAction::Env {
             shell,
             repo,

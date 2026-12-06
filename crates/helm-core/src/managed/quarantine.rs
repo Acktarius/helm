@@ -195,7 +195,7 @@ impl ManagedStore {
     }
 }
 
-fn open_apply_queue(
+pub(super) fn open_apply_queue(
     config_dir: &Path,
     open_queue: impl FnOnce(&Path) -> Result<Arc<Engine>, ManagedError>,
 ) -> Result<(PathBuf, Arc<Engine>), ManagedError> {

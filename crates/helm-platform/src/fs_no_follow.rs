@@ -274,6 +274,13 @@ fn windows_options() -> fs::OpenOptions {
     options
 }
 
+/// Whether an already-open Windows node handle refers to a link-type reparse point
+/// (symbolic link, NTFS directory junction, or other name surrogate).
+#[cfg(windows)]
+pub fn is_link_handle(file: &File) -> io::Result<bool> {
+    windows_link(file)
+}
+
 #[cfg(windows)]
 fn windows_link(file: &File) -> io::Result<bool> {
     use std::os::windows::io::AsRawHandle;

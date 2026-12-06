@@ -14,10 +14,10 @@
 
 ## 3. Initial Discovery Scan and Undoable Intake (`helm-platform`, `helm-ops`, `helm-core`, `helm-cli`)
 
-- [ ] 3.1 Add cross-platform directory-link creation behind `helm-platform` (NTFS directory junctions without admin privileges on Windows; symlinks on POSIX) with safe rollback/removal support.
-- [ ] 3.2 Implement bounded, cancellable discovery scanning (`crates/helm-core/src/managed/intake.rs`) over user-selected local roots, detecting profile folders (`target/`, `.gradle/`, `node_modules/.vite`, `playwright-report/`, `test-results/`, `coverage/`, `node_modules/.pnpm`) and opt-in scratch/temp folders while skipping managed roots, `.git/`, symlinks, and `never_touch`.
-- [ ] 3.3 Classify candidates with measured sizes and recommended actions (`move`, `move_and_link`, `watch_in_place`), build digest-bound intake plans, and execute confirmed relocations through `helm-ops` with lease creation and global Undo (`file.undo`).
-- [ ] 3.4 Expose `helm-cli managed scan <ROOT>... [--json]` and `helm-cli managed intake <PLAN> [--dry-run] [--json]` and verify the full scan → confirm → move/link → undo product loop via `helm-cli`.
+- [x] 3.1 Add cross-platform directory-link creation behind `helm-platform` (NTFS directory junctions without admin privileges on Windows; symlinks on POSIX) with safe rollback/removal support.
+- [x] 3.2 Implement bounded, cancellable discovery scanning (`crates/helm-core/src/managed/intake.rs`) over user-selected local roots, detecting profile folders (`target/`, `.gradle/`, `node_modules/.vite`, `playwright-report/`, `test-results/`, `coverage/`, `node_modules/.pnpm`) and opt-in scratch/temp folders while skipping managed roots, `.git/`, symlinks, and `never_touch`.
+- [x] 3.3 Classify candidates with measured sizes and recommended actions (`move`, `move_and_link`, `watch_in_place`), build digest-bound intake plans, and execute confirmed relocations through `helm-ops` with lease creation and global Undo (`file.undo`).
+- [x] 3.4 Expose `helm-cli managed scan <ROOT>... [--json]` and `helm-cli managed intake <PLAN> [--dry-run] [--json]` and verify the full scan → confirm → move/link → undo product loop via `helm-cli`.
 
 ## 4. Quick Access and Desktop / TUI UX (`helm-api`, `helm-desktop`, `helm-tui`)
 

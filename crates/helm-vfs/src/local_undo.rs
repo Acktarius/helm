@@ -195,11 +195,12 @@ pub(crate) fn capture_entry_state(
         op: "capture_mutation_proof",
     })?;
     let before = observed.metadata;
+    let is_link = observed.is_link;
     let mut hasher = blake3::Hasher::new();
     hasher.update(b"helm-local-stable-entry-v2\0");
 
     let mut directory_empty = None;
-    if before.file_type().is_symlink() {
+    if is_link {
         hasher.update(b"symlink\0");
         let target = fs::read_link(real).map_err(|err| map_io_error(&err, path))?;
         update_os_str(&mut hasher, target.as_os_str());
@@ -254,7 +255,7 @@ pub(crate) fn capture_entry_state(
     ensure_same_observation(path, &before_fingerprint, after.fingerprint)?;
     let mut proof_hasher = hasher.clone();
     before_fingerprint.update_stable_identity(&mut hasher);
-    if before.is_dir() {
+    if !is_link && before.is_dir() {
         before_fingerprint.update_directory_proof_identity(&mut proof_hasher);
     } else {
         before_fingerprint.update_full_identity(&mut proof_hasher);
@@ -380,13 +381,14 @@ fn hash_recursive_entry(
         op: "stash_undo_backup",
     })?;
     let before = observed.metadata;
+    let is_link = observed.is_link;
     hasher.update(&(relative.len() as u64).to_le_bytes());
     for segment in relative.iter() {
         hasher.update(&(segment.len() as u64).to_le_bytes());
         hasher.update(segment);
     }
 
-    if before.file_type().is_symlink() {
+    if is_link {
         hasher.update(b"symlink\0");
         let target = fs::read_link(real).map_err(|err| map_io_error(&err, path))?;
         update_os_str(hasher, target.as_os_str());
@@ -558,6 +560,7 @@ fn node_fingerprint(info: helm_platform::fs_no_follow::NodeInfo) -> Option<Metad
 /// one open handle, so the kind and the identity describe the same object.
 pub(crate) struct Observed {
     pub(crate) metadata: fs::Metadata,
+    pub(crate) is_link: bool,
     fingerprint: Option<MetadataFingerprint>,
 }
 
@@ -575,11 +578,17 @@ fn observe_node(real: &Path, follow: bool) -> std::io::Result<Observed> {
     {
         let file = helm_platform::fs_no_follow::open_node(real, follow)?;
         let metadata = file.metadata()?;
+        let is_link = if follow {
+            false
+        } else {
+            helm_platform::fs_no_follow::is_link_handle(&file)?
+        };
         let fingerprint = helm_platform::fs_no_follow::node_info(&file)
             .ok()
             .and_then(node_fingerprint);
         Ok(Observed {
             metadata,
+            is_link,
             fingerprint,
         })
     }
@@ -590,9 +599,11 @@ fn observe_node(real: &Path, follow: bool) -> std::io::Result<Observed> {
         } else {
             fs::symlink_metadata(real)?
         };
+        let is_link = metadata.file_type().is_symlink();
         let fingerprint = metadata_fingerprint(&metadata);
         Ok(Observed {
             metadata,
+            is_link,
             fingerprint,
         })
     }
@@ -1040,7 +1051,7 @@ pub(crate) fn remove_validated_cleanup(
             prepare_directory_removal(marker, &entry_path, path, cleanup, &entry.relative)?;
             fs::remove_dir(&entry_path).map_err(|err| map_io_error(&err, path))?;
         } else {
-            fs::remove_file(&entry_path).map_err(|err| map_io_error(&err, path))?;
+            remove_non_directory_entry(&entry_path, &observed, path)?;
         }
         if !checkpointed {
             checkpointed = true;
@@ -1065,8 +1076,21 @@ pub(crate) fn remove_validated_cleanup(
         prepare_directory_removal(marker, root, path, cleanup, &[])?;
         fs::remove_dir(root).map_err(|err| map_io_error(&err, path))
     } else {
-        fs::remove_file(root).map_err(|err| map_io_error(&err, path))
+        remove_non_directory_entry(root, &root_observed, path)
     }
+}
+
+fn remove_non_directory_entry(target: &Path, observed: &Observed, path: &VPath) -> Result<()> {
+    #[cfg(windows)]
+    if observed.is_link {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+        if (observed.metadata.file_attributes() & FILE_ATTRIBUTE_DIRECTORY) != 0 {
+            return fs::remove_dir(target).map_err(|err| map_io_error(&err, path));
+        }
+    }
+    let _ = observed;
+    fs::remove_file(target).map_err(|err| map_io_error(&err, path))
 }
 
 fn capture_cleanup_manifest(root: &Path, path: &VPath) -> Result<Vec<CleanupManifestEntry>> {
@@ -1126,12 +1150,12 @@ fn capture_cleanup_directory(
 
 fn cleanup_identity_for_metadata(observed: &Observed) -> Option<(u8, u8, Vec<u8>)> {
     let metadata = &observed.metadata;
-    let kind = if metadata.is_dir() {
+    let kind = if observed.is_link {
+        CLEANUP_KIND_SYMLINK
+    } else if metadata.is_dir() {
         CLEANUP_KIND_DIRECTORY
     } else if metadata.is_file() {
         CLEANUP_KIND_FILE
-    } else if metadata.file_type().is_symlink() {
-        CLEANUP_KIND_SYMLINK
     } else {
         return None;
     };

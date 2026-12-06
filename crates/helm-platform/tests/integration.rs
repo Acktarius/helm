@@ -6,6 +6,7 @@
 
 mod clipboard;
 mod dir_enum_probe;
+mod dir_link;
 mod discovery;
 mod drive_media;
 mod drives;
