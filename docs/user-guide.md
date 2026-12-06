@@ -1630,6 +1630,98 @@ Pause, resume, recovered resume, cancel, conflict decisions, recovery, and
 global Undo keep their existing meaning. Navigating to another folder does not
 change an already-accepted copy’s source or destination.
 
+### Operations History
+
+**History** in the Queue drawer lists finished work, newest first, under day
+headings: **Today**, **Yesterday**, the weekday for the rest of the past week,
+then the date. Jobs from older Helm versions that have no finish time appear
+last, under **Time unknown**. Each row says what happened ("Copied 214 files"),
+where from and where to, how it ended, and when.
+
+**Filter strip.** The strip above the list narrows it:
+
+- **All**, **Problems**, **Completed** and **Cancelled**, each with its count.
+  Problems means the job failed or some files failed. Completed allows skipped
+  files.
+- An operation menu: Copy, Move, Delete & Trash, Rename, New folder,
+  Attributes, Archive or Other.
+- A path field. Press **/** to reach it. It filters as you type and matches
+  any part of the source, the destination or a failed file's path, ignoring
+  case. **Escape** clears the text first; a second Escape closes the drawer.
+
+The strip also shows how many matching jobs are loaded out of how many there
+are. Filters last until Helm closes. When nothing matches, the list says so
+("No problems in History") and offers **Clear filters**.
+
+**Retry failed files.** A row whose files failed shows **Retry N** and the
+first two failed files with their reasons. Retry starts a new job with only
+those files, planned again against the disk as it is now, with the original
+job's conflict and error choices. Conflicts are decided again. The new job
+appears in Active, and both rows show the link: "Retry of …" on the new one and
+"Retried" on the original. You can retry the same job again later.
+
+- A retry is a fresh job of the same kind (copy, move, delete, rename and so
+  on), not the original one resumed. It does not reuse the original job's
+  verify, speed-limit or filter options: it runs without Verify, without a
+  per-job speed limit and without a file filter. The speed limit for all
+  transfers still applies.
+- Helm records at most 1,000 failed files per job. When more failed, Retry
+  covers those 1,000 and says so.
+- Retry is unavailable, with the reason in the button's tooltip, for jobs from an older
+  Helm that did not record which files failed, and for packing an archive,
+  splitting, combining and Undo.
+
+**Show source** and **Show destination** open the folder in a pane with the
+cursor on the file. The source opens in the active pane, the destination in
+the other one. The selection stays as it was. If the file is gone, Helm opens
+the nearest folder that still exists and says which file is missing. If the
+drive or connection is not available, Helm says so and leaves the panes alone.
+
+**Details** opens the job's dialog. **Remove from history** removes that row
+only. Point at a row, or move to it with the keyboard, to see these buttons.
+
+Keys while a History row has focus:
+
+| Key | Action |
+| --- | --- |
+| **Enter** | Details |
+| **R** | Retry failed files |
+| **S** | Show source |
+| **D** | Show destination |
+| **Delete** | Remove from history |
+| **/** | Go to the path filter |
+| **Up** / **Down** | Move between rows, skipping the day headings |
+
+These keys act only in the drawer; they never reach the panes.
+
+In `helm-tui`, open Jobs (**F2**) and press **Tab** for History. **f** cycles
+the status filter, **t** the operation, and **/** edits the path filter
+(**Enter** applies it, **Escape** clears it). The title line shows the filter and
+the counts. On the selected row, **R** retries the failed files, **S** shows the
+source and **D** the destination. The status line explains a refusal or a
+missing file.
+
+**How long History keeps jobs.** Settings → General → **History** has two
+settings:
+
+- **Keep history for** — finished jobs older than this many days are removed.
+  The default is 90 days. Tick **Forever** to keep jobs of any age.
+- **Keep at most** — when History holds more finished jobs than this, the
+  oldest are removed. The default is 1,000; the range is 10 to 100,000.
+
+When a new value would remove finished jobs, Helm first asks "Remove N entries
+from History? This cannot be undone." A change that removes nothing, such as
+ticking **Forever**, saves at once. Removal happens as soon as you confirm. Unfinished work and the Undo step are never removed. From a script, use
+`helm-cli settings set history.keep_days` or `history.keep_jobs`, with
+`--dry-run` to see the count first; see
+[Running Helm](running-helm.md#settings-fields-phase-7-slice-7-i--corecli).
+
+**Going back to an older Helm.** This version stores failed files and retry
+links in a newer queue file format (12). Once it has recorded a job with failed
+files or a retry, an older Helm build refuses to open that queue rather than
+misread it. Jobs that failed under an older Helm keep a disabled Retry whose
+tooltip says **Failure details weren't recorded for this job**.
+
 ### Change attributes
 
 Open **Change Attributes** from **Commands** (`Ctrl+P` → `file.change_attributes`) on desktop or in `helm-tui`, or run `helm-cli attributes` (alias `chmod-attr`).

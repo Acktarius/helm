@@ -1219,6 +1219,32 @@ version actually displayed, does not clear failures or history, and does not
 resolve a conflict. Existing `Jobs` / `Job` / `JobErrors` queries and
 pause / resume / cancel / conflict / recovery / Undo commands remain.
 
+A History window takes an optional `filter`. Core filters before paging, so
+`total` is the number of matching jobs and `offset` indexes that filtered list:
+
+```text
+query-api {"QueueWindow":{"view":"History","offset":0,"len":10,"filter":{"status":"Problems","kinds":["copy","move"],"path":"lisbon"}}}
+```
+
+Every field of `filter` is optional, and an empty `kinds` list matches every
+kind. `status` is `Problems`, `Completed` or `Cancelled`; `kinds` uses the
+`queue history --type` names (`copy`, `delete-and-trash`, …); `path` is the
+case-insensitive substring described for `queue history` above. Without a
+filter the reply is the same as before. The Active view ignores the filter. A
+History reply also carries `counts` (`problems`, `completed`, `cancelled`):
+matching jobs per status group under the current `kinds` and `path`, so a
+frontend can label its status buttons from one reply. Each `JobInfo` row may
+add `kind`, `source` (`path` and `count`), `destination`, `retry_of`,
+`retried_as` and `retry` (`Available` with `covered` and `total`, or
+`Unavailable` with a `reason`). Older consumers can ignore all of them.
+
+To act on a History row, send `command {"RetryFailed":{"job":7,"dry_run":false}}`
+(reply `RetryFailed`: `Submitted`, `DryRun` or `Refused`) or
+`command {"RevealJobPath":{"job":7,"which":"source"}}` (reply `Revealed` with
+`folder`, `item` and `missing`). These are the same operations as
+`queue.retry_failed` and `queue.reveal` below and the CLI's `queue retry` and
+`queue reveal`.
+
 Transfer destination preflight uses the existing headless `query-api` grammar:
 
 ```text
@@ -3722,6 +3748,8 @@ Total Commander keymap and are snapshot-guarded in CI (ADR-0009).
 | `folders.resolve` / `.open` / `.complete` / `.cancel` / `.recent_clear` | — | Pick-only resolution, captured activation, asynchronous local completion, exact intent cancellation and session recent clearing; see below |
 | `palette.open` | `Ctrl+P` | UI entry-point no-op; desktop opens the command palette (`Query::Commands`, fuzzy filter, execute on confirm) |
 | `queue.panel_open` | — (terminal variant: `F2`) | UI entry-point no-op in core; `helm-tui` executes it and opens the full-screen bounded job panel |
+| `queue.retry_failed` | — | `{"job":N}`; submit a new linked job with the finished job's recorded failed items. The reply is the same `RetryFailed` outcome as `Command::RetryFailed`. A refusal (not finished, not in History, nothing to retry, details unavailable, unsupported operation) is a successful reply with `Refused` and submits nothing. Use `Command::RetryFailed` for a dry run |
+| `queue.reveal` | — | `{"job":N,"which":"source"\|"destination","pane":"left"\|"right"?}`; open the folder of a finished job's first source, or of its counterpart where the job wrote it, with the cursor on the item. Source uses the active pane and destination the other pane unless `pane` is given. The selection is unchanged. A missing item opens the nearest existing folder; an unavailable location is refused and no pane changes |
 | `find.start` | `Alt+F7` | `{"name":"…","content":"…"?,"root":"…"?}` plus the typed criteria fields (`scope`, `roots`, `name_mode`, `name_target`, `name_match_case`, `content_mode`, `content_match_case`, `content_whole_word`, `extension_groups`, `modified`, `hidden`, `exclude_files`, `exclude_folders` — see "Typed criteria") — recursive find; results via `query find`; a refused criterion fails `InvalidFindCriteria` naming the field |
 | `find.cancel` | — | Cancel the active find session |
 | `find.jump` | — | `{"session":S,"hit":H}` (stable hit id from `query find-results`; a replaced session is `StaleFindSession`, an unknown id `FindHitOutOfRange`) or legacy `{"index":N}` (discovery order of the unfiltered session — the same number as the hit id — whatever `find.refine` shows); omitted → the active fed tab's hit, else the result cursor. Opens the hit's parent in the active pane and places the cursor; moves the result cursor to the hit |
@@ -4370,6 +4398,15 @@ file, recorded only when `[find] record_recent_searches = true` in `settings.tom
   and job-scoped, leaving sibling work and the shared provider retry independent.
   Item-failure Retry is answered through Actions as described above; provider connection
   controls stay in Locations.
+  History groups rows under day headings (Today, Yesterday, weekday, then date; rows with no
+  finish time last under Time unknown). `f` cycles the status filter (All, Problems,
+  Completed, Cancelled), `t` cycles the operation type, and `/` edits the path filter:
+  `Enter` applies it and `Escape` clears it. Core filters through the History
+  `QueueWindow`, and the Jobs title line shows the filter and the per-status counts. On the
+  selected History row, `R` (Shift+r) retries the recorded failed items as a new job in
+  Active, `S` shows the source in the active pane and `D` the destination in the other pane;
+  a successful reveal closes Jobs so the pane is in view. Refusals and missing items are
+  reported in the status line. The hint line lists these keys while History is shown.
   Minimum Jobs geometry is 24x10; smaller geometry retains Escape/quit without content reads.
 - `F3` opens the cursor file in a full-screen bounded viewer. Up/Down and PgUp/PgDn scroll;
   Left/Right clip; Home resets; `t`, `h`, `i`, and `a` select text, hex, image metadata, or

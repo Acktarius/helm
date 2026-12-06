@@ -43,7 +43,7 @@
 
 ## 8. Docs and related changes
 
-- [ ] 8.1 Update `docs/user-guide.md` (History filters, day headings, Retry, Show, retention settings, format-12 note) and `docs/running-helm.md` (`queue history`, `queue retry`, `queue reveal`, `QueueWindow` filter); mark the "No automatic history deletion or new retention setting" line in `design/workspace-refresh/OPERATIONS.md` superseded by this change; add a note to `openspec/changes/elevated-operation-retry/design.md` that durable failed-item records now exist (format 12) for it to extend; verify by reading the rendered sections and `openspec validate --strict` for both changes.
+- [x] 8.1 Update `docs/user-guide.md` (History filters, day headings, Retry, Show, retention settings, format-12 note) and `docs/running-helm.md` (`queue history`, `queue retry`, `queue reveal`, `QueueWindow` filter); mark the "No automatic history deletion or new retention setting" line in `design/workspace-refresh/OPERATIONS.md` superseded by this change; add a note to `openspec/changes/elevated-operation-retry/design.md` that durable failed-item records now exist (format 12) for it to extend; verify by reading the rendered sections and `openspec validate --strict` for both changes.
 
 ## 9. Product loop and visual verification
 
