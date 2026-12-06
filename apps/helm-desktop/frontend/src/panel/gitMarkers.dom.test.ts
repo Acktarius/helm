@@ -176,7 +176,10 @@ it("defaults to a dedicated right-side Git column and switches to a fixed left g
   // Default "right": dedicated column on the far right with header, name cell stays flush.
   const panelEl = panel.host.querySelector(".panel")!;
   expect(panelEl.classList.contains("panel--git-col")).toBe(true);
-  expect(panel.host.querySelector('[data-testid="pane-left-vcs-header"]')?.textContent).toBe("Git");
+  const vcsHeader = panel.host.querySelector('[data-testid="pane-left-vcs-header"]');
+  expect(vcsHeader?.textContent).toBe("Git");
+  const sortBar = panel.host.querySelector<HTMLElement>(".panel__sort");
+  expect(sortBar?.style.getPropertyValue("--panel-scrollbar-width")).toBe("0px");
   const options = [...panel.host.querySelectorAll('[role="option"]')];
   const [firstRow, secondRow] = options;
   expect(firstRow).toBeDefined();

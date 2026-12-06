@@ -412,6 +412,11 @@ export function FilePanel(props: FilePanelProps) {
 
   let scroller: HTMLDivElement | undefined;
   let filterInput: HTMLInputElement | undefined;
+  const [scrollbarWidth, setScrollbarWidth] = createSignal(0);
+  const syncScrollbarWidth = () => {
+    if (scroller == null) return;
+    setScrollbarWidth(Math.max(0, scroller.offsetWidth - scroller.clientWidth));
+  };
 
   // UX-09: the breadcrumb bar keeps the current folder visible by collapsing
   // leading ancestors into "…", and turns into an editable path (Ctrl+L, or a
@@ -761,6 +766,7 @@ export function FilePanel(props: FilePanelProps) {
   createEffect(on([tabIdentity, chromeIdentity], () => {
     glideTargetPx = null;
   }, { defer: true }));
+  createEffect(on(window_, () => queueMicrotask(syncScrollbarWidth), { defer: true }));
 
   const initialReading = () => !fedPane()
     && panelWorkingIndicator(panelState(failure(), window_()))
@@ -1191,8 +1197,14 @@ export function FilePanel(props: FilePanelProps) {
       requestFrame: (run) => requestAnimationFrame(run),
       cancelFrame: (handle) => cancelAnimationFrame(handle),
     });
-    const resizeObserver = new ResizeObserver(() => viewportResize.observe());
-    if (scroller != null) resizeObserver.observe(scroller);
+    const resizeObserver = new ResizeObserver(() => {
+      syncScrollbarWidth();
+      viewportResize.observe();
+    });
+    if (scroller != null) {
+      syncScrollbarWidth();
+      resizeObserver.observe(scroller);
+    }
     onCleanup(() => {
       resizeObserver.disconnect();
       viewportResize.dispose();
@@ -1858,7 +1870,12 @@ export function FilePanel(props: FilePanelProps) {
       >{statusMessage()}<Show when={window_()?.quick_search}>{search => (
         <span> Jump to: {search().prefix}. {search().matched ? "" : "No match. "}Ctrl+Up or Down finds another match; Escape clears.</span>
       )}</Show></p>
-      <div class="panel__sort" role="group" aria-label={`${paneLabel()} sort controls`}>
+      <div
+        class="panel__sort"
+        style={{ "--panel-scrollbar-width": `${scrollbarWidth()}px` }}
+        role="group"
+        aria-label={`${paneLabel()} sort controls`}
+      >
         <For each={headers()}>
           {(header) => (<>
             {/* A fed pane's Location column (UX-10) sits right of Name. It

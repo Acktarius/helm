@@ -1381,12 +1381,12 @@ body {
 /* Dedicated right-side Git/SVN status column (default vcs.badge_position = "right"). */
 .panel--git-col {
   --panel-columns: minmax(0, 1fr) var(--col-ext, 4rem) var(--col-size, 5rem)
-    var(--col-modified, 8rem) 3rem;
+    var(--col-modified, 8rem) 2.25rem;
 }
 
 .panel--fed.panel--git-col {
   --panel-columns: minmax(0, 1fr) minmax(0, 0.8fr) var(--col-ext, 4rem) var(--col-size, 5rem)
-    var(--col-modified, 8rem) 3rem;
+    var(--col-modified, 8rem) 2.25rem;
 }
 
 /* A fed pane hides its folder's breadcrumbs (UX-10). */
@@ -2200,6 +2200,13 @@ body {
   font-size: var(--text-xs);
 }
 
+/* Match the scroller's live vertical scrollbar gutter (0px for overlay
+   scrollbars, 10px on classic Windows scrollbars) so right-side headers
+   stay pixel-aligned over row cells. */
+.panel__sort {
+  padding-inline-end: calc(var(--row-padding-x) + var(--panel-scrollbar-width, 0px));
+}
+
 /* UX-23: the sort caret follows its label (`Name ↑`), not the column's far
    edge, where it read as belonging to the next column's label. */
 .panel__sort-button {
@@ -2464,10 +2471,11 @@ img.row__icon {
   white-space: nowrap;
 }
 
-.row__git-marker,
-.row__git-marker-slot {
-  flex: 0 0 2.5rem;
-  inline-size: 2.5rem;
+.row__name-cell > .row__git-marker,
+.row__name-cell > .row__git-marker-slot {
+  flex: 0 0 1.5rem;
+  inline-size: 1.5rem;
+  margin-inline: -0.25rem;
 }
 
 .row__git-marker {
@@ -2481,6 +2489,9 @@ img.row__icon {
 }
 
 .panel__sort-label--vcs {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   color: var(--text-secondary);
   text-align: center;
 }
@@ -2491,6 +2502,11 @@ img.row__icon {
   justify-content: center;
   min-width: 0;
   overflow: hidden;
+}
+
+.row__vcs-cell .row__git-marker {
+  flex: 0 1 auto;
+  inline-size: auto;
 }
 
 .row__match-position {
@@ -3050,17 +3066,21 @@ img.row__icon {
 
   .panel--git-col {
     --panel-columns: minmax(0, 1fr) var(--col-ext, 3rem) var(--col-size, 4rem)
-      var(--col-modified, 6rem) 2.5rem;
+      var(--col-modified, 6rem) 2rem;
   }
 
   .panel--fed.panel--git-col {
     --panel-columns: minmax(0, 1fr) minmax(0, 0.7fr) var(--col-ext, 3rem) var(--col-size, 4rem)
-      var(--col-modified, 6rem) 2.5rem;
+      var(--col-modified, 6rem) 2rem;
   }
 
   .panel__sort,
   .row {
     padding-inline: var(--space-2);
+  }
+
+  .panel__sort {
+    padding-inline-end: calc(var(--space-2) + var(--panel-scrollbar-width, 0px));
   }
 
   .panel__chrome,
