@@ -89,7 +89,9 @@ pub fn os_trash_open_target() -> Option<OsTrashOpenTarget> {
 
 const MAX_UNAVAILABLE_REASON_BYTES: usize = 256;
 const WINDOWS_TRASH_UNDO_UNAVAILABLE: &str =
-    "Undo is unavailable here; restore this item from the Recycle Bin";
+    "Undo is unavailable here; restore this item from Trash in Helm or from the Recycle Bin";
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+pub(super) const LINUX_TRASH_UNDO_RECOVERY_HINT: &str = "restore this item from Trash in Helm";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NativeTrashUndoPolicy {
@@ -102,10 +104,10 @@ fn native_trash_undo_policy(target_os: &str) -> NativeTrashUndoPolicy {
         "linux" => NativeTrashUndoPolicy::ExactReceipt,
         "windows" => NativeTrashUndoPolicy::ManualRecovery(WINDOWS_TRASH_UNDO_UNAVAILABLE),
         "macos" => NativeTrashUndoPolicy::ManualRecovery(
-            "native trash moved the item, but macOS does not expose exact programmatic restore; recover it from the OS Trash",
+            "Undo is unavailable here; restore this item from Finder Trash",
         ),
         _ => NativeTrashUndoPolicy::ManualRecovery(
-            "native trash moved the item, but this platform does not expose exact programmatic restore; recover it from the OS trash",
+            "Undo is unavailable here; restore this item from the OS trash",
         ),
     }
 }
@@ -1540,6 +1542,44 @@ mod tests {
             TrashRestoreError::UnsupportedReceipt { reason }
                 if reason == WINDOWS_TRASH_UNDO_UNAVAILABLE
         ));
+    }
+
+    #[test]
+    fn non_receipt_trash_undo_reasons_name_trash_view_and_finder() {
+        match native_trash_undo_policy("windows") {
+            NativeTrashUndoPolicy::ManualRecovery(reason) => {
+                assert!(
+                    reason.contains("Trash in Helm"),
+                    "Windows reason must name Helm's Trash view: {reason}"
+                );
+                assert!(
+                    reason.contains("Recycle Bin"),
+                    "Windows reason must name the Recycle Bin: {reason}"
+                );
+                assert!(
+                    reason.len() <= 90,
+                    "Windows reason must stay concise: {reason}"
+                );
+            }
+            other => panic!("expected Windows manual recovery, got {other:?}"),
+        }
+        match native_trash_undo_policy("macos") {
+            NativeTrashUndoPolicy::ManualRecovery(reason) => {
+                assert!(
+                    reason.contains("Finder Trash"),
+                    "macOS reason must name Finder Trash: {reason}"
+                );
+                assert!(
+                    reason.len() <= 90,
+                    "macOS reason must stay concise: {reason}"
+                );
+            }
+            other => panic!("expected macOS manual recovery, got {other:?}"),
+        }
+        assert!(
+            LINUX_TRASH_UNDO_RECOVERY_HINT.contains("Trash in Helm"),
+            "Linux recovery hint must name Trash in Helm"
+        );
     }
 
     #[cfg(windows)]

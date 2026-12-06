@@ -53,8 +53,8 @@ pub use engine::{
     FileOutcomeRow, FileOutcomeWindow, FileOutcomes, ItemFailure, JobEvent, JobSummary,
     JobUndoFacts, MutationTarget, Observation, PendingFailure, Phase, PreparedDeferredSubmission,
     Progress, QueueStateCounts, QueueSummary, QueueView, QueueWindow, RetryProof, RouteSummary,
-    SourceSummary, SystemClock, Timing, VerificationProgress, WorkTotal, WorkUnit,
-    MAX_FILE_OUTCOMES_PER_ENGINE, MAX_FILE_OUTCOMES_PER_JOB, MAX_FILE_OUTCOME_WINDOW,
+    SourceSummary, SystemClock, Timing, TrashItemFailureKind, VerificationProgress, WorkTotal,
+    WorkUnit, MAX_FILE_OUTCOMES_PER_ENGINE, MAX_FILE_OUTCOMES_PER_JOB, MAX_FILE_OUTCOME_WINDOW,
 };
 pub use error::{OpsError, Result, UndoSubmitError};
 pub use helm_api::{
@@ -64,7 +64,7 @@ pub use helm_api::{
 pub use job::{
     parse_transfer_speed_limit, validate_transfer_speed_limit, Collision, FilterCounts, ItemAction,
     Job, JobRequest, JobSpec, ParkedConflict, Plan, PlanItem, ScanError, TransferFilter,
-    TransferOptions, MAX_TRANSFER_SPEED_LIMIT, MIN_TRANSFER_SPEED_LIMIT,
+    TransferOptions, TrashRestoreDestination, MAX_TRANSFER_SPEED_LIMIT, MIN_TRANSFER_SPEED_LIMIT,
 };
 pub use journal::{
     replay, BackupState, Journal, Recovered, RecoveredBackup, RecoveredJob, RecoveredUndo,
@@ -80,7 +80,7 @@ pub use reverse::{
 pub use runner::{
     execute, run_plan, BackupCheckpoint, Control, ControlState, CopyPathKind, Executed,
     ItemContext, ItemMutation, ManagedReceiptObligation, ManagedRelocation, OverwriteBackupContext,
-    RunReport, PROGRESS_STEP,
+    RunReport, PROGRESS_STEP, TRASH_PURGE_UNDO_BARRIER_REASON, TRASH_RESTORE_UNDO_BARRIER_REASON,
 };
 pub use split_combine::{CombineSource, SplitManifestKind, MAX_SPLIT_PARTS, MIN_SPLIT_PART_SIZE};
 pub use undo::{

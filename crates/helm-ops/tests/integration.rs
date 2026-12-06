@@ -67,6 +67,7 @@ mod transfer_rate_limit;
 mod transfer_verify;
 mod trash_engine;
 mod trash_group;
+mod trash_jobs;
 mod trash_reversal;
 mod undo_queue;
 mod undo_receipt;

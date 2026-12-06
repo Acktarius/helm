@@ -650,9 +650,11 @@ fn trash_refusal(error: &TrashRestoreError) -> Option<ReverseRefusal> {
         TrashRestoreError::Collision { .. } => Some(ReverseRefusal::DestinationOccupied),
         TrashRestoreError::MissingOrSpent { .. } => Some(ReverseRefusal::Missing),
         TrashRestoreError::Ambiguous { .. } => Some(ReverseRefusal::Stale),
-        TrashRestoreError::UnsupportedReceipt { .. } | TrashRestoreError::Refused { .. } => {
-            Some(ReverseRefusal::Unsupported)
-        }
+        TrashRestoreError::UnsupportedReceipt { .. }
+        | TrashRestoreError::CrossVolume { .. }
+        | TrashRestoreError::OriginalVolumeUnavailable { .. }
+        | TrashRestoreError::Unsupported { .. }
+        | TrashRestoreError::Refused { .. } => Some(ReverseRefusal::Unsupported),
         TrashRestoreError::Io { .. } => None,
     }
 }

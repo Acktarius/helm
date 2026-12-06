@@ -482,7 +482,10 @@ use crate::undo::{BackupOwnership, UndoReceipt, UndoUnavailable};
 /// A journal whose version this build does not understand is refused rather
 /// than guessed at: acting on a half-understood record is how a recovery
 /// deletes the wrong file.
-const FORMAT_VERSION: u32 = TRANSFER_FORMAT_VERSION;
+const FORMAT_VERSION: u32 = TRASH_INVENTORY_FORMAT_VERSION;
+/// Format 12: trash-restore and trash-purge requests, item records, and
+/// recreated-parent / typed trash failure outcomes.
+const TRASH_INVENTORY_FORMAT_VERSION: u32 = 12;
 /// Format 11: transfer options, filter counts, limit changes and verified copies.
 /// Declared lazily in the same synced write as the first such record.
 const TRANSFER_FORMAT_VERSION: u32 = 11;
@@ -734,6 +737,10 @@ enum Record {
         split_manifest: Option<SplitManifestRecord>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         combine: Option<CombineItemRecord>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        trash_restore: Option<TrashRestoreItemRecord>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        trash_purge: Option<helm_platform::trash::TrashItemRef>,
     },
     /// One versioned inverse item in an engine-created reverse job.
     ReverseItem {
@@ -779,6 +786,10 @@ enum Record {
         /// Same durable checkpoint as the guarded managed relocation.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         managed_receipt: Option<crate::ManagedRelocation>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        trash_failure: Option<crate::TrashItemFailureKind>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        recreated_parents: Vec<String>,
     },
     /// A move that could not rename grew into these items.
     Expanded {
@@ -848,6 +859,10 @@ enum Record {
         finished_at_unix_secs: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         acknowledged_issue_version: Option<u64>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        recreated_parents: Vec<String>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        trash_failures: BTreeMap<u64, crate::TrashItemFailureKind>,
     },
     /// Durable record that the user reviewed `job`'s terminal issues up to
     /// `version` (format 10). Survives restarts so acknowledged failures do
@@ -998,6 +1013,38 @@ fn stored_options(options: &TransferOptions) -> Option<&TransferOptions> {
 }
 
 impl Record {
+    fn requires_trash_inventory_format(&self) -> bool {
+        matches!(
+            self,
+            Self::Submitted {
+                request: RequestRecord::TrashRestore { .. } | RequestRecord::TrashPurge { .. },
+                ..
+            } | Self::Retired {
+                request: RequestRecord::TrashRestore { .. } | RequestRecord::TrashPurge { .. },
+                ..
+            } | Self::Item {
+                action: ItemAction::TrashRestore | ItemAction::TrashPurge,
+                ..
+            } | Self::Finished {
+                trash_failure: Some(_),
+                ..
+            }
+        ) || matches!(
+            self,
+            Self::Finished {
+                recreated_parents,
+                ..
+            } if !recreated_parents.is_empty()
+        ) || matches!(
+            self,
+            Self::Retired {
+                recreated_parents,
+                trash_failures,
+                ..
+            } if !recreated_parents.is_empty() || !trash_failures.is_empty()
+        )
+    }
+
     fn requires_transfer_format(&self) -> bool {
         matches!(
             self,
@@ -1167,6 +1214,21 @@ enum CombineSourceRecord {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+enum TrashRestoreDestinationRecord {
+    OriginalPath,
+    Folder(PathRecord),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct TrashRestoreItemRecord {
+    item: helm_platform::trash::TrashItemRef,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    destination_dir: Option<PathRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    file_name: Option<PathRecord>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 enum RequestRecord {
     TransferChildren {
         operation: helm_api::TransferOperation,
@@ -1198,6 +1260,13 @@ enum RequestRecord {
     },
     Trash {
         targets: Vec<PathRecord>,
+    },
+    TrashRestore {
+        items: Vec<helm_platform::trash::TrashItemRef>,
+        destination: TrashRestoreDestinationRecord,
+    },
+    TrashPurge {
+        items: Vec<helm_platform::trash::TrashItemRef>,
     },
     Rename {
         from: PathRecord,
@@ -1301,6 +1370,20 @@ impl RequestRecord {
             },
             JobRequest::Trash { targets } => Self::Trash {
                 targets: many(targets),
+            },
+            JobRequest::TrashRestore { items, destination } => Self::TrashRestore {
+                items: items.clone(),
+                destination: match destination {
+                    crate::TrashRestoreDestination::OriginalPath => {
+                        TrashRestoreDestinationRecord::OriginalPath
+                    }
+                    crate::TrashRestoreDestination::Folder(dir) => {
+                        TrashRestoreDestinationRecord::Folder(PathRecord::of(dir))
+                    }
+                },
+            },
+            JobRequest::TrashPurge { items } => Self::TrashPurge {
+                items: items.clone(),
             },
             JobRequest::Rename { from, to } => Self::Rename {
                 from: PathRecord::of(from),
@@ -1411,6 +1494,20 @@ impl RequestRecord {
             },
             Self::Trash { targets } => JobRequest::Trash {
                 targets: many(targets),
+            },
+            Self::TrashRestore { items, destination } => JobRequest::TrashRestore {
+                items: items.clone(),
+                destination: match destination {
+                    TrashRestoreDestinationRecord::OriginalPath => {
+                        crate::TrashRestoreDestination::OriginalPath
+                    }
+                    TrashRestoreDestinationRecord::Folder(dir) => {
+                        crate::TrashRestoreDestination::Folder(dir.to_vpath())
+                    }
+                },
+            },
+            Self::TrashPurge { items } => JobRequest::TrashPurge {
+                items: items.clone(),
             },
             Self::Rename { from, to } => JobRequest::Rename {
                 from: from.to_vpath(),
@@ -1551,6 +1648,19 @@ impl RequestRecord {
                 },
                 targets.len() as u64,
             ),
+            Self::TrashRestore { items, destination } => (
+                Self::TrashRestore {
+                    items: items.iter().take(1).cloned().collect(),
+                    destination: destination.clone(),
+                },
+                items.len() as u64,
+            ),
+            Self::TrashPurge { items } => (
+                Self::TrashPurge {
+                    items: items.iter().take(1).cloned().collect(),
+                },
+                items.len() as u64,
+            ),
             Self::ChangeAttributes {
                 targets,
                 recursive,
@@ -1620,6 +1730,11 @@ impl RequestRecord {
             Self::Delete { targets, .. }
             | Self::Trash { targets }
             | Self::ChangeAttributes { targets, .. } => all(targets),
+            Self::TrashRestore { destination, .. } => match destination {
+                TrashRestoreDestinationRecord::OriginalPath => true,
+                TrashRestoreDestinationRecord::Folder(dir) => dir.exact,
+            },
+            Self::TrashPurge { .. } => true,
             Self::CopyTo { source, target } | Self::MoveTo { source, target } => {
                 source.exact && target.exact
             }
@@ -1883,7 +1998,12 @@ impl Journal {
         .map_err(|error| OpsError::Journal {
             message: format!("cannot encode a journal record: {error}"),
         })?;
-        let required_format = if transfer_options.is_some() {
+        let required_format = if matches!(
+            spec.request,
+            JobRequest::TrashRestore { .. } | JobRequest::TrashPurge { .. }
+        ) {
+            TRASH_INVENTORY_FORMAT_VERSION
+        } else if transfer_options.is_some() {
             TRANSFER_FORMAT_VERSION
         } else if matches!(
             spec.request,
@@ -2205,6 +2325,11 @@ impl Journal {
     /// [`Self::finished`] — write several records then sync once so a
     /// multi-thousand-item plan does not pay one fsync per line.
     fn write_record(&mut self, record: &Record) -> Result<()> {
+        if self.format < TRASH_INVENTORY_FORMAT_VERSION && record.requires_trash_inventory_format()
+        {
+            self.write_record(&Record::Version(TRASH_INVENTORY_FORMAT_VERSION))?;
+            self.format = TRASH_INVENTORY_FORMAT_VERSION;
+        }
         if self.format < TRANSFER_FORMAT_VERSION && record.requires_transfer_format() {
             self.write_record(&Record::Version(TRANSFER_FORMAT_VERSION))?;
             self.format = TRANSFER_FORMAT_VERSION;
@@ -2427,6 +2552,17 @@ impl Journal {
     fn write_plan_items(&mut self, job: JobId, items: &[PlanItem]) -> Result<()> {
         // Items are encoded straight into the buffer, past `write_record`'s
         // transition check, so declare format 11 here for leaf-kind items.
+        if self.format < TRASH_INVENTORY_FORMAT_VERSION
+            && items.iter().any(|item| {
+                matches!(
+                    item.action(),
+                    ItemAction::TrashRestore | ItemAction::TrashPurge
+                )
+            })
+        {
+            self.write_record(&Record::Version(TRASH_INVENTORY_FORMAT_VERSION))?;
+            self.format = TRASH_INVENTORY_FORMAT_VERSION;
+        }
         if self.format < TRANSFER_FORMAT_VERSION
             && items
                 .iter()
@@ -2466,6 +2602,17 @@ impl Journal {
                         parts: p.parts.iter().map(PathRecord::of).collect(),
                         verify_manifest: p.verify_manifest,
                     }),
+                    trash_restore: item
+                        .trash_restore_payload()
+                        .map(|p| TrashRestoreItemRecord {
+                            item: p.item.clone(),
+                            destination_dir: p.destination_dir.as_ref().map(PathRecord::of),
+                            file_name: p
+                                .file_name
+                                .as_ref()
+                                .map(|name| PathRecord::of_names(std::slice::from_ref(name))),
+                        }),
+                    trash_purge: item.trash_purge_payload().map(|p| p.item.clone()),
                 },
             )
             .map_err(|err| OpsError::Journal {
@@ -2495,6 +2642,13 @@ impl Journal {
 
     fn declare_request(&mut self, request: &JobRequest, error: ErrorPolicy) -> Result<()> {
         if matches!(
+            request,
+            JobRequest::TrashRestore { .. } | JobRequest::TrashPurge { .. }
+        ) && self.format < TRASH_INVENTORY_FORMAT_VERSION
+        {
+            self.write_record(&Record::Version(TRASH_INVENTORY_FORMAT_VERSION))?;
+            self.format = TRASH_INVENTORY_FORMAT_VERSION;
+        } else if matches!(
             request,
             JobRequest::ChangeAttributes { .. }
                 | JobRequest::SplitFile { .. }
@@ -2652,6 +2806,7 @@ impl Journal {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn finished(
         &mut self,
         job: JobId,
@@ -2661,6 +2816,32 @@ impl Journal {
         effects: &[crate::UndoEffect],
         unavailable_reasons: &[String],
         transfer: Option<&TransferOutcome>,
+    ) -> Result<()> {
+        self.finished_with_trash(
+            job,
+            index,
+            outcome,
+            bytes,
+            effects,
+            unavailable_reasons,
+            transfer,
+            None,
+            &[],
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn finished_with_trash(
+        &mut self,
+        job: JobId,
+        index: usize,
+        outcome: ItemOutcome,
+        bytes: u64,
+        effects: &[crate::UndoEffect],
+        unavailable_reasons: &[String],
+        transfer: Option<&TransferOutcome>,
+        trash_failure: Option<crate::TrashItemFailureKind>,
+        recreated_parents: &[String],
     ) -> Result<()> {
         // Write without syncing: the next [`Self::starting`] or
         // [`Self::terminal`] fsync covers it. Losing a trailing Finished
@@ -2675,6 +2856,8 @@ impl Journal {
             unavailable_reasons: unavailable_reasons.to_vec(),
             transfer: transfer.cloned(),
             managed_receipt: None,
+            trash_failure,
+            recreated_parents: recreated_parents.to_vec(),
         })
     }
 
@@ -2696,6 +2879,8 @@ impl Journal {
             unavailable_reasons: unavailable_reasons.to_vec(),
             transfer: None,
             managed_receipt: Some(receipt.clone()),
+            trash_failure: None,
+            recreated_parents: Vec::new(),
         };
         let checkpoint =
             managed_receipt_proofs::Checkpoint::from_record(&record).ok_or_else(|| {
@@ -2730,6 +2915,8 @@ impl Journal {
                     unavailable_reasons: Vec::new(),
                     transfer: None,
                     managed_receipt: None,
+                    trash_failure: None,
+                    recreated_parents: Vec::new(),
                 },
             )
             .map_err(|err| OpsError::Journal {
@@ -2758,6 +2945,8 @@ impl Journal {
             unavailable_reasons: Vec::new(),
             transfer: None,
             managed_receipt: None,
+            trash_failure: None,
+            recreated_parents: Vec::new(),
         })
     }
 
@@ -3108,6 +3297,10 @@ pub struct RecoveredJob {
     /// out of order ahead of a lower one that did not. Resume must not run
     /// them again. Always empty for a journal without batch records.
     pub finished_beyond_cursor: BTreeSet<usize>,
+    /// Recreated missing parent directories recorded during a trash-restore job.
+    pub recreated_parents: Vec<String>,
+    /// Typed trash failure kinds indexed by failure ordinal for recovery.
+    pub trash_failures: BTreeMap<u64, crate::TrashItemFailureKind>,
     /// The last published copy recorded by replay, used to guard its
     /// immediately following per-file source removal.
     pub(crate) last_successful_copy: Option<usize>,
@@ -3289,6 +3482,35 @@ fn read_records_through(path: &Path, limit: Option<u64>, max_format: u32) -> Res
             });
         }
 
+        if format_version < TRASH_INVENTORY_FORMAT_VERSION
+            && record.requires_trash_inventory_format()
+        {
+            return Err(OpsError::Journal {
+                message: format!(
+                    "queue journal at {} contains a trash inventory record before format 12 transition",
+                    path.display()
+                ),
+            });
+        }
+        if matches!(
+            record,
+            Record::Item {
+                action: ItemAction::TrashRestore,
+                trash_restore: None,
+                ..
+            } | Record::Item {
+                action: ItemAction::TrashPurge,
+                trash_purge: None,
+                ..
+            }
+        ) {
+            return Err(OpsError::Journal {
+                message: format!(
+                    "queue journal at {} contains a trash inventory item without its required payload",
+                    path.display()
+                ),
+            });
+        }
         if format_version < TRANSFER_FORMAT_VERSION && record.requires_transfer_format() {
             return Err(OpsError::Journal {
                 message: format!(
@@ -3618,6 +3840,8 @@ fn fold(records: Vec<Record>) -> Recovered {
                         parked: None,
                         in_flight: Vec::new(),
                         finished_beyond_cursor: BTreeSet::new(),
+                        recreated_parents: Vec::new(),
+                        trash_failures: BTreeMap::new(),
                         last_successful_copy: None,
                         exact,
                         undo_effects: Vec::new(),
@@ -3658,6 +3882,8 @@ fn fold(records: Vec<Record>) -> Recovered {
                 transfer_history,
                 finished_at_unix_secs,
                 acknowledged_issue_version,
+                recreated_parents,
+                trash_failures,
                 ..
             } => {
                 last_id = last_id.max(job);
@@ -3693,6 +3919,8 @@ fn fold(records: Vec<Record>) -> Recovered {
                         parked: None,
                         in_flight: Vec::new(),
                         finished_beyond_cursor: BTreeSet::new(),
+                        recreated_parents,
+                        trash_failures,
                         last_successful_copy: None,
                         undo_effects: Vec::new(),
                         undo_effect_items: Vec::new(),
@@ -3718,12 +3946,21 @@ fn fold(records: Vec<Record>) -> Recovered {
                 split_part,
                 split_manifest,
                 combine,
+                trash_restore,
+                trash_purge,
             } => {
                 if let Some(entry) = jobs.get_mut(&job) {
                     let combine_inexact = combine
                         .as_ref()
                         .is_some_and(|c| c.parts.iter().any(|p| !p.exact));
-                    if !target.exact || source.as_ref().is_some_and(|s| !s.exact) || combine_inexact
+                    let trash_restore_inexact = trash_restore.as_ref().is_some_and(|r| {
+                        r.destination_dir.as_ref().is_some_and(|d| !d.exact)
+                            || r.file_name.as_ref().is_some_and(|n| !n.exact)
+                    });
+                    if !target.exact
+                        || source.as_ref().is_some_and(|s| !s.exact)
+                        || combine_inexact
+                        || trash_restore_inexact
                     {
                         entry.exact = false;
                     }
@@ -3738,6 +3975,8 @@ fn fold(records: Vec<Record>) -> Recovered {
                         split_part,
                         split_manifest.as_ref(),
                         combine.as_ref(),
+                        trash_restore.as_ref(),
+                        trash_purge.as_ref(),
                     );
                     entry.items.push(
                         item.with_expected_source_kind(
@@ -3783,6 +4022,7 @@ fn fold(records: Vec<Record>) -> Recovered {
                                     target: path.to_vpath().display(),
                                     reason,
                                     verify_error: None,
+                                    trash_failure: None,
                                     scan_coverage: Vec::new(),
                                     scan_coverage_total: 0,
                                     effects: Vec::new(),
@@ -3952,9 +4192,18 @@ fn fold(records: Vec<Record>) -> Recovered {
                 effects,
                 unavailable_reasons,
                 transfer,
+                trash_failure,
+                recreated_parents,
                 ..
             } => {
                 if let (Some(entry), Some(state)) = (jobs.get_mut(&job), progress.get_mut(&job)) {
+                    for parent in recreated_parents {
+                        if entry.recreated_parents.len() < 128
+                            && !entry.recreated_parents.contains(&parent)
+                        {
+                            entry.recreated_parents.push(parent);
+                        }
+                    }
                     // The item is no longer in flight: whatever it staged was
                     // either published or released by the handle's own
                     // cleanup.
@@ -4016,7 +4265,12 @@ fn fold(records: Vec<Record>) -> Recovered {
                                     })
                             });
                         }
-                        ItemOutcome::Failed => entry.failures += 1,
+                        ItemOutcome::Failed => {
+                            if let Some(kind) = trash_failure {
+                                entry.trash_failures.insert(entry.failures, kind);
+                            }
+                            entry.failures += 1;
+                        }
                     }
                 }
             }
@@ -4032,6 +4286,8 @@ fn fold(records: Vec<Record>) -> Recovered {
                                 item.bytes,
                                 item.guarded,
                                 item.is_dir,
+                                None,
+                                None,
                                 None,
                                 None,
                                 None,
@@ -4986,6 +5242,8 @@ fn retire(records: Vec<Record>) -> Option<Record> {
             .then_some(job.transfer_history),
         finished_at_unix_secs: job.finish_time.and_then(system_time_to_unix_secs),
         acknowledged_issue_version: job.acknowledged_issue_version,
+        recreated_parents: job.recreated_parents,
+        trash_failures: job.trash_failures,
     })
 }
 
@@ -5134,6 +5392,8 @@ fn rebuild(
     split_part: Option<SplitPartRecord>,
     split_manifest: Option<&SplitManifestRecord>,
     combine: Option<&CombineItemRecord>,
+    trash_restore: Option<&TrashRestoreItemRecord>,
+    trash_purge: Option<&helm_platform::trash::TrashItemRef>,
 ) -> PlanItem {
     let target = target.to_vpath();
     let item = match action {
@@ -5167,6 +5427,29 @@ fn rebuild(
         }
         ItemAction::RemoveEmptySourceDir => PlanItem::remove_empty_source_dir(target),
         ItemAction::Trash => PlanItem::trash(target),
+        ItemAction::TrashRestore => {
+            if let Some(restore) = trash_restore {
+                let file_name = restore
+                    .file_name
+                    .as_ref()
+                    .and_then(|record| record.to_vpath().segments().first().cloned());
+                PlanItem::trash_restore(
+                    restore.item.clone(),
+                    restore.destination_dir.as_ref().map(PathRecord::to_vpath),
+                    file_name,
+                    target,
+                )
+            } else {
+                PlanItem::invalid_trash_restore(target)
+            }
+        }
+        ItemAction::TrashPurge => {
+            if let Some(item_ref) = trash_purge {
+                PlanItem::trash_purge(item_ref.clone(), target)
+            } else {
+                PlanItem::invalid_trash_purge(target)
+            }
+        }
         ItemAction::PackMember => PlanItem::pack_member(
             source.map_or_else(empty_path, PathRecord::to_vpath),
             target,

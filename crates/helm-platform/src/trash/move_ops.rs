@@ -11,7 +11,7 @@ use super::restore::TrashReceipt;
 #[cfg(target_os = "linux")]
 use super::restore::{freedesktop_trash_paths, NativeTrashPlatform, NativeTrashReceipt};
 #[cfg(target_os = "linux")]
-use super::MAX_UNAVAILABLE_REASON_BYTES;
+use super::{LINUX_TRASH_UNDO_RECOVERY_HINT, MAX_UNAVAILABLE_REASON_BYTES};
 
 /// Successful result of moving one item to trash.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,7 +115,7 @@ pub(super) fn linux_trash_many(paths: &[PathBuf]) -> Vec<Result<TrashMoveOutcome
                 Err(err) => {
                     return Ok(TrashMoveOutcome::MovedWithoutReceipt {
                         reason: bounded_unavailable_reason(format!(
-                            "native trash moved the item, but inventory before moving failed ({err}); recover it from the OS trash"
+                            "Undo is unavailable here ({err}); {LINUX_TRASH_UNDO_RECOVERY_HINT}"
                         )),
                     });
                 }
@@ -125,7 +125,7 @@ pub(super) fn linux_trash_many(paths: &[PathBuf]) -> Vec<Result<TrashMoveOutcome
                 Err(err) => {
                     return Ok(TrashMoveOutcome::MovedWithoutReceipt {
                         reason: bounded_unavailable_reason(format!(
-                            "native trash moved the item, but inventory after moving failed ({err}); recover it from the OS trash"
+                            "Undo is unavailable here ({err}); {LINUX_TRASH_UNDO_RECOVERY_HINT}"
                         )),
                     });
                 }
@@ -266,17 +266,17 @@ pub(super) fn discover_native_receipt(
 ) -> Result<NativeTrashReceipt, String> {
     let before = before.map_err(|err| {
         bounded_unavailable_reason(format!(
-            "native trash inventory before moving was unavailable ({err}); recover the item from the OS trash"
+            "Undo is unavailable here ({err}); {LINUX_TRASH_UNDO_RECOVERY_HINT}"
         ))
     })?;
     let after = after.map_err(|err| {
         bounded_unavailable_reason(format!(
-            "native trash inventory after moving was unavailable ({err}); recover the item from the OS trash"
+            "Undo is unavailable here ({err}); {LINUX_TRASH_UNDO_RECOVERY_HINT}"
         ))
     })?;
     let held_entry = held_entry.map_err(|err| {
         bounded_unavailable_reason(format!(
-            "native trash moved the item, but its exact source kernel identity was unavailable ({err}); recover it from the OS trash"
+            "Undo is unavailable here ({err}); {LINUX_TRASH_UNDO_RECOVERY_HINT}"
         ))
     })?;
 
@@ -295,16 +295,14 @@ pub(super) fn discover_native_receipt(
         )
     });
     let Some(candidate) = candidates.next() else {
-        return Err(bounded_unavailable_reason(
-            "native trash moved the item, but no new candidate matched its held kernel identity; recover it from the OS trash"
-                .to_string(),
-        ));
+        return Err(bounded_unavailable_reason(format!(
+            "Undo is unavailable here; {LINUX_TRASH_UNDO_RECOVERY_HINT}"
+        )));
     };
     if candidates.next().is_some() {
-        return Err(bounded_unavailable_reason(
-            "native trash moved the item, but multiple new candidates matched its held kernel identity; recover it from the OS trash"
-                .to_string(),
-        ));
+        return Err(bounded_unavailable_reason(format!(
+            "Undo is unavailable here; {LINUX_TRASH_UNDO_RECOVERY_HINT}"
+        )));
     }
     Ok(NativeTrashReceipt::from_item(platform, candidate))
 }

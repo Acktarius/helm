@@ -28,14 +28,14 @@
 
 ## 2. Operation engine jobs
 
-- [ ] 2.1 Add `JobRequest::TrashRestore { items, destination }` and `JobRequest::TrashPurge { items }`:
+- [x] 2.1 Add `JobRequest::TrashRestore { items, destination }` and `JobRequest::TrashPurge { items }`:
   - plans, journal schema, checkpoints and crash recovery that re-verifies identity before acting;
   - per-item typed failures;
   - restore-collision parking with Skip / Rename / Fail and no Overwrite;
   - recreating missing parents, with the job result listing them.
 
   Verify: `cargo test -p helm-ops` with FakeTrash and FakeVfs, covering the job-outcome, collision and resume scenarios.
-- [ ] 2.2 Extend the engine's platform-port exception so that restore and purge never call `VfsProvider`. Publish the undo-barrier descriptors for restore, purge and empty, and update the Windows and Linux reason for trash without a receipt so it names the Trash view. Verify: FakeVfs records no delete or rename for these jobs, plus undo tests for the barrier and for the spent receipt after a restore. Before starting, check the `multi-step-undo-and-redo` change: if it has landed, update its barrier tests too.
+- [x] 2.2 Extend the engine's platform-port exception so that restore and purge never call `VfsProvider`. Publish the undo-barrier descriptors for restore, purge and empty, and update the Windows and Linux reason for trash without a receipt so it names the Trash view. Verify: FakeVfs records no delete or rename for these jobs, plus undo tests for the barrier and for the spent receipt after a restore. Before starting, check the `multi-step-undo-and-redo` change: if it has landed, update its barrier tests too.
 
 ## 3. Core Trash route and commands
 

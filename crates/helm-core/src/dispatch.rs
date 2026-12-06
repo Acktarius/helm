@@ -1195,12 +1195,17 @@ fn from_reverse_preflight(
             }
         }
         helm_ops::ReversePreflightError::TrashFailed { error, .. } => match error {
-            helm_platform::trash::TrashRestoreError::UnsupportedReceipt { .. } => {
+            helm_platform::trash::TrashRestoreError::UnsupportedReceipt { .. }
+            | helm_platform::trash::TrashRestoreError::Unsupported { .. } => {
                 CoreError::UndoUnsupported(error.to_string())
             }
             helm_platform::trash::TrashRestoreError::Collision { ref path }
             | helm_platform::trash::TrashRestoreError::MissingOrSpent { ref path }
             | helm_platform::trash::TrashRestoreError::Ambiguous { ref path }
+            | helm_platform::trash::TrashRestoreError::CrossVolume { ref path, .. }
+            | helm_platform::trash::TrashRestoreError::OriginalVolumeUnavailable {
+                ref path, ..
+            }
             | helm_platform::trash::TrashRestoreError::Refused { ref path, .. }
             | helm_platform::trash::TrashRestoreError::Io { ref path, .. } => {
                 CoreError::UndoStaleState {
