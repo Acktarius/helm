@@ -1,6 +1,6 @@
 ## 1. Scheduler
 
-- [ ] 1.1 Test and implement `print`, `install` and `remove` for Task Scheduler, launchd and systemd user timers with a fake writer; assert no overlap settings and user scope.
+- [x] 1.1 Test and implement `print`, `install` and `remove` for Task Scheduler, launchd and systemd user timers with a fake writer; assert no overlap settings and user scope.
 
 ## 2. Unattended runs
 

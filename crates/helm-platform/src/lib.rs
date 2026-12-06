@@ -173,6 +173,7 @@ pub mod process_probe;
 pub mod quarantine_fs;
 pub mod quick_access;
 mod rename_no_replace;
+pub mod scheduler;
 pub mod shell;
 pub mod smb_mount;
 pub mod smb_network;

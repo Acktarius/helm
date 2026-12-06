@@ -1,0 +1,42 @@
+{
+  "change": "managed-folders-schedule",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "Explicit user-level OS scheduler integration (print, install, remove)",
+      "library": "crates/helm-platform/src/scheduler.rs",
+      "runtimeOwner": "apps/helm-cli/src/managed.rs (helm-cli managed schedule print|install|remove) and crates/helm-core/src/dispatch.rs (Command::SetManagedSchedule)",
+      "writes": "User-level OS scheduled task definition on explicit install (removed on remove; untouched on print)",
+      "reads": "Resolved helm-cli executable path, Helm config directory, and OS scheduler status",
+      "uiConsumer": "Desktop and TUI Managed Folders Settings (Check daily) and helm-cli managed schedule",
+      "evidence": "crates/helm-platform fake-writer unit tests for Windows/macOS/Linux, helm-cli schedule integration tests, and native Windows Task Scheduler install/remove verification"
+    },
+    {
+      "capability": "Unattended scheduled runs and last-report.json generation",
+      "library": "crates/helm-core/src/managed/scheduled.rs",
+      "runtimeOwner": "apps/helm-cli/src/managed.rs (helm-cli managed run-scheduled)",
+      "writes": "last-report.json in Helm data/config directory; quarantined folders (auto_quarantine on closed sessions only) and purged quarantine entries (auto_purge past quarantine_days)",
+      "reads": "managed.toml, managed.local.toml, folder notes/leases, volume free space, quarantine receipts, and run-scheduled overlap lock file",
+      "uiConsumer": "Query::ManagedLastReport in helm-api/helm-core, desktop and TUI startup notices, and helm-cli managed run-scheduled --json",
+      "evidence": "crates/helm-core unattended policy unit tests and helm-cli integration product loop managed_schedule::run_scheduled_default_and_opt_in_policy"
+    },
+    {
+      "capability": "Startup notice from last scheduled report and low-free-space warnings",
+      "library": "crates/helm-api/src/managed.rs and crates/helm-core/src/managed/scheduled.rs",
+      "runtimeOwner": "crates/helm-core/src/dispatch.rs (Query::ManagedLastReport) queried on startup by apps/helm-desktop and apps/helm-tui",
+      "writes": "Startup notice banner state in desktop and TUI",
+      "reads": "last-report.json produced by helm-cli managed run-scheduled",
+      "uiConsumer": "Desktop startup notice bar and TUI startup notice bar",
+      "evidence": "helm-api schema snapshot, desktop Vitest startup notice tests, and helm-tui startup notice tests"
+    },
+    {
+      "capability": "Settings controls and managed config keys for schedule and automatic options",
+      "library": "crates/helm-core/src/managed/config.rs, describe.rs, and settings_view.rs",
+      "runtimeOwner": "apps/helm-cli/src/managed.rs (managed config set/reset/show, managed describe) and crates/helm-core/src/dispatch.rs (Query::ManagedSettings, Command::EditManagedSettings, Command::SetManagedSchedule)",
+      "writes": "managed.toml per-root auto_quarantine, auto_purge, and low_free_space_bytes settings plus OS daily check task",
+      "reads": "Core setting description records, current managed config, and OS scheduler installed state",
+      "uiConsumer": "Desktop ManagedFoldersSettings.tsx, TUI managed_settings.rs, and helm-cli managed config/describe",
+      "evidence": "helm-core config/describe tests, helm-cli config dry-run/validation tests, desktop ManagedFoldersSettings Vitest tests, and TUI managed settings tests"
+    }
+  ]
+}

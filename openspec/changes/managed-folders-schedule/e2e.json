@@ -1,0 +1,18 @@
+{
+  "change": "managed-folders-schedule",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "Run managed run-scheduled end-to-end via helm-cli on open and closed expired sessions under default and opted-in policy",
+      "cmd": "cargo test -p helm-cli --test integration managed_schedule::run_scheduled_default_and_opt_in_policy --jobs 2 -- --exact --test-threads=2",
+      "expect": "managed_schedule::run_scheduled_default_and_opt_in_policy \\.\\.\\. ok",
+      "timeoutMs": 600000
+    },
+    {
+      "name": "Verify managed schedule print, config dry-run/set/reset, and last-report query through helm-cli",
+      "cmd": "cargo test -p helm-cli --test integration managed_schedule::schedule_print_and_config_loop --jobs 2 -- --exact --test-threads=2",
+      "expect": "managed_schedule::schedule_print_and_config_loop \\.\\.\\. ok",
+      "timeoutMs": 600000
+    }
+  ]
+}

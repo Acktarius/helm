@@ -19,6 +19,7 @@ mod known_folders;
 mod name_index_translation;
 mod rename_no_replace;
 mod rename_no_replace_publish;
+mod scheduler;
 mod smb_mount;
 mod smb_network;
 mod trash_exports;

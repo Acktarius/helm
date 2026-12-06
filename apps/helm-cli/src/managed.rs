@@ -197,6 +197,21 @@ enum ManagedAction {
         #[command(subcommand)]
         action: ProfileAction,
     },
+    /// Show, install, or remove the daily user-level scheduled check.
+    Schedule {
+        #[command(subcommand)]
+        action: ScheduleAction,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum ScheduleAction {
+    /// Show the OS scheduler definition without installing anything.
+    Print,
+    /// Install Helm's daily user-level scheduled check.
+    Install,
+    /// Remove only Helm's scheduled check.
+    Remove,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -342,6 +357,10 @@ enum ConfigAction {
 }
 
 pub fn run(args: ManagedArgs) -> Result<(), CliError> {
+    let explicit_config_dir = args.config_dir.clone();
+    if let ManagedAction::Schedule { action } = args.command {
+        return schedule(action, explicit_config_dir, args.json);
+    }
     let store = match args.config_dir {
         Some(dir) => ManagedStore::at(dir),
         None => ManagedStore::open_default().map_err(fail)?,
@@ -622,6 +641,7 @@ pub fn run(args: ManagedArgs) -> Result<(), CliError> {
         ManagedAction::Describe => return print_json(serde_json::to_value(managed::settings())),
         ManagedAction::Config { action } => return config(&store, action, args.json),
         ManagedAction::Profiles { action } => return profiles(&store, action, args.json),
+        ManagedAction::Schedule { .. } => unreachable!("handled before opening ManagedStore"),
         ManagedAction::Env {
             shell,
             repo,
@@ -871,6 +891,88 @@ fn config(store: &ManagedStore, action: ConfigAction, json: bool) -> Result<(), 
     print_json(serde_json::to_value(
         store.edit_config(edit, dry_run).map_err(fail)?,
     ))
+}
+
+fn schedule(
+    action: ScheduleAction,
+    config_dir: Option<PathBuf>,
+    json: bool,
+) -> Result<(), CliError> {
+    use helm_platform::scheduler::{OsTaskScheduler, ScheduleSpec, TaskScheduler};
+
+    let scheduler = OsTaskScheduler::current().map_err(fail)?;
+    let resolve_spec = || -> Result<ScheduleSpec, CliError> {
+        let executable = helm_platform::scheduler::resolve_cli_executable().map_err(fail)?;
+        let config_dir = match config_dir {
+            Some(dir) if dir.is_absolute() => Some(dir),
+            Some(dir) => Some(std::env::current_dir().map_err(fail)?.join(dir)),
+            None => None,
+        };
+        Ok(ScheduleSpec::daily(executable, config_dir))
+    };
+
+    match action {
+        ScheduleAction::Print => {
+            let definition = scheduler.render(&resolve_spec()?).map_err(fail)?;
+            if json {
+                return print_json(serde_json::to_value(definition));
+            }
+            println!("Scheduler: {}", definition.backend.label());
+            println!(
+                "Task: {}",
+                crate::escape_cli_controls(&definition.task_name)
+            );
+            println!(
+                "Overlap protection: {}",
+                crate::escape_cli_controls(&definition.overlap_policy)
+            );
+            for path in &definition.target_paths {
+                println!(
+                    "Target: {}",
+                    crate::escape_cli_controls(&path.to_string_lossy())
+                );
+            }
+            println!();
+            print!("{}", definition.definition);
+            if !definition.definition.ends_with('\n') {
+                println!();
+            }
+            println!("Nothing was installed.");
+            Ok(())
+        }
+        ScheduleAction::Install => {
+            let outcome = scheduler.install(&resolve_spec()?).map_err(fail)?;
+            if json {
+                return print_json(serde_json::to_value(outcome));
+            }
+            println!(
+                "Installed {} using {}.",
+                crate::escape_cli_controls(&outcome.task_name),
+                outcome.backend.label()
+            );
+            Ok(())
+        }
+        ScheduleAction::Remove => {
+            let outcome = scheduler.remove().map_err(fail)?;
+            if json {
+                return print_json(serde_json::to_value(outcome));
+            }
+            if outcome.removed {
+                println!(
+                    "Removed {} from {}.",
+                    crate::escape_cli_controls(&outcome.task_name),
+                    outcome.backend.label()
+                );
+            } else {
+                println!(
+                    "{} was not installed in {}.",
+                    crate::escape_cli_controls(&outcome.task_name),
+                    outcome.backend.label()
+                );
+            }
+            Ok(())
+        }
+    }
 }
 
 fn print_json(value: Result<serde_json::Value, serde_json::Error>) -> Result<(), CliError> {
