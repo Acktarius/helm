@@ -75,6 +75,7 @@
 | Layer | Choice | Notes |
 | ----- | ------ | ----- |
 | Unit / integration | `cargo test` | Prefer FakeVfs via testkit |
+| Optional test runner | `cargo-nextest` | Process per test, per-test times, JUnit (`--profile ci`); settings in `.config/nextest.toml`. `cargo test` stays canonical (ADR-0179) |
 | Coverage | `cargo llvm-cov` | Gates: ≥90% core/vfs/ops; ≥80% platform |
 | Benchmarks | Criterion + `helm-cli` | Performance budgets (ARCHITECTURE §3) |
 | UI e2e (Linux) | Playwright + real Tauri / WebKitGTK webview | In stack for desktop presentation smoke (`e2e-testing` + `npm run test:e2e`); not a mocked browser-only frontend. See `apps/helm-desktop/frontend/e2e/README.md`. |
