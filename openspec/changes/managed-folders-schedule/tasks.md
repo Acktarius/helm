@@ -11,5 +11,5 @@
 
 ## 3. Product loop
 
-- [ ] 3.1 Through `helm-cli`, run `managed run-scheduled` on a fixture with open and closed expired sessions under default and opted-in policy; assert the report and the resulting disk state.
-- [ ] 3.2 Install and remove the task natively on Windows; record Linux and macOS as covered by unit tests unless run natively.
+- [x] 3.1 Through `helm-cli`, run `managed run-scheduled` on a fixture with open and closed expired sessions under default and opted-in policy; assert the report and the resulting disk state.
+- [x] 3.2 Install and remove the task natively on Windows; record Linux and macOS as covered by unit tests unless run natively.
