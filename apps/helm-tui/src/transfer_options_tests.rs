@@ -172,7 +172,13 @@ fn settings_search_and_reset_use_the_shared_store() {
         "version = 1\n[transfer]\nverify = true\nspeed_limit = 1048576\n",
     );
     app.open_settings().unwrap();
-    key(&mut app, KeyCode::Left);
+    // Copy and move settings live in General; step to it by title, not by count.
+    for _ in 0..8 {
+        if render(&mut app).contains("Settings [General]") {
+            break;
+        }
+        key(&mut app, KeyCode::Right);
+    }
     type_text(&mut app, "bandwidth");
     let text = render(&mut app);
     assert!(text.contains("Copy and move"));
