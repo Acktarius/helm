@@ -38,8 +38,8 @@
 
 ## 7. TUI History
 
-- [ ] 7.1 In `apps/helm-tui/src/app.rs` add History filters (`f` status, `t` type, `/` path edit with Enter/Escape), filter and counts in the Jobs title, and non-selectable day headings, querying through the History window filter; verify render tests for headings, title counts and filtered lists.
-- [ ] 7.2 Add `R`, `S`, `D` on the selected History row with status-line results for refusals and missing items, and the History hint line; keep Active and conflict keys unchanged; verify key tests including that conflict keys behave as before.
+- [x] 7.1 In `apps/helm-tui/src/app.rs` add History filters (`f` status, `t` type, `/` path edit with Enter/Escape), filter and counts in the Jobs title, and non-selectable day headings, querying through the History window filter; verify render tests for headings, title counts and filtered lists.
+- [x] 7.2 Add `R`, `S`, `D` on the selected History row with status-line results for refusals and missing items, and the History hint line; keep Active and conflict keys unchanged; verify key tests including that conflict keys behave as before.
 
 ## 8. Docs and related changes
 
