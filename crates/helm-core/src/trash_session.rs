@@ -118,6 +118,28 @@ impl BoundedTrashRetention {
     }
 }
 
+struct CachedTrashText {
+    name: String,
+    name_lower: String,
+    original_path: Option<String>,
+    original_path_lower: Option<String>,
+}
+
+impl CachedTrashText {
+    fn from_item(item: &TrashInventoryItem) -> Self {
+        let name = item.display_name();
+        let name_lower = name.to_lowercase();
+        let original_path = item.display_original_path();
+        let original_path_lower = original_path.as_deref().map(str::to_lowercase);
+        Self {
+            name,
+            name_lower,
+            original_path,
+            original_path_lower,
+        }
+    }
+}
+
 struct TrashSessionInner {
     inventory_generation: u64,
     selection_revision: u64,
@@ -126,6 +148,9 @@ struct TrashSessionInner {
     truncated: bool,
     total_seen: u64,
     items: Vec<TrashInventoryItem>,
+    /// Pre-formatted display and case-folded strings parallel to `items` so
+    /// re-sorting and filtering 100k rows allocate zero strings per comparison.
+    cached_text: Vec<CachedTrashText>,
     index_by_key: HashMap<TrashItemKey, usize>,
     /// Indices into `items`, filtered by `filter` and sorted by `sort`.
     view: Vec<usize>,
@@ -147,6 +172,7 @@ impl TrashSessionInner {
             truncated: false,
             total_seen: 0,
             items: Vec::new(),
+            cached_text: Vec::new(),
             index_by_key: HashMap::new(),
             view: Vec::new(),
             sources: Vec::new(),
@@ -158,11 +184,19 @@ impl TrashSessionInner {
         }
     }
 
+    fn set_items(&mut self, items: Vec<TrashInventoryItem>) {
+        self.items = items;
+        self.rebuild_index_and_view();
+    }
+
     fn rebuild_index_and_view(&mut self) {
         self.index_by_key.clear();
         self.index_by_key.reserve(self.items.len());
+        self.cached_text.clear();
+        self.cached_text.reserve(self.items.len());
         for (idx, item) in self.items.iter().enumerate() {
             self.index_by_key.insert(item.key.clone(), idx);
+            self.cached_text.push(CachedTrashText::from_item(item));
         }
         self.rebuild_view();
     }
@@ -172,15 +206,18 @@ impl TrashSessionInner {
         let mut indices: Vec<usize> = if needle.is_empty() {
             (0..self.items.len()).collect()
         } else {
-            self.items
+            self.cached_text
                 .iter()
                 .enumerate()
-                .filter_map(|(idx, item)| matches_trash_filter(item, &needle).then_some(idx))
+                .filter_map(|(idx, text)| matches_trash_filter(text, &needle).then_some(idx))
                 .collect()
         };
         let items = &self.items;
+        let texts = &self.cached_text;
         let sort = self.sort;
-        indices.sort_by(|&a, &b| compare_trash_items(&items[a], &items[b], sort));
+        indices.sort_by(|&a, &b| {
+            compare_trash_items(&items[a], &texts[a], &items[b], &texts[b], sort)
+        });
         self.view = indices;
     }
 
@@ -321,10 +358,9 @@ impl TrashSession {
                         }) => {
                             inner.support = TrashPlatformSupport::Supported;
                             inner.sources = sources.into_iter().map(to_api_source_status).collect();
-                            inner.items = items;
                             inner.total_seen = total_seen;
                             inner.truncated = truncated;
-                            inner.rebuild_index_and_view();
+                            inner.set_items(items);
                             inner.prune_missing_keys();
                         }
                         Ok(TrashEnumerationOutcome::Supported {
@@ -341,11 +377,9 @@ impl TrashSession {
                                     .is_some(),
                             };
                             inner.sources.clear();
-                            inner.items.clear();
-                            inner.index_by_key.clear();
-                            inner.view.clear();
                             inner.total_seen = 0;
                             inner.truncated = false;
+                            inner.set_items(Vec::new());
                             inner.prune_missing_keys();
                         }
                         Err(err) => {
@@ -358,10 +392,9 @@ impl TrashSession {
                                 orphan_info_count: 0,
                                 malformed_count: 0,
                             }];
-                            inner.items = items;
                             inner.total_seen = total_seen;
                             inner.truncated = truncated;
-                            inner.rebuild_index_and_view();
+                            inner.set_items(items);
                             inner.prune_missing_keys();
                         }
                     }
@@ -475,14 +508,20 @@ impl TrashSession {
                 (0..inner.items.len()).collect()
             } else {
                 inner
-                    .items
+                    .cached_text
                     .iter()
                     .enumerate()
-                    .filter_map(|(idx, item)| matches_trash_filter(item, &needle).then_some(idx))
+                    .filter_map(|(idx, text)| matches_trash_filter(text, &needle).then_some(idx))
                     .collect()
             };
             indices.sort_by(|&a, &b| {
-                compare_trash_items(&inner.items[a], &inner.items[b], effective_sort)
+                compare_trash_items(
+                    &inner.items[a],
+                    &inner.cached_text[a],
+                    &inner.items[b],
+                    &inner.cached_text[b],
+                    effective_sort,
+                )
             });
             scratch_view = indices;
             &scratch_view
@@ -774,7 +813,15 @@ impl TrashSession {
             return Err(CoreError::NothingChosen);
         }
         let mut ordered: Vec<usize> = (0..inner.items.len()).collect();
-        ordered.sort_by(|&a, &b| compare_trash_items(&inner.items[a], &inner.items[b], inner.sort));
+        ordered.sort_by(|&a, &b| {
+            compare_trash_items(
+                &inner.items[a],
+                &inner.cached_text[a],
+                &inner.items[b],
+                &inner.cached_text[b],
+                inner.sort,
+            )
+        });
         let mut items = Vec::with_capacity(ordered.len());
         let mut display_names = Vec::with_capacity(ordered.len());
         let mut all_missing_original_path = true;
@@ -832,15 +879,16 @@ fn ensure_capture_matches(
     Ok(())
 }
 
-fn matches_trash_filter(item: &TrashInventoryItem, needle_lower: &str) -> bool {
-    if item.display_name().to_lowercase().contains(needle_lower) {
+fn matches_trash_filter(text: &CachedTrashText, needle_lower: &str) -> bool {
+    if text.name_lower.contains(needle_lower) {
         return true;
     }
-    item.display_original_path()
-        .is_some_and(|path| path.to_lowercase().contains(needle_lower))
+    text.original_path_lower
+        .as_deref()
+        .is_some_and(|path| path.contains(needle_lower))
 }
 
-fn compare_optional<T>(
+fn compare_optional<T: ?Sized>(
     a: Option<&T>,
     b: Option<&T>,
     descending: bool,
@@ -864,7 +912,9 @@ fn compare_optional<T>(
 
 fn compare_trash_items(
     a: &TrashInventoryItem,
+    ta: &CachedTrashText,
     b: &TrashInventoryItem,
+    tb: &CachedTrashText,
     sort: TrashSort,
 ) -> Ordering {
     let primary = match sort.field {
@@ -881,21 +931,23 @@ fn compare_trash_items(
             Ord::cmp,
         ),
         TrashSortField::OriginalLocation => {
-            let oa = a.display_original_path();
-            let ob = b.display_original_path();
+            let oa = ta
+                .original_path_lower
+                .as_deref()
+                .zip(ta.original_path.as_deref());
+            let ob = tb
+                .original_path_lower
+                .as_deref()
+                .zip(tb.original_path.as_deref());
             compare_optional(oa.as_ref(), ob.as_ref(), sort.descending, |la, lb| {
-                la.to_lowercase()
-                    .cmp(&lb.to_lowercase())
-                    .then_with(|| la.cmp(lb))
+                la.0.cmp(lb.0).then_with(|| la.1.cmp(lb.1))
             })
         }
         TrashSortField::Name => {
-            let na = a.display_name();
-            let nb = b.display_name();
-            let ord = na
-                .to_lowercase()
-                .cmp(&nb.to_lowercase())
-                .then_with(|| na.cmp(&nb));
+            let ord = ta
+                .name_lower
+                .cmp(&tb.name_lower)
+                .then_with(|| ta.name.cmp(&tb.name));
             if sort.descending {
                 ord.reverse()
             } else {

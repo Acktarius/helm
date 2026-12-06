@@ -1265,3 +1265,48 @@ fn journal_compaction_preserves_recreated_parents_and_trash_failure_kinds() {
         "compacted Retired record must preserve TrashItemFailureKind"
     );
 }
+
+#[test]
+fn restore_rename_validates_candidate_under_mounted_provider() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path().canonicalize().expect("canonical root");
+    let dst = root.join("recovered");
+    std::fs::create_dir_all(&dst).expect("mkdir");
+    std::fs::write(dst.join("doc.txt"), b"existing").expect("seed collider");
+
+    let mut table = helm_vfs::MountTable::new();
+    table.mount(vp("/disk"), Arc::new(LocalProvider::new(root.clone())));
+    let provider = Arc::new(helm_vfs::MountedProvider::new(table));
+
+    let trash = Arc::new(FakeTrash::new());
+    let key = trash.seed_item(
+        FakeSeedItem::virtual_file("doc.txt", b"from-trash".to_vec())
+            .with_original_path(root.join("doc.txt")),
+    );
+    let item_ref = list_fake(&trash)
+        .into_iter()
+        .find(|i| i.key == key)
+        .expect("seeded")
+        .to_ref();
+
+    let engine = Engine::new(provider, |_| {}).with_trash(trash);
+    let job = engine
+        .submit(JobSpec::new(
+            JobRequest::TrashRestore {
+                items: vec![item_ref],
+                destination: TrashRestoreDestination::Folder(vp("/disk/recovered")),
+            },
+            ConflictPolicy::Rename,
+        ))
+        .expect("submit restore rename");
+    let done = wait_for(&engine, job, |s| s.state.is_terminal());
+    assert_eq!(done.state, JobState::Completed);
+    assert_eq!(
+        std::fs::read(dst.join("doc.txt")).expect("read existing"),
+        b"existing"
+    );
+    assert_eq!(
+        std::fs::read(dst.join("doc (2).txt")).expect("read renamed"),
+        b"from-trash"
+    );
+}

@@ -1155,6 +1155,7 @@ fn is_safe_restore_basename(name: &str) -> bool {
 
 fn validate_restore_candidate_name(
     provider: &dyn VfsProvider,
+    parent_vpath: &VPath,
     candidate: &str,
 ) -> Result<(), VfsError> {
     if !is_safe_restore_basename(candidate) {
@@ -1162,7 +1163,8 @@ fn validate_restore_candidate_name(
             message: "item name cannot be used as a single destination filename".to_owned(),
         });
     }
-    let probe = VPath::from_segments(vec![candidate.into()]);
+    let mut probe = parent_vpath.clone();
+    probe.push(candidate.into());
     match provider.project_os_path(&probe) {
         Ok(_) | Err(VfsError::Unsupported { .. }) => Ok(()),
         Err(error) => Err(VfsError::InvalidInput {
@@ -1262,12 +1264,23 @@ fn execute_trash_restore(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
                 let Some(parent_dir) = parent_os_dir else {
                     return Executed::ConflictFailed(VfsError::AlreadyExists { path });
                 };
+                let parent_vpath = payload
+                    .destination_dir
+                    .clone()
+                    .or_else(|| ctx.provider.native_path_to_relative(&parent_dir).ok())
+                    .or_else(|| VPath::from_os_path(&parent_dir).ok())
+                    .unwrap_or_else(|| {
+                        let segs = item.target().segments();
+                        VPath::from_segments(segs[..segs.len().saturating_sub(1)].to_vec())
+                    });
                 let base_name = payload
                     .file_name
                     .as_ref()
                     .map(|name| name.display())
                     .unwrap_or_else(|| payload.item.proof.display_name());
-                if let Err(err) = validate_restore_candidate_name(ctx.provider, &base_name) {
+                if let Err(err) =
+                    validate_restore_candidate_name(ctx.provider, &parent_vpath, &base_name)
+                {
                     return Executed::ConflictFailed(err);
                 }
                 let (stem, extension) = split_name_stem_ext(&base_name);
@@ -1276,7 +1289,9 @@ fn execute_trash_restore(item: &PlanItem, ctx: &ItemContext<'_>) -> Executed {
                         return Executed::Interrupted;
                     }
                     let candidate = format!("{stem} ({n}){extension}");
-                    if let Err(err) = validate_restore_candidate_name(ctx.provider, &candidate) {
+                    if let Err(err) =
+                        validate_restore_candidate_name(ctx.provider, &parent_vpath, &candidate)
+                    {
                         return Executed::ConflictFailed(err);
                     }
                     let candidate_target =

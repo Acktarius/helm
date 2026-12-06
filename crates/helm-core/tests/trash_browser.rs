@@ -1236,3 +1236,75 @@ fn trash_commands_are_registered_discoverable_and_default_keymap_unchanged() {
         .expect("F8 binding");
     assert_eq!(f8.command.as_str(), "file.trash");
 }
+
+#[test]
+fn unsupported_refresh_clears_cached_text_and_filter_does_not_panic() {
+    let built = TrashFixture::builder()
+        .foreign_file(
+            "a",
+            "alpha.txt",
+            "/tmp/alpha.txt",
+            1_700_000_100,
+            b"a".to_vec(),
+        )
+        .foreign_file(
+            "b",
+            "beta.txt",
+            "/tmp/beta.txt",
+            1_700_000_200,
+            b"b".to_vec(),
+        )
+        .build();
+    let vfs = FakeVfs::builder().dir("/work").build();
+    let mut ws = fake_vfs_workspace(vfs, "/work", "/work");
+    ws.set_trash(built.trash.clone());
+    let timeout = Duration::from_secs(5);
+
+    ws.open_trash(TrashOpenArgs {
+        pane: Some(PaneSide::Left),
+    })
+    .expect("open trash");
+    let tab = ws.column(PaneSide::Left).active().id();
+    assert!(ws.wait_trash_ready(tab, timeout).expect("wait"));
+    let win1 = query_trash(&mut ws, PaneSide::Left, tab, 0, 64).expect("win1");
+    assert_eq!(win1.total, 2);
+
+    // Flip the workspace's trash backend to unsupported and refresh.
+    ws.set_trash(Arc::new(FakeTrash::unsupported(
+        "unsupported after refresh",
+    )));
+    ws.refresh_trash_tab(PaneSide::Left, tab).expect("refresh");
+    assert!(ws.wait_trash_ready(tab, timeout).expect("wait unsupported"));
+
+    // Filtering via both SetTrashFilter and custom query override must stay empty and never panic.
+    ws.set_trash_filter(PaneSide::Left, tab, "alpha".into())
+        .expect("set_trash_filter");
+    let win2 = query_trash(&mut ws, PaneSide::Left, tab, 0, 64).expect("win2");
+    assert_eq!(win2.total, 0);
+    assert_eq!(win2.filtered_total, 0);
+    assert!(win2.rows.is_empty());
+
+    let registry = build_registry().expect("registry");
+    let keymap = default_keymap().expect("keymap");
+    let win3 = match handle_query(
+        Some(&mut ws),
+        &registry,
+        &keymap,
+        Query::TrashWindow {
+            pane: PaneSide::Left,
+            tab,
+            offset: 0,
+            len: 64,
+            sort: None,
+            filter: Some("beta".into()),
+        },
+    )
+    .expect("custom filter query")
+    {
+        QueryResult::TrashWindow(w) => w,
+        other => panic!("unexpected query result: {other:?}"),
+    };
+    assert_eq!(win3.total, 0);
+    assert_eq!(win3.filtered_total, 0);
+    assert!(win3.rows.is_empty());
+}

@@ -126,6 +126,7 @@ mod tc_daily_ergonomics;
 mod terminal;
 mod transfer_options_cli;
 mod transfer_options_product;
+mod trash_bin;
 mod trusted_connection_context;
 mod typed_network_routes;
 mod undo;

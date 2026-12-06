@@ -60,8 +60,8 @@
 
 - [x] 4.1 Add the `helm-api` route union, trash window query, commands, typed errors and parked-decision shape. Bump the schema snapshot and write the compatibility narrative. Verify: `cargo test -p helm-api`, then review the snapshot.
 - [x] 4.2 Add `TrashFixture` to `helm-testkit`: builder, TOML, hostile names, and a deterministic stress generator of at least 150,000 items. Verify: `cargo test -p helm-testkit`.
-- [ ] 4.3 Add `helm-cli trash-bin list|restore|purge|empty` with `--json`, `--queue` and `--wait`; `--to` and `--on-conflict` on restore; `--confirm` on purge and empty; `--dry-run` on empty. Also wire workspace `exec trash.*`, and leave `helm-cli trash <PATH>` unchanged. Verify: `cargo test -p helm-cli --lib` plus a new non-soak integration target `trash_bin` that runs against FakeTrash.
-- [ ] 4.4 Product loop (P2), driven through `helm-cli` only:
+- [x] 4.3 Add `helm-cli trash-bin list|restore|purge|empty` with `--json`, `--queue` and `--wait`; `--to` and `--on-conflict` on restore; `--confirm` on purge and empty; `--dry-run` on empty. Also wire workspace `exec trash.*`, and leave `helm-cli trash <PATH>` unchanged. Verify: `cargo test -p helm-cli --lib` plus a new non-soak integration target `trash_bin` that runs against FakeTrash.
+- [x] 4.4 Product loop (P2), driven through `helm-cli` only:
   1. Trash a fixture file with `helm-cli trash`.
   2. Find it with `trash-bin list --json` by its original path, and assert the deletion time.
   3. Restore it, and assert the bytes are identical at the original path.
@@ -70,7 +70,7 @@
   6. Run `empty` without `--confirm`, and assert the typed refusal.
 
   Run the loop against FakeTrash in CI. Run it natively on Linux (isolated `XDG_DATA_HOME`) and on Windows (real Recycle Bin, uniquely named file), and record those outcomes as evidence. Verify: record the e2e outcome per platform in this change (macOS: `notApplicable`, because the inventory is unsupported by design).
-- [ ] 4.5 Add `helm-cli bench trash-inventory`, which opens, sorts and pages a 150,000-item FakeTrash. Verify: run the bench and record the numbers in `docs/benchmarks.md`. The bench is not gated in `cargo test`; regression tests count retained rows and window sizes instead.
+- [x] 4.5 Add `helm-cli bench trash-inventory`, which opens, sorts and pages a 150,000-item FakeTrash. Verify: run the bench and record the numbers in `docs/benchmarks.md`. The bench is not gated in `cargo test`; regression tests count retained rows and window sizes instead.
 
 ## 5. Desktop
 
