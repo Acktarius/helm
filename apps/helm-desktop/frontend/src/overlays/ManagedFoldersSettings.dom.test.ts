@@ -84,7 +84,8 @@ it("keeps the validated draft read-only until Save and retains it on a write fai
   expect(dispatch.mock.calls.every(([command]) => command.EditManagedSettings.dry_run)).toBe(true);
   const dryRun = dispatch.mock.lastCall![0].EditManagedSettings.edit;
   expect(dryRun).toEqual({ action: "add-location", draft: {
-    id: "scratch", path: "/scratch", mode: "observe", kind: "tmp", retainDays: 12,
+    id: "scratch", path: "/scratch", mode: "allocate", kinds: ["all"], layout: "by-kind",
+    autoConfigureTools: true, retainDays: 12,
   } });
 
   dispatch.mockRejectedValueOnce(new CoreError({ kind: "ManagedSetting", reason: "The settings file is busy.", action: "Try again." }));

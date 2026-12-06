@@ -1837,6 +1837,23 @@ fn handle_query_core(
             .ok_or(CoreError::NoWorkspace)?
             .preview_managed_retention(edit, offset, limit, refresh)
             .map(QueryResult::ManagedReportWindow),
+        Query::ManagedScan { request } => workspace
+            .ok_or(CoreError::NoWorkspace)?
+            .managed_scan(&request)
+            .map(QueryResult::ManagedScan),
+        Query::ManagedIntake { items, dry_run } => workspace
+            .ok_or(CoreError::NoWorkspace)?
+            .managed_intake(items, dry_run)
+            .map(QueryResult::ManagedIntake),
+        Query::ManagedShellHook {
+            shell,
+            action,
+            profile,
+            dry_run,
+        } => workspace
+            .ok_or(CoreError::NoWorkspace)?
+            .managed_shell_hook(shell, action, profile.as_deref(), dry_run)
+            .map(QueryResult::ManagedShellHook),
         Query::GitChanges { offset, limit } => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
             Ok(QueryResult::GitChanges(
@@ -3091,6 +3108,7 @@ fn to_api_location_kind(kind: crate::LocationKind) -> ApiLocationKind {
         crate::LocationKind::Local => ApiLocationKind::Local,
         crate::LocationKind::Network => ApiLocationKind::Network,
         crate::LocationKind::Remote => ApiLocationKind::Remote,
+        crate::LocationKind::Managed => ApiLocationKind::Managed,
     }
 }
 
@@ -5670,6 +5688,7 @@ mod dispatch_tests {
                 crate::LocationKind::Local => helm_api::LocationKind::Local,
                 crate::LocationKind::Network => helm_api::LocationKind::Network,
                 crate::LocationKind::Remote => helm_api::LocationKind::Remote,
+                crate::LocationKind::Managed => helm_api::LocationKind::Managed,
             };
             assert_eq!(info.kind, expected_kind);
             let cached_access = fixture_entries

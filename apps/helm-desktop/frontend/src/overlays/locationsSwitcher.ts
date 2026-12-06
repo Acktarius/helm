@@ -27,7 +27,7 @@ import { catalogueRowState } from "../panel/cataloguePanel";
 import { locationProviderKind, type LocationStripItem } from "../panel/paneLocations";
 import type { ProviderKind } from "../generated/api";
 
-export type SwitcherGroupTitle = "This device" | "Saved" | "Other connected";
+export type SwitcherGroupTitle = "This device" | "Managed" | "Saved" | "Other connected";
 
 /** What Enter on a row does. Every arm names an exact core target. */
 export type SwitcherAction =
@@ -175,12 +175,14 @@ export function composeSwitcherGroups(input: {
   const savedNicknames = new Set(input.catalogue.flatMap((row) => row.saved_nicknames));
 
   const device: SwitcherRow[] = [];
+  const managed: SwitcherRow[] = [];
   const connections: SwitcherRow[] = [];
   const otherLocal: SwitcherRow[] = [];
   for (const item of input.locations) {
     if (item.action === "open") {
       if (claimed.has(item.locationIdForOpen)) continue;
-      if (THIS_DEVICE_KINDS.includes(item.kind)) device.push(deviceRow(item));
+      if (item.kind === "Managed") managed.push(deviceRow(item));
+      else if (THIS_DEVICE_KINDS.includes(item.kind)) device.push(deviceRow(item));
       else otherLocal.push(deviceRow(item));
       continue;
     }
@@ -197,6 +199,7 @@ export function composeSwitcherGroups(input: {
 
   const composed: SwitcherGroup[] = [
     { title: "This device", rows: device },
+    { title: "Managed", rows: managed },
     { title: "Saved", rows: [...saved, ...connections] },
     { title: "Other connected", rows: [...other.filter((row) => row.action.kind !== "none"), ...otherLocal] },
   ];

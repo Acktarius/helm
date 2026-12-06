@@ -63,7 +63,7 @@ fn local_identity(path: &VPath, locations: &[Location]) -> ProviderIdentity {
 
     let kind = match location.kind {
         LocationKind::System => ApiProviderKind::System,
-        LocationKind::Local => ApiProviderKind::Local,
+        LocationKind::Local | LocationKind::Managed => ApiProviderKind::Local,
         LocationKind::Network => ApiProviderKind::Network,
         LocationKind::Remote => return fallback(ApiProviderKind::Local, "Local"),
     };

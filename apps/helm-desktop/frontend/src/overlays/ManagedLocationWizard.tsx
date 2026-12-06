@@ -8,6 +8,7 @@ import { editManagedSettings, locationName, managedSettingsError } from "./manag
 
 const PREVIEW_ROWS = 15;
 type Step = "folder" | "type" | "keep" | "preview";
+type KindScope = "all" | "selected" | "one";
 const STEPS: readonly { id: Step; label: string }[] = [
   { id: "folder", label: "Folder" },
   { id: "type", label: "Type" },
@@ -15,18 +16,28 @@ const STEPS: readonly { id: Step; label: string }[] = [
   { id: "preview", label: "Preview" },
 ];
 
+export interface ManagedWizardSaveOptions {
+  pinToFavorites: boolean;
+}
+
 export function ManagedLocationWizard(props: {
   settings: ManagedSettingsSnapshot;
   busy: boolean;
   onCancel: () => void;
-  onSave: (edit: ManagedConfigEdit) => Promise<void>;
+  onSave: (edit: ManagedConfigEdit, options?: ManagedWizardSaveOptions) => Promise<void>;
 }) {
   const firstType = props.settings.kinds?.find(kind => kind.id === "tmp") ?? props.settings.kinds?.[0];
   const [step, setStep] = createSignal<Step>("folder");
   const [path, setPath] = createSignal("");
   const [name, setName] = createSignal<string>();
+  const [scope, setScope] = createSignal<KindScope>("all");
+  const [selectedKinds, setSelectedKinds] = createSignal<string[]>(
+    (props.settings.kinds ?? []).slice(0, 2).map(k => k.id),
+  );
   const [type, setType] = createSignal(firstType?.id ?? "");
-  const [days, setDays] = createSignal(String(firstType?.retainDays ?? ""));
+  const [autoTools, setAutoTools] = createSignal(true);
+  const [pinFavorite, setPinFavorite] = createSignal(false);
+  const [days, setDays] = createSignal("");
   const [validated, setValidated] = createSignal<string>();
   const [validationError, setValidationError] = createSignal("");
   const [previewError, setPreviewError] = createSignal("");
@@ -34,6 +45,7 @@ export function ManagedLocationWizard(props: {
   const [offset, setOffset] = createSignal(0);
   let folderField: HTMLInputElement | undefined;
   let kindField: HTMLSelectElement | undefined;
+  let scopeAllField: HTMLInputElement | undefined;
   let keepField: HTMLInputElement | undefined;
   let nextButton: HTMLButtonElement | undefined;
   let previewHeading: HTMLHeadingElement | undefined;
@@ -43,13 +55,33 @@ export function ManagedLocationWizard(props: {
   const keepDescription = () => props.settings.descriptions.find(setting => setting.id === "root.<id>.retain_days");
   const pathDescription = () => props.settings.descriptions.find(setting => setting.id === "paths.<id>");
   const id = () => name() ?? locationName(path());
-  const draft = createMemo<ManagedLocationDraft>(() => ({
-    id: id(), path: path().trim(), mode: "observe", ...(type() ? { kind: type() } : {}),
-    ...(chosen()?.retainDays != null && days() !== "" ? { retainDays: Number(days()) } : {}),
-  }));
+  const isUnified = () => scope() === "all" || scope() === "selected";
+  const kindHasExpiry = () => isUnified() || chosen()?.retainDays != null;
+  const draft = createMemo<ManagedLocationDraft>(() => {
+    const trimmed = path().trim();
+    const base: ManagedLocationDraft = {
+      id: id(),
+      path: trimmed,
+      mode: isUnified() ? "allocate" : "observe",
+    };
+    if (scope() === "all") {
+      base.kinds = ["all"];
+      base.layout = "by-kind";
+      if (autoTools()) base.autoConfigureTools = true;
+    } else if (scope() === "selected") {
+      base.kinds = selectedKinds();
+      base.layout = "by-kind";
+      if (autoTools()) base.autoConfigureTools = true;
+    } else if (type()) {
+      base.kind = type();
+    }
+    if (kindHasExpiry() && days() !== "") {
+      base.retainDays = Number(days());
+    }
+    return base;
+  });
   const key = () => JSON.stringify(draft());
-  const kindHasExpiry = () => chosen()?.retainDays != null;
-  const ready = () => key() === validated();
+  const ready = () => key() === validated() && (scope() !== "selected" || selectedKinds().length > 0);
   const stepIndex = () => STEPS.findIndex(item => item.id === step());
 
   createEffect(() => {
@@ -105,6 +137,12 @@ export function ManagedLocationWizard(props: {
     setDays(String(nextKind?.retainDays ?? ""));
   }
 
+  function toggleSelectedKind(kindId: string) {
+    setSelectedKinds(prev =>
+      prev.includes(kindId) ? prev.filter(item => item !== kindId) : [...prev, kindId],
+    );
+  }
+
   function navigate(target: Step) {
     if (target === "preview") {
       refreshPreview = true;
@@ -113,7 +151,7 @@ export function ManagedLocationWizard(props: {
     setStep(target);
     queueMicrotask(() => {
       if (target === "folder") folderField?.focus();
-      if (target === "type") kindField?.focus();
+      if (target === "type") (scope() === "one" ? kindField : scopeAllField)?.focus();
       if (target === "keep") (keepField ?? nextButton)?.focus();
       if (target === "preview") previewHeading?.focus();
     });
@@ -141,7 +179,12 @@ export function ManagedLocationWizard(props: {
       onSubmit={event => {
         event.preventDefault();
         if (step() === "preview") {
-          if (preview() && ready() && !props.busy) void props.onSave({ action: "add-location", draft: draft() });
+          if (preview() && ready() && !props.busy) {
+            void props.onSave(
+              { action: "add-location", draft: draft() },
+              { pinToFavorites: pinFavorite() },
+            );
+          }
         } else next();
       }}
     >
@@ -210,43 +253,95 @@ export function ManagedLocationWizard(props: {
           </Match>
 
           <Match when={step() === "type"}>
-            <div class="managed-wizard__field">
-              <label for="managed-location-type" class="managed-control__label">What does this location hold?</label>
-              <select
-                ref={kindField}
-                id="managed-location-type"
-                data-testid="managed-location-type"
-                class="shell-overlay__filter managed-select"
-                value={type()}
-                onChange={event => selectKind(event.currentTarget.value)}
-              >
-                <For each={props.settings.kinds}>{kind =>
-                  <option value={kind.id} selected={type() === kind.id}>{kind.label}</option>
-                }</For>
-              </select>
-              <Show when={chosen()?.example}>
-                {example => <p class="managed-control__help">{example()}</p>}
-              </Show>
-            </div>
-            <Show when={(props.settings.kinds?.length ?? 0) > 0}>
-              <div class="managed-kind-grid" aria-hidden="true">
+            <fieldset class="managed-wizard__field">
+              <legend class="managed-control__label">What should this managed location hold?</legend>
+              <label class="managed-control__help">
+                <input
+                  ref={scopeAllField}
+                  type="radio"
+                  name="managed-scope"
+                  data-testid="managed-scope-all"
+                  checked={scope() === "all"}
+                  onChange={() => { setScope("all"); setDays(""); }}
+                />
+                {" "}All types (unified root) — organizes temporary, scratch, caches, evidence, and worktrees into subfolders
+              </label>
+              <label class="managed-control__help">
+                <input
+                  type="radio"
+                  name="managed-scope"
+                  data-testid="managed-scope-selected"
+                  checked={scope() === "selected"}
+                  onChange={() => { setScope("selected"); setDays(""); }}
+                />
+                {" "}Selected types — choose a subset of folder types for this location
+              </label>
+              <label class="managed-control__help">
+                <input
+                  type="radio"
+                  name="managed-scope"
+                  data-testid="managed-scope-one"
+                  checked={scope() === "one"}
+                  onChange={() => {
+                    setScope("one");
+                    setDays(String(chosen()?.retainDays ?? ""));
+                  }}
+                />
+                {" "}One type (watch existing flat folder)
+              </label>
+            </fieldset>
+
+            <Show when={scope() === "selected"}>
+              <div class="managed-wizard__field" role="group" aria-label="Choose folder types">
                 <For each={props.settings.kinds}>{kind => (
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    class="managed-kind-card"
-                    classList={{ "managed-kind-card--selected": type() === kind.id }}
-                    onClick={() => selectKind(kind.id)}
-                  >
-                    <span class="managed-kind-card__head">
-                      <strong>{kind.label}</strong>
-                      <span class="managed-pill">
-                        {kind.retainDays != null ? `${kind.retainDays}d` : "No expiry"}
-                      </span>
-                    </span>
-                    <span class="managed-kind-card__example">{kind.example}</span>
-                  </button>
+                  <label class="managed-control__help">
+                    <input
+                      type="checkbox"
+                      data-testid={`managed-kind-check-${kind.id}`}
+                      checked={selectedKinds().includes(kind.id)}
+                      onChange={() => toggleSelectedKind(kind.id)}
+                    />
+                    {" "}<strong>{kind.label}</strong> — {kind.example}
+                  </label>
                 )}</For>
+              </div>
+            </Show>
+
+            <Show when={scope() === "one"}>
+              <div class="managed-wizard__field">
+                <label for="managed-location-type" class="managed-control__label">Folder type</label>
+                <select
+                  ref={kindField}
+                  id="managed-location-type"
+                  data-testid="managed-location-type"
+                  class="shell-overlay__filter managed-select"
+                  value={type()}
+                  onChange={event => selectKind(event.currentTarget.value)}
+                >
+                  <For each={props.settings.kinds}>{kind =>
+                    <option value={kind.id} selected={type() === kind.id}>{kind.label}</option>
+                  }</For>
+                </select>
+                <Show when={chosen()?.example}>
+                  {example => <p class="managed-control__help">{example()}</p>}
+                </Show>
+              </div>
+            </Show>
+
+            <Show when={isUnified()}>
+              <div class="managed-wizard__field">
+                <label class="managed-control__label">
+                  <input
+                    type="checkbox"
+                    data-testid="managed-location-auto-tools"
+                    checked={autoTools()}
+                    onChange={event => setAutoTools(event.currentTarget.checked)}
+                  />
+                  {" "}Auto-configure tools (Cargo, npm/pnpm, Go, Gradle, pip/uv, Playwright, Helm terminals)
+                </label>
+                <p class="managed-control__help">
+                  Wires unset session paths to this root, enables bundled tool profiles, and passes them into Helm terminals and Command Dock.
+                </p>
               </div>
             </Show>
           </Match>
@@ -280,7 +375,9 @@ export function ManagedLocationWizard(props: {
                   <span class="managed-field-unit">days</span>
                 </div>
                 <p id="managed-location-keep-help" class="managed-control__help">
-                  {keepDescription()?.description} Suggested keep time is {chosen()?.retainDays} days.
+                  {isUnified()
+                    ? "Optional override in whole days for timed folders in this root. Leave blank to use each type’s own keep time (caches stay until you clean them)."
+                    : `${keepDescription()?.description ?? ""} Suggested keep time is ${chosen()?.retainDays ?? ""} days.`}
                 </p>
               </div>
             </Show>
@@ -293,16 +390,34 @@ export function ManagedLocationWizard(props: {
             <div class="managed-draft-summary">
               <span class="managed-pill">{id()}</span>
               <span class="managed-draft-summary__path" title={displayPath(path().trim())}>{displayPath(path().trim())}</span>
-              <Show when={chosen()}>
+              <Show when={scope() === "all"}>
+                <span class="managed-pill">All types (unified root)</span>
+              </Show>
+              <Show when={scope() === "selected"}>
+                <span class="managed-pill">{selectedKinds().join(", ")}</span>
+              </Show>
+              <Show when={scope() === "one" && chosen()}>
                 {k => <span class="managed-pill">{k().label}</span>}
+              </Show>
+              <Show when={isUnified() && autoTools()}>
+                <span class="managed-pill">Auto-configure tools</span>
               </Show>
               <Show when={kindHasExpiry() && days()}>
                 <span class="managed-pill">{days()} days</span>
               </Show>
             </div>
+            <label class="managed-control__help">
+              <input
+                type="checkbox"
+                data-testid="managed-location-pin-favorite"
+                checked={pinFavorite()}
+                onChange={event => setPinFavorite(event.currentTarget.checked)}
+              />
+              {" "}Pin this managed location to Favorites for quick access
+            </label>
             <p class="managed-note">
               <Glyph name="info" class="managed-note__icon" />
-              <span>Saving watches this location. No folders are moved or deleted.</span>
+              <span>Saving sets up this location without moving or deleting any existing folders. You can run Scan &amp; Move afterward.</span>
             </p>
             <Show when={previewError()}>
               <p class="managed-control__error" role="alert">

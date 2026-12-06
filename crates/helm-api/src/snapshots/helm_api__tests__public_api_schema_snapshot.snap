@@ -19748,8 +19748,37 @@ expression: rendered
           "enum": [
             "Remote"
           ]
+        },
+        {
+          "description": "Active Managed Folders root or its Quarantine folder.",
+          "type": "string",
+          "enum": [
+            "Managed"
+          ]
         }
       ]
+    },
+    "ManagedAdvisoryTool": {
+      "type": "object",
+      "required": [
+        "description",
+        "folders",
+        "id"
+      ],
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "folders": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "id": {
+          "type": "string"
+        }
+      }
     },
     "ManagedAppliedFolder": {
       "type": "object",
@@ -20175,6 +20204,141 @@ expression: rendered
         },
         "state": {
           "$ref": "#/definitions/ManagedLeaseState"
+        }
+      }
+    },
+    "ManagedIntakeAction": {
+      "type": "string",
+      "enum": [
+        "move",
+        "move_and_link",
+        "watch_in_place",
+        "skip"
+      ]
+    },
+    "ManagedIntakeChoice": {
+      "type": "object",
+      "required": [
+        "action",
+        "kind",
+        "path"
+      ],
+      "properties": {
+        "action": {
+          "$ref": "#/definitions/ManagedIntakeAction"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "targetRoot": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tool": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "ManagedIntakeItemOutcome": {
+      "type": "object",
+      "required": [
+        "action",
+        "bytes",
+        "path",
+        "status"
+      ],
+      "properties": {
+        "action": {
+          "$ref": "#/definitions/ManagedIntakeAction"
+        },
+        "bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "destination": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "link": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "observedRootId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "type": "string"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/definitions/ManagedIntakeItemStatus"
+        }
+      }
+    },
+    "ManagedIntakeItemStatus": {
+      "type": "string",
+      "enum": [
+        "moved",
+        "moved_and_linked",
+        "watched_in_place",
+        "skipped",
+        "failed"
+      ]
+    },
+    "ManagedIntakeReport": {
+      "type": "object",
+      "required": [
+        "dryRun",
+        "items",
+        "movedBytes",
+        "planId"
+      ],
+      "properties": {
+        "dryRun": {
+          "type": "boolean"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ManagedIntakeItemOutcome"
+          }
+        },
+        "job": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "movedBytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "planId": {
+          "type": "string"
         }
       }
     },
@@ -20950,6 +21114,164 @@ expression: rendered
         "allocate"
       ]
     },
+    "ManagedScanCandidate": {
+      "type": "object",
+      "required": [
+        "kind",
+        "path",
+        "reason",
+        "recommendedAction",
+        "sameVolume"
+      ],
+      "properties": {
+        "bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "crossVolumeWarning": {
+          "default": false,
+          "type": "boolean"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "recommendedAction": {
+          "$ref": "#/definitions/ManagedIntakeAction"
+        },
+        "sameVolume": {
+          "type": "boolean"
+        },
+        "targetRoot": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tool": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "ManagedScanReport": {
+      "type": "object",
+      "required": [
+        "candidates",
+        "incomplete",
+        "roots",
+        "skippedManagedRoots",
+        "skippedProtected",
+        "totalBytes",
+        "version",
+        "visitedEntries"
+      ],
+      "properties": {
+        "candidates": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ManagedScanCandidate"
+          }
+        },
+        "incomplete": {
+          "type": "boolean"
+        },
+        "incompleteReason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "roots": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "skippedManagedRoots": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "skippedProtected": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "totalBytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "version": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "visitedEntries": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "ManagedScanRequest": {
+      "type": "object",
+      "required": [
+        "roots"
+      ],
+      "properties": {
+        "includeScratch": {
+          "default": false,
+          "type": "boolean"
+        },
+        "maxDepth": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "maxEntries": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "roots": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "targetRoot": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
     "ManagedSettingDescription": {
       "type": "object",
       "required": [
@@ -21127,6 +21449,65 @@ expression: rendered
           }
         }
       }
+    },
+    "ManagedShellHookAction": {
+      "type": "string",
+      "enum": [
+        "print",
+        "install",
+        "remove"
+      ]
+    },
+    "ManagedShellHookReport": {
+      "type": "object",
+      "required": [
+        "action",
+        "advisoryOnlyTools",
+        "changed",
+        "dryRun",
+        "installed",
+        "profilePath",
+        "shell",
+        "snippet"
+      ],
+      "properties": {
+        "action": {
+          "$ref": "#/definitions/ManagedShellHookAction"
+        },
+        "advisoryOnlyTools": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ManagedAdvisoryTool"
+          }
+        },
+        "changed": {
+          "type": "boolean"
+        },
+        "dryRun": {
+          "type": "boolean"
+        },
+        "installed": {
+          "type": "boolean"
+        },
+        "profilePath": {
+          "type": "string"
+        },
+        "shell": {
+          "$ref": "#/definitions/ManagedShellHookShell"
+        },
+        "snippet": {
+          "type": "string"
+        }
+      }
+    },
+    "ManagedShellHookShell": {
+      "type": "string",
+      "enum": [
+        "pwsh",
+        "bash",
+        "zsh",
+        "fish"
+      ]
     },
     "ManagedSize": {
       "oneOf": [
@@ -23859,6 +24240,90 @@ expression: rendered
           "additionalProperties": false
         },
         {
+          "description": "Run a bounded discovery scan over user-selected local folders.",
+          "type": "object",
+          "required": [
+            "ManagedScan"
+          ],
+          "properties": {
+            "ManagedScan": {
+              "type": "object",
+              "required": [
+                "request"
+              ],
+              "properties": {
+                "request": {
+                  "$ref": "#/definitions/ManagedScanRequest"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Execute explicitly confirmed Scan & Move choices through Operations with Undo.",
+          "type": "object",
+          "required": [
+            "ManagedIntake"
+          ],
+          "properties": {
+            "ManagedIntake": {
+              "type": "object",
+              "required": [
+                "items"
+              ],
+              "properties": {
+                "dry_run": {
+                  "default": false,
+                  "type": "boolean"
+                },
+                "items": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/definitions/ManagedIntakeChoice"
+                  }
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Preview, install, or remove the reversible external shell-profile hook.",
+          "type": "object",
+          "required": [
+            "ManagedShellHook"
+          ],
+          "properties": {
+            "ManagedShellHook": {
+              "type": "object",
+              "required": [
+                "action",
+                "shell"
+              ],
+              "properties": {
+                "action": {
+                  "$ref": "#/definitions/ManagedShellHookAction"
+                },
+                "dry_run": {
+                  "default": false,
+                  "type": "boolean"
+                },
+                "profile": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "shell": {
+                  "$ref": "#/definitions/ManagedShellHookShell"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "type": "object",
           "required": [
             "FolderTree"
@@ -26261,6 +26726,42 @@ expression: rendered
           "properties": {
             "ManagedSettingsChange": {
               "$ref": "#/definitions/ManagedConfigChange"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "ManagedScan"
+          ],
+          "properties": {
+            "ManagedScan": {
+              "$ref": "#/definitions/ManagedScanReport"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "ManagedIntake"
+          ],
+          "properties": {
+            "ManagedIntake": {
+              "$ref": "#/definitions/ManagedIntakeReport"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "ManagedShellHook"
+          ],
+          "properties": {
+            "ManagedShellHook": {
+              "$ref": "#/definitions/ManagedShellHookReport"
             }
           },
           "additionalProperties": false

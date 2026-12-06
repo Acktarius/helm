@@ -21,7 +21,13 @@ impl App {
                         settings.open_managed_tools();
                     }
                 } else {
-                    self.managed_folders = Some(managed_folders::ManagedFolders::new());
+                    let scan_root = self
+                        .shell
+                        .with_workspace(|ws, _, _| ws.active_pane_local_os_path())
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_default();
+                    self.managed_folders =
+                        Some(managed_folders::ManagedFolders::with_scan_root(scan_root));
                     self.mode = UiMode::ManagedFolders;
                 }
                 Ok(())
@@ -68,6 +74,27 @@ impl App {
                 return outcome;
             }
             managed_folders::Action::Execute(id, args) => (id, self.dispatch_execute(id, args)),
+            managed_folders::Action::Intake(items) => {
+                match self.query_managed(Query::ManagedIntake {
+                    items,
+                    dry_run: false,
+                }) {
+                    Ok(QueryResult::ManagedIntake(report)) => {
+                        if let Some(view) = &mut self.managed_folders {
+                            view.intake_completed(report);
+                        }
+                        return self.record_outcome(FeedOutcome::Executed {
+                            id: "managed.intake".into(),
+                        });
+                    }
+                    Ok(_) => {
+                        return self.managed_error(api_internal(
+                            "Helm did not return the Scan & Move report.".into(),
+                        ));
+                    }
+                    Err(error) => return self.managed_error(error),
+                }
+            }
         };
         let (id, result) = result;
         match result {

@@ -1857,6 +1857,25 @@ pub enum Query {
         #[serde(default)]
         refresh: bool,
     },
+    /// Run a bounded discovery scan over user-selected local folders.
+    ManagedScan {
+        request: ManagedScanRequest,
+    },
+    /// Execute explicitly confirmed Scan & Move choices through Operations with Undo.
+    ManagedIntake {
+        items: Vec<ManagedIntakeChoice>,
+        #[serde(default)]
+        dry_run: bool,
+    },
+    /// Preview, install, or remove the reversible external shell-profile hook.
+    ManagedShellHook {
+        shell: ManagedShellHookShell,
+        action: ManagedShellHookAction,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile: Option<String>,
+        #[serde(default)]
+        dry_run: bool,
+    },
     FolderTree {
         view: FolderTreeView,
         offset: usize,
@@ -2738,6 +2757,9 @@ pub enum QueryResult {
     ManagedQuarantineWindow(ManagedQuarantineWindow),
     ManagedSettings(ManagedSettingsSnapshot),
     ManagedSettingsChange(ManagedConfigChange),
+    ManagedScan(ManagedScanReport),
+    ManagedIntake(ManagedIntakeReport),
+    ManagedShellHook(ManagedShellHookReport),
     FolderTree(FolderTreeResult),
     GitSettings {
         installed: bool,
@@ -6199,6 +6221,8 @@ pub enum LocationKind {
     Network,
     /// In-app remote connection (SFTP, …) mounted on the workspace MountTable.
     Remote,
+    /// Active Managed Folders root or its Quarantine folder.
+    Managed,
 }
 
 /// Non-secret authoritative identity of an OS-mounted SMB share.

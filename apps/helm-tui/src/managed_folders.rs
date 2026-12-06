@@ -2,9 +2,10 @@
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use helm_api::{
-    ManagedFolderGroup as Group, ManagedFolderReport, ManagedMutation, ManagedPin,
-    ManagedPlanWindow, ManagedQuarantineWindow, ManagedReportWindow, ManagedSize, ManagedVerdict,
-    Query, QueryResult,
+    ManagedFolderGroup as Group, ManagedFolderReport, ManagedIntakeAction, ManagedIntakeChoice,
+    ManagedIntakeReport, ManagedMutation, ManagedPin, ManagedPlanWindow, ManagedQuarantineWindow,
+    ManagedReportWindow, ManagedScanReport, ManagedScanRequest, ManagedSize, ManagedVerdict, Query,
+    QueryResult,
 };
 use ratatui::{layout::Rect, style::Style, widgets::Paragraph, Frame};
 use serde_json::{json, Value};
@@ -26,12 +27,14 @@ enum Page {
     Report,
     Plan,
     Quarantine,
+    Scan,
 }
 
 enum Window {
     Report(ManagedReportWindow),
     Plan(ManagedPlanWindow),
     Quarantine(ManagedQuarantineWindow),
+    Scan(ManagedScanReport),
 }
 
 pub(super) enum Action {
@@ -39,6 +42,7 @@ pub(super) enum Action {
     Close,
     Operations,
     Execute(&'static str, Value),
+    Intake(Vec<ManagedIntakeChoice>),
 }
 
 pub(super) struct ManagedFolders {
@@ -56,10 +60,12 @@ pub(super) struct ManagedFolders {
     error: Option<String>,
     notice: Option<String>,
     outcome_details: Vec<String>,
+    scan_root: String,
+    scan_actions: Vec<ManagedIntakeAction>,
 }
 
 impl ManagedFolders {
-    pub(super) fn new() -> Self {
+    pub(super) fn with_scan_root(scan_root: String) -> Self {
         Self {
             page: Page::Report,
             window: None,
@@ -75,6 +81,8 @@ impl ManagedFolders {
             error: None,
             notice: None,
             outcome_details: Vec::new(),
+            scan_root,
+            scan_actions: Vec::new(),
         }
     }
 
@@ -98,6 +106,19 @@ impl ManagedFolders {
                 limit,
                 refresh,
             },
+            Page::Scan => Query::ManagedScan {
+                request: ManagedScanRequest {
+                    roots: if self.scan_root.trim().is_empty() {
+                        Vec::new()
+                    } else {
+                        vec![self.scan_root.clone()]
+                    },
+                    include_scratch: false,
+                    max_depth: None,
+                    max_entries: None,
+                    target_root: None,
+                },
+            },
         })
     }
 
@@ -108,6 +129,14 @@ impl ManagedFolders {
             }
             QueryResult::ManagedQuarantineWindow(window) if !window.pending => {
                 Some(Window::Quarantine(window))
+            }
+            QueryResult::ManagedScan(report) => {
+                self.scan_actions = report
+                    .candidates
+                    .iter()
+                    .map(|c| c.recommended_action)
+                    .collect();
+                Some(Window::Scan(report))
             }
             QueryResult::ManagedPlanWindow(window @ ManagedPlanWindow::Ready { .. }) => {
                 if let ManagedPlanWindow::Ready { plan_id, .. } = &window {
@@ -234,6 +263,30 @@ impl ManagedFolders {
         }
     }
 
+    pub(super) fn intake_completed(&mut self, report: ManagedIntakeReport) {
+        self.select_page(Page::Report);
+        let moved = report
+            .items
+            .iter()
+            .filter(|item| {
+                matches!(
+                    item.status,
+                    helm_api::ManagedIntakeItemStatus::Moved
+                        | helm_api::ManagedIntakeItemStatus::MovedAndLinked
+                )
+            })
+            .count();
+        let watched = report
+            .items
+            .iter()
+            .filter(|item| item.status == helm_api::ManagedIntakeItemStatus::WatchedInPlace)
+            .count();
+        self.notice = Some(format!(
+            "Scan & Move: moved {moved} ({}) · watched {watched}",
+            super::format_bytes(report.moved_bytes),
+        ));
+    }
+
     pub(super) fn handle_key(&mut self, event: KeyEvent) -> Action {
         use KeyCode::*;
         if event.modifiers == KeyModifiers::CONTROL {
@@ -276,8 +329,39 @@ impl ManagedFolders {
             }
             Char('f') if self.page != Page::Plan => self.load(self.offset, self.selected, true),
             Char('r') if self.page == Page::Report => self.select_page(Page::Quarantine),
+            Char('s') if self.page == Page::Report => self.select_page(Page::Scan),
             Char('p') if self.page == Page::Report => {
                 return Action::Execute("managed.plan", json!({}))
+            }
+            Char(' ') | Enter if self.page == Page::Scan => {
+                if let Some(action) = self.scan_actions.get_mut(self.selected) {
+                    *action = match *action {
+                        ManagedIntakeAction::Move => ManagedIntakeAction::MoveAndLink,
+                        ManagedIntakeAction::MoveAndLink => ManagedIntakeAction::WatchInPlace,
+                        ManagedIntakeAction::WatchInPlace => ManagedIntakeAction::Skip,
+                        ManagedIntakeAction::Skip => ManagedIntakeAction::Move,
+                    };
+                }
+            }
+            Char('y') if self.page == Page::Scan && self.error.is_none() => {
+                if let Some(Window::Scan(report)) = &self.window {
+                    let choices: Vec<_> = report
+                        .candidates
+                        .iter()
+                        .zip(&self.scan_actions)
+                        .filter(|(_, action)| **action != ManagedIntakeAction::Skip)
+                        .map(|(cand, action)| ManagedIntakeChoice {
+                            path: cand.path.clone(),
+                            kind: cand.kind.clone(),
+                            tool: cand.tool.clone(),
+                            target_root: cand.target_root.clone(),
+                            action: *action,
+                        })
+                        .collect();
+                    if !choices.is_empty() {
+                        return Action::Intake(choices);
+                    }
+                }
             }
             Char('y') if self.page == Page::Plan && self.error.is_none() => {
                 if let Some(Window::Plan(ManagedPlanWindow::Ready {
@@ -361,6 +445,7 @@ impl ManagedFolders {
             Some(Window::Report(page)) => page.rows.len(),
             Some(Window::Plan(ManagedPlanWindow::Ready { rows, .. })) => rows.len(),
             Some(Window::Quarantine(page)) => page.rows.len(),
+            Some(Window::Scan(report)) => report.candidates.len(),
             _ => 0,
         }
     }
@@ -370,6 +455,7 @@ impl ManagedFolders {
             Some(Window::Report(page)) => page.total,
             Some(Window::Plan(ManagedPlanWindow::Ready { total, .. })) => *total,
             Some(Window::Quarantine(page)) => page.total,
+            Some(Window::Scan(report)) => report.candidates.len(),
             _ => 0,
         }
     }
@@ -379,6 +465,11 @@ impl ManagedFolders {
             Some(Window::Plan(ManagedPlanWindow::Ready { quarantine_count, keep_count, report_only_count, bytes, .. })) => format!(
                 "{quarantine_count} to set aside ({}) · {keep_count} to keep · {report_only_count} report only",
                 super::format_bytes(*bytes),
+            ),
+            Some(Window::Scan(report)) => format!(
+                "{} candidates ({}) · Space/Enter cycles action · y confirms",
+                report.candidates.len(),
+                super::format_bytes(report.total_bytes),
             ),
             _ if self.page == Page::Report => GROUPS.iter().enumerate().map(|(index, (group, label))| {
                 let count = match &self.window {
@@ -411,6 +502,28 @@ impl ManagedFolders {
                 .rows
                 .get(index)
                 .map(|row| native_path(&row.original.to_string_lossy())),
+            Some(Window::Scan(report)) => report.candidates.get(index).map(|cand| {
+                let action = match self
+                    .scan_actions
+                    .get(index)
+                    .copied()
+                    .unwrap_or(cand.recommended_action)
+                {
+                    ManagedIntakeAction::Move => "Move",
+                    ManagedIntakeAction::MoveAndLink => "Move + link",
+                    ManagedIntakeAction::WatchInPlace => "Watch",
+                    ManagedIntakeAction::Skip => "Skip",
+                };
+                let size = cand
+                    .bytes
+                    .map(super::format_bytes)
+                    .unwrap_or_else(|| "pending".into());
+                format!(
+                    "[{action}] {size} · {} · {}",
+                    cand.kind,
+                    native_path(&cand.path)
+                )
+            }),
             _ => None,
         }
     }
@@ -442,6 +555,14 @@ impl ManagedFolders {
                 }
                 lines.extend(page.issues.iter().cloned());
             }
+            Some(Window::Scan(report)) => {
+                if let Some(cand) = report.candidates.get(self.selected) {
+                    lines.push(cand.reason.clone());
+                }
+                if let Some(reason) = &report.incomplete_reason {
+                    lines.push(reason.clone());
+                }
+            }
             _ => {}
         }
         lines
@@ -452,6 +573,7 @@ impl ManagedFolders {
             Page::Report => "Managed Folders",
             Page::Plan => "Managed Folders · Review Plan",
             Page::Quarantine => "Managed Folders · Set aside",
+            Page::Scan => "Managed Folders · Scan & Move",
         };
         paint(frame, area, 0, title, theme.primary);
         let summary = presentation::wrap(&self.summary(), usize::from(area.width));
@@ -546,7 +668,7 @@ impl ManagedFolders {
         }
         let (actions, shortcuts) = match self.page {
             Page::Report => (
-                "←/→ Groups  Enter Open  k Keep/Release  p Review Plan",
+                "←/→ Groups  Enter Open  k Keep/Release  p Review Plan  s Scan & Move",
                 "r Set aside  o Operations  f Refresh  PgUp/PgDn Pages  Ctrl+↑/↓ Details  Esc",
             ),
             Page::Plan
@@ -566,6 +688,10 @@ impl ManagedFolders {
             Page::Quarantine => (
                 "Enter Restore  PgUp/PgDn Pages",
                 "o Operations  f Refresh  Ctrl+↑/↓ Details  Esc Back",
+            ),
+            Page::Scan => (
+                "Space/Enter Cycle action  y Confirm Move/Link",
+                "o Operations  f Rescan  Ctrl+↑/↓ Details  Esc Back",
             ),
         };
         paint(

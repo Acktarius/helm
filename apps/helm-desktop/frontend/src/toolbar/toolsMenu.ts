@@ -22,6 +22,7 @@ export const TOOLBAR_TOOLS_TEST_ID = "toolbar-tools-menu";
 export const TOOLBAR_TOOLS_POPOVER_TEST_ID = "toolbar-tools-popover";
 
 export const TOOLBAR_TOOLS_ACTION_IDS = [
+  "managed.view",
   "select.calculate_all_dir_sizes",
   "select.clear_dir_sizes",
   "panel.compare_dirs",
@@ -41,6 +42,7 @@ const TOOL_GROUPS: ReadonlyArray<{ heading: string; items: readonly ToolSpec[] }
   {
     heading: "Space usage",
     items: [
+      { id: "managed.view", icon: "dir" },
       { id: "select.calculate_all_dir_sizes", icon: "squaresFour" },
       { id: "select.clear_dir_sizes", icon: "close" },
     ],
@@ -65,6 +67,7 @@ export interface ToolbarToolsAction {
   title: string;
   binding: string | null;
   icon: PhosphorIconName;
+  badge?: string;
 }
 
 export interface ToolbarToolsGroup {
@@ -101,6 +104,21 @@ export function toolbarToolsGroups(commands: readonly CommandInfo[]): ToolbarToo
     }
   }
   return groups;
+}
+
+/** Attach a cached reclaimable-count badge to the Managed Folders entry without scanning. */
+export function withManagedBadge(
+  groups: readonly ToolbarToolsGroup[],
+  reclaimableCount: number,
+): readonly ToolbarToolsGroup[] {
+  if (reclaimableCount <= 0) return groups;
+  const badge = `${reclaimableCount} to review`;
+  return groups.map((group) => ({
+    ...group,
+    actions: group.actions.map((action) =>
+      action.id === "managed.view" ? { ...action, badge } : action,
+    ),
+  }));
 }
 
 /** Add a Version control group for the enabled providers. */

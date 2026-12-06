@@ -21,11 +21,11 @@
 
 ## 4. Quick Access and Desktop / TUI UX (`helm-api`, `helm-desktop`, `helm-tui`)
 
-- [ ] 4.1 Extend the shared `Locations` query in `helm-api` / `helm-core` with a `managed` group listing active managed roots and Quarantine, and render it in both Desktop's Locations menu and TUI's Locations picker.
-- [ ] 4.2 Add a direct **Managed Folders** entry to the Tools menu (with a cached reclaimable-space badge when a root crosses its threshold) and a bindable keymap command.
-- [ ] 4.3 Upgrade the Desktop **Add a managed location** wizard (`ManagedLocationWizard.tsx`) to default to **"All types (unified root)"** with optional multi-type selection, **"Auto-configure tools"** toggle, **"Pin to Favorites"** toggle, and a follow-up prompt to launch **Scan & Move**.
-- [ ] 4.4 Add the **Scan & Move** review dialog to `ManagedFoldersOverlay` (Desktop) and `helm-tui`, plus Settings controls for per-kind auto-pruning, Helm terminal auto-env, and external shell-hook preview/install/remove.
-- [ ] 4.5 Add frontend DOM tests (`ManagedFoldersSettings.dom.test.ts`, `ManagedFoldersOverlay.dom.test.ts`, Locations/Tools tests) and verify `helm-cli` + Desktop + TUI product loops.
+- [x] 4.1 Extend the shared `Locations` query in `helm-api` / `helm-core` with a `managed` group listing active managed roots and Quarantine, and render it in both Desktop's Locations menu and TUI's Locations picker.
+- [x] 4.2 Add a direct **Managed Folders** entry to the Tools menu (with a cached reclaimable-space badge when a root crosses its threshold) and a bindable keymap command.
+- [x] 4.3 Upgrade the Desktop **Add a managed location** wizard (`ManagedLocationWizard.tsx`) to default to **"All types (unified root)"** with optional multi-type selection, **"Auto-configure tools"** toggle, **"Pin to Favorites"** toggle, and a follow-up prompt to launch **Scan & Move**.
+- [x] 4.4 Add the **Scan & Move** review dialog to `ManagedFoldersOverlay` (Desktop) and `helm-tui`, plus Settings controls for per-kind auto-pruning, Helm terminal auto-env, and external shell-hook preview/install/remove.
+- [x] 4.5 Add frontend DOM tests (`ManagedFoldersSettings.dom.test.ts`, `ManagedFoldersOverlay.dom.test.ts`, Locations/Tools tests) and verify `helm-cli` + Desktop + TUI product loops.
 
 ## 5. Documentation and Verification
 

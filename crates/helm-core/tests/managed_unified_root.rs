@@ -1259,3 +1259,192 @@ fn t3_3_intake_plan_move_move_and_link_watch_in_place_and_undo() {
     );
     assert!(!linked_dest.exists());
 }
+
+#[test]
+fn t4_1_locations_query_includes_managed_roots_and_quarantine_and_opens_them() {
+    use helm_api::{LocationKind, PaneSide, Query, QueryResult};
+    use helm_core::{build_registry, handle_query, Keymap, Workspace};
+    use helm_vfs::{MountTable, VPath};
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let cfg_dir = tmp.path().join("cfg");
+    let unified = tmp.path().join("unified");
+    let start_dir = tmp.path().join("start");
+    fs::create_dir_all(&cfg_dir).unwrap();
+    fs::create_dir_all(&unified).unwrap();
+    fs::create_dir_all(&start_dir).unwrap();
+
+    let store = ManagedStore::at(&cfg_dir);
+    let add_unified: ManagedConfigEdit = serde_json::from_value(json!({
+        "action": "add-location",
+        "draft": {
+            "id": "main",
+            "mode": "allocate",
+            "path": unified.display().to_string(),
+            "kinds": ["all"]
+        }
+    }))
+    .unwrap();
+    store.edit_config(add_unified, false).unwrap();
+
+    let start_vp = VPath::from_os_path(&start_dir).unwrap();
+    let mut ws =
+        Workspace::new(MountTable::platform_local(), start_vp.clone(), start_vp).expect("ws");
+    ws.set_managed_store(store);
+
+    let registry = build_registry().expect("registry");
+    let keymap = Keymap::default();
+    let result = handle_query(Some(&mut ws), &registry, &keymap, Query::Locations)
+        .expect("Query::Locations");
+    let QueryResult::Locations(locations) = result else {
+        panic!("expected Locations result");
+    };
+
+    let managed: Vec<_> = locations
+        .iter()
+        .filter(|loc| loc.kind == LocationKind::Managed)
+        .collect();
+    assert!(
+        managed.iter().any(|loc| loc.id == "managed:main"),
+        "expected managed:main in {managed:?}"
+    );
+    assert!(
+        managed
+            .iter()
+            .any(|loc| loc.id == "managed:main:quarantine"),
+        "expected managed:main:quarantine in {managed:?}"
+    );
+
+    ws.open_location("managed:main", PaneSide::Left)
+        .expect("open managed root");
+    let expected_root =
+        VPath::from_os_path(&fs::canonicalize(&unified).unwrap_or(unified.clone())).unwrap();
+    let actual_root = ws
+        .active_pane_local_os_path()
+        .and_then(|p| VPath::from_os_path(&p).ok())
+        .expect("active pane path");
+    assert_eq!(actual_root, expected_root);
+
+    ws.open_location("managed:main:quarantine", PaneSide::Left)
+        .expect("open quarantine");
+    assert!(unified.join(".helm-quarantine").is_dir());
+}
+
+#[test]
+fn t4_4_workspace_managed_scan_intake_and_shell_hook_queries() {
+    use helm_api::{
+        ManagedIntakeAction, ManagedIntakeChoice, ManagedIntakeItemStatus, ManagedScanRequest,
+        ManagedShellHookAction, ManagedShellHookShell, Query, QueryResult,
+    };
+    use helm_core::{build_registry, handle_query, Keymap, Workspace};
+    use helm_vfs::{MountTable, VPath};
+    use std::sync::Arc;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let cfg_dir = tmp.path().join("cfg");
+    let unified = tmp.path().join("unified");
+    let work_dir = tmp.path().join("work");
+    let pw_repo = work_dir.join("web");
+    let queue_dir = tmp.path().join("queue");
+    let profile = tmp.path().join("test-profile.sh");
+    fs::create_dir_all(&cfg_dir).unwrap();
+    fs::create_dir_all(&unified).unwrap();
+    fs::create_dir_all(pw_repo.join("playwright-report")).unwrap();
+    fs::write(pw_repo.join("playwright.config.ts"), "export default {};\n").unwrap();
+    fs::write(pw_repo.join("playwright-report").join("index.html"), b"ok").unwrap();
+    fs::create_dir_all(&queue_dir).unwrap();
+
+    let store = ManagedStore::at(&cfg_dir);
+    let add_unified: ManagedConfigEdit = serde_json::from_value(json!({
+        "action": "add-location",
+        "draft": {
+            "id": "main",
+            "mode": "allocate",
+            "path": unified.display().to_string(),
+            "kinds": ["all"]
+        }
+    }))
+    .unwrap();
+    store.edit_config(add_unified, false).unwrap();
+
+    let start_vp = VPath::from_os_path(&work_dir).unwrap();
+    let mut ws =
+        Workspace::new(MountTable::platform_local(), start_vp.clone(), start_vp).expect("ws");
+    ws.set_managed_store(store);
+    let provider = ws.vfs_provider();
+    let journal = helm_ops::Journal::open(queue_dir.join("journal.jsonl")).expect("journal");
+    let identity = helm_ops::ProviderIdentity::new(provider.stable_undo_identity().unwrap());
+    let engine = Arc::new(
+        helm_ops::Engine::open_with_provider_identity(
+            provider,
+            identity,
+            journal,
+            ws.job_event_sink(),
+        )
+        .expect("engine"),
+    );
+    ws.attach_engine(engine);
+
+    let registry = build_registry().expect("registry");
+    let keymap = Keymap::default();
+
+    let scan_res = handle_query(
+        Some(&mut ws),
+        &registry,
+        &keymap,
+        Query::ManagedScan {
+            request: ManagedScanRequest {
+                roots: vec![work_dir.display().to_string()],
+                include_scratch: false,
+                max_depth: None,
+                max_entries: None,
+                target_root: None,
+            },
+        },
+    )
+    .expect("ManagedScan");
+    let QueryResult::ManagedScan(scan) = scan_res else {
+        panic!("expected ManagedScan");
+    };
+    assert_eq!(scan.candidates.len(), 1);
+
+    let intake_res = handle_query(
+        Some(&mut ws),
+        &registry,
+        &keymap,
+        Query::ManagedIntake {
+            items: vec![ManagedIntakeChoice {
+                path: scan.candidates[0].path.clone(),
+                kind: scan.candidates[0].kind.clone(),
+                tool: scan.candidates[0].tool.clone(),
+                target_root: scan.candidates[0].target_root.clone(),
+                action: ManagedIntakeAction::Move,
+            }],
+            dry_run: false,
+        },
+    )
+    .expect("ManagedIntake");
+    let QueryResult::ManagedIntake(intake) = intake_res else {
+        panic!("expected ManagedIntake");
+    };
+    assert_eq!(intake.items[0].status, ManagedIntakeItemStatus::Moved);
+    assert!(!pw_repo.join("playwright-report").exists());
+
+    let hook_res = handle_query(
+        Some(&mut ws),
+        &registry,
+        &keymap,
+        Query::ManagedShellHook {
+            shell: ManagedShellHookShell::Bash,
+            action: ManagedShellHookAction::Install,
+            profile: Some(profile.display().to_string()),
+            dry_run: false,
+        },
+    )
+    .expect("ManagedShellHook");
+    let QueryResult::ManagedShellHook(hook) = hook_res else {
+        panic!("expected ManagedShellHook");
+    };
+    assert!(hook.installed);
+    assert!(profile.is_file());
+}

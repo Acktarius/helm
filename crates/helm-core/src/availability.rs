@@ -11,9 +11,10 @@ pub fn location_availability(
     cached_access: DriveAccess,
 ) -> LocationAvailability {
     match kind {
-        LocationKind::System | LocationKind::Local | LocationKind::Remote => {
-            LocationAvailability::Available
-        }
+        LocationKind::System
+        | LocationKind::Local
+        | LocationKind::Remote
+        | LocationKind::Managed => LocationAvailability::Available,
         LocationKind::Network => match cached_access {
             DriveAccess::Reachable => LocationAvailability::Available,
             DriveAccess::Unavailable => LocationAvailability::Unavailable,

@@ -30,6 +30,8 @@ pub enum LocationKind {
     Network,
     /// In-app remote connection (SFTP, …) mounted on the workspace MountTable.
     Remote,
+    /// Active Managed Folders root or its Quarantine folder.
+    Managed,
 }
 
 /// A browsable root suitable for VFS navigation.

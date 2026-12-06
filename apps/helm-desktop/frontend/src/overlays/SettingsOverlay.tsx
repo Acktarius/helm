@@ -80,6 +80,8 @@ export interface SettingsOverlayProps {
    * must not carry a stale return action from someone else's round trip.
    */
   onBackToHelp?: () => void;
+  /** Jump from Settings into Managed Folders Scan & Move after saving a new root. */
+  onOpenManagedScan?: () => void;
 }
 
 export function SettingsOverlay(props: SettingsOverlayProps) {
@@ -462,6 +464,7 @@ export function SettingsOverlay(props: SettingsOverlayProps) {
                 loadError={managedSettings()?.error}
                 activeFolderPath={props.activeFolderPath}
                 onReload={refreshManagedSettings}
+                onOpenScanMove={props.onOpenManagedScan}
                 trackWrite={(write) => saveTracker.track(write)}
               />
             </Match>

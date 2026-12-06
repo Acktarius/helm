@@ -21,10 +21,10 @@ impl From<LocationInfo> for LocationRow {
             kind: kind_label(location.kind),
             root: location.root.as_str().to_string(),
             capacity: capacity_text(location.total_bytes, location.available_bytes),
-            group: if matches!(location.kind, LocationKind::System | LocationKind::Local) {
-                "This device"
-            } else {
-                "Other connected"
+            group: match location.kind {
+                LocationKind::System | LocationKind::Local => "This device",
+                LocationKind::Managed => "Managed",
+                LocationKind::Network | LocationKind::Remote => "Other connected",
             },
             connection_id: None,
         }
@@ -165,6 +165,7 @@ fn kind_label(kind: LocationKind) -> &'static str {
         LocationKind::Local => "Local",
         LocationKind::Network => "Network",
         LocationKind::Remote => "Remote",
+        LocationKind::Managed => "Managed",
     }
 }
 
@@ -261,5 +262,22 @@ mod tests {
         assert_eq!(visible.len(), 2);
         assert_eq!(visible[0].id, "local");
         assert_eq!(visible[1].id, "network");
+    }
+
+    #[test]
+    fn managed_location_maps_to_managed_group_and_kind() {
+        let picker = LocationPickerState::new(
+            PaneSide::Left,
+            vec![location(
+                "managed:work",
+                "Managed: work",
+                LocationKind::Managed,
+                "/mnt/work",
+                None,
+            )],
+        );
+        assert_eq!(picker.rows().len(), 1);
+        assert_eq!(picker.rows()[0].group, "Managed");
+        assert_eq!(picker.rows()[0].kind, "Managed");
     }
 }

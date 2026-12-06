@@ -28,9 +28,11 @@ export function providerGlyph(kind: ProviderKind): { paths: readonly string[] } 
   return { paths: providerPaths[kind] };
 }
 
-/** Locations use `Remote`; the shared provider glyph vocabulary calls that kind `Sftp`. */
+/** Locations use `Remote` and `Managed`; map them onto the shared provider glyph vocabulary. */
 export function locationProviderKind(kind: LocationKind): ProviderKind {
-  return kind === "Remote" ? "Sftp" : kind;
+  if (kind === "Remote") return "Sftp";
+  if (kind === "Managed") return "Local";
+  return kind;
 }
 
 /** Provider label is core-owned; only the icon presentation is selected here. */

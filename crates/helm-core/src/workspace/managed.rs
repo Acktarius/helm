@@ -478,6 +478,48 @@ impl Workspace {
             _ => Ok(pending_report(offset)),
         }
     }
+
+    pub fn active_pane_local_os_path(&self) -> Option<PathBuf> {
+        let path = self.active_tab_path().ok()?;
+        self.vfs_provider().to_os_path(&path).ok()
+    }
+
+    pub(crate) fn managed_scan(
+        &self,
+        request: &helm_api::ManagedScanRequest,
+    ) -> Result<helm_api::ManagedScanReport> {
+        let store = self.managed_store()?;
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        store.scan(request, &cancel).map_err(CoreError::from)
+    }
+
+    pub(crate) fn managed_intake(
+        &mut self,
+        items: Vec<helm_api::ManagedIntakeChoice>,
+        dry_run: bool,
+    ) -> Result<helm_api::ManagedIntakeReport> {
+        let store = self.managed_store()?;
+        let plan = store.build_intake_plan(items)?;
+        let engine = self.engine().cloned().ok_or(CoreError::NoEngine)?;
+        let report = store.intake_in_workspace(plan, engine, dry_run)?;
+        if !dry_run {
+            self.managed.report_stale = true;
+        }
+        Ok(report)
+    }
+
+    pub(crate) fn managed_shell_hook(
+        &self,
+        shell: helm_api::ManagedShellHookShell,
+        action: helm_api::ManagedShellHookAction,
+        profile: Option<&str>,
+        dry_run: bool,
+    ) -> Result<helm_api::ManagedShellHookReport> {
+        let store = self.managed_store()?;
+        store
+            .shell_hook(shell, action, profile.map(Path::new), dry_run)
+            .map_err(CoreError::from)
+    }
 }
 
 fn summarize_apply(report: ManagedApplyReport) -> ManagedMutation {

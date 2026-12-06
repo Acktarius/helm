@@ -150,7 +150,7 @@ import {
 import { Toolbar } from "./toolbar/Toolbar";
 import { createActivateAtResolvedPane } from "./toolbar/toolbarPaneDispatch";
 import { toolbarMenuItems } from "./toolbar/toolbarMenu";
-import { toolbarToolsGroups } from "./toolbar/toolsMenu";
+import { toolbarToolsGroups, withManagedBadge } from "./toolbar/toolsMenu";
 import {
   loadConfigDiagnostics,
   statusbarConfigProblems,
@@ -942,6 +942,8 @@ function App(props: AppProps) {
   });
   const [svnChangesOpen, setSvnChangesOpen] = createSignal(false);
   const [managedFoldersOpen, setManagedFoldersOpen] = createSignal(false);
+  const [managedInitialSection, setManagedInitialSection] = createSignal<"folders" | "scan">("folders");
+  const [managedReclaimableCount, setManagedReclaimableCount] = createSignal(0);
 
   async function openGitChanges() {
     try {
@@ -4680,7 +4682,10 @@ function App(props: AppProps) {
         setLocationsPane(resolveLocationsPane(pane));
         setLocationsOpen(true);
       } else if (target === "settings") setSettingsOpen(true);
-      else if (target === "managed-folders") setManagedFoldersOpen(true);
+      else if (target === "managed-folders") {
+        setManagedInitialSection("folders");
+        setManagedFoldersOpen(true);
+      }
       else if (target === "managed-tools") {
         setSettingsEntrySection("managed");
         setSettingsTargetId("managed.tools-heading");
@@ -6123,7 +6128,7 @@ function App(props: AppProps) {
       <Toolbar
         commands={fnBarCommands() ?? []}
         menuItems={toolbarMenuItems(fnBarCommands() ?? [])}
-        toolsItems={toolbarToolsGroups(fnBarCommands() ?? [])}
+        toolsItems={withManagedBadge(toolbarToolsGroups(fnBarCommands() ?? []), managedReclaimableCount())}
         onActivate={(id) => void activateShellCommand(id)}
         onOpenAppearance={() => {
           setSettingsEntrySection("appearance");
@@ -6613,6 +6618,13 @@ function App(props: AppProps) {
       </Show>
       <Show when={managedFoldersOpen()}>
         <ManagedFoldersOverlay
+          initialSection={managedInitialSection()}
+          activeFolderPath={(() => {
+            const ws = workspace();
+            if (!ws) return undefined;
+            return activePanePath(ws, ws.active_side === "right" ? "right" : "left") ?? undefined;
+          })()}
+          onReclaimableCount={setManagedReclaimableCount}
           onClose={() => setManagedFoldersOpen(false)}
           onOpenFolder={() => {
             setManagedFoldersOpen(false);
@@ -6626,6 +6638,11 @@ function App(props: AppProps) {
       </Show>
       <Show when={settingsOpen()}>
         <SettingsOverlay
+          onOpenManagedScan={() => {
+            setSettingsOpen(false);
+            setManagedInitialSection("scan");
+            setManagedFoldersOpen(true);
+          }}
           activeSide={workspace()?.active_side}
           activeFolderPath={(() => {
             const ws = workspace();

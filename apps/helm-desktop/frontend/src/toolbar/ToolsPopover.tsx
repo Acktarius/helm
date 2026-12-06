@@ -115,6 +115,9 @@ export function ToolsPopover(props: ToolsPopoverProps) {
                   >
                     <Glyph name={action.icon} />
                     <span class="toolbar-popover__action-title">{action.title}</span>
+                    <Show when={action.badge}>
+                      {(badge) => <span class="toolbar-popover__shortcut" data-testid="tools-managed-badge">{badge()}</span>}
+                    </Show>
                     <Show when={action.binding}>
                       {(binding) => <span class="toolbar-popover__shortcut">{binding()}</span>}
                     </Show>

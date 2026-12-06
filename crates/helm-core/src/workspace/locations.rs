@@ -495,6 +495,7 @@ impl Workspace {
                 .into_iter()
                 .map(|location| (location, DriveAccess::Reachable)),
         );
+        locs.extend(self.managed_locations());
         locs
     }
 
@@ -517,7 +518,51 @@ impl Workspace {
                 .into_iter()
                 .map(|location| (location, DriveAccess::Reachable)),
         );
+        locs.extend(self.managed_locations());
         locs
+    }
+
+    /// Active (non-dormant) managed roots and their Quarantine folders from
+    /// `managed.toml` / `managed.local.toml`, without scanning directory trees.
+    fn managed_locations(&self) -> Vec<(Location, DriveAccess)> {
+        let Ok(store) = self.managed_store() else {
+            return Vec::new();
+        };
+        let Ok(view) = store.config() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for root in view.effective.roots {
+            let Some(path) = root.path else {
+                continue;
+            };
+            let quarantine = path.join(".helm-quarantine");
+            out.push((
+                Location {
+                    id: format!("managed:{}", root.id),
+                    label: root.id.clone(),
+                    kind: LocationKind::Managed,
+                    root: path,
+                    total_bytes: None,
+                    available_bytes: None,
+                    smb_identity: None,
+                },
+                DriveAccess::Reachable,
+            ));
+            out.push((
+                Location {
+                    id: format!("managed:{}:quarantine", root.id),
+                    label: format!("{} — Quarantine", root.id),
+                    kind: LocationKind::Managed,
+                    root: quarantine,
+                    total_bytes: None,
+                    available_bytes: None,
+                    smb_identity: None,
+                },
+                DriveAccess::Reachable,
+            ));
+        }
+        out
     }
 
     /// Map only an already-cached drive snapshot, without probing a cold cache.
@@ -539,6 +584,32 @@ impl Workspace {
             .into_iter()
             .find(|loc| loc.id == id)
             .ok_or_else(|| CoreError::UnknownLocation(id.to_owned()))?;
+        if location.kind == LocationKind::Managed && location.id.ends_with(":quarantine") {
+            match helm_platform::fs_no_follow::metadata(&location.root) {
+                Ok((meta, false)) if meta.is_dir() => {}
+                Ok(_) => {
+                    return Err(CoreError::Managed {
+                        reason: format!(
+                            "Refusing to open {} because it is a link or not a folder.",
+                            location.root.display()
+                        ),
+                        setting: None,
+                        fix: None,
+                    });
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    if let Some(parent) = location.root.parent() {
+                        if matches!(
+                            helm_platform::fs_no_follow::metadata(parent),
+                            Ok((meta, false)) if meta.is_dir()
+                        ) {
+                            let _ = std::fs::create_dir(&location.root);
+                        }
+                    }
+                }
+                Err(_) => {}
+            }
+        }
         let target = VPath::from_os_path(&location.root).map_err(CoreError::Path)?;
         let index = self.column(pane).active_index();
         self.navigate_tab(pane, index, target, HistoryMode::Push)

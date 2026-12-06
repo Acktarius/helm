@@ -1,8 +1,14 @@
 import { createEffect, createSignal, For, onCleanup, Show, type JSX } from "solid-js";
-import type { ManagedConfigEdit, ManagedSettingDescription, ManagedSettingValue, ManagedSettingsSnapshot } from "../generated/api";
+import { query } from "../api";
+import { execute } from "../coreCommandGateway";
+import type {
+  ManagedConfigEdit, ManagedSettingDescription, ManagedSettingValue,
+  ManagedSettingsSnapshot, ManagedShellHookAction, ManagedShellHookReport,
+  ManagedShellHookShell,
+} from "../generated/api";
 import { displayPath } from "../nativePath";
 import { Glyph } from "./Glyph";
-import { ManagedLocationWizard } from "./ManagedLocationWizard";
+import { ManagedLocationWizard, type ManagedWizardSaveOptions } from "./ManagedLocationWizard";
 import { ManagedRetentionReview } from "./ManagedRetentionReview";
 import { focusSettingWhenPresent, rafFocusClock } from "./focusSetting";
 import {
@@ -38,6 +44,7 @@ export function ManagedFoldersSettings(props: {
   loadError?: string;
   activeFolderPath?: string;
   onReload: () => unknown;
+  onOpenScanMove?: () => void;
   trackWrite: WriteTracker;
 }) {
   const [adding, setAdding] = createSignal(false);
@@ -46,6 +53,11 @@ export function ManagedFoldersSettings(props: {
   const [reviewing, setReviewing] = createSignal<string>();
   const [failure, setFailure] = createSignal("");
   const [notice, setNotice] = createSignal("");
+  const [offerScanAfterSave, setOfferScanAfterSave] = createSignal(false);
+  const [hookShell, setHookShell] = createSignal<ManagedShellHookShell>("pwsh");
+  const [hookReport, setHookReport] = createSignal<ManagedShellHookReport>();
+  const [hookBusy, setHookBusy] = createSignal(false);
+  const [hookError, setHookError] = createSignal("");
   let section: HTMLElement | undefined;
   const descriptions = () => new Map(props.snapshot?.descriptions.map(item => [item.id, item]));
   const values = () => props.snapshot?.values ?? [];
@@ -72,17 +84,35 @@ export function ManagedFoldersSettings(props: {
   const detectedToolCount = () => (props.snapshot?.tools ?? []).filter(t => t.detected).length;
   const activeToolCount = () => (props.snapshot?.tools ?? []).filter(t => t.active).length;
 
-  async function save(edit: ManagedConfigEdit, target: string) {
+  async function save(
+    edit: ManagedConfigEdit,
+    target: string,
+    options?: ManagedWizardSaveOptions,
+  ) {
     if (saving()) return;
     setSaving(true);
     setFailure("");
     setNotice("");
+    setOfferScanAfterSave(false);
     try {
       if (edit.action === "remove-root") await editManagedSettings(edit, true);
       await props.trackWrite(() => editManagedSettings(edit, false))();
       if (edit.action === "add-location") {
         setAdding(false);
-        setNotice("Location saved.");
+        setOfferScanAfterSave(true);
+        if (options?.pinToFavorites) {
+          try {
+            await execute("hotlist.add", {
+              path: edit.draft.path,
+              name: edit.draft.id,
+            });
+            setNotice("Location saved and pinned to Favorites.");
+          } catch {
+            setNotice("Location saved. You can pin it to Favorites from the folder menu.");
+          }
+        } else {
+          setNotice("Location saved.");
+        }
       } else if (edit.action === "remove-root") {
         setStopping(undefined);
         setNotice("Location removed.");
@@ -96,6 +126,27 @@ export function ManagedFoldersSettings(props: {
     } finally {
       setSaving(false);
       if (notice()) focus(target);
+    }
+  }
+
+  async function runShellHook(action: ManagedShellHookAction, dryRun: boolean) {
+    if (hookBusy()) return;
+    setHookBusy(true);
+    setHookError("");
+    try {
+      const reply = await query({
+        ManagedShellHook: {
+          shell: hookShell(),
+          action,
+          dry_run: dryRun,
+        },
+      });
+      if (!("ManagedShellHook" in reply)) throw new Error("Helm did not return shell-hook status.");
+      setHookReport(reply.ManagedShellHook);
+    } catch (error) {
+      setHookError(managedSettingsError(error));
+    } finally {
+      setHookBusy(false);
     }
   }
 
@@ -164,6 +215,14 @@ export function ManagedFoldersSettings(props: {
             <div class="managed-banner managed-banner--success" role="status">
               <Glyph name="checkCircle" class="managed-banner__icon" />
               <span class="managed-banner__text">{notice()}</span>
+              <Show when={offerScanAfterSave() && props.onOpenScanMove}>
+                <button
+                  type="button"
+                  class="shell-overlay__btn shell-overlay__btn--primary"
+                  data-testid="managed-post-save-scan"
+                  onClick={() => props.onOpenScanMove?.()}
+                >Scan &amp; Move existing folders</button>
+              </Show>
             </div>
           </Show>
 
@@ -195,7 +254,7 @@ export function ManagedFoldersSettings(props: {
                   setFailure("");
                   focus(ADD_MANAGED_LOCATION);
                 }}
-                onSave={edit => save(edit, ADD_MANAGED_LOCATION)}
+                onSave={(edit, options) => save(edit, ADD_MANAGED_LOCATION, options)}
               />
             </Show>
 
@@ -457,6 +516,75 @@ export function ManagedFoldersSettings(props: {
             </section>
           </Show>
 
+          <section class="managed-section" data-testid="managed-shell-hook-card">
+            <div class="managed-section__head">
+              <h4 class="managed-section__title">External shell hook</h4>
+            </div>
+            <p class="managed-section__copy">
+              Optional startup block for terminals launched outside Helm. Always previewable and removable without touching the rest of your profile.
+            </p>
+            <div class="managed-card">
+              <div class="managed-card__rows">
+                <div class="managed-settings__actions">
+                  <label for="managed-shell-hook-select" class="managed-control__label">Shell</label>
+                  <select
+                    id="managed-shell-hook-select"
+                    data-testid="managed-shell-hook-select"
+                    class="shell-overlay__filter managed-select"
+                    value={hookShell()}
+                    onChange={event => setHookShell(event.currentTarget.value as ManagedShellHookShell)}
+                    disabled={hookBusy()}
+                  >
+                    <option value="pwsh">PowerShell</option>
+                    <option value="bash">Bash</option>
+                    <option value="zsh">Zsh</option>
+                    <option value="fish">Fish</option>
+                  </select>
+                  <button
+                    type="button"
+                    class="shell-overlay__btn"
+                    data-testid="managed-shell-hook-preview"
+                    disabled={hookBusy()}
+                    onClick={() => void runShellHook("print", true)}
+                  >Preview</button>
+                  <button
+                    type="button"
+                    class="shell-overlay__btn shell-overlay__btn--primary"
+                    data-testid="managed-shell-hook-install"
+                    disabled={hookBusy()}
+                    onClick={() => void runShellHook("install", false)}
+                  >Install hook</button>
+                  <button
+                    type="button"
+                    class="shell-overlay__btn"
+                    data-testid="managed-shell-hook-remove"
+                    disabled={hookBusy()}
+                    onClick={() => void runShellHook("remove", false)}
+                  >Remove hook</button>
+                </div>
+                <Show when={hookError()}>
+                  <p class="managed-control__error" role="alert">{hookError()}</p>
+                </Show>
+                <Show when={hookReport()}>{report => (
+                  <div class="managed-settings__control">
+                    <p class="managed-control__help">
+                      Profile: <code>{displayPath(report().profilePath)}</code>
+                      {" · "}
+                      {report().installed ? "Installed" : "Not installed"}
+                      {report().dryRun ? " (preview)" : ""}
+                    </p>
+                    <pre class="managed-control__help" data-testid="managed-shell-hook-snippet">{report().snippet}</pre>
+                    <Show when={(report().advisoryOnlyTools?.length ?? 0) > 0}>
+                      <p class="managed-control__help">
+                        Advisory tools without a global env var ({report().advisoryOnlyTools!.map((t) => t.id).join(", ")}) are managed through Scan &amp; Move.
+                      </p>
+                    </Show>
+                  </div>
+                )}</Show>
+              </div>
+            </div>
+          </section>
+
           <Show when={remainingValues().length}>
             <section class="managed-section">
               <div class="managed-section__head">
@@ -534,8 +662,20 @@ function ManagedValueControl(props: {
   });
 
   const choices = (): Array<[string, string]> | undefined => {
+    if (props.value.key === "sessions.auto_env") {
+      return [["false", "Off"], ["true", "On"]];
+    }
+    if (
+      props.value.key.endsWith(".auto_quarantine")
+      || props.value.key.endsWith(".auto_purge")
+    ) {
+      return [["", "Off (default)"], ["false", "Off"], ["true", "On"]];
+    }
     if (props.description.id === "root.mode") {
       return [["observe", "Watch existing folders"], ["allocate", "Create folders here"]];
+    }
+    if (props.description.id === "root.<id>.layout") {
+      return [["flat", "Flat folder"], ["by-kind", "Per-type subfolders (by-kind)"]];
     }
     if (props.description.id === "root.<id>.kind") {
       return [
