@@ -148,3 +148,28 @@ fn filter_query_and_partial_settings_updates_roundtrip() {
         );
     }
 }
+
+#[test]
+fn transfer_validation_speed_presets_roundtrip_and_stay_optional() {
+    let presets = helm_api::TransferSpeedPresets {
+        profile: helm_api::TransferSpeedProfile::Nvme,
+        rates_bytes_per_sec: vec![10 * 1024 * 1024, 1024 * 1024 * 1024],
+    };
+    check_wire(
+        presets,
+        json!({
+            "profile": "nvme",
+            "rates_bytes_per_sec": [10_485_760, 1_073_741_824]
+        }),
+    );
+    let legacy = json!({
+        "capture": 1,
+        "destination": "/out",
+        "interpretation": "Directory",
+        "resolved_destination": "/out",
+        "refusal": null
+    });
+    let validation: helm_api::TransferValidation =
+        serde_json::from_value(legacy).expect("legacy validation without presets");
+    assert_eq!(validation.speed_limit_presets, None);
+}

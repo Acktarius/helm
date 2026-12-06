@@ -30836,6 +30836,38 @@ expression: rendered
         }
       ]
     },
+    "TransferSpeedPresets": {
+      "type": "object",
+      "required": [
+        "profile",
+        "rates_bytes_per_sec"
+      ],
+      "properties": {
+        "profile": {
+          "$ref": "#/definitions/TransferSpeedProfile"
+        },
+        "rates_bytes_per_sec": {
+          "description": "Prepopulated rate choices in bytes per second, ascending.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0.0
+          }
+        }
+      }
+    },
+    "TransferSpeedProfile": {
+      "type": "string",
+      "enum": [
+        "nvme",
+        "ssd",
+        "hdd",
+        "removable",
+        "network",
+        "local"
+      ]
+    },
     "TransferSummary": {
       "description": "Bounded transfer facts for queue entries.",
       "type": "object",
@@ -30942,6 +30974,17 @@ expression: rendered
           "type": [
             "string",
             "null"
+          ]
+        },
+        "speed_limit_presets": {
+          "description": "Machine- and destination-aware speed-limit presets for this transfer.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/TransferSpeedPresets"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "verify": {

@@ -1658,6 +1658,24 @@ pub enum VerifyUnavailableReason {
     DestinationUnavailable,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TransferSpeedProfile {
+    Nvme,
+    Ssd,
+    Hdd,
+    Removable,
+    Network,
+    Local,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TransferSpeedPresets {
+    pub profile: TransferSpeedProfile,
+    /// Prepopulated rate choices in bytes per second, ascending.
+    pub rates_bytes_per_sec: Vec<u64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct TransferValidation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1675,6 +1693,9 @@ pub struct TransferValidation {
     /// Whether read-back would go through a remote provider connection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub destination_remote: Option<bool>,
+    /// Machine- and destination-aware speed-limit presets for this transfer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed_limit_presets: Option<TransferSpeedPresets>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

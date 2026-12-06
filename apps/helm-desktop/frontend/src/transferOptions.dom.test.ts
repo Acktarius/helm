@@ -24,7 +24,10 @@ it("keeps an invalid filter in the dialog and submits the interpreted options on
       return { TransferDraft: { capture: 1, count: 2, operation: "Copy", destination: "/out", origin: { kind: "pane", pane: "left" } } };
     }
     if (typeof query !== "string" && "ValidateTransfer" in query) {
-      return { TransferValidation: { capture: 1, destination: "/out", interpretation: "Directory", verify: verifyAvailability, destination_remote: true } };
+      return { TransferValidation: {
+        capture: 1, destination: "/out", interpretation: "Directory", verify: verifyAvailability, destination_remote: true,
+        speed_limit_presets: { profile: "network", rates_bytes_per_sec: [512 * 1024, 1024 ** 2, 10 * 1024 ** 2, 50 * 1024 ** 2] },
+      } };
     }
     if (typeof query !== "string" && "ParseTransferFilter" in query) {
       if (query.ParseTransferFilter.text.includes("bad")) throw new CoreError({
@@ -65,12 +68,20 @@ it("keeps an invalid filter in the dialog and submits the interpreted options on
     expect(commands).toEqual([]);
     expect(host.textContent).toContain("extra separator");
     edit("Filter", "*.rs | target\\");
-    edit("Speed limit", "1K");
+    const select = host.querySelector<HTMLSelectElement>('select[aria-label="Speed limit"]')!;
+    expect(host.querySelector('[data-testid="transfer-speed-profile"]')?.textContent).toBe("Network transfer");
+    expect(Array.from(select.options).map(option => option.textContent)).toEqual([
+      "Off (no limit)", "512 KB/s", "1 MB/s", "10 MB/s", "50 MB/s", "Custom…",
+    ]);
+    select.value = "custom";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    await flush();
+    edit("Custom speed limit", "1K");
     await flush();
     await requests.confirm();
     expect(commands).toEqual([]);
     expect(host.textContent).toContain("64 KB/s");
-    edit("Speed limit", "10M");
+    edit("Custom speed limit", "10M");
     host.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click();
     await flush();
     expect(host.textContent).toContain("Exclude folders: target");
@@ -79,6 +90,62 @@ it("keeps an invalid filter in the dialog and submits the interpreted options on
     await requests.confirm();
     expect(commands).toEqual([{ ConfirmTransfer: { capture: 1, destination: "/out", interpretation: "Directory",
       options: { filter, verify: true, speed_limit: 10 * 1024 ** 2 } } }]);
+  } finally { dispose(); host.remove(); }
+});
+
+it("selects prepopulated machine speed presets, shows active global limit, and preserves custom rate when destination tier changes", async () => {
+  const commands: Command[] = [];
+  let presets = { profile: "nvme" as const, rates_bytes_per_sec: [10 * 1024 ** 2, 100 * 1024 ** 2, 1024 ** 3] };
+  const requests = new TransferRequests(read => read(), async query => {
+    if (query === "Settings") return { Settings: { transfer: { verify: false, speed_limit: 20 * 1024 ** 2 } } } as never;
+    if (typeof query !== "string" && "PrepareTransfer" in query) {
+      return { TransferDraft: { capture: 2, count: 1, operation: "Copy", destination: "S:\\dest", origin: { kind: "pane", pane: "left" } } };
+    }
+    if (typeof query !== "string" && "ValidateTransfer" in query) {
+      return { TransferValidation: {
+        capture: 2, destination: query.ValidateTransfer.destination, interpretation: "Directory",
+        verify: "Available", destination_remote: false, speed_limit_presets: presets,
+      } };
+    }
+    return { TransferReleased: { capture: 2 } };
+  }, async command => {
+    commands.push(command);
+    return { TransferConfirmation: { validation: { capture: 2, destination: "S:\\dest", interpretation: "Directory" }, job: 2 } };
+  });
+  HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
+  HTMLDialogElement.prototype.close = function () { this.removeAttribute("open"); };
+  const host = document.createElement("div");
+  document.body.append(host);
+  const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
+  await requests.open("Copy");
+  const dispose = render(() => TransferRequestDialog({ requests }), host);
+  try {
+    await flush();
+    expect(host.querySelector('[data-testid="transfer-speed-profile"]')?.textContent).toBe("NVMe drive");
+    expect(host.textContent).toContain("Global limit: 20 MB/s");
+    const select = host.querySelector<HTMLSelectElement>('select[aria-label="Speed limit"]')!;
+    expect(host.querySelector('input[aria-label="Custom speed limit"]')).toBeNull();
+    select.value = String(1024 ** 3);
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    await flush();
+    expect(host.textContent).toContain("Limited to 1 GB/s.");
+
+    // Switching destination to a slower tier keeps the user's explicit 1 GB/s via Custom.
+    presets = { profile: "removable" as never, rates_bytes_per_sec: [1024 ** 2, 10 * 1024 ** 2] };
+    requests.edit("E:\\usb");
+    await flush();
+    expect(select.value).toBe("custom");
+    const customInput = host.querySelector<HTMLInputElement>('input[aria-label="Custom speed limit"]')!;
+    expect(customInput.value).toBe("1G");
+
+    // Switching back to a preset submits that exact preset rate.
+    select.value = String(10 * 1024 ** 2);
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    await flush();
+    expect(host.querySelector('input[aria-label="Custom speed limit"]')).toBeNull();
+    await requests.confirm();
+    expect(commands).toEqual([{ ConfirmTransfer: { capture: 2, destination: "E:\\usb", interpretation: "Directory",
+      options: { speed_limit: 10 * 1024 ** 2 } } }]);
   } finally { dispose(); host.remove(); }
 });
 
@@ -166,6 +233,8 @@ it("accepts whole bytes and binary K, M and G suffixes across the allowed range"
   expect(parseSpeedLimit("64k")).toEqual({ value: 64 * 1024 });
   expect(parseSpeedLimit(" 1M ")).toEqual({ value: 1024 ** 2 });
   expect(parseSpeedLimit("100G")).toEqual({ value: 100 * 1024 ** 3 });
+  expect(parseSpeedLimit("20 MB/s")).toEqual({ value: 20 * 1024 ** 2 });
+  expect(parseSpeedLimit("512 KiB/s")).toEqual({ value: 512 * 1024 });
   expect(parseSpeedLimit("65537")).toEqual({ value: 65_537 });
   expect(parseSpeedLimit("OFF")).toEqual({ value: null });
   expect(parseSpeedLimit("101G")).toHaveProperty("error");

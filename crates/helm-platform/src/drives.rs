@@ -5,6 +5,7 @@
 //! a later change, and eventually a `helm-cli drives` subcommand) go
 //! through [`DriveCache`] and never branch on OS themselves.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -13,13 +14,15 @@ use crate::PlatformError;
 #[path = "drive_media.rs"]
 mod drive_media;
 pub use drive_media::{
-    bus_type_from_storage_descriptor, classify_linux_media, classify_macos_media,
-    classify_windows_media, linux_drive_from_fixture, read_linux_block_media,
-    windows_drive_from_fixture, windows_volume_device_path, LinuxBlockMedia, LinuxDriveFixture,
-    LinuxMediaInput, MacosMediaInput, MediaKind, WindowsDriveFixture, WindowsMediaInput,
-    IOCTL_STORAGE_QUERY_PROPERTY, WINDOWS_DRIVE_CDROM, WINDOWS_DRIVE_FIXED,
-    WINDOWS_DRIVE_NO_ROOT_DIR, WINDOWS_DRIVE_REMOTE, WINDOWS_DRIVE_REMOVABLE,
-    WINDOWS_DRIVE_UNKNOWN,
+    bus_type_from_storage_descriptor, classify_linux_media, classify_linux_storage,
+    classify_macos_media, classify_macos_storage, classify_windows_media, classify_windows_storage,
+    linux_drive_from_fixture, read_linux_block_media, read_linux_rotational_flag,
+    seek_penalty_from_descriptor, windows_drive_from_fixture, windows_drive_root_from_path,
+    windows_volume_device_path, LinuxBlockMedia, LinuxDriveFixture, LinuxMediaInput,
+    MacosMediaInput, MediaKind, StorageTier, WindowsDriveFixture, WindowsMediaInput,
+    IOCTL_STORAGE_QUERY_PROPERTY, STORAGE_BUS_TYPE_NVME, STORAGE_PROPERTY_DEVICE_SEEK_PENALTY,
+    WINDOWS_DRIVE_CDROM, WINDOWS_DRIVE_FIXED, WINDOWS_DRIVE_NO_ROOT_DIR, WINDOWS_DRIVE_REMOTE,
+    WINDOWS_DRIVE_REMOVABLE, WINDOWS_DRIVE_UNKNOWN,
 };
 
 /// Coarse classification of an enumerated volume.
@@ -186,6 +189,14 @@ pub trait DriveProbe: Send + Sync {
     fn probe_local_capacity(&self, _root: &Path) -> Option<(u64, u64)> {
         None
     }
+
+    /// Classify the storage speed tier for a volume root or path.
+    ///
+    /// Default returns [`StorageTier::Unknown`] so test probes do not have to
+    /// implement hardware inspection unless they exercise storage tiers.
+    fn probe_storage_tier(&self, _root: &Path) -> StorageTier {
+        StorageTier::Unknown
+    }
 }
 
 /// Caches a [`DriveProbe`]'s enumeration, probing at most once until an
@@ -202,6 +213,7 @@ struct DriveCacheInner {
     probe: Box<dyn DriveProbe>,
     probe_lock: Mutex<()>,
     cached: Mutex<Option<DriveSnapshot>>,
+    storage_tiers: Mutex<HashMap<PathBuf, StorageTier>>,
 }
 
 impl DriveCache {
@@ -213,6 +225,7 @@ impl DriveCache {
                 probe,
                 probe_lock: Mutex::new(()),
                 cached: Mutex::new(None),
+                storage_tiers: Mutex::new(HashMap::new()),
             }),
         }
     }
@@ -286,7 +299,53 @@ impl DriveCache {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         *cached = Some(snapshot.clone());
+        let mut tiers = self
+            .inner
+            .storage_tiers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        tiers.clear();
         snapshot
+    }
+
+    /// Return the cached [`StorageTier`] for the volume containing `path`,
+    /// probing the OS at most once per volume root until [`Self::refresh`].
+    pub fn storage_tier(&self, path: &Path) -> StorageTier {
+        let key = self.storage_tier_key(path);
+        if let Some(tier) = self
+            .inner
+            .storage_tiers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&key)
+            .copied()
+        {
+            return tier;
+        }
+        let probed = self.inner.probe.probe_storage_tier(&key);
+        let mut tiers = self
+            .inner
+            .storage_tiers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *tiers.entry(key).or_insert(probed)
+    }
+
+    fn storage_tier_key(&self, path: &Path) -> PathBuf {
+        if let Some(root) = windows_drive_root_from_path(path) {
+            return PathBuf::from(root);
+        }
+        if let Some(snapshot) = self.read_cached() {
+            if let Some(entry) = snapshot
+                .entries
+                .iter()
+                .filter(|entry| path.starts_with(&entry.root))
+                .max_by_key(|entry| entry.root.as_os_str().len())
+            {
+                return entry.root.clone();
+            }
+        }
+        path.to_path_buf()
     }
 
     /// Refresh `(total_bytes, available_bytes)` for already-cached non-network
@@ -987,6 +1046,114 @@ impl DriveProbe for UnixDriveProbe {
     fn probe_local_capacity(&self, root: &Path) -> Option<(u64, u64)> {
         unix_capacity(root).ok()
     }
+
+    fn probe_storage_tier(&self, root: &Path) -> StorageTier {
+        #[cfg(target_os = "linux")]
+        {
+            let Ok(contents) = std::fs::read_to_string("/proc/mounts") else {
+                return StorageTier::Unknown;
+            };
+            linux_storage_tier_from_proc_mounts(
+                &contents,
+                root,
+                std::path::Path::new("/sys/class/block"),
+            )
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let Ok(output) = std::process::Command::new("mount").output() else {
+                return StorageTier::Unknown;
+            };
+            if !output.status.success() {
+                return StorageTier::Unknown;
+            }
+            let contents = String::from_utf8_lossy(&output.stdout);
+            macos_storage_tier_from_mount_output(&contents, root, cfg!(target_arch = "aarch64"))
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            let _ = root;
+            StorageTier::Unknown
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn linux_storage_tier_from_proc_mounts(
+    contents: &str,
+    path: &Path,
+    sysfs_block_root: &Path,
+) -> StorageTier {
+    let mut best: Option<(String, String, String)> = None;
+    for line in contents.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut fields = line.split_whitespace();
+        let (Some(device), Some(mount_raw), Some(fs_type)) =
+            (fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        if is_linux_ordinary_drive_excluded_fs(fs_type) {
+            continue;
+        }
+        let mount_point = unescape_proc_mounts_field(mount_raw);
+        let mount_path = Path::new(&mount_point);
+        if !path.starts_with(mount_path) {
+            continue;
+        }
+        let better = best
+            .as_ref()
+            .is_none_or(|(_, existing, _)| mount_point.len() >= existing.len());
+        if better {
+            best = Some((device.to_owned(), mount_point, fs_type.to_owned()));
+        }
+    }
+    let Some((device, mount_point, fs_type)) = best else {
+        return StorageTier::Unknown;
+    };
+    let media = read_linux_block_media(sysfs_block_root, &device);
+    let rotational = read_linux_rotational_flag(sysfs_block_root, &device);
+    classify_linux_storage(&mount_point, &fs_type, &device, media, rotational)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn macos_storage_tier_from_mount_output(
+    contents: &str,
+    path: &Path,
+    apple_silicon: bool,
+) -> StorageTier {
+    let mut best: Option<(String, String)> = None;
+    for line in contents.lines() {
+        let Some((mount_point, fs_type)) = parse_macos_mount_line(line) else {
+            continue;
+        };
+        if is_macos_pseudo_fs(&fs_type) {
+            continue;
+        }
+        let mount_path = Path::new(&mount_point);
+        if !path.starts_with(mount_path) {
+            continue;
+        }
+        let better = best
+            .as_ref()
+            .is_none_or(|(existing, _)| mount_point.len() >= existing.len());
+        if better {
+            best = Some((mount_point, fs_type));
+        }
+    }
+    let Some((mount_point, fs_type)) = best else {
+        return StorageTier::Unknown;
+    };
+    let kind = classify_macos_mount(&mount_point, &fs_type);
+    classify_macos_storage(
+        &mount_point,
+        mount_point == "/",
+        kind == VolumeKind::Network,
+        apple_silicon,
+    )
 }
 
 /// Raw outputs from `GetDiskFreeSpaceExW`, kept separate so their mapping is
@@ -1212,13 +1379,16 @@ impl Drop for CloseOnDrop {
     }
 }
 
-/// Bus type for a fixed drive, or `None` when the storage query cannot run.
+/// Bus type and seek-penalty flag for a fixed drive, or `(None, None)` when
+/// the storage query cannot run.
 ///
-/// Opens `\\.\X:` with zero access rights, reads `STORAGE_DEVICE_DESCRIPTOR.BusType`,
-/// and closes the handle on every path. A failure leaves the drive `fixed`.
+/// Opens `\\.\X:` with zero access rights, queries `StorageDeviceProperty` and
+/// `StorageDeviceSeekPenaltyProperty`, and closes the handle on every path.
 #[cfg(windows)]
-fn windows_storage_bus_type(root: &str) -> Option<u32> {
-    let path = windows_volume_device_path(root)?;
+fn windows_storage_properties(root: &str) -> (Option<u32>, Option<bool>) {
+    let Some(path) = windows_volume_device_path(root) else {
+        return (None, None);
+    };
     let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
     // SAFETY: `wide` is NUL-terminated. Zero access and shared read/write match
     // a query-only open; the returned handle is owned by `CloseOnDrop`.
@@ -1235,28 +1405,28 @@ fn windows_storage_bus_type(root: &str) -> Option<u32> {
     };
     let invalid = usize::MAX as *mut std::ffi::c_void;
     if handle.is_null() || handle == invalid {
-        return None;
+        return (None, None);
     }
     let _close = CloseOnDrop(handle);
-    // `STORAGE_PROPERTY_QUERY` (ntddstor.h): PropertyId = StorageDeviceProperty
-    // (0), QueryType = PropertyStandardQuery (0), AdditionalParameters[1]. Its
-    // size is 12 bytes with padding; an 8-byte input fails with
-    // ERROR_BAD_LENGTH, so the struct is passed whole.
+    // `STORAGE_PROPERTY_QUERY` (ntddstor.h): PropertyId, QueryType =
+    // PropertyStandardQuery (0), AdditionalParameters[1]. Its size is 12 bytes
+    // with padding; an 8-byte input fails with ERROR_BAD_LENGTH, so the struct
+    // is passed whole.
     #[repr(C)]
     struct StoragePropertyQuery {
         property_id: u32,
         query_type: u32,
         additional_parameters: [u8; 4],
     }
-    let query = StoragePropertyQuery {
-        property_id: 0,
-        query_type: 0,
-        additional_parameters: [0; 4],
-    };
     // A descriptor larger than this is not a real device; refuse rather
     // than allocate whatever a driver claims.
     const MAX_DESCRIPTOR_BYTES: usize = 64 * 1024;
-    let query_into = |output: &mut [u8]| -> Option<usize> {
+    let query_into = |property_id: u32, output: &mut [u8]| -> Option<usize> {
+        let query = StoragePropertyQuery {
+            property_id,
+            query_type: 0,
+            additional_parameters: [0; 4],
+        };
         let mut returned = 0u32;
         // SAFETY: `handle` is open, `query` is a live `STORAGE_PROPERTY_QUERY`
         // whose full size is passed, and `output` is writable for the length
@@ -1280,21 +1450,35 @@ fn windows_storage_bus_type(root: &str) -> Option<u32> {
         let len = usize::try_from(returned).ok()?;
         (len <= output.len()).then_some(len)
     };
-    // First read the `STORAGE_DESCRIPTOR_HEADER` (Version, Size) to learn the
-    // descriptor's full size, then query again with a buffer that holds it.
-    let mut header = [0u8; 8];
-    let header_len = query_into(&mut header)?;
-    if header_len < header.len() {
-        return None;
-    }
-    let size = usize::try_from(u32::from_le_bytes([
-        header[4], header[5], header[6], header[7],
-    ]))
-    .ok()?
-    .clamp(header.len(), MAX_DESCRIPTOR_BYTES);
-    let mut output = vec![0u8; size];
-    let len = query_into(&mut output)?;
-    bus_type_from_storage_descriptor(&output[..len])
+    let bus_type = (|| {
+        // First read the `STORAGE_DESCRIPTOR_HEADER` (Version, Size) to learn the
+        // descriptor's full size, then query again with a buffer that holds it.
+        let mut header = [0u8; 8];
+        let header_len = query_into(0, &mut header)?;
+        if header_len < header.len() {
+            return None;
+        }
+        let size = usize::try_from(u32::from_le_bytes([
+            header[4], header[5], header[6], header[7],
+        ]))
+        .ok()?
+        .clamp(header.len(), MAX_DESCRIPTOR_BYTES);
+        let mut output = vec![0u8; size];
+        let len = query_into(0, &mut output)?;
+        bus_type_from_storage_descriptor(&output[..len])
+    })();
+    let seek_penalty = (|| {
+        let mut output = [0u8; 16];
+        let len = query_into(STORAGE_PROPERTY_DEVICE_SEEK_PENALTY, &mut output)?;
+        seek_penalty_from_descriptor(&output[..len])
+    })();
+    (bus_type, seek_penalty)
+}
+
+/// Bus type for a fixed drive, or `None` when the storage query cannot run.
+#[cfg(windows)]
+fn windows_storage_bus_type(root: &str) -> Option<u32> {
+    windows_storage_properties(root).0
 }
 
 /// Default [`DriveProbe`] on Windows: probes drive roots `A:` through `Z:`
@@ -1355,6 +1539,24 @@ impl DriveProbe for WindowsDriveProbe {
 
     fn probe_local_capacity(&self, root: &Path) -> Option<(u64, u64)> {
         windows_capacity(root).ok()
+    }
+
+    fn probe_storage_tier(&self, root: &Path) -> StorageTier {
+        if let Some(raw) = root.to_str() {
+            if is_windows_unc_root(raw) || raw.starts_with(r"\\?\UNC\") {
+                return StorageTier::Network;
+            }
+        }
+        let Some(drive_root) = windows_drive_root_from_path(root) else {
+            return StorageTier::Unknown;
+        };
+        let drive_type = windows_drive_type(&drive_root);
+        let (bus_type, seeks_penalty) = if drive_type == WINDOWS_DRIVE_FIXED {
+            windows_storage_properties(&drive_root)
+        } else {
+            (None, None)
+        };
+        classify_windows_storage(drive_type, bus_type, seeks_penalty)
     }
 }
 
@@ -2758,6 +2960,206 @@ mod smb_identity_regressions {
         assert!(
             roots.iter().all(|r| r == Path::new("C:\\")),
             "network share must never be probed by refresh_local_capacity: {roots:?}"
+        );
+    }
+
+    #[test]
+    fn storage_tier_classifies_windows_linux_macos_and_bottleneck_slower() {
+        assert_eq!(
+            classify_windows_storage(
+                WINDOWS_DRIVE_FIXED,
+                Some(STORAGE_BUS_TYPE_NVME),
+                Some(false)
+            ),
+            StorageTier::Nvme
+        );
+        assert_eq!(
+            classify_windows_storage(WINDOWS_DRIVE_FIXED, Some(11), Some(false)),
+            StorageTier::Ssd
+        );
+        assert_eq!(
+            classify_windows_storage(WINDOWS_DRIVE_FIXED, Some(11), Some(true)),
+            StorageTier::Hdd
+        );
+        assert_eq!(
+            classify_windows_storage(WINDOWS_DRIVE_FIXED, Some(7), Some(false)),
+            StorageTier::Removable
+        );
+        assert_eq!(
+            classify_windows_storage(WINDOWS_DRIVE_REMOTE, None, None),
+            StorageTier::Network
+        );
+        assert_eq!(
+            classify_windows_storage(WINDOWS_DRIVE_REMOVABLE, None, None),
+            StorageTier::Removable
+        );
+
+        let fixed_media = LinuxBlockMedia {
+            device_removable: Some(false),
+            parent_removable: Some(false),
+            on_usb: false,
+        };
+        assert_eq!(
+            classify_linux_storage("/", "ext4", "/dev/nvme0n1p2", fixed_media, Some(false)),
+            StorageTier::Nvme
+        );
+        assert_eq!(
+            classify_linux_storage("/data", "ext4", "/dev/sda1", fixed_media, Some(false)),
+            StorageTier::Ssd
+        );
+        assert_eq!(
+            classify_linux_storage("/archive", "ext4", "/dev/sdb1", fixed_media, Some(true)),
+            StorageTier::Hdd
+        );
+        assert_eq!(
+            classify_linux_storage("/mnt/nas", "cifs", "//nas/share", fixed_media, None),
+            StorageTier::Network
+        );
+        assert_eq!(
+            classify_macos_storage("/", true, false, true),
+            StorageTier::Nvme
+        );
+        assert_eq!(
+            classify_macos_storage("/", true, false, false),
+            StorageTier::Ssd
+        );
+        assert_eq!(
+            classify_macos_storage("/Volumes/USB", false, false, true),
+            StorageTier::Removable
+        );
+        assert_eq!(
+            classify_macos_storage("/Volumes/Share", false, true, true),
+            StorageTier::Network
+        );
+
+        assert_eq!(
+            macos_storage_tier_from_mount_output(
+                "/dev/disk3s1s1 on / (apfs, sealed, local, read-only)\n//nas/share on /Volumes/Share (smbfs, nodev)\n",
+                Path::new("/Volumes/Share/docs"),
+                true,
+            ),
+            StorageTier::Network
+        );
+        assert_eq!(
+            macos_storage_tier_from_mount_output(
+                "/dev/disk3s1s1 on / (apfs, sealed, local, read-only)\n",
+                Path::new("/Users/me"),
+                true,
+            ),
+            StorageTier::Nvme
+        );
+        let temp_sysfs = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(temp_sysfs.path().join("nvme0n1/queue")).expect("mkdir");
+        std::fs::write(temp_sysfs.path().join("nvme0n1/queue/rotational"), "0\n").expect("write");
+        assert_eq!(
+            linux_storage_tier_from_proc_mounts(
+                "/dev/nvme0n1p2 / ext4 rw,relatime 0 0\n//nas/share /mnt/nas cifs rw 0 0\n",
+                Path::new("/home/me"),
+                temp_sysfs.path(),
+            ),
+            StorageTier::Nvme
+        );
+        assert_eq!(
+            linux_storage_tier_from_proc_mounts(
+                "/dev/nvme0n1p2 / ext4 rw,relatime 0 0\n//nas/share /mnt/nas cifs rw 0 0\n",
+                Path::new("/mnt/nas/file.txt"),
+                temp_sysfs.path(),
+            ),
+            StorageTier::Network
+        );
+
+        assert_eq!(
+            StorageTier::Nvme.slower(StorageTier::Removable),
+            StorageTier::Removable
+        );
+        assert_eq!(
+            StorageTier::Unknown.slower(StorageTier::Nvme),
+            StorageTier::Nvme
+        );
+        assert_eq!(
+            StorageTier::Hdd.slower(StorageTier::Unknown),
+            StorageTier::Hdd
+        );
+        assert_eq!(
+            StorageTier::Ssd.slower(StorageTier::Network),
+            StorageTier::Network
+        );
+    }
+
+    #[test]
+    fn seek_penalty_descriptor_and_windows_drive_root_parse_cleanly() {
+        let mut hdd = [0u8; 12];
+        hdd[4..8].copy_from_slice(&12u32.to_le_bytes());
+        hdd[8] = 1;
+        assert_eq!(seek_penalty_from_descriptor(&hdd), Some(true));
+        hdd[8] = 0;
+        assert_eq!(seek_penalty_from_descriptor(&hdd), Some(false));
+        assert_eq!(seek_penalty_from_descriptor(&hdd[..8]), None);
+
+        assert_eq!(
+            windows_drive_root_from_path(Path::new(r"s:\Projects\helm")).as_deref(),
+            Some(r"S:\")
+        );
+        assert_eq!(
+            windows_drive_root_from_path(Path::new(r"\\?\c:\Users")).as_deref(),
+            Some(r"C:\")
+        );
+        assert_eq!(
+            windows_drive_root_from_path(Path::new(r"\\server\share\dir")),
+            None
+        );
+    }
+
+    #[test]
+    fn drive_cache_caches_storage_tier_per_volume_and_clears_on_refresh() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct TierProbe {
+            calls: Arc<AtomicUsize>,
+        }
+        impl DriveProbe for TierProbe {
+            fn probe(&self) -> DriveSnapshot {
+                DriveSnapshot::default()
+            }
+            fn probe_storage_tier(&self, root: &Path) -> StorageTier {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                if root == Path::new(r"S:\") {
+                    StorageTier::Nvme
+                } else {
+                    StorageTier::Hdd
+                }
+            }
+        }
+        let calls = Arc::new(AtomicUsize::new(0));
+        let cache = DriveCache::new(Box::new(TierProbe {
+            calls: Arc::clone(&calls),
+        }));
+        assert_eq!(
+            cache.storage_tier(Path::new(r"s:\Projects\helm")),
+            StorageTier::Nvme
+        );
+        assert_eq!(
+            cache.storage_tier(Path::new(r"S:\Other\File.txt")),
+            StorageTier::Nvme
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let _ = cache.refresh();
+        assert_eq!(
+            cache.storage_tier(Path::new(r"S:\Other\File.txt")),
+            StorageTier::Nvme
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_native_storage_tier_classifies_system_drive() {
+        let system = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".to_owned());
+        let root = format!("{system}\\");
+        let tier = DriveCache::native().storage_tier(Path::new(&root));
+        assert_ne!(
+            tier,
+            StorageTier::Network,
+            "system drive {root} must not classify as network"
         );
     }
 }
