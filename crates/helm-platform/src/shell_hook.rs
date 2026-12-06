@@ -57,7 +57,7 @@ pub fn render_block(shell: ShellHookKind) -> String {
 if (Get-Command helm-cli -ErrorAction SilentlyContinue) {{\n\
     $__helm_env = & helm-cli managed env --shell pwsh --repo (Get-Location).Path 2>$null\n\
     if ($LASTEXITCODE -eq 0 -and $__helm_env) {{\n\
-        Invoke-Expression ($__helm_env -join \"`n\")\n\
+        Invoke-Expression (@($__helm_env) -join \"`n\")\n\
     }}\n\
     Remove-Variable __helm_env -ErrorAction SilentlyContinue\n\
 }}\n\
@@ -83,7 +83,8 @@ fi\n\
             "{MARKER_START}\n\
 if command -q helm-cli\n\
     set -l __helm_env (helm-cli managed env --shell fish --repo \"$PWD\" 2>/dev/null | string collect)\n\
-    if test $status -eq 0 -a -n \"$__helm_env\"\n\
+    set -l __helm_status $pipestatus[1]\n\
+    if test $__helm_status -eq 0 -a -n \"$__helm_env\"\n\
         eval $__helm_env\n\
     end\n\
 end\n\
@@ -208,29 +209,19 @@ pub fn remove_block(existing: &[u8]) -> Result<(Vec<u8>, bool), ShellHookError> 
     };
 
     let mut cut_start = span.start;
-    let mut cut_end = span.end;
+    let cut_end = span.end;
 
-    // Strip the single separator newline added by install_block before the block
-    // when the block was appended after user content.
+    // Strip the single separator newline that install_block prepended before the
+    // block when safe: either the block sits at EOF (handling inputs with or without
+    // a trailing newline) or there is a blank separator line before the block.
+    // Never eat the only newline separating preceding user text from following user
+    // text, and never touch user lines after the block.
     let prefix = &text[..cut_start];
-    if cut_end == text.len() {
-        if prefix.ends_with("\r\n") {
-            cut_start -= 2;
-        } else if prefix.ends_with('\n') {
-            cut_start -= 1;
-        }
-    } else {
-        // User added lines after the block: remove one adjacent blank line if present.
-        let suffix = &text[cut_end..];
-        if prefix.ends_with("\r\n\r\n") {
-            cut_start -= 2;
-        } else if prefix.ends_with("\n\n") {
-            cut_start -= 1;
-        } else if suffix.starts_with("\r\n") {
-            cut_end += 2;
-        } else if suffix.starts_with('\n') {
-            cut_end += 1;
-        }
+    let at_eof = cut_end == text.len();
+    if prefix.ends_with("\r\n") && (at_eof || prefix.ends_with("\r\n\r\n")) {
+        cut_start -= 2;
+    } else if prefix.ends_with('\n') && (at_eof || prefix.ends_with("\n\n")) {
+        cut_start -= 1;
     }
 
     let mut out = String::with_capacity(text.len());

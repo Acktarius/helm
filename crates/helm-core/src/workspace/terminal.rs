@@ -34,10 +34,16 @@ impl Workspace {
         &self,
         cwd: &std::path::Path,
         producer: &str,
-    ) -> Option<(crate::managed::ManagedStore, helm_api::ManagedSessionEnv)> {
-        let store = self.managed_store().ok()?;
-        let session = store.start_auto_env_session(cwd, producer).ok()??;
-        Some((store, session))
+    ) -> Result<Option<(crate::managed::ManagedStore, helm_api::ManagedSessionEnv)>> {
+        let store = match self.managed_store() {
+            Ok(store) => store,
+            Err(_) if self.managed.is_default_store() => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let Some(session) = store.start_auto_env_session(cwd, producer)? else {
+            return Ok(None);
+        };
+        Ok(Some((store, session)))
     }
 
     /// `shell.open_terminal`: open a platform terminal with cwd = the active
@@ -61,7 +67,7 @@ impl Workspace {
         };
 
         let program = self.external_terminal_program()?;
-        if let Some((store, session)) = self.start_managed_auto_env(&os_path, "helm-terminal") {
+        if let Some((store, session)) = self.start_managed_auto_env(&os_path, "helm-terminal")? {
             let result = self
                 .terminal_launcher
                 .launch_with_env(&program, &os_path, &session.env)

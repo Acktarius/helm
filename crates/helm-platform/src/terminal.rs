@@ -180,9 +180,9 @@ impl TerminalLauncher for OsTerminalLauncher {
         cwd: &Path,
         env: &BTreeMap<String, String>,
     ) -> Result<(), TerminalError> {
-        #[cfg(windows)]
-        let invocation = command::folder_invocation(program, cwd);
-        #[cfg(not(windows))]
+        #[cfg(any(windows, target_os = "macos"))]
+        let invocation = command::folder_invocation_with_env(program, cwd, env);
+        #[cfg(not(any(windows, target_os = "macos")))]
         let invocation = Command::new(program);
         spawn_terminal(invocation, program, cwd, env)
     }
@@ -194,7 +194,7 @@ impl TerminalLauncher for OsTerminalLauncher {
         command: &TerminalCommand,
         env: &BTreeMap<String, String>,
     ) -> Result<TerminalLaunchOutcome, TerminalError> {
-        if let Some(invocation) = command::invocation(program, cwd, command) {
+        if let Some(invocation) = command::invocation_with_env(program, cwd, command, env) {
             spawn_terminal(invocation, program, cwd, env)?;
             Ok(TerminalLaunchOutcome::CommandPassed)
         } else {

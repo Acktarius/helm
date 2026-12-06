@@ -791,6 +791,61 @@ fn t2_2_helm_terminal_and_command_dock_inject_auto_env_and_close_session() {
 }
 
 #[test]
+fn auto_env_error_is_surfaced_instead_of_silently_launching() {
+    use helm_platform::shell::{FakeShellRun, FakeShellRunner, ShellRunner};
+    use helm_platform::terminal::{FakeTerminal, TerminalLauncher};
+    use helm_vfs::LocalProvider;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let cfg_dir = tmp.path().join("cfg");
+    let unified = tmp.path().join("unified");
+    let repo = tmp.path().join("repo");
+    fs::create_dir_all(&cfg_dir).unwrap();
+    fs::create_dir_all(&unified).unwrap();
+    fs::create_dir_all(&repo).unwrap();
+
+    // Corrupt managed.toml while explicit managed store is configured
+    fs::write(cfg_dir.join("managed.toml"), "version = 99\n").unwrap();
+
+    let provider = Arc::new(LocalProvider::new(tmp.path().to_path_buf()));
+    let mut mounts = MountTable::new();
+    mounts.mount(
+        VPath::root(),
+        Arc::clone(&provider) as Arc<dyn VfsProvider + Send + Sync>,
+    );
+    let repo_vp = VPath::parse("/repo").unwrap();
+    let mut workspace = Workspace::new(mounts, repo_vp.clone(), repo_vp).expect("workspace");
+    workspace.set_managed_store(ManagedStore::at(&cfg_dir));
+
+    let fake_terminal = Arc::new(FakeTerminal::new());
+    workspace.set_terminal_launcher(Arc::clone(&fake_terminal) as Arc<dyn TerminalLauncher>);
+    let fake_shell = Arc::new(FakeShellRunner::new([FakeShellRun::Output {
+        chunks: Vec::new(),
+        exit_code: 0,
+    }]));
+    workspace.set_shell_runner(Arc::clone(&fake_shell) as Arc<dyn ShellRunner>);
+
+    assert!(
+        workspace.open_terminal().is_err(),
+        "open_terminal must surface managed config/session errors"
+    );
+    assert!(
+        fake_terminal.launched().is_empty(),
+        "terminal must not spawn when auto-env fails"
+    );
+    assert!(
+        workspace
+            .submit_cmdline_with_output(helm_core::PaneSide::Left, "echo hi".into(), true)
+            .is_err(),
+        "Command Dock must surface managed config/session errors"
+    );
+    assert!(
+        fake_shell.requests().is_empty(),
+        "shell must not spawn when auto-env fails"
+    );
+}
+
+#[test]
 fn t2_4_shell_hook_install_idempotent_remove_byte_exact_and_dry_run() {
     use helm_api::{ManagedShellHookAction, ManagedShellHookShell};
 

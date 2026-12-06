@@ -7,7 +7,7 @@ use helm_api::{ManagedSessionEnv, ManagedSessionShell};
 use super::actions::{
     child_folder, ensure_bucket_dir, lease_error, lease_read_error, publish_folder, ActionResult,
 };
-use super::config::{invalid, Config, PORTABLE};
+use super::config::{invalid, Config, Documents, PORTABLE};
 use super::lease::{self, Lease};
 use super::profiles::{self, Expansion, RepoVariables};
 use super::{now, report, ManagedError, ManagedStore};
@@ -20,7 +20,25 @@ impl ManagedStore {
         cwd: &Path,
         producer: &str,
     ) -> Result<Option<ManagedSessionEnv>, ManagedError> {
-        let config = self.config()?.effective;
+        let preview = self.config()?.effective;
+        if !preview.sessions.auto_env {
+            return Ok(None);
+        }
+        let Some(root_id) = preview.sessions.root.as_deref() else {
+            return Ok(None);
+        };
+        let active = preview
+            .roots
+            .iter()
+            .find(|root| root.id == root_id)
+            .is_some_and(|root| root.path.is_some());
+        if !active {
+            return Ok(None);
+        }
+        // Serialize session folder creation with concurrent config saves and purges.
+        let _guard = self.lock_writer()?;
+        let documents = Documents::load(&self.dir)?;
+        let config = documents.validate(&self.dir)?;
         if !config.sessions.auto_env {
             return Ok(None);
         }
@@ -37,6 +55,8 @@ impl ManagedStore {
         }
         let repo = cwd.to_str();
         let file = self.dir.join(PORTABLE);
+        // Record Helm's PID for detached terminal sessions (Command Dock explicitly closes
+        // the session via ManagedAutoEnvGuard on command exit, and failed launches close it).
         match start(
             &config,
             &file,

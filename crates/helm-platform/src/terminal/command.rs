@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;
 
@@ -5,8 +6,18 @@ use crate::shell::ShellGrammar;
 
 use super::TerminalCommand;
 
-#[cfg(windows)]
+#[cfg(all(test, windows))]
 pub(super) fn invocation(program: &Path, cwd: &Path, request: &TerminalCommand) -> Option<Command> {
+    invocation_with_env(program, cwd, request, &BTreeMap::new())
+}
+
+#[cfg(windows)]
+pub(super) fn invocation_with_env(
+    program: &Path,
+    cwd: &Path,
+    request: &TerminalCommand,
+    env: &BTreeMap<String, String>,
+) -> Option<Command> {
     use crate::shell::resolve::set_cmd_literal_env;
 
     let shell = &request.shell;
@@ -20,18 +31,20 @@ pub(super) fn invocation(program: &Path, cwd: &Path, request: &TerminalCommand) 
             ShellGrammar::PowerShell => {
                 // WT splits semicolons and rebuilds the child command line
                 // without escaping inner quotes. EncodedCommand preserves
-                // the entire PowerShell script through both parsers.
+                // both env assignments and the PowerShell script across wt IPC.
                 command.arg("-NoExit");
-                append_encoded_powershell(&mut command, &request.line);
+                let script = prepend_powershell_env(env, Some(&request.line));
+                append_encoded_powershell(&mut command, &script);
             }
             ShellGrammar::Cmd => {
-                set_cmd_literal_env(&mut command, &request.line);
+                let full_line = prepend_cmd_env(env, &request.line)?;
+                set_cmd_literal_env(&mut command, &full_line);
                 // WT wraps arguments containing spaces in double quotes.
                 // The leading space ensures that it always wraps the line,
                 // and /S removes just those outer quotes.
                 command
                     .args(["/D", "/V:OFF", "/S", "/K"])
-                    .arg(format!(" {}", escape_wt(&request.line)));
+                    .arg(format!(" {}", escape_wt(&full_line)));
             }
             ShellGrammar::Posix => return None,
         }
@@ -64,8 +77,17 @@ pub(super) fn invocation(program: &Path, cwd: &Path, request: &TerminalCommand) 
     }
 }
 
-#[cfg(windows)]
+#[cfg(all(test, windows))]
 pub(super) fn folder_invocation(program: &Path, cwd: &Path) -> Command {
+    folder_invocation_with_env(program, cwd, &BTreeMap::new())
+}
+
+#[cfg(windows)]
+pub(super) fn folder_invocation_with_env(
+    program: &Path,
+    cwd: &Path,
+    env: &BTreeMap<String, String>,
+) -> Command {
     use std::os::windows::process::CommandExt;
     use windows_sys::Win32::System::Threading::CREATE_NEW_CONSOLE;
 
@@ -81,10 +103,60 @@ pub(super) fn folder_invocation(program: &Path, cwd: &Path) -> Command {
         command
             .args(["new-tab", "-d"])
             .arg(escape_wt(&cwd.to_string_lossy()));
+        if !env.is_empty() {
+            // `wt new-tab` forwards to an existing Windows Terminal server over IPC
+            // and drops client environment variables; set them inside the tab shell.
+            let script = prepend_powershell_env(env, None);
+            command.args(["--", "powershell.exe", "-NoExit"]);
+            append_encoded_powershell(&mut command, &script);
+        }
     } else {
         command.creation_flags(CREATE_NEW_CONSOLE);
     }
     command
+}
+
+#[cfg(windows)]
+fn powershell_single_quoted(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for ch in value.chars() {
+        if matches!(ch, '\'' | '\u{2018}' | '\u{2019}' | '\u{201a}' | '\u{201b}') {
+            escaped.push(ch);
+        }
+        escaped.push(ch);
+    }
+    escaped
+}
+
+#[cfg(windows)]
+fn prepend_powershell_env(env: &BTreeMap<String, String>, line: Option<&str>) -> String {
+    let mut script = String::new();
+    for (name, value) in env {
+        script.push_str(&format!(
+            "$env:{name} = '{}'\n",
+            powershell_single_quoted(value)
+        ));
+    }
+    if let Some(line) = line {
+        script.push_str(line);
+    }
+    script
+}
+
+#[cfg(windows)]
+fn prepend_cmd_env(env: &BTreeMap<String, String>, line: &str) -> Option<String> {
+    if env.is_empty() {
+        return Some(line.to_owned());
+    }
+    let mut parts = Vec::with_capacity(env.len() + 1);
+    for (name, value) in env {
+        if value.contains(['"', '%', '\r', '\n']) {
+            return None;
+        }
+        parts.push(format!(r#"set "{name}={value}""#));
+    }
+    parts.push(line.to_owned());
+    Some(parts.join(" & "))
 }
 
 #[cfg(windows)]
@@ -157,7 +229,12 @@ fn escape_wt(arg: &str) -> String {
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn invocation(program: &Path, _: &Path, request: &TerminalCommand) -> Option<Command> {
+pub(super) fn invocation_with_env(
+    program: &Path,
+    _: &Path,
+    request: &TerminalCommand,
+    _env: &BTreeMap<String, String>,
+) -> Option<Command> {
     let flag = match program.file_name()?.to_str()? {
         "x-terminal-emulator" | "xterm" | "konsole" | "alacritty" => "-e",
         "gnome-terminal" => "--",
@@ -174,11 +251,46 @@ pub(super) fn invocation(program: &Path, _: &Path, request: &TerminalCommand) ->
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn invocation(program: &Path, cwd: &Path, request: &TerminalCommand) -> Option<Command> {
+pub(super) fn folder_invocation_with_env(
+    program: &Path,
+    cwd: &Path,
+    env: &BTreeMap<String, String>,
+) -> Command {
+    if !env.is_empty()
+        && program
+            .file_name()
+            .and_then(|s| s.to_str())
+            .is_some_and(|name| name == "Terminal")
+    {
+        let shell = std::env::var("SHELL")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "/bin/zsh".into());
+        let mut command = osascript_terminal_command(cwd, env);
+        command.arg(shell);
+        return command;
+    }
+    Command::new(program)
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn invocation_with_env(
+    program: &Path,
+    cwd: &Path,
+    request: &TerminalCommand,
+    env: &BTreeMap<String, String>,
+) -> Option<Command> {
     if program.file_name()?.to_str()? != "Terminal" {
         return None;
     }
     let shell = posix_shell(request)?;
+    let mut command = osascript_terminal_command(cwd, env);
+    command.arg(shell.get_program()).args(shell.get_args());
+    Some(command)
+}
+
+#[cfg(target_os = "macos")]
+fn osascript_terminal_command(cwd: &Path, env: &BTreeMap<String, String>) -> Command {
     let mut command = Command::new("/usr/bin/osascript");
     // Pass each value separately. Terminal parses a shell command string;
     // AppleScript quotes each argv item before building that string.
@@ -199,10 +311,14 @@ pub(super) fn invocation(program: &Path, cwd: &Path, request: &TerminalCommand) 
     "#,
             "--",
         ])
-        .arg(cwd)
-        .arg(shell.get_program())
-        .args(shell.get_args());
-    Some(command)
+        .arg(cwd);
+    if !env.is_empty() {
+        command.arg("/usr/bin/env");
+        for (key, value) in env {
+            command.arg(format!("{key}={value}"));
+        }
+    }
+    command
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", test))]
@@ -231,7 +347,12 @@ pub(super) fn posix_shell(request: &TerminalCommand) -> Option<Command> {
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-pub(super) fn invocation(_: &Path, _: &Path, _: &TerminalCommand) -> Option<Command> {
+pub(super) fn invocation_with_env(
+    _: &Path,
+    _: &Path,
+    _: &TerminalCommand,
+    _: &BTreeMap<String, String>,
+) -> Option<Command> {
     None
 }
 
@@ -328,5 +449,58 @@ mod attached_tests {
             .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
             .collect();
         assert_eq!(String::from_utf16(&units).unwrap(), request.line);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wt_folder_and_command_invocations_embed_managed_env_across_ipc() {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+
+        let env = BTreeMap::from([
+            (
+                "CARGO_TARGET_DIR".to_string(),
+                r"S:\Managed\cache\o'brien".to_string(),
+            ),
+            ("TMP".to_string(), r"S:\Managed\tmp\sess".to_string()),
+        ]);
+        let folder_cmd =
+            folder_invocation_with_env(Path::new("wt.exe"), Path::new(r"S:\repo"), &env);
+        let args: Vec<_> = folder_cmd.get_args().map(|a| a.to_str().unwrap()).collect();
+        assert!(args.contains(&"powershell.exe"), "args: {args:?}");
+        assert!(args.contains(&"-EncodedCommand"), "args: {args:?}");
+        let encoded = args.last().unwrap();
+        let decoded = STANDARD.decode(encoded).unwrap();
+        let units: Vec<_> = decoded
+            .chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .collect();
+        let script = String::from_utf16(&units).unwrap();
+        assert!(
+            script.contains(r"$env:CARGO_TARGET_DIR = 'S:\Managed\cache\o''brien'"),
+            "decoded script: {script}"
+        );
+        assert!(
+            script.contains(r"$env:TMP = 'S:\Managed\tmp\sess'"),
+            "decoded script: {script}"
+        );
+
+        let req = TerminalCommand {
+            shell: ResolvedShell {
+                program: "powershell.exe".into(),
+                grammar: ShellGrammar::PowerShell,
+            },
+            line: "cargo test".into(),
+        };
+        let run_cmd = invocation_with_env(Path::new("wt.exe"), Path::new(r"S:\repo"), &req, &env)
+            .expect("wt powershell command");
+        let run_args: Vec<_> = run_cmd.get_args().map(|a| a.to_str().unwrap()).collect();
+        let decoded = STANDARD.decode(run_args.last().unwrap()).unwrap();
+        let units: Vec<_> = decoded
+            .chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .collect();
+        let run_script = String::from_utf16(&units).unwrap();
+        assert!(run_script.contains("$env:CARGO_TARGET_DIR"));
+        assert!(run_script.ends_with("cargo test"));
     }
 }

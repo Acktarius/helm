@@ -321,6 +321,9 @@ impl Workspace {
         let cwd = self.shell_cwd(&origin)?;
         self.check_shell_line(&line, confirmed)?;
         let shell = self.cmdline.shell()?;
+        let managed_session = self
+            .start_managed_auto_env(&cwd, "helm-cmdline")?
+            .map(|(store, session)| ManagedAutoEnvGuard { store, session });
         if let Some(evicted) = self.cmdline.evict_if_needed()? {
             self.cmdline_refresh(&evicted);
         }
@@ -350,9 +353,6 @@ impl Workspace {
         let sender = self.bus.global_sender();
         self.cmdline.runs.push_front(record.clone());
         notify(&sender, &summary);
-        let managed_session = self
-            .start_managed_auto_env(&cwd, "helm-cmdline")
-            .map(|(store, session)| ManagedAutoEnvGuard { store, session });
         let pump = Pump {
             run: Arc::downgrade(&record),
             sender: sender.clone(),
@@ -395,7 +395,7 @@ impl Workspace {
         let program = self.external_terminal_program()?;
         let command = TerminalCommand { shell, line };
         let result =
-            if let Some((store, session)) = self.start_managed_auto_env(&cwd, "helm-terminal") {
+            if let Some((store, session)) = self.start_managed_auto_env(&cwd, "helm-terminal")? {
                 let outcome = self
                     .terminal_launcher()
                     .launch_with_command_and_env(&program, &cwd, &command, &session.env)

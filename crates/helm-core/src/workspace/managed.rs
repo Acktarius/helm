@@ -33,6 +33,12 @@ pub(super) struct ManagedWorkspace {
     mutation: Work<ManagedMutation>,
 }
 
+impl ManagedWorkspace {
+    pub(super) fn is_default_store(&self) -> bool {
+        self.store.is_none()
+    }
+}
+
 #[derive(Default)]
 enum Work<T> {
     #[default]
