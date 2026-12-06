@@ -84,7 +84,8 @@ those apps land their frontend toolchains in-tree.
 ### CI
 
 `.github/workflows/ci.yml` runs on Linux, Windows, and macOS: `fmt --check`, clippy
-`-D warnings`, `cargo test --workspace`, and per-crate coverage gates. Empty UI shells
+`-D warnings`, `cargo test --workspace` (minus the coverage-gated crates, whose
+suites run once inside their gate), and per-crate coverage gates. Empty UI shells
 are intentionally exempt from coverage floors until they gain real logic.
 
 ### Local VM safeguards
