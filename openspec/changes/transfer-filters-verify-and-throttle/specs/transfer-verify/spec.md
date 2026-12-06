@@ -23,7 +23,7 @@ For a verified file item, the engine SHALL compute the SHA-256 digest of the sou
 - **THEN** no file exists at the destination, no staging artefact remains, and the item is recorded as failed with kind `verify_mismatch`
 
 ### Requirement: A verify failure changes nothing the user had
-When verification of an item that would overwrite an occupant fails, the occupant SHALL be unchanged, no backup of it SHALL be taken, and the item SHALL contribute no undo effect. A verified copy-then-delete move SHALL delete its source only after a verified publication. Under the Ask error policy, a verify failure SHALL park the job with retry, skip, skip-all and abort available. Retry SHALL re-read the source in full. Under the continue and stop policies, the item SHALL be recorded failed, as with any item failure.
+When verification of an item that would overwrite an occupant fails, the occupant SHALL be unchanged, no backup of it SHALL be taken, and the item SHALL contribute no undo effect. A verified copy-then-delete move SHALL delete its source only after a verified publication of that file; when that file is moved on its own, a failure or skip on another item of the job SHALL NOT keep its source. A folder moved as a whole by copy-then-delete SHALL keep all its sources when any of its files fails. Under the Ask error policy, a verify failure SHALL park the job with retry, skip, skip-all and abort available. Retry SHALL re-read the source in full. Under the continue and stop policies, the item SHALL be recorded failed, as with any item failure.
 
 #### Scenario: Overwrite keeps the occupant on mismatch
 - **WHEN** a verified copy under the Overwrite policy meets an occupant and the staged artefact is corrupted
@@ -32,6 +32,10 @@ When verification of an item that would overwrite an occupant fails, the occupan
 #### Scenario: Move keeps its source on mismatch
 - **WHEN** a verified cross-provider move's read-back mismatches
 - **THEN** the source file remains and the destination is absent
+
+#### Scenario: An earlier mismatch does not keep a later moved source
+- **WHEN** a verified overwrite move of two files runs under the Continue policy and the first file's read-back mismatches
+- **THEN** the first source and its occupant are unchanged, the second destination holds the second source's bytes, and the second source is gone
 
 #### Scenario: Retry after a transient mismatch succeeds
 - **WHEN** a job submitted with the Ask error policy parks on `verify_mismatch` and the fault no longer applies

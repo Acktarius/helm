@@ -701,3 +701,42 @@ fn review3_plain_delete_of_a_populated_folder_still_parks_under_ask() {
     expect_bytes(&*vfs, "/folder/child", b"keep");
     expect_bytes(&*vfs, "/later", b"later");
 }
+
+// Final review: a failed check on an earlier file must not turn a later,
+// verified overwrite move into a copy that keeps its source.
+#[test]
+fn final_review_later_verified_overwrite_move_deletes_its_source_after_an_earlier_mismatch() {
+    let dir = tempfile::tempdir().unwrap();
+    let vfs = Arc::new(
+        FakeVfs::builder()
+            .dir("/src")
+            .dir("/dst")
+            .file_with_content("/src/a", b"first payload")
+            .file_with_content("/src/b", b"second payload")
+            .file_with_content("/dst/a", b"first occupant")
+            .file_with_content("/dst/b", b"second occupant")
+            .build(),
+    );
+    vfs.schedule(FaultRule::corrupt_staged_byte(0).on_path(&vp("/dst/a")));
+    let engine = open_engine(vfs.clone(), &dir.path().join("queue"));
+    let job = engine
+        .submit(
+            verified(
+                JobRequest::Move {
+                    sources: vec![vp("/src/a"), vp("/src/b")],
+                    destination: vp("/dst"),
+                },
+                ConflictPolicy::Overwrite,
+            )
+            .with_error_policy(ErrorPolicy::Continue),
+        )
+        .unwrap();
+    assert_eq!(engine.wait(job), Some(JobState::CompletedWithErrors));
+    expect_bytes(&*vfs, "/src/a", b"first payload");
+    expect_bytes(&*vfs, "/dst/a", b"first occupant");
+    expect_bytes(&*vfs, "/dst/b", b"second payload");
+    assert!(matches!(
+        vfs.metadata(&vp("/src/b")),
+        Err(VfsError::NotFound { .. })
+    ));
+}

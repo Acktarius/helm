@@ -6792,9 +6792,7 @@ fn checkpoint_item(
                     record.verified_files = record.verified_files.saturating_add(1);
                     settled.transfer = Some(crate::journal::TransferOutcome::Verified);
                 }
-                if record.spec.transfer_options.filter.is_some() {
-                    record.last_successful_copy = Some(index);
-                }
+                record.last_successful_copy = Some(index);
             }
             if item.action() == crate::ItemAction::RemoveEmptySourceDir && mutations.is_empty() {
                 record.source_folders_kept = record.source_folders_kept.saturating_add(1);
@@ -7337,9 +7335,14 @@ fn serial_step(
                     .filter
                     .as_ref()
                     .is_some_and(crate::TransferFilter::is_active);
-            let blocked = if filtered_file_cleanup {
-                // Filtered moves expand one file at a time. Its immediately
-                // preceding copy must have published successfully.
+            // A file moved by copy-then-delete on its own (a filtered move,
+            // or a verified overwrite) carries its kind, and its removal sits
+            // right after its own copy. That copy's publication is the proof;
+            // another file's failure is not. A tree expansion keeps the
+            // whole-job gate so a folder is never left half-moved.
+            let file_cleanup = item.is_guarded() && item.expected_source_kind().is_some();
+            let blocked = if filtered_file_cleanup || file_cleanup {
+                // Its immediately preceding copy must have published successfully.
                 !cursor.checked_sub(1).is_some_and(|previous| {
                     record.last_successful_copy == Some(previous)
                         && record.items.get(previous).and_then(PlanItem::source)

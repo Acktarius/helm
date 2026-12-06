@@ -2416,7 +2416,7 @@ fn execute_move(item: &PlanItem, ctx: &ItemContext<'_>, verify: VerificationSink
         && ctx.overwrite_backup.is_some()
         && checked_kind == Some(FileType::File)
     {
-        return expand_move_for_execution(item, ctx, source, &target);
+        return expand_move_for_execution(item, ctx, source, &target, Some(MoveLeafKind::File));
     }
 
     let stashed = if overwrite {
@@ -2492,7 +2492,7 @@ fn execute_move(item: &PlanItem, ctx: &ItemContext<'_>, verify: VerificationSink
                     Executed::Failed(error)
                 };
             }
-            expand_move_for_execution(item, ctx, source, &target)
+            expand_move_for_execution(item, ctx, source, &target, item.expected_source_kind())
         }
         Err(err @ VfsError::AlreadyExists { .. }) if ctx.policy == ConflictPolicy::Ask && !stashed => {
             match occupant(ctx.provider, &target) {
@@ -2517,8 +2517,9 @@ fn expand_move_for_execution(
     ctx: &ItemContext<'_>,
     source: &VPath,
     target: &VPath,
+    kind: Option<MoveLeafKind>,
 ) -> Executed {
-    let expansion = if let Some(kind) = item.expected_source_kind() {
+    let expansion = if let Some(kind) = kind {
         match check_move_leaf(ctx.provider, source, kind) {
             Ok(meta) => Ok(crate::plan::expand_move_leaf(
                 ctx.provider,
