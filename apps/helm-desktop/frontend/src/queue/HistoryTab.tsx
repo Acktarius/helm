@@ -32,7 +32,7 @@ import { For, Match, Show, Switch, createEffect, createMemo, createSignal, on, o
 import type { JobErrorWindow, JobInfo, RevealWhich } from "../generated/api";
 import { PHOSPHOR_VIEWBOX, phosphorPaths, type PhosphorIconName } from "../icons/phosphor";
 import { claimsBrowserAccelerator } from "../keys/keyboardRoute";
-import { displayPath } from "../nativePath";
+import { displayPath, displayPathText } from "../nativePath";
 import { hasMore, type QueueWindowState } from "./drawerPaging";
 import { retryControl } from "./historyActions";
 import {
@@ -46,8 +46,7 @@ import {
   type HistoryStatusFilter,
 } from "./historyFilter";
 import { groupHistory, type HistoryListItem } from "./historyGroups";
-import { historyRowPresentation } from "./historyRow";
-import { transferFacts } from "./transferFacts";
+import { formatNumber, HISTORY_LOCALE, historyRowPresentation, historyTransferFacts } from "./historyRow";
 
 /** How long typing in the path field pauses before core is asked. */
 const PATH_FILTER_DELAY_MS = 150;
@@ -116,8 +115,7 @@ function basename(path: string): string {
   return segments[segments.length - 1] ?? path;
 }
 
-const numberFormat = new Intl.NumberFormat();
-const formatCount = (value: number) => numberFormat.format(value);
+const formatCount = formatNumber;
 
 /** One filter's place in the list, so returning to it can restore where the user was. */
 function filterKey(filter: HistoryFilterState): string {
@@ -226,14 +224,14 @@ function HistoryRow(props: {
           {(source) => (
             <span class="history-row__route">
               <span class="history-row__path history-row__path--source" title={source().full}>
-                {source().text}
+                <bdi dir="ltr">{source().text}</bdi>
               </span>
               <Show when={view().destination}>
                 {(destination) => (
                   <>
                     <Icon name="arrowRight" class="history-row__route-arrow" />
                     <span class="history-row__path" title={destination().full}>
-                      {destination().text}
+                      <bdi dir="ltr">{destination().text}</bdi>
                     </span>
                   </>
                 )}
@@ -388,9 +386,9 @@ function HistoryRow(props: {
           )}
         </Show>
       </span>
-      <Show when={transferFacts(props.job).length > 0}>
+      <Show when={historyTransferFacts(props.job).length > 0}>
         <ul class="history-row__transfer-facts" aria-label="Transfer outcomes">
-          <For each={transferFacts(props.job)}>{(fact) => <li>{fact}</li>}</For>
+          <For each={historyTransferFacts(props.job)}>{(fact) => <li>{fact}</li>}</For>
         </ul>
       </Show>
       <Show when={peek() && props.errors && props.errors.errors.length > 0 ? props.errors : undefined}>
@@ -401,9 +399,9 @@ function HistoryRow(props: {
             <div class="history-row__peek">
               <For each={shown()}>
                 {(error) => (
-                  <span class="history-row__peek-item" title={`${displayPath(error.path)} — ${error.reason}`}>
+                  <span class="history-row__peek-item" title={`${displayPath(error.path)} — ${displayPathText(error.reason)}`}>
                     <Icon name="warning" class="history-row__peek-icon" />
-                    {basename(error.path)} — {error.reason}
+                    {basename(error.path)} — {displayPathText(error.reason)}
                   </span>
                 )}
               </For>
@@ -429,7 +427,7 @@ export function HistoryTab(props: HistoryTabProps) {
   const rowEls = new Map<number, HTMLElement>();
 
   const items = createMemo<HistoryListItem[]>(() =>
-    groupHistory(props.window?.jobs ?? [], { now: (props.now ?? (() => new Date()))() }),
+    groupHistory(props.window?.jobs ?? [], { now: (props.now ?? (() => new Date()))(), locale: HISTORY_LOCALE }),
   );
   const itemKey = (item: HistoryListItem) => (item.kind === "heading" ? `h:${item.key}` : `r:${item.job.id}`);
   const byKey = createMemo(() => new Map(items().map((item) => [itemKey(item), item] as const)));

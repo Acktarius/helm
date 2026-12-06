@@ -135,6 +135,53 @@ fn copy_retries_only_the_failed_exact_pair_and_links_survive_reopen() {
     assert_eq!(retry.error, ErrorPolicy::Continue);
 }
 
+/// A retry is the review of the original's failures: once submitted, the
+/// original no longer needs attention (9.2 critique), across a reopen, while
+/// retrying it again stays possible.
+#[test]
+fn submitting_a_retry_acknowledges_the_originals_failures() {
+    let vfs = Arc::new(
+        FakeVfs::builder()
+            .dir("/dst")
+            .dir("/src")
+            .file_with_content("/src/b", b"b")
+            .file("/dst/b", 3)
+            .build(),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("queue.jsonl");
+    let engine = open(&vfs, &journal);
+    let original = submit(
+        &engine,
+        JobRequest::Copy {
+            sources: vec![vp("/src/b")],
+            destination: vp("/dst"),
+        },
+    );
+    assert_eq!(engine.wait(original), Some(JobState::CompletedWithErrors));
+    assert_eq!(engine.has_unreviewed_issues(original), Some(true));
+    let RetryOutcome::DryRun { .. } = engine.retry_failed(original, true).unwrap() else {
+        panic!("expected retry preview");
+    };
+    assert_eq!(engine.has_unreviewed_issues(original), Some(true));
+
+    vfs.delete(&vp("/dst/b"), DeleteMode::Single).unwrap();
+    successful_retry(&engine, original, 1, 1);
+    assert_eq!(engine.has_unreviewed_issues(original), Some(false));
+    assert_eq!(
+        engine.job(original).unwrap().retry,
+        RetryAvailability::Available {
+            covered: 1,
+            total: 1
+        }
+    );
+    drop(engine);
+    assert_eq!(
+        open(&vfs, &journal).has_unreviewed_issues(original),
+        Some(false)
+    );
+}
+
 #[test]
 fn move_retries_the_exact_move_pair_and_removes_the_source() {
     let vfs = Arc::new(

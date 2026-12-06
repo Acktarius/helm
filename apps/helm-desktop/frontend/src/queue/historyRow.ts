@@ -22,6 +22,18 @@
 import type { JobInfo, OpKind } from "../generated/api";
 import type { PhosphorIconName } from "../icons/phosphor";
 import { displayPath } from "../nativePath";
+import { transferFacts } from "./transferFacts";
+
+/**
+ * The language History formats dates, times and numbers in: the UI's own
+ * (English labels), never the machine's locale, so a heading never reads
+ * "Today  nedelja, 6. december". British English gives "Saturday 5 December",
+ * 24-hour "09:14" and "1,208", as the panes and the mockup do.
+ */
+export const HISTORY_LOCALE = "en-GB";
+
+const numberFormat = new Intl.NumberFormat(HISTORY_LOCALE);
+export const formatNumber = (value: number): string => numberFormat.format(value);
 
 export type HistoryIconTone = "normal" | "bad" | "muted";
 export type HistoryStatusTone = "normal" | "bad" | "warn";
@@ -93,7 +105,7 @@ function capitalize(value: string): string {
 }
 
 function count(value: number, one: string, many: string): string {
-  return `${new Intl.NumberFormat().format(value)} ${value === 1 ? one : many}`;
+  return `${formatNumber(value)} ${value === 1 ? one : many}`;
 }
 
 /** Whether the title names the single item instead of counting. */
@@ -160,9 +172,9 @@ function status(job: JobInfo): { status: string; statusTone: HistoryStatusTone }
     // `items_done` counts every settled item — done, skipped and failed.
     const succeeded = Math.max(0, job.progress.items_done - job.skipped - failed);
     const done = DONE_WORD[job.verb] ?? "done";
-    const failedText = `${new Intl.NumberFormat().format(failed)} failed`;
+    const failedText = `${formatNumber(failed)} failed`;
     return {
-      status: succeeded > 0 ? `${failedText} · ${new Intl.NumberFormat().format(succeeded)} ${done}` : failedText,
+      status: succeeded > 0 ? `${failedText} · ${formatNumber(succeeded)} ${done}` : failedText,
       statusTone: "bad",
     };
   }
@@ -175,18 +187,19 @@ function status(job: JobInfo): { status: string; statusTone: HistoryStatusTone }
     }
     default:
       return {
-        status: job.skipped > 0 ? `Completed · ${new Intl.NumberFormat().format(job.skipped)} skipped` : "Completed",
+        status: job.skipped > 0 ? `Completed · ${formatNumber(job.skipped)} skipped` : "Completed",
         statusTone: "normal",
       };
   }
 }
 
 /**
- * `finish_time` as `Intl`'s locale-aware hour:minute — the reader's own
- * local wall clock. No seconds: the day heading above carries the date.
+ * `finish_time` as two-digit 24-hour "08:55" on the reader's local wall
+ * clock. No seconds: the day heading above carries the date.
  */
+const timeFormat = new Intl.DateTimeFormat(HISTORY_LOCALE, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 function formatFinishTime(finishTimeMs: number): string {
-  return new Date(finishTimeMs).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  return timeFormat.format(finishTimeMs);
 }
 
 function routePart(path: string, shown: string): HistoryRoutePart {
@@ -212,4 +225,16 @@ export function historyRowPresentation(job: JobInfo): HistoryRowPresentation {
       ? {}
       : { destination: routePart(job.destination, job.destination) }),
   };
+}
+
+/** What `transferFacts` says when verification checked nothing — true, but nothing to read. */
+const NOTHING_VERIFIED = "0 files verified · 0 verification failures";
+
+/**
+ * The transfer facts a History row shows: the shared list (`transferFacts.ts`)
+ * minus the 0-of-0 verify line every unverified copy or move would otherwise
+ * carry. Filter facts and non-zero verify counts stay.
+ */
+export function historyTransferFacts(job: JobInfo): string[] {
+  return transferFacts(job).filter((fact) => fact !== NOTHING_VERIFIED);
 }

@@ -18,7 +18,8 @@ function job(partial: Partial<JobInfo> & { state: JobInfo["state"] }): JobInfo {
   };
 }
 
-const n = (value: number) => new Intl.NumberFormat().format(value);
+/** History formats numbers in its UI language (en-GB), never the machine's locale. */
+const n = (value: number) => new Intl.NumberFormat("en-GB").format(value);
 
 describe("historyRowPresentation — a sentence title from the job itself", () => {
   it("counts files for a copy whose one source holds many files", () => {
@@ -31,7 +32,7 @@ describe("historyRowPresentation — a sentence title from the job itself", () =
     expect(historyRowPresentation(j).title).toBe(`Copied ${n(214)} files`);
   });
 
-  it("names the one file a single-file copy moved, and counts in the runtime's own digits", () => {
+  it("names the one file a single-file copy moved, and counts in the UI language's digits", () => {
     const single = job({
       state: "Completed",
       progress: { items_done: 1, items_total: 1, bytes_done: 1, bytes_total: 1 },
@@ -46,7 +47,8 @@ describe("historyRowPresentation — a sentence title from the job itself", () =
       progress: { items_done: 1208, items_total: 1208, bytes_done: 0, bytes_total: 0 },
       source: { path: "/D/tmp/build-cache", count: 1 },
     });
-    expect(historyRowPresentation(many).title).toBe(`Deleted ${n(1208)} files`);
+    // Pinned literally: the UI language groups thousands with a comma on any machine.
+    expect(historyRowPresentation(many).title).toBe("Deleted 1,208 files");
   });
 
   it.each([
@@ -153,13 +155,13 @@ describe("historyRowPresentation — the route", () => {
 });
 
 describe("historyRowPresentation — finish time", () => {
-  it("renders JobInfo.finish_time as the reader's local hour and minute", () => {
-    const finishMs = Date.UTC(2024, 0, 1, 12, 34);
-    const expected = new Date(finishMs).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-    expect(historyRowPresentation(job({ state: "Completed", finish_time: finishMs })).finishTime).toBe(expected);
+  it("renders JobInfo.finish_time as local two-digit 24-hour time, whatever the machine locale", () => {
+    const at = (hour: number, minute: number) => new Date(2024, 0, 1, hour, minute).getTime();
+    expect(historyRowPresentation(job({ state: "Completed", finish_time: at(8, 5) })).finishTime).toBe("08:05");
     expect(
-      historyRowPresentation(job({ state: "CompletedWithErrors", failure_count: 1, finish_time: finishMs })).finishTime,
-    ).toBe(expected);
+      historyRowPresentation(job({ state: "CompletedWithErrors", failure_count: 1, finish_time: at(23, 55) })).finishTime,
+    ).toBe("23:55");
+    expect(historyRowPresentation(job({ state: "Completed", finish_time: at(0, 5) })).finishTime).toBe("00:05");
   });
 
   it("shows a dash, never a guess, for a job with no finish time (its row sits under Time unknown)", () => {

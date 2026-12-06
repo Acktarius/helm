@@ -1,11 +1,15 @@
 ## ADDED Requirements
 
 ### Requirement: Failed items of a finished job can be retried as a linked job
-The engine SHALL offer to retry a terminal job's recorded failed items when the job is a copy, move, delete, move to Trash, attribute change, rename or folder creation and it has at least one recorded failed item. A retry SHALL submit a new job of the same operation, with the same conflict and error policies, containing only the recorded failed items, planned afresh against the current file system, so conflicts and refusals are decided again. The new job SHALL record which job it retries, and the original job SHALL record the newest job that retried it. Retry SHALL be refused, without submitting anything, when the job is not terminal, is no longer in History, has no recorded failed items, has failure details unavailable, or is an undo, archive pack or extract, split or combine job; the refusal SHALL carry a typed reason. When more failures happened than were recorded, a retry SHALL cover the recorded items and report how many it covers out of the total. A dry run SHALL report the items a retry would submit without submitting it. Retrying the same job again SHALL submit another new job.
+The engine SHALL offer to retry a terminal job's recorded failed items when the job is a copy, move, delete, move to Trash, attribute change, rename or folder creation and it has at least one recorded failed item. A retry SHALL submit a new job of the same operation, with the same conflict and error policies, containing only the recorded failed items, planned afresh against the current file system, so conflicts and refusals are decided again. The new job SHALL record which job it retries, and the original job SHALL record the newest job that retried it. Retry SHALL be refused, without submitting anything, when the job is not terminal, is no longer in History, has no recorded failed items, has failure details unavailable, or is an undo, archive pack or extract, split or combine job; the refusal SHALL carry a typed reason. When more failures happened than were recorded, a retry SHALL cover the recorded items and report how many it covers out of the total. A dry run SHALL report the items a retry would submit without submitting it. Submitting a retry SHALL acknowledge the original job's failures, so it no longer needs attention, while a dry run SHALL NOT. Retrying the same job again SHALL submit another new job.
 
 #### Scenario: Retry copies only the failed files
 - **WHEN** a 214-file copy finished with three failed files and the user retries it after the files became readable
 - **THEN** a new copy job with exactly those three items runs to completion, it records that it retries the original job, and the original job records the new job
+
+#### Scenario: A submitted retry settles the original's attention
+- **WHEN** a job that finished with failed items and needs attention is retried
+- **THEN** the original no longer needs attention, also after the queue is reopened, and it can still be retried again
 
 #### Scenario: Retry of a running job is refused
 - **WHEN** a retry is requested for a job that is still running

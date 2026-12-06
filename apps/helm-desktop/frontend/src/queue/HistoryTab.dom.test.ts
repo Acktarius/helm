@@ -5,6 +5,9 @@
  * empty states. Rendered for real (jsdom) so a broken wire between the
  * strip and the filter, or a heading that takes the cursor, fails here.
  */
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { batch, createComponent, createSignal } from "solid-js";
 import { render } from "solid-js/web";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -26,7 +29,8 @@ afterEach(() => {
 
 const NOW = new Date(2026, 11, 6, 15, 0);
 const DAY = 86_400_000;
-const n = (value: number) => new Intl.NumberFormat().format(value);
+/** History formats numbers in its UI language (en-GB), never the machine's locale. */
+const n = (value: number) => new Intl.NumberFormat("en-GB").format(value);
 
 function job(id: number, partial: Partial<JobInfo> = {}): JobInfo {
   return {
@@ -76,7 +80,14 @@ describe("History tab — day headings", () => {
     const legacy = job(4, { finish_time: null });
     mount({ window: { jobs: [legacy, today, yesterday, fiveAgo], total: 4 } });
 
-    const weekday = new Intl.DateTimeFormat(undefined, { weekday: "long" }).format(fiveAgo.finish_time!);
+    // Labels and dates in the UI language (en-GB), whatever the machine locale.
+    const weekday = "Tuesday";
+    expect(headings().map((h) => text(h.querySelector(".history__day-date")))).toEqual([
+      "Sunday 6 December",
+      "Saturday 5 December",
+      "1 December",
+      "", // Time unknown has no date.
+    ]);
     expect(headings().map((h) => text(h.querySelector(".history__day-label")))).toEqual([
       "Today",
       "Yesterday",
@@ -114,6 +125,11 @@ describe("History tab — filter strip", () => {
     expect(segments[0]?.getAttribute("aria-pressed")).toBe("true");
     expect(segments[1]?.querySelector(".history__count--bad")).not.toBeNull();
     expect(segments[2]?.querySelector(".history__count--bad")).toBeNull();
+  });
+
+  it("formats counts in the UI language, whatever the machine locale", () => {
+    mount({ counts: { all: 1208, problems: 0, completed: 1208, cancelled: 0 } });
+    expect(text(document.querySelector('.history__segment[data-status="all"] .history__count'))).toBe("1,208");
   });
 
   it("keeps a zero Problems count out of the danger role", () => {
@@ -192,8 +208,54 @@ describe("History tab — rows", () => {
     expect(paths.map((p) => p.title)).toEqual(["/C/Users/Irena/Pictures/2026-11 Lisbon", "/E/Backup/Pictures"]);
     expect(text(row.querySelector(".history-row__status"))).toBe(`3 failed · ${n(211)} copied`);
     expect(row.querySelector(".history-row__status--bad")).not.toBeNull();
-    const time = new Date(failed.finish_time!).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-    expect(text(row.querySelector(".history-row__time"))).toBe(time);
+    // NOW is 15:00; job 7 finished seven minutes earlier. Two-digit 24-hour, on any machine.
+    expect(text(row.querySelector(".history-row__time"))).toBe("14:53");
+  });
+
+  it("keeps the end of each route path visible, cutting from the start, with the full path in title", () => {
+    const deep = "/S/cargo-tgt/history-tab-improvements/debug/build/helm-ops-1/out";
+    mount({ window: { jobs: [job(5, { source: { path: deep, count: 1 }, destination: "/E/backup/out" })], total: 1 } });
+    const paths = [...rows()[0]!.querySelectorAll<HTMLElement>(".history-row__path")];
+    // The text sits in a left-to-right isolate inside a right-to-left box: the
+    // box clips and adds "…" on the left, the path itself keeps its order.
+    for (const path of paths) {
+      const isolate = path.querySelector("bdi");
+      expect(isolate?.getAttribute("dir")).toBe("ltr");
+      expect(text(isolate)).toBe(text(path));
+    }
+    expect(paths[0]!.title).toBe(deep);
+    const css = readFileSync(join(__dirname, "../styles/history.css"), "utf8");
+    const rule = /\.history-row__path \{([^}]*)\}/.exec(css)?.[1] ?? "";
+    expect(rule).toMatch(/direction:\s*rtl/);
+    expect(rule).toMatch(/text-overflow:\s*ellipsis/);
+    expect(rule).toMatch(/text-align:\s*left/);
+  });
+
+  it("shows one full-strength cursor: History's while its list has focus, never the pane's too (9.2 critique)", () => {
+    const css = readFileSync(join(__dirname, "../styles/history.css"), "utf8");
+    // The active pane's cursor dims while focus is anywhere in History, as it does for the command dock.
+    expect(css).toMatch(
+      /\.app:has\(\.history:focus-within\) \.pane\[data-active="true"\] \{\s*--cursor-outline: var\(--cursor-outline-inactive\);\s*\}/,
+    );
+    // The row cursor is full strength only while the list itself has focus, not the filter strip.
+    expect(css).toMatch(/\.history__list:focus-within \.history-row\.job-panel__row\.history-row--cursor \{/);
+    expect(css).not.toMatch(/\.history:focus-within \.history-row/);
+  });
+
+  it("shows only transfer facts that say something: no 0-of-0 verify line", () => {
+    const quiet = job(11, { transfer: { verified_files: 0, verify_failed_files: 0 } });
+    const filtered = job(12, {
+      transfer: { filter: { include: ["*.jpg"] }, verified_files: 0, verify_failed_files: 0 },
+    });
+    const verified = job(13, { transfer: { verified_files: 4, verify_failed_files: 1 } });
+    mount({ window: { jobs: [quiet, filtered, verified], total: 3 } });
+    const facts = (id: number) =>
+      [...document.querySelectorAll(`.history-row[data-job-id="${id}"] .history-row__transfer-facts li`)].map((li) =>
+        text(li),
+      );
+    expect(document.querySelector('.history-row[data-job-id="11"] .history-row__transfer-facts')).toBeNull();
+    expect(facts(12)).toEqual(["Include files: *.jpg · Exclude files: none · Exclude folders: none"]);
+    expect(facts(13)).toEqual(["4 files verified · 1 verification failures"]);
   });
 
   it("peeks at the first two failed items with their reasons and how many more", () => {
@@ -225,6 +287,28 @@ describe("History tab — rows", () => {
     ]);
     expect(text(peek.querySelector(".history-row__peek-more"))).toBe("+1 more");
     expect(rows()[1]!.querySelector(".history-row__peek")).toBeNull();
+  });
+
+  it("shows paths inside a peek reason natively on Windows", () => {
+    const windowsUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Edg/131.0";
+    Object.defineProperty(navigator, "userAgent", { value: windowsUa, configurable: true });
+    try {
+      const failed = job(7, {
+        state: "CompletedWithErrors",
+        failure_count: 1,
+        retry: { Available: { covered: 1, total: 1 } },
+      });
+      const errors: JobErrorWindow = {
+        total: 1,
+        errors: [{ path: "/S/out/a.txt", reason: "path already exists: /S/cargo-tgt/out/a.txt" }],
+      };
+      mount({ window: { jobs: [failed], total: 1 }, errorsFor: () => errors });
+      const item = document.querySelector<HTMLElement>(".history-row__peek-item")!;
+      expect(text(item)).toBe("a.txt — path already exists: S:\\cargo-tgt\\out\\a.txt");
+      expect(item.title).toBe("S:\\out\\a.txt — path already exists: S:\\cargo-tgt\\out\\a.txt");
+    } finally {
+      delete (navigator as { userAgent?: string }).userAgent;
+    }
   });
 
   it("peeks only where a retry is available", () => {

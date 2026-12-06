@@ -1658,7 +1658,9 @@ first two failed files with their reasons. Retry starts a new job with only
 those files, planned again against the disk as it is now, with the original
 job's conflict and error choices. Conflicts are decided again. The new job
 appears in Active, and both rows show the link: "Retry of …" on the new one and
-"Retried" on the original. You can retry the same job again later.
+"Retried" on the original. Starting a retry counts as reviewing the
+original's failures, so it no longer needs attention; if the retry fails
+again, the new job does. You can retry the same job again later.
 
 - A retry is a fresh job of the same kind (copy, move, delete, rename and so
   on), not the original one resumed. It does not reuse the original job's

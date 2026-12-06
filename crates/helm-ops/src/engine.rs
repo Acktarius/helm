@@ -4806,6 +4806,9 @@ impl Engine {
             transfer_options: crate::TransferOptions::default(),
         };
         let job = self.submit(spec)?;
+        // Retrying is acting on the failures: the original no longer needs
+        // attention. The retry raises its own issues if it fails again.
+        let _ = self.acknowledge_issues(original, total);
         Ok(RetryOutcome::Submitted {
             job,
             covered,
