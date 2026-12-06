@@ -88,7 +88,7 @@
 
 ## 6. TUI
 
-- [ ] 6.1 Add a Trash screen in `apps/helm-tui` reached from Locations and the palette. It needs the same columns, source and truncation status, actions, confirmations, conflict prompt and unsupported state. Verify: `cargo test -p helm-tui` with FakeTrash.
+- [x] 6.1 Add a Trash screen in `apps/helm-tui` reached from Locations and the palette. It needs the same columns, source and truncation status, actions, confirmations, conflict prompt and unsupported state. Verify: `cargo test -p helm-tui` with FakeTrash.
 
 ## 7. Docs and decisions
 

@@ -173,6 +173,11 @@ mod settings_screen_tests;
 #[cfg(test)]
 #[path = "space_usage_tui_tests.rs"]
 mod space_usage_tui_tests;
+#[path = "trash_route.rs"]
+mod trash_route;
+#[cfg(test)]
+#[path = "trash_route_tests.rs"]
+mod trash_route_tests;
 
 #[cfg(test)]
 #[path = "git_markers_tui_tests.rs"]
@@ -684,6 +689,7 @@ pub struct App {
     favorites_height: std::cell::Cell<u16>,
     folder_intent: u64,
     network_panes: std::cell::RefCell<[Option<network_routes::NetworkPane>; 2]>,
+    trash_panes: std::cell::RefCell<[Option<trash_route::TrashPane>; 2]>,
     network_dialog: Option<network_routes::NetworkDialog>,
     network_connection_entry: Option<network_routes::ConnectionEntrance>,
     connection_next_attempt: u64,
@@ -882,6 +888,7 @@ impl App {
             favorites_height: std::cell::Cell::new(24),
             folder_intent: 0,
             network_panes: std::cell::RefCell::new([None, None]),
+            trash_panes: std::cell::RefCell::new([None, None]),
             network_dialog: None,
             network_connection_entry: None,
             connection_next_attempt: 1,
@@ -1053,9 +1060,9 @@ impl App {
                         editor.refresh_git_markers(&self.shell, tab);
                     }
                 }
-                ApiEvent::LocationsChanged { .. } => {
+                ApiEvent::LocationsChanged { .. } | ApiEvent::TrashUpdated { .. } => {
                     // Invalidation only; visible routes read their shared
-                    // catalogue/discovery facts in the following draw.
+                    // catalogue/discovery/trash facts in the following draw.
                     saw_listing = true;
                 }
                 ApiEvent::ConnectionAttemptsChanged { .. } => {
@@ -1421,6 +1428,10 @@ impl App {
             && args
                 .get("destination")
                 .is_none_or(serde_json::Value::is_null)
+            && !(id == "file.move"
+                && self
+                    .shell
+                    .with_workspace(|ws, _, _| trash_route::is_active_trash_route(ws)))
         {
             return self.open_transfer(if id == "file.copy" {
                 helm_api::TransferOperation::Copy
@@ -1581,6 +1592,9 @@ impl App {
             };
         }
         if id == "ui.quick_filter_open" {
+            if let Some(outcome) = self.open_trash_filter() {
+                return outcome;
+            }
             if let Some(outcome) = self.open_network_filter() {
                 return outcome;
             }
@@ -3172,6 +3186,19 @@ impl App {
                 message: "Use the controls on the comparison screen.".into(),
             });
         }
+        let (id, args) = if id == "file.delete_permanent"
+            && self
+                .shell
+                .with_workspace(|ws, _, _| trash_route::is_active_trash_route(ws))
+        {
+            let confirmed = args
+                .get("confirmed")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            ("trash.purge", serde_json::json!({ "confirmed": confirmed }))
+        } else {
+            (id, args)
+        };
         let (args, result) = if matches!(id, "file.trash" | "file.delete_permanent") {
             self.shell.with_workspace_mut(|ws, reg| {
                 let mut args = args;
@@ -3180,13 +3207,49 @@ impl App {
                         args = serde_json::json!({});
                     }
                     if let Some(map) = args.as_object_mut() {
-                        if !map.contains_key("capture") {
+                        if !map.contains_key("capture") && !trash_route::is_active_trash_route(ws) {
                             let capture = ws.capture_chosen_scope().map_err(ApiError::from)?;
                             map.insert(
                                 "capture".into(),
                                 serde_json::to_value(capture)
                                     .map_err(|e| api_internal(e.to_string()))?,
                             );
+                        }
+                    }
+                    handle_command(
+                        ws,
+                        reg,
+                        Command::Execute {
+                            binding_chord,
+                            id: id.to_owned(),
+                            args: args.clone(),
+                        },
+                    )?;
+                    Ok(())
+                })();
+                (args, result)
+            })
+        } else if matches!(
+            id,
+            "trash.restore" | "trash.restore_to" | "trash.purge" | "trash.empty"
+        ) {
+            self.shell.with_workspace_mut(|ws, reg| {
+                let mut args = args;
+                let result = (|| {
+                    if args.is_null() {
+                        args = serde_json::json!({});
+                    }
+                    if let Some(map) = args.as_object_mut() {
+                        if !map.contains_key("capture") {
+                            if let Some(capture) =
+                                trash_route::active_trash_capture_from_ws(ws, reg)
+                            {
+                                map.insert(
+                                    "capture".into(),
+                                    serde_json::to_value(capture)
+                                        .map_err(|e| api_internal(e.to_string()))?,
+                                );
+                            }
                         }
                     }
                     handle_command(
@@ -3258,7 +3321,10 @@ impl App {
             }
             Err(err)
                 if err.kind == helm_api::ApiErrorKind::ConfirmationRequired
-                    && (id == "file.delete_permanent" || id == "file.trash") =>
+                    && matches!(
+                        id,
+                        "file.delete_permanent" | "file.trash" | "trash.purge" | "trash.empty"
+                    ) =>
             {
                 let target = err.target.clone().unwrap_or_else(|| err.reason.clone());
                 self.safety_dialog = Some(SafetyDialog::new(args, None, target.clone()));
@@ -3492,6 +3558,9 @@ impl App {
                     }
                 }
             }
+            if let Some(outcome) = self.handle_trash_key(event) {
+                return outcome;
+            }
             if let Some(outcome) = self.handle_network_key(event) {
                 return outcome;
             }
@@ -3667,7 +3736,7 @@ impl App {
         use crossterm::event::{KeyCode, KeyModifiers};
 
         if event.modifiers == KeyModifiers::ALT {
-            if let KeyCode::Char('b' | 'c' | 'm') = event.code {
+            if let KeyCode::Char('b' | 'c' | 'm' | 't') = event.code {
                 return self.locations_pinned_action(event.code);
             }
         }
@@ -8372,7 +8441,11 @@ impl App {
             fields.push(format!("Replacement name: {}", presentation::escape(name)));
         }
         if dialog.name.is_none() {
-            fields.push("Overwrite requests replacement; the engine may refuse it. Skip keeps the destination. Rename asks the engine for another name. Fail records this item's failure. Apply to all affects later conflicts in this job only.".into());
+            if dialog.available(ConflictDecision::Overwrite) {
+                fields.push("Overwrite requests replacement; the engine may refuse it. Skip keeps the destination. Rename asks the engine for another name. Fail records this item's failure. Apply to all affects later conflicts in this job only.".into());
+            } else {
+                fields.push("Skip keeps the destination. Rename asks the engine for another name. Fail records this item's failure. Apply to all affects later conflicts in this job only.".into());
+            }
         }
         let mut lines = fields
             .iter()
@@ -8462,8 +8535,22 @@ impl App {
                 target,
                 reason,
             } => {
+                let is_trash_empty = command_id == "trash.empty";
+                let is_trash_purge = command_id == "trash.purge";
                 let title = if command_id == "file.trash" {
                     "Trash"
+                } else if is_trash_empty {
+                    if area.width >= 40 {
+                        "Empty Trash permanently"
+                    } else {
+                        "Empty Trash"
+                    }
+                } else if is_trash_purge {
+                    if area.width >= 40 {
+                        "Delete permanently from Trash"
+                    } else {
+                        "Purge Trash"
+                    }
                 } else if area.width >= 40 {
                     "Permanently delete"
                 } else {
@@ -8471,17 +8558,21 @@ impl App {
                 };
                 let prompt = if command_id == "file.trash" {
                     confirm_trash_prompt(target, reason)
+                } else if is_trash_empty || is_trash_purge {
+                    reason.clone()
                 } else {
                     confirm_delete_prompt(target)
                 };
-                (
-                    title,
+                let segments = if is_trash_empty || is_trash_purge {
+                    vec![format!("Target: {target}"), prompt]
+                } else {
                     vec![
                         format!("Target: {target}"),
                         prompt,
                         format!("Reason: {reason}"),
-                    ],
-                )
+                    ]
+                };
+                (title, segments)
             }
             UiMode::Jobs {
                 view: JobPanelView::ConfirmCancel,
@@ -10327,10 +10418,12 @@ impl App {
                 );
             }
         }
-        let hints = if area.width >= 60 {
-            "Alt+B Browse network | Alt+C Connect | Alt+M Manage | Enter Open | Esc Close"
+        let hints = if area.width >= 70 {
+            "Alt+B Browse network | Alt+T Trash | Alt+C Connect | Alt+M Manage | Enter Open | Esc Close"
+        } else if area.width >= 48 {
+            "Alt+B Browse | Alt+T Trash | Alt+C Connect | Alt+M Manage"
         } else {
-            "Alt+B Browse Alt+C Connect"
+            "Alt+B Browse Alt+T Trash"
         };
         frame.render_widget(
             Paragraph::new(hints).style(theme.muted),
@@ -10748,11 +10841,16 @@ impl App {
         if !matches!(tab.route, helm_api::PaneRoute::File { .. }) {
             scroll.cached.borrow_mut().take();
             if body_height > 0 {
-                self.fetch_network_pane(ws, reg, km, tab, body_height)?;
+                if matches!(tab.route, helm_api::PaneRoute::Trash { .. }) {
+                    self.fetch_trash_pane(ws, reg, km, tab, body_height)?;
+                } else {
+                    self.fetch_network_pane(ws, reg, km, tab, body_height)?;
+                }
             }
             let path = match &tab.route {
                 helm_api::PaneRoute::Network { .. } => "Network".into(),
                 helm_api::PaneRoute::Server { host, .. } => format!("Server: {host}"),
+                helm_api::PaneRoute::Trash { .. } => "Trash".into(),
                 helm_api::PaneRoute::Unavailable { path, .. } => {
                     format!("Unavailable: {}", path.as_str())
                 }
@@ -10980,6 +11078,9 @@ impl App {
             matches!(self.mode, UiMode::QuickFilter { side: owner, .. } if owner == side);
         let layout = calculate_pane_layout(area, editing_filter);
         debug_assert_eq!(layout.body.height, pane.body_height);
+        if self.draw_trash_pane(frame, side, pane, layout, theme) {
+            return;
+        }
         if self.draw_network_pane(frame, side, pane, layout, theme) {
             return;
         }
@@ -11933,6 +12034,13 @@ impl App {
                             Some(helm_api::ItemFailureKind::VerifyMismatch) => " (verify_mismatch)",
                             Some(helm_api::ItemFailureKind::VerifyUnreadable) =>
                                 " (verify_unreadable)",
+                            Some(helm_api::ItemFailureKind::MissingOrSpent) =>
+                                " (missing_or_spent)",
+                            Some(helm_api::ItemFailureKind::CrossVolume) => " (cross_volume)",
+                            Some(helm_api::ItemFailureKind::OriginalVolumeUnavailable) => {
+                                " (original_volume_unavailable)"
+                            }
+                            Some(helm_api::ItemFailureKind::Refused) => " (refused)",
                             None => "",
                         }
                     )))
@@ -12137,6 +12245,64 @@ impl App {
     }
 
     fn browse_shortcut_hints(&self, cells: usize) -> String {
+        if self
+            .shell
+            .with_workspace(|ws, _, _| trash_route::is_active_trash_route(ws))
+        {
+            let active = self.active_side.get();
+            let slot = if active == PaneSide::Left { 0 } else { 1 };
+            let (unsupported, truncated) =
+                self.trash_panes.borrow()[slot]
+                    .as_ref()
+                    .map_or((false, false), |state| {
+                        (
+                            matches!(
+                                state.window.support,
+                                helm_api::TrashPlatformSupport::Unsupported { .. }
+                            ),
+                            state.window.truncated,
+                        )
+                    });
+            let hints: &[&str] = if unsupported {
+                &["o Open OS Trash", "Tab Switch", "Ctrl+P Commands"]
+            } else if truncated {
+                &[
+                    "r Restore",
+                    "F6 Restore to other",
+                    "Shift+Del Purge",
+                    "F8 N/A",
+                    "/ Filter",
+                    "s Sort",
+                    "Tab Switch",
+                    "Ctrl+P Commands",
+                ]
+            } else {
+                &[
+                    "r Restore",
+                    "F6 Restore to other",
+                    "Shift+Del Purge",
+                    "F8 N/A",
+                    "e Empty",
+                    "/ Filter",
+                    "s Sort",
+                    "Tab Switch",
+                    "Ctrl+P Commands",
+                ]
+            };
+            let mut text = String::new();
+            for hint in hints {
+                let next = if text.is_empty() {
+                    (*hint).to_string()
+                } else {
+                    format!("{text} | {hint}")
+                };
+                if presentation::width(&next) > cells {
+                    break;
+                }
+                text = next;
+            }
+            return text;
+        }
         let Ok(commands) = self.query_commands(&Query::Commands { query: None }) else {
             return String::new();
         };
@@ -28455,6 +28621,7 @@ theme = \"dark\"
             // Fixtures for jobs that never settled in this process, or
             // whose finish time is not what the test is about.
             finish_time: None,
+            recreated_parents: Vec::new(),
         };
         let running = JobInfo {
             transfer: None,
@@ -28536,6 +28703,7 @@ theme = \"dark\"
             // Fixtures for jobs that never settled in this process, or
             // whose finish time is not what the test is about.
             finish_time: None,
+            recreated_parents: Vec::new(),
         };
         app.queue_jobs = vec![job.clone()];
         app.mode = UiMode::Jobs {
@@ -28592,6 +28760,7 @@ theme = \"dark\"
             // Fixtures for jobs that never settled in this process, or
             // whose finish time is not what the test is about.
             finish_time: None,
+            recreated_parents: Vec::new(),
         };
         let second = JobInfo {
             transfer: None,
@@ -28660,6 +28829,7 @@ theme = \"dark\"
             // Fixtures for jobs that never settled in this process, or
             // whose finish time is not what the test is about.
             finish_time: None,
+            recreated_parents: Vec::new(),
         };
         app.queue_jobs = vec![replacement.clone()];
         app.mode = UiMode::Jobs {
@@ -31752,6 +31922,7 @@ theme = \"dark\"
             pending_failure_count: 0,
             awaiting_resume: false,
             finish_time: None,
+            recreated_parents: Vec::new(),
         };
         let second = JobInfo {
             transfer: None,
