@@ -128,6 +128,11 @@ use std::{
     time::{Duration, Instant},
 };
 static RUNTIME: Mutex<()> = Mutex::new(());
+// This file's tests hold and count physical import workers. They share one pool,
+// serialized by RUNTIME, so tests elsewhere in this binary cannot take its permits
+// (and its hung workers cannot starve them).
+static WORKERS: std::sync::LazyLock<helm_core::FavoritesImportWorkers> =
+    std::sync::LazyLock::new(helm_core::FavoritesImportWorkers::default);
 fn workspace(store: &FavoriteStore) -> (Workspace, Arc<FakeVfs>) {
     let vfs = Arc::new(FakeVfs::builder().build().with_kind(ProviderKind::Local));
     let mut mounts = MountTable::new();
@@ -141,6 +146,7 @@ fn workspace(store: &FavoriteStore) -> (Workspace, Arc<FakeVfs>) {
             std::thread::yield_now();
         }
     }
+    ws.set_favorites_import_workers(WORKERS.clone());
     ws.attach_hotlist_store(store.clone()).unwrap();
     (ws, vfs)
 }

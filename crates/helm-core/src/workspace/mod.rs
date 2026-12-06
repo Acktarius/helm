@@ -94,7 +94,8 @@ mod file_properties;
 mod file_tools;
 pub use favorites_import::{
     select_favorites_import_candidates, validate_favorites_import_bindings,
-    FavoritesImportSelection, FavoritesImportWrite, FavoritesImportWriteOutcome,
+    FavoritesImportSelection, FavoritesImportWorkers, FavoritesImportWrite,
+    FavoritesImportWriteOutcome,
 };
 mod fed_view;
 mod find;

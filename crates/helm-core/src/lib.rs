@@ -133,9 +133,9 @@ pub use workspace::cmdline;
 pub use workspace::{
     select_favorites_import_candidates, validate_favorites_import_bindings, DroppedFavoriteOutcome,
     FavoriteRelocationCompletion, FavoriteRelocationPreparation, FavoritesImportSelection,
-    FavoritesImportWrite, FavoritesImportWriteOutcome, FavoritesInterchangeWrite,
-    FavoritesInterchangeWriteOutcome, PickControl, PickOutcome, PreparedDroppedFavorite,
-    PreparedPick,
+    FavoritesImportWorkers, FavoritesImportWrite, FavoritesImportWriteOutcome,
+    FavoritesInterchangeWrite, FavoritesInterchangeWriteOutcome, PickControl, PickOutcome,
+    PreparedDroppedFavorite, PreparedPick,
 };
 pub use workspace::{
     FavoriteActivation, FavoriteActivationOutcome, FavoriteHealthSettingsOutcome, FavoriteWrite,
