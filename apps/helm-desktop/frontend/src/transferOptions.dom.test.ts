@@ -220,12 +220,18 @@ it("searches both transfer settings and resets them through typed settings updat
   try {
     const checkbox = host.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
     expect(checkbox.checked).toBe(true);
-    host.querySelector<HTMLButtonElement>('[aria-label="Reset Verify copies to default"]')!.click();
+    const resetVerify = host.querySelector<HTMLButtonElement>('[aria-label="Reset Verify copies to default"]')!;
+    const resetLimit = host.querySelector<HTMLButtonElement>('[aria-label="Reset Speed limit for all transfers to default"]')!;
+    expect(resetVerify.disabled).toBe(false);
+    expect(resetLimit.disabled).toBe(false);
+    resetVerify.click();
     await vi.waitFor(() => expect(checkbox.checked).toBe(false));
     expect(save).toHaveBeenLastCalledWith({ transfer: { verify: false } });
-    host.querySelector<HTMLButtonElement>('[aria-label="Reset Speed limit for all transfers to default"]')!.click();
+    expect(resetVerify.disabled).toBe(true);
+    resetLimit.click();
     await vi.waitFor(() => expect(host.textContent).toContain("Current limit · No limit"));
     expect(save).toHaveBeenLastCalledWith({ transfer: { speed_limit: null } });
+    expect(resetLimit.disabled).toBe(true);
   } finally { dispose(); host.remove(); }
 });
 

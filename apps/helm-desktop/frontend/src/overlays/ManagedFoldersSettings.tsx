@@ -144,7 +144,7 @@ export function ManagedFoldersSettings(props: {
                     {toolLabel(tool.id)} {tool.active ? "On" : "Off"}
                   </button>
                   <span>{tool.detected ? "Detected" : "Not detected"}</span>
-                  <button type="button" class="shell-overlay__btn" disabled={saving() || adding() || !!reviewing() || !!stopping() || !tool.active}
+                  <button type="button" class="shell-overlay__btn settings-reset-btn" disabled={saving() || adding() || !!reviewing() || !!stopping() || !tool.active}
                     aria-label={`Reset ${toolLabel(tool.id)} to default`}
                     onClick={() => void save({ action: "set-profile", id: tool.id, active: false }, toolSettingId(tool.id))}>
                     Reset to default
@@ -281,7 +281,7 @@ function ManagedValueControl(props: {
       </Show>
       <Show when={!proposal() && Object.hasOwn(props.value, "defaultValue")
         && props.value.hasLocationOverride !== false && (!readOnly() || isProfiles)}>
-        <button type="button" class="shell-overlay__btn" disabled={props.busy || source().kind === "default"}
+        <button type="button" class="shell-overlay__btn settings-reset-btn" disabled={props.busy || source().kind === "default"}
           aria-label={`Reset ${label()} to default`} onClick={() => reviewOrSave({ action: "reset", setting: props.value.key })}>
           Reset to default
         </button>

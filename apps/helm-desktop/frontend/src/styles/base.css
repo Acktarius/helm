@@ -12801,6 +12801,55 @@ td.catalogue__name-cell {
 /* Same confirmation as Clear suggestions; History rows are not nested. */
 .history-settings__confirm { margin-left: 0; }
 
+/* Settings row right-hand control group and quiet per-setting Reset button.
+   Overrides `.find-overlay__select`'s full width so a select beside Reset
+   never crushes the button into multi-line wrapped text. */
+.settings-row__control {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.settings-row__control .find-overlay__select {
+  width: auto;
+  max-width: 15rem;
+}
+
+.shell-overlay__btn.settings-reset-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+  min-height: auto;
+  padding: var(--space-1) var(--space-2);
+  border-color: transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.shell-overlay__btn.settings-reset-btn:hover {
+  border-color: transparent;
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.shell-overlay__btn.settings-reset-btn:active {
+  border-color: transparent;
+  background: var(--surface-sunken);
+  color: var(--text-primary);
+}
+
+.shell-overlay__btn.settings-reset-btn:disabled,
+.shell-overlay__btn.settings-reset-btn:disabled:hover,
+.shell-overlay__btn.settings-reset-btn:disabled:active {
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  opacity: 0.38;
+  cursor: default;
+}
+
 .file-preview__rich {
   padding: var(--space-3);
   font-family: var(--font-ui);

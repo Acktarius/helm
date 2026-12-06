@@ -116,7 +116,7 @@ export function HistorySettingsGroup(props: { initial: HistoryLimits; onSaved?: 
           data-testid="history-keep-forever" checked={forever()}
           onChange={event => setForeverDraft(event.currentTarget.checked)} />
         <label class="history-settings__unit" for="history-keep-forever">Forever</label>
-        <button type="button" class="shell-overlay__btn" aria-label="Reset Keep history for to default"
+        <button type="button" class="shell-overlay__btn settings-reset-btn" aria-label="Reset Keep history for to default"
           disabled={busy() || stored().keepDays === HISTORY_DEFAULTS.keepDays} onClick={() => reset("history_keep_days")}>Reset to default</button>
       </div>
     </div>
@@ -136,7 +136,7 @@ export function HistorySettingsGroup(props: { initial: HistoryLimits; onSaved?: 
           onInput={event => { setJobsText(event.currentTarget.value); setError("history_keep_jobs", null); }}
           onKeyDown={onEnter("history_keep_jobs")} onChange={() => commitText("history_keep_jobs")} />
         <span class="history-settings__unit" id="history-keep-jobs-unit">entries</span>
-        <button type="button" class="shell-overlay__btn" aria-label="Reset Keep at most to default"
+        <button type="button" class="shell-overlay__btn settings-reset-btn" aria-label="Reset Keep at most to default"
           disabled={busy() || stored().keepJobs === HISTORY_DEFAULTS.keepJobs} onClick={() => reset("history_keep_jobs")}>Reset to default</button>
       </div>
     </div>
