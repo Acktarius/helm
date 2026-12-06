@@ -6627,6 +6627,11 @@ function App(props: AppProps) {
       <Show when={settingsOpen()}>
         <SettingsOverlay
           activeSide={workspace()?.active_side}
+          activeFolderPath={(() => {
+            const ws = workspace();
+            if (!ws) return undefined;
+            return activePanePath(ws, ws.active_side === "right" ? "right" : "left") ?? undefined;
+          })()}
           folderTree={folderTreeLayout()}
           onFolderTreeSaved={setFolderTreeLayout}
           gitSettings={gitSettings()}

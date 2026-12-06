@@ -43,10 +43,11 @@ function input(id: string, value: string) {
   field.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
-function mount(initialSettingId?: string) {
+function mount(initialSettingId?: string, activeFolderPath?: string) {
   dispose = render(() => createComponent(SettingsOverlay, {
     onDismissed: vi.fn(), onCommandRegistryChange: vi.fn(),
     ...(initialSettingId ? { initialSection: "managed", initialSettingId } : {}),
+    ...(activeFolderPath ? { activeFolderPath } : {}),
   }), document.body);
   const managed = document.getElementById("settings-section-option-managed");
   expect(managed, "Managed Folders appears in Settings navigation").not.toBeNull();
@@ -287,13 +288,16 @@ it("renders empty-state setup, formatted tool labels with counts, grouped defaul
       ],
     },
   });
-  mount();
+  mount(undefined, "/projects/helm");
   await vi.waitFor(() => expect(document.body.textContent).toContain("No managed locations yet"));
 
   expect(document.querySelector('[role="switch"][aria-label="Go"]')).not.toBeNull();
   expect(document.querySelector('[role="switch"][aria-label="Gradle"]')).not.toBeNull();
   const text = document.body.textContent ?? "";
-  expect(text).toContain("1 detected");
+  expect(text).toContain("1 in active folder");
+  expect(text).toContain("In active folder");
+  expect(text).toContain("Project match checked in /projects/helm");
+  expect(text).not.toContain("Not detected");
   expect(text).toContain("1 enabled");
   expect(text).toContain("Folder types");
   expect(text).toContain("Protection and limits");

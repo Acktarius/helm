@@ -36,6 +36,7 @@ function sourceSummary(source: ManagedSettingValue["source"]): { kind: string; p
 export function ManagedFoldersSettings(props: {
   snapshot?: ManagedSettingsSnapshot;
   loadError?: string;
+  activeFolderPath?: string;
   onReload: () => unknown;
   trackWrite: WriteTracker;
 }) {
@@ -321,17 +322,27 @@ export function ManagedFoldersSettings(props: {
               <div class="managed-section__head">
                 <div class="managed-section__title-group">
                   <h4 class="managed-section__title" tabIndex={-1} data-setting-id="managed.tools-heading">Tools</h4>
-                  <span class="managed-pill" classList={{ "managed-pill--detected": detectedToolCount() > 0 }}>
-                    {detectedToolCount()} detected
-                  </span>
+                  <Show when={detectedToolCount() > 0}>
+                    <span class="managed-pill managed-pill--detected">
+                      {detectedToolCount()} in active folder
+                    </span>
+                  </Show>
                   <Show when={activeToolCount() > 0}>
                     <span class="managed-pill managed-pill--active">{activeToolCount()} enabled</span>
                   </Show>
                 </div>
               </div>
               <p class="managed-section__copy">
-                Detection checks the active local folder for project files.
+                Redirects each enabled tool’s build and cache folders into your Session folders when you start a managed
+                session. You can turn on any tool you use across your projects — even if it isn’t in the open folder.
               </p>
+              <Show when={props.activeFolderPath}>
+                {folder => (
+                  <p class="managed-section__checked">
+                    Project match checked in <code>{displayPath(folder())}</code>
+                  </p>
+                )}
+              </Show>
               <Show when={descriptions().get("profiles")?.riskNote}>
                 {note => (
                   <p class="managed-note">
@@ -348,10 +359,15 @@ export function ManagedFoldersSettings(props: {
                       <div class="managed-tool-row__info">
                         <div class="managed-tool-row__headline">
                           <span class="managed-tool-row__name">{toolLabel(tool.id)}</span>
-                          <span class="managed-tool-row__badge" classList={{ "managed-tool-row__badge--detected": tool.detected }}>
-                            <Show when={tool.detected}><span class="managed-tool-row__dot" aria-hidden="true" /></Show>
-                            {tool.detected ? "Detected" : "Not detected"}
-                          </span>
+                          <Show when={tool.detected}>
+                            <span
+                              class="managed-tool-row__badge managed-tool-row__badge--detected"
+                              title="A matching project file was found in the active pane’s folder"
+                            >
+                              <span class="managed-tool-row__dot" aria-hidden="true" />
+                              In active folder
+                            </span>
+                          </Show>
                           <details class="managed-id-details">
                             <summary title="Show setting id">id</summary>
                             <code>{toolSettingId(tool.id)}</code>
