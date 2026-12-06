@@ -398,6 +398,8 @@ impl Workspace {
             folder_work: super::folder_navigation::FolderWork::default(),
             place_receipt: None,
             hotlist_store: None,
+            file_color_store: None,
+            file_colors: Default::default(),
             suggestions: super::suggestions::empty_suggestions_state(),
             visit_origin_override: std::sync::Mutex::new(None),
             saved_search_store: None,
@@ -408,6 +410,7 @@ impl Workspace {
             folder_tree_focus: None,
             bus,
             engine: None,
+            managed: super::managed::ManagedWorkspace::default(),
             next_tab_id,
             size_jobs: std::collections::HashMap::new(),
             usage: None,
@@ -825,7 +828,17 @@ impl Workspace {
         }
     }
 
-    /// `Query::ListWindow`'s settle-time hook for a retry running against a
+    /// Observe provider recovery for a live remote tab without reading its window.
+    ///
+    /// This reads provider state in memory and publishes changes through the
+    /// existing listing and recovery events. Frontends reusing a settled
+    /// window can call it at their regular event-loop cadence.
+    pub fn poll_live_remote_recovery(&mut self, tab: TabId) {
+        self.settle_lost_provider_tab(tab);
+        self.settle_retrying_live_tab(tab);
+    }
+
+    /// Settle-time hook for a retry running against a
     /// tab that HAS NOT settled Unavailable (coordinator review, task 4.1
     /// follow-up): detects the start/settle edge of a live provider retry
     /// on a still-`file` remote tab and publishes

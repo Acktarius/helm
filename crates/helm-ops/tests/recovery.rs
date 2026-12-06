@@ -393,7 +393,7 @@ fn an_interrupted_operation_exposes_only_recoverable_facts_and_nothing_auto_resu
 /// reports the failure unreviewed again — even though nothing about the
 /// failure itself changed, only the process did.
 #[test]
-fn a_terminal_jobs_acknowledgement_does_not_survive_a_restart() {
+fn a_terminal_jobs_acknowledgement_survives_a_restart() {
     let dir = TempDir::new().expect("tempdir");
     let path = journal_path(&dir);
     append_line(&path, &serde_json::json!({ "Version": 3 }));
@@ -471,16 +471,16 @@ fn a_terminal_jobs_acknowledgement_does_not_survive_a_restart() {
         );
     }
 
-    // Reopen the identical journal path: acknowledgement was never written
-    // to it, by design, so the failure that was just cleared above must come
-    // back unreviewed in a brand new process over the same durable state.
+    // Reopen the identical journal path: acknowledgement is persisted in the
+    // journal so reviewed terminal failures stay reviewed across restarts
+    // instead of re-triggering the attention badge on every launch.
     let journal = Journal::open(&path).expect("reopen journal");
     let engine =
         Engine::open(empty_vfs() as Arc<_>, journal, |_| {}).expect("open recovered engine again");
     assert_eq!(
         engine.has_unreviewed_issues(id),
-        Some(true),
-        "acknowledgement is session-scoped and must not survive a restart"
+        Some(false),
+        "durable acknowledgement must survive a restart"
     );
 }
 

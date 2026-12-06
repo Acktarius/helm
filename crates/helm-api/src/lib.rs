@@ -566,6 +566,8 @@ mod catalogue;
 mod diff;
 mod favorite_health;
 mod favorites;
+mod file_colors;
+pub use file_colors::*;
 mod sync;
 pub use diff::*;
 pub use sync::*;
@@ -844,6 +846,12 @@ pub enum Category {
 /// tab/pane-switching command id), then dispatches.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum Command {
+    /// Validate or save managed-folder settings through the same loader as the CLI.
+    EditManagedSettings {
+        edit: ManagedConfigEdit,
+        #[serde(default)]
+        dry_run: bool,
+    },
     /// Save the folder tree layout and apply it to the open workspace.
     SetFolderTreeLayout {
         layout: FolderTreeLayout,
@@ -855,6 +863,15 @@ pub enum Command {
     },
     SetGitDimIgnored {
         enabled: bool,
+    },
+    /// Check the revision and atomically replace the ordered file colour rules.
+    SetFileColorRules {
+        expected_revision: String,
+        rules: Vec<FileColorRule>,
+        #[serde(default)]
+        dry_run: bool,
+        #[serde(default)]
+        replace_unloadable: bool,
     },
     OpenGitChanges {
         pane: PaneSide,
@@ -1081,6 +1098,15 @@ pub enum Command {
     AcknowledgeIssues {
         job: JobId,
         version: u64,
+    },
+    /// Remove every finished operation from History (and durably from the
+    /// queue journal). Active, paused, and awaiting-decision jobs stay
+    /// untouched, and the global Undo slot remains available.
+    ClearHistory,
+    /// Remove one finished operation from History (and durably from the queue
+    /// journal). Refuses unknown or still-active jobs.
+    DismissHistoryJob {
+        job: JobId,
     },
     /// Stop the provider-owned retry attempt at `attempt`, addressed by
     /// attempt id — never job-scoped (`remote-connect` spec: "Stop retrying
@@ -1735,12 +1761,59 @@ pub enum SvnChangesPage {
 /// Synchronous-feeling reads with bounded payloads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum Query {
+    /// An offset into the current report, optionally limited to one group.
+    ManagedReportWindow {
+        group: Option<ManagedFolderGroup>,
+        offset: usize,
+        limit: usize,
+        #[serde(default)]
+        refresh: bool,
+    },
+    /// Review the plan kept in core. Decisions and reasons are paged.
+    ManagedPlanWindow {
+        offset: usize,
+        limit: usize,
+    },
+    /// Completion of the latest managed apply or restore. Live jobs use Operations.
+    ManagedMutation,
+    ManagedQuarantineWindow {
+        offset: usize,
+        limit: usize,
+        #[serde(default)]
+        refresh: bool,
+    },
+    ManagedSettings,
+    /// What a proposed location would report, using an unsaved configuration.
+    ManagedSettingsPreview {
+        draft: ManagedLocationDraft,
+        offset: usize,
+        limit: usize,
+        #[serde(default)]
+        refresh: bool,
+    },
+    /// What affected folders would report after this unsaved retention edit.
+    ManagedRetentionPreview {
+        edit: ManagedConfigEdit,
+        offset: usize,
+        limit: usize,
+        #[serde(default)]
+        refresh: bool,
+    },
     FolderTree {
         view: FolderTreeView,
         offset: usize,
         len: usize,
     },
     GitSettings,
+    /// Read the file colour store for editing, including a failed load.
+    FileColorRules,
+    /// Evaluate draft rules against retained rows only. `len` is capped at 200.
+    FileColorPreview {
+        rules: Vec<FileColorRule>,
+        tab: TabId,
+        offset: u64,
+        len: u32,
+    },
     GitChanges {
         offset: usize,
         limit: usize,
@@ -2595,6 +2668,16 @@ impl Query {
 /// type to serialize.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum QueryResult {
+    FileColorRules(FileColorRulesResult),
+    FileColorPreview(Box<FileColorPreviewResult>),
+    /// Answers [`Command::SetFileColorRules`].
+    FileColorRulesSaved(FileColorSaveResult),
+    ManagedReportWindow(ManagedReportWindow),
+    ManagedPlanWindow(ManagedPlanWindow),
+    ManagedMutation(ManagedMutation),
+    ManagedQuarantineWindow(ManagedQuarantineWindow),
+    ManagedSettings(ManagedSettingsSnapshot),
+    ManagedSettingsChange(ManagedConfigChange),
     FolderTree(FolderTreeResult),
     GitSettings {
         installed: bool,
@@ -5222,6 +5305,8 @@ pub enum ChordResolution {
 /// `helm_core::dispatch`'s event-recovery tests.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum Event {
+    /// Re-query rules and bounded windows after a successful write.
+    FileColorsChanged { revision: String },
     /// Re-query the view's bounded folder tree window.
     FolderTreeChanged {
         view: FolderTreeView,
@@ -5296,6 +5381,28 @@ pub enum Event {
     GitMarkersChanged { tab: TabId, generation: u64 },
 }
 
+/// Semantic colour role resolved by the active frontend theme.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FileColorSlot {
+    Red,
+    Orange,
+    Yellow,
+    Green,
+    Teal,
+    Blue,
+    Purple,
+    Pink,
+    Muted,
+}
+
+/// The first enabled file colour rule that matched a content row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FileColor {
+    pub slot: FileColorSlot,
+    pub rule_id: String,
+}
+
 /// One row in a directory listing window.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Row {
@@ -5328,6 +5435,9 @@ pub struct Row {
     pub match_line: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub match_column: Option<u64>,
+    /// Semantic colour assigned by the first matching rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_color: Option<FileColor>,
     /// Whether this entry is in the owning tab's selection set.
     ///
     /// The listing engine (`helm_core::listing::ListingTable`) always emits
@@ -5545,6 +5655,9 @@ pub enum GitMarker {
 /// `rows.len()` MUST NOT exceed the requested `len` (enforced by core).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct WindowResult {
+    /// Unix seconds at which a visible file colour may change with age.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_colors_recheck_at: Option<i64>,
     /// Bounded display acknowledgement and keyboard-range baseline for these rows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selection_context: Option<SelectionWindowContext>,
@@ -7858,6 +7971,15 @@ pub enum ApiErrorKind {
     },
     #[serde(rename = "verify_unavailable")]
     VerifyUnavailable,
+    FileColorRuleInvalid {
+        issue: Box<FileColorValidationIssue>,
+    },
+    FileColorRulesConflict {
+        expected: Box<str>,
+        actual: Box<str>,
+    },
+    FileColorRulesReplaceRequired,
+    FileColorRulesIo,
     /// Requires explicit confirmation to run outside Helm Undo.
     CmdlineConfirmationRequired {
         pattern: String,
@@ -7924,6 +8046,8 @@ pub enum ApiErrorKind {
     CommandNotWired,
     /// The given `args` didn't fit the command's registered argument type.
     InvalidArguments,
+    ManagedSetting,
+    ManagedOperation,
     /// Catalog construction registered the same id twice.
     DuplicateCommand,
     /// A key chord string failed to parse.
@@ -8462,6 +8586,9 @@ pub struct PublicApiSurface {
     pub query_result_find_skipped: QueryResult,
     pub query_result_saved_searches: QueryResult,
     pub query_result_saved_search: QueryResult,
+    pub query_result_file_color_rules: QueryResult,
+    pub query_result_file_color_preview: QueryResult,
+    pub query_result_file_color_rules_saved: QueryResult,
     pub query_result_recent_searches: QueryResult,
     pub query_result_recent_search: QueryResult,
     pub query_result_multi_rename_preview: QueryResult,
@@ -8668,6 +8795,7 @@ mod tests {
             usage: None,
             git: None,
             initial_read_count: None,
+            file_colors_recheck_at: None,
             source_id: 0,
             rows: vec![Row {
                 name: "readme.md".into(),
@@ -8683,6 +8811,7 @@ mod tests {
                 match_line: None,
                 match_column: None,
                 entry_token: Some("oid:0000000000000001".into()),
+                file_color: None,
             }],
             total: 1,
             generation: 7,
@@ -8716,6 +8845,7 @@ mod tests {
             usage: None,
             git: None,
             initial_read_count: None,
+            file_colors_recheck_at: None,
             source_id: 0,
             rows: Vec::new(),
             total: 0,
@@ -8745,6 +8875,7 @@ mod tests {
                 usage: None,
                 git: None,
                 initial_read_count: None,
+                file_colors_recheck_at: None,
                 source_id: 0,
                 rows: Vec::new(),
                 total: 0,
@@ -8777,6 +8908,7 @@ mod tests {
             usage: None,
             git: None,
             initial_read_count: None,
+            file_colors_recheck_at: None,
             source_id: 0,
             rows: Vec::new(),
             total: 0,
@@ -8800,6 +8932,7 @@ mod tests {
             usage: None,
             git: None,
             initial_read_count: None,
+            file_colors_recheck_at: None,
             source_id: 0,
             rows: Vec::new(),
             total: 0,
@@ -8846,6 +8979,7 @@ mod tests {
             match_line: None,
             match_column: None,
             entry_token: Some("oid:0000000000000001".into()),
+            file_color: None,
         };
         let json = serde_json::to_string(&row).expect("Row should serialize");
         let round_tripped: Row = serde_json::from_str(&json).expect("Row should deserialize");
@@ -9597,7 +9731,47 @@ mod tests {
             })),
             error: None,
         };
+        let file_color_rule: FileColorRule = serde_json::from_value(serde_json::json!({
+            "id": "archives", "name": "Archives", "color": "orange", "extensions": ["zip"]
+        }))
+        .expect("file colour rule");
+        let file_color_rules = FileColorRulesResult {
+            rules: vec![],
+            revision: "broken-revision".into(),
+            status: FileColorLoadState::LoadFailed {
+                path: "file-colors.toml".into(),
+                message: "expected a rule table".into(),
+            },
+            limits: FileColorLimits {
+                max_file_bytes: 64 * 1024,
+                max_rules: 128,
+                max_name_patterns: 256,
+                max_pattern_chars: 255,
+                max_preview_rows: 200,
+            },
+        };
         let surface = PublicApiSurface {
+            query_result_file_color_rules: QueryResult::FileColorRules(file_color_rules.clone()),
+            query_result_file_color_preview: QueryResult::FileColorPreview(Box::new(
+                FileColorPreviewResult {
+                    window: None,
+                    issues: vec![FileColorValidationIssue {
+                        path: "file-colors.toml".into(),
+                        rule_index: Some(1),
+                        rule_id: Some("archives".into()),
+                        field: "min_size/max_size".into(),
+                        message: "size range is empty".into(),
+                        fix: "make min_size smaller".into(),
+                    }],
+                },
+            )),
+            query_result_file_color_rules_saved: QueryResult::FileColorRulesSaved(
+                FileColorSaveResult {
+                    revision: "draft-revision".into(),
+                    rules: vec![file_color_rule],
+                    stored: Some(file_color_rules),
+                },
+            ),
             folder_tree_commands: FolderTreeCommandContracts {
                 node: TreeNodeArgs::default(),
                 cursor: TreeCursorArgs {
@@ -10222,6 +10396,7 @@ quick_search: None,
                 usage: None,
                 git: None,
                 initial_read_count: None,
+                file_colors_recheck_at: None,
                 source_id: 0,
                 rows: vec![Row {
                     name: "src".into(),
@@ -10235,6 +10410,7 @@ quick_search: None,
                     match_line: None,
                     match_column: None,
                     entry_token: Some("oid:0000000000000001".into()),
+                    file_color: None,
                 }],
                 total: 1,
                 generation: 5,
@@ -10723,6 +10899,7 @@ quick_search: None,
                     usage: None,
                     git: None,
                     initial_read_count: None,
+                    file_colors_recheck_at: None,
                     source_id: 0,
                     rows: vec![Row {
                         name: "/home/me/projects/readme.md".into(),
@@ -10736,6 +10913,7 @@ quick_search: None,
                         match_line: None,
                         match_column: None,
                         entry_token: Some("oid:0000000000000001".into()),
+                        file_color: None,
                     }],
                     total: 1,
                     generation: 2,
@@ -11095,6 +11273,7 @@ quick_search: None,
                 usage: None,
                 git: None,
                 initial_read_count: None,
+                file_colors_recheck_at: None,
                 source_id: 0,
                 rows: Vec::new(),
                 total: 0,
@@ -11122,6 +11301,7 @@ quick_search: None,
                 match_line: None,
                 match_column: None,
                 entry_token: Some("oid:0000000000000001".into()),
+                file_color: None,
             },
             path: VPathRepr::from("/docs"),
             provider_kind: ProviderKind::Virtual,
@@ -12212,6 +12392,7 @@ quick_search: None,
             usage: None,
             git: None,
             initial_read_count: None,
+            file_colors_recheck_at: None,
             source_id: 0,
             rows: vec![],
             total: 0,
@@ -12237,6 +12418,7 @@ quick_search: None,
             usage: None,
             git: None,
             initial_read_count: None,
+            file_colors_recheck_at: None,
             source_id: 0,
             rows: vec![],
             total: 0,
@@ -12493,6 +12675,7 @@ quick_search: None,
             usage: Some(Box::new(usage)),
             git: None,
             initial_read_count: None,
+            file_colors_recheck_at: None,
             source_id: 1,
             rows: vec![],
             total: 2,

@@ -22,6 +22,7 @@ fn pane(state: GitScanState, width: u16) -> PaneRender {
             match_line: None,
             match_column: None,
             entry_token: None,
+            file_color: None,
         })
         .collect();
     let total = rows.len() as u64;
@@ -73,6 +74,7 @@ fn pane(state: GitScanState, width: u16) -> PaneRender {
                 ],
             })),
             initial_read_count: None,
+            file_colors_recheck_at: None,
             source_id: 1,
             rows,
             total,

@@ -316,6 +316,7 @@ fn row_from(row_ref: crate::listing::RowRef<'_>) -> Row {
         match_line: None,
         match_column: None,
         entry_token: None,
+        file_color: None,
     }
 }
 
@@ -1429,11 +1430,22 @@ impl ListingSession {
     ///
     /// Validate Cut slot stamps while the rows and ids are read, so a watch
     /// patch cannot replace a staged row between validation and decoration.
+    #[cfg(test)]
     pub(crate) fn query_window_with_ids(
         &self,
         offset: u64,
         len: u32,
         pending: Option<(u64, &HashMap<EntryId, u64>)>,
+    ) -> (WindowResult, Vec<EntryId>) {
+        self.query_window_with_colors(offset, len, pending, None)
+    }
+
+    pub(crate) fn query_window_with_colors(
+        &self,
+        offset: u64,
+        len: u32,
+        pending: Option<(u64, &HashMap<EntryId, u64>)>,
+        mut colors: Option<crate::file_colors::FileColorEvaluator<'_>>,
     ) -> (WindowResult, Vec<EntryId>) {
         let table = lock_or_recover(&self.shared.table);
         let (mut result, ids) = table.query_window_with_ids(offset, len);
@@ -1452,7 +1464,13 @@ impl ListingSession {
         let epoch = self.shared.enumeration_epoch.load(Ordering::SeqCst);
         for (row, id) in result.rows.iter_mut().zip(&ids) {
             row.entry_token = Some(entry_token_for(&table, epoch, *id));
+            if let Some(colors) = &mut colors {
+                // IDs and attributes must come from the same table snapshot as the rows.
+                let attributes = table.entry_attributes(*id).unwrap_or_default();
+                row.file_color = colors.color_for(row, &row.name, attributes);
+            }
         }
+        result.file_colors_recheck_at = colors.and_then(|colors| colors.recheck_at());
         result.source_id = self.shared.source_id;
         result.generation = self.generation();
         result.complete = self.is_complete();
@@ -3748,7 +3766,7 @@ fn apply_watch_batch(
         let mut table = lock_or_recover(&shared.table);
         // A folder whose computed size is current and whose re-stat changed
         // nothing listed keeps its row as is (UX-04).
-        upserts.retain(|entry| !table.keeps_computed_dir_size(entry));
+        upserts.retain(|entry| !table.refresh_attributes_preserving_computed_dir_size(entry));
         if use_targeted {
             for name in &removals {
                 table.remove_by_name_sorted(name);
@@ -3957,6 +3975,7 @@ mod tests {
         DirEntry {
             name: VfsName::from(name),
             metadata: Metadata {
+                attributes: Default::default(),
                 object_identity: None,
                 file_type: FileType::File,
                 is_hidden: false,
@@ -4981,6 +5000,7 @@ mod tests {
         tx.send(GatedItem::Entry(DirEntry {
             name: VfsName::from(".secret"),
             metadata: Metadata {
+                attributes: Default::default(),
                 object_identity: None,
                 file_type: FileType::File,
                 is_hidden: true,
@@ -6331,7 +6351,7 @@ mod tests {
             let row_a = win.rows.iter().find(|r| r.name == "sub_a").expect("sub_a");
             assert_eq!((row_a.size, row_a.dir_size_computed), (99_000, true));
 
-            // keeps_computed_dir_size remains intact when Modified arrives with
+            // The computed size remains intact when Modified arrives with
             // unchanged metadata even after lookup is cleared.
             session.set_known_dir_size(None);
             let gen_before_echo = session.generation();
@@ -8150,6 +8170,66 @@ mod cached_refresh_tests {
         let mut table = ListingTable::empty();
         table.insert_batch(entries);
         (provider, new_shared_with_cache(Some(table)), path)
+    }
+
+    #[test]
+    fn file_color_listing_attributes_follow_enumeration_and_watch() {
+        use helm_testkit::OpKind;
+        use helm_vfs::{EntryAttributes, SetAttributesRequest};
+
+        let directory = VPath::parse("/a").expect("directory");
+        let file = VPath::parse("/a/tool").expect("file");
+        let initial = EntryAttributes {
+            readonly: Some(false),
+            system: None,
+            executable: Some(true),
+        };
+        let provider = FakeVfs::builder()
+            .dir("/a")
+            .file("/a/tool", 1)
+            .entry_attributes(&file, initial)
+            .expect("fixture attributes")
+            .build();
+        let shared = new_shared();
+        *lock_or_recover(&shared.table) =
+            ListingTable::enumerate(&provider, &directory).expect("listing");
+
+        let window_attributes = || {
+            let table = lock_or_recover(&shared.table);
+            let (_, ids) = table.query_window_with_ids(0, 1);
+            table.entry_attributes(ids[0]).expect("entry attributes")
+        };
+        assert_eq!(window_attributes(), initial);
+        assert_eq!(provider.call_count(OpKind::List), 1);
+        assert_eq!(provider.call_count(OpKind::Metadata), 0);
+
+        let script = provider.watch_script(&directory);
+        let stream = provider.watch(&directory).expect("watch");
+        provider
+            .set_attributes(
+                &file,
+                &SetAttributesRequest {
+                    read_only: Some(true),
+                    ..Default::default()
+                },
+            )
+            .expect("set read-only");
+        script.emit(WatchEvent {
+            path: file,
+            kind: WatchEventKind::Modified,
+        });
+        script.close();
+        watch_worker_loop(&shared, stream, &provider, &directory, &SystemClock);
+
+        assert_eq!(
+            window_attributes(),
+            EntryAttributes {
+                readonly: Some(true),
+                ..initial
+            }
+        );
+        assert_eq!(provider.call_count(OpKind::List), 1);
+        assert_eq!(provider.call_count(OpKind::Metadata), 1);
     }
 
     #[test]

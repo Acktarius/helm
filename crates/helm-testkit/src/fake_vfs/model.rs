@@ -27,10 +27,10 @@ use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use helm_vfs::{
-    DeleteMode, DirEntry, FileType, GuardedBackupRestoreOutcome, GuardedDeleteOutcome,
-    GuardedRelocationOutcome, Metadata, MutationProof, ReadHandle, RenameOptions,
-    Result as VfsResult, SetAttributesRequest, StagingTag, TargetKind, UndoBackupTag, VPath,
-    VfsError, VfsName,
+    DeleteMode, DirEntry, EntryAttributes, FileType, GuardedBackupRestoreOutcome,
+    GuardedDeleteOutcome, GuardedRelocationOutcome, Metadata, MutationProof, ReadHandle,
+    RenameOptions, Result as VfsResult, SetAttributesRequest, StagingTag, TargetKind,
+    UndoBackupTag, VPath, VfsError, VfsName,
 };
 
 use super::handles::FakeReadSource;
@@ -119,9 +119,9 @@ pub struct NodeAttributes {
 pub(crate) struct Node {
     pub(crate) kind: NodeKind,
     pub(crate) is_hidden: bool,
+    pub(crate) entry_attributes: EntryAttributes,
     pub(crate) mtime: Option<i64>,
     pub(crate) atime: Option<i64>,
-    pub(crate) read_only: bool,
     pub(crate) archive: bool,
     pub(crate) posix_mode: Option<u32>,
     revision: u64,
@@ -133,9 +133,9 @@ impl Node {
         Self {
             kind: NodeKind::Dir,
             is_hidden,
+            entry_attributes: EntryAttributes::default(),
             mtime: None,
             atime: None,
-            read_only: false,
             archive: false,
             posix_mode: None,
             revision: 0,
@@ -147,9 +147,9 @@ impl Node {
         Self {
             kind: NodeKind::File(body),
             is_hidden,
+            entry_attributes: EntryAttributes::default(),
             mtime: None,
             atime: None,
-            read_only: false,
             archive: false,
             posix_mode: None,
             revision: 0,
@@ -161,9 +161,9 @@ impl Node {
         Self {
             kind: NodeKind::Symlink(target),
             is_hidden,
+            entry_attributes: EntryAttributes::default(),
             mtime: None,
             atime: None,
-            read_only: false,
             archive: false,
             posix_mode: None,
             revision: 0,
@@ -175,7 +175,7 @@ impl Node {
         NodeAttributes {
             mtime: self.mtime,
             atime: self.atime,
-            read_only: self.read_only,
+            read_only: self.entry_attributes.readonly.unwrap_or(false),
             hidden: self.is_hidden,
             archive: self.archive,
             posix_mode: self.posix_mode,
@@ -213,6 +213,7 @@ impl Node {
 
     fn metadata_with_type(&self, file_type: FileType) -> Metadata {
         Metadata {
+            attributes: self.entry_attributes,
             object_identity: Some(helm_vfs::ObjectIdentity([self.identity, 0, 0, 0])),
             file_type,
             is_hidden: self.is_hidden,
@@ -347,7 +348,7 @@ impl Tree {
             node.atime = Some(atime);
         }
         if let Some(read_only) = req.read_only {
-            node.read_only = read_only;
+            node.entry_attributes.readonly = Some(read_only);
         }
         if let Some(hidden) = req.hidden {
             node.is_hidden = hidden;

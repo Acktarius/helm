@@ -2310,6 +2310,69 @@ scriptable as `tools.open_created_file_in_editor`), **F3 Wrap**, and **Quick
 View Wrap** separately. The wrap values are scriptable as `viewer.wrap_f3` and
 `viewer.wrap_quick_view` through `helm-cli settings set`.
 
+### File colours
+
+Use rules to spot archives, large files or recent changes by their name colour.
+Helm tries rules from top to bottom. The first enabled rule that matches wins.
+All conditions on a rule must hold. Within the name condition, any whole-name
+pattern or extension can match. For example, `*.tar.gz` matches a full name
+and `zip` matches the last extension. Both ignore letter case. A rule with
+no conditions can go last to colour everything else.
+
+A rules file holds up to 128 rules and up to 64 KiB. All rules together can
+use up to 256 whole-name patterns, each up to 255 characters.
+
+The nine slots are red, orange, yellow, green, teal, blue, purple, pink and
+muted. The theme sets the exact shade. Terminals without colour
+support show the usual text.
+
+In the terminal, open **Settings → Appearance**, choose **File colours** and
+press **Enter**. Press **A** to add a rule, **Enter** to edit it, **Space** to
+turn it on or off, or **Alt+↑/↓** to change its place in the list. In the
+edit form, **Enter** applies the rule to your draft. The active pane preview
+shows what your draft matches. Press **Ctrl+S** to save.
+
+The desktop editor is planned for **Settings → File colours**, with **highlight** as a Settings search term.
+
+**Size and age.** Size conditions apply to files. The minimum includes the
+stated size and the maximum excludes it. Use units like `MB` for decimal sizes
+or `MiB` for binary sizes. Age counts from the last modification time. Newer
+than `1h` means less than one hour old. Older than `30d` includes exactly 30
+days. Use `m`, `h`, `d` or `w`, from one minute through 3,650 days.
+An unknown modification time fails both age conditions. A future modification
+time counts as age zero. When an age could change a visible row's colour, the
+terminal pane refreshes at the next relevant whole minute. Timed colour
+updates happen at most once a minute and only when a colour could change.
+
+**Attributes.** In this table, a stated test yields **Yes** when it holds and
+**No** otherwise. **Unknown** matches neither Yes nor No. Leave the condition
+unset to accept any value.
+
+| Where the entry is | Hidden | Read-only | System | Executable |
+|---|---|---|---|---|
+| Local Windows | Hidden attribute is set | Read-only attribute is set | System attribute is set | Unknown |
+| Local Unix | Name starts with a dot | No write bit is set | Unknown | A file has at least one execute bit |
+| SFTP | Name starts with a dot | No write bit is set, if permissions are available | Unknown | A file has at least one execute bit, if permissions are available |
+| Archive | Name starts with a dot | Unknown | Unknown | Unknown |
+
+If the SFTP server omits permissions, read-only and executable are unknown.
+Unix and SFTP read-only describe permission bits. Access control lists and
+read-only mounts can still affect whether you can write. On Windows, use an
+extension such as `exe` to colour programs.
+
+**Which colour you see.** Selection text comes first, then Git ignored dimming
+when **Dim ignored files** is on, then the rule colour, then the usual colour
+for that entry type. Rules affect the name and extension text. A hidden file
+shown in the pane can still look dim even when a rule colours it. The parent
+entry (`..`) keeps its usual colour.
+
+If `file-colors.toml` is broken, Helm reports the problem and browsing continues
+without rules. Open **File colours** in terminal Settings for the file path and
+error. After fixing the file, press **Ctrl+R** there to reload it. To replace it
+with a new set of rules, press **R** to allow replacement, then save your draft
+with **Ctrl+S**. See the [CLI examples](agent-settings-guide.md#file-colour-requests)
+for checking a rules file or previewing a folder.
+
 ### Version control
 
 Turn on **Git integration** or **SVN integration** in **Settings → Version control**.

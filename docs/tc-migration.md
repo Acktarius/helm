@@ -252,6 +252,20 @@ Use one `helm-cli workspace` session for scripted import and Undo. The terminal
 has no import wizard: use the CLI against the same store, then **Ctrl+R** in
 **Manage Favorites** to reload. See the [source, privacy and platform limits](user-guide.md#favorites-import-and-export).
 
+## Define colors by file type
+
+Total Commander's **Configuration → Colors → Define colors by file type** maps
+to Helm's [File colours](user-guide.md#file-colours). Recreate the rules in the
+same order. Use a name pattern for a mask such as `*.tar.gz`, or an extension
+for a type such as `zip`. For a saved search, carry over the name, entry type,
+attribute, size or relative modified-age conditions that Helm supports. Choose
+the closest theme colour slot for each rule. The first enabled match wins.
+
+Import from the `[Colors]` section of `wincmd.ini` is deferred. Total Commander
+stores exact colour values, so mapping them to Helm's nine theme slots requires
+a colour choice. Some filters also refer to saved searches whose conditions
+must be read from Total Commander's search settings.
+
 ## Deliberate deviations (§7.2)
 
 TC hotlist paths such as `%USERPROFILE%\Projects` map to an explicit Helm

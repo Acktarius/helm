@@ -328,8 +328,21 @@ fn handle_command_core(
     keymap: Option<&Keymap>,
     cmd: Command,
 ) -> Result<Option<QueryResult>> {
-    workspace.poll_cmdline_refresh();
+    if !matches!(&cmd, Command::SetFileColorRules { .. }) {
+        workspace.poll_cmdline_refresh();
+    }
     match cmd {
+        Command::SetFileColorRules {
+            expected_revision,
+            rules,
+            dry_run,
+            replace_unloadable,
+        } => workspace
+            .set_file_color_rules(&expected_revision, &rules, dry_run, replace_unloadable)
+            .map(|result| Some(QueryResult::FileColorRulesSaved(result))),
+        Command::EditManagedSettings { edit, dry_run } => workspace
+            .edit_managed_settings(edit, dry_run)
+            .map(|change| Some(QueryResult::ManagedSettingsChange(change))),
         Command::CmdlineSubmit {
             pane,
             line,
@@ -796,6 +809,16 @@ fn handle_command_core(
                 .ok_or(CoreError::UnknownJob(job))?;
             Ok(None)
         }
+        Command::ClearHistory => {
+            engine(workspace)?.clear_history().map_err(from_ops)?;
+            Ok(None)
+        }
+        Command::DismissHistoryJob { job } => {
+            engine(workspace)?
+                .dismiss_history_job(job)
+                .map_err(from_ops)?;
+            Ok(None)
+        }
         Command::StopRecoveryAttempt {
             path,
             attempt,
@@ -1224,10 +1247,27 @@ fn handle_query_core(
     q: Query,
 ) -> Result<QueryResult> {
     let mut workspace = workspace;
-    if let Some(workspace) = workspace.as_deref_mut() {
+    if let Some(workspace) = workspace
+        .as_deref_mut()
+        .filter(|_| !matches!(&q, Query::FileColorRules | Query::FileColorPreview { .. }))
+    {
         workspace.poll_cmdline_refresh();
     }
     match q {
+        Query::FileColorRules => Ok(QueryResult::FileColorRules(
+            workspace
+                .ok_or(CoreError::NoWorkspace)?
+                .query_file_color_rules(),
+        )),
+        Query::FileColorPreview {
+            rules,
+            tab,
+            offset,
+            len,
+        } => workspace
+            .ok_or(CoreError::NoWorkspace)?
+            .query_file_color_preview(&rules, tab, offset, len)
+            .map(|preview| QueryResult::FileColorPreview(Box::new(preview))),
         Query::FolderTree { view, offset, len } => workspace
             .ok_or(CoreError::NoWorkspace)?
             .folder_tree_window(view, offset, len)
@@ -1798,6 +1838,53 @@ fn handle_query_core(
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
             Ok(workspace.git_settings())
         }
+        Query::ManagedReportWindow {
+            group,
+            offset,
+            limit,
+            refresh,
+        } => workspace
+            .ok_or(CoreError::NoWorkspace)?
+            .managed_report_window(group, offset, limit, refresh)
+            .map(QueryResult::ManagedReportWindow),
+        Query::ManagedPlanWindow { offset, limit } => Ok(QueryResult::ManagedPlanWindow(
+            workspace
+                .ok_or(CoreError::NoWorkspace)?
+                .managed_plan_window(offset, limit),
+        )),
+        Query::ManagedMutation => Ok(QueryResult::ManagedMutation(
+            workspace.ok_or(CoreError::NoWorkspace)?.managed_mutation(),
+        )),
+        Query::ManagedQuarantineWindow {
+            offset,
+            limit,
+            refresh,
+        } => workspace
+            .ok_or(CoreError::NoWorkspace)?
+            .managed_quarantine_window(offset, limit, refresh)
+            .map(QueryResult::ManagedQuarantineWindow),
+        Query::ManagedSettings => workspace
+            .ok_or(CoreError::NoWorkspace)?
+            .managed_settings()
+            .map(QueryResult::ManagedSettings),
+        Query::ManagedSettingsPreview {
+            draft,
+            offset,
+            limit,
+            refresh,
+        } => workspace
+            .ok_or(CoreError::NoWorkspace)?
+            .preview_managed_location(draft, offset, limit, refresh)
+            .map(QueryResult::ManagedReportWindow),
+        Query::ManagedRetentionPreview {
+            edit,
+            offset,
+            limit,
+            refresh,
+        } => workspace
+            .ok_or(CoreError::NoWorkspace)?
+            .preview_managed_retention(edit, offset, limit, refresh)
+            .map(QueryResult::ManagedReportWindow),
         Query::GitChanges { offset, limit } => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
             Ok(QueryResult::GitChanges(
@@ -1954,8 +2041,11 @@ fn handle_query_core(
         Query::Find { offset, len } => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
             let session = workspace.find_session().ok_or(CoreError::NoFindSession)?;
+            let window = workspace
+                .query_find_window(offset, len)
+                .ok_or(CoreError::NoFindSession)?;
             Ok(QueryResult::Find(helm_api::FindResult {
-                window: session.query_window(offset, len),
+                window,
                 find_cursor: workspace.find_cursor() as u64,
                 scanned: session.scanned(),
                 current_dir: session.current_dir(),
@@ -4337,6 +4427,7 @@ fn to_api_file_outcome_window(window: &helm_ops::FileOutcomeWindow) -> ApiFileOu
 /// rather than forcing one onto the wire.
 pub fn to_api_event(tagged: TaggedEvent) -> Option<Event> {
     match tagged {
+        TaggedEvent::FileColorsChanged { revision } => Some(Event::FileColorsChanged { revision }),
         TaggedEvent::CmdlineRunUpdated { run, generation } => {
             Some(Event::CmdlineRunUpdated { run, generation })
         }

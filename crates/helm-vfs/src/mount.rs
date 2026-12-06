@@ -931,6 +931,16 @@ impl VfsProvider for MountedProvider {
         source.relocate_checked_directory(&from, &to, identity, parent, guard_tag)
     }
 
+    fn shares_relocation_provider(&self, from: &VPath, to: &VPath) -> bool {
+        let Ok((source, from)) = self.route(from) else {
+            return false;
+        };
+        let Ok((destination, to)) = self.route(to) else {
+            return false;
+        };
+        Arc::ptr_eq(&source, &destination) && source.shares_relocation_provider(&from, &to)
+    }
+
     fn supports_guarded_relocation(&self, from: &VPath, to: &VPath) -> bool {
         let Ok((from_provider, from_relative)) = self.route(from) else {
             return false;

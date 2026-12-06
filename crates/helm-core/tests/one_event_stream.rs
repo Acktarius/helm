@@ -211,7 +211,7 @@ fn a_job_event_and_a_listing_event_reach_the_same_subscription() {
     // useful sense: `to_api_event`'s job arm is what puts it on the wire.
     for (tagged, generation) in seen.jobs.iter().zip(&generations) {
         assert_eq!(
-            to_api_event(*tagged),
+            to_api_event(tagged.clone()),
             Some(Event::JobUpdated {
                 job,
                 generation: *generation,

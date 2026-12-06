@@ -86,10 +86,13 @@ pub use attributes_split::{
     SplitArgs,
 };
 mod cmdline;
+mod colors;
 mod directory_sync;
 #[cfg(feature = "dev-fixtures")]
 mod dynamic_bench;
 mod dynamic_cli;
+#[cfg(feature = "dev-fixtures")]
+mod file_colors_bench;
 mod file_diff;
 mod find_index_cli;
 mod folder_tree_bench;
@@ -1129,6 +1132,8 @@ pub struct QueueLocation {
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Subcommand)]
 pub enum Commands {
+    /// Manage rules that colour file names in directory listings.
+    Colors(colors::ColorsArgs),
     /// Import or export favorite folders through the shared core commands.
     Hotlist {
         #[command(subcommand)]
@@ -1227,6 +1232,12 @@ pub enum Commands {
         /// Maximum number of rows to return.
         #[arg(long, default_value_t = 50)]
         len: u32,
+        /// Output the window and its file colours as JSON.
+        #[arg(long)]
+        json: bool,
+        /// Rules file to use. Defaults to file-colors.toml in Helm's data directory.
+        #[arg(long)]
+        file_colors_store: Option<PathBuf>,
     },
     /// Re-sort a real local directory (`SetSort` + `ListWindow`) and print
     /// the resulting bounded window of rows.
@@ -1992,6 +2003,21 @@ pub enum QueueAction {
         #[command(flatten)]
         at: QueueLocation,
     },
+    /// Remove every finished job from Operations History.
+    ///
+    /// Active, paused, queued, and parked jobs stay untouched, as does the
+    /// global Undo slot.
+    ClearHistory {
+        #[command(flatten)]
+        at: QueueLocation,
+    },
+    /// Remove one finished job from Operations History.
+    Dismiss {
+        /// Numeric id of the finished job to remove from history.
+        job: u64,
+        #[command(flatten)]
+        at: QueueLocation,
+    },
 }
 
 /// `helm-cli keymap` subcommands (tasks 8.1-8.4).
@@ -2332,6 +2358,7 @@ fn run_main_inner() -> Result<i32, CliError> {
             line,
         } => return cmdline::run(&path, yes, terminal, settings_store, line),
         Commands::Hotlist { action } => hotlist::run(action),
+        Commands::Colors(args) => colors::run(args),
         Commands::Suggestions { action } => suggestions::run(action),
         Commands::ProjectPlaces { action } => project_places::run(action),
         Commands::Managed(args) => managed::run(args),
@@ -2341,10 +2368,26 @@ fn run_main_inner() -> Result<i32, CliError> {
             fixture,
             offset,
             len,
+            json,
+            file_colors_store,
         } => {
-            let out = run_ls(provider, &path, fixture.as_deref(), offset, len)?;
-            print!("{out}");
-            Ok(())
+            if json {
+                run_ls_json(
+                    provider,
+                    &path,
+                    fixture.as_deref(),
+                    offset,
+                    len,
+                    file_colors_store,
+                )
+            } else {
+                let out = match provider {
+                    CliProvider::Local => format_ls_local(&path, offset, len, file_colors_store)?,
+                    CliProvider::Fake => run_ls(provider, &path, fixture.as_deref(), offset, len)?,
+                };
+                print!("{out}");
+                Ok(())
+            }
         }
         Commands::Sort {
             path,
@@ -4200,22 +4243,38 @@ fn query_content_window(
     offset: u64,
     len: u32,
 ) -> Result<WindowResult, CliError> {
-    let window = query_list_window(ws, ctx, tab, offset, len)?;
+    let offset = content_window_offset(ws, ctx, tab, offset)?;
+    query_list_window(ws, ctx, tab, offset, len)
+}
+
+fn content_window_offset(
+    ws: &mut Workspace,
+    ctx: &DispatchContext,
+    tab: TabId,
+    offset: u64,
+) -> Result<u64, CliError> {
     // Callers pass a content offset. The wire offset is a view index, so
     // the same content slice starts one row later when the view leads with
-    // the parent entry. This is the only conversion.
-    if window.has_parent_entry {
-        query_list_window(ws, ctx, tab, offset + 1, len)
-    } else {
-        Ok(window)
-    }
+    // a parent entry. Inspect the flag without colouring any rows.
+    let window = query_list_window(ws, ctx, tab, 0, 0)?;
+    Ok(offset.saturating_add(u64::from(window.has_parent_entry)))
 }
 
 /// List a real local directory: open a [`Workspace`] on it
 /// ([`open_workspace_at`]), then query its bounded window through
 /// `handle_query` and include Git markers when enabled for the worktree.
 pub fn run_ls_local(os_path: &Path, offset: u64, len: u32) -> Result<String, CliError> {
+    format_ls_local(os_path, offset, len, None)
+}
+
+fn format_ls_local(
+    os_path: &Path,
+    offset: u64,
+    len: u32,
+    file_colors_store: Option<PathBuf>,
+) -> Result<String, CliError> {
     let (mut ws, ctx, tab_id) = open_workspace_at(os_path)?;
+    let _ = attach_ls_colors(&mut ws, file_colors_store);
     if let Some(settings) = helm_core::SettingsStore::open_default()
         .ok()
         .filter(|store| store.load().is_ok_and(|settings| settings.vcs.git))
@@ -4235,6 +4294,56 @@ pub fn run_ls_local(os_path: &Path, offset: u64, len: u32) -> Result<String, Cli
         }
         std::thread::sleep(Duration::from_millis(25));
     }
+}
+
+fn attach_ls_colors(ws: &mut Workspace, store: Option<PathBuf>) -> Option<String> {
+    use helm_core::file_colors::FileColorLoadStatus;
+
+    match colors::store_for_path(store) {
+        Ok(store) => ws.set_file_color_store(store),
+        Err(error) => return Some(error.to_string()),
+    }
+    match ws.file_color_rules().status() {
+        FileColorLoadStatus::LoadFailed { message, .. } => Some(message.clone()),
+        FileColorLoadStatus::Missing | FileColorLoadStatus::Loaded => None,
+    }
+}
+
+#[derive(serde::Serialize)]
+struct LsJson {
+    total: u64,
+    generation: u64,
+    complete: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    file_colors_recheck_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    file_colors_error: Option<String>,
+    rows: Vec<helm_api::Row>,
+}
+
+fn run_ls_json(
+    provider: CliProvider,
+    path: &Path,
+    fixture: Option<&Path>,
+    offset: u64,
+    len: u32,
+    store: Option<PathBuf>,
+) -> Result<(), CliError> {
+    let (mut ws, ctx, tab) = match provider {
+        CliProvider::Local => open_workspace_at(path)?,
+        CliProvider::Fake => open_ls_fake(fixture)?,
+    };
+    let file_colors_error = attach_ls_colors(&mut ws, store);
+    let mut window = query_content_window(&mut ws, &ctx, tab, offset, len)?;
+    window.rows.retain(|row| !row.is_parent);
+    colors::print_json(&LsJson {
+        total: window.total,
+        generation: window.generation,
+        complete: window.complete,
+        file_colors_recheck_at: window.file_colors_recheck_at,
+        file_colors_error,
+        rows: window.rows,
+    })
 }
 
 fn format_git_window(window: &WindowResult, git: &helm_api::GitWindow) -> String {
@@ -5631,6 +5740,11 @@ pub fn run_watch_local(os_path: &Path, take: Option<u64>) -> Result<(), CliError
             }
             Some(Event::SpaceUsageChanged { generation }) => {
                 println!("SpaceUsageChanged generation={generation}");
+                io::stdout().flush()?;
+                printed += 1;
+            }
+            Some(Event::FileColorsChanged { revision }) => {
+                println!("FileColorsChanged revision={revision}");
                 io::stdout().flush()?;
                 printed += 1;
             }
@@ -7609,6 +7723,9 @@ pub fn run_workspace(
 /// The suggestions store uses the shared core default when not overridden.
 #[derive(Debug, Clone, Default, Args)]
 pub struct WorkspaceFixtures {
+    /// Managed settings directory for this workspace (defaults to Helm's data directory).
+    #[arg(long = "managed-config-dir", value_name = "DIR")]
+    pub managed_config: Option<PathBuf>,
     /// Suggestions TOML path; defaults to the shared core resolver.
     #[arg(long, value_name = "PATH")]
     pub suggestions_store: Option<PathBuf>,
@@ -7752,6 +7869,9 @@ pub fn run_workspace_with_queue(
         )?,
     };
     report_workspace_restore(&restore_report);
+    if let Some(dir) = &fixtures.managed_config {
+        ws.set_managed_store(helm_core::managed::ManagedStore::at(dir));
+    }
     #[cfg(feature = "dev-fixtures")]
     if let Some(date) = fixtures.fixed_local_date {
         ws.set_local_calendar(Arc::new(dynamic_cli::FixedCalendar(date)));
@@ -10552,6 +10672,11 @@ fn run_bench_inner(check: bool, entries: usize, multiplier: f64) -> Result<(), C
             });
         }
     }
+    measurements.push(BenchMeasurement {
+        id: "file-colors-window",
+        elapsed: file_colors_bench::measure(samples)?,
+        strict_budget: Duration::from_millis(5),
+    });
     for m in &measurements {
         println!("{}", m.report_line(multiplier));
     }
@@ -10630,6 +10755,7 @@ fn newest_file_bench_rows(entries: usize) -> (Vec<helm_api::Row>, Option<String>
                 match_line: None,
                 match_column: None,
                 entry_token: None,
+                file_color: None,
             }
         })
         .collect();
@@ -10772,14 +10898,36 @@ fn wait_for_session_complete(session: &ListingSession) -> Result<(), CliError> {
 /// — see [`query_window_output`]'s doc comment for the same reasoning).
 #[cfg(feature = "dev-fixtures")]
 pub fn run_ls_fake(fixture: &Path, offset: u64, len: u32) -> Result<String, CliError> {
-    use helm_testkit::FakeVfs;
-
-    let toml_src = std::fs::read_to_string(fixture)?;
-    let vfs = FakeVfs::from_toml(&toml_src).map_err(|e| CliError::Fixture(e.to_string()))?;
+    let vfs = load_ls_fixture(fixture)?;
     let root = VPath::parse("/").map_err(|e| CliError::Path(e.to_string()))?;
 
     let window = list_window(&vfs, &root, offset, len)?;
     Ok(format_window(&window))
+}
+
+#[cfg(feature = "dev-fixtures")]
+fn load_ls_fixture(fixture: &Path) -> Result<helm_testkit::FakeVfs, CliError> {
+    let toml = std::fs::read_to_string(fixture)?;
+    helm_testkit::FakeVfs::from_toml(&toml).map_err(|error| CliError::Fixture(error.to_string()))
+}
+
+#[cfg(feature = "dev-fixtures")]
+fn open_ls_fake(fixture: Option<&Path>) -> Result<(Workspace, DispatchContext, TabId), CliError> {
+    let fixture = fixture
+        .ok_or_else(|| CliError::Msg("`--provider fake` requires `--fixture <toml>`".into()))?;
+    let root = VPath::root();
+    let mut ws = load_ls_fixture(fixture)?.into_workspace(root.clone(), root)?;
+    let ctx = DispatchContext::with_stores(None, None)?;
+    wait_workspace_ready(&mut ws, &ctx)?;
+    let tab = active_tab_id(&mut ws, &ctx, PaneSide::Left)?;
+    Ok((ws, ctx, tab))
+}
+
+#[cfg(not(feature = "dev-fixtures"))]
+fn open_ls_fake(_fixture: Option<&Path>) -> Result<(Workspace, DispatchContext, TabId), CliError> {
+    Err(CliError::Msg(
+        "`--provider fake` requires the `dev-fixtures` feature".into(),
+    ))
 }
 
 #[cfg(not(feature = "dev-fixtures"))]
@@ -12061,6 +12209,40 @@ impl QueueSession {
         }
         Ok(report)
     }
+
+    /// Read the authoritative queue summary (`active_total`, `history_total`,
+    /// `unreviewed_issue_total`, and state counts).
+    pub fn queue_summary(&mut self) -> Result<helm_api::QueueSummary, CliError> {
+        match self.ask(Query::QueueSummary)? {
+            QueryResult::QueueSummary(summary) => Ok(summary),
+            other => unreachable!(
+                "Query::QueueSummary always answers with QueryResult::QueueSummary, got {other:?}"
+            ),
+        }
+    }
+
+    /// Mark a terminal job's recorded issues as reviewed, durably across
+    /// restarts.
+    pub fn acknowledge_issues(&mut self, id: JobId, version: u64) -> Result<(), CliError> {
+        self.send(Command::AcknowledgeIssues { job: id, version })?;
+        Ok(())
+    }
+
+    /// Remove every terminal job from Operations History without touching
+    /// active/paused/parked jobs or the global Undo slot.
+    pub fn clear_history(&mut self) -> Result<String, CliError> {
+        let before = self.queue_summary()?.history_total;
+        self.send(Command::ClearHistory)?;
+        let after = self.queue_summary()?.history_total;
+        let cleared = before.saturating_sub(after);
+        Ok(format!("cleared={cleared} history_remaining={after}\n"))
+    }
+
+    /// Remove one terminal job from Operations History.
+    pub fn dismiss_history_job(&mut self, id: JobId) -> Result<String, CliError> {
+        self.send(Command::DismissHistoryJob { job: id })?;
+        Ok(format!("dismissed job={}\n", id.get()))
+    }
 }
 
 /// One job as a single stable, greppable line — the format `queue list` prints
@@ -12547,6 +12729,10 @@ pub fn run_queue(action: QueueAction) -> Result<String, CliError> {
             } else {
                 QueueSession::open(Some(&at.queue))?.recover(false)
             }
+        }
+        QueueAction::ClearHistory { at } => QueueSession::open(Some(&at.queue))?.clear_history(),
+        QueueAction::Dismiss { job, at } => {
+            QueueSession::open(Some(&at.queue))?.dismiss_history_job(JobId::new(job))
         }
     }
 }
@@ -16311,6 +16497,7 @@ mod tests {
                 usage: None,
                 git: None,
                 initial_read_count: None,
+                file_colors_recheck_at: None,
                 source_id: 0,
                 rows: Vec::new(),
                 total: 0,
@@ -16382,6 +16569,7 @@ mod tests {
             match_line: None,
             match_column: None,
             entry_token: None,
+            file_color: None,
         }
     }
 
@@ -16396,6 +16584,7 @@ mod tests {
             usage: None,
             git: None,
             initial_read_count: None,
+            file_colors_recheck_at: None,
             source_id: 0,
             rows: vec![
                 sample_row("..", 0, true),

@@ -16,8 +16,12 @@ mod quarantine_recovery;
 mod quarantine_store;
 mod report;
 mod sessions;
+mod settings_view;
 #[cfg(test)]
 mod tests;
+mod view;
+#[cfg(all(test, windows))]
+mod view_queue_tests;
 
 use std::fs;
 use std::io;
@@ -39,8 +43,11 @@ use self::config::{invalid, Config, Documents, LOCAL, PORTABLE};
 pub use actions::ActionResult;
 pub use config::{Config as EffectiveConfig, Documents as ConfigDocuments};
 pub use describe::{settings, SettingDescription};
+pub use helm_api::{ManagedConfigChange as ConfigChange, ManagedConfigFileChange as FileChange};
 pub use helm_api::{ManagedPlan as CleanupPlan, ManagedPlannedFolder as PlannedFolder};
 pub use quarantine::ManagedApplyCheckpoint;
+pub(crate) use quarantine_actions::maps_to_local_path;
+pub(crate) use view::{ManagedInventory, QuarantineInventory};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ManagedError {
@@ -99,7 +106,34 @@ impl ManagedError {
     }
 }
 
-#[derive(Debug)]
+impl From<ManagedError> for crate::CoreError {
+    fn from(error: ManagedError) -> Self {
+        match error {
+            ManagedError::Setting {
+                setting,
+                problem,
+                fix,
+                ..
+            } => Self::Managed {
+                reason: problem,
+                setting: Some(setting),
+                fix: Some(fix),
+            },
+            ManagedError::InvalidPlan { reason, .. } => Self::Managed {
+                reason,
+                setting: None,
+                fix: Some("Review a new cleanup plan.".into()),
+            },
+            other => Self::Managed {
+                reason: other.to_string(),
+                setting: None,
+                fix: None,
+            },
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct ManagedStore {
     dir: PathBuf,
 }
@@ -108,20 +142,6 @@ pub struct ManagedStore {
 pub struct ConfigView {
     pub documents: Documents,
     pub effective: Config,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ConfigChange {
-    pub dry_run: bool,
-    pub files: Vec<FileChange>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct FileChange {
-    pub file: &'static str,
-    pub before: Option<serde_json::Value>,
-    pub after: serde_json::Value,
 }
 
 pub enum NeverTouchEdit {
@@ -298,7 +318,7 @@ impl ManagedStore {
         let to_json =
             |value| serde_json::to_value(value).map_err(|error| invalid_output(error.to_string()));
         let change = FileChange {
-            file: name,
+            file: name.into(),
             before: if original.is_some() {
                 Some(to_json(before)?)
             } else {

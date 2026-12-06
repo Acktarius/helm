@@ -839,6 +839,30 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Category::File,
             Some("Ctrl+Z"),
         ),
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("managed.view"), "Managed Folders", Category::Ui, None,
+        ).with_description("Report managed folders, review cleanup and return folders from quarantine."),
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("managed.tools"), "Managed Folder Tools", Category::Ui, None,
+        ).with_description("Open the tools used to set up managed session folders."),
+        CommandMeta::new::<helm_api::ManagedPathArgs>(
+            CommandId::new("managed.open"), "Open Managed Folder", Category::Navigation, None,
+        ).internal(),
+        CommandMeta::new::<helm_api::ManagedPathArgs>(
+            CommandId::new("managed.pin"), "Keep Managed Folder", Category::File, None,
+        ).internal(),
+        CommandMeta::new::<helm_api::ManagedPathArgs>(
+            CommandId::new("managed.unpin"), "Remove Managed Folder Pin", Category::File, None,
+        ).internal(),
+        CommandMeta::new::<helm_api::ManagedPlanQuery>(
+            CommandId::new("managed.plan"), "Review Managed Cleanup", Category::File, None,
+        ).internal(),
+        CommandMeta::new::<helm_api::ManagedConfirmArgs>(
+            CommandId::new("managed.apply"), "Apply Reviewed Cleanup", Category::File, None,
+        ).internal(),
+        CommandMeta::new::<helm_api::ManagedRestoreCommand>(
+            CommandId::new("managed.restore"), "Return Folder from Quarantine", Category::File, None,
+        ).internal(),
         CommandMeta::new::<MultiRenameArgs>(
             CommandId::new("file.multi_rename.preview"),
             "Multi-Rename Preview",
@@ -911,6 +935,13 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Category::File,
             None,
         ),
+        CommandMeta::new::<NoArgs>(
+            CommandId::new("queue.clear_history"),
+            "Clear Operations History",
+            Category::File,
+            None,
+        )
+        .with_description("Remove all finished operations from History without affecting active work or Undo."),
         // --- Locations (Phase 5 Tier 1) ---------------------------------
         // Product path for Alt+F1/F2 drive selection: list mounts, then open
         // one into a pane. Frontends render the menu; `panel.drive_menu` is

@@ -232,6 +232,7 @@ impl SyncDirectory for Directory {
                 };
                 Ok(Some(DirEntry {
                     metadata: Metadata {
+                        attributes: local_entry_attributes(&meta),
                         file_type,
                         object_identity: local_object_identity(&meta),
                         size: meta.len(),

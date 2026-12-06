@@ -2303,6 +2303,7 @@ mod tests {
             | TaggedEvent::CmdlineRunUpdated { .. }
             | TaggedEvent::GitMarkersChanged { .. }
             | TaggedEvent::SpaceUsageChanged { .. }
+            | TaggedEvent::FileColorsChanged { .. }
             | TaggedEvent::FolderTreeChanged { .. } => false,
         };
         match poll_for_tagged_event(events, within, POLL_TICK, matches)? {
@@ -2320,6 +2321,7 @@ mod tests {
             | TaggedEvent::CmdlineRunUpdated { .. }
             | TaggedEvent::GitMarkersChanged { .. }
             | TaggedEvent::SpaceUsageChanged { .. }
+            | TaggedEvent::FileColorsChanged { .. }
             | TaggedEvent::FolderTreeChanged { .. } => None,
         }
     }

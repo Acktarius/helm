@@ -163,6 +163,7 @@ impl VfsProvider for ZipArchiveProvider {
     fn metadata(&self, path: &VPath) -> Result<Metadata> {
         if path.segments().is_empty() {
             return Ok(Metadata {
+                attributes: Default::default(),
                 object_identity: None,
                 file_type: FileType::Dir,
                 is_hidden: false,
@@ -678,6 +679,7 @@ fn list_entries<R: Read + std::io::Seek>(
             name: VfsName::from(name.as_str()),
             metadata: match kind {
                 ChildKind::Dir { mtime } => Metadata {
+                    attributes: Default::default(),
                     object_identity: None,
                     file_type: FileType::Dir,
                     is_hidden: name.starts_with('.'),
@@ -685,6 +687,7 @@ fn list_entries<R: Read + std::io::Seek>(
                     mtime,
                 },
                 ChildKind::File { size, mtime } => Metadata {
+                    attributes: Default::default(),
                     object_identity: None,
                     file_type: FileType::File,
                     is_hidden: name.starts_with('.'),
@@ -728,6 +731,7 @@ fn lookup_metadata<R: Read + std::io::Seek>(
 ) -> Result<Metadata> {
     if dir_exists(archive, key) {
         return Ok(Metadata {
+            attributes: Default::default(),
             object_identity: None,
             file_type: FileType::Dir,
             is_hidden: path
@@ -742,6 +746,7 @@ fn lookup_metadata<R: Read + std::io::Seek>(
         Ok(file) => {
             if is_dir_name(&member_name(&file)) {
                 return Ok(Metadata {
+                    attributes: Default::default(),
                     object_identity: None,
                     file_type: FileType::Dir,
                     is_hidden: path
@@ -753,6 +758,7 @@ fn lookup_metadata<R: Read + std::io::Seek>(
                 });
             }
             Ok(Metadata {
+                attributes: Default::default(),
                 object_identity: None,
                 file_type: FileType::File,
                 is_hidden: path

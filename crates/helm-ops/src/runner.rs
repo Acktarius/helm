@@ -236,6 +236,20 @@ impl Control {
 pub(crate) const CHUNK: usize = 64 * 1024;
 
 /// What happened to one item.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize)]
+pub struct ManagedRelocation {
+    pub digest: [u8; 32],
+    pub restore_generation: Option<[u8; 16]>,
+}
+
+#[derive(Debug)]
+pub struct ManagedReceiptObligation {
+    pub from: VPath,
+    pub to: VPath,
+    pub receipt: ManagedRelocation,
+    pub owner: Option<([u8; 16], helm_api::JobId)>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ItemMutation {
     /// Runtime-only entry evidence for cursor arrival, independent of Undo.
@@ -250,6 +264,13 @@ pub enum ItemMutation {
         from: VPath,
         to: VPath,
         identity: RelocationIdentity,
+    },
+    /// A guarded directory relocation associated with one exact managed receipt.
+    ManagedRelocated {
+        from: VPath,
+        to: VPath,
+        identity: RelocationIdentity,
+        receipt: ManagedRelocation,
     },
     /// A published result replaced an entry held under the exact backup tag.
     Replaced {

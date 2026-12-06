@@ -31,12 +31,13 @@ describe("SettingsOverlay.tsx layout hooks", () => {
     expect(overlay).not.toContain('method="dialog"');
   });
 
-  it("mounts all five sections through Switch/Match", () => {
+  it("mounts all six sections through Switch/Match", () => {
     expect(overlay).toContain('when={activeSection() === "appearance"}');
     expect(overlay).toContain('when={activeSection() === "keymap"}');
     expect(overlay).toContain('when={activeSection() === "tools"}');
     expect(overlay).toContain('when={activeSection() === "vcs"}');
     expect(overlay).toContain('when={activeSection() === "general"}');
+    expect(overlay).toContain('when={activeSection() === "managed"}');
   });
 
   it("retries focusSettingWhenPresent after search activation", () => {

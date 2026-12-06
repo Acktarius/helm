@@ -441,6 +441,40 @@ expression: "serde_json::to_string_pretty(&json).unwrap()"
   "configEditSchema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "definitions": {
+      "ManagedLocationDraft": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mode": {
+            "$ref": "#/definitions/ManagedRootMode"
+          },
+          "path": {
+            "type": "string"
+          },
+          "retainDays": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "mode",
+          "path"
+        ],
+        "type": "object"
+      },
       "ManagedRootMode": {
         "enum": [
           "observe",
@@ -450,6 +484,24 @@ expression: "serde_json::to_string_pretty(&json).unwrap()"
       }
     },
     "oneOf": [
+      {
+        "properties": {
+          "action": {
+            "enum": [
+              "add-location"
+            ],
+            "type": "string"
+          },
+          "draft": {
+            "$ref": "#/definitions/ManagedLocationDraft"
+          }
+        },
+        "required": [
+          "action",
+          "draft"
+        ],
+        "type": "object"
+      },
       {
         "properties": {
           "action": {
@@ -515,6 +567,24 @@ expression: "serde_json::to_string_pretty(&json).unwrap()"
           "action",
           "setting",
           "value"
+        ],
+        "type": "object"
+      },
+      {
+        "properties": {
+          "action": {
+            "enum": [
+              "reset"
+            ],
+            "type": "string"
+          },
+          "setting": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "setting"
         ],
         "type": "object"
       },

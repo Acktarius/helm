@@ -130,6 +130,7 @@ fn not_found(path: &VPath) -> VfsError {
 
 fn file_meta(size: u64) -> Metadata {
     Metadata {
+        attributes: Default::default(),
         object_identity: None,
         file_type: FileType::File,
         is_hidden: false,
@@ -140,6 +141,7 @@ fn file_meta(size: u64) -> Metadata {
 
 fn dir_meta() -> Metadata {
     Metadata {
+        attributes: Default::default(),
         object_identity: None,
         file_type: FileType::Dir,
         is_hidden: false,

@@ -39,13 +39,14 @@ pub use mount::{MountTable, MountedProvider};
 pub use name::VfsName;
 pub use provider::{
     unsupported, Capabilities, CheckVerdict, CheckedWrite, CheckedWriteError, DeleteMode, DirEntry,
-    FastCopyMechanism, FastCopyOptions, FastCopyProgress, FastCopyReport, FileType,
-    GuardedBackupRestoreOutcome, GuardedDeleteOutcome, GuardedRelocationOutcome, ListOptions,
-    ListingStream, Metadata, MutationProof, ObjectIdentity, ProviderKind, ProviderRecoveryOutcome,
-    ProviderRecoveryRef, ProviderRecoveryStage, ReadHandle, ReadSource, RenameOptions,
-    RenamePublication, SetAttributesRequest, StagedCheck, StagingTag, SyncDirectory, TargetKind,
-    TryRecvResult, UndoBackupTag, VfsProvider, WatchEvent, WatchEventKind, WatchGuard, WatchSender,
-    WatchStream, WriteHandle, WriteOptions, WritePublication, WriteSink, WATCH_CHANNEL_CAPACITY,
+    EntryAttributes, FastCopyMechanism, FastCopyOptions, FastCopyProgress, FastCopyReport,
+    FileType, GuardedBackupRestoreOutcome, GuardedDeleteOutcome, GuardedRelocationOutcome,
+    ListOptions, ListingStream, Metadata, MutationProof, ObjectIdentity, ProviderKind,
+    ProviderRecoveryOutcome, ProviderRecoveryRef, ProviderRecoveryStage, ReadHandle, ReadSource,
+    RenameOptions, RenamePublication, SetAttributesRequest, StagedCheck, StagingTag, SyncDirectory,
+    TargetKind, TryRecvResult, UndoBackupTag, VfsProvider, WatchEvent, WatchEventKind, WatchGuard,
+    WatchSender, WatchStream, WriteHandle, WriteOptions, WritePublication, WriteSink,
+    WATCH_CHANNEL_CAPACITY,
 };
 pub use sftp::SftpProvider;
 pub use sftp_conn::{
@@ -305,6 +306,7 @@ mod provider_tests {
         let stream = ListingStream::from_entries(vec![DirEntry {
             name: "a".into(),
             metadata: Metadata {
+                attributes: Default::default(),
                 object_identity: None,
                 file_type: FileType::File,
                 is_hidden: false,

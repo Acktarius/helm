@@ -1240,6 +1240,7 @@ mod tests {
             let file = |name: &str| DirEntry {
                 name: VfsName::from(name),
                 metadata: Metadata {
+                    attributes: Default::default(),
                     object_identity: None,
                     file_type: FileType::File,
                     is_hidden: false,
@@ -1300,6 +1301,7 @@ mod tests {
                 Ok(ListingStream::from_entries(vec![DirEntry {
                     name: VfsName::from("payload.bin"),
                     metadata: Metadata {
+                        attributes: Default::default(),
                         object_identity: None,
                         file_type: FileType::File,
                         is_hidden: false,
@@ -1414,6 +1416,7 @@ mod tests {
                     DirEntry {
                         name: VfsName::from("first"),
                         metadata: Metadata {
+                            attributes: Default::default(),
                             object_identity: None,
                             file_type: FileType::Dir,
                             is_hidden: false,
@@ -1424,6 +1427,7 @@ mod tests {
                     DirEntry {
                         name: VfsName::from("second"),
                         metadata: Metadata {
+                            attributes: Default::default(),
                             object_identity: None,
                             file_type: FileType::Dir,
                             is_hidden: false,
@@ -1440,6 +1444,7 @@ mod tests {
                 vec![DirEntry {
                     name: VfsName::from("hit.txt"),
                     metadata: Metadata {
+                        attributes: Default::default(),
                         object_identity: None,
                         file_type: FileType::File,
                         is_hidden: false,
@@ -1473,6 +1478,7 @@ mod tests {
                     DirEntry {
                         name: VfsName::from("socket.sock"),
                         metadata: Metadata {
+                            attributes: Default::default(),
                             object_identity: None,
                             file_type: FileType::File,
                             is_hidden: false,
@@ -1483,6 +1489,7 @@ mod tests {
                     DirEntry {
                         name: VfsName::from("hit.txt"),
                         metadata: Metadata {
+                            attributes: Default::default(),
                             object_identity: None,
                             file_type: FileType::File,
                             is_hidden: false,
@@ -1652,6 +1659,7 @@ mod tests {
                     DirEntry {
                         name: VfsName::from("real"),
                         metadata: Metadata {
+                            attributes: Default::default(),
                             object_identity: None,
                             file_type: FileType::Dir,
                             is_hidden: false,
@@ -1662,6 +1670,7 @@ mod tests {
                     DirEntry {
                         name: VfsName::from("link"),
                         metadata: Metadata {
+                            attributes: Default::default(),
                             object_identity: None,
                             file_type: FileType::Symlink {
                                 target: Some(TargetKind::Dir),
@@ -1676,6 +1685,7 @@ mod tests {
                 vec![DirEntry {
                     name: VfsName::from("secret.txt"),
                     metadata: Metadata {
+                        attributes: Default::default(),
                         object_identity: None,
                         file_type: FileType::File,
                         is_hidden: false,
@@ -1688,6 +1698,7 @@ mod tests {
                 vec![DirEntry {
                     name: VfsName::from("secret.txt"),
                     metadata: Metadata {
+                        attributes: Default::default(),
                         object_identity: None,
                         file_type: FileType::File,
                         is_hidden: false,
@@ -1759,6 +1770,7 @@ mod tests {
                 Ok(ListingStream::from_entries(vec![DirEntry {
                     name: VfsName::from("payload.bin"),
                     metadata: Metadata {
+                        attributes: Default::default(),
                         object_identity: None,
                         file_type: FileType::File,
                         is_hidden: false,
@@ -1865,6 +1877,7 @@ mod tests {
                     DirEntry {
                         name: VfsName::from("filler"),
                         metadata: Metadata {
+                            attributes: Default::default(),
                             object_identity: None,
                             file_type: FileType::Dir,
                             is_hidden: false,
@@ -1875,6 +1888,7 @@ mod tests {
                     DirEntry {
                         name: VfsName::from("hitdir"),
                         metadata: Metadata {
+                            attributes: Default::default(),
                             object_identity: None,
                             file_type: FileType::Dir,
                             is_hidden: false,
@@ -1892,6 +1906,7 @@ mod tests {
                 vec![DirEntry {
                     name: VfsName::from("noise.txt"),
                     metadata: Metadata {
+                        attributes: Default::default(),
                         object_identity: None,
                         file_type: FileType::File,
                         is_hidden: false,
@@ -1903,6 +1918,7 @@ mod tests {
                 vec![DirEntry {
                     name: VfsName::from("target.txt"),
                     metadata: Metadata {
+                        attributes: Default::default(),
                         object_identity: None,
                         file_type: FileType::File,
                         is_hidden: false,
@@ -1946,6 +1962,7 @@ mod tests {
             Ok(ListingStream::from_entries(vec![DirEntry {
                 name: VfsName::from("child"),
                 metadata: Metadata {
+                    attributes: Default::default(),
                     object_identity: None,
                     file_type: FileType::Dir,
                     is_hidden: false,
@@ -2071,6 +2088,7 @@ mod tests {
                         .map(|e| DirEntry {
                             name: VfsName::from(e.name),
                             metadata: Metadata {
+                                attributes: Default::default(),
                                 object_identity: None,
                                 file_type: if e.is_dir {
                                     FileType::Dir

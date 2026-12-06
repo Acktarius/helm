@@ -25,6 +25,7 @@ mod execute;
 mod failure_decisions;
 mod fault_matrix;
 mod file_outcome_bytes;
+mod history_lifecycle;
 mod independence;
 mod journal;
 mod journal_batch;

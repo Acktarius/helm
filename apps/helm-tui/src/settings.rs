@@ -11,6 +11,7 @@ use ratatui::layout::Rect;
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 
+use crate::managed_settings::{self, ManagedSettings};
 use crate::presentation;
 use crate::theme::TuiTheme;
 
@@ -24,13 +25,15 @@ enum Section {
     Keymap,
     Tools,
     General,
+    Managed,
 }
 
-const SECTIONS: [Section; 4] = [
+const SECTIONS: [Section; 5] = [
     Section::Appearance,
     Section::Keymap,
     Section::Tools,
     Section::General,
+    Section::Managed,
 ];
 
 impl Section {
@@ -40,6 +43,7 @@ impl Section {
             Self::Keymap => "Keymap",
             Self::Tools => "Tools",
             Self::General => "General",
+            Self::Managed => "Managed Folders",
         }
     }
 }
@@ -73,19 +77,22 @@ pub(crate) enum RebindRequest {
     Missing { id: String },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum SettingsAction {
     Stay,
     Close,
     Save,
     Retry,
+    OpenFileColors,
     AskClearSuggestions,
     ClearSuggestions,
+    Managed(managed_settings::Action),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FieldId {
     Theme,
+    FileColors,
     Preset,
     QuickSearch,
     Editor,
@@ -150,6 +157,7 @@ pub(crate) struct SettingsScreen {
     suggestion_status: Option<String>,
     suggestions_diagnostic: Option<String>,
     index_availability: Option<String>,
+    managed: ManagedSettings,
 }
 
 impl SettingsScreen {
@@ -183,6 +191,7 @@ impl SettingsScreen {
             suggestion_status: None,
             suggestions_diagnostic: None,
             index_availability: None,
+            managed: ManagedSettings::default(),
         }
     }
 
@@ -191,6 +200,12 @@ impl SettingsScreen {
     }
 
     pub(crate) fn handle_key(&mut self, event: KeyEvent) -> SettingsAction {
+        if self.managed.editing() {
+            return self
+                .managed
+                .handle_key(event)
+                .map_or(SettingsAction::Stay, SettingsAction::Managed);
+        }
         if self.clear_count.is_some() {
             return match event.code {
                 KeyCode::Char('y') => SettingsAction::ClearSuggestions,
@@ -275,7 +290,37 @@ impl SettingsScreen {
             return SettingsAction::Save;
         }
         if event.modifiers.contains(KeyModifiers::CONTROL) && event.code == KeyCode::Char('r') {
+            if self.section == Section::Managed {
+                return SettingsAction::Managed(managed_settings::Action::Reload);
+            }
             return SettingsAction::Retry;
+        }
+        if let Focus::Field(index) = self.focus {
+            let ordinary = self.filtered_fields().len();
+            if index >= ordinary
+                && index - ordinary < self.managed_entries().len()
+                && event.modifiers.is_empty()
+            {
+                let managed_index = index - ordinary;
+                match event.code {
+                    KeyCode::Enter | KeyCode::Char('0') => {
+                        if self.section != Section::Managed {
+                            self.section = Section::Managed;
+                            self.focus = Focus::Field(managed_index);
+                            return SettingsAction::Stay;
+                        }
+                        return self
+                            .managed
+                            .activate(managed_index, &self.query, event.code != KeyCode::Enter)
+                            .map_or(SettingsAction::Stay, SettingsAction::Managed);
+                    }
+                    KeyCode::Char('i') => {
+                        self.managed.toggle_details();
+                        return SettingsAction::Stay;
+                    }
+                    _ => {}
+                }
+            }
         }
         match event.code {
             KeyCode::Left => self.cycle_section(-1),
@@ -333,7 +378,7 @@ impl SettingsScreen {
     }
 
     fn move_focus(&mut self, delta: isize) {
-        let count = self.filtered_fields().len() as isize;
+        let count = self.field_count() as isize;
         let current = match self.focus {
             Focus::Search => -1,
             Focus::Field(index) => index as isize,
@@ -347,13 +392,58 @@ impl SettingsScreen {
     }
 
     fn clamp_focus(&mut self) {
-        let count = self.filtered_fields().len();
+        let count = self.field_count();
         if let Focus::Field(index) = self.focus {
             if count == 0 {
                 self.focus = Focus::Search;
             } else if index >= count {
                 self.focus = Focus::Field(count - 1);
             }
+        }
+    }
+
+    fn managed_entries(&self) -> Vec<managed_settings::Entry<'_>> {
+        if self.section == Section::Managed || !self.query.trim().is_empty() {
+            self.managed.entries(&self.query)
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn field_count(&self) -> usize {
+        self.filtered_fields().len() + self.managed_entries().len()
+    }
+
+    pub(crate) fn install_managed(
+        &mut self,
+        result: Result<helm_api::ManagedSettingsSnapshot, String>,
+    ) {
+        self.managed.install(result);
+        self.clamp_focus();
+    }
+
+    pub(crate) fn open_managed_tools(&mut self) {
+        self.section = Section::Managed;
+        self.query.clear();
+        self.focus = self
+            .managed
+            .first_tool()
+            .map_or(Focus::Search, Focus::Field);
+    }
+
+    pub(crate) fn managed_mut(&mut self) -> &mut ManagedSettings {
+        &mut self.managed
+    }
+
+    pub(crate) fn managed_saved(&mut self, edit: &helm_api::ManagedConfigEdit) {
+        self.managed.saved(edit);
+        if matches!(
+            edit,
+            helm_api::ManagedConfigEdit::AddLocation { .. }
+                | helm_api::ManagedConfigEdit::RemoveRoot { .. }
+        ) {
+            self.query.clear();
+            self.focus = Focus::Search;
         }
     }
 
@@ -406,6 +496,7 @@ impl SettingsScreen {
                 });
                 fields
             }
+            Section::Managed => Vec::new(),
         }
     }
 
@@ -432,6 +523,7 @@ impl SettingsScreen {
     fn activate_field(&mut self) -> SettingsAction {
         match self.focused_id() {
             Some(FieldId::Theme) => self.cycle_theme(),
+            Some(FieldId::FileColors) => return SettingsAction::OpenFileColors,
             Some(FieldId::Preset) => self.cycle_preset(),
             Some(FieldId::QuickSearch) => self.cycle_quick_search(),
             Some(FieldId::VerifyCopies) => {
@@ -662,6 +754,16 @@ fn matches_query(field: &Field, query: &str) -> bool {
             ]
             .iter()
             .any(|term| term.contains(&query)))
+        || (field.id == FieldId::FileColors
+            && [
+                "file colors",
+                "file-colors",
+                "highlight",
+                "colour rules",
+                "color rules",
+            ]
+            .iter()
+            .any(|word| word.contains(&query)))
         || (field.id == FieldId::IndexDefault
             && [
                 "everything",
@@ -731,6 +833,12 @@ fn appearance_fields(snapshot: &SettingsSnapshot, theme: Option<ThemeChoice>) ->
                 "shown".to_string()
             },
             note: "desktop-only",
+        },
+        Field {
+            id: FieldId::FileColors,
+            label: "File colours",
+            value: "Enter to edit rules".into(),
+            note: "Colour file names and extensions using rules in the order you set.",
         },
     ]
 }
@@ -1078,6 +1186,9 @@ fn field_line(field: &Field, selected: bool) -> String {
 
 impl SettingsScreen {
     fn title(&self, width: u16) -> String {
+        if self.section == Section::Managed {
+            return "Settings [Managed Folders]".into();
+        }
         let names = SECTIONS
             .iter()
             .map(|section| {
@@ -1164,6 +1275,39 @@ impl SettingsScreen {
                 }
             }
         }
+        if self.section == Section::Managed {
+            let (notice, error) = self.managed.messages();
+            for (text, role) in [(notice, Role::Normal), (error, Role::Error)] {
+                if let Some(text) = text {
+                    rows.extend(
+                        presentation::wrap(text, usize::from(width))
+                            .into_iter()
+                            .map(|text| Row { text, role }),
+                    );
+                }
+            }
+            if self.managed.editing() {
+                let notices = rows.len();
+                rows.extend(
+                    self.managed
+                        .editor_lines()
+                        .iter()
+                        .flat_map(|text| presentation::wrap(text, usize::from(width)))
+                        .map(|text| Row {
+                            text,
+                            role: Role::Normal,
+                        }),
+                );
+                return (rows, notices);
+            }
+            if self.query.is_empty() {
+                rows.push(Row {
+                    text: "Review what is in managed locations and choose folders to set aside."
+                        .into(),
+                    role: Role::Muted,
+                });
+            }
+        }
         if self.section == Section::General {
             if let Some(diagnostic) = &self.suggestions_diagnostic {
                 rows.push(Row {
@@ -1174,7 +1318,8 @@ impl SettingsScreen {
         }
         let notices = rows.len();
         let fields = self.filtered_fields();
-        if fields.is_empty() && !self.query.is_empty() {
+        let managed_entries = self.managed_entries();
+        if fields.is_empty() && managed_entries.is_empty() && !self.query.is_empty() {
             rows.push(Row {
                 text: "No matching settings".to_string(),
                 role: Role::Normal,
@@ -1214,6 +1359,37 @@ impl SettingsScreen {
                     text: "0 Reset to default".into(),
                     role: Role::Muted,
                 });
+            }
+        }
+        if let Some(snapshot) = self.managed.snapshot() {
+            for (index, entry) in managed_entries.iter().enumerate() {
+                let selected = self.focus == Focus::Field(fields.len() + index);
+                let name = entry.label(snapshot);
+                let group = if self.section == Section::Managed {
+                    ""
+                } else {
+                    "Managed Folders · "
+                };
+                rows.push(Row {
+                    text: format!("{} {group}{name}", if selected { ">" } else { " " }),
+                    role: if selected {
+                        Role::Selected
+                    } else {
+                        Role::Normal
+                    },
+                });
+                if selected {
+                    rows.extend(
+                        entry
+                            .notes(self.managed.show_details())
+                            .iter()
+                            .flat_map(|text| presentation::wrap(text, usize::from(width)))
+                            .map(|text| Row {
+                                text,
+                                role: Role::Muted,
+                            }),
+                    );
+                }
             }
         }
         if self.section == Section::Appearance {
@@ -1517,7 +1693,14 @@ pub(crate) fn draw_settings(
         .skip(notices)
         .position(|row| row.role == Role::Selected)
         .unwrap_or(0);
-    let start = notices + (selected + 1).saturating_sub(field_rows);
+    let managed_selected = matches!(screen.focus, Focus::Field(index)
+        if index >= screen.filtered_fields().len() && !screen.managed_entries().is_empty());
+    let start = notices
+        + if managed_selected {
+            selected
+        } else {
+            (selected + 1).saturating_sub(field_rows)
+        };
     let shown = body
         .iter()
         .take(pinned)
@@ -1527,7 +1710,7 @@ pub(crate) fn draw_settings(
         paint(frame, area, next_y, &row.text, role_style(row.role, theme));
         next_y += 1;
     }
-    if area.width > 4 {
+    if area.width > 4 && screen.section != Section::Managed {
         let shortcut_area = Rect::new(area.x + 2, area.y, area.width - 4, area.height);
         for (y, shortcut) in (next_y..action_y)
             .rev()
@@ -1536,7 +1719,17 @@ pub(crate) fn draw_settings(
             paint(frame, shortcut_area, y, shortcut, theme.surface);
         }
     }
-    paint(frame, area, action_y, "Close Save Retry", theme.primary);
+    paint(
+        frame,
+        area,
+        action_y,
+        if screen.section == Section::Managed {
+            screen.managed.footer()
+        } else {
+            "Close Save Retry"
+        },
+        theme.primary,
+    );
 }
 
 fn role_style(role: Role, theme: &TuiTheme) -> ratatui::style::Style {

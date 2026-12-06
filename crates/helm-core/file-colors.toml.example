@@ -1,0 +1,29 @@
+# Save as file-colors.toml next to settings.toml. A missing file means no colours.
+version = 1
+
+# Rules are tried in order. All conditions on a rule must hold.
+# Use up to 128 rules and 256 name patterns (255 characters each) in 64 KiB.
+[[rule]]
+id = "recent-archives"      # Unique, 1-40 lowercase ASCII letters, digits or hyphens.
+name = "Recent archives"    # Label shown in the rule editor.
+color = "orange"            # red, orange, yellow, green, teal, blue, purple, pink, muted
+enabled = true              # Optional, defaults to true.
+names = ["*.tar.gz"]        # Whole display name, case-insensitive; * and ? are wildcards.
+extensions = ["zip", "7z"]  # OR with names; last suffix without the dot, case-insensitive.
+kind = "file"               # file, dir or symlink. Omit to allow any kind.
+hidden = false              # Optional booleans. Omit attributes that do not matter.
+readonly = false           # Unknown attributes fail both true and false conditions.
+# Platform-specific filters. Leave unset for the same match on Windows and Unix.
+# system = false
+# executable = false
+min_size = "1 KiB"          # Files only, inclusive. Use B, KB/MB/GB/TB or KiB/MiB/GiB/TiB.
+max_size = "1 GiB"          # Files only, exclusive. Use whole numbers.
+newer_than = "1h"           # Exclusive. Units m, h, d, w; 1 minute through 3650 days.
+older_than = "1m"           # Inclusive. An unknown modified time fails both age conditions.
+
+# A rule without conditions is allowed in the last position.
+[[rule]]
+id = "everything-else"
+name = "Everything else"
+color = "muted"
+enabled = false

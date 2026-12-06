@@ -1,8 +1,8 @@
 /**
  * Config UI overlay: a left sidebar (heading, search chrome, section nav,
  * "Helm" brand) beside a scrolling content panel and a sticky footer with
- * status + Done. Five sections (Appearance, Keymap, Tools, Version control,
- * General) mount through Switch/Match. Esc and Done both call `.close()`; the parent
+ * status + Done. The sections mount through Switch/Match. Esc and Done both
+ * call `.close()`; the parent
  * reacts to `onClose`. Done is additive on the existing Close control: same
  * `.shell-overlay__actions` > `.shell-overlay__btn` path two e2e specs click.
  *
@@ -12,15 +12,18 @@
  * control. Tab cycles search → section list → (the active section's
  * controls) → Done.
  */
-import { createSignal, For, Match, onMount, Show, Switch } from "solid-js";
+import { createEffect, createResource, createSignal, For, Match, onMount, Show, Switch } from "solid-js";
 
 import { type PhosphorIconName } from "../icons/phosphor";
-import type { FolderTreeLayout } from "../generated/api";
+import type { FolderTreeLayout, PaneSide } from "../generated/api";
 import { AppearanceSection } from "./AppearanceSection";
+import { FileColorsSection, type FileColorsCloseGuard } from "./FileColorsSection";
 import { Glyph } from "./Glyph";
 import { closeShellDialog } from "./dialog";
 import { GeneralSection } from "./GeneralSection";
 import { KeymapSection } from "./KeymapSection";
+import { ManagedFoldersSettings } from "./ManagedFoldersSettings";
+import { loadManagedSettings, managedSettingsSearch } from "./managedSettings";
 import { ToolsSection } from "./ToolsSection";
 import { VcsSection, type VcsSectionProps } from "./VcsSection";
 import {
@@ -34,6 +37,7 @@ import {
 import { focusSettingWhenPresent, rafFocusClock } from "./focusSetting";
 import {
   SettingsSearchController,
+  SETTINGS_SEARCH_INDEX,
   type SettingsSearchEntry,
 } from "./settingsSearch";
 import { FOOTER_IDLE_COPY, SettingsSaveTracker, type SettingsSaveState } from "./settingsStatus";
@@ -41,13 +45,16 @@ import { FOOTER_IDLE_COPY, SettingsSaveTracker, type SettingsSaveState } from ".
 /** Pictured sidebar glyph per section. */
 const SECTION_ICONS: Record<SettingsSectionId, PhosphorIconName> = {
   appearance: "monitor",
+  "file-colors": "squaresFour",
   keymap: "keyboard",
   tools: "wrench",
   vcs: "gitBranch",
   general: "gear",
+  managed: "folderPlus",
 };
 
 export interface SettingsOverlayProps {
+  activeSide?: PaneSide;
   folderTree?: FolderTreeLayout;
   onFolderTreeSaved?: (layout: FolderTreeLayout) => void;
   gitSettings?: VcsSectionProps["git"];
@@ -61,6 +68,7 @@ export interface SettingsOverlayProps {
   onCommandRegistryChange: () => void;
   /** Open on this section instead of the default Appearance landing. */
   initialSection?: SettingsSectionId;
+  initialSettingId?: string;
   /** Exact command Keyboard Help asked to customize, if this is a handoff. */
   keymapTargetCommandId?: string | null;
   /**
@@ -88,6 +96,8 @@ export function SettingsOverlay(props: SettingsOverlayProps) {
   const saveTracker = new SettingsSaveTracker(setSaveState);
   let dialogRef: HTMLDialogElement | undefined;
   let sectionListRef: HTMLUListElement | undefined;
+  let fileColorsGuard: FileColorsCloseGuard | null = null;
+  let initialSettingFocused = false;
   /** Set by Back so the one dialog close path can tell a contextual return
    *  from an ordinary dismissal — same shape as Help's customize handoff. */
   let returningToHelp = false;
@@ -98,6 +108,16 @@ export function SettingsOverlay(props: SettingsOverlayProps) {
       setSearchHighlight(highlightIndex);
     },
     onActivate: (entry) => activateSearchEntry(entry),
+  });
+  const [managedSettings, { refetch: refreshManagedSettings }] = createResource(loadManagedSettings);
+  createEffect(() => {
+    const snapshot = managedSettings()?.snapshot;
+    search.replaceIndex([...SETTINGS_SEARCH_INDEX, ...managedSettingsSearch(snapshot)]);
+    const target = props.initialSettingId;
+    if (snapshot && target && activeSection() === "managed" && !initialSettingFocused) {
+      initialSettingFocused = true;
+      focusSettingWhenPresent(dialogRef, target, rafFocusClock);
+    }
   });
 
   onMount(() => {
@@ -118,7 +138,15 @@ export function SettingsOverlay(props: SettingsOverlayProps) {
   }
 
   function selectIndex(index: number) {
-    setSectionIndex(clampSettingsIndex(index, SETTINGS_SECTIONS.length));
+    const target = clampSettingsIndex(index, SETTINGS_SECTIONS.length);
+    if (target !== highlightIndex() && activeSection() === "file-colors" && fileColorsGuard) {
+      if (fileColorsGuard.isSaving()) return;
+      if (fileColorsGuard.isDirty()) {
+        fileColorsGuard.promptDiscard(() => setSectionIndex(target));
+        return;
+      }
+    }
+    setSectionIndex(target);
   }
 
   function footerStatus(): string {
@@ -164,7 +192,36 @@ export function SettingsOverlay(props: SettingsOverlayProps) {
   }
 
   function requestClose() {
+    if (activeSection() === "file-colors" && fileColorsGuard) {
+      if (fileColorsGuard.isSaving()) return;
+      if (fileColorsGuard.isEditing()) {
+        fileColorsGuard.cancelEdit();
+        return;
+      }
+      if (fileColorsGuard.isDirty()) {
+        fileColorsGuard.promptDiscard(() => closeShellDialog(dialogRef));
+        return;
+      }
+    }
     closeShellDialog(dialogRef);
+  }
+
+  function onDialogCancel(event: Event) {
+    if (activeSection() === "file-colors" && fileColorsGuard) {
+      if (fileColorsGuard.isSaving()) {
+        event.preventDefault();
+        return;
+      }
+      if (fileColorsGuard.isEditing()) {
+        event.preventDefault();
+        fileColorsGuard.cancelEdit();
+        return;
+      }
+      if (fileColorsGuard.isDirty()) {
+        event.preventDefault();
+        fileColorsGuard.promptDiscard(() => closeShellDialog(dialogRef));
+      }
+    }
   }
 
   /**
@@ -213,7 +270,9 @@ export function SettingsOverlay(props: SettingsOverlayProps) {
       ref={dialogRef}
       class="shell-overlay settings-overlay"
       data-testid="settings-overlay"
+      data-section={activeSection()}
       aria-label="Settings"
+      onCancel={onDialogCancel}
       onClose={onDialogClose}
     >
       <aside class="settings-overlay__sidebar">
@@ -345,6 +404,7 @@ export function SettingsOverlay(props: SettingsOverlayProps) {
         </button>
         <div
           class="settings-overlay__panel settings-overlay__scroll"
+          classList={{ "settings-overlay__panel--file-colors": activeSection() === "file-colors" }}
           data-testid={`settings-section-${activeSection()}`}
           // Named after the section it holds: the panel's contents swap when
           // the nav highlight moves, and a region a screen reader can name is
@@ -352,17 +412,22 @@ export function SettingsOverlay(props: SettingsOverlayProps) {
           role="group"
           aria-label={settingsSectionLabel(activeSection())}
         >
-          {/* One live component per section id. `Switch`/`Match` rather than
-              nested `Show`s now that all five are real: each `Match` names
-              exactly one section, so adding a fifth cannot accidentally fall
-              through to another section's controls. Only the active section
-              is mounted, so only it queries — a section nobody opened does
-              not read settings. */}
+          {/* One live component per section. The managed settings metadata
+              also supplies the descriptions and control IDs for search. */}
           <Switch>
               <Match when={activeSection() === "appearance"}>
                 <AppearanceSection trackWrite={(write) => saveTracker.track(write)}
                   folderTree={props.folderTree} onFolderTreeSaved={props.onFolderTreeSaved} />
               </Match>
+            <Match when={activeSection() === "file-colors"}>
+              <FileColorsSection
+                activeSide={props.activeSide}
+                gitDimIgnored={props.gitSettings?.enabled === true && props.gitSettings?.dim_ignored === true}
+                onGuardChange={(guard) => {
+                  fileColorsGuard = guard;
+                }}
+              />
+            </Match>
             <Match when={activeSection() === "keymap"}>
               <KeymapSection
                 onRegistryChange={props.onCommandRegistryChange}
@@ -385,6 +450,14 @@ export function SettingsOverlay(props: SettingsOverlayProps) {
             </Match>
             <Match when={activeSection() === "general"}>
               <GeneralSection />
+            </Match>
+            <Match when={activeSection() === "managed"}>
+              <ManagedFoldersSettings
+                snapshot={managedSettings()?.snapshot}
+                loadError={managedSettings()?.error}
+                onReload={refreshManagedSettings}
+                trackWrite={(write) => saveTracker.track(write)}
+              />
             </Match>
           </Switch>
         </div>

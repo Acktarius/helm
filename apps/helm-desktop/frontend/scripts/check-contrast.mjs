@@ -84,6 +84,14 @@ function loadThemes() {
   const systemLight = parseDeclarations(extractBlock(css, ":root:not([data-theme])").body);
   const nightHelm = parseDeclarations(extractBlock(css, ':root[data-theme="night-helm"]').body);
 
+  for (const [theme, roles] of Object.entries({ dark: base, light, systemLight, nightHelm })) {
+    for (const role of FILE_COLOR_ROLES) {
+      if (!roles[role]) {
+        throw new Error(`theme "${theme}" is missing role --${role}`);
+      }
+    }
+  }
+
   // Every theme's role map is the base :root roles overridden by that
   // theme's own block — exactly how the CSS cascade resolves a custom
   // property this theme doesn't re-pick (e.g. `--entry-file`).
@@ -184,8 +192,13 @@ function contrastRatio(oklchA, oklchB) {
  */
 const BODY_TEXT_FLOOR = 4.5;
 const LARGE_OR_INDICATOR_FLOOR = 3.0;
+const FILE_COLOR_ROLES = ["red", "orange", "yellow", "green", "teal", "blue", "purple", "pink", "muted"]
+  .map((slot) => `file-color-${slot}`);
 
 const PAIRS = [
+  ...FILE_COLOR_ROLES.flatMap((role) => ["surface-base", "row-hover"].map((surface) => [
+    role, surface, BODY_TEXT_FLOOR, `${role} on ${surface}`,
+  ])),
   // Row/panel text against every surface it can sit on (base.css: .panel,
   // .pane__path, .tabstrip, .statusbar, JobPanel/ConflictCard surfaces).
   ["text-primary", "surface-base", BODY_TEXT_FLOOR, "primary text on base surface"],

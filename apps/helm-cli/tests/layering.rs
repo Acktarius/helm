@@ -312,6 +312,8 @@ const READ_WRITE_RECEIVERS: &[&str] = &[
     // back files in its own `FakeVfs`.
     "answer_finalization_tests.rs::regression — vfs.read(…)",
     "answer_finalization_tests.rs::regression — vfs.write(…)",
+    // Not a provider: core validates the supplied colour rules file for check and draft preview.
+    "colors.rs::read_file — FileColorStore::at().read(…)",
     // Not a provider: `std::fs::OpenOptions` in a soak test, probing whether
     // a read-only fixture file is still writable (as root it is) on the host
     // disk.

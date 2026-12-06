@@ -26,6 +26,8 @@
 //! - For symlinks, `target_kind` is `"file"` or `"dir"`; omitted means broken or
 //!   unknown. Links hold metadata only, have size zero, and never resolve a path.
 //! - `hidden` is optional, defaults to `false`.
+//! - `readonly`, `system` and `executable` are optional booleans. Any omitted
+//!   flag is unknown.
 //! - Parent directories should be declared; `/` is ensured automatically.
 //! - TOML is UTF-8 by definition, so fixture names loaded via [`FakeVfs::from_toml`]
 //!   are always UTF-8. For non-UTF-8 entry names (any host OS), use the
@@ -37,7 +39,7 @@
 
 use std::collections::BTreeMap;
 
-use helm_vfs::{TargetKind, VPath, VfsName};
+use helm_vfs::{EntryAttributes, TargetKind, VPath, VfsName};
 use serde::Deserialize;
 use thiserror::Error;
 
@@ -198,6 +200,22 @@ impl FakeVfsBuilder {
         )
     }
 
+    /// Set the flags reported by listing and metadata for a declared entry.
+    /// A flag of `None` is unknown.
+    pub fn entry_attributes(
+        mut self,
+        path: &VPath,
+        attributes: EntryAttributes,
+    ) -> Result<Self, FakeVfsError> {
+        let node = self.nodes.get_mut(path.segments()).ok_or_else(|| {
+            FakeVfsError::Other(format!(
+                "declare entry `{path}` before setting its attributes"
+            ))
+        })?;
+        node.entry_attributes = attributes;
+        Ok(self)
+    }
+
     /// Have the built fake report `width` from
     /// [`helm_vfs::VfsProvider::parallel_items`] (default one).
     pub fn parallel_items(mut self, width: usize) -> Self {
@@ -251,23 +269,13 @@ pub(crate) fn from_toml(toml_src: &str) -> Result<FakeVfs, FakeVfsError> {
 
     let mut builder = FakeVfsBuilder::new();
     for (path, entry) in fixture.entry {
-        match entry.kind.as_str() {
-            "dir" => {
-                builder = if entry.hidden {
-                    builder.hidden_dir(&path)
-                } else {
-                    builder.dir(&path)
-                };
-            }
+        let mut node = match entry.kind.as_str() {
+            "dir" => Node::dir(entry.hidden),
             "file" => {
                 let size = entry.size.ok_or_else(|| {
                     FakeVfsError::Other(format!("file entry `{path}` missing `size`"))
                 })?;
-                builder = if entry.hidden {
-                    builder.hidden_file(&path, size)
-                } else {
-                    builder.file(&path, size)
-                };
+                Node::file(FileBody::Declared(size), entry.hidden)
             }
             "symlink" => {
                 let target = match entry.target_kind.as_deref() {
@@ -280,15 +288,20 @@ pub(crate) fn from_toml(toml_src: &str) -> Result<FakeVfs, FakeVfsError> {
                         )))
                     }
                 };
-                builder =
-                    builder.insert(parse_segments(&path), Node::symlink(target, entry.hidden));
+                Node::symlink(target, entry.hidden)
             }
             other => {
                 return Err(FakeVfsError::Other(format!(
                     "unknown kind `{other}` for entry `{path}`"
                 )));
             }
-        }
+        };
+        node.entry_attributes = EntryAttributes {
+            readonly: entry.readonly,
+            system: entry.system,
+            executable: entry.executable,
+        };
+        builder = builder.insert(parse_segments(&path), node);
     }
     Ok(builder.build())
 }
@@ -306,6 +319,9 @@ struct FixtureEntry {
     size: Option<u64>,
     #[serde(default)]
     hidden: bool,
+    readonly: Option<bool>,
+    system: Option<bool>,
+    executable: Option<bool>,
     #[serde(default)]
     target_kind: Option<String>,
 }

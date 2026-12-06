@@ -273,6 +273,9 @@ done (ADR-0166). The CLI search and the Windows desktop app passed end to end
 with a fixture index. The Everything, Spotlight and locate backends are tested
 against recorded output only; none has been run against a live indexer yet.
 
+[File colour rules](user-guide.md#file-colours) are implemented in core, the CLI
+and the terminal UI. Desktop row rendering and Settings are in progress.
+
 The candidates below had no equivalent in the reviewed file managers' documentation.
 That is a documentation review, not a claim that no product offers them. Each
 needs user evidence, its own proposal and acceptance criteria; none is scheduled.

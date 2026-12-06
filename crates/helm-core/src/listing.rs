@@ -38,7 +38,9 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 
 use helm_api::{EnumerationPhase, Row, WindowResult};
-use helm_vfs::{DirEntry, FileType, ListOptions, Metadata, VPath, VfsName, VfsProvider};
+use helm_vfs::{
+    DirEntry, EntryAttributes, FileType, ListOptions, Metadata, VPath, VfsName, VfsProvider,
+};
 
 use crate::error::{CoreError, Result};
 use crate::name_filter::NameMatcher;
@@ -114,6 +116,36 @@ impl From<&Metadata> for EntryFlags {
             flags.0 |= Self::DIRECTORY_LINK;
         }
         flags
+    }
+}
+
+/// Two bits per attribute: zero is unknown, one is false and two is true.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PackedAttributes(u8);
+
+impl From<EntryAttributes> for PackedAttributes {
+    fn from(attributes: EntryAttributes) -> Self {
+        let encode = |flag: Option<bool>| flag.map_or(0, |value| 1 + u8::from(value));
+        Self(
+            encode(attributes.readonly)
+                | (encode(attributes.system) << 2)
+                | (encode(attributes.executable) << 4),
+        )
+    }
+}
+
+impl PackedAttributes {
+    fn unpack(self) -> EntryAttributes {
+        let decode = |shift: u32| match (self.0 >> shift) & 0b11 {
+            1 => Some(false),
+            2 => Some(true),
+            _ => None,
+        };
+        EntryAttributes {
+            readonly: decode(0),
+            system: decode(2),
+            executable: decode(4),
+        }
     }
 }
 
@@ -309,6 +341,7 @@ struct Columns {
     size_state: Vec<SizeState>,
     mtimes: Vec<Option<i64>>,
     flags: Vec<EntryFlags>,
+    attributes: Vec<PackedAttributes>,
     /// Per-slot insert stamp — see [`ListingTable::next_stamp`].
     stamps: Vec<u64>,
     object_identities: Vec<Option<helm_vfs::ObjectIdentity>>,
@@ -825,6 +858,15 @@ impl ListingTable {
             .flatten()
     }
 
+    /// Provider attributes captured with the live entry's listing metadata.
+    pub fn entry_attributes(&self, id: EntryId) -> Option<EntryAttributes> {
+        let index = id.index();
+        if !*self.columns.occupied.get(index)? {
+            return None;
+        }
+        self.columns.attributes.get(index).map(|bits| bits.unpack())
+    }
+
     pub fn get(&self, id: EntryId) -> Option<RowRef<'_>> {
         let idx = id.index();
         if !*self.columns.occupied.get(idx)? {
@@ -911,6 +953,7 @@ impl ListingTable {
                 usage: None,
                 git: None,
                 initial_read_count: None,
+                file_colors_recheck_at: None,
                 source_id: 0,
                 rows: Vec::new(),
                 total,
@@ -944,6 +987,7 @@ impl ListingTable {
             usage: None,
             git: None,
             initial_read_count: None,
+            file_colors_recheck_at: None,
             source_id: 0,
             rows,
             total,
@@ -1458,7 +1502,10 @@ impl ListingTable {
     /// skips such an upsert so the total survives (UX-04: on Windows the size
     /// walk itself makes the parent watcher report the folder as modified).
     /// A real content change moves the folder's mtime and still re-inserts.
-    pub(crate) fn keeps_computed_dir_size(&self, entry: &DirEntry) -> bool {
+    pub(crate) fn refresh_attributes_preserving_computed_dir_size(
+        &mut self,
+        entry: &DirEntry,
+    ) -> bool {
         let Some(idx) = self
             .columns
             .raw_names
@@ -1469,7 +1516,7 @@ impl ListingTable {
             return false;
         };
         let flags = EntryFlags::from(&entry.metadata);
-        flags.is_dir()
+        let keep_size = flags.is_dir()
             && self.columns.flags.get(idx) == Some(&flags)
             && self
                 .columns
@@ -1477,7 +1524,11 @@ impl ListingTable {
                 .get(idx)
                 .is_some_and(|&state| state != SizeState::Unknown)
             && self.columns.mtimes.get(idx) == Some(&entry.metadata.mtime)
-            && self.same_object(EntryId(idx as u32), &entry.metadata)
+            && self.same_object(EntryId(idx as u32), &entry.metadata);
+        if let Some(bits) = self.columns.attributes.get_mut(idx).filter(|_| keep_size) {
+            *bits = entry.metadata.attributes.into();
+        }
+        keep_size
     }
 
     fn same_object(&self, id: EntryId, metadata: &Metadata) -> bool {
@@ -1510,6 +1561,9 @@ impl ListingTable {
         }
         if let Some(v) = self.columns.flags.get_mut(i) {
             *v = flags;
+        }
+        if let Some(bits) = self.columns.attributes.get_mut(i) {
+            *bits = metadata.attributes.into();
         }
         if let (Some(v), Some(identity)) = (
             self.columns.object_identities.get_mut(i),
@@ -1718,6 +1772,7 @@ impl ListingTable {
             match_line: None,
             match_column: None,
             entry_token: None,
+            file_color: None,
         })
     }
 
@@ -1747,6 +1802,7 @@ impl ListingTable {
             (metadata.size, SizeState::Exact)
         };
         let mtime = metadata.mtime;
+        let attributes = metadata.attributes.into();
 
         // One stamp per insert, for both the recycled and the fresh branch —
         // this is the single place a slot ever starts naming a new object.
@@ -1758,6 +1814,9 @@ impl ListingTable {
             self.overwrite_slot(
                 i, name, display, casefolded, key, size, size_state, mtime, flags,
             );
+            if let Some(bits) = self.columns.attributes.get_mut(i) {
+                *bits = attributes;
+            }
             if let Some(v) = self.columns.stamps.get_mut(i) {
                 *v = stamp;
             }
@@ -1774,6 +1833,7 @@ impl ListingTable {
             self.columns.size_state.push(size_state);
             self.columns.mtimes.push(mtime);
             self.columns.flags.push(flags);
+            self.columns.attributes.push(attributes);
             self.columns.stamps.push(stamp);
             self.columns
                 .object_identities
@@ -1866,6 +1926,7 @@ impl ListingTable {
                 + std::mem::size_of::<Option<i64>>()
                 + std::mem::size_of::<Option<helm_vfs::ObjectIdentity>>()
                 + std::mem::size_of::<EntryFlags>()
+                + std::mem::size_of::<PackedAttributes>()
                 + std::mem::size_of::<bool>());
         let display_bytes: usize = self
             .columns
@@ -2559,6 +2620,7 @@ fn entry_from_row(row: Row) -> DirEntry {
     DirEntry {
         name: VfsName::from(row.name),
         metadata: Metadata {
+            attributes: Default::default(),
             object_identity: None,
             file_type: if row.is_symlink {
                 FileType::Symlink { target: None }
@@ -3011,6 +3073,7 @@ mod tests {
         DirEntry {
             name: VfsName::from(name),
             metadata: Metadata {
+                attributes: Default::default(),
                 object_identity: None,
                 file_type: if is_dir {
                     FileType::Dir
@@ -3028,6 +3091,7 @@ mod tests {
         DirEntry {
             name: VfsName::from(name),
             metadata: Metadata {
+                attributes: Default::default(),
                 object_identity: None,
                 file_type: FileType::File,
                 is_hidden: false,
@@ -3086,6 +3150,7 @@ mod tests {
             match_line: None,
             match_column: None,
             entry_token: None,
+            file_color: None,
         }]);
         let id = table.id_at(0).expect("one row");
 
@@ -3165,6 +3230,7 @@ mod tests {
                 match_line: None,
                 match_column: None,
                 entry_token: None,
+                file_color: None,
             },
             Row {
                 name: "bbb".into(),
@@ -3180,6 +3246,7 @@ mod tests {
                 match_line: None,
                 match_column: None,
                 entry_token: None,
+                file_color: None,
             },
         ]);
         table.set_sort(SortKey::Size, SortDirection::Desc);
@@ -3564,6 +3631,7 @@ mod tests {
                 match_line: None,
                 match_column: None,
                 entry_token: None,
+                file_color: None,
             },
             Row {
                 name: "afile".into(),
@@ -3579,6 +3647,7 @@ mod tests {
                 match_line: None,
                 match_column: None,
                 entry_token: None,
+                file_color: None,
             },
         ];
         let table = ListingTable::from_rows(rows);
@@ -3608,6 +3677,7 @@ mod tests {
             match_line: None,
             match_column: None,
             entry_token: None,
+            file_color: None,
         }];
         let mut flagged_table = ListingTable::from_rows(flagged);
         let flagged_row_ref = flagged_table
@@ -3654,6 +3724,7 @@ mod tests {
                 DirEntry {
                     name: VfsName::from("docs"),
                     metadata: Metadata {
+                        attributes: Default::default(),
                         object_identity: None,
                         file_type: FileType::Dir,
                         is_hidden: false,
@@ -3664,6 +3735,7 @@ mod tests {
                 DirEntry {
                     name: VfsName::from(".secret"),
                     metadata: Metadata {
+                        attributes: Default::default(),
                         object_identity: None,
                         file_type: FileType::File,
                         is_hidden: true,
@@ -3674,6 +3746,7 @@ mod tests {
                 DirEntry {
                     name: VfsName::from("link"),
                     metadata: Metadata {
+                        attributes: Default::default(),
                         object_identity: None,
                         file_type: FileType::Symlink {
                             target: Some(TargetKind::File),
@@ -4578,6 +4651,7 @@ mod tests {
                     match_line: None,
                     match_column: None,
                     entry_token: None,
+                    file_color: None,
                 })
         }
 
@@ -4798,12 +4872,14 @@ mod tests {
                               match_line: None,
                               match_column: None,
                               entry_token: None,
+                              file_color: None,
                           pending_cut: false, dir_size_computed: false, is_parent: false, },
                     Row { name: b.clone(), size: 0, is_dir: false, is_symlink: false,
                           is_hidden: false, mtime: None, selected: false,
                               match_line: None,
                               match_column: None,
                               entry_token: None,
+                              file_color: None,
                           pending_cut: false, dir_size_computed: false, is_parent: false, },
                 ]);
                 let columns = &table.columns;
@@ -4847,6 +4923,7 @@ mod tests {
                         match_line: None,
                         match_column: None,
                         entry_token: None,
+                        file_color: None,
                     })
                     .collect();
 
@@ -5106,6 +5183,7 @@ mod tests {
                     match_line: None,
                     match_column: None,
                     entry_token: None,
+                    file_color: None,
                 })
         }
 
@@ -5322,6 +5400,7 @@ mod tests {
                         match_line: None,
                         match_column: None,
                         entry_token: None,
+                        file_color: None,
                     }
                 })
                 .collect()
@@ -5406,6 +5485,7 @@ mod tests {
                         match_line: None,
                         match_column: None,
                         entry_token: None,
+                        file_color: None,
                     }));
                 }
                 assert_eq!(
@@ -5474,6 +5554,7 @@ mod tests {
                     match_line: None,
                     match_column: None,
                     entry_token: None,
+                    file_color: None,
                 })
         }
 
@@ -5781,6 +5862,7 @@ mod tests {
                 match_line: None,
                 match_column: None,
                 entry_token: None,
+                file_color: None,
             },
             Row {
                 name: "reportx".into(),
@@ -5796,6 +5878,7 @@ mod tests {
                 match_line: None,
                 match_column: None,
                 entry_token: None,
+                file_color: None,
             },
             Row {
                 name: "unrelated".into(),
@@ -5811,6 +5894,7 @@ mod tests {
                 match_line: None,
                 match_column: None,
                 entry_token: None,
+                file_color: None,
             },
         ];
         let mut narrowed = ListingTable::from_rows(rows.clone());
@@ -5859,6 +5943,7 @@ mod tests {
                 match_line: None,
                 match_column: None,
                 entry_token: None,
+                file_color: None,
             })
             .collect();
 
@@ -6000,6 +6085,7 @@ mod tests {
                 match_line: None,
                 match_column: None,
                 entry_token: None,
+                file_color: None,
             })
         }
 

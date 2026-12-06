@@ -23,6 +23,8 @@ export type ShellOverlayTarget =
   | "favorites-quick-menu"
   | "locations"
   | "settings"
+  | "managed-folders"
+  | "managed-tools"
   | "help"
   | "viewer"
   | "diff"
@@ -43,6 +45,8 @@ export function shellOverlayForCommand(id: string): ShellOverlayTarget | null {
   if (id === "hotlist.project_add_favorite") return "hotlist";
   if (id === "panel.drive_menu") return "locations";
   if (id === "ui.settings_open") return "settings";
+  if (id === "managed.view") return "managed-folders";
+  if (id === "managed.tools") return "managed-tools";
   if (id === "ui.help_open") return "help";
   if (id === "view.open") return "viewer";
   if (id === "compare.files") return "diff";

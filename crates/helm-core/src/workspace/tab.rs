@@ -38,6 +38,7 @@ fn parent_row() -> Row {
         match_line: None,
         match_column: None,
         entry_token: None,
+        file_color: None,
     }
 }
 
@@ -1368,6 +1369,16 @@ impl FileTab {
         len: u32,
         pending_cut: Option<(u64, &std::collections::HashMap<EntryId, u64>)>,
     ) -> (WindowResult, Vec<Option<EntryId>>) {
+        self.query_window_with_colors(offset, len, pending_cut, None)
+    }
+
+    pub(super) fn query_window_with_colors(
+        &self,
+        offset: u64,
+        len: u32,
+        pending_cut: Option<(u64, &std::collections::HashMap<EntryId, u64>)>,
+        colors: Option<crate::file_colors::FileColorEvaluator<'_>>,
+    ) -> (WindowResult, Vec<Option<EntryId>>) {
         let pending_cut = pending_cut.filter(|(epoch, _)| *epoch == self.enumeration_epoch);
         let shape = ViewShape {
             has_parent: self.has_parent,
@@ -1375,7 +1386,7 @@ impl FileTab {
         let (content_offset, content_len, lead) = shape.content_window(offset, len);
         let (mut window, content_ids) =
             self.session
-                .query_window_with_ids(content_offset, content_len, pending_cut);
+                .query_window_with_colors(content_offset, content_len, pending_cut, colors);
         // Same rule as [`Self::cursor_view_index`]: between a rescan and the
         // tab's next reconciliation, stale ids must not alias onto whatever
         // entries now occupy their slots — decorate nothing. Marks and the

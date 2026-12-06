@@ -66,7 +66,7 @@ pub enum WorkspaceEvent {
 /// pane or tab, and invented ids would be a lie a consumer might act on.
 /// Adding a variant turns every exhaustive `match` into a compile error asking
 /// what that consumer wants to do, which is the point.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TaggedEvent {
     /// A tab's session reported something, tagged with where it came from.
     Listing {
@@ -139,6 +139,10 @@ pub enum TaggedEvent {
     SpaceUsageChanged {
         generation: u64,
     },
+    /// The persisted rules changed. Re-query rules and bounded row windows.
+    FileColorsChanged {
+        revision: String,
+    },
     /// Re-query the bounded tree window for this view.
     FolderTreeChanged {
         view: helm_api::FolderTreeView,
@@ -165,6 +169,7 @@ impl TaggedEvent {
             | Self::SyncChanged { .. }
             | Self::GitMarkersChanged { .. }
             | Self::SpaceUsageChanged { .. }
+            | Self::FileColorsChanged { .. }
             | Self::FolderTreeChanged { .. } => None,
             Self::ProjectPlacesChanged { pane, .. } => Some(*pane),
         }
@@ -183,6 +188,7 @@ impl TaggedEvent {
             | Self::SyncChanged { .. }
             | Self::ProjectPlacesChanged { .. }
             | Self::SpaceUsageChanged { .. }
+            | Self::FileColorsChanged { .. }
             | Self::FolderTreeChanged { .. } => None,
         }
     }
@@ -291,7 +297,9 @@ impl EventBus {
                 let mut fanout = lock_or_recover(&shared);
                 // A subscriber whose receiver has been dropped is simply
                 // forgotten — a frontend closing is not an error.
-                fanout.subscribers.retain(|tx| tx.send(event).is_ok());
+                fanout
+                    .subscribers
+                    .retain(|tx| tx.send(event.clone()).is_ok());
                 if fanout.backlog.len() == BACKLOG {
                     fanout.backlog.pop_front();
                 }
@@ -312,7 +320,7 @@ impl EventBus {
         for event in &fanout.backlog {
             // A send into a channel nobody has dropped yet cannot fail; if it
             // somehow does, the subscriber simply starts from now.
-            let _ = tx.send(*event);
+            let _ = tx.send(event.clone());
         }
         fanout.subscribers.push(tx);
         EventSubscription { rx }
@@ -517,6 +525,7 @@ mod tests {
             | TaggedEvent::GitMarkersChanged { generation, .. }
             | TaggedEvent::SpaceUsageChanged { generation }
             | TaggedEvent::FolderTreeChanged { generation, .. } => *generation,
+            TaggedEvent::FileColorsChanged { .. } => panic!("the fixture only pumps listings"),
         });
 
         assert_eq!(

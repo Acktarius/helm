@@ -1,5 +1,63 @@
-use helm_api::ThemeChoice;
+use std::sync::OnceLock;
+
+use helm_api::{FileColorSlot, ThemeChoice};
 use ratatui::style::{Color, Modifier, Style};
+
+const DESKTOP_TOKENS_CSS: &str = include_str!("../../helm-desktop/frontend/src/styles/tokens.css");
+
+pub(crate) const FILE_COLOR_SLOTS: [(FileColorSlot, &str, Color); 9] = [
+    (FileColorSlot::Red, "red", Color::Red),
+    (FileColorSlot::Orange, "orange", Color::LightRed),
+    (FileColorSlot::Yellow, "yellow", Color::Yellow),
+    (FileColorSlot::Green, "green", Color::Green),
+    (FileColorSlot::Teal, "teal", Color::Cyan),
+    (FileColorSlot::Blue, "blue", Color::Blue),
+    (FileColorSlot::Purple, "purple", Color::Magenta),
+    (FileColorSlot::Pink, "pink", Color::LightMagenta),
+    (FileColorSlot::Muted, "muted", Color::DarkGray),
+];
+
+fn desktop_slot_palette(selector: &str) -> [Option<Color>; 9] {
+    let block = DESKTOP_TOKENS_CSS
+        .find(selector)
+        .and_then(|start| DESKTOP_TOKENS_CSS[start..].split_once('{'))
+        .and_then(|(_, rest)| rest.split_once('}'))
+        .map_or("", |(block, _)| block);
+    FILE_COLOR_SLOTS.map(|(_, name, _)| {
+        let declaration = format!("--file-color-{name}: oklch(");
+        let value = block
+            .lines()
+            .find_map(|line| line.trim().strip_prefix(&declaration)?.strip_suffix(");"))?;
+        let mut parts = value.split_whitespace();
+        let lightness = parts.next()?.parse().ok()?;
+        let chroma = parts.next()?.parse().ok()?;
+        let hue = parts.next()?.parse().ok()?;
+        Some(oklch_to_rgb(lightness, chroma, hue))
+    })
+}
+
+fn oklch_to_rgb(l: f64, c: f64, hue: f64) -> Color {
+    let (sin, cos) = hue.to_radians().sin_cos();
+    let a = c * cos;
+    let b = c * sin;
+    let ll = (l + 0.3963377774 * a + 0.2158037573 * b).powi(3);
+    let mm = (l - 0.1055613458 * a - 0.0638541728 * b).powi(3);
+    let ss = (l - 0.0894841775 * a - 1.2914855480 * b).powi(3);
+    let srgb = |channel: f64| {
+        let x = channel.clamp(0.0, 1.0);
+        let encoded = if x <= 0.0031308 {
+            12.92 * x
+        } else {
+            1.055 * x.powf(1.0 / 2.4) - 0.055
+        };
+        (encoded * 255.0).round() as u8
+    };
+    Color::Rgb(
+        srgb(4.0767416621 * ll - 3.3077115913 * mm + 0.2309699292 * ss),
+        srgb(-1.2684380046 * ll + 2.6097574011 * mm - 0.3413193965 * ss),
+        srgb(-0.0041960863 * ll - 0.7034186147 * mm + 1.7076147010 * ss),
+    )
+}
 
 /// Did the terminal advertise 24-bit colour? The `COLORTERM` convention
 /// (`truecolor` / `24bit`) is the only widely honoured signal; absent or
@@ -28,18 +86,31 @@ pub(crate) struct TuiTheme {
     pub failure: Style,
     pub success: Style,
     pub progress: Style,
+    slot_palette: Option<&'static [Option<Color>; 9]>,
+    monochrome: bool,
 }
 
 impl TuiTheme {
     pub(crate) fn from_choice(choice: ThemeChoice) -> Self {
-        Self::from_choice_with_truecolor(choice, truecolor_advertised())
+        let monochrome = std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty())
+            || std::env::var("TERM").is_ok_and(|value| value == "dumb");
+        Self::from_capabilities(choice, truecolor_advertised(), monochrome)
     }
 
     /// Theme resolution with the terminal's truecolor capability made
     /// explicit, so both branches are testable without touching the
     /// process environment.
+    #[cfg(test)]
     pub(crate) fn from_choice_with_truecolor(choice: ThemeChoice, truecolor: bool) -> Self {
-        match choice {
+        Self::from_capabilities(choice, truecolor, false)
+    }
+
+    pub(crate) fn from_capabilities(
+        choice: ThemeChoice,
+        truecolor: bool,
+        monochrome: bool,
+    ) -> Self {
+        let mut theme = match choice {
             ThemeChoice::System => {
                 Self::new(Color::Reset, Color::Reset, Color::DarkGray, Color::Cyan)
             }
@@ -52,7 +123,36 @@ impl TuiTheme {
             ThemeChoice::NightHelm => {
                 Self::new(Color::Gray, Color::Black, Color::Blue, Color::LightBlue)
             }
+        };
+        if truecolor && !monochrome {
+            static DARK: OnceLock<[Option<Color>; 9]> = OnceLock::new();
+            static LIGHT: OnceLock<[Option<Color>; 9]> = OnceLock::new();
+            static NIGHT: OnceLock<[Option<Color>; 9]> = OnceLock::new();
+            theme.slot_palette = match choice {
+                ThemeChoice::System => None,
+                ThemeChoice::Dark => Some(DARK.get_or_init(|| desktop_slot_palette(":root {"))),
+                ThemeChoice::Light => {
+                    Some(LIGHT.get_or_init(|| desktop_slot_palette(":root[data-theme=\"light\"]")))
+                }
+                ThemeChoice::NightHelm => Some(
+                    NIGHT.get_or_init(|| desktop_slot_palette(":root[data-theme=\"night-helm\"]")),
+                ),
+            };
         }
+        theme.monochrome = monochrome;
+        theme
+    }
+
+    pub(crate) fn file_color(&self, slot: FileColorSlot) -> Option<Color> {
+        if self.monochrome {
+            return None;
+        }
+        let index = FILE_COLOR_SLOTS
+            .iter()
+            .position(|(value, _, _)| *value == slot)?;
+        self.slot_palette
+            .and_then(|palette| palette[index])
+            .or(Some(FILE_COLOR_SLOTS[index].2))
     }
 
     /// Daylight's finalized desktop roles, converted to sRGB. Independent
@@ -89,6 +189,8 @@ impl TuiTheme {
             // Desktop has no success token; reuse its readable green text role.
             success: base.fg(Color::Rgb(35, 98, 40)), // --syntax-string
             progress: base.fg(Color::Rgb(0, 93, 219)),
+            slot_palette: None,
+            monochrome: false,
         }
     }
 
@@ -134,6 +236,8 @@ impl TuiTheme {
                 .add_modifier(Modifier::BOLD), // --danger
             success: base.fg(Color::Rgb(142, 208, 156)), // --syntax-string green
             progress: base.fg(action),
+            slot_palette: None,
+            monochrome: false,
         }
     }
 
@@ -156,6 +260,8 @@ impl TuiTheme {
             failure: base.fg(Color::Red).add_modifier(Modifier::BOLD),
             success: base.fg(Color::Green),
             progress: base.fg(Color::Cyan),
+            slot_palette: None,
+            monochrome: false,
         }
     }
 }
@@ -172,8 +278,7 @@ mod tests {
     /// The token source of truth (task 3.4): read at test time so the
     /// equivalence check below derives its expectations from the desktop's
     /// finalized tokens rather than a second, hand-copied set of numbers.
-    const DESKTOP_TOKENS_CSS: &str =
-        include_str!("../../helm-desktop/frontend/src/styles/tokens.css");
+    use super::DESKTOP_TOKENS_CSS;
 
     /// Extract the `{ ... }` body following the first occurrence of
     /// `selector` in `css` (brace-depth aware), mirroring `extractBlock` in
@@ -346,6 +451,32 @@ mod tests {
                 );
             }
             other => panic!("{label}: expected Some(Color::Rgb(..)), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn file_color_slots_match_every_explicit_desktop_theme() {
+        for (choice, name) in [
+            (ThemeChoice::Dark, "dark"),
+            (ThemeChoice::Light, "light"),
+            (ThemeChoice::NightHelm, "night-helm"),
+        ] {
+            let theme = TuiTheme::from_choice_with_truecolor(choice, true);
+            for (slot, suffix, named) in super::FILE_COLOR_SLOTS {
+                let role = format!("file-color-{suffix}");
+                let expected = if choice == ThemeChoice::Dark {
+                    let base = parse_declarations(extract_block(DESKTOP_TOKENS_CSS, ":root {"));
+                    let (l, c, h) = parse_oklch(&base[&role]);
+                    oklch_to_srgb8(l, c, h)
+                } else {
+                    desktop_role_srgb(name, &role)
+                };
+                assert_rgb_within_1(theme.file_color(slot), expected, &role);
+                assert_eq!(
+                    TuiTheme::from_choice_with_truecolor(choice, false).file_color(slot),
+                    Some(named)
+                );
+            }
         }
     }
 
@@ -566,14 +697,11 @@ mod tests {
         assert_eq!(fallback.border.fg, Some(Color::Blue));
         assert_eq!(fallback.active_border.fg, Some(Color::LightBlue));
 
-        // System is terminal-owned and Dark is the traditional named palette.
-        for choice in [ThemeChoice::System, ThemeChoice::Dark] {
-            assert_eq!(
-                TuiTheme::from_choice_with_truecolor(choice, true),
-                TuiTheme::from_choice_with_truecolor(choice, false),
-                "System and Dark retain terminal/named colors"
-            );
-        }
+        // System is terminal-owned. Dark uses RGB only for file colour slots.
+        assert_eq!(
+            TuiTheme::from_choice_with_truecolor(ThemeChoice::System, true),
+            TuiTheme::from_choice_with_truecolor(ThemeChoice::System, false),
+        );
     }
 
     #[test]
