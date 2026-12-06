@@ -19,6 +19,8 @@ import { describe, expect, it } from "vitest";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const BASE_CSS_PATH = resolve(here, "./base.css");
+/** The History tab's own layer (history-tab-improvements task 6.2), held to the same rule. */
+const HISTORY_CSS_PATH = resolve(here, "./history.css");
 
 /**
  * The common CSS named-colour keywords — `color: white` is exactly as much
@@ -58,6 +60,16 @@ const COLOR_LITERAL = new RegExp(
 describe("base.css holds no colour literals", () => {
   it("references colours only through var(--role-token), never a raw value", () => {
     const css = readFileSync(BASE_CSS_PATH, "utf8");
+
+    const matches = css.match(COLOR_LITERAL) ?? [];
+
+    expect(matches).toEqual([]);
+  });
+});
+
+describe("history.css holds no colour literals", () => {
+  it("references colours only through var(--role-token), never a raw value", () => {
+    const css = readFileSync(HISTORY_CSS_PATH, "utf8");
 
     const matches = css.match(COLOR_LITERAL) ?? [];
 

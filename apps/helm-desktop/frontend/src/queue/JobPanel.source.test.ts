@@ -5,6 +5,8 @@ import { describe, expect, it } from "vitest";
 const component = readFileSync(new URL("./JobPanel.tsx", import.meta.url), "utf8");
 const styles = readFileSync(new URL("../styles/base.css", import.meta.url), "utf8");
 const shell = readFileSync(new URL("../main.tsx", import.meta.url), "utf8");
+/** History rows live in their own component since history-tab-improvements task 6.2. */
+const historyTab = readFileSync(new URL("./HistoryTab.tsx", import.meta.url), "utf8");
 
 /**
  * Task 4.2 — the drawer replaces `JobPanel.tsx`'s flat list with sticky
@@ -27,7 +29,8 @@ describe("drawer — one authority per decision, no re-derived rule", () => {
   });
 
   it("presents History rows through the shared, tested module rather than a second copy of the wording", () => {
-    expect(component).toContain("historyRowPresentation(");
+    expect(component).toContain("<HistoryTab");
+    expect(historyTab).toContain("historyRowPresentation(");
   });
 
   it("resolves stable focus/scroll anchors through the shared, tested module", () => {
@@ -95,7 +98,7 @@ describe("drawer — Active rows carry a track for every unfinished job", () => 
   it("never renders an Active row for a job without a track element", () => {
     const activeRowBody = component.slice(
       component.indexOf("function ActiveRow"),
-      component.indexOf("function HistoryRow"),
+      component.indexOf("export function JobPanel"),
     );
     expect(activeRowBody).toContain("job-panel__track");
   });
@@ -103,9 +106,9 @@ describe("drawer — Active rows carry a track for every unfinished job", () => 
 
 describe("drawer — History rows have no full progress controls", () => {
   it("HistoryRow renders only a Details action, never Pause/Resume/Cancel", () => {
-    const historyRowBody = component.slice(
-      component.indexOf("function HistoryRow"),
-      component.indexOf("export function JobPanel"),
+    const historyRowBody = historyTab.slice(
+      historyTab.indexOf("function HistoryRow"),
+      historyTab.indexOf("export function HistoryTab"),
     );
     expect(historyRowBody).toContain('data-action="details"');
     expect(historyRowBody).not.toMatch(/data-action="(pause|resume|resumeRecovered|cancel)"/);
@@ -142,6 +145,21 @@ describe("drawer — main.tsx wiring", () => {
     expect(jobPanelUsage).toContain('historyWindow={queue.queueWindow("History")()}');
     expect(jobPanelUsage).toContain("onLoadWindow=");
   });
+
+  it("wires History's Retry and Show actions to the store, and reports refusals and missing paths on the status line", () => {
+    const jobPanelUsage = shell.slice(shell.indexOf("<JobPanel"), shell.indexOf("<ActivityRow"));
+    const retry = jobPanelUsage.slice(jobPanelUsage.indexOf("onRetryFailed="), jobPanelUsage.indexOf("onRevealJobPath="));
+    expect(retry).toContain("queue.retryFailed(jobId)");
+    expect(retry).toContain("retryOutcomeMessage(");
+    expect(retry).toContain("setMessage(");
+    const reveal = jobPanelUsage.slice(jobPanelUsage.indexOf("onRevealJobPath="));
+    expect(reveal).toContain("queue.revealJobPath(jobId, which)");
+    expect(reveal).toContain("revealMessage(");
+    // The panes show the revealed folder only after the workspace is re-read.
+    expect(reveal).toContain("refetch()");
+    expect(jobPanelUsage).toContain("lookupJob={(id) => queue.job(id)()}");
+    expect(jobPanelUsage).toContain("queue.refreshJob(id)");
+  });
 });
 
 /**
@@ -154,7 +172,7 @@ function drawerRowActionBody(): string {
 }
 
 function drawerActiveRowBody(): string {
-  return component.slice(component.indexOf("function ActiveRow"), component.indexOf("function HistoryRow"));
+  return component.slice(component.indexOf("function ActiveRow"), component.indexOf("export function JobPanel"));
 }
 
 describe("drawer — three slots on screen, including empty", () => {
@@ -268,12 +286,12 @@ describe("drawer — running rows show current file, speed and ETA", () => {
 
 describe("drawer — attention jump can land on History", () => {
   it("HistoryRow registers a focusable row the same way ActiveRow does", () => {
-    const historyRow = component.slice(
-      component.indexOf("function HistoryRow"),
-      component.indexOf("export function JobPanel"),
+    const historyRow = historyTab.slice(
+      historyTab.indexOf("function HistoryRow"),
+      historyTab.indexOf("export function HistoryTab"),
     );
     expect(historyRow).toContain("registerRow");
-    expect(historyRow).toContain('tabindex="-1"');
+    expect(historyRow).toContain("tabindex={");
   });
 });
 
@@ -283,18 +301,20 @@ describe("drawer — attention jump can land on History", () => {
  * bare `` `${verb} job ${id}` `` wire text.
  */
 describe("drawer — one shared prose title, not an inline wire shorthand", () => {
-  it("derives ActiveRow's and HistoryRow's title through the shared operationTitle helper", () => {
+  it("derives ActiveRow's title through the shared operationTitle helper, and History's through historyRow.ts", () => {
     const activeRow = drawerActiveRowBody();
-    const historyRow = component.slice(component.indexOf("function HistoryRow"), component.indexOf("export function JobPanel"));
     expect(activeRow).toContain("operationTitle(");
-    expect(historyRow).toContain("operationTitle(");
+    // History rows are finished work: a past-tense sentence from the job
+    // itself ("Copied 214 files"), shared through `historyRow.ts`.
+    expect(historyTab).toContain("historyRowPresentation(");
   });
 
-  it("keeps every row title button's aria-label carrying the job id, even though the visible text is now prose", () => {
+  it("keeps every row's accessible name carrying the job, even though the visible text is now prose", () => {
     const activeRow = drawerActiveRowBody();
-    const historyRow = component.slice(component.indexOf("function HistoryRow"), component.indexOf("export function JobPanel"));
     expect(activeRow).toMatch(/job-panel__title[\s\S]{0,200}aria-label=\{`[^`]*\$\{currentJob\(\)\.id\}[^`]*`\}/);
-    expect(historyRow).toMatch(/job-panel__title[\s\S]{0,200}aria-label=\{`[^`]*\$\{props\.job\.id\}[^`]*`\}/);
+    // A History row is a group named by its own title and status elements, whose ids carry the job id.
+    expect(historyTab).toContain("aria-labelledby={`${titleId()} ${statusId()}`}");
+    expect(historyTab).toContain("`history-row-${props.job.id}-title`");
   });
 });
 

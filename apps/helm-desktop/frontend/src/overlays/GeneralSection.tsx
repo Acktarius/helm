@@ -29,6 +29,8 @@
  */
 import { createSignal, For, onMount, Show } from "solid-js";
 import { FindIndexSettingRow } from "./FindIndexSettingRow";
+import { HistorySettingsGroup } from "./HistorySettingsGroup";
+import { historyLimitsFrom, type HistoryLimits } from "./historySettings";
 import { SuggestionSettingsGroup } from "./SuggestionSettingsGroup";
 
 import type { FindIndexSetting, SortDirection, SortKey } from "../generated/api";
@@ -76,7 +78,7 @@ function segmentedKeyDownFor<T extends string>(
   };
 }
 
-export function GeneralSection() {
+export function GeneralSection(props: { onHistorySettingsSaved?: () => void }) {
   const [showHidden, setShowHidden] = createSignal(false);
   const [confirmDelete, setConfirmDelete] = createSignal(true);
   const [confirmTrash, setConfirmTrash] = createSignal(true);
@@ -90,6 +92,7 @@ export function GeneralSection() {
   const [problems, setProblems] = createSignal<ConfigProblem[]>([]);
   const [loaded, setLoaded] = createSignal(false);
   const [indexDefault, setIndexDefault] = createSignal<FindIndexSetting>("off");
+  const [historyLimits, setHistoryLimits] = createSignal<HistoryLimits | null>(null);
 
   const hidden = createShowHiddenController({ onValueChange: setShowHidden, onError: setError });
   const confirm = createConfirmDeleteController({
@@ -132,6 +135,7 @@ export function GeneralSection() {
         sortKey.initialize(settings.sortKey);
         sortDirection.initialize(settings.sortDirection);
         setIndexDefault(snapshot.find?.use_system_index ?? "off");
+        setHistoryLimits(historyLimitsFrom(snapshot));
         setLoaded(true);
       })
       .catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)));
@@ -335,6 +339,15 @@ export function GeneralSection() {
             onChange={(event) => void confirmTrashCtrl.set(event.currentTarget.checked)}
           />
         </div>
+
+        <hr class="settings-overlay__divider" />
+
+        <div class="appearance-group__head">
+          <p class="appearance-group__label">History</p>
+        </div>
+        <Show when={historyLimits()}>
+          {(limits) => <HistorySettingsGroup initial={limits()} onSaved={props.onHistorySettingsSaved} />}
+        </Show>
 
         <hr class="settings-overlay__divider" />
 

@@ -219,6 +219,20 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     keywords: ["safety", "recycle"],
   },
   {
+    id: "history.keep_days",
+    section: "general",
+    label: "Keep history for",
+    description: "Finished jobs older than this are removed from History. Forever keeps them regardless of age.",
+    keywords: ["history", "retention", "forever", "days", "operations", "queue", "history.keep_days"],
+  },
+  {
+    id: "history.keep_jobs",
+    section: "general",
+    label: "Keep at most",
+    description: "When History holds more finished jobs than this, the oldest are removed.",
+    keywords: ["history", "retention", "entries", "limit", "operations", "queue", "history.keep_jobs"],
+  },
+  {
     id: "general.fn-bar-hidden",
     section: "general",
     label: "Hide the bottom function-key bar",

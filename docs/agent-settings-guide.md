@@ -95,6 +95,11 @@ Drop `--dry-run` to save. A successful CLI save reports
 `"apply_on_next_open": true`. The next queue open applies the policy and
 keeps jobs needed for pending backup cleanup.
 
+In desktop, use **Settings → General → History**: **Keep history for** (days,
+or **Forever** for 0) and **Keep at most** (entries). A lower value is
+previewed first; when it would remove entries, Helm asks before saving.
+**Reset to default** restores 90 days or 1,000 entries.
+
 ## Reading and previewing settings
 
 - `helm-cli settings show --json` prints the settings snapshot (plus `vcs`).

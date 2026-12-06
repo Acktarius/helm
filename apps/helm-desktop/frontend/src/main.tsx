@@ -304,6 +304,7 @@ import { QueueConflictCard } from "./queue/QueueConflictCard";
 import { conflictQuestionOpen } from "./queue/conflict";
 import { suppressUnavailableUndo } from "./queue/activityRow";
 import { JobPanel } from "./queue/JobPanel";
+import { retryOutcomeMessage, revealMessage } from "./queue/historyActions";
 import { CommandDock, commandDockBindings, isCommandDockChord } from "./CommandDock";
 import { createCommandDock, errorText, isDockEntry } from "./commandDockState";
 import { createCommandDockRuns } from "./commandDockRuns";
@@ -400,6 +401,7 @@ import type {
 import "./styles/tokens.css";
 import "./styles/base.css";
 import "./styles/folderTree.css";
+import "./styles/history.css";
 
 /**
  * Warning-triangle icon shared by the two shell-level failure states
@@ -6584,6 +6586,7 @@ function App(props: AppProps) {
             await coreCommands.dispatch({ SetSvnEnabled: { enabled } });
             await refetchSvnSettings();
           }}
+          onHistorySettingsSaved={() => void queue.syncAfterHistoryCleared().catch(() => {})}
           initialSection={settingsEntrySection()}
           keymapTargetCommandId={keymapTargetCommandId()}
           onBackToHelp={
@@ -6724,6 +6727,43 @@ function App(props: AppProps) {
         queueSummary={queue.queueSummary()}
         activeWindow={queue.queueWindow("Active")()}
         historyWindow={queue.queueWindow("History")()}
+        historyFilter={queue.historyFilter()}
+        historyWindowFilter={queue.historyWindowFilter()}
+        historyCounts={queue.historyCounts()}
+        onHistoryFilterChange={(next) => {
+          void queue.setHistoryFilter(next).catch((err) => {
+            setMessage(err instanceof Error ? err.message : String(err));
+          });
+        }}
+        onNeedJobErrors={(jobId) => {
+          void queue.refreshJobErrors(jobId).catch(() => {
+            // Best-effort: the failure peek stays empty until a later refresh.
+          });
+        }}
+        onRetryFailed={(jobId) => {
+          void queue.retryFailed(jobId).then((outcome) => {
+            const text = outcome ? retryOutcomeMessage(outcome) : null;
+            if (text) setMessage(text);
+          }).catch((err) => {
+            setMessage(err instanceof Error ? err.message : String(err));
+          });
+        }}
+        onRevealJobPath={(jobId, which) => {
+          void queue.revealJobPath(jobId, which).then((shown) => {
+            // Core navigated a pane; show its new listing.
+            void refetch();
+            const text = revealMessage(shown);
+            if (text) setMessage(text);
+          }).catch((err) => {
+            setMessage(err instanceof Error ? err.message : String(err));
+          });
+        }}
+        lookupJob={(id) => queue.job(id)()}
+        onNeedJob={(id) => {
+          void queue.refreshJob(id).catch(() => {
+            // Best-effort: the "Retry of …" line names no original until this lands.
+          });
+        }}
         remainingParked={queue.remainingParked()}
         errorsFor={(id) => queue.jobErrors(id)()}
         observation={(jobId) => queue.transferDetail(jobId)()}

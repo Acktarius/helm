@@ -55,6 +55,8 @@ export interface SettingsOverlayProps {
   onGitDimIgnoredSettingChange?: (enabled: boolean) => Promise<void>;
   svnSettings?: { installed: boolean; enabled: boolean };
   onSvnSettingChange?: (enabled: boolean) => Promise<void>;
+  /** A History retention limit was saved — the parent reloads History. */
+  onHistorySettingsSaved?: () => void;
   /** Dialog closed (Esc or the Done button) — parent clears its open signal. */
   onDismissed: () => void;
   /** A keymap edit changed live command labels or bindings. */
@@ -384,7 +386,7 @@ export function SettingsOverlay(props: SettingsOverlayProps) {
               />
             </Match>
             <Match when={activeSection() === "general"}>
-              <GeneralSection />
+              <GeneralSection onHistorySettingsSaved={props.onHistorySettingsSaved} />
             </Match>
           </Switch>
         </div>
