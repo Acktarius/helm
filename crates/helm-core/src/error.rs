@@ -51,9 +51,26 @@ pub enum CoreError {
     FavoritesInterchange {
         error: Box<helm_api::FavoritesInterchangeError>,
     },
-    /// A file-only action or query targeted a catalogue tab.
+    /// A file-only action or query targeted a catalogue or Trash tab.
     #[error("this action requires a file route")]
     NotFileRoute,
+    /// `file.trash` (`F8`/`Delete`) was invoked on a Trash route.
+    #[error("items in Trash are already in the trash; use Shift+Delete to delete permanently")]
+    AlreadyInTrash,
+    /// A Trash action's capture no longer matches the tab's current inventory or selection.
+    #[error("the Trash inventory or selection changed; refresh and try again")]
+    StaleInventory,
+    /// `trash.empty` refused because the retained Trash inventory is truncated.
+    #[error(
+        "cannot empty Trash while truncated ({retained} of {total_seen} items loaded); delete specific items instead"
+    )]
+    InventoryTruncated { retained: usize, total_seen: u64 },
+    /// `trash.restore_to` targeted a destination that does not resolve to a local OS path.
+    #[error("destination `{target}` is not a local folder; Trash items can only be restored to local folders")]
+    DestinationNotLocal { target: String },
+    /// The current platform does not support in-Helm Trash enumeration or restore.
+    #[error("{reason}")]
+    TrashUnsupported { reason: String },
     /// Task 2.1 (`workspace-network-recovery`): a file-only action, cursor/
     /// selection query, or destination resolution targeted a tab whose
     /// route is [`helm_api::PaneRoute::Unavailable`] — a known remote
@@ -915,6 +932,14 @@ pub enum ConfirmationSubject {
     /// prompt is where the user can switch to a permanent delete instead.
     /// Carries the item count.
     TrashLarge(usize),
+    /// `trash.purge` permanent deletion of chosen Trash items (always requires
+    /// confirmation regardless of safety settings).
+    TrashPurge,
+    /// `trash.empty` permanent deletion of every listed Trash item (always
+    /// requires confirmation regardless of safety settings).
+    TrashEmpty {
+        count: u64,
+    },
 }
 
 /// Chosen-item count above which `file.trash` always asks first — see
@@ -947,6 +972,18 @@ fn confirmation_required_message(target: &str, subject: &ConfirmationSubject) ->
             "{count} items go to the trash one at a time, which can take many \
              minutes. Delete permanently is much faster, but cannot be undone."
         ),
+        ConfirmationSubject::TrashPurge => {
+            format!("permanently delete `{target}` from Trash? This cannot be undone.")
+        }
+        ConfirmationSubject::TrashEmpty { count } => {
+            if *count == 1 {
+                format!("permanently empty Trash (1 item: `{target}`)? This cannot be undone.")
+            } else {
+                format!(
+                    "permanently empty Trash ({count} items: `{target}`)? This cannot be undone."
+                )
+            }
+        }
     }
 }
 
@@ -2212,6 +2249,22 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
                 "re-issue hotlist.create_missing_folder with the same arguments and {\"confirmed\": true}",
             ),
         ),
+        CoreError::ConfirmationRequired {
+            target,
+            subject: ConfirmationSubject::TrashPurge,
+        } => (
+            Kind::ConfirmationRequired,
+            Some(target.clone()),
+            Some("re-issue trash.purge with {\"confirmed\": true}, or pass --confirm on the CLI"),
+        ),
+        CoreError::ConfirmationRequired {
+            target,
+            subject: ConfirmationSubject::TrashEmpty { .. },
+        } => (
+            Kind::ConfirmationRequired,
+            Some(target.clone()),
+            Some("re-issue trash.empty with {\"confirmed\": true}, or pass --confirm on the CLI"),
+        ),
         CoreError::ConfirmationRequired { target, .. } => (
             Kind::ConfirmationRequired,
             Some(target.clone()),
@@ -2219,6 +2272,33 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
                 "re-issue file.delete_permanent with {\"confirmed\": true}, or pass \
                  --yes on the CLI",
             ),
+        ),
+        CoreError::AlreadyInTrash => (
+            Kind::AlreadyInTrash,
+            None,
+            Some("use Shift+Delete to delete permanently from Trash"),
+        ),
+        CoreError::StaleInventory => (
+            Kind::StaleInventory,
+            None,
+            Some("re-query TrashWindow and retry with the current generation and selection_revision"),
+        ),
+        CoreError::InventoryTruncated { .. } => (
+            Kind::InventoryTruncated,
+            None,
+            Some("delete items individually or empty the OS trash directly"),
+        ),
+        CoreError::DestinationNotLocal { target } => (
+            Kind::DestinationNotLocal,
+            Some(target.clone()),
+            Some("open a local folder in the opposite pane or pass a local destination folder"),
+        ),
+        CoreError::TrashUnsupported { reason } => (
+            Kind::Unsupported {
+                reason: sanitize_display_text(reason),
+            },
+            None,
+            Some("open the OS trash in your system file manager"),
         ),
     }
 }

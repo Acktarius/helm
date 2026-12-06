@@ -103,6 +103,8 @@ fn validate_route(path: &Path, route: &PaneRoute) -> Result<(), SessionError> {
         PaneRoute::Unavailable {
             path: file, remote, ..
         } => helm_vfs::VPath::parse(file.as_str()).is_ok() && remote_valid(remote),
+        // Trash routes are session-scoped and MUST NOT be persisted to session.toml.
+        PaneRoute::Trash { .. } => false,
     };
     if valid {
         Ok(())

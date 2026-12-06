@@ -6,7 +6,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use super::inventory::{
     TrashEnumerateOptions, TrashEnumerationOutcome, TrashIdentityProof, TrashInventory,
@@ -145,6 +145,14 @@ enum FakeReceiptMode {
     Unavailable(String),
 }
 
+struct EnumerateHook(Arc<dyn Fn() + Send + Sync>);
+
+impl std::fmt::Debug for EnumerateHook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<enumerate-hook>")
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct FakeTrashState {
     next_item_id: u64,
@@ -159,6 +167,8 @@ pub(super) struct FakeTrashState {
     injected_restore_errors: HashMap<TrashItemKey, TrashRestoreError>,
     /// Injected purge errors keyed by item key.
     injected_purge_errors: HashMap<TrashItemKey, TrashPurgeError>,
+    /// Optional synchronization hook called outside the lock during enumeration.
+    enumerate_hook: Option<EnumerateHook>,
 }
 
 #[derive(Debug)]
@@ -244,6 +254,7 @@ impl Default for FakeTrashState {
             sources: Vec::new(),
             injected_restore_errors: HashMap::new(),
             injected_purge_errors: HashMap::new(),
+            enumerate_hook: None,
         }
     }
 }
@@ -252,6 +263,30 @@ impl FakeTrash {
     /// Empty fake with no refused paths and no recorded moves.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Empty fake with a caller-chosen backend id so deterministic fixtures
+    /// produce identical opaque keys across runs.
+    pub fn with_backend_id(backend_id: u64) -> Self {
+        Self {
+            inner: Mutex::new(FakeTrashState::default()),
+            backend_id,
+            receipt_mode: FakeReceiptMode::Exact,
+            unsupported_reason: None,
+            inventory_reads: AtomicU64::new(0),
+            restore_calls: AtomicU64::new(0),
+            purge_calls: AtomicU64::new(0),
+        }
+    }
+
+    /// Install a synchronization hook invoked during [`TrashInventory::enumerate`]
+    /// outside the fake's mutex (useful for testing cancellation and late results).
+    pub fn set_enumerate_hook(&self, hook: Option<Arc<dyn Fn() + Send + Sync>>) {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.enumerate_hook = hook.map(EnumerateHook);
     }
 
     /// Fake that moves items successfully but cannot return exact receipts.
@@ -899,7 +934,7 @@ impl TrashInventory for FakeTrash {
                 reason: reason.clone(),
             });
         }
-        let (items, sources) = {
+        let (items, sources, hook) = {
             let guard = self
                 .inner
                 .lock()
@@ -921,8 +956,13 @@ impl TrashInventory for FakeTrash {
                 .iter()
                 .map(FakeTrashItem::to_inventory_item)
                 .collect();
-            (items, sources)
+            let hook = guard.enumerate_hook.as_ref().map(|h| Arc::clone(&h.0));
+            (items, sources, hook)
         };
+
+        if let Some(hook) = hook {
+            hook();
+        }
 
         if cancel.load(Ordering::Relaxed) {
             return Ok(TrashEnumerationOutcome::Supported {

@@ -1370,6 +1370,40 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             Category::Ui,
             None,
         ),
+        // --- Trash browser (trash-browse-and-restore) --------------------
+        // Discoverable in the command palette with no default global chords;
+        // Trash-route chord meanings (F8/Delete, Shift+Delete, F6) come from
+        // core route dispatch so the default keymap stays unchanged.
+        CommandMeta::new::<Option<helm_api::TrashOpenArgs>>(
+            CommandId::new("trash.open"),
+            "Open Trash",
+            Category::Navigation,
+            None,
+        ),
+        CommandMeta::new::<helm_api::TrashRestoreArgs>(
+            CommandId::new("trash.restore"),
+            "Restore from Trash",
+            Category::File,
+            None,
+        ),
+        CommandMeta::new::<helm_api::TrashRestoreToArgs>(
+            CommandId::new("trash.restore_to"),
+            "Restore from Trash to Other Pane",
+            Category::File,
+            None,
+        ),
+        CommandMeta::new::<helm_api::TrashPurgeArgs>(
+            CommandId::new("trash.purge"),
+            "Delete Permanently from Trash",
+            Category::File,
+            None,
+        ),
+        CommandMeta::new::<helm_api::TrashEmptyArgs>(
+            CommandId::new("trash.empty"),
+            "Empty Trash Permanently",
+            Category::File,
+            None,
+        ),
     ];
     commands.extend(super::tree::metadata());
     commands

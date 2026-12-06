@@ -304,6 +304,26 @@ fn attach_file_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     registry.attach_handler::<Option<TransferArgs>, _>(
         CommandId::new("file.move"),
         |ws, args| {
+            if let Some(capture) = ws.active_trash_capture() {
+                let destination = match args.and_then(|a| a.destination) {
+                    Some(dest) => {
+                        let path = ws.transfer_destination(
+                            "file.move",
+                            Some(TransferArgs {
+                                destination: Some(dest),
+                            }),
+                        )?;
+                        Some(helm_api::VPathRepr::from(path.display()))
+                    }
+                    None => None,
+                };
+                ws.trash_restore_to_job(helm_api::TrashRestoreToArgs {
+                    capture,
+                    destination,
+                    conflict_policy: None,
+                })?;
+                return Ok(());
+            }
             let destination = ws.transfer_destination("file.move", args)?;
             let sources = ws.chosen_paths()?;
             if ws.active_tab_in_find_mode() {
@@ -360,6 +380,13 @@ fn attach_file_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     registry.attach_handler::<DeletePermanentArgs, _>(
         CommandId::new("file.delete_permanent"),
         |ws, args: DeletePermanentArgs| {
+            if let Some(capture) = ws.active_trash_capture() {
+                ws.trash_purge_job(helm_api::TrashPurgeArgs {
+                    capture,
+                    confirmed: args.confirmed,
+                })?;
+                return Ok(());
+            }
             let targets = ws.chosen_paths_captured(args.capture.as_ref())?;
             if !args.confirmed && ws.confirm_permanent_delete_required() {
                 return Err(CoreError::ConfirmationRequired {
@@ -393,6 +420,9 @@ fn attach_file_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
     registry.attach_handler::<TrashArgs, _>(
         CommandId::new("file.trash"),
         |ws, args: TrashArgs| {
+            if ws.active_trash_capture().is_some() {
+                return Err(CoreError::AlreadyInTrash);
+            }
             let targets = ws.chosen_paths_captured(args.capture.as_ref())?;
             let provider = ws.vfs_provider();
             let permanent_subset: Vec<VPath> = targets
@@ -521,6 +551,26 @@ fn attach_file_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
         .attach_handler::<NoArgs, _>(CommandId::new("file.multi_rename.undo"), |ws, NoArgs| {
             ws.undo_multi_rename()
         })?;
+    registry.attach_handler::<Option<helm_api::TrashOpenArgs>, _>(
+        CommandId::new("trash.open"),
+        |ws, args| ws.open_trash(args.unwrap_or_default()),
+    )?;
+    registry.attach_handler::<helm_api::TrashRestoreArgs, _>(
+        CommandId::new("trash.restore"),
+        |ws, args| ws.trash_restore_job(args).map(|_| ()),
+    )?;
+    registry.attach_handler::<helm_api::TrashRestoreToArgs, _>(
+        CommandId::new("trash.restore_to"),
+        |ws, args| ws.trash_restore_to_job(args).map(|_| ()),
+    )?;
+    registry.attach_handler::<helm_api::TrashPurgeArgs, _>(
+        CommandId::new("trash.purge"),
+        |ws, args| ws.trash_purge_job(args).map(|_| ()),
+    )?;
+    registry.attach_handler::<helm_api::TrashEmptyArgs, _>(
+        CommandId::new("trash.empty"),
+        |ws, args| ws.trash_empty_job(args).map(|_| ()),
+    )?;
     Ok(())
 }
 

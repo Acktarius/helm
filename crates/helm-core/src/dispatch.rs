@@ -645,6 +645,70 @@ fn handle_command_core(
                     .rename_captured_job(&parsed)
                     .map(|job| job.map(QueryResult::JobQueued));
             }
+            if matches!(
+                id.as_str(),
+                "trash.restore" | "trash.restore_to" | "trash.purge" | "trash.empty"
+            ) {
+                registry.validate_args(&id, &args)?;
+                let parse_error = |error: serde_json::Error| CoreError::InvalidArguments {
+                    id: id.clone(),
+                    message: error.to_string(),
+                };
+                let job = match id.as_str() {
+                    "trash.restore" => workspace
+                        .trash_restore_job(serde_json::from_value(args).map_err(parse_error)?)?,
+                    "trash.restore_to" => workspace
+                        .trash_restore_to_job(serde_json::from_value(args).map_err(parse_error)?)?,
+                    "trash.purge" => workspace
+                        .trash_purge_job(serde_json::from_value(args).map_err(parse_error)?)?,
+                    _ => workspace
+                        .trash_empty_job(serde_json::from_value(args).map_err(parse_error)?)?,
+                };
+                return Ok(Some(QueryResult::JobQueued(job)));
+            }
+            if id.as_str() == "file.delete_permanent" {
+                if let Some(capture) = workspace.active_trash_capture() {
+                    registry.validate_args(&id, &args)?;
+                    let parsed: crate::command::DeletePermanentArgs = serde_json::from_value(args)
+                        .map_err(|error| CoreError::InvalidArguments {
+                            id: id.clone(),
+                            message: error.to_string(),
+                        })?;
+                    let job = workspace.trash_purge_job(helm_api::TrashPurgeArgs {
+                        capture,
+                        confirmed: parsed.confirmed,
+                    })?;
+                    return Ok(Some(QueryResult::JobQueued(job)));
+                }
+            }
+            if id.as_str() == "file.move" {
+                if let Some(capture) = workspace.active_trash_capture() {
+                    registry.validate_args(&id, &args)?;
+                    let parsed: Option<crate::command::TransferArgs> = serde_json::from_value(args)
+                        .map_err(|error| CoreError::InvalidArguments {
+                            id: id.clone(),
+                            message: error.to_string(),
+                        })?;
+                    let destination = match parsed.and_then(|a| a.destination) {
+                        Some(dest) => {
+                            let path = workspace.transfer_destination(
+                                "file.move",
+                                Some(crate::command::TransferArgs {
+                                    destination: Some(dest),
+                                }),
+                            )?;
+                            Some(VPathRepr::from(path.display()))
+                        }
+                        None => None,
+                    };
+                    let job = workspace.trash_restore_to_job(helm_api::TrashRestoreToArgs {
+                        capture,
+                        destination,
+                        conflict_policy: None,
+                    })?;
+                    return Ok(Some(QueryResult::JobQueued(job)));
+                }
+            }
             registry.dispatch(workspace, &id, args)?;
             if id.starts_with("hotlist.")
                 && !matches!(id.as_str(), "hotlist.go" | "hotlist.manage_open")
@@ -1030,6 +1094,38 @@ fn handle_command_core(
                     workspace.update_folder_picker_bindings(&overrides);
                 }
             }
+            Ok(None)
+        }
+        Command::SetTrashCursor { pane, tab, key } => {
+            workspace.set_trash_cursor(pane, tab, key)?;
+            Ok(None)
+        }
+        Command::ToggleTrashSelect { pane, tab, key } => {
+            workspace.toggle_trash_select(pane, tab, key)?;
+            Ok(None)
+        }
+        Command::SelectAllTrash { pane, tab } => {
+            workspace.select_all_trash(pane, tab)?;
+            Ok(None)
+        }
+        Command::ClearTrashSelection { pane, tab } => {
+            workspace.clear_trash_selection(pane, tab)?;
+            Ok(None)
+        }
+        Command::SetTrashFilter { pane, tab, filter } => {
+            workspace.set_trash_filter(pane, tab, filter)?;
+            Ok(None)
+        }
+        Command::SetTrashSort { pane, tab, sort } => {
+            workspace.set_trash_sort(pane, tab, sort)?;
+            Ok(None)
+        }
+        Command::RefreshTrash { pane, tab } => {
+            workspace.refresh_trash_tab(pane, tab)?;
+            Ok(None)
+        }
+        Command::OpenOsTrash => {
+            workspace.open_os_trash()?;
             Ok(None)
         }
     }
@@ -2222,6 +2318,24 @@ fn handle_query_core(
         Query::RestoreSnapshot => {
             let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
             Ok(QueryResult::RestoreSnapshot(restore_snapshot(workspace)))
+        }
+        Query::TrashWindow {
+            pane,
+            tab,
+            offset,
+            len,
+            sort,
+            filter,
+        } => {
+            let workspace = workspace.ok_or(CoreError::NoWorkspace)?;
+            Ok(QueryResult::TrashWindow(workspace.query_trash_window(
+                pane,
+                tab,
+                offset,
+                Some(len),
+                sort,
+                filter.as_deref(),
+            )?))
         }
     }
 }
@@ -3430,7 +3544,8 @@ fn recovery_tab_rows(workspace: &Workspace) -> Vec<helm_api::RecoveryTabSnapshot
                 }
                 helm_api::PaneRoute::File { remote: None, .. }
                 | helm_api::PaneRoute::Network { .. }
-                | helm_api::PaneRoute::Server { .. } => {}
+                | helm_api::PaneRoute::Server { .. }
+                | helm_api::PaneRoute::Trash { .. } => {}
             }
         }
     }
@@ -4028,9 +4143,14 @@ fn to_api_job_info(summary: &helm_ops::JobSummary) -> JobInfo {
             .as_ref()
             .map(|failure| helm_api::JobFailure {
                 kind: failure
-                    .verification_error()
-                    .as_ref()
-                    .and_then(to_api_item_failure_kind),
+                    .trash_failure
+                    .map(to_api_trash_failure_kind)
+                    .or_else(|| {
+                        failure
+                            .verification_error()
+                            .as_ref()
+                            .and_then(to_api_item_failure_kind)
+                    }),
                 source: failure.source.clone().map(VPathRepr::from),
                 target: VPathRepr::from(failure.target.clone()),
                 reason: failure.reason.clone(),
@@ -4043,6 +4163,7 @@ fn to_api_job_info(summary: &helm_ops::JobSummary) -> JobInfo {
         pending_failure_count: summary.pending_failure_count,
         awaiting_resume: summary.awaiting_resume,
         finish_time: to_api_finish_time(summary.finish_time),
+        recreated_parents: summary.recreated_parents.clone(),
     }
 }
 
@@ -4136,9 +4257,23 @@ fn to_api_job_error_window(window: &helm_ops::FailureWindow) -> JobErrorWindow {
 /// Every failure has display text. Verification failures also have a typed kind.
 fn to_api_job_error(failure: &helm_ops::ItemFailure) -> JobError {
     JobError {
-        kind: to_api_item_failure_kind(&failure.error),
+        kind: failure
+            .trash_failure
+            .map(to_api_trash_failure_kind)
+            .or_else(|| to_api_item_failure_kind(&failure.error)),
         path: VPathRepr::from(failure.path.as_str()),
         reason: failure.error.to_string(),
+    }
+}
+
+fn to_api_trash_failure_kind(kind: helm_ops::TrashItemFailureKind) -> helm_api::ItemFailureKind {
+    match kind {
+        helm_ops::TrashItemFailureKind::MissingOrSpent => helm_api::ItemFailureKind::MissingOrSpent,
+        helm_ops::TrashItemFailureKind::CrossVolume => helm_api::ItemFailureKind::CrossVolume,
+        helm_ops::TrashItemFailureKind::OriginalVolumeUnavailable => {
+            helm_api::ItemFailureKind::OriginalVolumeUnavailable
+        }
+        helm_ops::TrashItemFailureKind::Refused => helm_api::ItemFailureKind::Refused,
     }
 }
 
@@ -4469,6 +4604,15 @@ pub fn to_api_event(tagged: TaggedEvent) -> Option<Event> {
         TaggedEvent::GitMarkersChanged { tab, generation } => {
             Some(Event::GitMarkersChanged { tab, generation })
         }
+        TaggedEvent::TrashUpdated {
+            side,
+            tab,
+            generation,
+        } => Some(Event::TrashUpdated {
+            pane: side,
+            tab,
+            generation,
+        }),
     }
 }
 

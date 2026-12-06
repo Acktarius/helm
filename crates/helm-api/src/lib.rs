@@ -263,8 +263,31 @@
 //!   `Query::ConnectionAttempts` already documents).
 //!
 //! Schema snapshot, generated TypeScript bindings and every exhaustive
-//! desktop/CLI/TUI match move together with this surface, same as the route
-//! union above.
+//!
+//! # Trash route and inventory window (trash-browse-and-restore)
+//!
+//! [`PaneRoute`] gains the additive `trash` variant (`PaneRoute::Trash`), which
+//! is session-scoped and never persisted to `session.toml`. What this means for
+//! existing callers:
+//!
+//! - **Existing File, Network, Server and Unavailable routes are unchanged.**
+//!   Callers that never open Trash see no behaviour or payload change.
+//! - **File-only queries and commands refuse a Trash tab with
+//!   [`ApiErrorKind::NotFileRoute`]** (same contract as catalogue routes). On a
+//!   Trash tab, `file.trash` (`F8` / `Delete`) refuses with
+//!   [`ApiErrorKind::AlreadyInTrash`] naming `Shift+Delete`.
+//! - **Additive on the wire.** [`Query::TrashWindow`],
+//!   [`QueryResult::TrashWindow`], [`Event::TrashUpdated`], the Trash cursor /
+//!   selection / filter / sort / refresh / OS-trash-open commands,
+//!   [`JobInfo::recreated_parents`], the typed `Trash*` [`ApiErrorKind`]
+//!   variants, and the 4 trash [`ItemFailureKind`] variants are all additive.
+//! - **Bounded and opaque.** Rows carry opaque platform-minted keys and lossy
+//!   display fields; native filename byte arrays and payload paths never cross
+//!   the API. Commands carry a bounded [`TrashCapture`], never item-key arrays.
+//!   [`Event::TrashUpdated`] carries only `(pane, tab, generation)`.
+//! - **Exhaustive consumers** in `helm-core`, `helm-cli`, `helm-desktop`
+//!   (including regenerated TypeScript bindings), and `helm-tui` are updated in
+//!   the same change alongside the schema snapshot.
 //!
 //! # Find close-results and walk outcome (workspace-find-redesign)
 //!
@@ -571,6 +594,8 @@ pub use file_colors::*;
 mod sync;
 pub use diff::*;
 pub use sync::*;
+mod trash;
+pub use trash::*;
 mod favorites_interchange;
 mod favorites_interchange_query;
 mod find_index;
@@ -1344,6 +1369,49 @@ pub enum Command {
         #[serde(default)]
         chord: Option<String>,
     },
+    /// Move the Trash tab's row cursor to an opaque `TrashItemKey` (or clear it).
+    SetTrashCursor {
+        pane: PaneSide,
+        tab: TabId,
+        #[serde(default)]
+        key: Option<String>,
+    },
+    /// Toggle selection on one Trash row addressed by its opaque `TrashItemKey`.
+    ToggleTrashSelect {
+        pane: PaneSide,
+        tab: TabId,
+        key: String,
+    },
+    /// Select all currently matching rows in a Trash tab.
+    SelectAllTrash {
+        pane: PaneSide,
+        tab: TabId,
+    },
+    /// Clear all selected rows in a Trash tab.
+    ClearTrashSelection {
+        pane: PaneSide,
+        tab: TabId,
+    },
+    /// Update the Trash tab's quick filter (matches display name and original location).
+    SetTrashFilter {
+        pane: PaneSide,
+        tab: TabId,
+        filter: String,
+    },
+    /// Update the Trash tab's sort order.
+    SetTrashSort {
+        pane: PaneSide,
+        tab: TabId,
+        sort: TrashSort,
+    },
+    /// Re-enumerate the OS trash for a Trash tab (off the workspace lock).
+    RefreshTrash {
+        pane: PaneSide,
+        tab: TabId,
+    },
+    /// Open the OS trash in the system file manager (e.g. Finder on macOS)
+    /// without reading or enumerating trash directories.
+    OpenOsTrash,
 }
 
 /// Hard limits for explicit file handoffs; larger batches must be split.
@@ -2666,6 +2734,28 @@ pub enum Query {
     ///
     /// Requires a live workspace ([`ApiErrorKind::NoWorkspace`] otherwise).
     RestoreSnapshot,
+    /// Bounded window of rows for a tab currently showing [`PaneRoute::Trash`].
+    ///
+    /// Defaults `len` to [`DEFAULT_TRASH_WINDOW_LEN`] (64), allows at most
+    /// [`MAX_TRASH_WINDOW_LEN`] (256), answers `len == 0` with counts/metadata
+    /// and empty `rows`, and refuses `len > 256` with
+    /// [`ApiErrorKind::WindowLenExceeded`].
+    TrashWindow {
+        pane: PaneSide,
+        tab: TabId,
+        #[serde(default)]
+        offset: u64,
+        #[serde(default = "default_trash_window_len")]
+        len: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sort: Option<TrashSort>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        filter: Option<String>,
+    },
+}
+
+fn default_trash_window_len() -> u32 {
+    DEFAULT_TRASH_WINDOW_LEN
 }
 
 fn favorite_window_len() -> u32 {
@@ -2937,6 +3027,8 @@ pub enum QueryResult {
     /// Answers [`Command::StopRecoveryAttempt`] — the attempt's real settled
     /// outcome plus the bounded jobs/tabs it affects.
     RecoveryStop(RecoveryStopResult),
+    /// Answers [`Query::TrashWindow`].
+    TrashWindow(TrashWindow),
 }
 
 /// Object-identity evidence for one row captured from a listing window.
@@ -5400,6 +5492,13 @@ pub enum Event {
     SpaceUsageChanged { generation: u64 },
     /// Git decoration changed. Re-query this tab's listing window.
     GitMarkersChanged { tab: TabId, generation: u64 },
+    /// Trash inventory or selection changed for a Trash tab. Re-query
+    /// [`Query::TrashWindow`] for fresh rows.
+    TrashUpdated {
+        pane: PaneSide,
+        tab: TabId,
+        generation: u64,
+    },
 }
 
 /// Semantic colour role resolved by the active frontend theme.
@@ -6829,6 +6928,9 @@ pub struct JobInfo {
     /// journal written before this field existed, which has no real finish
     /// moment to report.
     pub finish_time: Option<u64>,
+    /// Missing parent directories recreated during a trash-restore job (bounded).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recreated_parents: Vec<String>,
 }
 
 /// Display facts for a parked failure. Internal retry proofs and mutation
@@ -6901,12 +7003,16 @@ pub struct JobError {
     pub kind: Option<ItemFailureKind>,
 }
 
-/// Typed verification failures reported alongside the human-readable reason.
+/// Typed per-item failures reported alongside the human-readable reason.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ItemFailureKind {
     VerifyMismatch,
     VerifyUnreadable,
+    MissingOrSpent,
+    CrossVolume,
+    OriginalVolumeUnavailable,
+    Refused,
 }
 
 /// A bounded window over a job's recorded failures, with the total beside it
@@ -8495,6 +8601,23 @@ pub enum ApiErrorKind {
     /// the endpoint failed, so a frontend must not present it as an
     /// authentication or reachability problem.
     ConnectionAttemptWorkerSpawn,
+    /// `file.trash` (`F8` / `Delete`) was dispatched on a Trash route; use
+    /// `Shift+Delete` (`trash.purge`) for permanent deletion.
+    AlreadyInTrash,
+    /// A trash command carried a capture whose inventory generation or
+    /// selection revision was superseded by a refresh or selection change.
+    StaleInventory,
+    /// `trash.empty` was refused because the Trash inventory is truncated at
+    /// [`MAX_TRASH_RETAINED_ROWS`]; Helm never empties items it did not list.
+    InventoryTruncated,
+    /// `trash.restore_to` targeted a destination that does not resolve to a
+    /// local OS folder (for example an SFTP, SMB, or archive route).
+    DestinationNotLocal,
+    /// Trash browsing or trash actions are unsupported on this platform.
+    Unsupported {
+        /// Plain platform reason (for example, macOS requires Finder).
+        reason: String,
+    },
 }
 
 /// Display forms of both sides of a pair, for [`ApiErrorKind::PairSideRequired`].
@@ -8540,6 +8663,9 @@ pub struct ApiError {
 /// this struct ever constructed one (independent-review fix-round finding).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct PublicApiSurface {
+    pub trash_commands: TrashCommandContracts,
+    pub query_result_trash_window: QueryResult,
+    pub event_trash_updated: Event,
     pub folder_tree_commands: FolderTreeCommandContracts,
     pub compare_files_args: CompareFilesArgs,
     pub change_attributes_args: ChangeAttributesArgs,
@@ -9772,6 +9898,89 @@ mod tests {
             },
         };
         let surface = PublicApiSurface {
+            trash_commands: TrashCommandContracts {
+                open: TrashOpenArgs {
+                    pane: Some(PaneSide::Left),
+                },
+                restore: TrashRestoreArgs {
+                    capture: TrashCapture {
+                        pane: PaneSide::Left,
+                        tab: TabId::new(1),
+                        inventory_generation: 1,
+                        selection_revision: 1,
+                    },
+                    conflict_policy: Some(ConflictPolicy::Ask),
+                },
+                restore_to: TrashRestoreToArgs {
+                    capture: TrashCapture {
+                        pane: PaneSide::Left,
+                        tab: TabId::new(1),
+                        inventory_generation: 1,
+                        selection_revision: 1,
+                    },
+                    destination: Some(VPathRepr::from("/recovered")),
+                    conflict_policy: Some(ConflictPolicy::Rename),
+                },
+                purge: TrashPurgeArgs {
+                    capture: TrashCapture {
+                        pane: PaneSide::Left,
+                        tab: TabId::new(1),
+                        inventory_generation: 1,
+                        selection_revision: 1,
+                    },
+                    confirmed: true,
+                },
+                empty: TrashEmptyArgs {
+                    capture: TrashCapture {
+                        pane: PaneSide::Left,
+                        tab: TabId::new(1),
+                        inventory_generation: 1,
+                        selection_revision: 1,
+                    },
+                    confirmed: true,
+                },
+            },
+            query_result_trash_window: QueryResult::TrashWindow(TrashWindow {
+                pane: PaneSide::Left,
+                tab: TabId::new(1),
+                generation: 1,
+                selection_revision: 1,
+                total: 1,
+                filtered_total: 1,
+                truncated: false,
+                total_seen: 1,
+                loading: false,
+                sort: TrashSort::default(),
+                filter: String::new(),
+                cursor: Some("v1:fake:1".into()),
+                selected_count: 0,
+                sources: vec![TrashSourceStatus {
+                    id: "home".into(),
+                    label: "Trash".into(),
+                    state: TrashSourceState::Complete,
+                    detail: None,
+                    orphan_info_count: 0,
+                    malformed_count: 0,
+                }],
+                support: TrashPlatformSupport::Supported,
+                rows: vec![TrashRow {
+                    key: "v1:fake:1".into(),
+                    name: "report.txt".into(),
+                    original_location: Some("/docs/report.txt".into()),
+                    deleted_at_secs: Some(1_700_000_000),
+                    size_bytes: Some(12),
+                    kind: TrashItemKind::File,
+                    source_id: "home".into(),
+                    source_label: "Trash".into(),
+                    can_restore_original: true,
+                    selected: false,
+                }],
+            }),
+            event_trash_updated: Event::TrashUpdated {
+                pane: PaneSide::Left,
+                tab: TabId::new(1),
+                generation: 1,
+            },
             query_result_file_color_rules: QueryResult::FileColorRules(file_color_rules.clone()),
             query_result_file_color_preview: QueryResult::FileColorPreview(Box::new(
                 FileColorPreviewResult {
@@ -10643,6 +10852,7 @@ quick_search: None,
                 pending_failure_count: 0,
                 awaiting_resume: false,
                 finish_time: None,
+                recreated_parents: Vec::new(),
             }]),
             query_result_job: QueryResult::Job(Some(JobInfo {
                 transfer: None,
@@ -10669,6 +10879,7 @@ quick_search: None,
                 pending_failure_count: 0,
                 awaiting_resume: false,
                 finish_time: None,
+                recreated_parents: Vec::new(),
             })),
             query_result_job_errors: QueryResult::JobErrors(JobErrorWindow {
                 errors: vec![JobError {
@@ -10700,6 +10911,7 @@ quick_search: None,
                     pending_failure_count: 0,
                     awaiting_resume: false,
                     finish_time: None,
+                    recreated_parents: Vec::new(),
                 }],
                 total: 1,
                 order_generation: 2,
@@ -11473,6 +11685,7 @@ quick_search: None,
             pending_failure_count: 0,
             awaiting_resume: false,
             finish_time: None,
+            recreated_parents: Vec::new(),
         };
         let text = serde_json::to_string(&info).expect("serialises");
         for expected in [
@@ -11510,6 +11723,7 @@ quick_search: None,
             pending_failure_count: 0,
             awaiting_resume: false,
             finish_time: None,
+            recreated_parents: Vec::new(),
         };
 
         let skipped_only = job(JobState::CompletedWithErrors, 0, 3);
@@ -11596,6 +11810,7 @@ quick_search: None,
             decisions: None,
             pending_failure_count: 0,
             finish_time: None,
+            recreated_parents: Vec::new(),
         }));
         let answered = Command::ResolveConflict {
             job: JobId::new(1),
@@ -12757,5 +12972,123 @@ quick_search: None,
         let kind_json = serde_json::to_value(ApiErrorKind::SpaceUsageUnsupported).expect("kind");
         let kind_back: ApiErrorKind = serde_json::from_value(kind_json).expect("kind back");
         assert_eq!(kind_back, ApiErrorKind::SpaceUsageUnsupported);
+    }
+
+    #[test]
+    fn trash_api_wire_contracts_round_trip() {
+        let route = PaneRoute::Trash {
+            filter: "report".to_owned(),
+            cursor: Some("v1:fake:1".to_owned()),
+        };
+        assert_eq!(route.file_path(), None);
+        let encoded_route = serde_json::to_value(&route).expect("serialize Trash route");
+        assert_eq!(encoded_route.get("kind"), Some(&json!("trash")));
+        let decoded_route: PaneRoute = serde_json::from_value(encoded_route).expect("decode route");
+        assert_eq!(decoded_route, route);
+
+        let query = Query::TrashWindow {
+            pane: PaneSide::Left,
+            tab: TabId::new(1),
+            offset: 0,
+            len: DEFAULT_TRASH_WINDOW_LEN,
+            sort: Some(TrashSort::default()),
+            filter: None,
+        };
+        let encoded_query = serde_json::to_value(&query).expect("serialize TrashWindow query");
+        let decoded_query: Query = serde_json::from_value(encoded_query).expect("decode query");
+        assert_eq!(decoded_query, query);
+
+        let window = TrashWindow {
+            pane: PaneSide::Left,
+            tab: TabId::new(1),
+            generation: 3,
+            selection_revision: 2,
+            total: 1,
+            filtered_total: 1,
+            truncated: false,
+            total_seen: 1,
+            loading: false,
+            sort: TrashSort::default(),
+            filter: String::new(),
+            cursor: Some("v1:fake:1".to_owned()),
+            selected_count: 1,
+            sources: vec![TrashSourceStatus {
+                id: "home".to_owned(),
+                label: "Trash".to_owned(),
+                state: TrashSourceState::Complete,
+                detail: None,
+                orphan_info_count: 0,
+                malformed_count: 0,
+            }],
+            support: TrashPlatformSupport::Supported,
+            rows: vec![TrashRow {
+                key: "v1:fake:1".to_owned(),
+                name: "report.txt".to_owned(),
+                original_location: Some("/docs/report.txt".to_owned()),
+                deleted_at_secs: Some(1_700_000_000),
+                size_bytes: Some(42),
+                kind: TrashItemKind::File,
+                source_id: "home".to_owned(),
+                source_label: "Trash".to_owned(),
+                can_restore_original: true,
+                selected: true,
+            }],
+        };
+        let result = QueryResult::TrashWindow(window.clone());
+        let encoded_res = serde_json::to_value(&result).expect("serialize TrashWindow");
+        let decoded_res: QueryResult = serde_json::from_value(encoded_res).expect("decode result");
+        assert_eq!(decoded_res, result);
+
+        let capture = TrashCapture {
+            pane: PaneSide::Left,
+            tab: TabId::new(1),
+            inventory_generation: 3,
+            selection_revision: 2,
+        };
+        let cap_json = serde_json::to_value(&capture).expect("capture");
+        assert_eq!(
+            serde_json::from_value::<TrashCapture>(cap_json).expect("decode capture"),
+            capture
+        );
+
+        let event = Event::TrashUpdated {
+            pane: PaneSide::Left,
+            tab: TabId::new(1),
+            generation: 4,
+        };
+        let ev_json = serde_json::to_value(&event).expect("event");
+        assert_eq!(
+            serde_json::from_value::<Event>(ev_json).expect("decode event"),
+            event
+        );
+
+        for kind in [
+            ApiErrorKind::AlreadyInTrash,
+            ApiErrorKind::StaleInventory,
+            ApiErrorKind::InventoryTruncated,
+            ApiErrorKind::DestinationNotLocal,
+            ApiErrorKind::Unsupported {
+                reason: "Finder required".to_owned(),
+            },
+        ] {
+            let v = serde_json::to_value(&kind).expect("serialize error kind");
+            assert_eq!(
+                serde_json::from_value::<ApiErrorKind>(v).expect("decode error kind"),
+                kind
+            );
+        }
+
+        for fail_kind in [
+            ItemFailureKind::MissingOrSpent,
+            ItemFailureKind::CrossVolume,
+            ItemFailureKind::OriginalVolumeUnavailable,
+            ItemFailureKind::Refused,
+        ] {
+            let v = serde_json::to_value(fail_kind).expect("serialize fail kind");
+            assert_eq!(
+                serde_json::from_value::<ItemFailureKind>(v).expect("decode fail kind"),
+                fail_kind
+            );
+        }
     }
 }

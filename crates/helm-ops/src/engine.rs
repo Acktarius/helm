@@ -5239,12 +5239,43 @@ impl Engine {
         })
     }
 
+    /// The trash backend attached to this engine.
+    pub fn trash(&self) -> Arc<dyn Trash> {
+        Arc::clone(&self.shared.trash)
+    }
+
     /// Current monotonic terminal-settlement watermark.
     ///
     /// Callers snapshot this once when attaching to an engine, then pass it to
     /// [`Self::settled_mutated_targets`] so only newly settled jobs are tested.
     pub fn terminal_sequence_cursor(&self) -> u64 {
         self.shared.next_terminal_seq.load(Ordering::Acquire)
+    }
+
+    /// Returns `true` if any trash-mutating job (`Trash`, `TrashRestore`, or
+    /// `TrashPurge`) settled since `since`, paired with the new watermark.
+    pub fn settled_trash_mutation_since(&self, since: u64) -> (bool, u64) {
+        let current = self.shared.next_terminal_seq.load(Ordering::Acquire);
+        if current <= since {
+            return (false, since);
+        }
+        let jobs = lock(&self.shared.jobs);
+        let end = self.shared.next_terminal_seq.load(Ordering::Acquire);
+        let mutated = jobs.values().any(|record| {
+            let Some(seq) = record.terminal_sequence else {
+                return false;
+            };
+            if seq < since || seq >= end {
+                return false;
+            }
+            matches!(
+                record.spec.request,
+                JobRequest::Trash { .. }
+                    | JobRequest::TrashRestore { .. }
+                    | JobRequest::TrashPurge { .. }
+            )
+        });
+        (mutated, end)
     }
 
     /// Indices into `targets` whose listings may have been mutated by jobs that

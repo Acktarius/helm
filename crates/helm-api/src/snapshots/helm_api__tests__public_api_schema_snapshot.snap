@@ -17,6 +17,7 @@ expression: rendered
     "event",
     "event_job",
     "event_project_places",
+    "event_trash_updated",
     "favorite_binding_args",
     "favorite_commands",
     "favorites_interchange",
@@ -88,6 +89,7 @@ expression: rendered
     "query_result_smb_mount_assistance",
     "query_result_tab_history",
     "query_result_transfer_detail",
+    "query_result_trash_window",
     "query_result_undo_open",
     "query_result_view",
     "query_result_window",
@@ -99,6 +101,7 @@ expression: rendered
     "sync_apply_args",
     "sync_set_action_args",
     "sync_start_args",
+    "trash_commands",
     "view_goto_line_args",
     "view_pdf_page_args",
     "view_search_args",
@@ -132,6 +135,9 @@ expression: rendered
       "$ref": "#/definitions/Event"
     },
     "event_project_places": {
+      "$ref": "#/definitions/Event"
+    },
+    "event_trash_updated": {
       "$ref": "#/definitions/Event"
     },
     "favorite_binding_args": {
@@ -362,6 +368,9 @@ expression: rendered
     "query_result_transfer_detail": {
       "$ref": "#/definitions/QueryResult"
     },
+    "query_result_trash_window": {
+      "$ref": "#/definitions/QueryResult"
+    },
     "query_result_undo_open": {
       "$ref": "#/definitions/QueryResult"
     },
@@ -399,6 +408,9 @@ expression: rendered
     },
     "sync_start_args": {
       "$ref": "#/definitions/SyncStartArgs"
+    },
+    "trash_commands": {
+      "$ref": "#/definitions/TrashCommandContracts"
     },
     "view_goto_line_args": {
       "$ref": "#/definitions/ViewGotoLineArgs"
@@ -2702,6 +2714,56 @@ expression: rendered
           "enum": [
             "ConnectionAttemptWorkerSpawn"
           ]
+        },
+        {
+          "description": "`file.trash` (`F8` / `Delete`) was dispatched on a Trash route; use `Shift+Delete` (`trash.purge`) for permanent deletion.",
+          "type": "string",
+          "enum": [
+            "AlreadyInTrash"
+          ]
+        },
+        {
+          "description": "A trash command carried a capture whose inventory generation or selection revision was superseded by a refresh or selection change.",
+          "type": "string",
+          "enum": [
+            "StaleInventory"
+          ]
+        },
+        {
+          "description": "`trash.empty` was refused because the Trash inventory is truncated at [`MAX_TRASH_RETAINED_ROWS`]; Helm never empties items it did not list.",
+          "type": "string",
+          "enum": [
+            "InventoryTruncated"
+          ]
+        },
+        {
+          "description": "`trash.restore_to` targeted a destination that does not resolve to a local OS folder (for example an SFTP, SMB, or archive route).",
+          "type": "string",
+          "enum": [
+            "DestinationNotLocal"
+          ]
+        },
+        {
+          "description": "Trash browsing or trash actions are unsupported on this platform.",
+          "type": "object",
+          "required": [
+            "Unsupported"
+          ],
+          "properties": {
+            "Unsupported": {
+              "type": "object",
+              "required": [
+                "reason"
+              ],
+              "properties": {
+                "reason": {
+                  "description": "Plain platform reason (for example, macOS requires Finder).",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
         }
       ]
     },
@@ -5656,6 +5718,221 @@ expression: rendered
             }
           },
           "additionalProperties": false
+        },
+        {
+          "description": "Move the Trash tab's row cursor to an opaque `TrashItemKey` (or clear it).",
+          "type": "object",
+          "required": [
+            "SetTrashCursor"
+          ],
+          "properties": {
+            "SetTrashCursor": {
+              "type": "object",
+              "required": [
+                "pane",
+                "tab"
+              ],
+              "properties": {
+                "key": {
+                  "default": null,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "pane": {
+                  "$ref": "#/definitions/PaneSide"
+                },
+                "tab": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Toggle selection on one Trash row addressed by its opaque `TrashItemKey`.",
+          "type": "object",
+          "required": [
+            "ToggleTrashSelect"
+          ],
+          "properties": {
+            "ToggleTrashSelect": {
+              "type": "object",
+              "required": [
+                "key",
+                "pane",
+                "tab"
+              ],
+              "properties": {
+                "key": {
+                  "type": "string"
+                },
+                "pane": {
+                  "$ref": "#/definitions/PaneSide"
+                },
+                "tab": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Select all currently matching rows in a Trash tab.",
+          "type": "object",
+          "required": [
+            "SelectAllTrash"
+          ],
+          "properties": {
+            "SelectAllTrash": {
+              "type": "object",
+              "required": [
+                "pane",
+                "tab"
+              ],
+              "properties": {
+                "pane": {
+                  "$ref": "#/definitions/PaneSide"
+                },
+                "tab": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Clear all selected rows in a Trash tab.",
+          "type": "object",
+          "required": [
+            "ClearTrashSelection"
+          ],
+          "properties": {
+            "ClearTrashSelection": {
+              "type": "object",
+              "required": [
+                "pane",
+                "tab"
+              ],
+              "properties": {
+                "pane": {
+                  "$ref": "#/definitions/PaneSide"
+                },
+                "tab": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Update the Trash tab's quick filter (matches display name and original location).",
+          "type": "object",
+          "required": [
+            "SetTrashFilter"
+          ],
+          "properties": {
+            "SetTrashFilter": {
+              "type": "object",
+              "required": [
+                "filter",
+                "pane",
+                "tab"
+              ],
+              "properties": {
+                "filter": {
+                  "type": "string"
+                },
+                "pane": {
+                  "$ref": "#/definitions/PaneSide"
+                },
+                "tab": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Update the Trash tab's sort order.",
+          "type": "object",
+          "required": [
+            "SetTrashSort"
+          ],
+          "properties": {
+            "SetTrashSort": {
+              "type": "object",
+              "required": [
+                "pane",
+                "sort",
+                "tab"
+              ],
+              "properties": {
+                "pane": {
+                  "$ref": "#/definitions/PaneSide"
+                },
+                "sort": {
+                  "$ref": "#/definitions/TrashSort"
+                },
+                "tab": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Re-enumerate the OS trash for a Trash tab (off the workspace lock).",
+          "type": "object",
+          "required": [
+            "RefreshTrash"
+          ],
+          "properties": {
+            "RefreshTrash": {
+              "type": "object",
+              "required": [
+                "pane",
+                "tab"
+              ],
+              "properties": {
+                "pane": {
+                  "$ref": "#/definitions/PaneSide"
+                },
+                "tab": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Open the OS trash in the system file manager (e.g. Finder on macOS) without reading or enumerating trash directories.",
+          "type": "string",
+          "enum": [
+            "OpenOsTrash"
+          ]
         }
       ]
     },
@@ -9015,6 +9292,39 @@ expression: rendered
                   "type": "integer",
                   "format": "uint64",
                   "minimum": 0.0
+                },
+                "tab": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Trash inventory or selection changed for a Trash tab. Re-query [`Query::TrashWindow`] for fresh rows.",
+          "type": "object",
+          "required": [
+            "TrashUpdated"
+          ],
+          "properties": {
+            "TrashUpdated": {
+              "type": "object",
+              "required": [
+                "generation",
+                "pane",
+                "tab"
+              ],
+              "properties": {
+                "generation": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "pane": {
+                  "$ref": "#/definitions/PaneSide"
                 },
                 "tab": {
                   "type": "integer",
@@ -18690,11 +19000,15 @@ expression: rendered
       ]
     },
     "ItemFailureKind": {
-      "description": "Typed verification failures reported alongside the human-readable reason.",
+      "description": "Typed per-item failures reported alongside the human-readable reason.",
       "type": "string",
       "enum": [
         "verify_mismatch",
-        "verify_unreadable"
+        "verify_unreadable",
+        "missing_or_spent",
+        "cross_volume",
+        "original_volume_unavailable",
+        "refused"
       ]
     },
     "JobConflict": {
@@ -18922,6 +19236,13 @@ expression: rendered
         },
         "progress": {
           "$ref": "#/definitions/JobProgress"
+        },
+        "recreated_parents": {
+          "description": "Missing parent directories recreated during a trash-restore job (bounded).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         },
         "skipped": {
           "type": "integer",
@@ -22290,6 +22611,32 @@ expression: rendered
                 {
                   "type": "null"
                 }
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Current user's OS trash inventory view; session-scoped (never persisted to `session.toml`). `cursor` is an opaque platform-minted `TrashItemKey`.",
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "cursor": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "filter": {
+              "default": "",
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "trash"
               ]
             }
           },
@@ -25787,6 +26134,61 @@ expression: rendered
           "enum": [
             "RestoreSnapshot"
           ]
+        },
+        {
+          "description": "Bounded window of rows for a tab currently showing [`PaneRoute::Trash`].\n\nDefaults `len` to [`DEFAULT_TRASH_WINDOW_LEN`] (64), allows at most [`MAX_TRASH_WINDOW_LEN`] (256), answers `len == 0` with counts/metadata and empty `rows`, and refuses `len > 256` with [`ApiErrorKind::WindowLenExceeded`].",
+          "type": "object",
+          "required": [
+            "TrashWindow"
+          ],
+          "properties": {
+            "TrashWindow": {
+              "type": "object",
+              "required": [
+                "pane",
+                "tab"
+              ],
+              "properties": {
+                "filter": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "len": {
+                  "default": 64,
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0.0
+                },
+                "offset": {
+                  "default": 0,
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "pane": {
+                  "$ref": "#/definitions/PaneSide"
+                },
+                "sort": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/definitions/TrashSort"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "tab": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
         }
       ]
     },
@@ -27521,6 +27923,19 @@ expression: rendered
           "properties": {
             "RecoveryStop": {
               "$ref": "#/definitions/RecoveryStopResult"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Answers [`Query::TrashWindow`].",
+          "type": "object",
+          "required": [
+            "TrashWindow"
+          ],
+          "properties": {
+            "TrashWindow": {
+              "$ref": "#/definitions/TrashWindow"
             }
           },
           "additionalProperties": false
@@ -30997,6 +31412,467 @@ expression: rendered
               "type": "null"
             }
           ]
+        }
+      }
+    },
+    "TrashCapture": {
+      "description": "Bounded capture carried by `trash.restore`, `trash.restore_to`, `trash.purge`, and `trash.empty` instead of arrays of item keys.",
+      "type": "object",
+      "required": [
+        "inventory_generation",
+        "pane",
+        "selection_revision",
+        "tab"
+      ],
+      "properties": {
+        "inventory_generation": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "pane": {
+          "$ref": "#/definitions/PaneSide"
+        },
+        "selection_revision": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "tab": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      },
+      "additionalProperties": false
+    },
+    "TrashCommandContracts": {
+      "description": "Bundled command argument contracts exported into [`crate::PublicApiSurface`].",
+      "type": "object",
+      "required": [
+        "empty",
+        "open",
+        "purge",
+        "restore",
+        "restore_to"
+      ],
+      "properties": {
+        "empty": {
+          "$ref": "#/definitions/TrashEmptyArgs"
+        },
+        "open": {
+          "$ref": "#/definitions/TrashOpenArgs"
+        },
+        "purge": {
+          "$ref": "#/definitions/TrashPurgeArgs"
+        },
+        "restore": {
+          "$ref": "#/definitions/TrashRestoreArgs"
+        },
+        "restore_to": {
+          "$ref": "#/definitions/TrashRestoreToArgs"
+        }
+      }
+    },
+    "TrashEmptyArgs": {
+      "description": "Arguments for `trash.empty`.",
+      "type": "object",
+      "required": [
+        "capture"
+      ],
+      "properties": {
+        "capture": {
+          "$ref": "#/definitions/TrashCapture"
+        },
+        "confirmed": {
+          "description": "Must be `true` to permanently empty; no user setting can disable confirmation.",
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "TrashItemKind": {
+      "description": "Coarse entry kind of a listed trash item.",
+      "type": "string",
+      "enum": [
+        "file",
+        "directory",
+        "symlink",
+        "other"
+      ]
+    },
+    "TrashOpenArgs": {
+      "description": "Arguments for `trash.open`.",
+      "type": "object",
+      "properties": {
+        "pane": {
+          "description": "Target pane; defaults to the active pane when omitted.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/PaneSide"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "TrashPlatformSupport": {
+      "description": "Whether the current platform supports in-Helm trash enumeration and restore.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "state"
+          ],
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "supported"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "can_open_os_trash",
+            "reason",
+            "state"
+          ],
+          "properties": {
+            "can_open_os_trash": {
+              "description": "True when `Command::OpenOsTrash` can open the OS trash in the system file manager.",
+              "type": "boolean"
+            },
+            "reason": {
+              "description": "Plain explanation shown to the user (for example, macOS requires Finder).",
+              "type": "string"
+            },
+            "state": {
+              "type": "string",
+              "enum": [
+                "unsupported"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "TrashPurgeArgs": {
+      "description": "Arguments for `trash.purge`.",
+      "type": "object",
+      "required": [
+        "capture"
+      ],
+      "properties": {
+        "capture": {
+          "$ref": "#/definitions/TrashCapture"
+        },
+        "confirmed": {
+          "description": "Must be `true` to permanently delete; no user setting can disable confirmation.",
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "TrashRestoreArgs": {
+      "description": "Arguments for `trash.restore`.",
+      "type": "object",
+      "required": [
+        "capture"
+      ],
+      "properties": {
+        "capture": {
+          "$ref": "#/definitions/TrashCapture"
+        },
+        "conflict_policy": {
+          "description": "Conflict policy (`Ask`, `Skip`, `Rename`, `Fail`). `Overwrite` and `OverwriteOlder` are always refused. Defaults to `Ask`.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ConflictPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "TrashRestoreToArgs": {
+      "description": "Arguments for `trash.restore_to`.",
+      "type": "object",
+      "required": [
+        "capture"
+      ],
+      "properties": {
+        "capture": {
+          "$ref": "#/definitions/TrashCapture"
+        },
+        "conflict_policy": {
+          "description": "Conflict policy (`Ask`, `Skip`, `Rename`, `Fail`). `Overwrite` and `OverwriteOlder` are always refused. Defaults to `Ask`.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ConflictPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "destination": {
+          "description": "Captured local destination folder; defaults to the opposite pane's File route.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "TrashRow": {
+      "description": "One row of a [`TrashWindow`].",
+      "type": "object",
+      "required": [
+        "can_restore_original",
+        "key",
+        "kind",
+        "name",
+        "selected",
+        "source_id",
+        "source_label"
+      ],
+      "properties": {
+        "can_restore_original": {
+          "description": "Whether restore-to-original is available (`false` for orphaned payloads without original path).",
+          "type": "boolean"
+        },
+        "deleted_at_secs": {
+          "description": "Deletion time as UTC unix seconds, or `None` when unknown.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "key": {
+          "description": "Opaque platform-minted key (`v1:...`). Never display text.",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/definitions/TrashItemKind"
+        },
+        "name": {
+          "description": "Lossy display name for presentation only.",
+          "type": "string"
+        },
+        "original_location": {
+          "description": "Display original location, or `None` when unknown (e.g. orphaned payload).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "selected": {
+          "description": "Whether this row is currently selected in the Trash tab.",
+          "type": "boolean"
+        },
+        "size_bytes": {
+          "description": "Item size in bytes, or `None` when unknown.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "source_id": {
+          "description": "Stable source identifier.",
+          "type": "string"
+        },
+        "source_label": {
+          "description": "Human-facing source label.",
+          "type": "string"
+        }
+      }
+    },
+    "TrashSort": {
+      "description": "Sort specification for a Trash inventory window.\n\nDefaults to newest-deleted first (`DeletedAt`, descending), with unknown values ordered last regardless of direction.",
+      "type": "object",
+      "required": [
+        "descending",
+        "field"
+      ],
+      "properties": {
+        "descending": {
+          "type": "boolean"
+        },
+        "field": {
+          "$ref": "#/definitions/TrashSortField"
+        }
+      }
+    },
+    "TrashSortField": {
+      "description": "Sort column for a Trash inventory window.",
+      "type": "string",
+      "enum": [
+        "name",
+        "original_location",
+        "deleted_at",
+        "size"
+      ]
+    },
+    "TrashSourceState": {
+      "description": "Completion state of one trash source observed during enumeration.",
+      "type": "string",
+      "enum": [
+        "complete",
+        "partial",
+        "timed_out",
+        "unreadable",
+        "not_checked"
+      ]
+    },
+    "TrashSourceStatus": {
+      "description": "Diagnostic summary for one trash source (e.g. home trash, mount topdir, Recycle Bin).",
+      "type": "object",
+      "required": [
+        "id",
+        "label",
+        "state"
+      ],
+      "properties": {
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "malformed_count": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "orphan_info_count": {
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "state": {
+          "$ref": "#/definitions/TrashSourceState"
+        }
+      }
+    },
+    "TrashWindow": {
+      "description": "Bounded inventory window returned by [`crate::Query::TrashWindow`].",
+      "type": "object",
+      "required": [
+        "filter",
+        "filtered_total",
+        "generation",
+        "loading",
+        "pane",
+        "rows",
+        "selected_count",
+        "selection_revision",
+        "sort",
+        "sources",
+        "support",
+        "tab",
+        "total",
+        "total_seen",
+        "truncated"
+      ],
+      "properties": {
+        "cursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "filter": {
+          "type": "string"
+        },
+        "filtered_total": {
+          "description": "Total retained rows matching the active quick filter.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "generation": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "loading": {
+          "description": "True while background enumeration is still running.",
+          "type": "boolean"
+        },
+        "pane": {
+          "$ref": "#/definitions/PaneSide"
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/TrashRow"
+          }
+        },
+        "selected_count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "selection_revision": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "sort": {
+          "$ref": "#/definitions/TrashSort"
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/TrashSourceStatus"
+          }
+        },
+        "support": {
+          "$ref": "#/definitions/TrashPlatformSupport"
+        },
+        "tab": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "total": {
+          "description": "Total retained rows in this Trash session before quick-filter narrowing.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "total_seen": {
+          "description": "Total items seen during enumeration (may exceed `total` when `truncated` is true).",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "truncated": {
+          "description": "True when the platform reported more than [`MAX_TRASH_RETAINED_ROWS`] items.",
+          "type": "boolean"
         }
       }
     },

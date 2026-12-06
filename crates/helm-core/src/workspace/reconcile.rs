@@ -1001,6 +1001,7 @@ impl Workspace {
         self.reconcile_pending_create_edits();
         self.resolve_pending_cursor_continuity();
         self.rescan_watchless_tabs_for_settled_jobs();
+        self.sync_trash_tabs_for_settled_jobs();
         self.reconcile_folder_tree();
         if self.operation_captures.is_empty() {
             return Vec::new();
@@ -1856,6 +1857,7 @@ mod tests {
             pending_failure_count: 0,
             awaiting_resume: false,
             finish_time: None,
+            recreated_parents: Vec::new(),
         };
         summary.transfer_options.filter = Some(helm_ops::TransferFilter::default());
         assert!(whole_job_proven(&summary));

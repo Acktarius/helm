@@ -153,13 +153,20 @@ pub enum TaggedEvent {
         tab: TabId,
         generation: u64,
     },
+    /// A Trash tab's inventory enumeration completed or updated.
+    /// Invalidation-only: consumers recover state via `Query::TrashWindow`.
+    TrashUpdated {
+        side: PaneSide,
+        tab: TabId,
+        generation: u64,
+    },
 }
 
 impl TaggedEvent {
     /// The pane this event came from, when it came from one.
     pub fn side(&self) -> Option<PaneSide> {
         match self {
-            Self::Listing { side, .. } => Some(*side),
+            Self::Listing { side, .. } | Self::TrashUpdated { side, .. } => Some(*side),
             Self::Job { .. }
             | Self::CmdlineRunUpdated { .. }
             | Self::LocationsChanged { .. }
@@ -178,7 +185,9 @@ impl TaggedEvent {
     /// The tab this event came from, when it came from one.
     pub fn tab(&self) -> Option<TabId> {
         match self {
-            Self::Listing { tab, .. } | Self::GitMarkersChanged { tab, .. } => Some(*tab),
+            Self::Listing { tab, .. }
+            | Self::GitMarkersChanged { tab, .. }
+            | Self::TrashUpdated { tab, .. } => Some(*tab),
             Self::Job { .. }
             | Self::CmdlineRunUpdated { .. }
             | Self::LocationsChanged { .. }
@@ -524,7 +533,8 @@ mod tests {
             | TaggedEvent::CmdlineRunUpdated { generation, .. }
             | TaggedEvent::GitMarkersChanged { generation, .. }
             | TaggedEvent::SpaceUsageChanged { generation }
-            | TaggedEvent::FolderTreeChanged { generation, .. } => *generation,
+            | TaggedEvent::FolderTreeChanged { generation, .. }
+            | TaggedEvent::TrashUpdated { generation, .. } => *generation,
             TaggedEvent::FileColorsChanged { .. } => panic!("the fixture only pumps listings"),
         });
 

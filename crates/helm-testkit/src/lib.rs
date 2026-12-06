@@ -12,6 +12,7 @@ mod path_taken;
 pub mod process_probe;
 mod stress;
 pub mod suggestions_corpus;
+mod trash_fixture;
 
 pub use clock::TestClock;
 pub use dynamic_inputs::{FakeEnvLookup, FakeKnownFolders, FakeLocalCalendar};
@@ -26,3 +27,7 @@ pub use memory::{current_rss_bytes, MemoryProbeError};
 pub use name_index::{FakeNameIndex, FakeNameIndexError, NameIndexCalls, QueryFault};
 pub use path_taken::{CopyPathTaken, PathTakenLog};
 pub use stress::{materialize_stress_forest, materialize_stress_tree, ForestSpec, ForestSummary};
+pub use trash_fixture::{
+    hostile_lossy_alias_pair, BuiltTrashFixture, InjectedPurgeFault, InjectedRestoreFault,
+    TrashFixture, TrashFixtureError, TrashFixtureItem,
+};

@@ -39,7 +39,7 @@
 
 ## 3. Core Trash route and commands
 
-- [ ] 3.1 Add the `PaneRoute::Trash` route and `TrashSession`:
+- [x] 3.1 Add the `PaneRoute::Trash` route and `TrashSession`:
   - off-lock enumeration with generation reconciliation;
   - 100,000-row retention of the newest items, with `truncated`;
   - sort, filter, selection and cursor by key;
@@ -47,7 +47,7 @@
   - session capture that writes the last File route and drops Trash history entries.
 
   Verify: `cargo test -p helm-core` using `TrashFixture`, covering bounds, the late result, the restart scenario and the zero-trash-I/O check on ordinary listing.
-- [ ] 3.2 Register `trash.open`, `trash.restore`, `trash.restore_to`, `trash.purge` and `trash.empty` with argument schemas and plain titles. Add:
+- [x] 3.2 Register `trash.open`, `trash.restore`, `trash.restore_to`, `trash.purge` and `trash.empty` with argument schemas and plain titles. Add:
   - route dispatch for `F8` / `Delete` (`AlreadyInTrash`), `Shift+Delete` (purge) and `F6` (restore_to);
   - `NotFileRoute` for other file-only commands;
   - confirmation rules for purge and empty that no setting can switch off;
@@ -58,8 +58,8 @@
 
 ## 4. API, CLI and test fixtures
 
-- [ ] 4.1 Add the `helm-api` route union, trash window query, commands, typed errors and parked-decision shape. Bump the schema snapshot and write the compatibility narrative. Verify: `cargo test -p helm-api`, then review the snapshot.
-- [ ] 4.2 Add `TrashFixture` to `helm-testkit`: builder, TOML, hostile names, and a deterministic stress generator of at least 150,000 items. Verify: `cargo test -p helm-testkit`.
+- [x] 4.1 Add the `helm-api` route union, trash window query, commands, typed errors and parked-decision shape. Bump the schema snapshot and write the compatibility narrative. Verify: `cargo test -p helm-api`, then review the snapshot.
+- [x] 4.2 Add `TrashFixture` to `helm-testkit`: builder, TOML, hostile names, and a deterministic stress generator of at least 150,000 items. Verify: `cargo test -p helm-testkit`.
 - [ ] 4.3 Add `helm-cli trash-bin list|restore|purge|empty` with `--json`, `--queue` and `--wait`; `--to` and `--on-conflict` on restore; `--confirm` on purge and empty; `--dry-run` on empty. Also wire workspace `exec trash.*`, and leave `helm-cli trash <PATH>` unchanged. Verify: `cargo test -p helm-cli --lib` plus a new non-soak integration target `trash_bin` that runs against FakeTrash.
 - [ ] 4.4 Product loop (P2), driven through `helm-cli` only:
   1. Trash a fixture file with `helm-cli trash`.
