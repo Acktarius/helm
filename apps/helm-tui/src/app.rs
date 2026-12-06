@@ -11316,7 +11316,7 @@ impl App {
                 layout.path,
             );
         }
-        let columns = pane_columns(pane, area.width);
+        let columns = pane_columns(pane, area.width, self.vcs_badge_position());
         if layout.columns.height > 0 {
             frame.render_widget(
                 Paragraph::new(columns.header()).style(theme.muted),
@@ -14064,7 +14064,12 @@ fn pane_rows(pane: &PaneRender, theme: &TuiTheme) -> Vec<ListItem<'static>> {
 
 #[cfg(test)]
 fn pane_rows_at_width(pane: &PaneRender, theme: &TuiTheme, width: u16) -> Vec<ListItem<'static>> {
-    pane_rows_with_details(pane, theme, &pane_columns(pane, width), false)
+    pane_rows_with_details(
+        pane,
+        theme,
+        &pane_columns(pane, width, helm_api::VcsBadgePosition::Right),
+        false,
+    )
 }
 
 fn visible_pane_git(pane: &PaneRender) -> Option<&helm_api::GitWindow> {
@@ -14080,14 +14085,18 @@ fn visible_window_git(window: &WindowResult) -> Option<&helm_api::GitWindow> {
     })
 }
 
-fn pane_columns(pane: &PaneRender, width: u16) -> Columns {
+fn pane_columns(
+    pane: &PaneRender,
+    width: u16,
+    git_position: helm_api::VcsBadgePosition,
+) -> Columns {
     let usage_active = pane
         .window
         .as_ref()
         .is_some_and(|window| window.usage.is_some());
     let columns = Columns::for_usage(width, usage_active);
     if width >= 32 && visible_pane_git(pane).is_some() {
-        columns.with_git()
+        columns.with_git(git_position)
     } else {
         columns
     }
@@ -14313,18 +14322,14 @@ fn format_row_with_details(
     if row.is_parent {
         // The parent entry is navigation, identified by the wire flag: an
         // up-arrow and `..`, no mark, and empty Ext/Size/Modified cells.
-        let mut spans = vec![
-            cursor,
-            Span::raw(" "),
-            Span::raw(" "),
-            Span::styled(
-                presentation::padded("↑ ..", columns.name, false),
-                theme.directory,
-            ),
-        ];
-        if columns.git_width > 0 {
+        let mut spans = vec![cursor, Span::raw(" "), Span::raw(" ")];
+        if columns.git_width > 0 && columns.git_position == helm_api::VcsBadgePosition::Left {
             spans.push(Span::raw(" ".repeat(columns.git_width + 1)));
         }
+        spans.push(Span::styled(
+            presentation::padded("↑ ..", columns.name, false),
+            theme.directory,
+        ));
         if columns.extended {
             spans.push(Span::raw(format!(
                 " {}",
@@ -14336,6 +14341,12 @@ fn format_row_with_details(
                 " {}",
                 presentation::padded("", columns.size_width, true)
             )));
+        }
+        if columns.extended {
+            spans.push(Span::raw("           "));
+        }
+        if columns.git_width > 0 && columns.git_position == helm_api::VcsBadgePosition::Right {
+            spans.push(Span::raw(" ".repeat(columns.git_width + 1)));
         }
         return Line::from(spans);
     }
@@ -14366,19 +14377,19 @@ fn format_row_with_details(
         theme.muted
     };
     let mut spans = vec![cursor, mark, cut];
-    if !link_tag.is_empty() {
-        spans.push(Span::styled(link_tag, kind_style));
-    }
-    spans.push(name);
-    if columns.git_width > 0 {
+    if columns.git_width > 0 && columns.git_position == helm_api::VcsBadgePosition::Left {
         let text = details
             .marker
             .map_or_else(String::new, git_changes::pane_git_marker);
         spans.push(Span::styled(
-            format!(" {}", presentation::padded(&text, columns.git_width, false)),
+            format!("{} ", presentation::padded(&text, columns.git_width, false)),
             metadata_style,
         ));
     }
+    if !link_tag.is_empty() {
+        spans.push(Span::styled(link_tag, kind_style));
+    }
+    spans.push(name);
     if columns.extended {
         spans.push(Span::styled(
             format!(" {}", presentation::padded(extension, 7, false)),
@@ -14414,6 +14425,15 @@ fn format_row_with_details(
     if columns.extended {
         spans.push(Span::styled(
             format!(" {}", presentation::modified(row.mtime)),
+            metadata_style,
+        ));
+    }
+    if columns.git_width > 0 && columns.git_position == helm_api::VcsBadgePosition::Right {
+        let text = details
+            .marker
+            .map_or_else(String::new, git_changes::pane_git_marker);
+        spans.push(Span::styled(
+            format!(" {}", presentation::padded(&text, columns.git_width, false)),
             metadata_style,
         ));
     }

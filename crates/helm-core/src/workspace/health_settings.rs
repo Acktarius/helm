@@ -25,6 +25,9 @@ impl crate::SettingsStore {
                 Workspace::validate_git_dim_ignored(after.vcs.git)?;
                 after.vcs.git_dim_ignored = enabled;
             }
+            Command::SetVcsBadgePosition { position } => {
+                after.vcs.badge_position = position;
+            }
             Command::SetSvnEnabled { enabled } => {
                 Workspace::validate_svn_enabled(enabled)?;
                 after.vcs.svn = enabled;

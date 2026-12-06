@@ -156,6 +156,7 @@ impl Workspace {
             installed: helm_vcs::installed(),
             enabled: vcs.git,
             dim_ignored: vcs.git_dim_ignored,
+            badge_position: vcs.badge_position,
         }
     }
 
@@ -183,6 +184,21 @@ impl Workspace {
         let mut settings = store.load()?;
         Self::validate_git_dim_ignored(settings.vcs.git)?;
         settings.vcs.git_dim_ignored = enabled;
+        store.save(&settings)?;
+        Ok(())
+    }
+
+    pub(crate) fn set_vcs_badge_position(
+        &self,
+        position: helm_api::VcsBadgePosition,
+    ) -> Result<()> {
+        let _guard =
+            self.favorite_health.settings_gate.try_lock().map_err(|_| {
+                CoreError::SettingsIo("another settings update is in progress".into())
+            })?;
+        let store = crate::dispatch::settings_store(self)?;
+        let mut settings = store.load()?;
+        settings.vcs.badge_position = position;
         store.save(&settings)?;
         Ok(())
     }

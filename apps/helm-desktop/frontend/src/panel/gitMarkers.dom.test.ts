@@ -55,20 +55,22 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function mount(tab = 3) {
+function mount(tab = 3, initialPosition: "right" | "left" = "right") {
   const [revision, setRevision] = createSignal(0);
   const [dim, setDim] = createSignal(false);
+  const [badgePosition, setBadgePosition] = createSignal<"right" | "left">(initialPosition);
   const host = document.body.appendChild(document.createElement("div"));
   cleanups.push(render(() => createComponent(FilePanel, {
     tab, total: rows.length, side: tab === 3 ? "left" : "right", chromeIdentity: "fixture",
     get revision() { return revision(); },
     get gitDimIgnored() { return dim(); },
+    get gitBadgePosition() { return badgePosition(); },
     commandGateway: new CoreCommandGateway(async () => null),
     refreshWorkspace: vi.fn(), onDriveMenu: vi.fn(), onFavorites: vi.fn(), onRowClick: vi.fn(),
     onRowToggle: vi.fn(), onRowActivate: vi.fn(), onContextMenu: vi.fn(), onBackgroundClick: vi.fn(),
     onBackgroundContextMenu: vi.fn(), onPointerDragDown: vi.fn(), onCursorRow: vi.fn(),
   }), host));
-  return { host, setDim, refresh: () => setRevision(n => n + 1) };
+  return { host, setDim, setBadgePosition, refresh: () => setRevision(n => n + 1) };
 }
 
 it("renders each marker as text and describes it from the file option", async () => {
@@ -142,7 +144,7 @@ it("re-queries only the tab named by the Git invalidation", async () => {
   expect(onListing).toHaveBeenCalledExactlyOnceWith(event.GitMarkersChanged.tab);
 });
 
-it("renders git markers in a fixed left gutter before the icon and name, reserving space on clean rows", async () => {
+it("defaults to a dedicated right-side Git column and switches to a fixed left gutter when set to left", async () => {
   const mixedRows: Row[] = [
     { name: "changed", is_dir: false, is_hidden: false, is_symlink: false, selected: false, size: 0 },
     { name: "clean", is_dir: false, is_hidden: false, is_symlink: false, selected: false, size: 0 },
@@ -168,25 +170,20 @@ it("renders git markers in a fixed left gutter before the icon and name, reservi
     };
   });
 
-  const panel = mount();
+  const panel = mount(3, "right");
   await settle();
 
+  // Default "right": dedicated column on the far right with header, name cell stays flush.
+  const panelEl = panel.host.querySelector(".panel")!;
+  expect(panelEl.classList.contains("panel--git-col")).toBe(true);
+  expect(panel.host.querySelector('[data-testid="pane-left-vcs-header"]')?.textContent).toBe("Git");
   const options = [...panel.host.querySelectorAll('[role="option"]')];
   const [firstRow, secondRow] = options;
   expect(firstRow).toBeDefined();
   expect(secondRow).toBeDefined();
-  const firstCell = firstRow!.querySelector(".row__name-cell")!;
-  const firstChildren = [...firstCell.children];
-  const markerPos = firstChildren.findIndex(el => el.classList.contains("row__git-marker"));
-  const iconPos = firstChildren.findIndex(el => el.classList.contains("row__icon"));
-  const namePos = firstChildren.findIndex(el => el.classList.contains("row__name"));
-  expect(markerPos).toBeGreaterThan(0); // after checkbox
-  expect(markerPos).toBeLessThan(iconPos);
-  expect(iconPos).toBeLessThan(namePos);
-
-  // Clean row has an empty fixed-width slot instead of a visible badge.
-  expect(secondRow!.querySelector(".row__git-marker")).toBeNull();
-  expect(secondRow!.querySelector(".row__git-marker-slot")).not.toBeNull();
+  expect(firstRow!.querySelector(".row__name-cell .row__git-marker")).toBeNull();
+  expect(firstRow!.querySelector(".row__vcs-cell .row__git-marker")?.textContent).toBe("M ");
+  expect(secondRow!.querySelector(".row__vcs-cell .row__git-marker")).toBeNull();
 
   // Unchanged refresh keeps the same badge DOM node without recreating it.
   const badgeBefore = firstRow!.querySelector(".row__git-marker");
@@ -194,9 +191,26 @@ it("renders git markers in a fixed left gutter before the icon and name, reservi
   await settle();
   expect(firstRow!.querySelector(".row__git-marker")).toBe(badgeBefore);
 
-  // Outside a repo (git: null), no git gutter slot is rendered.
+  // Switch to "left": dedicated right column disappears; fixed left gutter sits before icon and name.
+  panel.setBadgePosition("left");
+  await settle();
+  expect(panelEl.classList.contains("panel--git-col")).toBe(false);
+  expect(panel.host.querySelector('[data-testid="pane-left-vcs-header"]')).toBeNull();
+  const firstCell = firstRow!.querySelector(".row__name-cell")!;
+  const firstChildren = [...firstCell.children];
+  const markerPos = firstChildren.findIndex(el => el.classList.contains("row__git-marker"));
+  const iconPos = firstChildren.findIndex(el => el.classList.contains("row__icon"));
+  const namePos = firstChildren.findIndex(el => el.classList.contains("row__name"));
+  expect(markerPos).toBeGreaterThan(0);
+  expect(markerPos).toBeLessThan(iconPos);
+  expect(iconPos).toBeLessThan(namePos);
+  expect(secondRow!.querySelector(".row__git-marker")).toBeNull();
+  expect(secondRow!.querySelector(".row__git-marker-slot")).not.toBeNull();
+
+  // Outside a repo (git: null), neither column nor gutter slot renders.
   nextGit = null;
   panel.refresh();
   await settle();
   expect(panel.host.querySelector(".row__git-marker-slot")).toBeNull();
+  expect(panelEl.classList.contains("panel--git-col")).toBe(false);
 });

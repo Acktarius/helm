@@ -88,3 +88,37 @@ it.each(["dim ignored", "gitignore", "vcs.git_dim_ignored"])("finds the setting 
     section: "vcs",
   }));
 });
+
+it("switches status badge position between right and left and supports Reset to default", async () => {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const [position, setPosition] = createSignal<"right" | "left">("right");
+  const change = vi.fn(async (next: "right" | "left") => { setPosition(next); });
+  dispose = render(() => createComponent(VcsSection, {
+    get git() { return { installed: true, enabled: true, dim_ignored: false, badge_position: position() }; },
+    onVcsBadgePositionChange: change,
+  }), host);
+
+  const card = host.querySelector<HTMLElement>('[data-setting-id="vcs.badge-position"]')!;
+  const rightRadio = card.querySelector<HTMLInputElement>('input[value="right"]')!;
+  const leftRadio = card.querySelector<HTMLInputElement>('input[value="left"]')!;
+  const reset = card.querySelector<HTMLButtonElement>("button.settings-reset-btn")!;
+
+  expect(rightRadio.checked).toBe(true);
+  expect(reset.disabled).toBe(true);
+
+  leftRadio.click();
+  await vi.waitFor(() => expect(change).toHaveBeenCalledWith("left"));
+  expect(leftRadio.checked).toBe(true);
+  expect(reset.disabled).toBe(false);
+
+  reset.click();
+  await vi.waitFor(() => expect(change).toHaveBeenCalledWith("right"));
+  expect(rightRadio.checked).toBe(true);
+  expect(reset.disabled).toBe(true);
+
+  expect(searchSettings("badge position")).toContainEqual(expect.objectContaining({
+    id: "vcs.badge-position",
+    section: "vcs",
+  }));
+});

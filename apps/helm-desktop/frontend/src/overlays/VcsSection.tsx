@@ -1,4 +1,5 @@
 import { createSignal, For, Show, type JSX } from "solid-js";
+import type { VcsBadgePosition } from "../generated/api";
 import { Glyph } from "./Glyph";
 
 /** `GitSettings` / `SvnSettings` query result. */
@@ -8,9 +9,10 @@ export interface VcsToggle {
 }
 
 export interface VcsSectionProps {
-  git?: VcsToggle & { dim_ignored?: boolean };
+  git?: VcsToggle & { dim_ignored?: boolean; badge_position?: VcsBadgePosition };
   onGitChange?: (enabled: boolean) => Promise<void>;
   onGitDimIgnoredChange?: (enabled: boolean) => Promise<void>;
+  onVcsBadgePositionChange?: (position: VcsBadgePosition) => Promise<void>;
   /** SVN joins through this slot (vcs-svn-changes); absent = not offered. */
   svn?: VcsToggle;
   onSvnChange?: (enabled: boolean) => Promise<void>;
@@ -100,6 +102,11 @@ export function VcsSection(props: VcsSectionProps) {
             </ProviderCard>
           )}
         </For>
+        <VcsBadgePositionCard
+          position={props.git?.badge_position ?? "right"}
+          onChange={props.onVcsBadgePositionChange}
+          trackWrite={props.trackWrite}
+        />
       </div>
     </>
   );
@@ -275,5 +282,112 @@ function GitDimIgnored(props: {
         {(text) => <p class="vcs-card__setting-error" role="alert">{text()}</p>}
       </Show>
     </div>
+  );
+}
+
+const BADGE_POSITION_CHOICES: readonly { value: VcsBadgePosition; label: string }[] = [
+  { value: "right", label: "Right column (after Modified)" },
+  { value: "left", label: "Left of name (before icon)" },
+];
+
+function VcsBadgePositionCard(props: {
+  position: VcsBadgePosition;
+  onChange?: VcsSectionProps["onVcsBadgePositionChange"];
+  trackWrite?: VcsSectionProps["trackWrite"];
+}) {
+  const [busy, setBusy] = createSignal(false);
+  const [error, setError] = createSignal<string>();
+  const id = "vcs-badge-position";
+  let activeRadio: HTMLInputElement | undefined;
+
+  async function save(next: VcsBadgePosition) {
+    const send = props.onChange;
+    if (!send || busy() || next === props.position) return;
+    setBusy(true);
+    setError(undefined);
+    try {
+      await (props.trackWrite ? props.trackWrite(send) : send)(next);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section
+      class="vcs-card"
+      data-testid="vcs-badge-position-card"
+      data-setting-id="vcs.badge-position"
+      aria-labelledby={`${id}-label`}
+      aria-describedby={`${id}-help`}
+      aria-busy={busy() ? "true" : undefined}
+      tabIndex={-1}
+      onFocus={(event) => {
+        if (event.target === event.currentTarget) activeRadio?.focus();
+      }}
+    >
+      <div class="vcs-card__setting">
+        <div class="appearance-choice__copy">
+          <span class="appearance-choice__label" id={`${id}-label`}>Status badge position</span>
+          <p class="appearance-choice__help" id={`${id}-help`}>
+            Choose where Git and SVN status badges appear in file panes. Applies immediately.
+          </p>
+        </div>
+        <div
+          class="vcs-badge-position__choices"
+          role="radiogroup"
+          aria-labelledby={`${id}-label`}
+          aria-describedby={`${id}-help`}
+        >
+          <For each={BADGE_POSITION_CHOICES}>
+            {(choice) => (
+              <label class="vcs-badge-position__choice">
+                <input
+                  ref={(el) => {
+                    if (props.position === choice.value) activeRadio = el;
+                  }}
+                  type="radio"
+                  name={id}
+                  value={choice.value}
+                  checked={props.position === choice.value}
+                  disabled={!props.onChange}
+                  aria-disabled={busy() ? "true" : undefined}
+                  onClick={(event) => {
+                    if (busy()) event.preventDefault();
+                  }}
+                  onChange={() => void save(choice.value)}
+                />
+                <span>{choice.label}</span>
+              </label>
+            )}
+          </For>
+          <button
+            type="button"
+            class="shell-overlay__btn settings-reset-btn"
+            aria-label="Reset Status badge position to default"
+            disabled={busy() || !props.onChange || props.position === "right"}
+            onClick={() => void save("right")}
+          >
+            Reset to default
+          </button>
+        </div>
+        <ul class="vcs-card__preview" aria-label="Status badge position preview">
+          <li class="vcs-badge-position__preview-row">
+            <Show when={props.position === "left"}>
+              <span class="vcs-badge-position__preview-badge">M</span>
+            </Show>
+            <span class="vcs-badge-position__preview-name">Cargo.toml</span>
+            <span class="vcs-badge-position__preview-meta">06 Dec 2026</span>
+            <Show when={props.position === "right"}>
+              <span class="vcs-badge-position__preview-badge">M</span>
+            </Show>
+          </li>
+        </ul>
+        <Show when={error()}>
+          {(text) => <p class="vcs-card__setting-error" role="alert">{text()}</p>}
+        </Show>
+      </div>
+    </section>
   );
 }

@@ -60,6 +60,7 @@ export interface SettingsOverlayProps {
   gitSettings?: VcsSectionProps["git"];
   onGitSettingChange?: (enabled: boolean) => Promise<void>;
   onGitDimIgnoredSettingChange?: (enabled: boolean) => Promise<void>;
+  onVcsBadgePositionChange?: VcsSectionProps["onVcsBadgePositionChange"];
   svnSettings?: { installed: boolean; enabled: boolean };
   onSvnSettingChange?: (enabled: boolean) => Promise<void>;
   /** A History retention limit was saved — the parent reloads History. */
@@ -445,6 +446,7 @@ export function SettingsOverlay(props: SettingsOverlayProps) {
                 git={props.gitSettings}
                 onGitChange={props.onGitSettingChange}
                 onGitDimIgnoredChange={props.onGitDimIgnoredSettingChange}
+                onVcsBadgePositionChange={props.onVcsBadgePositionChange}
                 svn={props.svnSettings}
                 onSvnChange={props.onSvnSettingChange}
                 trackWrite={(write) => saveTracker.track(write)}

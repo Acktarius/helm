@@ -1378,6 +1378,17 @@ body {
     var(--col-modified, 8rem);
 }
 
+/* Dedicated right-side Git/SVN status column (default vcs.badge_position = "right"). */
+.panel--git-col {
+  --panel-columns: minmax(0, 1fr) var(--col-ext, 4rem) var(--col-size, 5rem)
+    var(--col-modified, 8rem) 3rem;
+}
+
+.panel--fed.panel--git-col {
+  --panel-columns: minmax(0, 1fr) minmax(0, 0.8fr) var(--col-ext, 4rem) var(--col-size, 5rem)
+    var(--col-modified, 8rem) 3rem;
+}
+
 /* A fed pane hides its folder's breadcrumbs (UX-10). */
 .panel__breadcrumbs[hidden] {
   display: none;
@@ -2469,6 +2480,19 @@ img.row__icon {
   text-align: center;
 }
 
+.panel__sort-label--vcs {
+  color: var(--text-secondary);
+  text-align: center;
+}
+
+.row__vcs-cell {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  overflow: hidden;
+}
+
 .row__match-position {
   flex: none;
   white-space: nowrap;
@@ -3022,6 +3046,16 @@ img.row__icon {
   .panel--fed {
     --panel-columns: minmax(0, 1fr) minmax(0, 0.7fr) var(--col-ext, 3rem) var(--col-size, 4rem)
       var(--col-modified, 6rem);
+  }
+
+  .panel--git-col {
+    --panel-columns: minmax(0, 1fr) var(--col-ext, 3rem) var(--col-size, 4rem)
+      var(--col-modified, 6rem) 2.5rem;
+  }
+
+  .panel--fed.panel--git-col {
+    --panel-columns: minmax(0, 1fr) minmax(0, 0.7fr) var(--col-ext, 3rem) var(--col-size, 4rem)
+      var(--col-modified, 6rem) 2.5rem;
   }
 
   .panel__sort,
@@ -10137,6 +10171,46 @@ img.row__icon {
 }
 
 .vcs-card__preview-name--ignored {
+  color: var(--text-secondary);
+}
+
+.vcs-badge-position__choices {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  margin-top: var(--space-2);
+}
+
+.vcs-badge-position__choice {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: var(--text-sm);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.vcs-badge-position__preview-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.vcs-badge-position__preview-badge {
+  flex: 0 0 2.25rem;
+  inline-size: 2.25rem;
+  text-align: center;
+  font-family: var(--font-mono);
+  color: var(--text-secondary);
+}
+
+.vcs-badge-position__preview-name {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.vcs-badge-position__preview-meta {
   color: var(--text-secondary);
 }
 

@@ -107,6 +107,7 @@ pub(crate) struct Columns {
     pub size_width: usize,
     pub usage_bar: bool,
     pub git_width: usize,
+    pub git_position: helm_api::VcsBadgePosition,
 }
 
 impl Columns {
@@ -131,23 +132,26 @@ impl Columns {
             size_width,
             usage_bar,
             git_width: 0,
+            git_position: helm_api::VcsBadgePosition::Right,
         }
     }
 
-    pub fn with_git(mut self) -> Self {
+    pub fn with_git(mut self, position: helm_api::VcsBadgePosition) -> Self {
         // Keep enough room for names when metadata columns are present.
         if self.name >= 24 {
             self.git_width = 5;
+            self.git_position = position;
             self.name -= self.git_width + 1;
         }
         self
     }
 
     pub fn header(&self) -> String {
-        let mut text = format!("   {}", padded("Name", self.name, false));
-        if self.git_width > 0 {
-            text.push_str(&format!(" {}", padded("Git", self.git_width, false)));
+        let mut text = String::from("   ");
+        if self.git_width > 0 && self.git_position == helm_api::VcsBadgePosition::Left {
+            text.push_str(&format!("{} ", padded("Git", self.git_width, false)));
         }
+        text.push_str(&padded("Name", self.name, false));
         if self.extended {
             text.push_str(&format!(" {}", padded("Ext", 7, false)));
         }
@@ -156,6 +160,9 @@ impl Columns {
         }
         if self.extended {
             text.push_str(" Modified  ");
+        }
+        if self.git_width > 0 && self.git_position == helm_api::VcsBadgePosition::Right {
+            text.push_str(&format!(" {}", padded("Git", self.git_width, false)));
         }
         text
     }

@@ -114,5 +114,7 @@ keep_jobs = 1000
 git = false
 # Show Git-ignored files in panes with dimmed text. Needs git = true.
 git_dim_ignored = false
+# Where Git/SVN status badges appear in file panes: "right" (own column) or "left" (before the name).
+badge_position = "right"
 # Enable the SVN Changes view when the SVN command-line tools are installed.
 svn = false

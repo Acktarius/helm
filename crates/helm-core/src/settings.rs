@@ -902,6 +902,8 @@ pub struct VcsSettings {
     pub git: bool,
     #[serde(default)]
     pub git_dim_ignored: bool,
+    #[serde(default)]
+    pub badge_position: helm_api::VcsBadgePosition,
     pub svn: bool,
 }
 

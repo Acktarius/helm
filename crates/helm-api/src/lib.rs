@@ -869,6 +869,10 @@ pub enum Command {
     SetGitDimIgnored {
         enabled: bool,
     },
+    /// Choose where Git/SVN status badges appear in file panes.
+    SetVcsBadgePosition {
+        position: VcsBadgePosition,
+    },
     /// Check the revision and atomically replace the ordered file colour rules.
     SetFileColorRules {
         expected_revision: String,
@@ -2740,6 +2744,8 @@ pub enum QueryResult {
         enabled: bool,
         #[serde(default)]
         dim_ignored: bool,
+        #[serde(default)]
+        badge_position: VcsBadgePosition,
     },
     GitChanges(GitChangesPage),
     SvnSettings {
@@ -7932,6 +7938,27 @@ pub struct ViewerSettingsSnapshot {
     pub wrap_f3: bool,
     pub wrap_quick_view: bool,
     pub maximized_f3: bool,
+}
+
+/// Where version-control status badges appear in a file pane.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VcsBadgePosition {
+    /// Own column on the far right (after Modified).
+    #[default]
+    Right,
+    /// Fixed slot on the left, before the entry icon and name.
+    Left,
+}
+
+impl VcsBadgePosition {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Right => "right",
+            Self::Left => "left",
+        }
+    }
 }
 
 /// The `[panel]` settings section, on the wire — part of [`SettingsSnapshot`].

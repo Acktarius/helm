@@ -873,6 +873,10 @@ fn handle_command_core(
             workspace.set_git_dim_ignored(enabled)?;
             Ok(None)
         }
+        Command::SetVcsBadgePosition { position } => {
+            workspace.set_vcs_badge_position(position)?;
+            Ok(None)
+        }
         Command::OpenGitChanges { pane } => {
             workspace.open_git_changes(pane)?;
             Ok(None)

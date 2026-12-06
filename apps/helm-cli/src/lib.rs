@@ -9238,7 +9238,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
             unreachable!("Query::Settings always answers with QueryResult::Settings, got {other:?}")
         }
     };
-    let (git_enabled, git_dim_ignored) = git_settings(&mut ws, &ctx)?;
+    let (git_enabled, git_dim_ignored, vcs_badge_position) = git_settings(&mut ws, &ctx)?;
     Ok(format!(
         "settings: ui.theme={} ui.first_run_seen={} ui.pane_split_percent={} \
          ui.fn_bar_hidden={} ui.command_dock={} ui.folder_tree={} ui.density={} ui.icon_size={} ui.cursor_style={} \
@@ -9252,7 +9252,7 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
          find.record_recent_searches={} find.use_system_index={} favorites.record_health={} navigation.record_recent_folders={} \
          navigation.folder_suggestions={} navigation.suggest_network_folders={} \
          navigation.suggest_removable_folders={} navigation.suggestion_exclusions={:?} \
-         navigation.project_places={} history.keep_days={} history.keep_jobs={} vcs.git={} vcs.git_dim_ignored={} vcs.svn={}\n",
+         navigation.project_places={} history.keep_days={} history.keep_jobs={} vcs.git={} vcs.git_dim_ignored={} vcs.badge_position={} vcs.svn={}\n",
         theme_choice_str(snapshot.ui.theme),
         snapshot.ui.first_run_seen,
         snapshot.ui.pane_split_percent,
@@ -9304,20 +9304,25 @@ pub fn run_settings_show(store: Option<PathBuf>) -> Result<String, CliError> {
         snapshot.history.keep_jobs,
         git_enabled,
         git_dim_ignored,
+        vcs_badge_position.as_str(),
         svn_enabled(&mut ws, &ctx)?,
     ))
 }
 
 /// Git preferences reported by the core through `Query::GitSettings`.
-fn git_settings(ws: &mut Workspace, ctx: &DispatchContext) -> Result<(bool, bool), CliError> {
+fn git_settings(
+    ws: &mut Workspace,
+    ctx: &DispatchContext,
+) -> Result<(bool, bool, helm_api::VcsBadgePosition), CliError> {
     match handle_query(Some(ws), &ctx.registry, &ctx.keymap, Query::GitSettings)
         .map_err(|e| CliError::Msg(describe_api_error(&e)))?
     {
         QueryResult::GitSettings {
             enabled,
             dim_ignored,
+            badge_position,
             ..
-        } => Ok((enabled, dim_ignored)),
+        } => Ok((enabled, dim_ignored, badge_position)),
         other => unreachable!("Query::GitSettings answers with GitSettings, got {other:?}"),
     }
 }
@@ -9343,7 +9348,7 @@ const SETTINGS_FIELD_NAMES: &str =
      find.record_recent_searches, find.use_system_index, favorites.record_health, navigation.record_recent_folders, \
      navigation.folder_suggestions, navigation.suggest_network_folders, \
      navigation.suggest_removable_folders, navigation.suggestion_exclusions, \
-     navigation.project_places, transfer.verify, transfer.speed_limit, history.keep_days, history.keep_jobs, vcs.git, vcs.git_dim_ignored, vcs.svn";
+     navigation.project_places, transfer.verify, transfer.speed_limit, history.keep_days, history.keep_jobs, vcs.git, vcs.git_dim_ignored, vcs.badge_position, vcs.svn";
 
 /// Parse a settings boolean value strictly (`true`/`false`), naming `field`
 /// on refusal. Shared by every boolean settings field rather than repeating
@@ -9469,6 +9474,18 @@ fn settings_update_command(field: &str, value: &str) -> Result<Command, CliError
         let layout =
             helm_core::parse_folder_tree_layout(value).map_err(helm_core::CoreError::from)?;
         return Ok(Command::SetFolderTreeLayout { layout });
+    }
+    if field == "vcs.badge_position" {
+        let position = match value {
+            "right" => helm_api::VcsBadgePosition::Right,
+            "left" => helm_api::VcsBadgePosition::Left,
+            _ => {
+                return Err(CliError::Msg(format!(
+                    "invalid value `{value}` for vcs.badge_position: expected right or left"
+                )));
+            }
+        };
+        return Ok(Command::SetVcsBadgePosition { position });
     }
     if matches!(field, "vcs.git" | "vcs.git_dim_ignored" | "vcs.svn") {
         // Use the same guarded commands as the desktop and TUI switches.

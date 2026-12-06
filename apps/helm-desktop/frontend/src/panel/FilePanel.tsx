@@ -28,7 +28,7 @@ import {
 } from "../context-menu/contextMenuOrchestration";
 import type { AddressedOutcome, CoreCommandGateway } from "../coreCommandGateway";
 import { recordRoundtrip, registerPanel } from "../instrument";
-import type { ColumnWidths, FileSource, ProviderKind, PaneSide, Row, SelectionSummary, WorkspaceSnapshot } from "../generated/api";
+import type { ColumnWidths, FileSource, ProviderKind, PaneSide, Row, SelectionSummary, VcsBadgePosition, WorkspaceSnapshot } from "../generated/api";
 import { createFilePanelSortOrchestrator } from "./filePanelSortOrchestrator";
 import { closeFindResults } from "./paneChromeController";
 import { FindResultsStrip, findResultsHeading, matchCount } from "./FindResultsStrip";
@@ -232,6 +232,7 @@ export interface FilePanelProps {
   /** Bumped by the owner to force a bounded window re-read after listing invalidation. */
   revision?: number;
   gitDimIgnored?: boolean;
+  gitBadgePosition?: VcsBadgePosition;
   /**
    * UX-23: a column-edge drag in the header. `preview` fires on every move,
    * `complete` once on release; the shell applies the widths to both panes
@@ -360,6 +361,9 @@ export function FilePanel(props: FilePanelProps) {
     const status = git();
     return status != null && status.state !== "unavailable";
   });
+  const badgePosition = () => props.gitBadgePosition ?? "right";
+  const showLeftGitBadge = () => hasGitGutter() && badgePosition() === "left";
+  const showRightGitColumn = () => hasGitGutter() && badgePosition() === "right";
   const chrome = projectionState.chrome;
   const savedFolder = () => chrome()?.saved_folder;
   const savedName = () => { const saved = savedFolder(); return saved?.kind === "saved" ? saved.name : null; };
@@ -1597,7 +1601,14 @@ export function FilePanel(props: FilePanelProps) {
   }
 
   return (
-    <div class="panel" classList={{ "panel--fed": fedPane(), "panel--folder-tree": props.treeMode }}>
+    <div
+      class="panel"
+      classList={{
+        "panel--fed": fedPane(),
+        "panel--folder-tree": props.treeMode,
+        "panel--git-col": showRightGitColumn(),
+      }}
+    >
       {/* Fed find results are not a folder: the pane gets its own search
           strip under the tab bar — the accent chip names what produced the
           results, with Edit search and Close results beside it and the
@@ -1883,6 +1894,9 @@ export function FilePanel(props: FilePanelProps) {
             </button>
           </>)}
         </For>
+        <Show when={showRightGitColumn()}>
+          <span class="panel__sort-label panel__sort-label--vcs" data-testid={`pane-${props.side}-vcs-header`}>Git</span>
+        </Show>
       </div>
       <Show when={failureMessage()}>
         {(message) => <p class="panel__error" role="alert" data-testid={`pane-${props.side}-listing-error`}>{message()}</p>}
@@ -2065,7 +2079,7 @@ export function FilePanel(props: FilePanelProps) {
                             }}
                           />
                           </Show>
-                          <Show when={hasGitGutter()}>
+                          <Show when={showLeftGitBadge()}>
                             <Show
                               when={markerDescription()}
                               fallback={<span class="row__git-marker-slot" aria-hidden="true" />}
@@ -2262,6 +2276,21 @@ export function FilePanel(props: FilePanelProps) {
                             {isParentRow(entry().row) ? parentEntryCells(entry().row).modified : formatModifiedCompact(entry().row.mtime)}
                           </span>
                         </span>
+                        <Show when={showRightGitColumn()}>
+                          <span class="row__vcs-cell">
+                            <Show when={markerDescription()}>
+                              {description => (
+                                <span
+                                  class="row__git-marker"
+                                  id={`${option().id}-git`}
+                                  role="img"
+                                  aria-label={description().label}
+                                  title={description().label}
+                                >{description().text}</span>
+                              )}
+                            </Show>
+                          </span>
+                        </Show>
                       </div>
                       );
                     }}

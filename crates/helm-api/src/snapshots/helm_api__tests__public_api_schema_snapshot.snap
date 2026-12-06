@@ -4322,6 +4322,27 @@ expression: rendered
           "additionalProperties": false
         },
         {
+          "description": "Choose where Git/SVN status badges appear in file panes.",
+          "type": "object",
+          "required": [
+            "SetVcsBadgePosition"
+          ],
+          "properties": {
+            "SetVcsBadgePosition": {
+              "type": "object",
+              "required": [
+                "position"
+              ],
+              "properties": {
+                "position": {
+                  "$ref": "#/definitions/VcsBadgePosition"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "Check the revision and atomically replace the ordered file colour rules.",
           "type": "object",
           "required": [
@@ -26216,6 +26237,14 @@ expression: rendered
                 "installed"
               ],
               "properties": {
+                "badge_position": {
+                  "default": "right",
+                  "allOf": [
+                    {
+                      "$ref": "#/definitions/VcsBadgePosition"
+                    }
+                  ]
+                },
                 "dim_ignored": {
                   "default": false,
                   "type": "boolean"
@@ -32176,6 +32205,25 @@ expression: rendered
           "minimum": 0.0
         }
       }
+    },
+    "VcsBadgePosition": {
+      "description": "Where version-control status badges appear in a file pane.",
+      "oneOf": [
+        {
+          "description": "Own column on the far right (after Modified).",
+          "type": "string",
+          "enum": [
+            "right"
+          ]
+        },
+        {
+          "description": "Fixed slot on the left, before the entry icon and name.",
+          "type": "string",
+          "enum": [
+            "left"
+          ]
+        }
+      ]
     },
     "VerificationProgress": {
       "description": "Bytes read back from the staged destination during verification.",

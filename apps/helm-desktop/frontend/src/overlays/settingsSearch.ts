@@ -296,6 +296,13 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     description: "Adds SVN Changes to the Tools menu for local working copies.",
     keywords: ["svn", "subversion", "tortoise", "tortoisesvn", "vcs.svn", "working copy"],
   },
+  {
+    id: "vcs.badge-position",
+    section: "vcs",
+    label: "Status badge position",
+    description: "Choose where Git and SVN status badges appear in file panes.",
+    keywords: ["git", "svn", "badge", "column", "position", "left", "right", "vcs.badge_position", "status"],
+  },
 ];
 
 function sectionLabelFor(id: SettingsSectionId): string {

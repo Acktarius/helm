@@ -514,6 +514,7 @@ function Pane(props: {
   onTreeClosedWithFocus: () => void;
   revisionOf: (tab: number) => number;
   gitDimIgnored: boolean;
+  gitBadgePosition: "right" | "left";
   capacityRevision: number;
   capacityPending: boolean;
   /** Drive-menu button in the pane chrome — opens this pane's locations dropdown. */
@@ -844,6 +845,7 @@ function Pane(props: {
                 chromeIdentity={paneChromeIdentity(fileTab(), props.revisionOf(fileTab().tab))}
                 revision={props.revisionOf(fileTab().tab)}
                 gitDimIgnored={props.gitDimIgnored}
+                gitBadgePosition={props.gitBadgePosition}
                 capacityRevision={props.capacityRevision}
                 capacityPending={props.capacityPending}
                 side={props.pane.side}
@@ -6210,6 +6212,7 @@ function App(props: AppProps) {
                   active={ws().left.side === ws().active_side}
                   revisionOf={(tab) => revisions[tab] ?? 0}
                   gitDimIgnored={gitSettings()?.enabled === true && gitSettings()?.dim_ignored === true}
+                  gitBadgePosition={gitSettings()?.badge_position ?? "right"}
                   capacityRevision={paneCapacityRevision()}
                   capacityPending={paneCapacityPending()}
                   onDriveMenu={() => void driveMenuFor("left")}
@@ -6284,6 +6287,7 @@ function App(props: AppProps) {
                   active={ws().right.side === ws().active_side}
                   revisionOf={(tab) => revisions[tab] ?? 0}
                   gitDimIgnored={gitSettings()?.enabled === true && gitSettings()?.dim_ignored === true}
+                  gitBadgePosition={gitSettings()?.badge_position ?? "right"}
                   capacityRevision={paneCapacityRevision()}
                   capacityPending={paneCapacityPending()}
                   onDriveMenu={() => void driveMenuFor("right")}
@@ -6637,6 +6641,10 @@ function App(props: AppProps) {
           }}
           onGitDimIgnoredSettingChange={async (enabled) => {
             await coreCommands.dispatch({ SetGitDimIgnored: { enabled } });
+            await refetchGitSettings();
+          }}
+          onVcsBadgePositionChange={async (position) => {
+            await coreCommands.dispatch({ SetVcsBadgePosition: { position } });
             await refetchGitSettings();
           }}
           svnSettings={svnSettings()}
