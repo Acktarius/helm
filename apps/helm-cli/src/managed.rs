@@ -5,7 +5,8 @@ use helm_api::{
     ManagedApplyCommand, ManagedApplyOutcome, ManagedConfigEdit, ManagedFolderCommand,
     ManagedLocationDraft, ManagedPlan, ManagedPlanQuery, ManagedPurgeCommand, ManagedPurgeMode,
     ManagedPurgeStatus, ManagedRecoveryEntry, ManagedRecoveryStatus, ManagedReportQuery,
-    ManagedRestoreCommand, ManagedRootLayout, ManagedRootMode, ManagedSessionShell, ManagedVerdict,
+    ManagedRestoreCommand, ManagedRootLayout, ManagedRootMode, ManagedSessionShell,
+    ManagedShellHookAction, ManagedShellHookShell, ManagedVerdict,
 };
 use helm_core::managed::{self, ManagedStore, NeverTouchEdit};
 
@@ -197,6 +198,64 @@ enum ManagedAction {
         #[command(subcommand)]
         action: ProfileAction,
     },
+    /// Preview, install, or remove the reversible shell profile hook for external terminals.
+    ShellHook {
+        #[command(subcommand)]
+        action: ShellHookAction,
+    },
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum HookShell {
+    Pwsh,
+    Bash,
+    Zsh,
+    Fish,
+}
+
+impl From<HookShell> for ManagedShellHookShell {
+    fn from(shell: HookShell) -> Self {
+        match shell {
+            HookShell::Pwsh => Self::Pwsh,
+            HookShell::Bash => Self::Bash,
+            HookShell::Zsh => Self::Zsh,
+            HookShell::Fish => Self::Fish,
+        }
+    }
+}
+
+#[derive(Subcommand, Debug)]
+enum ShellHookAction {
+    /// Print the delimited shell-hook snippet without changing any profile file.
+    Print {
+        #[arg(long, value_enum)]
+        shell: HookShell,
+        /// Optional override for the target shell profile file.
+        #[arg(long)]
+        profile: Option<PathBuf>,
+    },
+    /// Append or update the Helm marker block in the chosen shell profile.
+    Install {
+        #[arg(long, value_enum)]
+        shell: HookShell,
+        /// Optional override for the target shell profile file.
+        #[arg(long)]
+        profile: Option<PathBuf>,
+        /// Preview the change without writing to the profile file.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Remove only the Helm marker block from the chosen shell profile.
+    Remove {
+        #[arg(long, value_enum)]
+        shell: HookShell,
+        /// Optional override for the target shell profile file.
+        #[arg(long)]
+        profile: Option<PathBuf>,
+        /// Preview the removal without writing to the profile file.
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -315,6 +374,9 @@ enum ConfigAction {
         /// Enable opt-in auto-purge for quarantined folders at this location.
         #[arg(long)]
         auto_purge: Option<bool>,
+        /// Automatically wire bundled tool profiles and session defaults to this root.
+        #[arg(long)]
+        auto_configure_tools: bool,
         #[arg(long)]
         dry_run: bool,
     },
@@ -652,6 +714,7 @@ pub fn run(args: ManagedArgs) -> Result<(), CliError> {
         ManagedAction::Describe => return print_json(serde_json::to_value(managed::settings())),
         ManagedAction::Config { action } => return config(&store, action, args.json),
         ManagedAction::Profiles { action } => return profiles(&store, action, args.json),
+        ManagedAction::ShellHook { action } => return shell_hook(&store, action, args.json),
         ManagedAction::Env {
             shell,
             repo,
@@ -775,6 +838,89 @@ fn print_plan(mut plan: ManagedPlan, output: Option<&Path>) {
     }
 }
 
+fn shell_hook(store: &ManagedStore, action: ShellHookAction, json: bool) -> Result<(), CliError> {
+    let (shell, kind, profile, dry_run) = match action {
+        ShellHookAction::Print { shell, profile } => {
+            (shell, ManagedShellHookAction::Print, profile, true)
+        }
+        ShellHookAction::Install {
+            shell,
+            profile,
+            dry_run,
+        } => (shell, ManagedShellHookAction::Install, profile, dry_run),
+        ShellHookAction::Remove {
+            shell,
+            profile,
+            dry_run,
+        } => (shell, ManagedShellHookAction::Remove, profile, dry_run),
+    };
+    let report = store
+        .shell_hook(shell.into(), kind, profile.as_deref(), dry_run)
+        .map_err(fail)?;
+    if json {
+        return print_json(serde_json::to_value(report));
+    }
+    match kind {
+        ManagedShellHookAction::Print => {
+            println!("{}", report.snippet);
+        }
+        ManagedShellHookAction::Install => {
+            if report.dry_run {
+                println!(
+                    "Dry run: would update {} with:\n{}",
+                    crate::escape_cli_controls(&report.profile_path),
+                    report.snippet
+                );
+            } else if report.changed {
+                println!(
+                    "Installed Helm managed folders shell hook in {}.",
+                    crate::escape_cli_controls(&report.profile_path)
+                );
+            } else {
+                println!(
+                    "Helm managed folders shell hook is already up to date in {}.",
+                    crate::escape_cli_controls(&report.profile_path)
+                );
+            }
+        }
+        ManagedShellHookAction::Remove => {
+            if report.dry_run {
+                println!(
+                    "Dry run: {} in {}.",
+                    if report.changed {
+                        "would remove the Helm marker block"
+                    } else {
+                        "no Helm marker block found"
+                    },
+                    crate::escape_cli_controls(&report.profile_path)
+                );
+            } else if report.changed {
+                println!(
+                    "Removed Helm managed folders shell hook from {}.",
+                    crate::escape_cli_controls(&report.profile_path)
+                );
+            } else {
+                println!(
+                    "No Helm managed folders shell hook was installed in {}.",
+                    crate::escape_cli_controls(&report.profile_path)
+                );
+            }
+        }
+    }
+    if !report.advisory_only_tools.is_empty() {
+        println!("Tools without global env variables (handled via scan/adopt or project rules):");
+        for tool in report.advisory_only_tools {
+            println!(
+                "  {} ({}): {}",
+                tool.id,
+                crate::escape_cli_controls(&tool.description),
+                tool.folders.join(", ")
+            );
+        }
+    }
+    Ok(())
+}
+
 fn profiles(store: &ManagedStore, action: ProfileAction, json: bool) -> Result<(), CliError> {
     let (id, active, dry_run) = match action {
         ProfileAction::List { repo } => {
@@ -856,6 +1002,7 @@ fn config(store: &ManagedStore, action: ConfigAction, json: bool) -> Result<(), 
             retain_days,
             auto_quarantine,
             auto_purge,
+            auto_configure_tools,
             dry_run,
         } => (
             ManagedConfigEdit::AddLocation {
@@ -873,6 +1020,7 @@ fn config(store: &ManagedStore, action: ConfigAction, json: bool) -> Result<(), 
                     retain_days,
                     auto_quarantine,
                     auto_purge,
+                    auto_configure_tools,
                 },
             },
             dry_run,

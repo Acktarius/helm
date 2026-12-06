@@ -159,7 +159,7 @@ impl Workspace {
         };
     }
 
-    fn managed_store(&self) -> Result<ManagedStore> {
+    pub(super) fn managed_store(&self) -> Result<ManagedStore> {
         self.managed
             .store
             .clone()

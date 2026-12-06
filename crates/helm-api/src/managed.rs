@@ -21,6 +21,10 @@ pub enum ManagedRootLayout {
     ByKind,
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ManagedReportQuery {
@@ -155,6 +159,8 @@ pub struct ManagedLocationDraft {
     pub auto_quarantine: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_purge: Option<bool>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub auto_configure_tools: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
@@ -520,6 +526,44 @@ pub struct ManagedSessionEnv {
 pub struct SkippedManagedProfile {
     pub profile: String,
     pub reason: String,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ManagedShellHookShell {
+    Pwsh,
+    Bash,
+    Zsh,
+    Fish,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ManagedShellHookAction {
+    Print,
+    Install,
+    Remove,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedAdvisoryTool {
+    pub id: String,
+    pub description: String,
+    pub folders: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedShellHookReport {
+    pub shell: ManagedShellHookShell,
+    pub action: ManagedShellHookAction,
+    pub profile_path: String,
+    pub installed: bool,
+    pub changed: bool,
+    pub dry_run: bool,
+    pub snippet: String,
+    pub advisory_only_tools: Vec<ManagedAdvisoryTool>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]

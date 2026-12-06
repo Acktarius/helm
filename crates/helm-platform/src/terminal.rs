@@ -34,6 +34,7 @@
 //! `helm_platform::terminal::…` imports — same module-path style as
 //! [`crate::editor`].
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
@@ -122,6 +123,27 @@ pub trait TerminalLauncher: Send + Sync {
         self.launch(program, cwd)?;
         Ok(TerminalLaunchOutcome::OpenedWithoutCommand)
     }
+
+    /// Start `program` in `cwd` with extra environment variables applied.
+    fn launch_with_env(
+        &self,
+        program: &Path,
+        cwd: &Path,
+        _env: &BTreeMap<String, String>,
+    ) -> Result<(), TerminalError> {
+        self.launch(program, cwd)
+    }
+
+    /// Hand off a line interactively in `cwd` with extra environment variables applied.
+    fn launch_with_command_and_env(
+        &self,
+        program: &Path,
+        cwd: &Path,
+        command: &TerminalCommand,
+        _env: &BTreeMap<String, String>,
+    ) -> Result<TerminalLaunchOutcome, TerminalError> {
+        self.launch_with_command(program, cwd, command)
+    }
 }
 
 /// Production terminal launcher: detached `std::process::Command` spawn.
@@ -140,11 +162,7 @@ impl OsTerminalLauncher {
 
 impl TerminalLauncher for OsTerminalLauncher {
     fn launch(&self, program: &Path, cwd: &Path) -> Result<(), TerminalError> {
-        #[cfg(windows)]
-        let invocation = command::folder_invocation(program, cwd);
-        #[cfg(not(windows))]
-        let invocation = Command::new(program);
-        spawn_terminal(invocation, program, cwd)
+        self.launch_with_env(program, cwd, &BTreeMap::new())
     }
 
     fn launch_with_command(
@@ -153,19 +171,50 @@ impl TerminalLauncher for OsTerminalLauncher {
         cwd: &Path,
         command: &TerminalCommand,
     ) -> Result<TerminalLaunchOutcome, TerminalError> {
+        self.launch_with_command_and_env(program, cwd, command, &BTreeMap::new())
+    }
+
+    fn launch_with_env(
+        &self,
+        program: &Path,
+        cwd: &Path,
+        env: &BTreeMap<String, String>,
+    ) -> Result<(), TerminalError> {
+        #[cfg(windows)]
+        let invocation = command::folder_invocation(program, cwd);
+        #[cfg(not(windows))]
+        let invocation = Command::new(program);
+        spawn_terminal(invocation, program, cwd, env)
+    }
+
+    fn launch_with_command_and_env(
+        &self,
+        program: &Path,
+        cwd: &Path,
+        command: &TerminalCommand,
+        env: &BTreeMap<String, String>,
+    ) -> Result<TerminalLaunchOutcome, TerminalError> {
         if let Some(invocation) = command::invocation(program, cwd, command) {
-            spawn_terminal(invocation, program, cwd)?;
+            spawn_terminal(invocation, program, cwd, env)?;
             Ok(TerminalLaunchOutcome::CommandPassed)
         } else {
-            self.launch(program, cwd)?;
+            self.launch_with_env(program, cwd, env)?;
             Ok(TerminalLaunchOutcome::OpenedWithoutCommand)
         }
     }
 }
 
-fn spawn_terminal(mut command: Command, program: &Path, cwd: &Path) -> Result<(), TerminalError> {
+fn spawn_terminal(
+    mut command: Command,
+    program: &Path,
+    cwd: &Path,
+    env: &BTreeMap<String, String>,
+) -> Result<(), TerminalError> {
     #[cfg(windows)]
     let cwd = dunce::simplified(cwd);
+    if !env.is_empty() {
+        command.envs(env);
+    }
     // Drop the Child on success — do not wait for terminal exit.
     command
         .current_dir(cwd)
@@ -190,6 +239,7 @@ struct FakeTerminalState {
     /// Successful `(program, cwd)` launches, in call order.
     launched: Vec<(PathBuf, PathBuf)>,
     launched_commands: Vec<(PathBuf, PathBuf, TerminalCommand)>,
+    launched_envs: Vec<BTreeMap<String, String>>,
     /// Cwd paths that return [`TerminalError::Refused`] without recording.
     refuse: Vec<PathBuf>,
 }
@@ -229,11 +279,21 @@ impl FakeTerminal {
             .clone()
     }
 
+    /// Environment maps passed to successful launches, in call order.
+    pub fn launched_envs(&self) -> Vec<BTreeMap<String, String>> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .launched_envs
+            .clone()
+    }
+
     fn record_launch(
         &self,
         program: &Path,
         cwd: &Path,
         command: Option<&TerminalCommand>,
+        env: &BTreeMap<String, String>,
     ) -> Result<(), TerminalError> {
         let mut guard = self
             .inner
@@ -250,6 +310,7 @@ impl FakeTerminal {
         guard
             .launched
             .push((program.to_path_buf(), cwd.to_path_buf()));
+        guard.launched_envs.push(env.clone());
         if let Some(command) = command {
             guard
                 .launched_commands
@@ -261,7 +322,7 @@ impl FakeTerminal {
 
 impl TerminalLauncher for FakeTerminal {
     fn launch(&self, program: &Path, cwd: &Path) -> Result<(), TerminalError> {
-        self.record_launch(program, cwd, None)
+        self.record_launch(program, cwd, None, &BTreeMap::new())
     }
 
     fn launch_with_command(
@@ -270,7 +331,27 @@ impl TerminalLauncher for FakeTerminal {
         cwd: &Path,
         command: &TerminalCommand,
     ) -> Result<TerminalLaunchOutcome, TerminalError> {
-        self.record_launch(program, cwd, Some(command))?;
+        self.record_launch(program, cwd, Some(command), &BTreeMap::new())?;
+        Ok(TerminalLaunchOutcome::CommandPassed)
+    }
+
+    fn launch_with_env(
+        &self,
+        program: &Path,
+        cwd: &Path,
+        env: &BTreeMap<String, String>,
+    ) -> Result<(), TerminalError> {
+        self.record_launch(program, cwd, None, env)
+    }
+
+    fn launch_with_command_and_env(
+        &self,
+        program: &Path,
+        cwd: &Path,
+        command: &TerminalCommand,
+        env: &BTreeMap<String, String>,
+    ) -> Result<TerminalLaunchOutcome, TerminalError> {
+        self.record_launch(program, cwd, Some(command), env)?;
         Ok(TerminalLaunchOutcome::CommandPassed)
     }
 }

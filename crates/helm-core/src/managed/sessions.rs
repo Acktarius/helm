@@ -7,10 +7,52 @@ use helm_api::{ManagedSessionEnv, ManagedSessionShell};
 use super::actions::{
     child_folder, ensure_bucket_dir, lease_error, lease_read_error, publish_folder, ActionResult,
 };
-use super::config::{invalid, Config};
+use super::config::{invalid, Config, PORTABLE};
 use super::lease::{self, Lease};
 use super::profiles::{self, Expansion, RepoVariables};
-use super::{now, report, ManagedError};
+use super::{now, report, ManagedError, ManagedStore};
+
+impl ManagedStore {
+    /// Start a managed session for Helm-launched terminals and Command Dock runs
+    /// when `sessions.auto_env` is enabled and `sessions.root` is active on this machine.
+    pub(crate) fn start_auto_env_session(
+        &self,
+        cwd: &Path,
+        producer: &str,
+    ) -> Result<Option<ManagedSessionEnv>, ManagedError> {
+        let config = self.config()?.effective;
+        if !config.sessions.auto_env {
+            return Ok(None);
+        }
+        let Some(root_id) = config.sessions.root.as_deref() else {
+            return Ok(None);
+        };
+        let active = config
+            .roots
+            .iter()
+            .find(|root| root.id == root_id)
+            .is_some_and(|root| root.path.is_some());
+        if !active {
+            return Ok(None);
+        }
+        let repo = cwd.to_str();
+        let file = self.dir.join(PORTABLE);
+        match start(
+            &config,
+            &file,
+            NewSession {
+                shell: ManagedSessionShell::Json,
+                repo,
+                producer: Some(producer),
+                pid: Some(std::process::id()),
+            },
+            false,
+        )? {
+            ActionResult::Session { output, .. } => Ok(Some(output)),
+            _ => Ok(None),
+        }
+    }
+}
 
 pub(super) struct NewSession<'a> {
     pub(super) shell: ManagedSessionShell,

@@ -212,6 +212,40 @@ const BUNDLED: [(&str, &str); 11] = [
     ("gradle.toml", include_str!("profiles/gradle.toml")),
     ("go.toml", include_str!("profiles/go.toml")),
 ];
+
+pub(super) const BUNDLED_IDS: [&str; 11] = [
+    "cargo",
+    "sccache",
+    "go",
+    "gradle",
+    "npm",
+    "pnpm",
+    "pip",
+    "uv",
+    "jest",
+    "vitest",
+    "playwright",
+];
+
+pub(super) fn advisory_only_tools(
+    config: &super::config::Config,
+) -> Vec<helm_api::ManagedAdvisoryTool> {
+    config
+        .profile_catalog
+        .values()
+        .filter(|profile| profile.data.env.is_empty() && !profile.data.folder.is_empty())
+        .map(|profile| helm_api::ManagedAdvisoryTool {
+            id: profile.data.id.clone(),
+            description: profile.data.description.clone(),
+            folders: profile
+                .data
+                .folder
+                .iter()
+                .map(|label| label.path.clone())
+                .collect(),
+        })
+        .collect()
+}
 pub(super) fn canonical_repo(file: &Path, repo: &str) -> Result<PathBuf, ManagedError> {
     #[cfg(windows)]
     let path = dunce::canonicalize(repo);

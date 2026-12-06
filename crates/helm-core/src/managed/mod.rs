@@ -17,6 +17,7 @@ mod quarantine_store;
 mod report;
 mod sessions;
 mod settings_view;
+mod shell_hook;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

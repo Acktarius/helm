@@ -1,6 +1,6 @@
 //! Captured shell execution. Terminal handoff is a separate port.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -98,6 +98,17 @@ pub trait ShellRunner: Send + Sync {
         line: &str,
         cwd: &Path,
     ) -> Result<RunHandle, ShellSpawnError>;
+
+    fn spawn_with_env(
+        &self,
+        shell: &Path,
+        grammar: ShellGrammar,
+        line: &str,
+        cwd: &Path,
+        _env: &BTreeMap<String, String>,
+    ) -> Result<RunHandle, ShellSpawnError> {
+        self.spawn(shell, grammar, line, cwd)
+    }
 }
 
 enum Control {
@@ -162,7 +173,18 @@ impl ShellRunner for OsShellRunner {
         line: &str,
         cwd: &Path,
     ) -> Result<RunHandle, ShellSpawnError> {
-        spawn_captured(shell, grammar, line, cwd)
+        self.spawn_with_env(shell, grammar, line, cwd, &BTreeMap::new())
+    }
+
+    fn spawn_with_env(
+        &self,
+        shell: &Path,
+        grammar: ShellGrammar,
+        line: &str,
+        cwd: &Path,
+        env: &BTreeMap<String, String>,
+    ) -> Result<RunHandle, ShellSpawnError> {
+        spawn_captured(shell, grammar, line, cwd, env)
             .map_err(|error| ShellSpawnError::new(shell, cwd, error))
     }
 }
@@ -172,9 +194,13 @@ fn spawn_captured(
     grammar: ShellGrammar,
     line: &str,
     cwd: &Path,
+    env: &BTreeMap<String, String>,
 ) -> io::Result<RunHandle> {
     let mut command = Command::new(shell);
     resolve::captured_invocation(grammar, line).apply(&mut command)?;
+    if !env.is_empty() {
+        command.envs(env);
+    }
     command
         .current_dir(cwd)
         .stdin(Stdio::null())
@@ -352,6 +378,7 @@ pub struct FakeShellRunner(Mutex<FakeState>);
 struct FakeState {
     runs: VecDeque<FakeShellRun>,
     requests: Vec<ShellRequest>,
+    request_envs: Vec<BTreeMap<String, String>>,
 }
 
 impl FakeShellRunner {
@@ -359,6 +386,7 @@ impl FakeShellRunner {
         Self(Mutex::new(FakeState {
             runs: runs.into_iter().collect(),
             requests: Vec::new(),
+            request_envs: Vec::new(),
         }))
     }
 
@@ -369,15 +397,34 @@ impl FakeShellRunner {
             .requests
             .clone()
     }
+
+    pub fn request_envs(&self) -> Vec<BTreeMap<String, String>> {
+        self.0
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .request_envs
+            .clone()
+    }
 }
 
 impl ShellRunner for FakeShellRunner {
     fn spawn(
         &self,
         shell: &Path,
+        grammar: ShellGrammar,
+        line: &str,
+        cwd: &Path,
+    ) -> Result<RunHandle, ShellSpawnError> {
+        self.spawn_with_env(shell, grammar, line, cwd, &BTreeMap::new())
+    }
+
+    fn spawn_with_env(
+        &self,
+        shell: &Path,
         _grammar: ShellGrammar,
         line: &str,
         cwd: &Path,
+        env: &BTreeMap<String, String>,
     ) -> Result<RunHandle, ShellSpawnError> {
         let script = {
             let mut state = self.0.lock().unwrap_or_else(|error| error.into_inner());
@@ -386,6 +433,7 @@ impl ShellRunner for FakeShellRunner {
                 line: line.into(),
                 cwd: cwd.into(),
             });
+            state.request_envs.push(env.clone());
             state.runs.pop_front()
         };
         let error = |reason| ShellSpawnError::new(shell, cwd, reason);

@@ -596,3 +596,282 @@ fn session_location_rejects_root_that_forbids_its_kind() {
         "expected scratch mismatch error, got: {err}"
     );
 }
+
+#[test]
+fn t2_1_auto_configure_tools_wires_sessions_and_all_bundled_profiles() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let cfg_dir = tmp.path().join("cfg");
+    let unified = tmp.path().join("unified");
+    let repo = tmp.path().join("rust-repo");
+    fs::create_dir_all(&cfg_dir).unwrap();
+    fs::create_dir_all(&unified).unwrap();
+    fs::create_dir_all(&repo).unwrap();
+    fs::write(repo.join("Cargo.toml"), "[package]\nname = \"demo\"\n").unwrap();
+
+    let store = ManagedStore::at(&cfg_dir);
+    let edit: ManagedConfigEdit = serde_json::from_value(json!({
+        "action": "add-location",
+        "draft": {
+            "id": "main",
+            "mode": "allocate",
+            "path": unified.display().to_string(),
+            "kinds": ["all"],
+            "autoConfigureTools": true
+        }
+    }))
+    .expect("deserialize draft with autoConfigureTools");
+    store
+        .edit_config(edit, false)
+        .expect("add unified root with auto_configure_tools");
+
+    let config = store.config().unwrap().effective;
+    assert_eq!(config.sessions.root.as_deref(), Some("main"));
+    assert_eq!(config.sessions.caches.as_deref(), Some("main"));
+    assert_eq!(config.sessions.scratch.as_deref(), Some("main"));
+    assert!(config.sessions.auto_env, "auto_env should default true");
+
+    for bundled in [
+        "cargo",
+        "sccache",
+        "go",
+        "gradle",
+        "npm",
+        "pnpm",
+        "pip",
+        "uv",
+        "jest",
+        "vitest",
+        "playwright",
+    ] {
+        assert!(
+            config.profiles.iter().any(|p| p == bundled),
+            "expected bundled profile {bundled:?} in {:?}",
+            config.profiles
+        );
+    }
+
+    let env_result = store
+        .command(
+            ManagedFolderCommand::Env {
+                shell: helm_api::ManagedSessionShell::Json,
+                repo: Some(repo.display().to_string()),
+                producer: Some("test-2-1".into()),
+                pid: None,
+            },
+            false,
+        )
+        .expect("managed env immediately after auto-configure");
+    let ActionResult::Session { output, .. } = env_result else {
+        panic!("expected Session result");
+    };
+    let cargo_target = output
+        .env
+        .get("CARGO_TARGET_DIR")
+        .expect("CARGO_TARGET_DIR emitted");
+    assert!(
+        cargo_target.contains("cache"),
+        "expected CARGO_TARGET_DIR inside cache bucket, got {cargo_target}"
+    );
+    assert!(output.env.contains_key("TMP"));
+    assert!(output.env.contains_key("TEMP"));
+    assert!(output.env.contains_key("TMPDIR"));
+    assert!(output.path.contains("tmp"));
+}
+
+#[test]
+fn t2_2_helm_terminal_and_command_dock_inject_auto_env_and_close_session() {
+    use helm_api::CmdlineSubmitOutcome;
+    use helm_platform::shell::{
+        FakeShellRun, FakeShellRunner, OutputChunk, OutputStream, ShellRunner,
+    };
+    use helm_platform::terminal::{FakeTerminal, TerminalLauncher};
+    use helm_vfs::LocalProvider;
+    use std::time::{Duration, Instant};
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let cfg_dir = tmp.path().join("cfg");
+    let unified = tmp.path().join("unified");
+    let repo = tmp.path().join("my-rust-app");
+    fs::create_dir_all(&cfg_dir).unwrap();
+    fs::create_dir_all(&unified).unwrap();
+    fs::create_dir_all(&repo).unwrap();
+    fs::write(repo.join("Cargo.toml"), "[package]\nname = \"demo\"\n").unwrap();
+
+    let store = ManagedStore::at(&cfg_dir);
+    let edit: ManagedConfigEdit = serde_json::from_value(json!({
+        "action": "add-location",
+        "draft": {
+            "id": "main",
+            "mode": "allocate",
+            "path": unified.display().to_string(),
+            "kinds": ["all"],
+            "autoConfigureTools": true
+        }
+    }))
+    .expect("draft");
+    store.edit_config(edit, false).unwrap();
+
+    let provider = Arc::new(LocalProvider::new(tmp.path().to_path_buf()));
+    let mut mounts = MountTable::new();
+    mounts.mount(
+        VPath::root(),
+        Arc::clone(&provider) as Arc<dyn VfsProvider + Send + Sync>,
+    );
+    let repo_vp = VPath::parse("/my-rust-app").unwrap();
+    let mut workspace = Workspace::new(mounts, repo_vp.clone(), repo_vp).expect("workspace");
+    workspace.set_managed_store(store.clone());
+
+    let fake_terminal = Arc::new(FakeTerminal::new());
+    workspace.set_terminal_launcher(Arc::clone(&fake_terminal) as Arc<dyn TerminalLauncher>);
+    let fake_shell = Arc::new(FakeShellRunner::new([FakeShellRun::Output {
+        chunks: vec![OutputChunk {
+            stream: OutputStream::Stdout,
+            bytes: b"ok\n".to_vec(),
+        }],
+        exit_code: 0,
+    }]));
+    workspace.set_shell_runner(Arc::clone(&fake_shell) as Arc<dyn ShellRunner>);
+
+    // 1. shell.open_terminal injects managed session env
+    workspace.open_terminal().expect("open_terminal");
+    let term_envs = fake_terminal.launched_envs();
+    assert_eq!(term_envs.len(), 1, "expected 1 terminal launch with env");
+    let term_env = &term_envs[0];
+    assert!(
+        term_env.contains_key("CARGO_TARGET_DIR"),
+        "expected CARGO_TARGET_DIR in terminal env: {term_env:?}"
+    );
+    let session_dir = term_env
+        .get("HELM_SESSION_DIR")
+        .expect("HELM_SESSION_DIR in terminal env");
+    assert!(
+        std::path::Path::new(session_dir)
+            .join(".helm-lease.json")
+            .is_file(),
+        "terminal session lease must exist on disk"
+    );
+
+    // 2. Command Dock injects managed session env and closes session on exit
+    let (outcome, rx) = workspace
+        .submit_cmdline_with_output(helm_core::PaneSide::Left, "cargo --version".into(), true)
+        .expect("submit cmdline");
+    assert!(matches!(outcome, CmdlineSubmitOutcome::RunStarted { .. }));
+    while rx.recv_timeout(Duration::from_secs(5)).is_ok() {}
+
+    // Poll until the session lease has `ended` recorded on disk
+    let shell_envs = fake_shell.request_envs();
+    assert_eq!(shell_envs.len(), 1, "expected 1 command dock run with env");
+    let cmd_env = &shell_envs[0];
+    assert!(
+        cmd_env.contains_key("CARGO_TARGET_DIR"),
+        "expected CARGO_TARGET_DIR in command dock env: {cmd_env:?}"
+    );
+    let cmd_session_dir = cmd_env
+        .get("HELM_SESSION_DIR")
+        .expect("HELM_SESSION_DIR in command dock env");
+    let lease_file = std::path::Path::new(cmd_session_dir).join(".helm-lease.json");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let ended = loop {
+        let raw = fs::read_to_string(&lease_file).unwrap_or_default();
+        if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&raw) {
+            if parsed.get("ended").and_then(|v| v.as_str()).is_some() {
+                break true;
+            }
+        }
+        if Instant::now() >= deadline {
+            break false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert!(
+        ended,
+        "Command Dock must record session close (`ended`) on exit in {}",
+        lease_file.display()
+    );
+}
+
+#[test]
+fn t2_4_shell_hook_install_idempotent_remove_byte_exact_and_dry_run() {
+    use helm_api::{ManagedShellHookAction, ManagedShellHookShell};
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let cfg_dir = tmp.path().join("cfg");
+    fs::create_dir_all(&cfg_dir).unwrap();
+    let store = ManagedStore::at(&cfg_dir);
+
+    for (shell, original) in [
+        (
+            ManagedShellHookShell::Pwsh,
+            b"# my profile\r\nSet-PSReadLineOption -EditMode Vi\r\n".as_slice(),
+        ),
+        (
+            ManagedShellHookShell::Bash,
+            b"export EDITOR=nvim\n".as_slice(),
+        ),
+        (
+            ManagedShellHookShell::Zsh,
+            b"setopt HIST_IGNORE_DUPS".as_slice(),
+        ),
+        (ManagedShellHookShell::Fish, b"".as_slice()),
+    ] {
+        let profile = tmp.path().join(format!("profile-{shell:?}.rc"));
+        fs::write(&profile, original).unwrap();
+
+        // Dry-run install writes nothing and prints snippet
+        let dry = store
+            .shell_hook(shell, ManagedShellHookAction::Install, Some(&profile), true)
+            .expect("dry-run install");
+        assert!(dry.dry_run);
+        assert!(dry.snippet.contains("# >>> helm managed folders >>>"));
+        assert!(dry.snippet.contains("# <<< helm managed folders <<<"));
+        assert_eq!(fs::read(&profile).unwrap(), original);
+        assert!(
+            dry.advisory_only_tools.iter().any(|t| t.id == "jest"),
+            "advisory_only_tools should list jest: {:?}",
+            dry.advisory_only_tools
+        );
+        assert!(
+            dry.advisory_only_tools.iter().any(|t| t.id == "vitest"),
+            "advisory_only_tools should list vitest: {:?}",
+            dry.advisory_only_tools
+        );
+
+        // Install once
+        let first = store
+            .shell_hook(
+                shell,
+                ManagedShellHookAction::Install,
+                Some(&profile),
+                false,
+            )
+            .expect("install");
+        assert!(first.installed);
+        assert!(first.changed);
+        let after_first = fs::read(&profile).unwrap();
+
+        // Install twice is idempotent
+        let second = store
+            .shell_hook(
+                shell,
+                ManagedShellHookAction::Install,
+                Some(&profile),
+                false,
+            )
+            .expect("re-install");
+        assert!(second.installed);
+        assert!(!second.changed);
+        assert_eq!(fs::read(&profile).unwrap(), after_first);
+
+        // Remove leaves original byte-identical
+        let removed = store
+            .shell_hook(shell, ManagedShellHookAction::Remove, Some(&profile), false)
+            .expect("remove");
+        assert!(!removed.installed);
+        assert!(removed.changed);
+        assert_eq!(
+            fs::read(&profile).unwrap(),
+            original,
+            "profile must be byte-identical after install+remove for {shell:?}"
+        );
+    }
+}

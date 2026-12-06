@@ -350,12 +350,16 @@ impl Workspace {
         let sender = self.bus.global_sender();
         self.cmdline.runs.push_front(record.clone());
         notify(&sender, &summary);
+        let managed_session = self
+            .start_managed_auto_env(&cwd, "helm-cmdline")
+            .map(|(store, session)| ManagedAutoEnvGuard { store, session });
         let pump = Pump {
             run: Arc::downgrade(&record),
             sender: sender.clone(),
             clock: self.clock.clone(),
             history: self.cmdline.history.clone(),
             output,
+            managed_session,
         };
         let runner = self.cmdline.runner.clone();
         if let Err(error) = thread::Builder::new()
@@ -390,10 +394,26 @@ impl Workspace {
         let shell = self.cmdline.shell()?;
         let program = self.external_terminal_program()?;
         let command = TerminalCommand { shell, line };
-        let result = self
-            .terminal_launcher()
-            .launch_with_command(&program, &cwd, &command)
-            .map_err(crate::workspace::terminal::map_terminal_launch)?;
+        let result =
+            if let Some((store, session)) = self.start_managed_auto_env(&cwd, "helm-terminal") {
+                let outcome = self
+                    .terminal_launcher()
+                    .launch_with_command_and_env(&program, &cwd, &command, &session.env)
+                    .map_err(crate::workspace::terminal::map_terminal_launch);
+                if outcome.is_err() {
+                    let _ = store.command(
+                        helm_api::ManagedFolderCommand::Close {
+                            session: session.session,
+                        },
+                        false,
+                    );
+                }
+                outcome?
+            } else {
+                self.terminal_launcher()
+                    .launch_with_command(&program, &cwd, &command)
+                    .map_err(crate::workspace::terminal::map_terminal_launch)?
+            };
         Ok(match result {
             TerminalLaunchOutcome::CommandPassed => {
                 self.cmdline
@@ -602,12 +622,29 @@ fn shell_failed(error: impl std::fmt::Display) -> CmdlineRunState {
     }
 }
 
+struct ManagedAutoEnvGuard {
+    store: crate::managed::ManagedStore,
+    session: helm_api::ManagedSessionEnv,
+}
+
+impl Drop for ManagedAutoEnvGuard {
+    fn drop(&mut self) {
+        let _ = self.store.command(
+            helm_api::ManagedFolderCommand::Close {
+                session: self.session.session.clone(),
+            },
+            false,
+        );
+    }
+}
+
 struct Pump {
     run: Weak<Run>,
     sender: Sender<TaggedEvent>,
     clock: Arc<dyn Clock>,
     history: Arc<History>,
     output: Option<SyncSender<OutputChunk>>,
+    managed_session: Option<ManagedAutoEnvGuard>,
 }
 
 impl Pump {
@@ -627,8 +664,17 @@ impl Pump {
         if self.run.strong_count() == 0 {
             return;
         }
-        let (state, spawned) = match runner.spawn(&shell.program, shell.grammar, &summary.line, cwd)
-        {
+        let spawned_handle = match self.managed_session.as_ref() {
+            Some(guard) => runner.spawn_with_env(
+                &shell.program,
+                shell.grammar,
+                &summary.line,
+                cwd,
+                &guard.session.env,
+            ),
+            None => runner.spawn(&shell.program, shell.grammar, &summary.line, cwd),
+        };
+        let (state, spawned) = match spawned_handle {
             Ok(handle) => (self.drain(handle), true),
             Err(error) if error.reason.kind() == ErrorKind::NotFound => (
                 CmdlineRunState::FailedToStart {

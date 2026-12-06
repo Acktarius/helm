@@ -86,6 +86,7 @@ mod managed_apply;
 mod managed_cleanup_loop;
 mod managed_plan;
 mod managed_product_loop;
+mod managed_unified_root;
 mod managed_view;
 mod multi_rename;
 mod network_share_controls;

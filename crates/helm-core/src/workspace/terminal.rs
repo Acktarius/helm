@@ -30,6 +30,16 @@ impl Workspace {
         resolve_terminal_program_with_setting(configured.as_deref()).map_err(map_terminal_resolve)
     }
 
+    pub(super) fn start_managed_auto_env(
+        &self,
+        cwd: &std::path::Path,
+        producer: &str,
+    ) -> Option<(crate::managed::ManagedStore, helm_api::ManagedSessionEnv)> {
+        let store = self.managed_store().ok()?;
+        let session = store.start_auto_env_session(cwd, producer).ok()??;
+        Some((store, session))
+    }
+
     /// `shell.open_terminal`: open a platform terminal with cwd = the active
     /// pane directory.
     ///
@@ -51,9 +61,25 @@ impl Workspace {
         };
 
         let program = self.external_terminal_program()?;
-        self.terminal_launcher
-            .launch(&program, &os_path)
-            .map_err(map_terminal_launch)
+        if let Some((store, session)) = self.start_managed_auto_env(&os_path, "helm-terminal") {
+            let result = self
+                .terminal_launcher
+                .launch_with_env(&program, &os_path, &session.env)
+                .map_err(map_terminal_launch);
+            if result.is_err() {
+                let _ = store.command(
+                    helm_api::ManagedFolderCommand::Close {
+                        session: session.session,
+                    },
+                    false,
+                );
+            }
+            result
+        } else {
+            self.terminal_launcher
+                .launch(&program, &os_path)
+                .map_err(map_terminal_launch)
+        }
     }
 }
 

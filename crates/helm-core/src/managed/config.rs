@@ -789,6 +789,14 @@ impl Documents {
                     &local,
                     &format!("paths.{}", draft.id),
                 )?;
+                if draft.auto_configure_tools && draft.mode != ManagedRootMode::Allocate {
+                    return Err(invalid(
+                        &portable,
+                        "auto_configure_tools",
+                        "automatic tool setup requires allocate mode",
+                        "choose allocate mode or disable automatic tool setup",
+                    ));
+                }
                 let is_multi_kind = draft
                     .kinds
                     .as_ref()
@@ -798,11 +806,31 @@ impl Documents {
                         .kinds
                         .as_ref()
                         .is_some_and(|list| list.iter().any(|entry| entry == "all"));
+                let accepts_tmp = if let Some(list) = draft.kinds.as_deref() {
+                    list.iter().any(|entry| entry == "all" || entry == "tmp")
+                } else {
+                    draft.kind.as_deref().is_none_or(|single| single == "tmp")
+                };
+                let accepts_cache = if let Some(list) = draft.kinds.as_deref() {
+                    list.iter().any(|entry| entry == "all" || entry == "cache")
+                } else {
+                    draft.kind.as_deref().is_none_or(|single| single == "cache")
+                };
+                let accepts_scratch = if let Some(list) = draft.kinds.as_deref() {
+                    list.iter()
+                        .any(|entry| entry == "all" || entry == "scratch")
+                } else {
+                    draft
+                        .kind
+                        .as_deref()
+                        .is_none_or(|single| single == "scratch")
+                };
                 let resolved_layout = draft.layout.or_else(|| {
                     (draft.mode == ManagedRootMode::Allocate && is_multi_kind)
                         .then_some(ManagedRootLayout::ByKind)
                 });
                 let root_id = draft.id.clone();
+                let auto_configure = draft.auto_configure_tools;
                 self.local.paths.insert(draft.id.clone(), path);
                 self.portable.root.push(Root {
                     id: draft.id,
@@ -819,15 +847,25 @@ impl Documents {
                     auto_quarantine: draft.auto_quarantine,
                     auto_purge: draft.auto_purge,
                 });
-                if is_unified_all {
-                    if self.portable.sessions.root.is_none() {
+                if is_unified_all || auto_configure {
+                    if self.portable.sessions.root.is_none() && accepts_tmp {
                         self.portable.sessions.root = Some(root_id.clone());
                     }
-                    if self.portable.sessions.caches.is_none() {
+                    if self.portable.sessions.caches.is_none() && accepts_cache {
                         self.portable.sessions.caches = Some(root_id.clone());
                     }
-                    if self.portable.sessions.scratch.is_none() {
+                    if self.portable.sessions.scratch.is_none() && accepts_scratch {
                         self.portable.sessions.scratch = Some(root_id);
+                    }
+                }
+                if auto_configure {
+                    self.portable.sessions.auto_env = true;
+                    for id in profiles::BUNDLED_IDS {
+                        if config.profile_catalog.contains_key(id)
+                            && !self.portable.profiles.iter().any(|existing| existing == id)
+                        {
+                            self.portable.profiles.push(id.to_owned());
+                        }
                     }
                 }
             }

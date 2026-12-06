@@ -7,10 +7,10 @@
 
 ## 2. Automatic Tool Wiring and Reversible Shell Hook (`helm-platform`, `helm-core`, `helm-cli`)
 
-- [ ] 2.1 Implement auto-wiring when creating a unified root (`auto_configure_tools = true`): map unset `sessions.root`/`sessions.caches`/`sessions.scratch` to the root and enable all bundled tool profiles (`cargo`, `sccache`, `go`, `gradle`, `npm`, `pnpm`, `pip`, `uv`, `jest`, `vitest`, `playwright`).
-- [ ] 2.2 Inject the resolved managed session environment into `shell.open_terminal` (F9) and Command Dock child processes when `sessions.auto_env` is enabled, recording session close on Command Dock exit.
-- [ ] 2.3 Add reversible shell-profile marker-block installation behind a `helm-platform` trait (PowerShell, Bash, Zsh, Fish) and expose `helm-cli managed shell-hook print|install|remove [--dry-run] [--json]`.
-- [ ] 2.4 Add tests proving idempotent `install`, byte-exact `remove`, `--dry-run` no-write guarantee, and automatic env injection for Helm-launched terminals/commands.
+- [x] 2.1 Implement auto-wiring when creating a unified root (`auto_configure_tools = true`): map unset `sessions.root`/`sessions.caches`/`sessions.scratch` to the root and enable all bundled tool profiles (`cargo`, `sccache`, `go`, `gradle`, `npm`, `pnpm`, `pip`, `uv`, `jest`, `vitest`, `playwright`).
+- [x] 2.2 Inject the resolved managed session environment into `shell.open_terminal` (F9) and Command Dock child processes when `sessions.auto_env` is enabled, recording session close on Command Dock exit.
+- [x] 2.3 Add reversible shell-profile marker-block installation behind a `helm-platform` trait (PowerShell, Bash, Zsh, Fish) and expose `helm-cli managed shell-hook print|install|remove [--dry-run] [--json]`.
+- [x] 2.4 Add tests proving idempotent `install`, byte-exact `remove`, `--dry-run` no-write guarantee, and automatic env injection for Helm-launched terminals/commands.
 
 ## 3. Initial Discovery Scan and Undoable Intake (`helm-platform`, `helm-ops`, `helm-core`, `helm-cli`)
 
