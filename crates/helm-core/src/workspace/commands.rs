@@ -109,7 +109,7 @@
 use helm_vfs::{VPath, VfsError, VfsName};
 
 use crate::command::{
-    phase2a_commands, ChangeAttributesArgs, ClipboardCaptureArgs, ClipboardOfferLostArgs,
+    phase2a_catalog, ChangeAttributesArgs, ClipboardCaptureArgs, ClipboardOfferLostArgs,
     CombineFilesArgs, CommandId, ConnectionsConnectArgs, ConnectionsCreateArgs,
     ConnectionsDeleteArgs, ConnectionsForgetArgs, ConnectionsRenameArgs, ConnectionsSaveArgs,
     ConnectionsUpdateArgs, CursorToArgs, DeletePermanentArgs, FileActivateArgs, FileCreateArgs,
@@ -140,7 +140,7 @@ use super::Workspace;
 /// docs for exactly which ids.
 pub fn build_registry() -> Result<Registry<Workspace>> {
     let mut registry = Registry::<Workspace>::new();
-    for meta in phase2a_commands() {
+    for meta in phase2a_catalog().iter().cloned() {
         registry.register_meta(meta)?;
     }
     attach_handlers(&mut registry)?;
@@ -2692,7 +2692,7 @@ mod tests {
     #[test]
     fn build_registry_registers_the_whole_catalog_without_duplicates() {
         let registry = build_registry().expect("registry must build");
-        assert_eq!(registry.enumerate().len(), phase2a_commands().len());
+        assert_eq!(registry.enumerate().len(), crate::phase2a_commands().len());
     }
 
     /// Dispatching `nav.parent` through the REGISTRY (not calling

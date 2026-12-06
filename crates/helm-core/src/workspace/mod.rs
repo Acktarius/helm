@@ -1267,7 +1267,7 @@ impl Workspace {
     /// data dir's `keymap.toml` (or a `--keymap-store` override); tests any
     /// temp path.
     pub fn set_user_keymap_store(&mut self, store: crate::UserKeymapStore) {
-        let user = store.load(&crate::phase2a_commands()).unwrap_or_default();
+        let user = store.load(crate::phase2a_catalog()).unwrap_or_default();
         self.update_folder_picker_bindings(&user);
         self.user_keymap_store = Some(store);
     }

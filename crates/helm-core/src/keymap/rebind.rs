@@ -83,7 +83,7 @@ pub fn rebind_key_detailed<C>(
     let store = sources
         .user
         .ok_or_else(|| CoreError::KeymapIo("no user keymap store configured".into()))?;
-    let mut overrides = store.load(&crate::phase2a_commands())?;
+    let mut overrides = store.load(crate::phase2a_catalog())?;
     let prior = if picker {
         super::picker::compose_picker(overrides.layer(), variant)?
     } else {

@@ -9,7 +9,7 @@
 use super::default::default_keymap;
 use super::loader::load;
 use super::resolve::Keymap;
-use crate::command::phase2a_commands;
+use crate::command::phase2a_catalog;
 use crate::error::Result;
 
 /// TOML source for the terminal keymap variant — alternates only, not a
@@ -24,7 +24,7 @@ const TERMINAL_KEYMAP_TOML: &str = include_str!("terminal.toml");
 /// Same contract as [`super::load_keymap`]: malformed TOML, unparseable
 /// chord, or binding to an unregistered command id.
 pub fn terminal_keymap() -> Result<Keymap> {
-    load(TERMINAL_KEYMAP_TOML, &phase2a_commands()).map(Keymap::with_shipped_bindings)
+    load(TERMINAL_KEYMAP_TOML, phase2a_catalog()).map(Keymap::with_shipped_bindings)
 }
 
 /// Build the shipped default [`Keymap`] layered with the terminal variant:
@@ -130,7 +130,7 @@ mod tests {
             assert_ne!(replacement, "queue.panel_open", "fixture sanity");
             let replacement_source =
                 format!("[[binding]]\nchord = \"F2\"\ncommand = \"{replacement}\"\n");
-            let user_replacement = load_keymap(&replacement_source, &phase2a_commands())
+            let user_replacement = load_keymap(&replacement_source, phase2a_catalog())
                 .expect("load discriminating user replacement");
             let replaced = compose(&base, None, Some(&variant), &user_replacement);
             assert_eq!(
@@ -139,7 +139,7 @@ mod tests {
                 "a user binding applied after the terminal layer must replace F2"
             );
 
-            let user_mask = load_keymap("[[unbind]]\nchord = \"F2\"\n", &phase2a_commands())
+            let user_mask = load_keymap("[[unbind]]\nchord = \"F2\"\n", phase2a_catalog())
                 .expect("load user mask");
             let masked = compose(&base, None, Some(&variant), &user_mask);
             assert_eq!(
@@ -161,13 +161,13 @@ mod tests {
             );
             let replacement = load_keymap(
                 "[[binding]]\nchord = \"F12\"\ncommand = \"panel.switch\"\n",
-                &phase2a_commands(),
+                phase2a_catalog(),
             )
             .expect("replacement");
             let rebound = compose(&base, None, Some(&variant), &replacement);
             assert_eq!(command_id(&resolve_one(&rebound, "F12")), "panel.switch");
             let mask =
-                load_keymap("[[unbind]]\nchord = \"F12\"\n", &phase2a_commands()).expect("mask");
+                load_keymap("[[unbind]]\nchord = \"F12\"\n", phase2a_catalog()).expect("mask");
             assert_eq!(
                 resolve_one(&compose(&base, None, Some(&variant), &mask), "F12"),
                 Resolution::Unbound

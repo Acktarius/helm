@@ -58,7 +58,7 @@ pub use args::{
     ViewOpenArgs, ViewSearchArgs, ViewSearchNavigateArgs, ViewSetModeArgs, ViewTarget,
     ViewTargetArgs,
 };
-pub use catalog::phase2a_commands;
+pub use catalog::{phase2a_catalog, phase2a_commands};
 pub use find_criteria::FindCriteria;
 pub use meta::{Category, CommandId, CommandMeta};
 pub use registry::Registry;
