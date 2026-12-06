@@ -55,6 +55,7 @@ const SECTION_ICONS: Record<SettingsSectionId, PhosphorIconName> = {
 
 export interface SettingsOverlayProps {
   activeSide?: PaneSide;
+  activeFolderPath?: string;
   folderTree?: FolderTreeLayout;
   onFolderTreeSaved?: (layout: FolderTreeLayout) => void;
   gitSettings?: VcsSectionProps["git"];
@@ -459,6 +460,7 @@ export function SettingsOverlay(props: SettingsOverlayProps) {
               <ManagedFoldersSettings
                 snapshot={managedSettings()?.snapshot}
                 loadError={managedSettings()?.error}
+                activeFolderPath={props.activeFolderPath}
                 onReload={refreshManagedSettings}
                 trackWrite={(write) => saveTracker.track(write)}
               />

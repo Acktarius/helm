@@ -100,7 +100,7 @@ impl DerefMut for IsolatedApp {
 
 /// Open an app on `root` with private ambient store paths.
 pub(crate) fn open_isolated_app(root: &Path) -> IsolatedApp {
-    open_inner(root, None, None, None, None, None)
+    open_inner(root, None, None, None, None, None, None)
 }
 
 /// Startup fixtures that need to seed, lock, and reopen one suggestions file.
@@ -135,12 +135,12 @@ pub(crate) fn open_isolated_app_with_suggestions_at(
 /// For the tests that seed a journal, break one on purpose, or read jobs back
 /// out of it. The settings file is still private.
 pub(crate) fn open_isolated_app_with_queue(root: &Path, queue: &Path) -> IsolatedApp {
-    open_inner(root, Some(queue), None, None, None, None)
+    open_inner(root, Some(queue), None, None, None, None, None)
 }
 
 /// Open an app with exact settings text at its private settings path.
 pub(crate) fn open_isolated_app_with_settings(root: &Path, settings_source: &str) -> IsolatedApp {
-    open_inner(root, None, Some(settings_source), None, None, None)
+    open_inner(root, None, Some(settings_source), None, None, None, None)
 }
 
 /// Open an app with exact user keymap text at its private keymap path.
@@ -152,11 +152,20 @@ pub(crate) fn open_isolated_app_with_keymap(root: &Path, source: &str) -> Isolat
         None,
         None,
         Some(KeymapFixture::File(source)),
+        None,
     )
 }
 
 pub(crate) fn open_isolated_app_with_unreadable_keymap(root: &Path) -> IsolatedApp {
-    open_inner(root, None, None, None, None, Some(KeymapFixture::Directory))
+    open_inner(
+        root,
+        None,
+        None,
+        None,
+        None,
+        Some(KeymapFixture::Directory),
+        None,
+    )
 }
 
 enum KeymapFixture<'a> {
@@ -168,11 +177,16 @@ pub(crate) fn open_isolated_app_with_connections(
     root: &Path,
     connections_source: Option<&str>,
 ) -> IsolatedApp {
-    open_inner(root, None, None, connections_source, None, None)
+    open_inner(root, None, None, connections_source, None, None, None)
+}
+
+/// Open an app with exact favorites (hotlist) store text at its private path.
+pub(crate) fn open_isolated_app_with_hotlist(root: &Path, source: &str) -> IsolatedApp {
+    open_inner(root, None, None, None, None, None, Some(source))
 }
 
 pub(crate) fn open_isolated_app_with_connections_error(root: &Path, reason: &str) -> IsolatedApp {
-    open_inner(root, None, None, None, Some(reason), None)
+    open_inner(root, None, None, None, Some(reason), None, None)
 }
 
 fn open_inner(
@@ -182,6 +196,7 @@ fn open_inner(
     connections_source: Option<&str>,
     connections_error: Option<&str>,
     keymap_source: Option<KeymapFixture<'_>>,
+    hotlist_source: Option<&str>,
 ) -> IsolatedApp {
     let stores = tempfile::tempdir().expect("store tempdir");
     let private_queue = stores.path().join("queue");
@@ -206,6 +221,9 @@ fn open_inner(
     }
     if let Some(source) = connections_source {
         std::fs::write(&connections, source).expect("write isolated connections fixture");
+    }
+    if let Some(source) = hotlist_source {
+        std::fs::write(&hotlist, source).expect("write isolated hotlist fixture");
     }
 
     let guard = env_lock();

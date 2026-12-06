@@ -215,3 +215,102 @@ it("announces refresh and scan errors with stale rows and keeps unavailable rows
   button("Refresh").click();
   await vi.waitFor(() => expect(option(missing.path).getAttribute("aria-disabled")).toBe("true"));
 });
+
+it("keeps Refresh and Check server steadily disabled without flickering or recreating rows during polls", async () => {
+  vi.useFakeTimers();
+  try {
+    const file = row("src/a.txt", { content: "modified" });
+    query
+      .mockResolvedValueOnce({ SvnChanges: "Pending" })
+      .mockResolvedValueOnce({ SvnChanges: "Pending" })
+      .mockResolvedValueOnce(ready([file], 1))
+      .mockResolvedValueOnce(ready([file], 0, "NotRun", true))
+      .mockResolvedValueOnce(ready([file], 0, "NotRun", true))
+      .mockResolvedValueOnce(ready([file], 2, "NotRun", false));
+    mount();
+
+    const refreshBtn = document.querySelector<HTMLButtonElement>('[data-testid="svn-changes-refresh"]')!;
+    const checkBtn = document.querySelector<HTMLButtonElement>('[data-testid="svn-changes-check"]')!;
+    const pendingRefreshStates: boolean[] = [refreshBtn.disabled];
+    const pendingObserver = new MutationObserver(() => pendingRefreshStates.push(refreshBtn.disabled));
+    pendingObserver.observe(refreshBtn, { attributes: true, attributeFilter: ["disabled"] });
+
+    await vi.advanceTimersByTimeAsync(150);
+    expect(refreshBtn.disabled).toBe(true);
+    expect(checkBtn.disabled).toBe(true);
+    expect(pendingRefreshStates).toEqual([true]);
+
+    await vi.advanceTimersByTimeAsync(150);
+    pendingObserver.disconnect();
+    expect(refreshBtn.disabled).toBe(false);
+    expect(checkBtn.disabled).toBe(false);
+    expect(pendingRefreshStates).toEqual([true, false]);
+
+    refreshBtn.click();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(refreshBtn.disabled).toBe(true);
+    expect(checkBtn.disabled).toBe(true);
+
+    const rowNode = option(file.path);
+    const refreshStates: boolean[] = [];
+    const nextBtn = document.querySelector<HTMLButtonElement>('[data-testid="svn-changes-next"]')!;
+    const nextStates: boolean[] = [];
+    const rObs = new MutationObserver(() => refreshStates.push(refreshBtn.disabled));
+    const nObs = new MutationObserver(() => nextStates.push(nextBtn.disabled));
+    rObs.observe(refreshBtn, { attributes: true, attributeFilter: ["disabled"] });
+    nObs.observe(nextBtn, { attributes: true, attributeFilter: ["disabled"] });
+
+    await vi.advanceTimersByTimeAsync(150);
+    expect(refreshStates).toEqual([]);
+    expect(nextStates).toEqual([]);
+    expect(option(file.path)).toBe(rowNode);
+
+    await vi.advanceTimersByTimeAsync(150);
+    rObs.disconnect();
+    nObs.disconnect();
+    expect(refreshBtn.disabled).toBe(false);
+    expect(refreshStates).toEqual([false]);
+    expect(nextStates).toEqual([]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("splits Windows backslash paths cleanly, formats single revisions, and strips verbatim prefixes on Windows", async () => {
+  const originalUa = navigator.userAgent;
+  Object.defineProperty(navigator, "userAgent", {
+    configurable: true,
+    value: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+  });
+  try {
+    const winRow = row("trunk\\src\\app\\server\\data\\archived.info", { content: "unversioned" });
+    query.mockResolvedValueOnce({
+      SvnChanges: {
+        Ready: {
+          working_copy_root: "\\\\?\\S:\\demo",
+          repository_url: "https://svn.example.test:8443/svn/demo",
+          revision_range: [12345, 12345],
+          generation: 1,
+          total: 1,
+          rows: [winRow],
+          partial: false,
+          server_check: "NotRun",
+          refreshing: false,
+          error: null,
+        },
+      },
+    });
+    mount();
+    await vi.waitFor(() => option(winRow.path));
+    const item = option(winRow.path);
+    expect(item.querySelector(".git-changes__name")!.textContent).toBe("archived.info");
+    expect(item.querySelector(".git-changes__folder")!.textContent).toBe("trunk\\src\\app\\server\\data\\");
+    const body = document.body.textContent ?? "";
+    expect(body).toContain("S:\\demo");
+    expect(body).not.toContain("\\\\?\\S:\\demo");
+    expect(body).toContain("r12345");
+    expect(body).not.toContain("12345–12345");
+  } finally {
+    Object.defineProperty(navigator, "userAgent", { configurable: true, value: originalUa });
+  }
+});

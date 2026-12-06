@@ -757,7 +757,7 @@
       "file": "main.tsx",
       "imported": "dispatch",
       "local": "dispatch",
-      "line": 6918,
+      "line": 6923,
       "column": 27
     },
     {
@@ -2033,21 +2033,14 @@
       "file": "main.tsx",
       "imported": "coreCommands",
       "local": "coreCommands",
-      "line": 6655,
+      "line": 6660,
       "column": 19
     },
     {
       "file": "main.tsx",
       "imported": "coreCommands",
       "local": "coreCommands",
-      "line": 6664,
-      "column": 19
-    },
-    {
-      "file": "main.tsx",
-      "imported": "coreCommands",
-      "local": "coreCommands",
-      "line": 6668,
+      "line": 6669,
       "column": 19
     },
     {
@@ -2055,6 +2048,13 @@
       "imported": "coreCommands",
       "local": "coreCommands",
       "line": 6673,
+      "column": 19
+    },
+    {
+      "file": "main.tsx",
+      "imported": "coreCommands",
+      "local": "coreCommands",
+      "line": 6678,
       "column": 19
     },
     {
@@ -2152,21 +2152,14 @@
       "file": "main.tsx",
       "imported": "dispatch",
       "local": "dispatch",
-      "line": 6655,
+      "line": 6660,
       "column": 32
     },
     {
       "file": "main.tsx",
       "imported": "dispatch",
       "local": "dispatch",
-      "line": 6664,
-      "column": 32
-    },
-    {
-      "file": "main.tsx",
-      "imported": "dispatch",
-      "local": "dispatch",
-      "line": 6668,
+      "line": 6669,
       "column": 32
     },
     {
@@ -2174,6 +2167,13 @@
       "imported": "dispatch",
       "local": "dispatch",
       "line": 6673,
+      "column": 32
+    },
+    {
+      "file": "main.tsx",
+      "imported": "dispatch",
+      "local": "dispatch",
+      "line": 6678,
       "column": 32
     },
     {
@@ -2313,14 +2313,14 @@
       "file": "overlays/GitChangesOverlay.tsx",
       "imported": "coreCommands",
       "local": "coreCommands",
-      "line": 103,
+      "line": 107,
       "column": 13
     },
     {
       "file": "overlays/GitChangesOverlay.tsx",
       "imported": "coreCommands",
       "local": "coreCommands",
-      "line": 91,
+      "line": 124,
       "column": 13
     },
     {
@@ -2411,14 +2411,14 @@
       "file": "overlays/SvnChangesOverlay.tsx",
       "imported": "coreCommands",
       "local": "coreCommands",
-      "line": 107,
+      "line": 148,
       "column": 13
     },
     {
       "file": "overlays/SvnChangesOverlay.tsx",
       "imported": "coreCommands",
       "local": "coreCommands",
-      "line": 119,
+      "line": 165,
       "column": 13
     },
     {

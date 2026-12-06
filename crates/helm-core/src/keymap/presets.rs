@@ -17,7 +17,7 @@
 
 use super::loader::load;
 use super::resolve::Keymap;
-use crate::command::phase2a_commands;
+use crate::command::phase2a_catalog;
 use crate::error::Result;
 use crate::settings::KeymapPreset;
 
@@ -31,7 +31,7 @@ const VANILLA_TC_KEYMAP_TOML: &str = include_str!("vanilla-tc.toml");
 /// Same contract as [`super::load_keymap`]: malformed TOML, unparseable
 /// chord, or a binding to an unregistered command id.
 pub fn vanilla_tc_keymap() -> Result<Keymap> {
-    load(VANILLA_TC_KEYMAP_TOML, &phase2a_commands()).map(Keymap::with_shipped_bindings)
+    load(VANILLA_TC_KEYMAP_TOML, phase2a_catalog()).map(Keymap::with_shipped_bindings)
 }
 
 /// Resolve the overlay [`compose`](super::compose::compose)'s `preset`

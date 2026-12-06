@@ -82,7 +82,7 @@ use helm_api::{
 };
 use helm_vfs::{FileType, VPath};
 
-use crate::command::{phase2a_commands, Category as CoreCategory, Registry};
+use crate::command::{phase2a_catalog, Category as CoreCategory, Registry};
 use crate::connections::ConnectionKind as CoreConnectionKind;
 use crate::error::{CoreError, Result};
 #[cfg(test)]
@@ -945,7 +945,7 @@ fn handle_command_core(
         Command::UnbindKey { chord } => {
             let sequence = parse_chord_sequence(&chord)?;
             let store = user_keymap_store(workspace)?;
-            let mut overrides = store.load(&phase2a_commands())?;
+            let mut overrides = store.load(phase2a_catalog())?;
             overrides.mask(sequence);
             crate::keymap::picker::compose_picker(overrides.layer(), workspace.keymap_variant())?;
             store.save(&overrides)?;
@@ -957,7 +957,7 @@ fn handle_command_core(
             match chord {
                 Some(chord) => {
                     let sequence = parse_chord_sequence(&chord)?;
-                    let mut overrides = store.load(&phase2a_commands())?;
+                    let mut overrides = store.load(phase2a_catalog())?;
                     overrides.clear(&sequence);
                     crate::keymap::picker::compose_picker(
                         overrides.layer(),
@@ -10954,7 +10954,7 @@ mod dispatch_tests {
         let reloaded = ws
             .user_keymap_store()
             .expect("store attached")
-            .load(&phase2a_commands())
+            .load(phase2a_catalog())
             .expect("the file reset-all wrote must itself load cleanly");
         assert_eq!(reloaded.bindings().count(), 0);
         assert_eq!(reloaded.masked().count(), 0);

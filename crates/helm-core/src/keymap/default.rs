@@ -3,7 +3,7 @@
 
 use super::loader::load;
 use super::resolve::Keymap;
-use crate::command::phase2a_commands;
+use crate::command::phase2a_catalog;
 use crate::error::Result;
 
 /// TOML source for Helm's default keymap — see `default.toml`'s own header
@@ -20,7 +20,7 @@ const DEFAULT_KEYMAP_TOML: &str = include_str!("default.toml");
 /// binding to a since-renamed/removed command id. That would be a bug in
 /// this crate, not something a caller can trigger.
 pub fn default_keymap() -> Result<Keymap> {
-    load(DEFAULT_KEYMAP_TOML, &phase2a_commands()).map(Keymap::with_shipped_bindings)
+    load(DEFAULT_KEYMAP_TOML, phase2a_catalog()).map(Keymap::with_shipped_bindings)
 }
 
 #[cfg(test)]
@@ -331,7 +331,7 @@ mod tests {
         let keymap = default_keymap().expect("load");
 
         let mut registry = crate::Registry::<()>::new();
-        for meta in phase2a_commands() {
+        for meta in crate::phase2a_commands() {
             registry
                 .register_meta(meta)
                 .expect("catalog ids must be unique");

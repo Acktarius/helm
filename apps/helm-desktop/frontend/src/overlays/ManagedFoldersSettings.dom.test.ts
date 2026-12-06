@@ -43,10 +43,11 @@ function input(id: string, value: string) {
   field.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
-function mount(initialSettingId?: string) {
+function mount(initialSettingId?: string, activeFolderPath?: string) {
   dispose = render(() => createComponent(SettingsOverlay, {
     onDismissed: vi.fn(), onCommandRegistryChange: vi.fn(),
     ...(initialSettingId ? { initialSection: "managed", initialSettingId } : {}),
+    ...(activeFolderPath ? { activeFolderPath } : {}),
   }), document.body);
   const managed = document.getElementById("settings-section-option-managed");
   expect(managed, "Managed Folders appears in Settings navigation").not.toBeNull();
@@ -247,4 +248,71 @@ it("requires confirmation and a dry run before removing the saved location from 
     { edit: { action: "remove-root", id: "scratch" }, dry_run: false },
   ]);
   expect(document.querySelector('[data-testid="managed-location-stop-scratch"]')).toBeNull();
+});
+
+it("renders empty-state setup, formatted tool labels with counts, grouped defaults, and Discard", async () => {
+  const maxDays = {
+    id: "policy.max_retain_days", label: "Maximum days to keep",
+    description: "Limits keep periods.", allowedValues: "Positive days", default: "90 days", synonyms: [],
+  };
+  const neverTouch = {
+    id: "policy.never_touch", label: "Always keep matching folders",
+    description: "Protects matching folders.", allowedValues: "Patterns", default: "No patterns", synonyms: [],
+  };
+  const kindKeep = {
+    id: "kind.retain_days", label: "Days to keep this type",
+    description: "Default keep period.", allowedValues: "Days", default: "1", synonyms: [],
+  };
+  const sessionRoot = {
+    id: "sessions.root", label: "Session folder location",
+    description: "Creates session folders here.", allowedValues: "Location", default: "Unset", synonyms: [],
+  };
+  query.mockResolvedValue({
+    ManagedSettings: {
+      kinds: [
+        { id: "tmp", label: "Temporary", example: "Build and test output", retainDays: 1 },
+        { id: "cache", label: "Cache", example: "Reusable caches", retainDays: null },
+      ],
+      descriptions: [keep, maxDays, neverTouch, kindKeep, sessionRoot],
+      values: [
+        { key: "kind.tmp.retain_days", descriptionId: "kind.retain_days", value: 1, defaultValue: 1, source: { kind: "default" } },
+        { key: "policy.max_retain_days", descriptionId: "policy.max_retain_days", value: 90, defaultValue: 90, source: { kind: "default" } },
+        { key: "policy.never_touch", descriptionId: "policy.never_touch", value: [], defaultValue: [], source: { kind: "default" } },
+        { key: "local.policy.never_touch", descriptionId: "policy.never_touch", value: [], defaultValue: [], source: { kind: "default" } },
+        { key: "sessions.root", descriptionId: "sessions.root", value: null, defaultValue: null, source: { kind: "default" } },
+      ],
+      tools: [
+        { id: "cargo", description: "Cargo build files", detected: true, active: true },
+        { id: "go", description: "Go build cache", detected: false, active: false },
+        { id: "gradle", description: "Gradle build cache", detected: false, active: false },
+      ],
+    },
+  });
+  mount(undefined, "/projects/helm");
+  await vi.waitFor(() => expect(document.body.textContent).toContain("No managed locations yet"));
+
+  expect(document.querySelector('[role="switch"][aria-label="Go"]')).not.toBeNull();
+  expect(document.querySelector('[role="switch"][aria-label="Gradle"]')).not.toBeNull();
+  const text = document.body.textContent ?? "";
+  expect(text).toContain("1 in active folder");
+  expect(text).toContain("In active folder");
+  expect(text).toContain("Project match checked in /projects/helm");
+  expect(text).not.toContain("Not detected");
+  expect(text).toContain("1 enabled");
+  expect(text).toContain("Folder types");
+  expect(text).toContain("Protection and limits");
+  expect(text).toContain("Session folders");
+  expect(text).toContain("Shared");
+  expect(text).toContain("This machine");
+
+  const maxInput = document.querySelector<HTMLInputElement>('[data-setting-id="policy.max_retain_days"]')!;
+  maxInput.value = "45";
+  maxInput.dispatchEvent(new Event("input", { bubbles: true }));
+  const discard = await vi.waitFor(() => {
+    const btn = [...document.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent === "Discard");
+    expect(btn).toBeDefined();
+    return btn!;
+  });
+  discard.click();
+  expect(maxInput.value).toBe("90");
 });

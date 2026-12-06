@@ -73,14 +73,14 @@ pub use alias_paths::{
 pub use availability::{connection_availability, location_availability};
 pub use clock::{Clock, SystemClock, SystemWallClock, WallClock};
 pub use command::{
-    phase2a_commands, CaseArg, Category, CommandId, CommandMeta, ConnectionsConnectArgs,
-    ConnectionsDeleteArgs, ConnectionsSaveArgs, CursorToArgs, FileCreateArgs, FileEditArgs,
-    FindCriteria, FindJumpArgs, FindStartArgs, FindTargetArg, HotlistTargetArgs, JobIdArgs,
-    LocationsBrowseSharesArgs, LocationsConnectArgs, LocationsDisconnectArgs,
-    LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs, LocationsOpenSmbAssistArgs,
-    MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PaneSide, PatternArgs, Registry,
-    SortArgs, ViewGotoArgs, ViewGotoLineArgs, ViewModeArg, ViewOpenArgs, ViewSearchArgs,
-    ViewSearchNavigateArgs, ViewSetModeArgs, ViewTarget, ViewTargetArgs,
+    phase2a_catalog, phase2a_commands, CaseArg, Category, CommandId, CommandMeta,
+    ConnectionsConnectArgs, ConnectionsDeleteArgs, ConnectionsSaveArgs, CursorToArgs,
+    FileCreateArgs, FileEditArgs, FindCriteria, FindJumpArgs, FindStartArgs, FindTargetArg,
+    HotlistTargetArgs, JobIdArgs, LocationsBrowseSharesArgs, LocationsConnectArgs,
+    LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs,
+    LocationsOpenSmbAssistArgs, MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PaneSide,
+    PatternArgs, Registry, SortArgs, ViewGotoArgs, ViewGotoLineArgs, ViewModeArg, ViewOpenArgs,
+    ViewSearchArgs, ViewSearchNavigateArgs, ViewSetModeArgs, ViewTarget, ViewTargetArgs,
 };
 pub use connections::{
     default_path as connections_default_path, ConnectionKind, ConnectionStore, SavedAuth,
@@ -133,9 +133,9 @@ pub use workspace::cmdline;
 pub use workspace::{
     select_favorites_import_candidates, validate_favorites_import_bindings, DroppedFavoriteOutcome,
     FavoriteRelocationCompletion, FavoriteRelocationPreparation, FavoritesImportSelection,
-    FavoritesImportWrite, FavoritesImportWriteOutcome, FavoritesInterchangeWrite,
-    FavoritesInterchangeWriteOutcome, PickControl, PickOutcome, PreparedDroppedFavorite,
-    PreparedPick,
+    FavoritesImportWorkers, FavoritesImportWrite, FavoritesImportWriteOutcome,
+    FavoritesInterchangeWrite, FavoritesInterchangeWriteOutcome, PickControl, PickOutcome,
+    PreparedDroppedFavorite, PreparedPick,
 };
 pub use workspace::{
     FavoriteActivation, FavoriteActivationOutcome, FavoriteHealthSettingsOutcome, FavoriteWrite,

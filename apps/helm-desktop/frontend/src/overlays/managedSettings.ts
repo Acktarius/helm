@@ -62,8 +62,22 @@ export function managedValueContext(value: ManagedSettingValue, snapshot: Manage
   return undefined;
 }
 
+const TOOL_LABELS: Record<string, string> = {
+  cargo: "Cargo",
+  go: "Go",
+  gradle: "Gradle",
+  jest: "Jest",
+  npm: "npm",
+  pip: "pip",
+  playwright: "Playwright",
+  pnpm: "pnpm",
+  sccache: "sccache",
+  uv: "uv",
+  vitest: "Vitest",
+};
+
 export function toolLabel(id: string): string {
-  return ({ cargo: "Cargo", jest: "Jest", uv: "uv" } as Record<string, string>)[id] ?? id;
+  return TOOL_LABELS[id] ?? id;
 }
 
 export function toolSettingId(id: string): string {

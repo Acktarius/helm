@@ -154,3 +154,76 @@ it("explains the empty, disabled and unavailable states", async () => {
   mount();
   await vi.waitFor(() => expect(byId("git-changes-unavailable")!.textContent).toMatch(/status 128/));
 });
+
+it("keeps Refresh steadily disabled without flickering across pending polls", async () => {
+  vi.useFakeTimers();
+  try {
+    query
+      .mockResolvedValueOnce({ GitChanges: "Pending" })
+      .mockResolvedValueOnce({ GitChanges: "Pending" })
+      .mockResolvedValueOnce({ GitChanges: "Pending" })
+      .mockResolvedValueOnce(ready("done.rs", 1));
+    mount();
+
+    const refreshBtn = byId("git-changes-refresh") as HTMLButtonElement;
+    const states: boolean[] = [refreshBtn.disabled];
+    const observer = new MutationObserver(() => states.push(refreshBtn.disabled));
+    observer.observe(refreshBtn, { attributes: true, attributeFilter: ["disabled"] });
+
+    await vi.advanceTimersByTimeAsync(250);
+    expect(refreshBtn.disabled).toBe(true);
+    expect(states).toEqual([true]);
+
+    await vi.advanceTimersByTimeAsync(150);
+    observer.disconnect();
+    expect(refreshBtn.disabled).toBe(false);
+    expect(states).toEqual([true, false]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("does not flicker buttons or recreate rows across identical refresh polls", async () => {
+  vi.useFakeTimers();
+  try {
+    query
+      .mockResolvedValueOnce(page([{ path: "a.rs" }], 1, { total: 60 }))
+      .mockResolvedValueOnce(page([{ path: "a.rs" }], 0, { total: 60, refreshing: true }))
+      .mockResolvedValueOnce(page([{ path: "a.rs" }], 0, { total: 60, refreshing: true }))
+      .mockResolvedValueOnce(page([{ path: "a.rs" }], 0, { total: 60, refreshing: true }))
+      .mockResolvedValueOnce(page([{ path: "a.rs" }], 2, { total: 60, refreshing: false }));
+    mount();
+    await vi.advanceTimersByTimeAsync(10);
+
+    const refreshBtn = byId("git-changes-refresh") as HTMLButtonElement;
+    const nextBtn = byId("git-changes-next") as HTMLButtonElement;
+    expect(refreshBtn.disabled).toBe(false);
+    expect(nextBtn.disabled).toBe(false);
+
+    refreshBtn.click();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(refreshBtn.disabled).toBe(true);
+
+    const rowNodeDuringRefresh = row("a.rs");
+    const refreshTransitions: boolean[] = [];
+    const nextTransitions: boolean[] = [];
+    const refreshObserver = new MutationObserver(() => refreshTransitions.push(refreshBtn.disabled));
+    const nextObserver = new MutationObserver(() => nextTransitions.push(nextBtn.disabled));
+    refreshObserver.observe(refreshBtn, { attributes: true, attributeFilter: ["disabled"] });
+    nextObserver.observe(nextBtn, { attributes: true, attributeFilter: ["disabled"] });
+
+    await vi.advanceTimersByTimeAsync(250);
+    expect(refreshTransitions).toEqual([]);
+    expect(nextTransitions).toEqual([]);
+    expect(row("a.rs")).toBe(rowNodeDuringRefresh);
+
+    await vi.advanceTimersByTimeAsync(150);
+    refreshObserver.disconnect();
+    nextObserver.disconnect();
+    expect(refreshBtn.disabled).toBe(false);
+    expect(refreshTransitions).toEqual([false]);
+    expect(nextTransitions).toEqual([]);
+  } finally {
+    vi.useRealTimers();
+  }
+});

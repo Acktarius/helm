@@ -299,7 +299,8 @@ mod tests {
         let max_buf = Arc::new(AtomicUsize::new(0));
         let inner = FakeVfs::builder()
             .dir("/")
-            .file("/huge.log", 2_000_000_000)
+            // 1024 chunks, 128x the preview cap: no whole-file read passes as bounded.
+            .file("/huge.log", 64 * 1024 * 1024)
             .build();
         let provider = Arc::new(ChunkSpyProvider {
             inner: Arc::new(inner),
@@ -317,8 +318,8 @@ mod tests {
             },
         )
         .expect("open");
-        // One line is enough: a 2 GB zeros file has no newlines, so asking for
-        // more lines would scan the whole stream (correct but CI-hostile).
+        // One line is enough: the zeros file has no newline, so even this
+        // scans the whole stream for the end of the first line.
         let window = session.query_text_window(0, 1).expect("first window");
         assert_eq!(window.lines.len(), 1);
         let observed = max_buf.load(Ordering::SeqCst);
