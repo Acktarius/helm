@@ -157,6 +157,9 @@ pub(crate) mod managed_folders;
 #[cfg(test)]
 #[path = "managed_folders_tests.rs"]
 mod managed_folders_tests;
+#[cfg(test)]
+#[path = "managed_schedule_tests.rs"]
+mod managed_schedule_tests;
 #[path = "multi_rename.rs"]
 mod multi_rename;
 #[cfg(test)]
@@ -684,6 +687,8 @@ pub struct App {
     /// The latest pair, group or Undo open result, shown in the status line
     /// until the next key (favorite-places 6.1).
     place_notice: Option<String>,
+    /// Calm startup notice loaded from the latest `last-report.json`.
+    managed_startup_notice: Option<(String, bool)>,
     favorites_height: std::cell::Cell<u16>,
     folder_intent: u64,
     network_panes: std::cell::RefCell<[Option<network_routes::NetworkPane>; 2]>,
@@ -830,6 +835,17 @@ impl App {
                 }
                 _ => None,
             });
+        let managed_startup_notice = shell
+            .with_workspace(|ws, reg, km| {
+                helm_core::handle_query(Some(ws), reg, km, Query::ManagedLastReport)
+            })
+            .ok()
+            .and_then(|reply| match reply {
+                QueryResult::ManagedLastReport(Some(report)) => {
+                    app_managed::format_managed_startup_notice(&report)
+                }
+                _ => None,
+            });
         let app = Self {
             filename_search_mode: std::cell::Cell::new(helm_api::QuickSearchMode::Typing),
             dynamic_work: None,
@@ -895,6 +911,7 @@ impl App {
             favorite_observations_seen: 0,
             manager: None,
             place_notice: None,
+            managed_startup_notice,
             favorites_height: std::cell::Cell::new(24),
             folder_intent: 0,
             network_panes: std::cell::RefCell::new([None, None]),
@@ -13427,6 +13444,16 @@ impl App {
                 "Quick View: ↑/↓ select  PgUp/PgDn scroll  ←/→ clip  Home reset  Ctrl+Q close"
                     .to_string(),
                 theme.muted,
+            ));
+        }
+        if let Some((notice, is_warning)) = &self.managed_startup_notice {
+            return Some((
+                notice.clone(),
+                if *is_warning {
+                    theme.warning
+                } else {
+                    theme.muted
+                },
             ));
         }
         None

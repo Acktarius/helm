@@ -202,6 +202,8 @@ enum ManagedAction {
         #[command(subcommand)]
         action: ScheduleAction,
     },
+    /// Run the daily managed-folders check and write last-report.json.
+    RunScheduled,
 }
 
 #[derive(Subcommand, Debug)]
@@ -315,6 +317,9 @@ enum ConfigAction {
         value: String,
         #[arg(long)]
         dry_run: bool,
+        /// Confirm enabling an automatic unattended cleanup option.
+        #[arg(long)]
+        yes: bool,
     },
     /// Restore a setting's built-in default.
     Reset {
@@ -642,6 +647,47 @@ pub fn run(args: ManagedArgs) -> Result<(), CliError> {
         ManagedAction::Config { action } => return config(&store, action, args.json),
         ManagedAction::Profiles { action } => return profiles(&store, action, args.json),
         ManagedAction::Schedule { .. } => unreachable!("handled before opening ManagedStore"),
+        ManagedAction::RunScheduled => {
+            let open_queue = |queue: &Path| {
+                let session = crate::QueueSession::open(Some(queue))
+                    .map_err(|error| managed::ManagedError::Quarantine(error.to_string()))?;
+                session.ws.engine().cloned().ok_or_else(|| {
+                    managed::ManagedError::Quarantine(
+                        "The managed queue could not be opened.".into(),
+                    )
+                })
+            };
+            let report = store
+                .run_scheduled(open_queue, &helm_platform::trash::OsTrash::new())
+                .map_err(fail)?;
+            if args.json {
+                return print_json(serde_json::to_value(report));
+            }
+            let ready_size = crate::format_binary_bytes(report.ready_to_quarantine_bytes, false);
+            println!(
+                "{} folders ready to quarantine ({ready_size}). {} quarantined, {} purged.",
+                report.ready_to_quarantine_count, report.quarantined_count, report.purged_count
+            );
+            for skipped in &report.open_sessions_skipped {
+                println!(
+                    "Open session kept: {} ({})",
+                    crate::escape_cli_controls(&skipped.path),
+                    crate::escape_cli_controls(&skipped.reason)
+                );
+            }
+            for warning in &report.low_free_space {
+                let free = crate::format_binary_bytes(warning.free_bytes, false);
+                let threshold = crate::format_binary_bytes(warning.threshold_bytes, false);
+                println!(
+                    "Low disk space in {}: {free} free (warning below {threshold}).",
+                    crate::escape_cli_controls(&warning.root)
+                );
+            }
+            for issue in &report.issues {
+                println!("Issue: {}", crate::escape_cli_controls(issue));
+            }
+            return Ok(());
+        }
         ManagedAction::Env {
             shell,
             repo,
@@ -811,7 +857,13 @@ fn profiles(store: &ManagedStore, action: ProfileAction, json: bool) -> Result<(
 fn config(store: &ManagedStore, action: ConfigAction, json: bool) -> Result<(), CliError> {
     let (edit, dry_run) = match action {
         ConfigAction::Show => {
-            return print_json(serde_json::to_value(store.config().map_err(fail)?))
+            let view = store.config().map_err(fail)?;
+            let schedule = store.schedule_state();
+            return print_json(Ok(serde_json::json!({
+                "documents": view.documents,
+                "effective": view.effective,
+                "schedule": schedule,
+            })));
         }
         ConfigAction::Validate => {
             store.config().map_err(fail)?;
@@ -859,7 +911,30 @@ fn config(store: &ManagedStore, action: ConfigAction, json: bool) -> Result<(), 
             setting,
             value,
             dry_run,
-        } => (ManagedConfigEdit::Set { setting, value }, dry_run),
+            yes,
+        } => {
+            if setting == "schedule.daily" {
+                return Err(fail(
+                    "Manage the daily check with `helm-cli managed schedule install` or `helm-cli managed schedule remove` (use `print` to preview without installing).",
+                ));
+            }
+            if !dry_run && !yes {
+                if let Some(warning) = automatic_option_confirmation(store, &setting, &value) {
+                    // Validate first so missing roots or unset quarantine_days report their real fix.
+                    store
+                        .edit_config(
+                            ManagedConfigEdit::Set {
+                                setting: setting.clone(),
+                                value: value.clone(),
+                            },
+                            true,
+                        )
+                        .map_err(fail)?;
+                    return Err(fail(warning));
+                }
+            }
+            (ManagedConfigEdit::Set { setting, value }, dry_run)
+        }
         ConfigAction::Reset { setting, dry_run } => (ManagedConfigEdit::Reset { setting }, dry_run),
         ConfigAction::AddKind {
             id,
@@ -890,6 +965,56 @@ fn config(store: &ManagedStore, action: ConfigAction, json: bool) -> Result<(), 
     };
     print_json(serde_json::to_value(
         store.edit_config(edit, dry_run).map_err(fail)?,
+    ))
+}
+
+fn automatic_option_confirmation(
+    store: &ManagedStore,
+    setting: &str,
+    value: &str,
+) -> Option<String> {
+    let enabling = matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "true" | "on" | "yes"
+    );
+    if !enabling {
+        return None;
+    }
+    let parts: Vec<_> = setting.split('.').collect();
+    let [_, root_id, field] = parts.as_slice() else {
+        return None;
+    };
+    if parts[0] != "root" {
+        return None;
+    }
+    let desc_id = match *field {
+        "auto_quarantine" => "root.<id>.auto_quarantine",
+        "auto_purge" => "root.<id>.auto_purge",
+        _ => return None,
+    };
+    let consequence = managed::settings()
+        .into_iter()
+        .find(|item| item.id == desc_id)
+        .and_then(|item| item.risk_note)
+        .unwrap_or("This enables automatic unattended cleanup during the daily check.");
+    let days_note = if *field == "auto_purge" {
+        store
+            .config()
+            .ok()
+            .and_then(|view| {
+                view.effective
+                    .roots
+                    .into_iter()
+                    .find(|root| root.id == *root_id)
+                    .and_then(|root| root.quarantine_days)
+            })
+            .map(|days| format!(" (quarantine keep period: {days} days)"))
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    Some(format!(
+        "Confirmation required for {root_id}{days_note}: {consequence} Re-run with --yes to confirm, or --dry-run to preview."
     ))
 }
 

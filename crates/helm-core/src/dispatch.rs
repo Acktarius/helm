@@ -335,6 +335,9 @@ fn handle_command_core(
         Command::EditManagedSettings { edit, dry_run } => workspace
             .edit_managed_settings(edit, dry_run)
             .map(|change| Some(QueryResult::ManagedSettingsChange(change))),
+        Command::SetManagedSchedule { enabled } => workspace
+            .set_managed_schedule(enabled)
+            .map(|state| Some(QueryResult::ManagedSchedule(state))),
         Command::CmdlineSubmit {
             pane,
             line,
@@ -1819,6 +1822,10 @@ fn handle_query_core(
             .ok_or(CoreError::NoWorkspace)?
             .managed_settings()
             .map(QueryResult::ManagedSettings),
+        Query::ManagedLastReport => workspace
+            .ok_or(CoreError::NoWorkspace)?
+            .managed_last_report()
+            .map(QueryResult::ManagedLastReport),
         Query::ManagedSettingsPreview {
             draft,
             offset,

@@ -201,6 +201,12 @@ import {
   initialReconnectNoticeState,
   loadReconnectNotice,
 } from "./overlays/reconnectNoticeState";
+import { ManagedStartupNotice } from "./overlays/ManagedStartupNotice";
+import {
+  dismissManagedStartupNotice,
+  initialManagedStartupNoticeState,
+  loadManagedStartupNotice,
+} from "./overlays/managedStartupNoticeState";
 import {
   connectionsAutorunRequested,
   loadConnectionsAutorunFixture,
@@ -1141,6 +1147,9 @@ function App(props: AppProps) {
   // The saved-connection recovery notice is local to this process. Its state
   // remembers dismissal even if diagnostics are read again during this launch.
   const [reconnectNotice, setReconnectNotice] = createSignal(initialReconnectNoticeState());
+  const [managedStartupNotice, setManagedStartupNotice] = createSignal(
+    initialManagedStartupNoticeState(),
+  );
   // The diagnostics *read* failing is its own fact, distinct from any store
   // having failed to load — see the catch in `onMount`.
   const [diagnosticsError, setDiagnosticsError] = createSignal<string | null>(null);
@@ -5861,6 +5870,18 @@ function App(props: AppProps) {
         setDiagnosticsError(err instanceof Error ? err.message : String(err));
       });
 
+    void query("ManagedLastReport")
+      .then((reply) => {
+        if ("ManagedLastReport" in reply) {
+          setManagedStartupNotice((state) =>
+            loadManagedStartupNotice(state, reply.ManagedLastReport),
+          );
+        }
+      })
+      .catch(() => {
+        // Missing or unreadable last-report.json stays quiet at startup.
+      });
+
     // Task 8.3: HELM_UI_AUTORUN=intro drives the intro's own dismissal path
     // (via `introDismiss`, exposed once `IntroOverlay` mounts) rather than
     // writing the settings flag directly — see `runIntroAutorun`'s doc.
@@ -7004,6 +7025,19 @@ function App(props: AppProps) {
               reason={reason()}
               onOpenConnections={() => setConnectionsOpen(true)}
               onDismiss={() => setReconnectNotice(dismissReconnectNotice)}
+            />
+          )}
+        </Show>
+        <Show when={managedStartupNotice().message}>
+          {(message) => (
+            <ManagedStartupNotice
+              message={message()}
+              hasWarning={managedStartupNotice().hasWarning}
+              onOpenManaged={() => {
+                setManagedStartupNotice(dismissManagedStartupNotice);
+                setManagedFoldersOpen(true);
+              }}
+              onDismiss={() => setManagedStartupNotice(dismissManagedStartupNotice)}
             />
           )}
         </Show>

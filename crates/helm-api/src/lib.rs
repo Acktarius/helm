@@ -857,6 +857,10 @@ pub enum Command {
         #[serde(default)]
         dry_run: bool,
     },
+    /// Install or remove Helm's user-level daily managed-folders scheduled check.
+    SetManagedSchedule {
+        enabled: bool,
+    },
     /// Save the folder tree layout and apply it to the open workspace.
     SetFolderTreeLayout {
         layout: FolderTreeLayout,
@@ -1841,6 +1845,8 @@ pub enum Query {
         refresh: bool,
     },
     ManagedSettings,
+    /// Most recent report written by `helm-cli managed run-scheduled`, if any.
+    ManagedLastReport,
     /// What a proposed location would report, using an unsaved configuration.
     ManagedSettingsPreview {
         draft: ManagedLocationDraft,
@@ -2738,6 +2744,8 @@ pub enum QueryResult {
     ManagedQuarantineWindow(ManagedQuarantineWindow),
     ManagedSettings(ManagedSettingsSnapshot),
     ManagedSettingsChange(ManagedConfigChange),
+    ManagedLastReport(Option<ManagedLastReport>),
+    ManagedSchedule(ManagedScheduleState),
     FolderTree(FolderTreeResult),
     GitSettings {
         installed: bool,

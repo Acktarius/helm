@@ -4,10 +4,10 @@
 
 ## 2. Unattended runs
 
-- [ ] 2.1 Test that with defaults a scheduled run only writes the report.
-- [ ] 2.2 Test `auto_quarantine` applies only to closed sessions and `auto_purge` only past `quarantine_days`.
-- [ ] 2.3 Add the last-report query; update snapshots; startup notice in desktop and TUI.
-- [ ] 2.4 Settings controls and `managed config` keys for the schedule and automatic options, with consequence text from the description records and confirmation when enabling; review against `docs/settings-ux.md`.
+- [x] 2.1 Test that with defaults a scheduled run only writes the report.
+- [x] 2.2 Test `auto_quarantine` applies only to closed sessions and `auto_purge` only past `quarantine_days`.
+- [x] 2.3 Add the last-report query; update snapshots; startup notice in desktop and TUI.
+- [x] 2.4 Settings controls and `managed config` keys for the schedule and automatic options, with consequence text from the description records and confirmation when enabling; review against `docs/settings-ux.md`.
 
 ## 3. Product loop
 

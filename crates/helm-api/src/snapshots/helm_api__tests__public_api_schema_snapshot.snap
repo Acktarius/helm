@@ -4254,6 +4254,27 @@ expression: rendered
           "additionalProperties": false
         },
         {
+          "description": "Install or remove Helm's user-level daily managed-folders scheduled check.",
+          "type": "object",
+          "required": [
+            "SetManagedSchedule"
+          ],
+          "properties": {
+            "SetManagedSchedule": {
+              "type": "object",
+              "required": [
+                "enabled"
+              ],
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "Save the folder tree layout and apply it to the open workspace.",
           "type": "object",
           "required": [
@@ -20178,6 +20199,81 @@ expression: rendered
         }
       }
     },
+    "ManagedLastReport": {
+      "type": "object",
+      "required": [
+        "generatedAt",
+        "purgedBytes",
+        "purgedCount",
+        "quarantinedBytes",
+        "quarantinedCount",
+        "readyToQuarantineBytes",
+        "readyToQuarantineCount",
+        "schema"
+      ],
+      "properties": {
+        "generatedAt": {
+          "type": "string"
+        },
+        "issues": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "lowFreeSpace": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ManagedLowSpaceWarning"
+          }
+        },
+        "openSessionsSkipped": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ManagedOpenSessionSkipped"
+          }
+        },
+        "purgedBytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "purgedCount": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "quarantinedBytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "quarantinedCount": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "readyToQuarantineBytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "readyToQuarantineCount": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "roots": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ManagedScheduledRootSummary"
+          }
+        },
+        "schema": {
+          "type": "string"
+        }
+      }
+    },
     "ManagedLeaseState": {
       "type": "string",
       "enum": [
@@ -20246,6 +20342,33 @@ expression: rendered
             "null"
           ],
           "format": "uint32",
+          "minimum": 0.0
+        }
+      }
+    },
+    "ManagedLowSpaceWarning": {
+      "type": "object",
+      "required": [
+        "freeBytes",
+        "path",
+        "root",
+        "thresholdBytes"
+      ],
+      "properties": {
+        "freeBytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "path": {
+          "type": "string"
+        },
+        "root": {
+          "type": "string"
+        },
+        "thresholdBytes": {
+          "type": "integer",
+          "format": "uint64",
           "minimum": 0.0
         }
       }
@@ -20382,6 +20505,31 @@ expression: rendered
           }
         }
       ]
+    },
+    "ManagedOpenSessionSkipped": {
+      "type": "object",
+      "required": [
+        "path",
+        "reason",
+        "root"
+      ],
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "root": {
+          "type": "string"
+        },
+        "session": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
     },
     "ManagedPin": {
       "type": "string",
@@ -20897,6 +21045,106 @@ expression: rendered
         "allocate"
       ]
     },
+    "ManagedScheduleState": {
+      "type": "object",
+      "required": [
+        "installed"
+      ],
+      "properties": {
+        "backend": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "installed": {
+          "type": "boolean"
+        },
+        "taskName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "unavailableReason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "ManagedScheduledRootSummary": {
+      "type": "object",
+      "required": [
+        "autoPurge",
+        "autoQuarantine",
+        "id",
+        "purgedBytes",
+        "purgedCount",
+        "quarantinedBytes",
+        "quarantinedCount",
+        "readyToQuarantineBytes",
+        "readyToQuarantineCount"
+      ],
+      "properties": {
+        "autoPurge": {
+          "type": "boolean"
+        },
+        "autoQuarantine": {
+          "type": "boolean"
+        },
+        "freeBytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "id": {
+          "type": "string"
+        },
+        "lowFreeSpaceBytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "purgedBytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "purgedCount": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "quarantinedBytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "quarantinedCount": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "readyToQuarantineBytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "readyToQuarantineCount": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        }
+      }
+    },
     "ManagedSettingDescription": {
       "type": "object",
       "required": [
@@ -21060,6 +21308,16 @@ expression: rendered
           "items": {
             "$ref": "#/definitions/ManagedLocationKind"
           }
+        },
+        "schedule": {
+          "default": {
+            "installed": false
+          },
+          "allOf": [
+            {
+              "$ref": "#/definitions/ManagedScheduleState"
+            }
+          ]
         },
         "tools": {
           "type": "array",
@@ -23732,6 +23990,13 @@ expression: rendered
           "additionalProperties": false
         },
         {
+          "description": "Most recent report written by `helm-cli managed run-scheduled`, if any.",
+          "type": "string",
+          "enum": [
+            "ManagedLastReport"
+          ]
+        },
+        {
           "description": "What a proposed location would report, using an unsaved configuration.",
           "type": "object",
           "required": [
@@ -26208,6 +26473,37 @@ expression: rendered
           "properties": {
             "ManagedSettingsChange": {
               "$ref": "#/definitions/ManagedConfigChange"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "ManagedLastReport"
+          ],
+          "properties": {
+            "ManagedLastReport": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/ManagedLastReport"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "ManagedSchedule"
+          ],
+          "properties": {
+            "ManagedSchedule": {
+              "$ref": "#/definitions/ManagedScheduleState"
             }
           },
           "additionalProperties": false

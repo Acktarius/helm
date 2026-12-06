@@ -219,6 +219,12 @@ quarantine for you to review before a later purge.
 | “Put new session folders here” | `managed config set sessions.root ID` with an allocate location |
 | “Use these locations for tool output” | `managed config set sessions.caches ID` or `managed config set sessions.scratch ID` |
 | “Use this tool's managed paths” | `managed profiles enable ID`, reversed with `managed profiles disable ID` |
+| “Check my managed folders daily” | Preview the OS scheduler entry with `managed schedule print --json` (installs nothing), confirm, then install with `managed schedule install --json`. Undo with `managed schedule remove --json`. |
+| “Set aside expired folders automatically during the daily check” | Explain that this moves expired folders from closed sessions only (open sessions stay untouched). Preview with `managed config set root.ID.auto_quarantine true --dry-run --json`, confirm, then apply with `--yes --json`. Undo with `managed config set root.ID.auto_quarantine false --json`. |
+| “Delete set-aside folders automatically after N days” | Explain that this permanently deletes quarantined folders once older than `quarantine_days` and cannot be undone. Ensure `root.ID.quarantine_days` is set, preview with `managed config set root.ID.auto_purge true --dry-run --json`, confirm, then apply with `--yes --json`. Undo with `managed config set root.ID.auto_purge false --json`. |
+| “Warn me when disk space is low in this location” | Preview with `managed config set root.ID.low_free_space_bytes 10G --dry-run --json` (accepts bytes or K/M/G/T binary units), then save without `--dry-run`. Undo with `managed config reset root.ID.low_free_space_bytes --json`. |
+
+Run `helm-cli managed run-scheduled --json` to execute the scheduled check immediately and update `last-report.json`. Under default settings it writes `last-report.json` and changes nothing. Desktop and terminal show a calm startup notice from `last-report.json` when folders are ready to quarantine or a location's volume is below `low_free_space_bytes`. In Settings → Managed Folders, **Set aside expired folders automatically** and **Delete set-aside folders after N days** stay unavailable until **Check daily** is installed, and enabling either asks for confirmation.
 
 Use `managed config set policy.max_retain_days DAYS` to change the upper limit.
 Each type's keep period must fit within that limit. See [running Helm](running-helm.md#managed-folders).

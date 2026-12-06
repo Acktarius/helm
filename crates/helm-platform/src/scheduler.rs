@@ -1364,8 +1364,12 @@ fn quote_systemd_arg(arg: &str) -> String {
     for ch in arg.chars() {
         if matches!(ch, '\\' | '"') {
             out.push('\\');
+            out.push(ch);
+        } else if ch == '%' {
+            out.push_str("%%");
+        } else {
+            out.push(ch);
         }
-        out.push(ch);
     }
     out.push('"');
     out

@@ -15,6 +15,9 @@ mod quarantine_purge;
 mod quarantine_recovery;
 mod quarantine_store;
 mod report;
+mod scheduled;
+#[cfg(test)]
+mod scheduled_tests;
 mod sessions;
 mod settings_view;
 #[cfg(test)]
@@ -77,6 +80,10 @@ pub enum ManagedError {
     InvalidPlan { path: PathBuf, reason: String },
     #[error("{0}")]
     Quarantine(String),
+    #[error("Another scheduled managed-folders check is already running.")]
+    ScheduledRunInProgress,
+    #[error("{0}")]
+    Schedule(String),
     #[error("{source}")]
     AfterRecovery {
         #[source]

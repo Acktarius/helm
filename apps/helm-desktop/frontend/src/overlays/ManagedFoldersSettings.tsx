@@ -4,7 +4,16 @@ import { ManagedLocationWizard } from "./ManagedLocationWizard";
 import { ManagedRetentionReview } from "./ManagedRetentionReview";
 import { focusSettingWhenPresent, rafFocusClock } from "./focusSetting";
 import {
-  ADD_MANAGED_LOCATION, editManagedSettings, isRetentionSetting, managedSettingsError, managedValueContext, toolLabel, toolSettingId,
+  ADD_MANAGED_LOCATION,
+  SCHEDULE_DAILY_SETTING,
+  editManagedSettings,
+  isAutomaticCleanupSetting,
+  isRetentionSetting,
+  managedSettingsError,
+  managedValueContext,
+  setManagedSchedule,
+  toolLabel,
+  toolSettingId,
 } from "./managedSettings";
 import "./managed-settings.css";
 
@@ -25,11 +34,34 @@ export function ManagedFoldersSettings(props: {
   let section: HTMLElement | undefined;
   const descriptions = () => new Map(props.snapshot?.descriptions.map(item => [item.id, item]));
   const values = () => props.snapshot?.values ?? [];
+  const schedule = () => props.snapshot?.schedule ?? { installed: false };
+  const scheduleDesc = () => descriptions().get(SCHEDULE_DAILY_SETTING);
   const locations = () => values().filter(value => value.descriptionId === "root.id").map(value => String(value.value));
   const locationPath = (id: string) => values().find(value => value.key === `paths.${id}`)?.value;
+  const locationQuarantineDays = (id: string): number | undefined => {
+    const raw = values().find(value => value.key === `root.${id}.quarantine_days`)?.value;
+    return typeof raw === "number" ? raw : undefined;
+  };
   const otherValues = () => values().filter(value => !value.key.startsWith("root.") && !value.key.startsWith("paths."));
   const toolsSource = () => values().find(value => value.key === "profiles")?.source;
   const focus = (id: string) => focusSettingWhenPresent(section, id, rafFocusClock);
+
+  async function toggleSchedule(enabled: boolean) {
+    if (saving()) return;
+    setSaving(true);
+    setFailure("");
+    setNotice("");
+    try {
+      await props.trackWrite(() => setManagedSchedule(enabled))();
+      setNotice(enabled ? "Daily check installed." : "Daily check removed.");
+      await props.onReload();
+    } catch (error) {
+      setFailure(managedSettingsError(error));
+    } finally {
+      setSaving(false);
+      if (notice()) focus(SCHEDULE_DAILY_SETTING);
+    }
+  }
 
   async function save(edit: ManagedConfigEdit, target: string) {
     if (saving()) return;
@@ -62,6 +94,19 @@ export function ManagedFoldersSettings(props: {
     const description = descriptions().get(value.descriptionId);
     const snapshot = props.snapshot;
     if (!description || !snapshot) return;
+    if (isAutomaticCleanupSetting(value.key)) {
+      const rootId = value.key.split(".")[1] ?? "";
+      return <ManagedAutoCleanupControl
+        value={value}
+        rootId={rootId}
+        description={description}
+        quarantineDays={locationQuarantineDays(rootId)}
+        scheduleInstalled={schedule().installed}
+        busy={saving() || adding() || !!stopping() || (!!reviewing() && reviewing() !== value.key)}
+        onReview={open => setReviewing(open ? value.key : undefined)}
+        onSave={edit => save(edit, value.key)}
+      />;
+    }
     return <ManagedValueControl value={value} description={description} snapshot={snapshot} locations={locations()}
       busy={saving() || adding() || !!stopping() || (!!reviewing() && reviewing() !== value.key)}
       onReview={open => setReviewing(open ? value.key : undefined)} onSave={edit => save(edit, value.key)} />;
@@ -93,6 +138,35 @@ export function ManagedFoldersSettings(props: {
           </Show>
           <Show when={failure()}><p class="shell-overlay__error" role="alert">{failure()}</p></Show>
           <Show when={notice()}><p role="status">{notice()}</p></Show>
+
+          <Show when={scheduleDesc()}>{desc => <section class="managed-settings__location" data-testid="managed-schedule-section">
+            <h4>Daily check</h4>
+            <div class="managed-settings__control">
+              <div class="managed-settings__actions">
+                <button type="button" class="shell-overlay__btn" role="switch"
+                  aria-checked={schedule().installed}
+                  aria-label={desc().label}
+                  data-setting-id={SCHEDULE_DAILY_SETTING}
+                  data-testid="managed-schedule-toggle"
+                  disabled={saving() || adding() || !!stopping() || !!reviewing() || !!schedule().unavailableReason}
+                  onClick={() => void toggleSchedule(!schedule().installed)}>
+                  {desc().label} {schedule().installed ? "On" : "Off"}
+                </button>
+                <Show when={schedule().backend}>{backend => <span>{backend()}</span>}</Show>
+                <button type="button" class="shell-overlay__btn settings-reset-btn"
+                  disabled={saving() || adding() || !!stopping() || !!reviewing() || !schedule().installed}
+                  aria-label={`Reset ${desc().label} to default`}
+                  onClick={() => void toggleSchedule(false)}>
+                  Reset to default
+                </button>
+              </div>
+              <p>{desc().description}</p>
+              <Show when={desc().riskNote}>{note => <p>{note()}</p>}</Show>
+              <Show when={schedule().unavailableReason}>{reason => <p class="shell-overlay__error" role="alert">{reason()}</p>}</Show>
+              <details><summary>Setting id</summary><code>{SCHEDULE_DAILY_SETTING}</code><p>{desc().allowedValues}</p>
+                <p>Default {desc().default}</p></details>
+            </div>
+          </section>}</Show>
 
           <For each={locations()}>{id => <section class="managed-settings__location">
             <h4>{id}</h4>
@@ -297,4 +371,104 @@ function ManagedValueControl(props: {
     <details><summary>Setting id</summary><code>{props.value.key}</code><p>{props.description.allowedValues}</p>
       <p>Default {props.description.default}</p></details>
   </form>;
+}
+
+function ManagedAutoCleanupControl(props: {
+  value: ManagedSettingValue;
+  rootId: string;
+  description: ManagedSettingDescription;
+  quarantineDays?: number;
+  scheduleInstalled: boolean;
+  busy: boolean;
+  onReview: (open: boolean) => void;
+  onSave: (edit: ManagedConfigEdit) => Promise<void>;
+}) {
+  const enabled = () => props.value.value === true;
+  const isPurge = () => props.description.id === "root.<id>.auto_purge";
+  const label = () => {
+    if (isPurge() && props.quarantineDays !== undefined) {
+      return `Delete set-aside folders after ${props.quarantineDays} days`;
+    }
+    return props.description.label;
+  };
+  const readOnly = () => props.value.source.kind === "project";
+  const lockedBySchedule = () => !props.scheduleInstalled && !enabled();
+  const [confirming, setConfirming] = createSignal(false);
+  const [error, setError] = createSignal("");
+  const fieldId = `managed-setting-${props.value.key}`;
+
+  const consequenceText = () => {
+    const base = props.description.riskNote ?? props.description.description;
+    if (isPurge() && props.quarantineDays !== undefined) {
+      return `${props.rootId}: ${base} (after ${props.quarantineDays} days in quarantine).`;
+    }
+    return `${props.rootId}: ${base}`;
+  };
+
+  async function requestToggle() {
+    setError("");
+    if (enabled()) {
+      await props.onSave({ action: "set", setting: props.value.key, value: "false" });
+      return;
+    }
+    try {
+      await editManagedSettings({ action: "set", setting: props.value.key, value: "true" }, true);
+      setConfirming(true);
+      props.onReview(true);
+    } catch (failure) {
+      setError(managedSettingsError(failure));
+    }
+  }
+
+  return <section class="managed-settings__control">
+    <div class="managed-settings__actions">
+      <button type="button" class="shell-overlay__btn" role="switch"
+        id={fieldId}
+        aria-checked={enabled()}
+        aria-label={label()}
+        aria-describedby={`${fieldId}-help`}
+        data-setting-id={props.value.key}
+        data-testid={`managed-auto-toggle-${props.value.key}`}
+        disabled={props.busy || readOnly() || confirming() || lockedBySchedule()}
+        onClick={() => void requestToggle()}>
+        {label()} {enabled() ? "On" : "Off"}
+      </button>
+      <button type="button" class="shell-overlay__btn settings-reset-btn"
+        disabled={props.busy || readOnly() || confirming() || props.value.source.kind === "default"}
+        aria-label={`Reset ${label()} to default`}
+        onClick={() => void props.onSave({ action: "reset", setting: props.value.key })}>
+        Reset to default
+      </button>
+    </div>
+    <p id={`${fieldId}-help`}>{props.description.description}</p>
+    <Show when={props.description.riskNote}><p>{props.description.riskNote}</p></Show>
+    <Show when={lockedBySchedule()}>
+      <p>Install Check daily above to enable this automatic option.</p>
+    </Show>
+    <Source source={props.value.source} />
+    <Show when={error()}><p class="shell-overlay__error" role="alert">{error()}</p></Show>
+    <Show when={confirming()}>
+      <section class="managed-settings__control" data-testid={`managed-auto-confirm-${props.value.key}`}>
+        <h4>Enable {label()} for {props.rootId}?</h4>
+        <p>{consequenceText()}</p>
+        <div class="managed-settings__actions">
+          <button type="button" class="shell-overlay__btn" disabled={props.busy}
+            data-testid={`managed-auto-cancel-${props.value.key}`}
+            onClick={() => {
+              setConfirming(false);
+              props.onReview(false);
+              queueMicrotask(() => document.getElementById(fieldId)?.focus());
+            }}>Cancel</button>
+          <button type="button" class="shell-overlay__btn shell-overlay__btn--primary" disabled={props.busy}
+            data-testid={`managed-auto-accept-${props.value.key}`}
+            onClick={() => {
+              setConfirming(false);
+              void props.onSave({ action: "set", setting: props.value.key, value: "true" });
+            }}>Confirm</button>
+        </div>
+      </section>
+    </Show>
+    <details><summary>Setting id</summary><code>{props.value.key}</code><p>{props.description.allowedValues}</p>
+      <p>Default {props.description.default}</p></details>
+  </section>;
 }
