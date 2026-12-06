@@ -6,8 +6,10 @@ use crate::{CoreError, Location, Result};
 use helm_api::{
     ChosenScope, ChosenSource, RecordedTransferSource, TransferDraft,
     TransferInterpretation as Interpretation, TransferOperation, TransferRefusal as Refusal,
-    TransferSourceOrigin, TransferValidation, VerifyAvailability, VerifyUnavailableReason,
+    TransferSourceOrigin, TransferSpeedPresets, TransferSpeedProfile, TransferValidation,
+    VerifyAvailability, VerifyUnavailableReason,
 };
+use helm_platform::drives::{DriveCache, StorageTier};
 use helm_vfs::{FileType, MountedProvider, TargetKind, VPath, VfsError, VfsName, VfsProvider};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -155,6 +157,7 @@ pub struct PreparedTransferValidation {
     capture: Option<Arc<Capture>>,
     mounts: MountedProvider,
     locations: Vec<Location>,
+    drives: DriveCache,
     result: TransferValidation,
     revision: u64,
     permit: Option<Permit>,
@@ -294,6 +297,7 @@ impl Workspace {
                     capture: None,
                     mounts: self.mounts.share(),
                     locations: Vec::new(),
+                    drives: self.drives.clone(),
                     result: TransferValidation {
                         alias: None,
                         capture,
@@ -303,6 +307,7 @@ impl Workspace {
                         refusal: None,
                         verify: None,
                         destination_remote: None,
+                        speed_limit_presets: None,
                     },
                     revision: self.transfer.revision,
                     permit,
@@ -844,6 +849,7 @@ impl Workspace {
             refusal: None,
             verify: None,
             destination_remote: None,
+            speed_limit_presets: None,
         };
         let owned = self
             .transfer
@@ -879,6 +885,7 @@ impl Workspace {
             } else {
                 Vec::new()
             },
+            drives: self.drives.clone(),
             result,
             revision: self.transfer.revision,
             permit,
@@ -1156,6 +1163,7 @@ impl PreparedTransferValidation {
                             validate(
                                 &self.mounts,
                                 &self.locations,
+                                &self.drives,
                                 capture,
                                 &mut self.result,
                                 path,
@@ -1309,6 +1317,7 @@ fn directory(metadata: Option<&helm_vfs::Metadata>) -> std::result::Result<(), R
 fn validate(
     mounts: &MountedProvider,
     locations: &[Location],
+    drives: &DriveCache,
     capture: &Capture,
     result: &mut TransferValidation,
     destination: &VPath,
@@ -1383,11 +1392,21 @@ fn validate(
             reason: VerifyUnavailableReason::DestinationUnavailable,
         },
     });
-    result.destination_remote = Some(
-        native_share
-            || classify_listing_budget(destination_provider.kind(), destination, locations)
-                == ListingBudgetClass::Network,
-    );
+    let destination_remote = native_share
+        || classify_listing_budget(destination_provider.kind(), destination, locations)
+            == ListingBudgetClass::Network;
+    result.destination_remote = Some(destination_remote);
+    let destination_tier = if destination_remote {
+        StorageTier::Network
+    } else {
+        receiving_native
+            .as_deref()
+            .map_or(StorageTier::Unknown, |native| drives.storage_tier(native))
+    };
+    let source_tier = representative_source_tier(mounts, locations, drives, capture);
+    result.speed_limit_presets = Some(speed_limit_presets_for_tier(
+        destination_tier.slower(source_tier),
+    ));
     if directory_intent
         && matches!(capture.mode, CaptureMode::Scoped(_))
         && capture.sources.len() > 1
@@ -1719,4 +1738,193 @@ fn folder_evidence(
     };
     cache.insert(key, native.clone());
     Ok(native)
+}
+
+fn representative_source_tier(
+    mounts: &MountedProvider,
+    locations: &[Location],
+    drives: &DriveCache,
+    capture: &Capture,
+) -> StorageTier {
+    let sample_path = match &capture.sources {
+        CapturedSources::Directory(directory) => Some(directory.parent.clone()),
+        CapturedSources::Paths(paths) => paths.first().map(|source| source.path.clone()),
+    };
+    let Some(path) = sample_path else {
+        return StorageTier::Unknown;
+    };
+    let Ok((provider, relative)) = mounts.resolve(&path) else {
+        return StorageTier::Unknown;
+    };
+    if classify_listing_budget(provider.kind(), &path, locations) == ListingBudgetClass::Network {
+        return StorageTier::Network;
+    }
+    match provider.project_os_path(&relative) {
+        Ok(native) => {
+            if matches!(
+                native.components().next(),
+                Some(std::path::Component::Prefix(prefix))
+                    if matches!(
+                        prefix.kind(),
+                        std::path::Prefix::UNC(..) | std::path::Prefix::VerbatimUNC(..)
+                    )
+            ) {
+                StorageTier::Network
+            } else {
+                drives.storage_tier(&native)
+            }
+        }
+        Err(_) => StorageTier::Unknown,
+    }
+}
+
+pub(crate) fn speed_limit_presets_for_tier(tier: StorageTier) -> TransferSpeedPresets {
+    const KIB: u64 = 1024;
+    const MIB: u64 = 1024 * 1024;
+    const GIB: u64 = 1024 * 1024 * 1024;
+    let (profile, rates_bytes_per_sec) = match tier {
+        StorageTier::Nvme => (
+            TransferSpeedProfile::Nvme,
+            vec![
+                10 * MIB,
+                50 * MIB,
+                100 * MIB,
+                250 * MIB,
+                500 * MIB,
+                GIB,
+                2 * GIB,
+            ],
+        ),
+        StorageTier::Ssd => (
+            TransferSpeedProfile::Ssd,
+            vec![5 * MIB, 25 * MIB, 50 * MIB, 100 * MIB, 250 * MIB, 500 * MIB],
+        ),
+        StorageTier::Hdd => (
+            TransferSpeedProfile::Hdd,
+            vec![2 * MIB, 5 * MIB, 10 * MIB, 25 * MIB, 50 * MIB, 100 * MIB],
+        ),
+        StorageTier::Removable => (
+            TransferSpeedProfile::Removable,
+            vec![MIB, 5 * MIB, 10 * MIB, 25 * MIB, 50 * MIB, 100 * MIB],
+        ),
+        StorageTier::Network => (
+            TransferSpeedProfile::Network,
+            vec![
+                512 * KIB,
+                MIB,
+                5 * MIB,
+                10 * MIB,
+                25 * MIB,
+                50 * MIB,
+                100 * MIB,
+            ],
+        ),
+        StorageTier::Unknown => (
+            TransferSpeedProfile::Local,
+            vec![MIB, 10 * MIB, 50 * MIB, 100 * MIB, 250 * MIB, 500 * MIB],
+        ),
+    };
+    TransferSpeedPresets {
+        profile,
+        rates_bytes_per_sec,
+    }
+}
+
+#[cfg(test)]
+mod speed_preset_tests {
+    use super::*;
+
+    #[test]
+    fn every_storage_tier_produces_ascending_valid_presets() {
+        for tier in [
+            StorageTier::Nvme,
+            StorageTier::Ssd,
+            StorageTier::Hdd,
+            StorageTier::Removable,
+            StorageTier::Network,
+            StorageTier::Unknown,
+        ] {
+            let presets = speed_limit_presets_for_tier(tier);
+            assert!(
+                !presets.rates_bytes_per_sec.is_empty(),
+                "tier {tier:?} must expose at least one preset"
+            );
+            for window in presets.rates_bytes_per_sec.windows(2) {
+                assert!(
+                    window[0] < window[1],
+                    "tier {tier:?} presets must be strictly ascending: {:?}",
+                    presets.rates_bytes_per_sec
+                );
+            }
+            for &rate in &presets.rates_bytes_per_sec {
+                assert!(
+                    (helm_ops::MIN_TRANSFER_SPEED_LIMIT..=helm_ops::MAX_TRANSFER_SPEED_LIMIT)
+                        .contains(&rate),
+                    "preset {rate} for {tier:?} must stay within ops bounds"
+                );
+            }
+        }
+        let nvme = speed_limit_presets_for_tier(StorageTier::Nvme);
+        let net = speed_limit_presets_for_tier(StorageTier::Network);
+        assert!(nvme.rates_bytes_per_sec.last() > net.rates_bytes_per_sec.last());
+        assert!(net.rates_bytes_per_sec.first() < nvme.rates_bytes_per_sec.first());
+    }
+
+    #[test]
+    fn validate_transfer_populates_presets_from_workspace_drive_tier() {
+        use helm_platform::drives::{DriveProbe, DriveSnapshot};
+        use helm_vfs::{LocalProvider, MountTable};
+
+        struct NvmeProbe;
+        impl DriveProbe for NvmeProbe {
+            fn probe(&self) -> DriveSnapshot {
+                DriveSnapshot::default()
+            }
+            fn probe_storage_tier(&self, _root: &std::path::Path) -> StorageTier {
+                StorageTier::Nvme
+            }
+        }
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let src = dir.path().join("src");
+        let dst = dir.path().join("dst");
+        std::fs::create_dir_all(&src).expect("mkdir src");
+        std::fs::create_dir_all(&dst).expect("mkdir dst");
+        std::fs::write(src.join("sample.txt"), b"hello").expect("write");
+
+        let mut mounts = MountTable::new();
+        mounts.mount(
+            VPath::root(),
+            Arc::new(LocalProvider::new(dir.path().to_path_buf())),
+        );
+        let mut ws = Workspace::new_with_drives(
+            mounts,
+            VPath::parse("/src").expect("src vpath"),
+            VPath::parse("/dst").expect("dst vpath"),
+            DriveCache::new(Box::new(NvmeProbe)),
+        )
+        .expect("workspace");
+        while !ws
+            .column(helm_api::PaneSide::Left)
+            .active()
+            .file()
+            .expect("left file tab")
+            .session()
+            .is_complete()
+        {
+            std::thread::yield_now();
+        }
+        ws.select_all().expect("select all");
+
+        let draft = ws
+            .prepare_transfer(TransferOperation::Copy)
+            .expect("prepare copy");
+        let prepared = ws.prepare_transfer_validation(draft.capture, draft.destination);
+        let outcome = prepared.perform();
+        let validation = ws.finish_transfer_validation(outcome);
+        assert_eq!(
+            validation.speed_limit_presets,
+            Some(speed_limit_presets_for_tier(StorageTier::Nvme))
+        );
+    }
 }

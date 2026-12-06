@@ -8,6 +8,47 @@ use std::path::PathBuf;
 
 use super::{DriveAccess, DriveEntry, VolumeKind};
 
+/// Coarse storage speed class for a volume, used to tailor speed-limit presets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum StorageTier {
+    /// PCIe NVMe solid-state drive.
+    Nvme,
+    /// Non-rotational local solid-state drive (SATA/SAS/virtual SSD).
+    Ssd,
+    /// Rotational local hard disk drive.
+    Hdd,
+    /// Removable USB/SD/MMC or optical media.
+    Removable,
+    /// Network filesystem or remote share (SMB/NFS/CIFS).
+    Network,
+    /// Storage class could not be determined.
+    #[default]
+    Unknown,
+}
+
+impl StorageTier {
+    /// Return the slower (bottleneck) tier between two endpoints.
+    /// An [`Self::Unknown`] endpoint defers to any known tier.
+    pub const fn slower(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Unknown, known) | (known, Self::Unknown) => known,
+            (a, b) if a.rank() <= b.rank() => a,
+            (_, b) => b,
+        }
+    }
+
+    const fn rank(self) -> u8 {
+        match self {
+            Self::Network => 0,
+            Self::Removable => 1,
+            Self::Hdd => 2,
+            Self::Ssd => 3,
+            Self::Nvme => 4,
+            Self::Unknown => 5,
+        }
+    }
+}
+
 /// Whether an enumerated volume is fixed, removable, or not classified.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum MediaKind {
@@ -54,6 +95,10 @@ pub const WINDOWS_DRIVE_CDROM: u32 = 5;
 pub const STORAGE_BUS_TYPE_USB: u32 = 7;
 pub const STORAGE_BUS_TYPE_SD: u32 = 12;
 pub const STORAGE_BUS_TYPE_MMC: u32 = 13;
+pub const STORAGE_BUS_TYPE_NVME: u32 = 17;
+
+/// `STORAGE_PROPERTY_ID::StorageDeviceSeekPenaltyProperty` (`ntddstor.h`).
+pub const STORAGE_PROPERTY_DEVICE_SEEK_PENALTY: u32 = 7;
 
 /// Drive type plus the storage-property bus type.
 ///
@@ -115,6 +160,136 @@ pub(crate) fn media_for_volume(kind: VolumeKind, media: MediaKind) -> MediaKind 
     } else {
         media
     }
+}
+
+pub fn classify_windows_storage(
+    drive_type: u32,
+    bus_type: Option<u32>,
+    seeks_penalty: Option<bool>,
+) -> StorageTier {
+    match drive_type {
+        WINDOWS_DRIVE_REMOTE => StorageTier::Network,
+        WINDOWS_DRIVE_REMOVABLE | WINDOWS_DRIVE_CDROM => StorageTier::Removable,
+        WINDOWS_DRIVE_FIXED => {
+            if is_removable_storage_bus(bus_type) {
+                StorageTier::Removable
+            } else if bus_type == Some(STORAGE_BUS_TYPE_NVME) {
+                StorageTier::Nvme
+            } else if seeks_penalty == Some(true) {
+                StorageTier::Hdd
+            } else if seeks_penalty == Some(false) {
+                StorageTier::Ssd
+            } else {
+                StorageTier::Unknown
+            }
+        }
+        _ => StorageTier::Unknown,
+    }
+}
+
+pub fn classify_linux_storage(
+    mount_point: &str,
+    fs_type: &str,
+    device_source: &str,
+    media: LinuxBlockMedia,
+    rotational: Option<bool>,
+) -> StorageTier {
+    if linux_media_network_fs(fs_type) {
+        return StorageTier::Network;
+    }
+    let removable = media.device_removable == Some(true)
+        || media.parent_removable == Some(true)
+        || media.on_usb
+        || linux_mount_on_removable_path(mount_point);
+    if removable {
+        return StorageTier::Removable;
+    }
+    if let Some(name) = block_name_from_dev_source(device_source) {
+        if name.starts_with("nvme") {
+            return StorageTier::Nvme;
+        }
+    }
+    match rotational {
+        Some(true) => StorageTier::Hdd,
+        Some(false) => StorageTier::Ssd,
+        None => StorageTier::Unknown,
+    }
+}
+
+pub fn classify_macos_storage(
+    mount_point: &str,
+    boot_volume: bool,
+    network: bool,
+    apple_silicon: bool,
+) -> StorageTier {
+    if network {
+        return StorageTier::Network;
+    }
+    if !boot_volume && macos_volumes_mount(mount_point) {
+        return StorageTier::Removable;
+    }
+    if boot_volume {
+        if apple_silicon {
+            StorageTier::Nvme
+        } else {
+            StorageTier::Ssd
+        }
+    } else {
+        StorageTier::Ssd
+    }
+}
+
+/// Read `queue/rotational` for a `/dev/<name>` source (or its parent disk).
+///
+/// `"0"` is non-rotational (`Some(false)`), `"1"` is rotational (`Some(true)`).
+pub fn read_linux_rotational_flag(
+    sysfs_block_root: &std::path::Path,
+    device_source: &str,
+) -> Option<bool> {
+    let name = block_name_from_dev_source(device_source)?;
+    read_rotational_file(&sysfs_block_root.join(&name)).or_else(|| {
+        parent_block_name(&name)
+            .and_then(|parent| read_rotational_file(&sysfs_block_root.join(parent)))
+    })
+}
+
+fn read_rotational_file(device_dir: &std::path::Path) -> Option<bool> {
+    let text = std::fs::read_to_string(device_dir.join("queue").join("rotational")).ok()?;
+    match text.trim() {
+        "0" => Some(false),
+        "1" => Some(true),
+        _ => None,
+    }
+}
+
+/// `DEVICE_SEEK_PENALTY_DESCRIPTOR.IncursSeekPenalty` at byte 8, when `Size` covers it.
+pub fn seek_penalty_from_descriptor(bytes: &[u8]) -> Option<bool> {
+    const PENALTY_OFFSET: usize = 8;
+    if bytes.len() <= PENALTY_OFFSET {
+        return None;
+    }
+    let size = u32::from_le_bytes(bytes[4..8].try_into().ok()?);
+    let penalty_end = u32::try_from(PENALTY_OFFSET + 1).ok()?;
+    if size < penalty_end {
+        return None;
+    }
+    Some(bytes[PENALTY_OFFSET] != 0)
+}
+
+/// Normalized `X:\` drive root for a Windows local path (including `\\?\X:\...`),
+/// or `None` for non-letter / UNC paths.
+pub fn windows_drive_root_from_path(path: &std::path::Path) -> Option<String> {
+    let raw = path.to_str()?;
+    let trimmed = raw
+        .strip_prefix(r"\\?\")
+        .or_else(|| raw.strip_prefix(r"\\.\"))
+        .unwrap_or(raw);
+    let mut chars = trimmed.chars();
+    let letter = chars.next()?;
+    if !letter.is_ascii_alphabetic() || !trimmed[letter.len_utf8()..].starts_with(':') {
+        return None;
+    }
+    Some(format!("{}:\\", letter.to_ascii_uppercase()))
 }
 
 pub fn classify_windows_media(input: WindowsMediaInput) -> MediaKind {

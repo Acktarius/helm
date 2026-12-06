@@ -1,7 +1,7 @@
 import { displayPath } from "./nativePath";
 import { createSignal } from "solid-js";
 import type { AliasCompletionWindow, AliasPathError, Command, FolderSearchArgs, FolderSearchRow, FolderSearchWindow, Query, QueryResult, ResolvedAliasPath, TransferDraft, TransferOperation, TransferFilter, TransferOptions, TransferValidation } from "./generated/api";
-import { parseSpeedLimit } from "./transferOptions";
+import { parseSpeedLimit, speedLimitInputText, speedLimitPresets } from "./transferOptions";
 import { trackStarting } from "./queue/starting";
 import { aliasError, aliasErrorText, aliasExpectation } from "./overlays/aliasPath";
 import { DynamicTargetPreview, resolvedDestination, type DynamicDetail } from "./overlays/dynamicTarget";
@@ -29,9 +29,11 @@ export interface TransferRequestState {
   verify?: boolean;
   /** The user changed Verify; otherwise the saved default applies at submission. */
   verifyChosen?: boolean;
+  speedMode?: "off" | "preset" | "custom";
   speedInput?: string;
   speedError?: string;
   speedLimit?: number | null;
+  globalSpeedLimit?: number | null;
   optionsLoading?: boolean;
   accepted: boolean;
   suggestions?: FolderSearchWindow;
@@ -279,15 +281,19 @@ export class TransferRequests {
 
   async #loadVerify(owner: number): Promise<void> {
     let verify: boolean | undefined;
+    let globalSpeedLimit: number | null | undefined;
     try {
       const result = await this.query("Settings");
-      if (typeof result === "object" && "Settings" in result) verify = result.Settings.transfer?.verify ?? false;
+      if (typeof result === "object" && "Settings" in result) {
+        verify = result.Settings.transfer?.verify ?? false;
+        globalSpeedLimit = result.Settings.transfer?.speed_limit ?? null;
+      }
     } catch {
       // Leave the visible choice off if the settings snapshot is unavailable.
     }
     const current = this.state();
     if (current?.owner !== owner) return;
-    this.#set({ ...current, verify, optionsLoading: false });
+    this.#set({ ...current, verify, globalSpeedLimit, optionsLoading: false });
     if (!this.#probe && !this.#dirty) this.#confirmIfQueued();
   }
 
@@ -316,10 +322,42 @@ export class TransferRequests {
       ? { ...s, verify, verifyChosen: true, confirmQueued: false } : s);
   }
 
+  selectSpeedPreset(choice: string): void {
+    this.#set(s => {
+      if (!s?.draft || s.confirming || s.accepted) return s;
+      if (choice === "off" || choice === "") {
+        return { ...s, speedMode: "off", speedInput: undefined, speedLimit: null, speedError: undefined, confirmQueued: false };
+      }
+      if (choice === "custom") {
+        const text = s.speedInput ?? speedLimitInputText(s.speedLimit);
+        const trimmed = text.trim();
+        if (!trimmed) {
+          return { ...s, speedMode: "custom", speedInput: text, speedLimit: null, speedError: undefined, confirmQueued: false };
+        }
+        const parsed = parseSpeedLimit(text);
+        return {
+          ...s, speedMode: "custom", speedInput: text,
+          speedLimit: "value" in parsed ? parsed.value : undefined,
+          speedError: "error" in parsed ? parsed.error : undefined,
+          confirmQueued: false,
+        };
+      }
+      const rate = Number(choice);
+      if (!Number.isSafeInteger(rate) || rate <= 0) return s;
+      return { ...s, speedMode: "preset", speedInput: undefined, speedLimit: rate, speedError: undefined, confirmQueued: false };
+    });
+  }
+
   editSpeedLimit(text: string): void {
+    if (!text.trim()) {
+      this.#set(s => s?.draft && !s.confirming ? {
+        ...s, speedMode: "custom", speedInput: text, speedLimit: null, speedError: undefined, confirmQueued: false,
+      } : s);
+      return;
+    }
     const parsed = parseSpeedLimit(text);
     this.#set(s => s?.draft && !s.confirming ? {
-      ...s, speedInput: text, speedLimit: "value" in parsed ? parsed.value : undefined,
+      ...s, speedMode: "custom", speedInput: text, speedLimit: "value" in parsed ? parsed.value : undefined,
       speedError: "error" in parsed ? parsed.error : undefined, confirmQueued: false,
     } : s);
   }
@@ -382,8 +420,16 @@ export class TransferRequests {
       const current = this.state();
       if (current?.owner !== s.owner || current.revision !== s.revision) return;
       if (typeof result === "string" || !("TransferValidation" in result)) throw new Error("Destination validation did not return a result.");
-      this.#set({ ...current, validation: result.TransferValidation, previewAlias: result.TransferValidation.alias ?? undefined });
-      if (result.TransferValidation.refusal === "Busy") this.#retryCurrent();
+      const validation = result.TransferValidation;
+      const preservePresetAsCustom = current.speedMode === "preset" && current.speedLimit != null
+        && !speedLimitPresets(validation).rates_bytes_per_sec.includes(current.speedLimit);
+      this.#set({
+        ...current,
+        validation,
+        previewAlias: validation.alias ?? undefined,
+        ...(preservePresetAsCustom ? { speedMode: "custom", speedInput: speedLimitInputText(current.speedLimit) } : {}),
+      });
+      if (validation.refusal === "Busy") this.#retryCurrent();
     } catch (error) { if (this.state()?.revision === s.revision) this.#error(s.owner, error); }
     finally {
       this.#probe = false;
