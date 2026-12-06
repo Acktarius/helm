@@ -92,7 +92,7 @@
 
 ## 7. Docs and decisions
 
-- [ ] 7.1 Update the docs:
+- [x] 7.1 Update the docs:
   - `docs/user-guide.md`: a Trash section covering open, columns, restore, restore elsewhere, conflicts, permanent delete, Empty Trash, `F8` in Trash, and the platform limits (Windows fixed volumes only; Linux network mounts not checked and no cross-file-system restore; macOS uses Finder).
   - `docs/running-helm.md`: the `trash-bin` grammar, the `trash.*` commands and the route-dispatch table.
   - `docs/tc-migration.md`: TC has no built-in Recycle Bin view; `F8` / `Shift+Delete` / `F6` meanings in the Trash view.
@@ -101,8 +101,8 @@
   - `docs/roadmap.md`: status.
 
   Verify: execute the doc examples against a fixture.
-- [ ] 7.2 Write the ADR "Trash browsing is a session-scoped pane route over a platform inventory port". It refines ADR-0025 (in-Helm trash browser), records the Windows shell inventory and restore alongside ADR-0160, the Helm-owned freedesktop reader, the macOS limit, the no-overwrite restore and why `F8` never purges. Update `docs/adr/README.md`. Verify: the ADR is linked from the archived `proposal.md` at archive time.
-- [ ] 7.3 Final checks:
+- [x] 7.2 Write the ADR "Trash browsing is a session-scoped pane route over a platform inventory port". It refines ADR-0025 (in-Helm trash browser), records the Windows shell inventory and restore alongside ADR-0160, the Helm-owned freedesktop reader, the macOS limit, the no-overwrite restore and why `F8` never purges. Update `docs/adr/README.md`. Verify: the ADR is linked from the archived `proposal.md` at archive time.
+- [x] 7.3 Final checks:
   - `cargo fmt --check`;
   - `cargo clippy` for each touched crate with `--all-targets -- -D warnings`;
   - `cargo test --workspace --exclude helm-cli`, then `cargo test -p helm-cli --lib` and the `trash_bin` target;

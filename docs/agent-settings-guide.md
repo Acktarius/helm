@@ -95,7 +95,8 @@ The full list of fields, values and defaults is in [running-helm.md](running-hel
 - A refused value exits with code 1 and prints the typed API error on stderr; its
   `action` holds the fix to show the person.
 - `safety.confirm_trash` takes `true` or `false`, like `safety.confirm_permanent_delete`:
-  explain the risk before turning it off.
+  explain the risk before turning it off. Permanent deletion from Trash (`trash.purge`
+  and `trash.empty`) always requires confirmation and is not controlled by any setting.
 - `find.use_system_index` takes `off` (default) or `auto`. `auto` uses the
   system index for supported name searches in covered local folders and searches
   other folders directly. Results can lag behind the disk. Helm checks every

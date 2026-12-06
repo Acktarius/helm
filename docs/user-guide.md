@@ -1696,9 +1696,54 @@ force-overwrite path.
 On local Windows NTFS volumes, Copy, Move, Rename, Multi-rename, New folder and
 New file can be undone: Helm recognises the exact file by its volume and file ID
 (ADR-0150). Undo stays unavailable on volumes without file IDs (FAT/exFAT,
-network shares) and for moves between volumes. Native Windows trash must be
-restored through the **Recycle Bin**. The disabled Undo control explains these limits; successful rename or
+network shares) and for moves between volumes. Native Windows recycle actions
+are not undone through the single-step Undo slot, but fixed-volume Recycle Bin
+items can be browsed and restored from Helm's **Trash** view below. The disabled Undo control explains these limits; successful rename or
 trash remains successful, and Helm does not substitute weaker safety checks.
+
+### Browsing and restoring Trash
+
+Open **Trash** from the Locations menu (**Alt+F1** / **Alt+F2** → **Trash**,
+or **Alt+T** inside the terminal Locations picker) or from **Commands**
+(**Ctrl+P** → **Open Trash**). Trash opens in the active pane as a temporary
+view; it is never saved as a startup tab or favorite location.
+
+The Trash view shows four columns: **Name**, **Original location**, **Deleted**
+date, and **Size**, plus a source status strip showing per-volume completion and
+any orphaned or malformed metadata counts. Rows stay bounded (up to 100,000
+newest items retained in memory); if your OS trash holds more than 100,000
+items, a truncation banner appears and **Empty Trash** is disabled so hidden
+items are not removed blindly.
+
+- **Restore** (**r** in the terminal, **Restore** button/context menu on desktop)
+  returns the selected item(s) to their original path, recreating any missing
+  parent directories automatically.
+- **Restore to other pane** (**F6**) restores the selected item(s) into the
+  opposite pane's local folder.
+- **Conflicts (never overwrites):** Restoring never replaces an existing file at
+  the destination. When a name collides, the conflict dialog offers **Skip**,
+  **Rename** (choosing a unique name beside the existing file), or **Fail** —
+  **Overwrite** is never offered.
+- **Delete permanently** (**Shift+Delete**) removes the selected Trash items
+  for good, and **Empty Trash** (**e** in the terminal, **Empty Trash** button
+  on desktop) permanently removes every item in Trash — including items hidden
+  by an active quick filter. Both always require explicit confirmation; no
+  setting turns these prompts off.
+- **`F8` / `Delete` in Trash:** Pressing `F8` or unmodified `Delete` inside the
+  Trash view never deletes anything; Helm refuses with a reminder to use
+  **Shift+Delete** to delete permanently.
+
+**Platform limits:**
+
+- **Windows:** Enumerates and restores from the Windows Recycle Bin on **fixed
+  local volumes only** (removable drives and network recycle bins are excluded).
+- **Linux:** Reads and restores freedesktop Trash 1.0 bins (`$XDG_DATA_HOME/Trash`
+  and mounted local volume topdirs). Network mounts are reported as **Not
+  checked** and never walked; restoring across file systems is refused (choose a
+  destination on the same volume with **F6**).
+- **macOS:** macOS does not expose a supported programmatic restore API for
+  Finder Trash. Opening Trash in Helm explains this limit and offers **Open
+  Trash in Finder** (**o** in the terminal).
 
 ## Archives
 

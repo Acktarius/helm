@@ -117,6 +117,24 @@ Each TC copy option has a Helm counterpart in the **F5** / **F6** dialog's
 
 See [Copy and move options](user-guide.md#copy-and-move-options-filter-verify-speed-limit).
 
+## Trash / Recycle Bin view
+
+Total Commander has no built-in Recycle Bin panel; it relies on the OS shell
+window. Helm adds a session-scoped **Trash** view reached from the Locations
+menu (**Alt+F1** / **Alt+F2** → **Trash**, or **Alt+T** in the terminal
+Locations picker) or **Commands → Open Trash** (`trash.open`).
+
+Inside the Trash view, familiar TC keys keep safe, predictable meanings:
+
+| Chord | Meaning in Trash view |
+| ----- | --------------------- |
+| **F6** | Restore the chosen Trash item(s) into the opposite pane's local folder (never overwrites existing files). |
+| **F8** / **Delete** | Refused (`AlreadyInTrash`) with a reminder to use **Shift+Delete** — pressing Delete in Trash never permanently removes items by accident. |
+| **Shift+Delete** | Permanently delete the chosen Trash item(s) after explicit confirmation (cannot be turned off by settings). |
+
+See [Browsing and restoring Trash](user-guide.md#browsing-and-restoring-trash)
+for columns, conflict choices, Empty Trash, and platform limits.
+
 ## Directory hotlist quick access
 
 TC has no equivalent of Helm's personal alias paths. Directory Opus users can
