@@ -2492,7 +2492,13 @@ fn execute_move(item: &PlanItem, ctx: &ItemContext<'_>, verify: VerificationSink
                     Executed::Failed(error)
                 };
             }
-            expand_move_for_execution(item, ctx, source, &target, item.expected_source_kind())
+            // A verified file expands on its own, so its delete answers to its
+            // own copy; a folder or an unverified move keeps the tree expansion.
+            let kind = item.expected_source_kind().or_else(|| {
+                (verify.is_some() && checked_kind == Some(FileType::File))
+                    .then_some(MoveLeafKind::File)
+            });
+            expand_move_for_execution(item, ctx, source, &target, kind)
         }
         Err(err @ VfsError::AlreadyExists { .. }) if ctx.policy == ConflictPolicy::Ask && !stashed => {
             match occupant(ctx.provider, &target) {

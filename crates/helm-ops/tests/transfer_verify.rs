@@ -740,3 +740,56 @@ fn final_review_later_verified_overwrite_move_deletes_its_source_after_an_earlie
         Err(VfsError::NotFound { .. })
     ));
 }
+
+// Final review round 2: the same holds for verified files moved to free names
+// across a volume boundary, where the rename's cross-device refusal expands
+// each file into its own copy and delete.
+#[test]
+fn final_review_r2_later_cross_device_verified_move_deletes_its_source_after_an_earlier_mismatch() {
+    let dir = tempfile::tempdir().unwrap();
+    let vfs = Arc::new(
+        FakeVfs::builder()
+            .dir("/src")
+            .dir("/dst")
+            .file_with_content("/src/a", b"first payload")
+            .file_with_content("/src/b", b"second payload")
+            .build(),
+    );
+    for name in ["/src/a", "/src/b"] {
+        vfs.schedule(
+            FaultRule::fail(
+                OpKind::Rename,
+                VfsError::CrossDevice {
+                    from: name.to_owned(),
+                    to: name.replace("/src", "/dst"),
+                },
+            )
+            .on_path(&vp(name)),
+        );
+    }
+    vfs.schedule(FaultRule::corrupt_staged_byte(0).on_path(&vp("/dst/a")));
+    let engine = open_engine(vfs.clone(), &dir.path().join("queue"));
+    let job = engine
+        .submit(
+            verified(
+                JobRequest::Move {
+                    sources: vec![vp("/src/a"), vp("/src/b")],
+                    destination: vp("/dst"),
+                },
+                ConflictPolicy::Fail,
+            )
+            .with_error_policy(ErrorPolicy::Continue),
+        )
+        .unwrap();
+    assert_eq!(engine.wait(job), Some(JobState::CompletedWithErrors));
+    expect_bytes(&*vfs, "/src/a", b"first payload");
+    assert!(matches!(
+        vfs.metadata(&vp("/dst/a")),
+        Err(VfsError::NotFound { .. })
+    ));
+    expect_bytes(&*vfs, "/dst/b", b"second payload");
+    assert!(matches!(
+        vfs.metadata(&vp("/src/b")),
+        Err(VfsError::NotFound { .. })
+    ));
+}
