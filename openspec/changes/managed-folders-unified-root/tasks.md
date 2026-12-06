@@ -1,9 +1,9 @@
 ## 1. Unified Root Config, Per-Kind Auto-Pruning, and Schema (`helm-core`, `helm-api`)
 
-- [ ] 1.1 Extend `managed.toml` v1 config structs (`crates/helm-core/src/managed/config.rs`) with additive `kinds: Option<Vec<String>>` and `layout: RootLayout` (`flat` | `by-kind`) on `[[root]]`, `auto_quarantine` / `auto_purge` on `[[kind]]`, and `sessions.auto_env: bool`, keeping existing v1 files backward-compatible.
-- [ ] 1.2 Update `managed::report`, `managed::actions`, and `managed::plan` to inventory and allocate inside per-kind subfolders (`tmp/`, `scratch/`, `cache/`, `evidence/`, `worktree/`) for `by-kind` roots while preserving all confinement, pin, lease, live-process, open-file, and Git-worktree safety checks.
-- [ ] 1.3 Update `managed::settings_view` and `managed::describe` with plain-language descriptions, synonyms, and dry-run validation for unified roots, multi-kind selection, per-kind auto-prune rules, and `sessions.auto_env`; update `helm-api` contracts and snapshots.
-- [ ] 1.4 Add unit and `FakeVfs` tests covering unified all-kinds roots, subset-kinds roots, legacy flat-root compatibility, and per-kind vs per-root auto-prune resolution.
+- [x] 1.1 Extend `managed.toml` v1 config structs (`crates/helm-core/src/managed/config.rs`) with additive `kinds: Option<Vec<String>>` and `layout: RootLayout` (`flat` | `by-kind`) on `[[root]]`, `auto_quarantine` / `auto_purge` on `[[kind]]`, and `sessions.auto_env: bool`, keeping existing v1 files backward-compatible.
+- [x] 1.2 Update `managed::report`, `managed::actions`, and `managed::plan` to inventory and allocate inside per-kind subfolders (`tmp/`, `scratch/`, `cache/`, `evidence/`, `worktree/`) for `by-kind` roots while preserving all confinement, pin, lease, live-process, open-file, and Git-worktree safety checks.
+- [x] 1.3 Update `managed::settings_view` and `managed::describe` with plain-language descriptions, synonyms, and dry-run validation for unified roots, multi-kind selection, per-kind auto-prune rules, and `sessions.auto_env`; update `helm-api` contracts and snapshots.
+- [x] 1.4 Add unit and `FakeVfs` tests covering unified all-kinds roots, subset-kinds roots, legacy flat-root compatibility, and per-kind vs per-root auto-prune resolution.
 
 ## 2. Automatic Tool Wiring and Reversible Shell Hook (`helm-platform`, `helm-core`, `helm-cli`)
 

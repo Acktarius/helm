@@ -24,9 +24,7 @@ use super::plan_file::{
     assess_folder, canonicalize, check_git, check_plan_revision, current_platform, plan_identity,
     probe_facts, walk_before_move, walk_candidate,
 };
-use super::quarantine_store::{
-    plain_identity, sync_directory, write_new_json, Location, Receipt, QUARANTINE_DIRECTORY,
-};
+use super::quarantine_store::{plain_identity, sync_directory, write_new_json, Location, Receipt};
 use super::report::Inspection;
 use super::{now, ManagedError, ManagedStore};
 
@@ -245,16 +243,11 @@ impl ApplyChecks {
         let Some(root) = root_config.path.as_deref() else {
             return Err(vec!["The managed location is unavailable.".into()]);
         };
-        let Some(name) = path.file_name() else {
-            return Err(vec!["The planned path does not name a folder.".into()]);
-        };
-        if path.as_os_str() != root.join(name).as_os_str()
-            || name.eq_ignore_ascii_case(QUARANTINE_DIRECTORY)
-        {
+        let Some(relative) = root_config.relative_child(path, &self.config.kinds) else {
             return Err(vec![
                 "The planned path is outside the managed folders in this location.".into(),
             ]);
-        }
+        };
         let platform = current_platform();
         if contains_path(path, &self.config_dir, platform) {
             return Err(vec![
@@ -289,12 +282,8 @@ impl ApplyChecks {
             now: now(),
         };
         let mut fingerprint = None;
-        let (observed, identity, decision) = assess_folder(
-            &inspection,
-            &VPath::from_segments(vec![name.into()]),
-            path,
-            false,
-            || {
+        let (observed, identity, decision) =
+            assess_folder(&inspection, &relative, path, false, || {
                 let processes = OsProcessProbe
                     .snapshot()
                     .map(Arc::new)
@@ -308,8 +297,7 @@ impl ApplyChecks {
                 };
                 let git = check_git(path, &walk);
                 probe_facts(walk, processes, git)
-            },
-        );
+            });
         if observed.state == helm_api::ManagedLeaseState::Link {
             return Err(decision.reasons);
         }

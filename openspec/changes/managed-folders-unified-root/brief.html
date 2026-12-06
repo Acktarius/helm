@@ -1,0 +1,83 @@
+<!-- forge-brief-specs-hash:ee170bc783a51963 -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Managed Folders — Unified Root, Auto Tool Wiring &amp; Scan-and-Move</title>
+  <style>
+    body { max-width: 48rem; margin: 2rem auto; padding: 0 1.25rem; font-family: system-ui, -apple-system, sans-serif; line-height: 1.55; color: #1b1f24; background: #fff; }
+    h1, h2 { line-height: 1.25; }
+    h2 { margin-top: 2rem; border-bottom: 1px solid #e5e7eb; padding-bottom: 0.3rem; }
+    code { font-family: ui-monospace, monospace; background: #f3f4f6; padding: 0.1em 0.35em; border-radius: 4px; font-size: 0.9em; }
+    ul { padding-left: 1.35rem; }
+    li + li { margin-top: 0.4rem; }
+    .meta { color: #57606a; font-size: 0.9rem; }
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  <script>mermaid.initialize({ startOnLoad: true });</script>
+</head>
+<body>
+  <h1>Managed Folders: Unified Root, Auto Tool Wiring &amp; Scan-and-Move</h1>
+  <p class="meta">Change: <code>managed-folders-unified-root</code></p>
+
+  <h2>TL;DR</h2>
+  <p>
+    Point Helm at one managed folder and let it handle everything inside it: per-type subfolders, per-type or per-root keep times and opt-in auto-pruning, automatic setup for developer tools (Cargo, Go, Gradle, npm, pnpm, pip, uv, Playwright, sccache, Jest, Vitest), a one-time scan to review and move existing caches into that root, and quick navigation from Locations and Tools.
+  </p>
+
+  <h2>What you’ll get</h2>
+  <ul>
+    <li><strong>One unified root folder:</strong> Create one managed location that holds all folder types (or any subset you pick) automatically organized into <code>tmp/</code>, <code>scratch/</code>, <code>cache/</code>, <code>evidence/</code>, and <code>worktree/</code>.</li>
+    <li><strong>Automatic tool rules:</strong> Creating a unified root automatically wires session paths and enables all bundled tools. Terminals and Command Dock commands launched from Helm inherit those paths automatically, and a previewable, one-click removable shell hook extends the same setup to external terminals and coding agents.</li>
+    <li><strong>Per-type &amp; per-root retention and auto-pruning:</strong> Set keep durations and opt-in two-stage auto-pruning (Quarantine first, purge only after a grace period) per type or per root, never touching pinned folders, active sessions, open files, or dirty Git worktrees.</li>
+    <li><strong>Initial Scan &amp; Move:</strong> Scan any folder or drive for existing <code>target/</code>, caches, test reports, and scratch folders, review sizes and recommended actions (<em>Move</em>, <em>Move + link</em>, or <em>Watch in place</em>), and run confirmed moves through Helm’s undoable Operations queue.</li>
+    <li><strong>Quick access:</strong> Jump straight to your managed roots and Quarantine from the Locations menu, open Managed Folders directly from Tools (with a reclaimable-space badge), pin a root to Favorites during setup, or bind a hotkey.</li>
+  </ul>
+
+  <h2>How it works</h2>
+  <p>
+    A unified root keeps real directories inside per-kind buckets under one local path while preserving all existing safety rules. Helm-launched shells and optional shell hooks pass per-worktree environment variables so tools write directly into the root; the Scan &amp; Move flow discovers pre-existing folders outside the root and relocates confirmed items via undoable queue jobs (creating a Windows directory junction or POSIX symlink when a tool expects the original path).
+  </p>
+  <pre class="mermaid">
+flowchart LR
+  Setup["1. Create Unified Root"] --> AutoTools["2. Auto-wire Sessions &amp; Tools"]
+  Setup --> Quick["Quick Access: Locations / Tools / Favorites"]
+  AutoTools --> Shells["Helm Terminals + Reversible Shell Hook"]
+  Setup --> Scan["3. Scan Existing Folders"]
+  Scan --> Review["Review Checklist: Move / Move+Link / Watch"]
+  Review --> Ops["Operations Queue (Undoable + Lease)"]
+  Ops --> Root["Unified Root (tmp / cache / evidence / scratch / worktree)"]
+  Root --> Prune["Opt-in Two-Stage Auto-Prune (Quarantine -> Purge)"]
+  </pre>
+
+  <h2>What changes for you</h2>
+  <ul>
+    <li>The <strong>Add a managed location</strong> wizard now defaults to <em>All types (unified root)</em> with <em>Auto-configure tools</em> and <em>Pin to Favorites</em> toggles.</li>
+    <li>New CLI commands: <code>helm-cli managed scan</code>, <code>helm-cli managed intake</code>, and <code>helm-cli managed shell-hook print|install|remove</code>.</li>
+    <li>The <strong>Locations</strong> menu gains a <strong>Managed</strong> group, <strong>Tools</strong> gains a direct <strong>Managed Folders</strong> entry, and the Managed Folders dialog gains <strong>Scan &amp; Move</strong>.</li>
+    <li>Existing flat single-type roots continue working unchanged.</li>
+  </ul>
+
+  <h2>Risks and open questions</h2>
+  <ul>
+    <li><strong>Locked build folders:</strong> Moving a <code>target/</code> folder currently held open by rust-analyzer or a compiler fails safely and offers <em>Watch in place</em> or retry.</li>
+    <li><strong>Tools without global env overrides:</strong> Jest coverage and repo-local Vitest caches cannot be redirected globally via environment variables, so Helm handles them through Scan &amp; Move or project rules rather than silently editing repo config files.</li>
+    <li><strong>Shell profile edits:</strong> External shell hooks are opt-in, previewed before writing, isolated in marker comments, and cleanly removable.</li>
+  </ul>
+
+  <h2>Out of scope</h2>
+  <ul>
+    <li><strong>Encrypted structured vault</strong> (with encryption and optional file versioning) is recorded as future roadmap candidate <strong>R30</strong> and is not built in this change.</li>
+    <li>Silently rewriting third-party tool configs (such as <code>~/.cargo/config.toml</code>) or running an always-on background daemon.</li>
+  </ul>
+
+  <h2>Work overview</h2>
+  <ul>
+    <li><strong>Group 1 (4 tasks):</strong> Unified root schema (<code>kinds</code> + <code>by-kind</code> layout), per-kind auto-pruning, API &amp; descriptions.</li>
+    <li><strong>Group 2 (4 tasks):</strong> Auto tool wiring, Helm terminal/Command Dock env injection, and reversible shell-hook CLI/platform support.</li>
+    <li><strong>Group 3 (4 tasks):</strong> Directory junction/symlink support, bounded discovery scanner, and undoable Operations intake execution.</li>
+    <li><strong>Group 4 (5 tasks):</strong> Locations &amp; Tools quick access, updated Desktop wizard, Scan &amp; Move UI, Settings controls, and TUI wiring.</li>
+    <li><strong>Group 5 (2 tasks):</strong> Documentation updates and full cross-workspace verification.</li>
+  </ul>
+</body>
+</html>

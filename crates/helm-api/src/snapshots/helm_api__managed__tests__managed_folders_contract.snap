@@ -444,6 +444,21 @@ expression: "serde_json::to_string_pretty(&json).unwrap()"
       "ManagedLocationDraft": {
         "additionalProperties": false,
         "properties": {
+          "autoConfigureTools": {
+            "type": "boolean"
+          },
+          "autoPurge": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "autoQuarantine": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "id": {
             "type": "string"
           },
@@ -451,6 +466,25 @@ expression: "serde_json::to_string_pretty(&json).unwrap()"
             "type": [
               "string",
               "null"
+            ]
+          },
+          "kinds": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "layout": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ManagedRootLayout"
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "mode": {
@@ -474,6 +508,13 @@ expression: "serde_json::to_string_pretty(&json).unwrap()"
           "path"
         ],
         "type": "object"
+      },
+      "ManagedRootLayout": {
+        "enum": [
+          "flat",
+          "by-kind"
+        ],
+        "type": "string"
       },
       "ManagedRootMode": {
         "enum": [

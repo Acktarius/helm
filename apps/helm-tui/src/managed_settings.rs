@@ -218,7 +218,12 @@ impl Location {
             path: self.folder.trim().into(),
             mode: ManagedRootMode::Observe,
             kind: kind.map(|kind| kind.id.clone()),
+            kinds: None,
+            layout: None,
             retain_days,
+            auto_quarantine: None,
+            auto_purge: None,
+            auto_configure_tools: false,
         })
     }
 

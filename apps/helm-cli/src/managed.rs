@@ -5,7 +5,7 @@ use helm_api::{
     ManagedApplyCommand, ManagedApplyOutcome, ManagedConfigEdit, ManagedFolderCommand,
     ManagedLocationDraft, ManagedPlan, ManagedPlanQuery, ManagedPurgeCommand, ManagedPurgeMode,
     ManagedPurgeStatus, ManagedRecoveryEntry, ManagedRecoveryStatus, ManagedReportQuery,
-    ManagedRestoreCommand, ManagedRootMode, ManagedSessionShell, ManagedVerdict,
+    ManagedRestoreCommand, ManagedRootLayout, ManagedRootMode, ManagedSessionShell, ManagedVerdict,
 };
 use helm_core::managed::{self, ManagedStore, NeverTouchEdit};
 
@@ -258,6 +258,21 @@ impl From<Mode> for ManagedRootMode {
     }
 }
 
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum RootLayoutArg {
+    Flat,
+    ByKind,
+}
+
+impl From<RootLayoutArg> for ManagedRootLayout {
+    fn from(layout: RootLayoutArg) -> Self {
+        match layout {
+            RootLayoutArg::Flat => Self::Flat,
+            RootLayoutArg::ByKind => Self::ByKind,
+        }
+    }
+}
+
 #[derive(Subcommand, Debug)]
 enum ConfigAction {
     /// Show saved and effective settings.
@@ -274,7 +289,7 @@ enum ConfigAction {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Add a folder and optionally give one type a keep time just at this location.
+    /// Add a folder and optionally give one or more types a keep time at this location.
     AddLocation {
         id: String,
         #[arg(long)]
@@ -283,8 +298,26 @@ enum ConfigAction {
         mode: Mode,
         #[arg(long)]
         kind: Option<String>,
+        /// Accept every built-in and custom folder type in per-type subfolders.
+        #[arg(long, conflicts_with_all = ["kind", "kinds"])]
+        all_kinds: bool,
+        /// Accept a specific list of folder types (repeat or comma-separate).
+        #[arg(long, value_delimiter = ',', conflicts_with = "kind")]
+        kinds: Option<Vec<String>>,
+        /// Folder layout: flat or by-kind.
+        #[arg(long, value_enum)]
+        layout: Option<RootLayoutArg>,
         #[arg(long)]
         retain_days: Option<u32>,
+        /// Enable opt-in auto-quarantine for expired folders at this location.
+        #[arg(long)]
+        auto_quarantine: Option<bool>,
+        /// Enable opt-in auto-purge for quarantined folders at this location.
+        #[arg(long)]
+        auto_purge: Option<bool>,
+        /// Automatically wire bundled tool profiles and session defaults to this root.
+        #[arg(long)]
+        auto_configure_tools: bool,
         #[arg(long)]
         dry_run: bool,
     },
@@ -820,7 +853,13 @@ fn config(store: &ManagedStore, action: ConfigAction, json: bool) -> Result<(), 
             path,
             mode,
             kind,
+            all_kinds,
+            kinds,
+            layout,
             retain_days,
+            auto_quarantine,
+            auto_purge,
+            auto_configure_tools,
             dry_run,
         } => (
             ManagedConfigEdit::AddLocation {
@@ -829,7 +868,16 @@ fn config(store: &ManagedStore, action: ConfigAction, json: bool) -> Result<(), 
                     path,
                     mode: mode.into(),
                     kind,
+                    kinds: if all_kinds {
+                        Some(vec!["all".into()])
+                    } else {
+                        kinds
+                    },
+                    layout: layout.map(Into::into),
                     retain_days,
+                    auto_quarantine,
+                    auto_purge,
+                    auto_configure_tools,
                 },
             },
             dry_run,

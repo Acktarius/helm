@@ -95,6 +95,14 @@ impl ManagedStore {
                 None,
             );
         }
+        add(
+            "sessions.auto_env".into(),
+            "sessions.auto_env",
+            json!(effective.sessions.auto_env),
+            Some(json!(false)),
+            user_value(effective.sessions.auto_env),
+            None,
+        );
         for root in &effective.roots {
             let type_keep = root
                 .kind
@@ -126,6 +134,28 @@ impl ManagedStore {
                 None,
             );
             add(
+                format!("root.{}.kinds", root.id),
+                "root.<id>.kinds",
+                json!(root.kinds),
+                Some(Value::Null),
+                user_value(root.kinds.is_some()),
+                None,
+            );
+            let saved_layout = documents
+                .portable
+                .root
+                .iter()
+                .find(|entry| entry.id == root.id)
+                .and_then(|entry| entry.layout);
+            add(
+                format!("root.{}.layout", root.id),
+                "root.<id>.layout",
+                json!(root.layout),
+                Some(json!(helm_api::ManagedRootLayout::Flat)),
+                user_value(saved_layout.is_some()),
+                None,
+            );
+            add(
                 format!("root.{}.retain_days", root.id),
                 "root.<id>.retain_days",
                 json!(root.retain_days.or(type_keep)),
@@ -148,6 +178,22 @@ impl ManagedStore {
                 None,
             );
             add(
+                format!("root.{}.auto_quarantine", root.id),
+                "root.<id>.auto_quarantine",
+                json!(root.auto_quarantine),
+                Some(Value::Null),
+                user_value(root.auto_quarantine.is_some()),
+                None,
+            );
+            add(
+                format!("root.{}.auto_purge", root.id),
+                "root.<id>.auto_purge",
+                json!(root.auto_purge),
+                Some(Value::Null),
+                user_value(root.auto_purge.is_some()),
+                None,
+            );
+            add(
                 format!("paths.{}", root.id),
                 "paths.<id>",
                 json!(root.path),
@@ -161,13 +207,36 @@ impl ManagedStore {
                 .iter()
                 .find(|(kind, _)| id == kind)
                 .map(|(_, days)| json!(days));
-            let overridden = configured_kinds.contains(id.as_str());
+            let policy = effective.kind_policies.get(id).copied().unwrap_or_default();
+            let saved_kind = documents.portable.kind.iter().find(|kind| kind.id == *id);
+            let retain_overridden = saved_kind.is_some_and(|kind| {
+                kind.retain_days != BUILTIN.iter().find(|(b, _)| b == id).and_then(|(_, d)| *d)
+            });
             add(
                 format!("kind.{id}.retain_days"),
                 "kind.retain_days",
                 json!(days),
                 default_value,
-                user_value(overridden),
+                user_value(
+                    retain_overridden
+                        || (saved_kind.is_some() && !BUILTIN.iter().any(|(b, _)| b == id)),
+                ),
+                None,
+            );
+            add(
+                format!("kind.{id}.auto_quarantine"),
+                "kind.auto_quarantine",
+                json!(policy.auto_quarantine.unwrap_or(false)),
+                Some(json!(false)),
+                user_value(policy.auto_quarantine.is_some()),
+                None,
+            );
+            add(
+                format!("kind.{id}.auto_purge"),
+                "kind.auto_purge",
+                json!(policy.auto_purge.unwrap_or(false)),
+                Some(json!(false)),
+                user_value(policy.auto_purge.is_some()),
                 None,
             );
         }
@@ -178,6 +247,7 @@ impl ManagedStore {
                 .kinds
                 .iter()
                 .map(|(id, retain_days)| {
+                    let policy = effective.kind_policies.get(id).copied().unwrap_or_default();
                     let (label, example) = match id.as_str() {
                         "tmp" => ("Temporary", "Short-lived test and build output"),
                         "scratch" => ("Scratch", "Folders for experiments and drafts"),
@@ -191,6 +261,8 @@ impl ManagedStore {
                         label: label.into(),
                         example: example.into(),
                         retain_days: *retain_days,
+                        auto_quarantine: policy.auto_quarantine,
+                        auto_purge: policy.auto_purge,
                     }
                 })
                 .collect(),

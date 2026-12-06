@@ -71,6 +71,14 @@ pub fn settings() -> Vec<SettingDescription> {
             None,
         ),
         (
+            "sessions.auto_env",
+            "Auto-apply tool folders in Helm terminals",
+            "Sets enabled tool and temporary folder variables automatically when you open a terminal or run a command from Helm.",
+            "true or false",
+            "false",
+            Some("Applies only to terminals and commands launched from Helm."),
+        ),
+        (
             "root.id",
             "Managed location name",
             "Gives a managed location the same name on each machine.",
@@ -103,6 +111,22 @@ pub fn settings() -> Vec<SettingDescription> {
             None,
         ),
         (
+            "root.<id>.kinds",
+            "Types at this location",
+            "Chooses whether this location holds all folder types or a selected list of types.",
+            "\"all\", a JSON array of configured type IDs, or unset",
+            "Unset (all types)",
+            None,
+        ),
+        (
+            "root.<id>.layout",
+            "Folder layout",
+            "Controls whether folders live directly in the location (flat) or inside per-type subfolders (by-kind).",
+            "flat, by-kind, or unset",
+            "by-kind for multi-type allocate locations; flat otherwise",
+            None,
+        ),
+        (
             "root.<id>.retain_days",
             "Keep for",
             "Sets how many days to keep folders of the chosen type here before they can be set aside.",
@@ -119,6 +143,22 @@ pub fn settings() -> Vec<SettingDescription> {
             Some("Zero lets you purge a folder as soon as it enters quarantine."),
         ),
         (
+            "root.<id>.auto_quarantine",
+            "Auto-quarantine expired folders here",
+            "Lets scheduled checks move expired, unprotected folders in this location into Quarantine automatically.",
+            "true, false, or unset (use each type's setting)",
+            "Unset (off by default)",
+            Some("Never bypasses pins, active sessions, open files, dirty Git worktrees, or never_touch."),
+        ),
+        (
+            "root.<id>.auto_purge",
+            "Auto-purge quarantined folders here",
+            "Lets scheduled checks delete quarantined folders in this location after their quarantine wait period.",
+            "true, false, or unset (use each type's setting)",
+            "Unset (off by default)",
+            Some("Requires quarantine_days and always waits for the full quarantine period first."),
+        ),
+        (
             "kind.id",
             "Folder type name",
             "Names a type of folder with its own keep period.",
@@ -133,6 +173,22 @@ pub fn settings() -> Vec<SettingDescription> {
             "Whole days up to the policy limit, or none for cache",
             "Temporary 1, Scratch 7, Worktree 14, Evidence 30, Cache has no expiry",
             None,
+        ),
+        (
+            "kind.auto_quarantine",
+            "Auto-quarantine this type",
+            "Lets scheduled checks move expired, unprotected folders of this type into Quarantine automatically.",
+            "true, false, or unset (off)",
+            "false",
+            Some("Off by default and never enabled for cache."),
+        ),
+        (
+            "kind.auto_purge",
+            "Auto-purge this type",
+            "Lets scheduled checks remove quarantined folders of this type once their quarantine period finishes.",
+            "true, false, or unset (off)",
+            "false",
+            Some("Off by default, requires quarantine_days on the location, and never enabled for cache."),
         ),
         (
             "pin.path",
@@ -174,10 +230,19 @@ pub(super) fn api_settings() -> Vec<ManagedSettingDescription> {
                     &["keep", "retention", "expiry", "age"]
                 }
                 "root.<id>.quarantine_days" => &["keep", "quarantine", "retention", "undo"],
+                "root.<id>.auto_quarantine" | "kind.auto_quarantine" => {
+                    &["auto", "prune", "quarantine", "cleanup", "schedule"]
+                }
+                "root.<id>.auto_purge" | "kind.auto_purge" => {
+                    &["auto", "prune", "purge", "delete", "schedule"]
+                }
                 "policy.never_touch" | "pin.path" => &["keep", "exclude", "protect"],
                 "profiles" => &["tools", "profile", "enable"],
+                "sessions.auto_env" => &["tools", "env", "terminal", "shell", "automatic"],
                 "root.id" | "root.mode" | "paths.<id>" => &["folder", "location", "root"],
                 "root.<id>.kind" => &["type", "kind", "location", "folder note"],
+                "root.<id>.kinds" => &["type", "kind", "kinds", "unified", "all"],
+                "root.<id>.layout" => &["layout", "subfolders", "flat", "by-kind", "unified"],
                 _ => &[],
             };
             ManagedSettingDescription {

@@ -1,8 +1,9 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Days, SecondsFormat, Utc};
 use helm_api::{
-    ManagedFolderReport, ManagedLeaseState, ManagedPin, ManagedRootReport, ManagedSize,
+    ManagedFolderReport, ManagedLeaseState, ManagedPin, ManagedRootLayout, ManagedRootReport,
+    ManagedSize,
 };
 use helm_vfs::{DirEntry, FileType, ListOptions, TargetKind, VPath, VfsError, VfsProvider};
 
@@ -79,6 +80,59 @@ pub(super) fn root_entries(
     folders
 }
 
+pub(super) struct ManagedEntry {
+    pub entry: DirEntry,
+    pub relative: VPath,
+    pub path: PathBuf,
+    pub bucket_kind: Option<String>,
+}
+
+pub(super) fn managed_entries(
+    provider: &dyn VfsProvider,
+    base: &VPath,
+    root_path: &Path,
+    root: &EffectiveRoot,
+    config: &Config,
+    reasons: &mut Vec<String>,
+) -> Vec<ManagedEntry> {
+    let mut out = Vec::new();
+    for entry in root_entries(provider, base, reasons) {
+        let entry_path = root_path.join(entry.name.as_os_str());
+        let mut relative = base.clone();
+        relative.push(entry.name.clone());
+        let bucket = if !entry.metadata.is_symlink() && root.layout == ManagedRootLayout::ByKind {
+            entry
+                .name
+                .as_os_str()
+                .to_str()
+                .filter(|name| root.is_bucket_name(name, &config.kinds))
+                .map(str::to_owned)
+        } else {
+            None
+        };
+        if let Some(bucket_kind) = bucket {
+            for child in root_entries(provider, &relative, reasons) {
+                let child_path = entry_path.join(child.name.as_os_str());
+                let mut child_rel = relative.clone();
+                child_rel.push(child.name.clone());
+                out.push(ManagedEntry {
+                    entry: child,
+                    relative: child_rel,
+                    path: child_path,
+                    bucket_kind: Some(bucket_kind.clone()),
+                });
+            }
+        } else {
+            out.push(ManagedEntry {
+                entry,
+                relative,
+                path: entry_path,
+                bucket_kind: None,
+            });
+        }
+    }
+    out
+}
 pub(super) fn blank(path: &Path) -> ManagedFolderReport {
     ManagedFolderReport {
         path: path.display().to_string(),
@@ -153,17 +207,22 @@ impl Inspection<'_> {
                 .push("No folder is set for this managed location on this machine.".into());
             return report;
         };
-        for entry in root_entries(self.provider, base, &mut report.reasons) {
-            let path = path.join(entry.name.as_os_str());
-            let mut relative = base.clone();
-            relative.push(entry.name);
-            let mut folder = blank(&path);
-            let facts = if entry.metadata.is_symlink() {
+        for item in managed_entries(
+            self.provider,
+            base,
+            path,
+            root,
+            self.config,
+            &mut report.reasons,
+        ) {
+            let mut folder = blank(&item.path);
+            let facts = if item.entry.metadata.is_symlink() {
                 folder.state = ManagedLeaseState::Link;
                 folder.reasons.push("Folder link was skipped.".into());
                 NoteFacts::default()
             } else {
-                if path
+                if item
+                    .path
                     .file_name()
                     .and_then(std::ffi::OsStr::to_str)
                     .is_some_and(|name| name.starts_with(STAGING_PREFIX))
@@ -172,9 +231,12 @@ impl Inspection<'_> {
                         .reasons
                         .push("Unfinished folder creation by Helm; safe to delete".into());
                 }
-                self.inspect(&relative, &path, &mut folder, budget)
+                self.inspect(&item.relative, &item.path, &mut folder, budget)
             };
-            collect(&path, folder, facts);
+            if folder.state == ManagedLeaseState::Unclassified && folder.kind.is_none() {
+                folder.kind = item.bucket_kind;
+            }
+            collect(&item.path, folder, facts);
         }
         report
     }

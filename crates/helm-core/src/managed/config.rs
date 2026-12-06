@@ -5,8 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-use helm_api::{ManagedConfigEdit, ManagedRootMode};
+use helm_api::{ManagedConfigEdit, ManagedRootLayout, ManagedRootMode};
 use helm_platform::fs_no_follow::{self, OpenError};
+use helm_vfs::VPath;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 use super::{profiles, ManagedError};
@@ -71,6 +72,10 @@ pub struct Portable {
     pub pin: Vec<Pin>,
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SessionRoots {
@@ -80,11 +85,36 @@ pub struct SessionRoots {
     pub caches: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scratch: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub auto_env: bool,
 }
 
 impl SessionRoots {
     fn is_empty(&self) -> bool {
-        self.root.is_none() && self.caches.is_none() && self.scratch.is_none()
+        self.root.is_none() && self.caches.is_none() && self.scratch.is_none() && !self.auto_env
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EffectiveSessions {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub root: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub caches: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scratch: Option<String>,
+    pub auto_env: bool,
+}
+
+impl From<&SessionRoots> for EffectiveSessions {
+    fn from(value: &SessionRoots) -> Self {
+        Self {
+            root: value.root.clone(),
+            caches: value.caches.clone(),
+            scratch: value.scratch.clone(),
+            auto_env: value.auto_env,
+        }
     }
 }
 
@@ -136,16 +166,46 @@ pub struct Root {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kinds: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout: Option<ManagedRootLayout>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retain_days: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quarantine_days: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_quarantine: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_purge: Option<bool>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Kind {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retain_days: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_quarantine: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_purge: Option<bool>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EffectiveKindPolicy {
+    pub retain_days: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_quarantine: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_purge: Option<bool>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EffectiveAutoPrune {
+    pub auto_quarantine: bool,
+    pub auto_purge: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -165,8 +225,122 @@ pub struct EffectiveRoot {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub kinds: Option<Vec<String>>,
+    pub layout: ManagedRootLayout,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub retain_days: Option<u32>,
     pub quarantine_days: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_quarantine: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_purge: Option<bool>,
+}
+
+impl EffectiveRoot {
+    pub fn accepts_kind(&self, kind: &str) -> bool {
+        if let Some(single) = self.kind.as_deref() {
+            return single == kind;
+        }
+        if let Some(list) = self.kinds.as_deref() {
+            return list.iter().any(|entry| entry == "all" || entry == kind);
+        }
+        true
+    }
+
+    pub fn is_bucket_name(&self, name: &str, known_kinds: &BTreeMap<String, Option<u32>>) -> bool {
+        self.layout == ManagedRootLayout::ByKind
+            && known_kinds.contains_key(name)
+            && self.accepts_kind(name)
+    }
+
+    pub fn allocation_dir(&self, kind: &str) -> Option<PathBuf> {
+        let root = self.path.as_deref()?;
+        if !self.accepts_kind(kind) {
+            return None;
+        }
+        match self.layout {
+            ManagedRootLayout::Flat => Some(root.to_path_buf()),
+            ManagedRootLayout::ByKind => Some(root.join(kind)),
+        }
+    }
+
+    pub(super) fn matches_original_path(
+        &self,
+        candidate: &Path,
+        known_kinds: &BTreeMap<String, Option<u32>>,
+    ) -> bool {
+        let Some(root) = self.path.as_deref() else {
+            return false;
+        };
+        let Some(name) = candidate.file_name() else {
+            return false;
+        };
+        if name.eq_ignore_ascii_case(super::quarantine_store::QUARANTINE_DIRECTORY) {
+            return false;
+        }
+        if candidate.as_os_str() == root.join(name).as_os_str() {
+            return !name
+                .to_str()
+                .is_some_and(|text| self.is_bucket_name(text, known_kinds));
+        }
+        if self.layout == ManagedRootLayout::ByKind {
+            if let Some(bucket) = candidate
+                .parent()
+                .and_then(Path::file_name)
+                .and_then(std::ffi::OsStr::to_str)
+                .filter(|bucket| self.is_bucket_name(bucket, known_kinds))
+            {
+                return candidate.as_os_str() == root.join(bucket).join(name).as_os_str();
+            }
+        }
+        false
+    }
+
+    pub(super) fn relative_child(
+        &self,
+        candidate: &Path,
+        known_kinds: &BTreeMap<String, Option<u32>>,
+    ) -> Option<VPath> {
+        let root = self.path.as_deref()?;
+        let name = candidate.file_name()?;
+        if name.eq_ignore_ascii_case(super::quarantine_store::QUARANTINE_DIRECTORY) {
+            return None;
+        }
+        if candidate.as_os_str() == root.join(name).as_os_str() {
+            if name
+                .to_str()
+                .is_some_and(|text| self.is_bucket_name(text, known_kinds))
+            {
+                return None;
+            }
+            return Some(VPath::from_segments(vec![name.into()]));
+        }
+        if self.layout == ManagedRootLayout::ByKind {
+            let bucket = candidate
+                .parent()
+                .and_then(Path::file_name)
+                .and_then(std::ffi::OsStr::to_str)
+                .filter(|bucket| self.is_bucket_name(bucket, known_kinds))?;
+            let bucket_path = root.join(bucket);
+            if candidate.as_os_str() != bucket_path.join(name).as_os_str() {
+                return None;
+            }
+            let (meta, link) = fs_no_follow::metadata(&bucket_path).ok()?;
+            if link || !meta.is_dir() {
+                return None;
+            }
+            return Some(VPath::from_segments(vec![bucket.into(), name.into()]));
+        }
+        None
+    }
+
+    pub(super) fn contains_child_path(
+        &self,
+        canonical_candidate: &Path,
+        known_kinds: &BTreeMap<String, Option<u32>>,
+    ) -> bool {
+        self.matches_original_path(canonical_candidate, known_kinds)
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -174,10 +348,11 @@ pub struct EffectiveRoot {
 pub struct Config {
     pub roots: Vec<EffectiveRoot>,
     pub kinds: BTreeMap<String, Option<u32>>,
+    pub kind_policies: BTreeMap<String, EffectiveKindPolicy>,
     pub max_retain_days: u32,
     pub never_touch: Vec<String>,
     pub profiles: Vec<String>,
-    pub sessions: SessionRoots,
+    pub sessions: EffectiveSessions,
     #[serde(skip)]
     pub(super) profile_catalog: BTreeMap<String, profiles::Profile>,
 }
@@ -190,10 +365,35 @@ impl Config {
         kind: &str,
     ) -> Option<Option<u32>> {
         let shared = *self.kinds.get(kind)?;
+        if shared.is_none() {
+            return Some(None);
+        }
         let local = root
-            .filter(|root| root.kind.as_deref() == Some(kind))
+            .filter(|root| (root.kind.is_some() || root.kinds.is_some()) && root.accepts_kind(kind))
             .and_then(|root| root.retain_days);
         Some(local.or(shared))
+    }
+
+    /// Resolve effective opt-in auto-pruning policy for a kind inside an optional root.
+    /// Root override wins over kind default; both default to false; non-expiring kinds
+    /// such as cache never auto-prune.
+    pub fn auto_prune(&self, root: Option<&EffectiveRoot>, kind: &str) -> EffectiveAutoPrune {
+        if !matches!(self.keep_days(root, kind), Some(Some(_))) {
+            return EffectiveAutoPrune::default();
+        }
+        let kind_policy = self.kind_policies.get(kind).copied().unwrap_or_default();
+        let auto_quarantine = root
+            .and_then(|root| root.auto_quarantine)
+            .or(kind_policy.auto_quarantine)
+            .unwrap_or(false);
+        let auto_purge = root
+            .and_then(|root| root.auto_purge)
+            .or(kind_policy.auto_purge)
+            .unwrap_or(false);
+        EffectiveAutoPrune {
+            auto_quarantine,
+            auto_purge,
+        }
     }
 }
 
@@ -260,18 +460,67 @@ impl Documents {
             .into_iter()
             .map(|(id, days)| (id.to_owned(), days))
             .collect();
+        let mut kind_policies: BTreeMap<String, EffectiveKindPolicy> = BUILTIN
+            .into_iter()
+            .map(|(id, retain_days)| {
+                (
+                    id.to_owned(),
+                    EffectiveKindPolicy {
+                        retain_days,
+                        auto_quarantine: None,
+                        auto_purge: None,
+                    },
+                )
+            })
+            .collect();
         let mut kind_ids = BTreeSet::new();
         for kind in &self.portable.kind {
             check_id(&portable, "kind.id", &kind.id, &mut kind_ids)?;
-            if (kind.id == "cache") != kind.retain_days.is_none() {
+            let builtin_days = BUILTIN
+                .iter()
+                .find(|(id, _)| *id == kind.id)
+                .map(|(_, days)| *days);
+            let resolved_days = if kind.id == "cache" {
+                if kind.retain_days.is_some() {
+                    return Err(invalid(
+                        &portable,
+                        "kind.retain_days",
+                        format!("invalid lifetime for {:?}", kind.id),
+                        "leave it out for cache and enter a number of days for other types",
+                    ));
+                }
+                if kind.auto_quarantine == Some(true) || kind.auto_purge == Some(true) {
+                    return Err(invalid(
+                        &portable,
+                        "kind.auto_quarantine",
+                        "cache folders have no age-based expiry and cannot be auto-pruned",
+                        "leave auto_quarantine and auto_purge off for cache",
+                    ));
+                }
+                None
+            } else if let Some(days) = kind.retain_days {
+                Some(days)
+            } else if let Some(Some(default_days)) =
+                builtin_days.filter(|_| kind.auto_quarantine.is_some() || kind.auto_purge.is_some())
+            {
+                Some(default_days)
+            } else {
                 return Err(invalid(
                     &portable,
                     "kind.retain_days",
                     format!("invalid lifetime for {:?}", kind.id),
                     "leave it out for cache and enter a number of days for other types",
                 ));
-            }
-            kinds.insert(kind.id.clone(), kind.retain_days);
+            };
+            kinds.insert(kind.id.clone(), resolved_days);
+            kind_policies.insert(
+                kind.id.clone(),
+                EffectiveKindPolicy {
+                    retain_days: resolved_days,
+                    auto_quarantine: kind.auto_quarantine,
+                    auto_purge: kind.auto_purge,
+                },
+            );
         }
         for (id, days) in &kinds {
             if days.is_some_and(|days| days == 0 || days > max_days) {
@@ -287,6 +536,14 @@ impl Documents {
         let mut roots: Vec<EffectiveRoot> = Vec::new();
         for root in &self.portable.root {
             check_id(&portable, "root.id", &root.id, &mut root_ids)?;
+            if root.kind.is_some() && root.kinds.is_some() {
+                return Err(invalid(
+                    &portable,
+                    &format!("root.{}.kinds", root.id),
+                    "both kind and kinds are set on this location",
+                    "use kinds for multiple or all types, or kind for a single type",
+                ));
+            }
             if let Some(kind) = &root.kind {
                 if !kinds.contains_key(kind) {
                     return Err(invalid(
@@ -297,14 +554,72 @@ impl Documents {
                     ));
                 }
             }
+            if let Some(list) = &root.kinds {
+                let setting = format!("root.{}.kinds", root.id);
+                if list.is_empty() {
+                    return Err(invalid(
+                        &portable,
+                        &setting,
+                        "kinds list is empty",
+                        "enter one or more folder types or [\"all\"]",
+                    ));
+                }
+                let mut seen_kinds = BTreeSet::new();
+                let has_all = list.iter().any(|entry| entry == "all");
+                if has_all && list.len() > 1 {
+                    return Err(invalid(
+                        &portable,
+                        &setting,
+                        "\"all\" cannot be combined with individual folder types",
+                        "use [\"all\"] by itself or list specific folder types",
+                    ));
+                }
+                for entry in list {
+                    if !seen_kinds.insert(entry.as_str()) {
+                        return Err(invalid(
+                            &portable,
+                            &setting,
+                            format!("duplicate folder type {entry:?}"),
+                            "list each folder type at most once",
+                        ));
+                    }
+                    if entry != "all" && !kinds.contains_key(entry) {
+                        return Err(invalid(
+                            &portable,
+                            &setting,
+                            format!("unknown folder type {entry:?}"),
+                            "choose types listed in Managed Folders settings or \"all\"",
+                        ));
+                    }
+                }
+            }
+            let accepts_expiring_kind = match (&root.kind, &root.kinds) {
+                (Some(kind), _) => kinds.get(kind).is_some_and(Option::is_some),
+                (None, Some(list)) => list
+                    .iter()
+                    .any(|entry| entry == "all" || kinds.get(entry).is_some_and(Option::is_some)),
+                (None, None) => false,
+            };
+            let only_non_expiring = match (&root.kind, &root.kinds) {
+                (Some(kind), _) => kinds.get(kind).is_some_and(Option::is_none),
+                (None, Some(list)) => !list
+                    .iter()
+                    .any(|entry| entry == "all" || kinds.get(entry).is_some_and(Option::is_some)),
+                (None, None) => false,
+            };
+            if (root.auto_quarantine == Some(true) || root.auto_purge == Some(true))
+                && only_non_expiring
+            {
+                return Err(invalid(
+                    &portable,
+                    &format!("root.{}.auto_quarantine", root.id),
+                    "this location only accepts cache folders, which have no age-based expiry",
+                    "leave auto_quarantine and auto_purge off for cache-only locations",
+                ));
+            }
             if let Some(days) = root.retain_days {
                 let keep_setting = format!("root.{}.retain_days", root.id);
-                if root
-                    .kind
-                    .as_ref()
-                    .and_then(|kind| kinds.get(kind))
-                    .is_none_or(Option::is_none)
-                {
+                if !accepts_expiring_kind {
                     return Err(invalid(
                         &portable,
                         &keep_setting,
@@ -321,6 +636,17 @@ impl Documents {
                     ));
                 }
             }
+            let layout = root.layout.unwrap_or_else(|| {
+                let multi_kind = root
+                    .kinds
+                    .as_ref()
+                    .is_some_and(|list| list.len() > 1 || list.iter().any(|entry| entry == "all"));
+                if root.mode == ManagedRootMode::Allocate && multi_kind {
+                    ManagedRootLayout::ByKind
+                } else {
+                    ManagedRootLayout::Flat
+                }
+            });
             let setting = format!("paths.{}", root.id);
             let path = self
                 .local
@@ -360,8 +686,12 @@ impl Documents {
                 mode: root.mode,
                 path,
                 kind: root.kind.clone(),
+                kinds: root.kinds.clone(),
+                layout,
                 retain_days: root.retain_days,
                 quarantine_days: root.quarantine_days,
+                auto_quarantine: root.auto_quarantine,
+                auto_purge: root.auto_purge,
             });
         }
         for id in self.local.paths.keys() {
@@ -421,10 +751,11 @@ impl Documents {
         Ok(Config {
             roots,
             kinds,
+            kind_policies,
             max_retain_days: max_days,
             never_touch,
             profiles: self.portable.profiles.clone(),
-            sessions: self.portable.sessions.clone(),
+            sessions: EffectiveSessions::from(&self.portable.sessions),
             profile_catalog,
         })
     }
@@ -444,14 +775,39 @@ impl Documents {
                     &local,
                     &format!("paths.{}", draft.id),
                 )?;
+                let is_unified_all = draft.mode == ManagedRootMode::Allocate
+                    && draft
+                        .kinds
+                        .as_ref()
+                        .is_some_and(|list| list.iter().any(|entry| entry == "all"));
+                let root_id = draft.id.clone();
                 self.local.paths.insert(draft.id.clone(), path);
                 self.portable.root.push(Root {
                     id: draft.id,
                     mode: draft.mode,
-                    kind: draft.kind,
+                    kind: if draft.kinds.is_some() {
+                        None
+                    } else {
+                        draft.kind
+                    },
+                    kinds: draft.kinds,
+                    layout: draft.layout,
                     retain_days: draft.retain_days,
                     quarantine_days: None,
+                    auto_quarantine: draft.auto_quarantine,
+                    auto_purge: draft.auto_purge,
                 });
+                if is_unified_all {
+                    if self.portable.sessions.root.is_none() {
+                        self.portable.sessions.root = Some(root_id.clone());
+                    }
+                    if self.portable.sessions.caches.is_none() {
+                        self.portable.sessions.caches = Some(root_id.clone());
+                    }
+                    if self.portable.sessions.scratch.is_none() {
+                        self.portable.sessions.scratch = Some(root_id);
+                    }
+                }
             }
             ManagedConfigEdit::AddRoot { id, mode, path } => {
                 if let Some(path) = path {
@@ -463,8 +819,12 @@ impl Documents {
                     id,
                     mode,
                     kind: None,
+                    kinds: None,
+                    layout: None,
                     retain_days: None,
                     quarantine_days: None,
+                    auto_quarantine: None,
+                    auto_purge: None,
                 });
             }
             ManagedConfigEdit::RemoveRoot { id } => {
@@ -477,9 +837,12 @@ impl Documents {
                 self.portable.root.remove(index);
                 self.local.paths.remove(&id);
             }
-            ManagedConfigEdit::AddKind { id, retain_days } => {
-                self.portable.kind.push(Kind { id, retain_days })
-            }
+            ManagedConfigEdit::AddKind { id, retain_days } => self.portable.kind.push(Kind {
+                id,
+                retain_days,
+                auto_quarantine: None,
+                auto_purge: None,
+            }),
             ManagedConfigEdit::RemoveKind { id } => {
                 let index = self
                     .portable
@@ -512,13 +875,27 @@ impl Documents {
                     ["policy", "max_retain_days"] => DEFAULT_MAX_DAYS.to_string(),
                     ["root", _, "mode"] => "observe".into(),
                     ["root", _, "quarantine_days"]
-                    | ["root", _, "kind" | "retain_days"]
+                    | ["root", _, "kind" | "kinds" | "layout" | "retain_days" | "auto_quarantine"
+                    | "auto_purge"]
                     | ["paths", _]
-                    | ["sessions", "root" | "caches" | "scratch"] => "unset".into(),
+                    | ["sessions", "root" | "caches" | "scratch"]
+                    | ["kind", _, "auto_quarantine" | "auto_purge"] => "unset".into(),
+                    ["sessions", "auto_env"] => "false".into(),
                     ["kind", id, "retain_days"]
                         if BUILTIN.iter().any(|(builtin, _)| builtin == id) =>
                     {
-                        self.portable.kind.retain(|kind| kind.id != *id);
+                        let builtin_days = BUILTIN
+                            .iter()
+                            .find(|(builtin, _)| builtin == id)
+                            .and_then(|(_, days)| *days);
+                        if let Some(existing) =
+                            self.portable.kind.iter_mut().find(|kind| kind.id == *id)
+                        {
+                            existing.retain_days = builtin_days;
+                            if existing.auto_quarantine.is_none() && existing.auto_purge.is_none() {
+                                self.portable.kind.retain(|kind| kind.id != *id);
+                            }
+                        }
                         return Ok(());
                     }
                     ["profiles"] => {
@@ -614,7 +991,9 @@ impl Documents {
                             .ok_or_else(|| missing(&portable, &setting, id))?;
                         if *field == "kind" {
                             root.kind = (value != "unset").then_some(value);
-                            if root.kind.is_none() {
+                            if root.kind.is_some() {
+                                root.kinds = None;
+                            } else if root.kinds.is_none() {
                                 root.retain_days = None;
                             }
                         } else {
@@ -624,6 +1003,84 @@ impl Documents {
                                 Some(days(&portable, &setting, &value)?)
                             };
                         }
+                    }
+                    ["root", id, "kinds"] => {
+                        let root = self
+                            .portable
+                            .root
+                            .iter_mut()
+                            .find(|root| root.id == *id)
+                            .ok_or_else(|| missing(&portable, &setting, id))?;
+                        if value == "unset" {
+                            root.kinds = None;
+                            if root.kind.is_none() {
+                                root.retain_days = None;
+                            }
+                        } else if value == "all" {
+                            root.kind = None;
+                            root.kinds = Some(vec!["all".into()]);
+                        } else {
+                            let parsed: Vec<String> =
+                                serde_json::from_str(&value).map_err(|error| {
+                                    invalid(
+                                        &portable,
+                                        &setting,
+                                        format!("could not read folder types: {error}"),
+                                        "enter a JSON array of type ids (for example [\"tmp\",\"cache\"]), \"all\", or \"unset\"",
+                                    )
+                                })?;
+                            root.kind = None;
+                            root.kinds = Some(parsed);
+                        }
+                    }
+                    ["root", id, "layout"] => {
+                        let root = self
+                            .portable
+                            .root
+                            .iter_mut()
+                            .find(|root| root.id == *id)
+                            .ok_or_else(|| missing(&portable, &setting, id))?;
+                        root.layout = match value.as_str() {
+                            "unset" => None,
+                            "flat" => Some(ManagedRootLayout::Flat),
+                            "by-kind" => Some(ManagedRootLayout::ByKind),
+                            _ => {
+                                return Err(invalid(
+                                    &portable,
+                                    &setting,
+                                    "unknown managed location layout",
+                                    "use flat, by-kind, or unset",
+                                ))
+                            }
+                        };
+                    }
+                    ["root", id, field @ ("auto_quarantine" | "auto_purge")] => {
+                        let root = self
+                            .portable
+                            .root
+                            .iter_mut()
+                            .find(|root| root.id == *id)
+                            .ok_or_else(|| missing(&portable, &setting, id))?;
+                        let parsed = optional_bool(&portable, &setting, &value)?;
+                        if *field == "auto_quarantine" {
+                            root.auto_quarantine = parsed;
+                        } else {
+                            root.auto_purge = parsed;
+                        }
+                    }
+                    ["sessions", "auto_env"] => {
+                        self.portable.sessions.auto_env = match value.as_str() {
+                            "true" => true,
+                            "false" => false,
+                            _ => {
+                                return Err(invalid(
+                                    &portable,
+                                    &setting,
+                                    format!("{value:?} is not true or false"),
+                                    "use true or false",
+                                ))
+                            }
+                        };
                     }
                     ["sessions", key @ ("root" | "caches" | "scratch")] => {
                         let target = match *key {
@@ -655,11 +1112,54 @@ impl Documents {
                         } else {
                             Some(days(&portable, &setting, &value)?)
                         };
-                        self.portable.kind.retain(|kind| kind.id != *id);
-                        self.portable.kind.push(Kind {
-                            id: (*id).into(),
-                            retain_days,
-                        });
+                        if let Some(existing) =
+                            self.portable.kind.iter_mut().find(|kind| kind.id == *id)
+                        {
+                            existing.retain_days = retain_days;
+                        } else {
+                            self.portable.kind.push(Kind {
+                                id: (*id).into(),
+                                retain_days,
+                                auto_quarantine: None,
+                                auto_purge: None,
+                            });
+                        }
+                    }
+                    ["kind", id, field @ ("auto_quarantine" | "auto_purge")] => {
+                        let builtin = BUILTIN.iter().find(|(builtin, _)| builtin == id);
+                        if builtin.is_none()
+                            && !self.portable.kind.iter().any(|kind| kind.id == *id)
+                        {
+                            return Err(missing(&portable, &setting, id));
+                        }
+                        let parsed = optional_bool(&portable, &setting, &value)?;
+                        if let Some(existing) =
+                            self.portable.kind.iter_mut().find(|kind| kind.id == *id)
+                        {
+                            if *field == "auto_quarantine" {
+                                existing.auto_quarantine = parsed;
+                            } else {
+                                existing.auto_purge = parsed;
+                            }
+                            if let Some((_, default_days)) = builtin {
+                                if existing.retain_days == *default_days
+                                    && existing.auto_quarantine.is_none()
+                                    && existing.auto_purge.is_none()
+                                {
+                                    self.portable.kind.retain(|kind| kind.id != *id);
+                                }
+                            }
+                        } else if parsed.is_some() {
+                            let default_days = builtin.and_then(|(_, days)| *days);
+                            self.portable.kind.push(Kind {
+                                id: (*id).into(),
+                                retain_days: default_days,
+                                auto_quarantine: (*field == "auto_quarantine")
+                                    .then_some(parsed)
+                                    .flatten(),
+                                auto_purge: (*field == "auto_purge").then_some(parsed).flatten(),
+                            });
+                        }
                     }
                     _ => {
                         return Err(invalid(
@@ -775,6 +1275,20 @@ fn days(file: &Path, setting: &str, value: &str) -> Result<u32, ManagedError> {
             "enter a positive whole number",
         )
     })
+}
+
+fn optional_bool(file: &Path, setting: &str, value: &str) -> Result<Option<bool>, ManagedError> {
+    match value {
+        "true" => Ok(Some(true)),
+        "false" => Ok(Some(false)),
+        "unset" => Ok(None),
+        _ => Err(invalid(
+            file,
+            setting,
+            format!("{value:?} is not true, false, or unset"),
+            "use true, false, or unset",
+        )),
+    }
 }
 
 pub(super) fn check_id<'a>(

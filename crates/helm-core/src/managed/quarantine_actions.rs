@@ -263,14 +263,33 @@ fn move_home(
     candidate.verify_live_receipt().map_err(|error| {
         ManagedError::io(&candidate.path, "verify receipt before restore", error)
     })?;
+    let destination_parent = match original.parent() {
+        Some(parent) if parent == candidate.location.root => {
+            candidate.location.root_identity.clone()
+        }
+        Some(parent) => {
+            if let Err(error) = fs::create_dir(parent) {
+                if error.kind() != io::ErrorKind::AlreadyExists {
+                    return Err(ManagedError::io(
+                        parent,
+                        "prepare folder type directory",
+                        error,
+                    ));
+                }
+            }
+            plain_identity(parent).map_err(|error| {
+                ManagedError::io(parent, "verify folder type directory before restore", error)
+            })?
+        }
+        None => {
+            return Err(ManagedError::Quarantine(
+                "Could not determine the restore parent directory.".into(),
+            ))
+        }
+    };
     let tag = format!("restore-{}", candidate.id);
-    if let Err(error) = move_verified_folder(
-        source,
-        original,
-        identity,
-        &candidate.location.root_identity,
-        &tag,
-    ) {
+    if let Err(error) = move_verified_folder(source, original, identity, &destination_parent, &tag)
+    {
         if error.kind() == io::ErrorKind::AlreadyExists {
             return Err(occupied(original));
         }
@@ -563,7 +582,7 @@ impl RecordedFolder {
             || !lower_hex(&receipt.plan_id, 64)
             || !date_matches
             || receipt.destination.as_os_str() != folder.as_os_str()
-            || receipt.original.as_os_str() != root.join(original_name).as_os_str()
+            || !configured_root.matches_original_path(&receipt.original, &config.kinds)
             || original_name.eq_ignore_ascii_case(QUARANTINE_DIRECTORY)
             || suffix != original_name.chars().take(48).collect::<String>()
             || receipt.staging.as_ref().is_some_and(|staging| {

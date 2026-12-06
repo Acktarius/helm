@@ -1,0 +1,21 @@
+{
+  "change": "managed-folders-unified-root",
+  "notApplicable": null,
+  "steps": [
+    {
+      "name": "helm-cli-unified-root-e2e",
+      "cmd": "cargo test -p helm-cli --test integration managed_unified_root:: --jobs 2 -- --test-threads=2",
+      "expect": "test result: ok\\."
+    },
+    {
+      "name": "desktop-frontend-unified-root-e2e",
+      "cmd": "npm --prefix apps/helm-desktop/frontend test -- --run src/components/__tests__/ManagedFoldersUnifiedRoot.dom.test.ts",
+      "expect": "passed"
+    },
+    {
+      "name": "tui-quick-access-e2e",
+      "cmd": "cargo test -p helm-tui --test integration managed_unified_root:: --jobs 2 -- --test-threads=2",
+      "expect": "test result: ok\\."
+    }
+  ]
+}

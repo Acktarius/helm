@@ -32,7 +32,7 @@ pub(super) struct Receipt {
 pub(super) struct Location {
     pub date: PathBuf,
     pub date_identity: FolderIdentity,
-    root: PathBuf,
+    pub root: PathBuf,
     pub root_identity: FolderIdentity,
     base_identity: FolderIdentity,
 }

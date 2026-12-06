@@ -129,6 +129,7 @@ mod job_surface;
 mod legacy_connection_routing;
 mod local_calendar;
 mod location_availability;
+mod managed_unified_root;
 mod multi_rename_commands;
 mod network_api_surface;
 mod network_browser_regressions;

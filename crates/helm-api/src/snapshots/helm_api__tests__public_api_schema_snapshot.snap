@@ -20197,6 +20197,21 @@ expression: rendered
         "path"
       ],
       "properties": {
+        "autoConfigureTools": {
+          "type": "boolean"
+        },
+        "autoPurge": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "autoQuarantine": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "id": {
           "type": "string"
         },
@@ -20204,6 +20219,25 @@ expression: rendered
           "type": [
             "string",
             "null"
+          ]
+        },
+        "kinds": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "layout": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ManagedRootLayout"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "mode": {
@@ -20231,6 +20265,18 @@ expression: rendered
         "label"
       ],
       "properties": {
+        "autoPurge": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "autoQuarantine": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "example": {
           "type": "string"
         },
@@ -20889,6 +20935,13 @@ expression: rendered
           ]
         }
       }
+    },
+    "ManagedRootLayout": {
+      "type": "string",
+      "enum": [
+        "flat",
+        "by-kind"
+      ]
     },
     "ManagedRootMode": {
       "type": "string",

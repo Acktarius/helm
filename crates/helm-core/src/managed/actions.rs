@@ -144,15 +144,36 @@ impl FolderAction<'_> {
                 "enter a short reason with --why",
             ));
         }
+        if let Some(id) = root_id {
+            if let Some(selected) = self
+                .config
+                .roots
+                .iter()
+                .find(|root| root.id == id && root.mode == ManagedRootMode::Allocate)
+            {
+                if !selected.accepts_kind(&kind) {
+                    return Err(invalid(
+                        &self.file,
+                        "root",
+                        format!("location {id:?} does not accept folder type {kind:?}"),
+                        format!(
+                            "choose a location configured for {kind:?} or update root.{id}.kinds"
+                        ),
+                    ));
+                }
+            }
+        }
         let mut roots = self
             .config
             .roots
             .iter()
             .filter(|root| {
-                root.mode == ManagedRootMode::Allocate && root_id.is_none_or(|id| id == root.id)
+                root.mode == ManagedRootMode::Allocate
+                    && root.accepts_kind(&kind)
+                    && root_id.is_none_or(|id| id == root.id)
             })
-            .filter_map(|root| root.path.as_ref());
-        let root = roots.next().ok_or_else(|| {
+            .filter_map(|root| root.allocation_dir(&kind).map(|dir| (root, dir)));
+        let (root_config, target_dir) = roots.next().ok_or_else(|| {
             invalid(
                 &self.file,
                 "root",
@@ -168,16 +189,19 @@ impl FolderAction<'_> {
                 "choose one location with --root",
             ));
         }
+        if !self.dry_run && root_config.layout == helm_api::ManagedRootLayout::ByKind {
+            ensure_bucket_dir(&target_dir, &self.file)?;
+        }
         let slug = slug(name.unwrap_or(&why));
         let created = now();
         for _ in 0..32 {
             let suffix = rand::random::<u16>();
-            let path = root.join(format!("{}-{slug}-{suffix:04x}", created.format("%Y%m%d")));
+            let path = target_dir.join(format!("{}-{slug}-{suffix:04x}", created.format("%Y%m%d")));
             let lease = self.build_lease(&path, None, kind.clone(), Some(why.clone()), created)?;
             if self.dry_run {
                 return self.preview(&path, &lease, false);
             }
-            if publish_folder(root, &path, &lease)? {
+            if publish_folder(&target_dir, &path, &lease)? {
                 return Ok(self.inspect(&path));
             }
         }
@@ -288,7 +312,7 @@ impl FolderAction<'_> {
                 .config
                 .roots
                 .iter()
-                .find(|root| root.path.as_deref() == path.parent()),
+                .find(|root| root.contains_child_path(path, &self.config.kinds)),
             now: now(),
         };
         let mut folder = report::blank(path);
@@ -338,25 +362,40 @@ pub(super) fn lease_read_error(path: &Path, error: &lease::LeaseError) -> Manage
     invalid(path, "lease", error.to_string(), error.repair())
 }
 
+pub(super) fn ensure_bucket_dir(bucket: &Path, file: &Path) -> Result<PathBuf, ManagedError> {
+    match std::fs::create_dir(bucket) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => {
+            return Err(ManagedError::io(
+                bucket,
+                "create folder type directory",
+                error,
+            ))
+        }
+    }
+    canonical_folder(bucket, file, "root.layout")
+}
+
 pub(super) fn child_folder(
     path: &Path,
     config: &Config,
     file: &Path,
 ) -> Result<PathBuf, ManagedError> {
     let path = canonical_folder(path, file, "path")?;
-    if !config.roots.iter().any(|root| {
-        root.path
-            .as_deref()
-            .is_some_and(|root| Some(root) == path.parent())
-    }) {
+    if !config
+        .roots
+        .iter()
+        .any(|root| root.contains_child_path(&path, &config.kinds))
+    {
         return Err(invalid(
             file,
             "path",
             format!(
-                "{} is outside the direct children of the configured locations",
+                "{} is outside the managed folders of the configured locations",
                 path.display()
             ),
-            "choose a folder directly inside a managed location",
+            "choose a folder inside a managed location",
         ));
     }
     Ok(path)

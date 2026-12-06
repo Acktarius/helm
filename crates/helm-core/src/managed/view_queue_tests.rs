@@ -265,7 +265,12 @@ fn blocked_preview_releases_the_workspace_and_pages_one_scan() {
         mode: ManagedRootMode::Observe,
         path: preview_root.display().to_string(),
         kind: None,
+        kinds: None,
+        layout: None,
         retain_days: None,
+        auto_quarantine: None,
+        auto_purge: None,
+        auto_configure_tools: false,
     };
     let lock = fixture.store.lock_writer().unwrap();
     let root = VPath::from_os_path(&fixture.root).unwrap();
@@ -355,7 +360,12 @@ fn draft_preview_observes_completed_workspace_undo() {
         mode: ManagedRootMode::Observe,
         path: preview_root.display().to_string(),
         kind: None,
+        kinds: None,
+        layout: None,
         retain_days: None,
+        auto_quarantine: None,
+        auto_purge: None,
+        auto_configure_tools: false,
     };
     let root = VPath::from_os_path(&fixture.root).unwrap();
     let mut workspace =

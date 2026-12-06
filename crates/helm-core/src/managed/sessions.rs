@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 
 use helm_api::{ManagedSessionEnv, ManagedSessionShell};
 
-use super::actions::{child_folder, lease_error, lease_read_error, publish_folder, ActionResult};
+use super::actions::{
+    child_folder, ensure_bucket_dir, lease_error, lease_read_error, publish_folder, ActionResult,
+};
 use super::config::{invalid, Config};
 use super::lease::{self, Lease};
 use super::profiles::{self, Expansion, RepoVariables};
@@ -23,12 +25,26 @@ pub(super) fn start(
     request: NewSession<'_>,
     dry_run: bool,
 ) -> Result<ActionResult, ManagedError> {
-    let root = profiles::session_location(
+    let root = profiles::session_root_config(
         config,
         file,
         "sessions.root",
         config.sessions.root.as_deref(),
     )?;
+    let target_dir = root.allocation_dir("tmp").ok_or_else(|| {
+        invalid(
+            file,
+            "sessions.root",
+            format!(
+                "location {:?} does not accept temporary session folders",
+                root.id
+            ),
+            "choose a location configured for tmp or all types",
+        )
+    })?;
+    if !dry_run && root.layout == helm_api::ManagedRootLayout::ByKind {
+        ensure_bucket_dir(&target_dir, file)?;
+    }
     let repo = request
         .repo
         .map(|repo| RepoVariables::read(file, repo))
@@ -49,7 +65,7 @@ pub(super) fn start(
     let created = now();
     for _ in 0..32 {
         let session = format!("{:08x}", rand::random::<u32>());
-        let path = root.join(format!("{}-session-{session}", created.format("%Y%m%d")));
+        let path = target_dir.join(format!("{}-session-{session}", created.format("%Y%m%d")));
         let path_text = path.to_str().ok_or_else(|| {
             invalid(
                 file,
@@ -87,7 +103,7 @@ pub(super) fn start(
                 .map_err(|error| lease_error(&path.join(lease::FILE_NAME), error))?;
             return Ok(ActionResult::Session { output, script });
         }
-        if publish_folder(root, &path, &lease)? {
+        if publish_folder(&target_dir, &path, &lease)? {
             return Ok(ActionResult::Session { output, script });
         }
     }
@@ -132,38 +148,56 @@ pub(super) fn target(
 
 fn find_session(config: &Config, file: &Path, id: &str) -> Result<PathBuf, ManagedError> {
     let mut found = None;
-    for root in config.roots.iter().filter_map(|root| root.path.as_deref()) {
-        let entries = fs::read_dir(root)
-            .map_err(|error| ManagedError::io(root, "find session folders", error))?;
-        for entry in entries {
-            let path = entry
-                .map_err(|error| ManagedError::io(root, "read session folder entry", error))?
-                .path();
-            let Ok((metadata, false)) = helm_platform::fs_no_follow::metadata(&path) else {
-                continue;
-            };
-            if !metadata.is_dir() {
-                continue;
+    for root_cfg in &config.roots {
+        let Some(root) = root_cfg.path.as_deref() else {
+            continue;
+        };
+        let mut scan_dirs = vec![root.to_path_buf()];
+        if root_cfg.layout == helm_api::ManagedRootLayout::ByKind {
+            for kind in config.kinds.keys() {
+                if root_cfg.accepts_kind(kind) {
+                    let bucket = root.join(kind);
+                    if helm_platform::fs_no_follow::metadata(&bucket)
+                        .is_ok_and(|(meta, link)| !link && meta.is_dir())
+                    {
+                        scan_dirs.push(bucket);
+                    }
+                }
             }
-            let Ok(Some(lease)) = lease::read_disk(&path.join(lease::FILE_NAME)) else {
-                continue;
-            };
-            if lease
-                .session
-                .as_deref()
-                .is_some_and(|session| session.eq_ignore_ascii_case(id))
-                && lease
-                    .path
+        }
+        for dir in scan_dirs {
+            let entries = fs::read_dir(&dir)
+                .map_err(|error| ManagedError::io(&dir, "find session folders", error))?;
+            for entry in entries {
+                let path = entry
+                    .map_err(|error| ManagedError::io(&dir, "read session folder entry", error))?
+                    .path();
+                let Ok((metadata, false)) = helm_platform::fs_no_follow::metadata(&path) else {
+                    continue;
+                };
+                if !metadata.is_dir() {
+                    continue;
+                }
+                let Ok(Some(lease)) = lease::read_disk(&path.join(lease::FILE_NAME)) else {
+                    continue;
+                };
+                if lease
+                    .session
                     .as_deref()
-                    .is_some_and(|bound| report::path_matches(&path, Path::new(bound), true))
-                && found.replace(path).is_some()
-            {
-                return Err(invalid(
-                    file,
-                    "session",
-                    format!("more than one folder has session id {id:?}"),
-                    "close the session with its absolute folder path",
-                ));
+                    .is_some_and(|session| session.eq_ignore_ascii_case(id))
+                    && lease
+                        .path
+                        .as_deref()
+                        .is_some_and(|bound| report::path_matches(&path, Path::new(bound), true))
+                    && found.replace(path).is_some()
+                {
+                    return Err(invalid(
+                        file,
+                        "session",
+                        format!("more than one folder has session id {id:?}"),
+                        "close the session with its absolute folder path",
+                    ));
+                }
             }
         }
     }

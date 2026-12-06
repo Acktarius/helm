@@ -13,6 +13,18 @@ pub enum ManagedRootMode {
     Allocate,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ManagedRootLayout {
+    #[default]
+    Flat,
+    ByKind,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ManagedReportQuery {
@@ -138,7 +150,17 @@ pub struct ManagedLocationDraft {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kinds: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout: Option<ManagedRootLayout>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retain_days: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_quarantine: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_purge: Option<bool>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub auto_configure_tools: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
@@ -158,6 +180,10 @@ pub struct ManagedLocationKind {
     pub label: String,
     pub example: String,
     pub retain_days: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_quarantine: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_purge: Option<bool>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
@@ -575,7 +601,12 @@ impl ManagedConfigEdit {
         matches!(
             (parts.next(), parts.next(), parts.next(), parts.next()),
             (Some("policy"), Some("max_retain_days"), None, None)
-                | (Some("root"), Some(_), Some("retain_days" | "kind"), None)
+                | (
+                    Some("root"),
+                    Some(_),
+                    Some("retain_days" | "kind" | "kinds"),
+                    None
+                )
                 | (Some("kind"), Some(_), Some("retain_days"), None)
         )
     }

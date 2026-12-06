@@ -166,7 +166,14 @@ impl ManagedStore {
             let provider = LocalProvider::new(root_path.to_path_buf());
             let base = VPath::root();
             let mut issues = Vec::new();
-            let entries = report::root_entries(&provider, &base, &mut issues);
+            let entries = report::managed_entries(
+                &provider,
+                &base,
+                root_path,
+                root_config,
+                &config,
+                &mut issues,
+            );
             if !issues.is_empty() {
                 return Err(ManagedError::PlanRoot {
                     root: root_config.id.clone(),
@@ -180,17 +187,17 @@ impl ManagedStore {
                 root: Some(root_config),
                 now: created,
             };
-            for entry in entries {
-                let path = root_path.join(entry.name.as_os_str());
-                let mut relative = base.clone();
-                relative.push(entry.name);
-                let (report, identity, decision) = assess_folder(
+            for item in entries {
+                let (mut report, identity, decision) = assess_folder(
                     &inspection,
-                    &relative,
-                    &path,
-                    entry.metadata.is_symlink(),
-                    || probe(&provider, root_path, &relative, &path),
+                    &item.relative,
+                    &item.path,
+                    item.entry.metadata.is_symlink(),
+                    || probe(&provider, root_path, &item.relative, &item.path),
                 );
+                if report.state == ManagedLeaseState::Unclassified && report.kind.is_none() {
+                    report.kind = item.bucket_kind;
+                }
                 folders.push(ManagedPlannedFolder {
                     path: report.path,
                     identity: identity.as_ref().map(plan_identity),

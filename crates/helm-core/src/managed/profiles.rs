@@ -376,7 +376,7 @@ impl Expansion<'_> {
             .find(|token| value.starts_with(token))
             .ok_or_else(|| issue("start the value with a managed location"))?;
         let root = self.location(token)?;
-        let mut expanded = root_text(root, &profile.file, &setting)?.to_owned();
+        let mut expanded = root_text(&root, &profile.file, &setting)?.to_owned();
         let mut rest = &value[token.len()..];
         while let Some(index) = rest.find('{') {
             expanded.push_str(&rest[..index]);
@@ -384,27 +384,25 @@ impl Expansion<'_> {
                 .split_once('}')
                 .ok_or_else(|| issue("unclosed placeholder"))?;
             let replacement = match placeholder {
-                "{repo" => self.repo.map(|repo| repo.name.as_str()),
-                "{worktree_hash" => self.repo.map(|repo| repo.hash.as_str()),
-                "{caches" => Some(root_text(
-                    self.location("{caches}")?,
-                    &profile.file,
-                    &setting,
-                )?),
-                "{scratch" => Some(root_text(
-                    self.location("{scratch}")?,
-                    &profile.file,
-                    &setting,
-                )?),
-                "{tmp" => Some(root_text(self.tmp, &profile.file, &setting)?),
+                "{repo" => self.repo.map(|repo| repo.name.clone()),
+                "{worktree_hash" => self.repo.map(|repo| repo.hash.clone()),
+                "{caches" => Some(
+                    root_text(&self.location("{caches}")?, &profile.file, &setting)?.to_owned(),
+                ),
+                "{scratch" => Some(
+                    root_text(&self.location("{scratch}")?, &profile.file, &setting)?.to_owned(),
+                ),
+                "{tmp" => Some(root_text(self.tmp, &profile.file, &setting)?.to_owned()),
                 _ => None,
             };
-            expanded
-                .push_str(replacement.ok_or_else(|| issue("this placeholder cannot be expanded"))?);
+            expanded.push_str(
+                &replacement.ok_or_else(|| issue("this placeholder cannot be expanded"))?,
+            );
             rest = next;
         }
         expanded.push_str(rest);
-        if !inside_location(Path::new(&expanded), root) {
+        let root_base = self.location_base(token)?;
+        if !inside_location(Path::new(&expanded), root_base) {
             // Windows can reject the filename before cmd has a chance to explain it.
             if self.shell == ManagedSessionShell::Cmd {
                 super::sessions::check_cmd_value(self.file, name, &expanded)?;
@@ -414,14 +412,37 @@ impl Expansion<'_> {
         Ok(expanded)
     }
 
-    pub(super) fn location(&self, token: &str) -> Result<&Path, ManagedError> {
+    pub(super) fn location(&self, token: &str) -> Result<PathBuf, ManagedError> {
+        let (setting, id, bucket) = match token {
+            "{scratch}" => ("sessions.scratch", &self.config.sessions.scratch, "scratch"),
+            "{caches}" => ("sessions.caches", &self.config.sessions.caches, "cache"),
+            "{tmp}" => return Ok(self.tmp.to_path_buf()),
+            _ => ("sessions.root", &self.config.sessions.root, "tmp"),
+        };
+        let root = session_root_config(self.config, self.file, setting, id.as_deref())?;
+        Ok(root
+            .allocation_dir(bucket)
+            .unwrap_or_else(|| root.path.clone().unwrap_or_default()))
+    }
+
+    fn location_base(&self, token: &str) -> Result<&Path, ManagedError> {
         let (setting, id) = match token {
             "{scratch}" => ("sessions.scratch", &self.config.sessions.scratch),
             "{caches}" => ("sessions.caches", &self.config.sessions.caches),
             "{tmp}" => return Ok(self.tmp),
             _ => ("sessions.root", &self.config.sessions.root),
         };
-        session_location(self.config, self.file, setting, id.as_deref())
+        session_root_config(self.config, self.file, setting, id.as_deref())?
+            .path
+            .as_deref()
+            .ok_or_else(|| {
+                invalid(
+                    self.file,
+                    setting,
+                    "no location path on this machine",
+                    format!("give {setting} a local path"),
+                )
+            })
     }
 }
 
@@ -430,14 +451,14 @@ fn root_text<'a>(path: &'a Path, file: &Path, setting: &str) -> Result<&'a str, 
         .ok_or_else(|| profile_error(file, setting, "a managed location path is not UTF-8"))
 }
 
-pub(super) fn session_location<'a>(
+pub(super) fn session_root_config<'a>(
     config: &'a super::config::Config,
     file: &Path,
     setting: &str,
     id: Option<&str>,
-) -> Result<&'a Path, ManagedError> {
+) -> Result<&'a super::config::EffectiveRoot, ManagedError> {
     id.and_then(|id| config.roots.iter().find(|root| root.id == id))
-        .and_then(|root| root.path.as_deref())
+        .filter(|root| root.path.is_some())
         .ok_or_else(|| {
             let problem = match id {
                 Some(id) => format!("location {id:?} has no path on this machine"),

@@ -283,8 +283,12 @@ fn report_classifies_fake_folders_and_counts_scan_work() {
         mode: ManagedRootMode::Observe,
         path: Some(path.into()),
         kind: None,
+        kinds: None,
+        layout: helm_api::ManagedRootLayout::Flat,
         retain_days: None,
         quarantine_days: None,
+        auto_quarantine: None,
+        auto_purge: None,
     };
     let mut documents = Documents::default();
     documents.portable.pin.push(config::Pin {

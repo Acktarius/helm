@@ -19,6 +19,8 @@ mod sessions;
 mod settings_view;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod unified_root_tests;
 mod view;
 #[cfg(all(test, windows))]
 mod view_queue_tests;
@@ -41,7 +43,10 @@ use crate::store_lock::{acquire_store_lock, StoreLockError};
 use self::config::{invalid, Config, Documents, LOCAL, PORTABLE};
 
 pub use actions::ActionResult;
-pub use config::{Config as EffectiveConfig, Documents as ConfigDocuments};
+pub use config::{
+    Config as EffectiveConfig, Documents as ConfigDocuments, EffectiveAutoPrune,
+    EffectiveKindPolicy, EffectiveSessions,
+};
 pub use describe::{settings, SettingDescription};
 pub use helm_api::{ManagedConfigChange as ConfigChange, ManagedConfigFileChange as FileChange};
 pub use helm_api::{ManagedPlan as CleanupPlan, ManagedPlannedFolder as PlannedFolder};
