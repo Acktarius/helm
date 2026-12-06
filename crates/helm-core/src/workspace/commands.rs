@@ -116,7 +116,7 @@ use crate::command::{
     FileEditArgs, FileOpenSystemArgs, FindCloseResultsArgs, FindJumpArgs, FindStartArgs, JobIdArgs,
     LocationsConnectArgs, LocationsDisconnectArgs, LocationsDiscoverArgs, LocationsListArgs,
     LocationsOpenArgs, LocationsOpenSmbAssistArgs, MultiRenameArgs, NameArgs, NoArgs, PageArgs,
-    PaneArgs, PatternArgs, Registry, RenameArgs, SelectContextPrepareArgs,
+    PaneArgs, PatternArgs, Registry, RenameArgs, RevealJobArgs, SelectContextPrepareArgs,
     SelectContextValidateArgs, SelectRangeMoveArgs, SelectRangePageArgs, SelectRangeToArgs,
     SelectToggleAtArgs, SortArgs, SplitFileArgs, SplitManifestKind, TabActivateArgs, TabCloseArgs,
     TabLockArgs, TransferArgs, TrashArgs, ViewGotoArgs, ViewGotoLineArgs, ViewModeArg,
@@ -484,6 +484,13 @@ fn attach_file_handlers(registry: &mut Registry<Workspace>) -> Result<()> {
                 args.job
             ))),
             _ => Ok(()),
+        },
+    )?;
+    registry.attach_handler::<RevealJobArgs, _>(
+        CommandId::new("queue.reveal"),
+        |ws, args: RevealJobArgs| {
+            ws.reveal_job_path(args.job, args.which, args.pane)
+                .map(|_| ())
         },
     )?;
     registry.attach_handler::<MultiRenameArgs, _>(

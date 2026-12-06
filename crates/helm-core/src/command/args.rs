@@ -953,6 +953,19 @@ pub struct JobIdArgs {
     pub job: helm_api::JobId,
 }
 
+/// Arguments for `queue.reveal`, matching [`helm_api::Command::RevealJobPath`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RevealJobArgs {
+    /// The finished job to show.
+    pub job: helm_api::JobId,
+    /// `source` or `destination`.
+    pub which: helm_api::RevealWhich,
+    /// The pane to use; by default the active pane for `source` and the
+    /// other pane for `destination`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane: Option<PaneSide>,
+}
+
 /// Optional refresh flag for `locations.list`.
 ///
 /// Omitted / false reuses the drive cache; `true` re-probes before listing.

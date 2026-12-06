@@ -334,6 +334,7 @@ binary. It simulates a process that gave up partway, **not** an I/O error from t
 | `helm-cli queue list --queue DIR` | One line per job, with state and progress |
 | `helm-cli queue history --queue DIR [--status GROUP] [--type KIND]... [--path TEXT] [--offset N] [--limit N] [--json]` | A page of finished jobs, newest first, with retry availability |
 | `helm-cli queue retry <JOB> --queue DIR [--dry-run] [--json]` | Retry a finished job's recorded failed items and wait for the new job |
+| `helm-cli queue reveal <JOB> --source\|--destination [--pane left\|right] --queue DIR [--json]` | Print the folder and item that reveal would open for a finished job's first source or its destination counterpart |
 | `helm-cli queue show <JOB> --queue DIR` | One job: state/progress, a folded `detail` line (`Query::TransferDetail`), parked collision or failure with available decisions, and a bounded failure window. Same subcommand as before — there is no `queue files` (or similar) |
 | `helm-cli queue pause \| resume \| cancel <JOB> --queue DIR` | Control one job |
 | `helm-cli queue resolve <JOB> --decision D [--all] --queue DIR` | Settle a parked collision |
@@ -367,6 +368,19 @@ finishes or needs a decision. `--dry-run` lists the paths and adds no job.
 prints its reason on stderr as text or as the JSON `Refused` outcome. If an
 accepted retry ends with errors or needs a decision, the command still prints
 the submission on stdout and reports the job error on stderr with status 1.
+
+`queue reveal` prints `folder:` (the folder reveal would open) and `item:` (the
+name the cursor would land on) for the job's first source or for that source's
+counterpart where the job wrote it. When the item, or a folder on the way to it,
+no longer exists, `folder:` is the nearest folder that does and `missing:` names
+the first path that is gone. `--json` prints the `Revealed` reply's `folder`,
+`item`, and `missing` fields. A one-shot command has no panes to change, so
+`--pane` only selects the pane the reveal is resolved against. A job not in
+History, a side the job does not have (a delete has no destination), or an
+unreachable folder exits with status 1 and one sentence on stderr. In a
+`workspace` session, `exec queue.reveal {"job":N,"which":"destination"}` (with
+an optional `"pane":"left"` or `"right"`) opens the folder in the pane, puts the
+cursor on the item, and prints the same fields as a `revealed:` record.
 
 `resolve-named` and `resolve-failure` keep their process alive until the addressed
 job settles or parks again, then report its actual state. They do not resume

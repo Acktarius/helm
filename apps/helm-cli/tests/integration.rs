@@ -105,6 +105,7 @@ mod queue_observation_retained;
 mod queue_observation_scripted;
 mod queue_ops;
 mod queue_retry;
+mod queue_reveal;
 mod quick_access_cli;
 mod recent_searches;
 mod recovery_wire_cli;

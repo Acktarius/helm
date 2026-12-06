@@ -51,8 +51,9 @@ pub use engine::{
     FileOutcomeResult, FileOutcomeRow, FileOutcomeWindow, FileOutcomes, ItemFailure, JobEvent,
     JobSummary, JobUndoFacts, MutationTarget, Observation, PendingFailure, Phase,
     PreparedDeferredSubmission, Progress, QueueStateCounts, QueueSummary, QueueView, QueueWindow,
-    RetentionOutcome, RetryProof, RouteSummary, SourceSummary, SystemClock, Timing, WorkTotal,
-    WorkUnit, MAX_FILE_OUTCOMES_PER_ENGINE, MAX_FILE_OUTCOMES_PER_JOB, MAX_FILE_OUTCOME_WINDOW,
+    RetentionOutcome, RetryProof, RevealPaths, RouteSummary, SourceSummary, SystemClock, Timing,
+    WorkTotal, WorkUnit, MAX_FILE_OUTCOMES_PER_ENGINE, MAX_FILE_OUTCOMES_PER_JOB,
+    MAX_FILE_OUTCOME_WINDOW,
 };
 pub use error::{OpsError, Result, RetentionError, UndoSubmitError};
 pub use helm_api::{

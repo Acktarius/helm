@@ -447,6 +447,21 @@ pub enum CoreError {
     /// parsing `reason` for "no such job".
     #[error("no such job: {0}")]
     UnknownJob(helm_api::JobId),
+    /// A reveal could not reach the folder that holds the item: its provider
+    /// failed, or no mount covers it. Neither pane was changed.
+    #[error("{location} is unavailable: {reason}")]
+    RevealUnavailable {
+        /// The folder that could not be reached.
+        location: String,
+        /// What the provider answered.
+        reason: String,
+    },
+    /// `queue.reveal` asked for a side the job does not have.
+    #[error("this job has no {which}")]
+    NothingToReveal {
+        /// `source` or `destination`.
+        which: &'static str,
+    },
     /// A bounded row window (`Query::QueueWindow`/`Query::FileOutcomeWindow`)
     /// was asked for more than [`helm_api::MAX_ROW_WINDOW_LEN`] rows.
     /// Refused at the API boundary before the engine is ever asked —
@@ -1709,6 +1724,16 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Kind::UnknownJob,
             Some(job.to_string()),
             Some("re-query Query::Jobs or Query::QueueWindow for the current job list"),
+        ),
+        CoreError::RevealUnavailable { location, .. } => (
+            Kind::RevealUnavailable,
+            Some(location.clone()),
+            Some("reconnect or mount the location, then try again"),
+        ),
+        CoreError::NothingToReveal { .. } => (
+            Kind::NothingToReveal,
+            None,
+            Some("reveal the other side of this job"),
         ),
         CoreError::WindowLenExceeded { requested, max } => (
             Kind::WindowLenExceeded {

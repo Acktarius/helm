@@ -401,6 +401,17 @@ fn handle_command_core(
                     .map(QueryResult::RetryFailed)
                     .map(Some);
             }
+            if id == "queue.reveal" {
+                registry.validate_args(&id, &args)?;
+                let args: crate::command::RevealJobArgs =
+                    serde_json::from_value(args).map_err(|error| CoreError::InvalidArguments {
+                        id,
+                        message: error.to_string(),
+                    })?;
+                return workspace
+                    .reveal_job_path(args.job, args.which, args.pane)
+                    .map(Some);
+            }
             if matches!(id.as_str(), "cmdline.run" | "cmdline.run_in_terminal") {
                 registry.validate_args(&id, &args)?;
                 let args: crate::cmdline::SubmitArgs =
@@ -787,6 +798,9 @@ fn handle_command_core(
         Command::RetryFailed { job, dry_run } => Ok(Some(QueryResult::RetryFailed(
             workspace.retry_failed(job, dry_run)?,
         ))),
+        Command::RevealJobPath { job, which, pane } => {
+            workspace.reveal_job_path(job, which, pane).map(Some)
+        }
         Command::StopRecoveryAttempt {
             path,
             attempt,

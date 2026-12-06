@@ -475,6 +475,20 @@ pub enum RouteSummary<P = String> {
     Undo { source_job: JobId },
 }
 
+/// The two paths History can reveal for one finished job: the first source
+/// as its row shows it, and where the operation put that source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RevealPaths {
+    /// The first source; `None` only for an undo, which names no path.
+    pub source: Option<VPath>,
+    /// The first source's counterpart that the operation wrote: under the
+    /// destination folder by its own name for a copy or move, the exact
+    /// target for a pair, rename or copy-to, the archive for a pack, the
+    /// created path for a create, the target itself for an attribute change.
+    /// `None` for delete, trash and undo, which write nothing.
+    pub destination: Option<VPath>,
+}
+
 /// Execution's sub-phases, distinct from [`JobState`] — added observation
 /// that sits beside state rather than a new state or control transition
 /// (`operation-engine` spec, "Transfer observation is engine-owned and
@@ -2043,6 +2057,10 @@ impl HistoryPath<'_> {
         path
     }
 
+    fn to_vpath(self) -> VPath {
+        VPath::from_segments(self.segments.iter().chain(self.child).cloned().collect())
+    }
+
     fn matches(self, needle: &str, scratch: &mut String) -> bool {
         scratch.clear();
         self.write_path(scratch, |out, segment| {
@@ -2080,6 +2098,57 @@ fn history_paths(
         }
         RouteSummary::Create { path } => (path.map(|path| (path, 1)), None),
         RouteSummary::Undo { .. } => (None, None),
+    }
+}
+
+/// Where `request` put its first source (see [`RevealPaths::destination`]).
+fn first_destination(request: &JobRequest) -> Option<VPath> {
+    let child = |folder: &VPath, name: Option<&VfsName>| {
+        let mut path = folder.clone();
+        path.push(name?.clone());
+        Some(path)
+    };
+    match request {
+        JobRequest::TransferChildren {
+            names, destination, ..
+        } => child(destination, names.first()),
+        JobRequest::Copy {
+            sources,
+            destination,
+        }
+        | JobRequest::Move {
+            sources,
+            destination,
+        } => child(
+            destination,
+            sources.first().and_then(|source| source.segments().last()),
+        ),
+        JobRequest::SplitFile {
+            source,
+            destination_dir,
+            ..
+        } => {
+            let name = source.segments().last()?.display();
+            Some(crate::split_combine::child_named(
+                destination_dir,
+                &crate::split_combine::format_part_name(&name, 1),
+            ))
+        }
+        JobRequest::CopyTo { target, .. } | JobRequest::MoveTo { target, .. } => {
+            Some(target.clone())
+        }
+        JobRequest::TransferPairs { pairs, .. } | JobRequest::MultiRename { pairs } => {
+            pairs.first().map(|(_, target)| target.clone())
+        }
+        JobRequest::Rename { to, .. } => Some(to.clone()),
+        JobRequest::Pack { destination, .. } | JobRequest::CombineFiles { destination, .. } => {
+            Some(destination.clone())
+        }
+        JobRequest::Mkdir { path }
+        | JobRequest::MkdirAll { path, .. }
+        | JobRequest::CreateFile { path } => Some(path.clone()),
+        JobRequest::ChangeAttributes { targets, .. } => targets.first().cloned(),
+        JobRequest::Delete { .. } | JobRequest::Trash { .. } | JobRequest::Undo { .. } => None,
     }
 }
 
@@ -5403,6 +5472,22 @@ impl Engine {
         let jobs = lock(&self.shared.jobs);
         let record = jobs.get(&id.get())?;
         Some(unreviewed_issues(record))
+    }
+
+    /// The paths `queue.reveal` shows for `id`, read from the same request
+    /// History renders its row from. `None` unless the job is in History.
+    pub fn reveal_paths(&self, id: JobId) -> Option<RevealPaths> {
+        let jobs = lock(&self.shared.jobs);
+        let record = jobs.get(&id.get())?;
+        if record.order_group != ActiveGroup::Terminal {
+            return None;
+        }
+        let request = &record.spec.request;
+        let source = history_paths(request).0.map(|(path, _)| path.to_vpath());
+        Some(RevealPaths {
+            source,
+            destination: first_destination(request),
+        })
     }
 
     /// Record that the user has seen `id`'s terminal issues as of `version` —
@@ -9781,6 +9866,155 @@ mod history_route_tests {
             assert_eq!(
                 destination.map(HistoryPath::display).as_deref(),
                 expected_destination,
+                "{request:?}"
+            );
+        }
+    }
+    /// `queue.reveal`'s destination per request kind: the first source's
+    /// counterpart, never the second source's, and nothing for requests that
+    /// write nothing. The source is History's first source.
+    #[test]
+    fn reveal_destination_is_the_first_sources_counterpart_for_each_kind() {
+        let path = |value| VPath::parse(value).expect("fixture path");
+        let sources = || vec![path("/src/first"), path("/src/second")];
+        let pairs = || {
+            vec![
+                (path("/src/first"), path("/dst/one")),
+                (path("/src/second"), path("/dst/two")),
+            ]
+        };
+        let cases = [
+            (
+                JobRequest::TransferChildren {
+                    operation: TransferOperation::Copy,
+                    parent: path("/src"),
+                    names: Arc::from([VfsName::from("first"), VfsName::from("second")]),
+                    destination: path("/dst"),
+                },
+                Some("/dst/first"),
+            ),
+            (
+                JobRequest::Copy {
+                    sources: sources(),
+                    destination: path("/dst"),
+                },
+                Some("/dst/first"),
+            ),
+            (
+                JobRequest::Move {
+                    sources: sources(),
+                    destination: path("/dst"),
+                },
+                Some("/dst/first"),
+            ),
+            (
+                JobRequest::CopyTo {
+                    source: path("/src/first"),
+                    target: path("/dst/renamed"),
+                },
+                Some("/dst/renamed"),
+            ),
+            (
+                JobRequest::MoveTo {
+                    source: path("/src/first"),
+                    target: path("/dst/renamed"),
+                },
+                Some("/dst/renamed"),
+            ),
+            (
+                JobRequest::TransferPairs {
+                    op: TransferOperation::Move,
+                    pairs: pairs(),
+                },
+                Some("/dst/one"),
+            ),
+            (
+                JobRequest::Rename {
+                    from: path("/src/first"),
+                    to: path("/src/renamed"),
+                },
+                Some("/src/renamed"),
+            ),
+            (JobRequest::MultiRename { pairs: pairs() }, Some("/dst/one")),
+            (
+                JobRequest::Delete {
+                    targets: sources(),
+                    recursive: false,
+                },
+                None,
+            ),
+            (JobRequest::Trash { targets: sources() }, None),
+            (
+                JobRequest::Mkdir {
+                    path: path("/src/new"),
+                },
+                Some("/src/new"),
+            ),
+            (
+                JobRequest::MkdirAll {
+                    path: path("/src/a/b"),
+                    levels: 2,
+                },
+                Some("/src/a/b"),
+            ),
+            (
+                JobRequest::CreateFile {
+                    path: path("/src/new.txt"),
+                },
+                Some("/src/new.txt"),
+            ),
+            (
+                JobRequest::ChangeAttributes {
+                    targets: sources(),
+                    recursive: false,
+                    attributes: SetAttributesRequest::default(),
+                },
+                Some("/src/first"),
+            ),
+            (
+                JobRequest::Pack {
+                    sources: sources(),
+                    destination: path("/dst/photos.zip"),
+                },
+                Some("/dst/photos.zip"),
+            ),
+            (
+                JobRequest::SplitFile {
+                    source: path("/src/movie.bin"),
+                    destination_dir: path("/dst"),
+                    part_size_bytes: 4096,
+                    manifest: crate::SplitManifestKind::None,
+                },
+                Some("/dst/movie.bin.001"),
+            ),
+            (
+                JobRequest::CombineFiles {
+                    source: crate::CombineSource::Parts(sources()),
+                    destination: path("/dst/joined.bin"),
+                    verify_manifest: false,
+                },
+                Some("/dst/joined.bin"),
+            ),
+            (
+                JobRequest::Undo {
+                    source_job_id: JobId::new(1),
+                },
+                None,
+            ),
+        ];
+        for (request, expected) in cases {
+            assert_eq!(
+                first_destination(&request)
+                    .map(|path| path.display())
+                    .as_deref(),
+                expected,
+                "{request:?}"
+            );
+            assert_eq!(
+                history_paths(&request)
+                    .0
+                    .map(|(path, _)| path.to_vpath().display()),
+                history_paths(&request).0.map(|(path, _)| path.display()),
                 "{request:?}"
             );
         }

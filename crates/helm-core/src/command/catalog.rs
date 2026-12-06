@@ -55,7 +55,7 @@ use super::args::{
     FindSavedRenameArgs, FindSavedSaveArgs, FindSetCursorArgs, FindStartArgs, JobIdArgs,
     LocationsBrowseSharesArgs, LocationsConnectArgs, LocationsDisconnectArgs,
     LocationsDiscoverArgs, LocationsListArgs, LocationsOpenArgs, LocationsOpenSmbAssistArgs,
-    MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs, RenameArgs,
+    MultiRenameArgs, NameArgs, NoArgs, PageArgs, PaneArgs, PatternArgs, RenameArgs, RevealJobArgs,
     SelectContextPrepareArgs, SelectContextValidateArgs, SelectRangeMoveArgs, SelectRangePageArgs,
     SelectRangeToArgs, SelectToggleAtArgs, SortArgs, SplitFileArgs, TabActivateArgs, TabCloseArgs,
     TabLockArgs, TrashArgs, ViewGotoArgs, ViewGotoLineArgs, ViewOpenArgs, ViewSearchArgs,
@@ -925,6 +925,13 @@ pub fn phase2a_commands() -> Vec<CommandMeta> {
             None,
         )
         .with_description("Submit a new operation for the recorded failures of a finished job."),
+        CommandMeta::new::<RevealJobArgs>(
+            CommandId::new("queue.reveal"),
+            "Show Operation Source or Destination",
+            Category::Navigation,
+            None,
+        )
+        .with_description("Open the folder of a finished operation's first item with the cursor on it."),
         // --- Locations (Phase 5 Tier 1) ---------------------------------
         // Product path for Alt+F1/F2 drive selection: list mounts, then open
         // one into a pane. Frontends render the menu; `panel.drive_menu` is

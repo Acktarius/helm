@@ -1090,6 +1090,19 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "is_false")]
         dry_run: bool,
     },
+    /// Show a finished operation's first source, or that source's
+    /// counterpart where the operation wrote it, in a pane with the cursor
+    /// on it. `source` defaults to the active pane, `destination` to the
+    /// other one. Answers [`QueryResult::Revealed`]; the selection is never
+    /// changed. A job not in History is [`ApiErrorKind::UnknownJob`], a side
+    /// the job does not have [`ApiErrorKind::NothingToReveal`], an
+    /// unreachable folder [`ApiErrorKind::RevealUnavailable`].
+    RevealJobPath {
+        job: JobId,
+        which: RevealWhich,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pane: Option<PaneSide>,
+    },
     /// Stop the provider-owned retry attempt at `attempt`, addressed by
     /// attempt id — never job-scoped (`remote-connect` spec: "Stop retrying
     /// SHALL address that attempt... UI and job observers MUST NOT start
@@ -2741,6 +2754,16 @@ pub enum QueryResult {
     JobQueued(JobId),
     /// Answers [`Command::RetryFailed`], including refusals and dry runs.
     RetryFailed(RetryOutcome),
+    /// Answers [`Command::RevealJobPath`]: the pane shows `folder`. `item`
+    /// is the job's path that was asked for. When it no longer exists,
+    /// `missing` is the first path below `folder` that is gone (the item
+    /// itself when only it is gone) and the cursor is not on it.
+    Revealed {
+        folder: VPathRepr,
+        item: VPathRepr,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        missing: Option<VPathRepr>,
+    },
     /// Answers [`Query::Settings`].
     Settings(SettingsSnapshot),
     /// Answers [`Query::EditorDiagnostics`].
@@ -6656,6 +6679,16 @@ pub enum RetryRefusal {
     Unsupported,
 }
 
+/// Which path of a finished job [`Command::RevealJobPath`] shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RevealWhich {
+    /// The first source, in its folder.
+    Source,
+    /// The first source's counterpart in the folder the operation wrote to.
+    Destination,
+}
+
 /// One input path or source/target pair that a retry would submit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RetryItem {
@@ -8020,6 +8053,12 @@ pub enum ApiErrorKind {
     /// must handle both error shapes for the same underlying condition, not
     /// just this one.**
     UnknownJob,
+    /// A reveal could not reach the folder that holds the item (provider
+    /// failure or no mount). `target` names the folder; no pane changed.
+    RevealUnavailable,
+    /// A reveal asked for a side the job does not have: a delete, trash or
+    /// undo wrote no destination, and an undo names no source.
+    NothingToReveal,
     /// A bounded row window (`Query::QueueWindow`/`Query::FileOutcomeWindow`)
     /// asked for more rows than [`MAX_ROW_WINDOW_LEN`] allows. Refused
     /// outright rather than silently answered with fewer rows than asked —

@@ -138,6 +138,8 @@ pub use pick::{PickControl, PickOutcome, PreparedPick};
 mod quick_view;
 mod quick_view_folder;
 mod reconcile;
+mod reveal;
+pub use reveal::RevealOutcome;
 mod saved_searches;
 mod selection;
 mod selection_summary;

@@ -25,9 +25,9 @@
 
 ## 5. Reveal source and destination
 
-- [ ] 5.1 Generalise `reveal_vcs_path` (`crates/helm-core/src/workspace/git_changes.rs`) into a shared `reveal_path` returning revealed / parent-only-with-missing, and switch the Git and SVN Changes call sites to it with no behaviour change; verify the existing Git/SVN reveal tests stay green and new missing-leaf tests pass.
-- [ ] 5.2 Add `queue.reveal { job, which: source | destination, pane? }`: source opens the first source's parent with the cursor on it in the active pane; destination opens the folder written into with the cursor on the counterpart (rename: the new name) in the other pane; nearest existing ancestor plus a missing report when gone; typed error naming an unavailable location with panes untouched; selection never changed; verify each case with `FakeVfs` and fault injection (`cargo test -p helm-core`).
-- [ ] 5.3 Add `helm-cli queue reveal <job> --source|--destination [--pane left|right]` (one-shot prints folder and item; `workspace` directives drive the panes) and a `queue.reveal` directive test asserting `query path` and cursor after reveal.
+- [x] 5.1 Generalise `reveal_vcs_path` (`crates/helm-core/src/workspace/git_changes.rs`) into a shared `reveal_path` returning revealed / parent-only-with-missing, and switch the Git and SVN Changes call sites to it with no behaviour change; verify the existing Git/SVN reveal tests stay green and new missing-leaf tests pass.
+- [x] 5.2 Add `queue.reveal { job, which: source | destination, pane? }`: source opens the first source's parent with the cursor on it in the active pane; destination opens the folder written into with the cursor on the counterpart (rename: the new name) in the other pane; nearest existing ancestor plus a missing report when gone; typed error naming an unavailable location with panes untouched; selection never changed; verify each case with `FakeVfs` and fault injection (`cargo test -p helm-core`).
+- [x] 5.3 Add `helm-cli queue reveal <job> --source|--destination [--pane left|right]` (one-shot prints folder and item; `workspace` directives drive the panes) and a `queue.reveal` directive test asserting `query path` and cursor after reveal.
 
 ## 6. Desktop History tab
 

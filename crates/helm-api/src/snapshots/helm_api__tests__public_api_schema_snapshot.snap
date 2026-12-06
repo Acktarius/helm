@@ -1687,6 +1687,20 @@ expression: rendered
           ]
         },
         {
+          "description": "A reveal could not reach the folder that holds the item (provider failure or no mount). `target` names the folder; no pane changed.",
+          "type": "string",
+          "enum": [
+            "RevealUnavailable"
+          ]
+        },
+        {
+          "description": "A reveal asked for a side the job does not have: a delete, trash or undo wrote no destination, and an undo names no source.",
+          "type": "string",
+          "enum": [
+            "NothingToReveal"
+          ]
+        },
+        {
           "description": "A bounded row window (`Query::QueueWindow`/`Query::FileOutcomeWindow`) asked for more rows than [`MAX_ROW_WINDOW_LEN`] allows. Refused outright rather than silently answered with fewer rows than asked — a caller must never mistake a truncated page for a complete one (frontend-api spec: \"reject oversize requests with typed errors\").",
           "type": "object",
           "required": [
@@ -4945,6 +4959,43 @@ expression: rendered
                   "type": "integer",
                   "format": "uint64",
                   "minimum": 0.0
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Show a finished operation's first source, or that source's counterpart where the operation wrote it, in a pane with the cursor on it. `source` defaults to the active pane, `destination` to the other one. Answers [`QueryResult::Revealed`]; the selection is never changed. A job not in History is [`ApiErrorKind::UnknownJob`], a side the job does not have [`ApiErrorKind::NothingToReveal`], an unreachable folder [`ApiErrorKind::RevealUnavailable`].",
+          "type": "object",
+          "required": [
+            "RevealJobPath"
+          ],
+          "properties": {
+            "RevealJobPath": {
+              "type": "object",
+              "required": [
+                "job",
+                "which"
+              ],
+              "properties": {
+                "job": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0.0
+                },
+                "pane": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/definitions/PaneSide"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "which": {
+                  "$ref": "#/definitions/RevealWhich"
                 }
               }
             }
@@ -24770,6 +24821,37 @@ expression: rendered
           "additionalProperties": false
         },
         {
+          "description": "Answers [`Command::RevealJobPath`]: the pane shows `folder`. `item` is the job's path that was asked for. When it no longer exists, `missing` is the first path below `folder` that is gone (the item itself when only it is gone) and the cursor is not on it.",
+          "type": "object",
+          "required": [
+            "Revealed"
+          ],
+          "properties": {
+            "Revealed": {
+              "type": "object",
+              "required": [
+                "folder",
+                "item"
+              ],
+              "properties": {
+                "folder": {
+                  "type": "string"
+                },
+                "item": {
+                  "type": "string"
+                },
+                "missing": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
           "description": "Answers [`Query::Settings`].",
           "type": "object",
           "required": [
@@ -26342,6 +26424,25 @@ expression: rendered
         "NothingToRetry",
         "DetailsUnavailable",
         "Unsupported"
+      ]
+    },
+    "RevealWhich": {
+      "description": "Which path of a finished job [`Command::RevealJobPath`] shows.",
+      "oneOf": [
+        {
+          "description": "The first source, in its folder.",
+          "type": "string",
+          "enum": [
+            "source"
+          ]
+        },
+        {
+          "description": "The first source's counterpart in the folder the operation wrote to.",
+          "type": "string",
+          "enum": [
+            "destination"
+          ]
+        }
       ]
     },
     "RouteSummary": {

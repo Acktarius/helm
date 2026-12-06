@@ -1,6 +1,5 @@
 ---
 source: crates/helm-core/src/keymap/default.rs
-assertion_line: 365
 expression: rendered
 ---
 [
@@ -13548,6 +13547,88 @@ expression: rendered
         "job"
       ],
       "title": "JobIdArgs",
+      "type": "object"
+    },
+    "binding_args_schema": null,
+    "bindings": []
+  },
+  {
+    "id": "queue.reveal",
+    "args_schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "definitions": {
+        "PaneSide": {
+          "description": "Which pane a pane-targeted value refers to.\n\nMoved here from `helm-core` (Phase 2, group 7): it already appeared inside command argument payloads that cross the wire as JSON (e.g. `nav.open_in_other_pane`'s pane argument), so its schema was always part of the public surface even before `helm-api` had a copy of its own. `helm-core` re-exports this one definition (`pub use helm_api::PaneSide`) instead of keeping a second, parallel type with a boundary conversion — see the group-7 report for the reasoning.",
+          "oneOf": [
+            {
+              "description": "The left pane.",
+              "enum": [
+                "left"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The right pane.",
+              "enum": [
+                "right"
+              ],
+              "type": "string"
+            }
+          ]
+        },
+        "RevealWhich": {
+          "description": "Which path of a finished job [`Command::RevealJobPath`] shows.",
+          "oneOf": [
+            {
+              "description": "The first source, in its folder.",
+              "enum": [
+                "source"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "The first source's counterpart in the folder the operation wrote to.",
+              "enum": [
+                "destination"
+              ],
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "description": "Arguments for `queue.reveal`, matching [`helm_api::Command::RevealJobPath`].",
+      "properties": {
+        "job": {
+          "description": "The finished job to show.",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "pane": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/PaneSide"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The pane to use; by default the active pane for `source` and the other pane for `destination`."
+        },
+        "which": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/RevealWhich"
+            }
+          ],
+          "description": "`source` or `destination`."
+        }
+      },
+      "required": [
+        "job",
+        "which"
+      ],
+      "title": "RevealJobArgs",
       "type": "object"
     },
     "binding_args_schema": null,

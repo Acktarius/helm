@@ -11,7 +11,10 @@ use helm_vcs::svn::{self, Change, RepositoryStatus, ServerCheck, Status};
 use helm_vcs::{ScanState, Scans};
 use helm_vfs::{FileType, VPath, VfsProvider};
 
-use super::{git_changes::Worktree, Workspace};
+use super::{
+    git_changes::{reveal_change, Worktree},
+    Workspace,
+};
 use crate::{command::PaneSide, CoreError, Result};
 
 type Discover = fn(&Path, &AtomicBool) -> std::result::Result<PathBuf, svn::Error>;
@@ -538,6 +541,7 @@ impl Workspace {
                 .cloned()
                 .collect(),
         );
-        self.reveal_vcs_path(side, target, leaf, metadata.is_hidden, refused)
+        let outcome = self.reveal_path(side, target, leaf, metadata.is_hidden)?;
+        reveal_change(outcome, refused)
     }
 }

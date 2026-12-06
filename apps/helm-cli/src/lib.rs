@@ -110,7 +110,7 @@ use helm_api::{
     ApiError, ApiErrorKind, ChordResolution, Command, ConflictDecision, ConflictPolicy,
     ConnectionInfo, ElapsedTime, EnumerationPhase, Event, HistoryFilter, JobId, JobInfo, JobState,
     JobSubmission, Observation, OpKind, PaneSide, Query, QueryResult, QueueView, QueueWindow,
-    RetryAvailability, RetryOutcome, RetryRefusal, SortDirection as ApiSortDirection,
+    RetryAvailability, RetryOutcome, RetryRefusal, RevealWhich, SortDirection as ApiSortDirection,
     SortKey as ApiSortKey, StatusGroup, TabId, UndoState, VPathRepr, ViewHexWindow,
     ViewImageFormat, ViewImageInfo, ViewPayload, ViewResult, ViewSearchDirection, ViewSearchPhase,
     ViewSearchState, ViewTextWindow, WindowResult, WorkTotal,
@@ -1927,6 +1927,30 @@ pub enum QueueAction {
         #[command(flatten)]
         at: QueueLocation,
     },
+    /// Show where a finished job's first source, or its counterpart in the
+    /// destination, is: the folder reveal would open and the item the
+    /// cursor would land on. A one-shot invocation has no panes to drive;
+    /// a `workspace` session drives them with `exec queue.reveal`.
+    #[command(group(clap::ArgGroup::new("which").required(true)))]
+    Reveal {
+        /// The finished job's numeric id.
+        job: u64,
+        /// Show the job's first source.
+        #[arg(long, group = "which")]
+        source: bool,
+        /// Show the first source's counterpart where the job wrote it.
+        #[arg(long, group = "which")]
+        destination: bool,
+        /// The pane reveal would use: left or right. By default the active
+        /// pane for `--source` and the other pane for `--destination`.
+        #[arg(long, value_parser = parse_reveal_pane)]
+        pane: Option<PaneSide>,
+        /// Print the folder, item and any missing path as JSON.
+        #[arg(long)]
+        json: bool,
+        #[command(flatten)]
+        at: QueueLocation,
+    },
     /// One job in full: state, progress, its current item and independent
     /// file-outcome counts, the collision it is parked on if any, and a
     /// bounded window of its recorded failures.
@@ -2050,6 +2074,10 @@ fn parse_history_status(value: &str) -> Result<StatusGroup, String> {
         "cancelled" => Ok(StatusGroup::Cancelled),
         _ => Err("expected problems, completed, or cancelled".to_owned()),
     }
+}
+
+fn parse_reveal_pane(value: &str) -> Result<PaneSide, String> {
+    parse_pane(value).map_err(|error| error.to_string())
 }
 
 fn parse_history_kind(value: &str) -> Result<OpKind, serde_json::Error> {
@@ -7226,8 +7254,35 @@ fn format_exec_result(result: &QueryResult) -> Result<String, CliError> {
         QueryResult::GroupOpen(result) => json_record("group-open", result),
         QueryResult::GroupOpenStatus(result) => json_record("group-open-status", result),
         QueryResult::UndoOpen(result) => json_record("undo-open", result),
+        QueryResult::Revealed { .. } => json_record("revealed", &revealed_fields(result)?),
         _ => Ok(String::new()),
     }
+}
+
+/// The fields of a [`QueryResult::Revealed`] reply, shaped as the API
+/// serializes them (`missing` only when the walk-up applied).
+fn revealed_fields(result: &QueryResult) -> Result<serde_json::Value, CliError> {
+    let mut value = serde_json::to_value(result)
+        .map_err(|error| CliError::Msg(format!("encode reveal JSON: {error}")))?;
+    value
+        .get_mut("Revealed")
+        .map(serde_json::Value::take)
+        .ok_or_else(|| CliError::Msg("expected a Revealed reply".to_owned()))
+}
+
+/// A `queue reveal` refusal as one plain sentence; other errors keep the
+/// usual API rendering.
+fn reveal_refusal(job: JobId, which: RevealWhich, error: CliApiError) -> CliError {
+    let reason = match error.kind {
+        ApiErrorKind::UnknownJob => "it is not in history".to_owned(),
+        ApiErrorKind::NothingToReveal => match which {
+            RevealWhich::Source => "it has no source".to_owned(),
+            RevealWhich::Destination => "it has no destination".to_owned(),
+        },
+        ApiErrorKind::RevealUnavailable => escape_cli_controls(&error.reason),
+        _ => return CliError::Api(error),
+    };
+    CliError::Msg(format!("{job} cannot be revealed: {reason}"))
 }
 
 fn format_connections(ws: &mut Workspace, ctx: &DispatchContext) -> Result<String, CliError> {
@@ -11884,6 +11939,49 @@ impl QueueSession {
         Ok(output)
     }
 
+    /// `queue reveal`: send [`Command::RevealJobPath`] to this session's
+    /// workspace and print what it opened. Those panes belong to this process
+    /// and end with it, so the reply is what reveal would show in Helm, with
+    /// the same path resolution and refusals.
+    fn reveal(
+        &mut self,
+        job: JobId,
+        which: RevealWhich,
+        pane: Option<PaneSide>,
+        json: bool,
+    ) -> Result<String, CliError> {
+        let reply = match self.send(Command::RevealJobPath { job, which, pane }) {
+            Ok(Some(reply)) => reply,
+            Ok(None) => unreachable!("RevealJobPath always answers with Revealed"),
+            Err(CliError::Api(error)) => return Err(reveal_refusal(job, which, error)),
+            Err(error) => return Err(error),
+        };
+        if json {
+            return Ok(format!("{}\n", revealed_fields(&reply)?));
+        }
+        let QueryResult::Revealed {
+            folder,
+            item,
+            missing,
+        } = &reply
+        else {
+            unreachable!("RevealJobPath always answers with Revealed, got {reply:?}");
+        };
+        let name = item.as_str().rsplit('/').next().unwrap_or(item.as_str());
+        let mut output = format!(
+            "folder: {}\nitem: {}\n",
+            escape_cli_controls(folder.as_str()),
+            escape_cli_controls(name)
+        );
+        if let Some(missing) = missing {
+            output.push_str(&format!(
+                "missing: {}\n",
+                escape_cli_controls(missing.as_str())
+            ));
+        }
+        Ok(output)
+    }
+
     /// One job in full: its line, a bounded "detail" line from the engine's
     /// observation snapshot, the collision it is parked on if any, and a
     /// bounded window of its recorded failures.
@@ -12722,6 +12820,21 @@ pub fn run_queue(action: QueueAction) -> Result<String, CliError> {
             json,
             at,
         } => QueueSession::open(Some(&at.queue))?.retry_failed(JobId::new(job), dry_run, json),
+        QueueAction::Reveal {
+            job,
+            source,
+            destination: _,
+            pane,
+            json,
+            at,
+        } => {
+            let which = if source {
+                RevealWhich::Source
+            } else {
+                RevealWhich::Destination
+            };
+            QueueSession::open(Some(&at.queue))?.reveal(JobId::new(job), which, pane, json)
+        }
         QueueAction::Show { job, at } => QueueSession::open(Some(&at.queue))?.show(JobId::new(job)),
         QueueAction::Pause { job, at } => {
             QueueSession::open(Some(&at.queue))?.pause(JobId::new(job))

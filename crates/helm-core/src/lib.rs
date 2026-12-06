@@ -196,12 +196,12 @@ pub use workspace::{
     EventBus, EventSubscription, FolderTreeLayout, History, Hotlist, HotlistEntry, OpenIntent,
     OpenOutcome, OperationReconciliation, PaneColumn, PendingConnectionAttempt,
     PendingExecutableLaunch, PlaceOpenReceipt, ProjectPlaceActivation, ProjectPlaceProbe,
-    ReconciliationOutcome, RetainedObservation, SessionTabRestoreFailure, SubscriberId, Tab, TabId,
-    TaggedEvent, TerminalConnectionAttempt, Workspace, WorkspaceEvent, WorkspaceRestoreReport,
-    DEFAULT_ATTEMPT_WINDOW, MAX_ATTEMPT_SETTLE, MAX_ATTEMPT_SUBSCRIBERS, MAX_ATTEMPT_WINDOW,
-    MAX_CAPTURED_OPERATIONS, MAX_CAPTURED_SOURCES, MAX_DISCOVERED_LOCATIONS, MAX_DISCOVERY_ERRORS,
-    MAX_DISCOVERY_SUBSCRIBERS, MAX_OPEN_SETTLE, MAX_PENDING_ATTEMPTS, MAX_REPORTED_OPENS,
-    MAX_RETAINED_ATTEMPTS, MAX_SHARE_BROWSE_SETTLE, ROUTED_ATTEMPT_BASE,
+    ReconciliationOutcome, RetainedObservation, RevealOutcome, SessionTabRestoreFailure,
+    SubscriberId, Tab, TabId, TaggedEvent, TerminalConnectionAttempt, Workspace, WorkspaceEvent,
+    WorkspaceRestoreReport, DEFAULT_ATTEMPT_WINDOW, MAX_ATTEMPT_SETTLE, MAX_ATTEMPT_SUBSCRIBERS,
+    MAX_ATTEMPT_WINDOW, MAX_CAPTURED_OPERATIONS, MAX_CAPTURED_SOURCES, MAX_DISCOVERED_LOCATIONS,
+    MAX_DISCOVERY_ERRORS, MAX_DISCOVERY_SUBSCRIBERS, MAX_OPEN_SETTLE, MAX_PENDING_ATTEMPTS,
+    MAX_REPORTED_OPENS, MAX_RETAINED_ATTEMPTS, MAX_SHARE_BROWSE_SETTLE, ROUTED_ATTEMPT_BASE,
 };
 
 #[cfg(test)]
