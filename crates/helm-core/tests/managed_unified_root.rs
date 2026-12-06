@@ -478,3 +478,121 @@ fn t1_4_unified_defaults_and_auto_prune_precedence() {
     let legacy = config.roots.iter().find(|r| r.id == "legacy").unwrap();
     assert_eq!(legacy.layout, helm_api::ManagedRootLayout::Flat);
 }
+
+#[test]
+fn narrowing_kinds_preserves_persisted_by_kind_layout() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let cfg_dir = tmp.path().join("cfg");
+    let unified = tmp.path().join("unified");
+    fs::create_dir_all(&cfg_dir).unwrap();
+    fs::create_dir_all(&unified).unwrap();
+
+    let store = ManagedStore::at(&cfg_dir);
+    let add_unified: ManagedConfigEdit = serde_json::from_value(json!({
+        "action": "add-location",
+        "draft": {
+            "id": "main",
+            "mode": "allocate",
+            "path": unified.display().to_string(),
+            "kinds": ["all"]
+        }
+    }))
+    .unwrap();
+    store.edit_config(add_unified, false).unwrap();
+
+    // Allocate a folder inside main/tmp/
+    let created = store
+        .command(
+            ManagedFolderCommand::New {
+                kind: "tmp".into(),
+                why: "stays visible".into(),
+                root: Some("main".into()),
+                name: Some("stays-visible".into()),
+            },
+            false,
+        )
+        .unwrap();
+    let ActionResult::Folder(folder) = created else {
+        panic!("expected folder");
+    };
+
+    // Unset sessions.caches/scratch first so narrowing kinds to ["tmp"] is valid
+    store
+        .edit_config(
+            ManagedConfigEdit::Set {
+                setting: "sessions.caches".into(),
+                value: "unset".into(),
+            },
+            false,
+        )
+        .unwrap();
+    store
+        .edit_config(
+            ManagedConfigEdit::Set {
+                setting: "sessions.scratch".into(),
+                value: "unset".into(),
+            },
+            false,
+        )
+        .unwrap();
+    store
+        .edit_config(
+            ManagedConfigEdit::Set {
+                setting: "root.main.kinds".into(),
+                value: r#"["tmp"]"#.into(),
+            },
+            false,
+        )
+        .unwrap();
+
+    let config = store.config().unwrap().effective;
+    assert_eq!(config.roots[0].layout, helm_api::ManagedRootLayout::ByKind);
+    let report = store
+        .report(ManagedReportQuery {
+            root: Some("main".into()),
+        })
+        .unwrap();
+    assert!(
+        report.roots[0]
+            .folders
+            .iter()
+            .any(|row| row.path == folder.path),
+        "existing folder in tmp/ must stay visible after narrowing kinds"
+    );
+}
+
+#[test]
+fn session_location_rejects_root_that_forbids_its_kind() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let cfg_dir = tmp.path().join("cfg");
+    let subset = tmp.path().join("subset");
+    fs::create_dir_all(&cfg_dir).unwrap();
+    fs::create_dir_all(&subset).unwrap();
+
+    let store = ManagedStore::at(&cfg_dir);
+    let add_subset: ManagedConfigEdit = serde_json::from_value(json!({
+        "action": "add-location",
+        "draft": {
+            "id": "subset",
+            "mode": "allocate",
+            "path": subset.display().to_string(),
+            "kinds": ["tmp", "cache"]
+        }
+    }))
+    .unwrap();
+    store.edit_config(add_subset, false).unwrap();
+
+    let err = store
+        .edit_config(
+            ManagedConfigEdit::Set {
+                setting: "sessions.scratch".into(),
+                value: "subset".into(),
+            },
+            false,
+        )
+        .expect_err("sessions.scratch must refuse a root limited to tmp and cache");
+    assert!(
+        err.to_string().contains("scratch"),
+        "expected scratch mismatch error, got: {err}"
+    );
+}

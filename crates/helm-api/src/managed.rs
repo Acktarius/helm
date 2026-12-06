@@ -21,10 +21,6 @@ pub enum ManagedRootLayout {
     ByKind,
 }
 
-fn is_false(value: &bool) -> bool {
-    !*value
-}
-
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ManagedReportQuery {
@@ -159,8 +155,6 @@ pub struct ManagedLocationDraft {
     pub auto_quarantine: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_purge: Option<bool>,
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub auto_configure_tools: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]

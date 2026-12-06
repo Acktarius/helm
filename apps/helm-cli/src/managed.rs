@@ -315,9 +315,6 @@ enum ConfigAction {
         /// Enable opt-in auto-purge for quarantined folders at this location.
         #[arg(long)]
         auto_purge: Option<bool>,
-        /// Automatically wire bundled tool profiles and session defaults to this root.
-        #[arg(long)]
-        auto_configure_tools: bool,
         #[arg(long)]
         dry_run: bool,
     },
@@ -859,7 +856,6 @@ fn config(store: &ManagedStore, action: ConfigAction, json: bool) -> Result<(), 
             retain_days,
             auto_quarantine,
             auto_purge,
-            auto_configure_tools,
             dry_run,
         } => (
             ManagedConfigEdit::AddLocation {
@@ -877,7 +873,6 @@ fn config(store: &ManagedStore, action: ConfigAction, json: bool) -> Result<(), 
                     retain_days,
                     auto_quarantine,
                     auto_purge,
-                    auto_configure_tools,
                 },
             },
             dry_run,

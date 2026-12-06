@@ -215,15 +215,21 @@ fn recover_one(
         Place::Quarantine => pending.publish_receipt(),
         Place::Staging => {
             let original = &pending.receipt.original;
+            let parent = original.parent().ok_or_else(|| {
+                io::Error::other("Could not determine the parent directory of the original folder.")
+            })?;
+            let parent_identity = if parent == pending.location.root {
+                pending.location.root_identity.clone()
+            } else {
+                plain_identity(parent)?
+            };
             helm_platform::quarantine_fs::return_staged_folder(
                 path,
                 original,
-                &pending.location.root_identity,
+                &parent_identity,
                 identity,
             )?;
-            if let Some(parent) = original.parent() {
-                sync_directory(parent)?;
-            }
+            sync_directory(parent)?;
             let (place, _, current) = current_location(pending)?;
             if place != Place::Original || &current != identity {
                 return Err(io::Error::other(

@@ -20197,9 +20197,6 @@ expression: rendered
         "path"
       ],
       "properties": {
-        "autoConfigureTools": {
-          "type": "boolean"
-        },
         "autoPurge": {
           "type": [
             "boolean",

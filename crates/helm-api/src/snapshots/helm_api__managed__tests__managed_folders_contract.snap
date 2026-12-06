@@ -444,9 +444,6 @@ expression: "serde_json::to_string_pretty(&json).unwrap()"
       "ManagedLocationDraft": {
         "additionalProperties": false,
         "properties": {
-          "autoConfigureTools": {
-            "type": "boolean"
-          },
           "autoPurge": {
             "type": [
               "boolean",

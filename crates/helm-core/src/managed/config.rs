@@ -718,10 +718,14 @@ impl Documents {
                 ));
             }
         }
-        for (setting, id) in [
-            ("sessions.root", &self.portable.sessions.root),
-            ("sessions.caches", &self.portable.sessions.caches),
-            ("sessions.scratch", &self.portable.sessions.scratch),
+        for (setting, id, required_kind) in [
+            ("sessions.root", &self.portable.sessions.root, "tmp"),
+            ("sessions.caches", &self.portable.sessions.caches, "cache"),
+            (
+                "sessions.scratch",
+                &self.portable.sessions.scratch,
+                "scratch",
+            ),
         ] {
             let Some(id) = id else { continue };
             let root = roots
@@ -732,6 +736,16 @@ impl Documents {
                 return Err(invalid(
                     &portable, setting, format!("location {id:?} must use allocate mode"),
                     "choose an allocate location or change its mode with helm-cli managed config set",
+                ));
+            }
+            if !root.accepts_kind(required_kind) {
+                return Err(invalid(
+                    &portable,
+                    setting,
+                    format!("location {id:?} does not accept {required_kind:?} folders"),
+                    format!(
+                        "choose a location configured for {required_kind:?} or update root.{id}.kinds"
+                    ),
                 ));
             }
         }
@@ -775,11 +789,19 @@ impl Documents {
                     &local,
                     &format!("paths.{}", draft.id),
                 )?;
+                let is_multi_kind = draft
+                    .kinds
+                    .as_ref()
+                    .is_some_and(|list| list.len() > 1 || list.iter().any(|entry| entry == "all"));
                 let is_unified_all = draft.mode == ManagedRootMode::Allocate
                     && draft
                         .kinds
                         .as_ref()
                         .is_some_and(|list| list.iter().any(|entry| entry == "all"));
+                let resolved_layout = draft.layout.or_else(|| {
+                    (draft.mode == ManagedRootMode::Allocate && is_multi_kind)
+                        .then_some(ManagedRootLayout::ByKind)
+                });
                 let root_id = draft.id.clone();
                 self.local.paths.insert(draft.id.clone(), path);
                 self.portable.root.push(Root {
@@ -791,7 +813,7 @@ impl Documents {
                         draft.kind
                     },
                     kinds: draft.kinds,
-                    layout: draft.layout,
+                    layout: resolved_layout,
                     retain_days: draft.retain_days,
                     quarantine_days: None,
                     auto_quarantine: draft.auto_quarantine,

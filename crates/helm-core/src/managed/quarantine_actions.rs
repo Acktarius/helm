@@ -164,7 +164,19 @@ pub(super) fn retry_companion_cleanup(
     };
     let location = Location::existing(root, date)?;
     let receipt = location.date.join(format!("{name}{RECEIPT_EXTENSION}"));
-    let reserves = [
+    let original_vpath = if restored {
+        &obligation.to
+    } else {
+        &obligation.from
+    };
+    let original_staging = engine
+        .provider()
+        .to_os_path(original_vpath)
+        .ok()
+        .and_then(|path| path.parent().map(Path::to_path_buf))
+        .filter(|parent| parent != root)
+        .map(|parent| parent.join(format!(".helm-staging.relocation.quarantine-{id}")));
+    let mut reserves = vec![
         receipt.clone(),
         location.date.join(name),
         location.date.join(format!("{name}{PENDING_EXTENSION}")),
@@ -180,6 +192,9 @@ pub(super) fn retry_companion_cleanup(
             .join(format!(".helm-staging.relocation.return-{id}")),
         root.join(format!(".helm-staging.relocation.quarantine-{id}")),
     ];
+    if let Some(staging) = original_staging {
+        reserves.push(staging);
+    }
     for path in reserves {
         if exists(&path)? {
             return Ok(());
@@ -577,6 +592,7 @@ impl RecordedFolder {
             .file_name()
             .and_then(|p| p.to_str())
             .ok_or_else(invalid_layout)?;
+        let staging_parent = receipt.original.parent().unwrap_or(root);
         if receipt.schema != "helm.quarantine/v1"
             || receipt.root != configured_root.id
             || !lower_hex(&receipt.plan_id, 64)
@@ -587,7 +603,7 @@ impl RecordedFolder {
             || suffix != original_name.chars().take(48).collect::<String>()
             || receipt.staging.as_ref().is_some_and(|staging| {
                 staging.as_os_str()
-                    != root
+                    != staging_parent
                         .join(format!(".helm-staging.relocation.quarantine-{id}"))
                         .as_os_str()
             })

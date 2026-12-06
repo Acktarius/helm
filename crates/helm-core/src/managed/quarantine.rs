@@ -644,7 +644,9 @@ fn prepare_move_paths(
         receipt,
         #[cfg(unix)]
         staging: checked
-            .root
+            .path
+            .parent()
+            .unwrap_or(&checked.root)
             .join(format!(".helm-staging.relocation.{}", guard.as_str())),
         #[cfg(unix)]
         guard,

@@ -223,7 +223,6 @@ impl Location {
             retain_days,
             auto_quarantine: None,
             auto_purge: None,
-            auto_configure_tools: false,
         })
     }
 

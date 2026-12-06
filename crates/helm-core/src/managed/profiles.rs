@@ -420,9 +420,17 @@ impl Expansion<'_> {
             _ => ("sessions.root", &self.config.sessions.root, "tmp"),
         };
         let root = session_root_config(self.config, self.file, setting, id.as_deref())?;
-        Ok(root
-            .allocation_dir(bucket)
-            .unwrap_or_else(|| root.path.clone().unwrap_or_default()))
+        root.allocation_dir(bucket).ok_or_else(|| {
+            invalid(
+                self.file,
+                setting,
+                format!("location {:?} does not accept {bucket:?} folders", root.id),
+                format!(
+                    "choose a location configured for {bucket:?} or update root.{}.kinds",
+                    root.id
+                ),
+            )
+        })
     }
 
     fn location_base(&self, token: &str) -> Result<&Path, ManagedError> {
