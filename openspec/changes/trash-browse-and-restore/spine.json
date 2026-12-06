@@ -1,0 +1,42 @@
+{
+  "change": "trash-browse-and-restore",
+  "notApplicable": null,
+  "rows": [
+    {
+      "capability": "os-trash: platform trash inventory, identity-checked restore/restore-to, and permanent purge",
+      "library": "crates/helm-platform/src/trash/ (mod.rs, move.rs, restore.rs, inventory.rs, fake.rs, linux.rs, windows.rs, macos.rs)",
+      "runtimeOwner": "OsTrash and TrashInventory invoked by helm-core TrashSession worker and helm-ops TrashRestore/TrashPurge runners",
+      "writes": "Restored files/folders at original or chosen local destination; purged trash items removed without recycling",
+      "reads": "Windows Shell Recycle Bin known folder properties; Linux freedesktop home and local-mount .trashinfo/files/directorysizes; macOS unsupported state",
+      "uiConsumer": "helm-core TrashSession, helm-cli trash-bin, helm-desktop Trash panel, helm-tui Trash screen",
+      "evidence": "cargo test -p helm-platform (FakeTrash, receipt/inventory identity tests, Windows property/veto + opt-in native Recycle Bin test, Linux freedesktop tests, macOS unsupported test)"
+    },
+    {
+      "capability": "operation-engine / operation-undo: queued TrashRestore and TrashPurge jobs with collision parking and undo barriers",
+      "library": "crates/helm-ops/src/ (JobRequest::TrashRestore, JobRequest::TrashPurge, plan, runner, journal, recovery, undo barrier descriptors)",
+      "runtimeOwner": "helm-ops Engine job runner executing TrashRestore and TrashPurge submitted by helm-core and helm-cli",
+      "writes": "Journaled plans/checkpoints, recreated missing parent folders, restored/purged outcomes, unavailable undo barrier descriptors",
+      "reads": "Platform trash port identity checks and destination occupancy checks (never VfsProvider::delete)",
+      "uiConsumer": "Queue panel, conflict dialog (Skip/Rename/Cancel, no Overwrite), Undo action reason",
+      "evidence": "cargo test -p helm-ops (FakeTrash + FakeVfs job outcomes, collision parking, crash resume, zero VFS delete/rename, undo barriers)"
+    },
+    {
+      "capability": "trash-browser / workspace-session / command-registry: PaneRoute::Trash, bounded TrashSession, trash.* commands, route key dispatch",
+      "library": "crates/helm-core/src/ (PaneRoute::Trash, TrashSession, command registry trash.*, route dispatch, session capture)",
+      "runtimeOwner": "Workspace tab route handling, off-lock enumeration worker with generation reconciliation, command dispatch",
+      "writes": "Bounded in-memory TrashSession (<=100,000 newest rows), queued restore/purge jobs, session.toml without Trash routes",
+      "reads": "TrashInventory port on open/refresh/job-settle only (zero trash I/O on ordinary listing or Locations query)",
+      "uiConsumer": "helm-api window/command responses for desktop, TUI, and helm-cli",
+      "evidence": "cargo test -p helm-core (TrashFixture bounds/stress, late result drop, session restart, zero-trash-IO, F8/Shift+Delete/F6 dispatch, registry snapshot)"
+    },
+    {
+      "capability": "frontend-api / helm-cli / helm-desktop / helm-tui / fake-vfs-harness: typed wire contracts, TrashFixture, CLI trash-bin, Desktop and TUI views",
+      "library": "crates/helm-api, crates/helm-testkit (TrashFixture), apps/helm-cli (trash-bin + bench), apps/helm-desktop, apps/helm-tui",
+      "runtimeOwner": "helm-cli trash-bin and workspace exec, helm-desktop Tauri IPC + SolidJS Trash panel, helm-tui Trash screen",
+      "writes": "Restored/purged items via core commands and ops engine; generated desktop TS bindings",
+      "reads": "Bounded trash window queries (default 64, max 256, len 0 count-only) and typed refusals",
+      "uiConsumer": "Locations switcher pinned Trash entry, Trash panel/screen, action bar, context menu, F-key bar, confirmations, conflict dialog",
+      "evidence": "helm-api schema snapshot, helm-testkit TrashFixture tests, helm-cli trash_bin product loop (FakeTrash + native Windows Recycle Bin) via forge e2e run, desktop Vitest + Windows CDP check, helm-tui tests"
+    }
+  ]
+}

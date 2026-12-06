@@ -1,0 +1,115 @@
+<!-- forge-brief-specs-hash:41395f3fced3619c -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Operator Brief — Trash Browse and Restore</title>
+  <style>
+    body {
+      max-width: 48rem;
+      margin: 2rem auto;
+      padding: 0 1.25rem 3rem;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      line-height: 1.6;
+      color: #1f2328;
+      background: #ffffff;
+    }
+    h1, h2 { line-height: 1.25; margin-top: 1.75rem; }
+    h1 { margin-top: 0; border-bottom: 1px solid #d0d7de; padding-bottom: 0.4rem; }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.9em;
+      background: #f6f8fa;
+      padding: 0.1rem 0.3rem;
+      border-radius: 4px;
+    }
+    ul { padding-left: 1.35rem; }
+    li { margin: 0.35rem 0; }
+    .meta { color: #57606a; font-size: 0.9rem; margin-bottom: 1.5rem; }
+    .callout {
+      background: #f6f8fa;
+      border-left: 4px solid #0969da;
+      padding: 0.75rem 1rem;
+      margin: 1rem 0;
+    }
+    pre.mermaid {
+      background: #f6f8fa;
+      padding: 1rem;
+      border-radius: 6px;
+      overflow-x: auto;
+    }
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  <script>mermaid.initialize({ startOnLoad: true });</script>
+</head>
+<body>
+  <h1>Trash Browse and Restore</h1>
+  <p class="meta">Change: <code>trash-browse-and-restore</code></p>
+
+  <h2>TL;DR</h2>
+  <p>
+    Helm can now open the current user's OS Trash or Recycle Bin directly inside a pane, show where each deleted item came from and when it was deleted, and restore or permanently delete items without leaving Helm. Today, anything deleted earlier, deleted outside Helm, or deleted on Windows or macOS without an undo receipt can only be recovered in Finder or Explorer. This change brings recovery into Helm across the CLI, desktop UI, and terminal UI while keeping ordinary file listings fast and keeping <code>F8</code> strictly non-permanent.
+  </p>
+
+  <h2>What you'll get</h2>
+  <ul>
+    <li><strong>Trash view in any pane:</strong> open from the Locations switcher, the command palette, or the CLI, showing name, original location, deleted date (newest first), and size.</li>
+    <li><strong>Put Back and Restore Elsewhere:</strong> restore chosen items to their original folders (recreating missing parent folders on available volumes) or into the opposite pane's local folder (<code>F6</code> in Trash).</li>
+    <li><strong>Safe conflict handling:</strong> restoring never overwrites an existing file. Collisions pause the job and offer <strong>Skip</strong>, <strong>Restore with another name</strong>, or <strong>Cancel</strong>.</li>
+    <li><strong>Permanent deletion with mandatory confirmation:</strong> <strong>Delete permanently</strong> (<code>Shift+Delete</code> in Trash) and <strong>Empty Trash</strong> always require explicit confirmation regardless of settings. Empty Trash deletes only the exact snapshot you confirmed.</li>
+    <li><strong>Honest platform limits:</strong> Windows uses the shell Recycle Bin on fixed volumes; Linux reads freedesktop home and local-mount trashes with per-source deadlines while skipping network mounts; macOS explains clearly why listing is unavailable and provides an <strong>Open Trash in Finder</strong> button.</li>
+    <li><strong>Same contract everywhere:</strong> desktop, TUI, and <code>helm-cli trash-bin</code> (with <code>--json</code>) share the same core session, sorting, filtering, and queued jobs.</li>
+  </ul>
+
+  <h2>How it works</h2>
+  <p>
+    Trash is modelled as a session-scoped pane route rather than a fake filesystem folder. Opening or refreshing the Trash route reads the user's OS trash on a background worker, keeps at most the 100,000 most recently deleted items (flagging truncation when exceeded), and serves bounded windows (64 rows by default, 256 max) to frontends. Every item carries an opaque platform key plus its identity proof (original path, name, and deletion time). Restore and purge run as ordinary queued jobs that re-verify each item's identity right before acting and share the same identity-checked restore code as receipt-based Undo.
+  </p>
+  <pre class="mermaid">
+flowchart LR
+  UI["Desktop / TUI / helm-cli"] -->|"trash.open / window query"| Route["Core Trash Route &amp; Session"]
+  Route -->|"off-lock enumerate"| Port["Platform Trash Inventory Port"]
+  Port -->|"Windows Shell / Linux Freedesktop / macOS Unsupported"| OS["OS Trash / Recycle Bin"]
+  UI -->|"trash.restore / restore_to / purge / empty"| Ops["Queued Ops Engine Jobs"]
+  Ops -->|"identity-checked move / delete (no VFS, no overwrite)"| Port
+  Ops -->|"barrier descriptor"| Undo["Undo Stack (Barrier)"]
+  </pre>
+
+  <h2>What changes for you</h2>
+  <ul>
+    <li><strong>Opening Trash:</strong> click the pinned <strong>Trash</strong> entry in the Locations switcher, run <code>Trash: Open</code> from the command palette, or use <code>helm-cli trash-bin list|restore|purge|empty</code>.</li>
+    <li><strong>Keys inside Trash:</strong> <code>F8</code> / <code>Delete</code> never permanently delete — they explain that the item is already in Trash and point to <code>Shift+Delete</code>. <code>Shift+Delete</code> prompts for permanent deletion; <code>F6</code> restores to the opposite pane's local folder. Keys on regular folder panes do not change.</li>
+    <li><strong>Undo messages:</strong> restoring, purging, or emptying sets an undo barrier with a clear message; trashing on Windows or Linux without a receipt now points to Helm's Trash view for recovery.</li>
+    <li><strong>Restart behaviour:</strong> Trash tabs are session-scoped and are not saved to <code>session.toml</code>; restarting Helm reopens your last real folder without touching the OS trash.</li>
+  </ul>
+
+  <h2>Risks and open questions</h2>
+  <div class="callout">
+    <ul>
+      <li><strong>Windows no-overwrite race window:</strong> Windows <code>IFileOperation</code> has no atomic no-replace move; Helm combines a pre-move destination recheck with a shell progress-sink veto to shrink the window, and documents the residual race.</li>
+      <li><strong>Per-item Empty Trash speed:</strong> deleting confirmed snapshot items individually is slower than a bulk OS empty on very large bins, traded intentionally so newly trashed items are never wiped.</li>
+      <li><strong>Linux cross-filesystem restore-to:</strong> moving an item out of Linux Trash onto a different filesystem refuses with a clear hint to restore to its original location first, rather than copying half-way.</li>
+      <li><strong>Deferred for later:</strong> Windows exact undo receipts, macOS Finder Put Back automation, and an opt-in Linux network-mount trash scan.</li>
+    </ul>
+  </div>
+
+  <h2>Out of scope</h2>
+  <ul>
+    <li>Listing or restoring macOS Trash items inside Helm (requires Full Disk Access, private Finder records, and Apple Events).</li>
+    <li>Browsing inside trashed folders, viewing/quick-viewing trashed files, or copying files out without restoring.</li>
+    <li>Restoring into remote (SFTP/SMB) or archive folders, live filesystem watching of trash folders, other users' bins, or configurable auto-empty policies.</li>
+  </ul>
+
+  <h2>Work overview</h2>
+  <ul>
+    <li><strong>Group 1 — Platform inventory port and fakes (6 tasks):</strong> split platform trash modules, add inventory/restore-to/purge ports, unify identity-checked restore, implement Linux, Windows, and macOS adapters plus fake extensions.</li>
+    <li><strong>Group 2 — Operation engine jobs (2 tasks):</strong> add queued restore and purge jobs with collision parking (no Overwrite), crash recovery, VFS-bypass exception, and undo barriers.</li>
+    <li><strong>Group 3 — Core Trash route and commands (2 tasks):</strong> add bounded Trash pane route/session, generation reconciliation, session-scoped persistence skip, five <code>trash.*</code> commands, and route key dispatch.</li>
+    <li><strong>Group 4 — API, CLI, fixtures, product loop, bench (5 tasks):</strong> add typed API wire shapes and schema snapshot, <code>TrashFixture</code> in testkit, <code>helm-cli trash-bin</code> and workspace exec, CLI product loop, and 150k-item benchmark.</li>
+    <li><strong>Group 5 — Desktop UI (2 tasks):</strong> regenerate desktop API bindings, build Locations entry, Trash panel, actions, confirmations, conflict dialog, and run Windows CDP check.</li>
+    <li><strong>Group 6 — TUI (1 task):</strong> add Trash screen, actions, confirmations, conflict prompt, and unsupported view in <code>helm-tui</code>.</li>
+    <li><strong>Group 7 — Docs, ADR, final checks (3 tasks):</strong> update user/CLI/migration/tech-stack/settings/roadmap docs, write the ADR, and run full format/clippy/test/spec validation.</li>
+  </ul>
+</body>
+</html>

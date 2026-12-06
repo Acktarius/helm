@@ -1,19 +1,49 @@
-//! Windows owns the consent dialog and elevates only the requested shell operation.
-use super::{TrashError, TrashMoveOutcome, WINDOWS_TRASH_UNDO_UNAVAILABLE};
+//! Windows Recycle Bin integration via the Windows Shell (`IFileOperation` and
+//! `FOLDERID_RecycleBinFolder`).
+//!
+//! Windows owns the consent dialog and elevates only the requested shell operation
+//! (ADR-0160). All COM/shell calls execute on a scoped STA worker thread.
+
+use std::ffi::{c_void, OsStr, OsString};
+use std::fs;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI32, Ordering};
-use windows::core::{implement, ComObject, Error, Ref, Result, HRESULT, HSTRING, PCWSTR};
-use windows::Win32::Foundation::{E_ABORT, E_FAIL, E_INVALIDARG, S_OK};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+
+use windows::core::{
+    implement, ComObject, Error, Interface, Ref, Result, GUID, HRESULT, HSTRING, PCWSTR, PWSTR,
+};
+use windows::Win32::Foundation::{
+    ERROR_CANCELLED, E_ABORT, E_FAIL, E_INVALIDARG, FILETIME, PROPERTYKEY, S_OK,
+};
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_APARTMENTTHREADED,
+    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
+    COINIT_APARTMENTTHREADED,
 };
+use windows::Win32::System::SystemServices::{SFGAO_FOLDER, SFGAO_LINK};
 use windows::Win32::UI::Shell::{
-    FileOperation, IFileOperation, IFileOperationProgressSink, IFileOperationProgressSink_Impl,
-    IShellItem, SHCreateItemFromParsingName, COPYENGINE_E_USER_CANCELLED,
+    BHID_EnumItems, FOLDERID_RecycleBinFolder, FileOperation, IEnumShellItems, IFileOperation,
+    IFileOperationProgressSink, IFileOperationProgressSink_Impl, IShellItem, IShellItem2,
+    SHCreateItemFromParsingName, SHGetKnownFolderItem, COPYENGINE_E_ALREADY_EXISTS_FOLDER,
+    COPYENGINE_E_ALREADY_EXISTS_NORMAL, COPYENGINE_E_ALREADY_EXISTS_READONLY,
+    COPYENGINE_E_ALREADY_EXISTS_SYSTEM, COPYENGINE_E_DIR_NOT_EMPTY, COPYENGINE_E_USER_CANCELLED,
     COPYENGINE_S_DONT_PROCESS_CHILDREN, COPYENGINE_S_USER_IGNORED, FILEOPERATION_FLAGS,
-    FOFX_RECYCLEONDELETE, FOFX_SHOWELEVATIONPROMPT, FOF_ALLOWUNDO, FOF_NO_CONNECTED_ELEMENTS,
-    FOF_NO_UI, TSF_DELETE_RECYCLE_IF_POSSIBLE,
+    FOFX_RECYCLEONDELETE, FOFX_SHOWELEVATIONPROMPT, FOF_ALLOWUNDO, FOF_NOCONFIRMMKDIR,
+    FOF_NOERRORUI, FOF_NO_CONNECTED_ELEMENTS, FOF_NO_UI, FOF_SILENT, KF_FLAG_DEFAULT,
+    SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEEDITING,
+    TSF_DELETE_RECYCLE_IF_POSSIBLE, TSF_OVERWRITE_EXIST, TSF_RENAME_EXIST,
 };
+
+use super::inventory::{
+    TrashEnumerateOptions, TrashEnumerationOutcome, TrashIdentityProof, TrashInventoryItem,
+    TrashItemKey, TrashItemKind, TrashItemRef, TrashRestoreOutcome, TrashRestoreTarget,
+    TrashSourceState, TrashSourceStatus,
+};
+use super::linux::{hex_decode, hex_encode};
+use super::restore::{
+    create_missing_parents_under_existing_ancestor, TrashPurgeError, TrashRestoreError,
+};
+use super::{TrashError, TrashMoveOutcome, WINDOWS_TRASH_UNDO_UNAVAILABLE};
 
 const FLAGS: FILEOPERATION_FLAGS = FILEOPERATION_FLAGS(
     FOF_NO_UI.0
@@ -23,7 +53,120 @@ const FLAGS: FILEOPERATION_FLAGS = FILEOPERATION_FLAGS(
         | FOFX_SHOWELEVATIONPROMPT.0,
 );
 
+/// Restore flags: no shell progress/error dialogs, consent elevation enabled
+/// (ADR-0160), and crucially NO `FOF_NOCONFIRMATION` (which is inside `FOF_NO_UI`
+/// and would tell the shell `TSF_OVERWRITE_EXIST`). Overwrite/merge is also
+/// explicitly vetoed in `RestoreSink::PreMoveItem` + pre-move recheck.
+const RESTORE_FLAGS: FILEOPERATION_FLAGS = FILEOPERATION_FLAGS(
+    FOF_SILENT.0
+        | FOF_NOERRORUI.0
+        | FOF_NOCONFIRMMKDIR.0
+        | FOF_NO_CONNECTED_ELEMENTS.0
+        | FOFX_SHOWELEVATIONPROMPT.0,
+);
+
+/// Permanent purge flags: no shell UI, consent elevation enabled, and crucially
+/// NO `FOF_ALLOWUNDO` and NO `FOFX_RECYCLEONDELETE`.
+const PURGE_FLAGS: FILEOPERATION_FLAGS =
+    FILEOPERATION_FLAGS(FOF_NO_UI.0 | FOF_NO_CONNECTED_ELEMENTS.0 | FOFX_SHOWELEVATIONPROMPT.0);
+
+const RECYCLE_SOURCE_ID: &str = "windows-recycle-bin";
+const RECYCLE_SOURCE_LABEL: &str = "Recycle Bin";
+const ENUM_BATCH_SIZE: usize = 64;
+
+/// 100 ns ticks between 1601-01-01 (FILETIME) and 1970-01-01 (Unix epoch).
+const FILETIME_UNIX_EPOCH_TICKS: i64 = 116_444_736_000_000_000;
+const FILETIME_TICKS_PER_SECOND: i64 = 10_000_000;
+
+/// Canonical Win32 Shell `PROPERTYKEY` constants (`propkey.h`).
+const PKEY_RECYCLE_DELETED_FROM: PROPERTYKEY = PROPERTYKEY {
+    fmtid: GUID::from_u128(0x9b174b33_40ff_11d2_a27e_00c04fc30871),
+    pid: 2,
+};
+const PKEY_RECYCLE_DATE_DELETED: PROPERTYKEY = PROPERTYKEY {
+    fmtid: GUID::from_u128(0x9b174b33_40ff_11d2_a27e_00c04fc30871),
+    pid: 3,
+};
+const PKEY_SIZE: PROPERTYKEY = PROPERTYKEY {
+    fmtid: GUID::from_u128(0xb725f130_47ef_101a_a5f1_02608c9eebac),
+    pid: 12,
+};
+const PKEY_FILE_NAME: PROPERTYKEY = PROPERTYKEY {
+    fmtid: GUID::from_u128(0x41cf5ae0_f75a_4806_bd87_59c7d9248eb9),
+    pid: 100,
+};
+
 type Outcome = std::result::Result<TrashMoveOutcome, TrashError>;
+
+struct CoTaskPwstr(PWSTR);
+
+impl CoTaskPwstr {
+    fn to_os_string(&self) -> OsString {
+        if self.0.is_null() {
+            return OsString::new();
+        }
+        // SAFETY: `self.0` is a valid NUL-terminated UTF-16 buffer allocated by COM.
+        let slice = unsafe { self.0.as_wide() };
+        OsString::from_wide(slice)
+    }
+}
+
+impl Drop for CoTaskPwstr {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: `self.0` was allocated by a shell call using CoTaskMemAlloc.
+            unsafe { CoTaskMemFree(Some(self.0 .0 as *const c_void)) };
+        }
+    }
+}
+
+pub(super) fn filetime_to_unix_secs(ft: FILETIME) -> Option<i64> {
+    let ticks = filetime_ticks(ft);
+    if ticks == 0 {
+        return None;
+    }
+    let ticks_i64 = i64::try_from(ticks).ok()?;
+    let delta = ticks_i64.checked_sub(FILETIME_UNIX_EPOCH_TICKS)?;
+    Some(delta.div_euclid(FILETIME_TICKS_PER_SECOND))
+}
+
+fn filetime_ticks(ft: FILETIME) -> u64 {
+    (u64::from(ft.dwHighDateTime) << 32) | u64::from(ft.dwLowDateTime)
+}
+
+/// Lossless v1 opaque key for a Windows Recycle Bin item's parsing name (`$R…`).
+pub(super) fn encode_windows_key(parsing_name: &OsStr) -> TrashItemKey {
+    let units: Vec<u16> = parsing_name.encode_wide().collect();
+    let mut bytes = Vec::with_capacity(units.len() * 2);
+    for u in units {
+        bytes.extend_from_slice(&u.to_le_bytes());
+    }
+    TrashItemKey::v1("win", &hex_encode(&bytes))
+}
+
+pub(super) fn decode_windows_key(key: &TrashItemKey) -> Option<OsString> {
+    let (backend, payload) = key.parse_v1()?;
+    if backend != "win" {
+        return None;
+    }
+    let bytes = hex_decode(payload)?;
+    if bytes.is_empty() || bytes.len() % 2 != 0 {
+        return None;
+    }
+    let mut units = Vec::with_capacity(bytes.len() / 2);
+    for chunk in bytes.chunks_exact(2) {
+        units.push(u16::from_le_bytes([chunk[0], chunk[1]]));
+    }
+    Some(OsString::from_wide(&units))
+}
+
+fn compose_original_path_os(deleted_from: Option<&OsStr>, native_name: &OsStr) -> Option<PathBuf> {
+    let parent = deleted_from?;
+    if parent.is_empty() || native_name.is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(parent).join(native_name))
+}
 
 pub(super) fn recycle(paths: &[PathBuf]) -> Vec<Outcome> {
     // Shell operations require an STA, even if the caller already belongs to an MTA.
@@ -44,6 +187,123 @@ pub(super) fn recycle(paths: &[PathBuf]) -> Vec<Outcome> {
     })
 }
 
+pub(super) fn enumerate_windows(
+    _options: &TrashEnumerateOptions,
+    cancel: &AtomicBool,
+    on_batch: &mut dyn FnMut(Vec<TrashInventoryItem>),
+) -> std::result::Result<TrashEnumerationOutcome, TrashError> {
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<TrashInventoryItem>>(4);
+    let worker_res = std::thread::scope(|scope| {
+        let handle = std::thread::Builder::new()
+            .name("helm-recycle-enum".into())
+            .spawn_scoped(scope, move || {
+                let res = enumerate_in_apartment(cancel, &tx);
+                drop(tx);
+                res
+            })
+            .map_err(|e| e.to_string())?;
+        for batch in rx {
+            on_batch(batch);
+        }
+        handle
+            .join()
+            .map_err(|_| "Windows Recycle Bin enumeration worker stopped".to_string())?
+            .map_err(|e| e.to_string())
+    });
+    match worker_res {
+        Ok(outcome) => Ok(outcome),
+        Err(reason) => Err(TrashError::Io {
+            path: RECYCLE_SOURCE_LABEL.to_string(),
+            reason,
+        }),
+    }
+}
+
+pub(super) fn validate_restore_windows(
+    item: &TrashItemRef,
+    destination: &TrashRestoreTarget,
+) -> std::result::Result<PathBuf, TrashRestoreError> {
+    let path_display = item
+        .proof
+        .display_original_path()
+        .unwrap_or_else(|| item.proof.display_name());
+    let Some(parsing_name) = decode_windows_key(&item.key) else {
+        return Err(TrashRestoreError::MissingOrSpent { path: path_display });
+    };
+    let result = std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name("helm-recycle-validate".into())
+            .spawn_scoped(scope, || {
+                validate_restore_in_apartment(&parsing_name, item, destination)
+            })
+            .map_err(|e| TrashRestoreError::Io {
+                path: path_display.clone(),
+                reason: e.to_string(),
+            })?
+            .join()
+            .map_err(|_| TrashRestoreError::Io {
+                path: path_display.clone(),
+                reason: "Windows Recycle Bin validation worker stopped".to_string(),
+            })?
+    });
+    result
+}
+
+pub(super) fn restore_windows(
+    item: &TrashItemRef,
+    destination: &TrashRestoreTarget,
+) -> std::result::Result<TrashRestoreOutcome, TrashRestoreError> {
+    let path_display = item
+        .proof
+        .display_original_path()
+        .unwrap_or_else(|| item.proof.display_name());
+    let Some(parsing_name) = decode_windows_key(&item.key) else {
+        return Err(TrashRestoreError::MissingOrSpent { path: path_display });
+    };
+    let result = std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name("helm-recycle-restore".into())
+            .spawn_scoped(scope, || {
+                restore_in_apartment(&parsing_name, item, destination)
+            })
+            .map_err(|e| TrashRestoreError::Io {
+                path: path_display.clone(),
+                reason: e.to_string(),
+            })?
+            .join()
+            .map_err(|_| TrashRestoreError::Io {
+                path: path_display.clone(),
+                reason: "Windows Recycle Bin restore worker stopped".to_string(),
+            })?
+    });
+    result
+}
+
+pub(super) fn purge_windows(item: &TrashItemRef) -> std::result::Result<(), TrashPurgeError> {
+    let path_display = item
+        .proof
+        .display_original_path()
+        .unwrap_or_else(|| item.proof.display_name());
+    let Some(parsing_name) = decode_windows_key(&item.key) else {
+        return Err(TrashPurgeError::MissingOrSpent { path: path_display });
+    };
+    let result = std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name("helm-recycle-purge".into())
+            .spawn_scoped(scope, || purge_in_apartment(&parsing_name, item))
+            .map_err(|e| TrashPurgeError::Io {
+                path: path_display.clone(),
+                reason: e.to_string(),
+            })?
+            .join()
+            .map_err(|_| TrashPurgeError::Io {
+                path: path_display.clone(),
+                reason: "Windows Recycle Bin purge worker stopped".to_string(),
+            })?
+    });
+    result
+}
+
 fn refused(path: &Path, reason: String) -> TrashError {
     TrashError::Refused {
         path: crate::native_names::display_path_text(&path.to_string_lossy()).into_owned(),
@@ -59,10 +319,478 @@ impl Drop for Apartment {
     }
 }
 
-fn recycle_in_apartment(paths: &[PathBuf]) -> Result<Vec<Outcome>> {
+fn init_sta() -> Result<Apartment> {
     // SAFETY: COM pointers stay on this thread and drop before the apartment.
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
-    let _apartment = Apartment;
+    Ok(Apartment)
+}
+
+fn open_recycle_bin_enum() -> Result<IEnumShellItems> {
+    let bin: IShellItem =
+        unsafe { SHGetKnownFolderItem(&FOLDERID_RecycleBinFolder, KF_FLAG_DEFAULT, None)? };
+    unsafe { bin.BindToHandler(None, &BHID_EnumItems) }
+}
+
+fn read_recycle_shell_item(item: &IShellItem) -> Option<(OsString, TrashInventoryItem)> {
+    let parsing_raw = unsafe { item.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING) }.ok()?;
+    let parsing_name = CoTaskPwstr(parsing_raw).to_os_string();
+    if parsing_name.is_empty() {
+        return None;
+    }
+
+    let item2 = item.cast::<IShellItem2>().ok();
+
+    let native_name = item2
+        .as_ref()
+        .and_then(|i2| unsafe { i2.GetString(&PKEY_FILE_NAME) }.ok())
+        .map(|p| CoTaskPwstr(p).to_os_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            unsafe { item.GetDisplayName(SIGDN_PARENTRELATIVEEDITING) }
+                .ok()
+                .map(|p| CoTaskPwstr(p).to_os_string())
+                .filter(|s| !s.is_empty())
+        })
+        .or_else(|| {
+            unsafe { item.GetDisplayName(SIGDN_NORMALDISPLAY) }
+                .ok()
+                .map(|p| CoTaskPwstr(p).to_os_string())
+        })
+        .unwrap_or_default();
+
+    let deleted_from = item2
+        .as_ref()
+        .and_then(|i2| unsafe { i2.GetString(&PKEY_RECYCLE_DELETED_FROM) }.ok())
+        .map(|p| CoTaskPwstr(p).to_os_string());
+    let original_path = compose_original_path_os(deleted_from.as_deref(), &native_name);
+
+    let (deleted_at_secs, raw_deleted_at) = item2
+        .as_ref()
+        .and_then(|i2| unsafe { i2.GetFileTime(&PKEY_RECYCLE_DATE_DELETED) }.ok())
+        .map(|ft| {
+            let ticks = filetime_ticks(ft);
+            let raw = (ticks != 0).then(|| format!("ft:{ticks}"));
+            (filetime_to_unix_secs(ft), raw)
+        })
+        .unwrap_or((None, None));
+
+    let size_bytes = item2
+        .as_ref()
+        .and_then(|i2| unsafe { i2.GetUInt64(&PKEY_SIZE) }.ok());
+
+    let attrs = unsafe { item.GetAttributes(SFGAO_FOLDER | SFGAO_LINK) }.unwrap_or_default();
+    let kind = if attrs.0 & SFGAO_LINK.0 != 0 {
+        TrashItemKind::Symlink
+    } else if attrs.0 & SFGAO_FOLDER.0 != 0 {
+        TrashItemKind::Directory
+    } else {
+        TrashItemKind::File
+    };
+
+    let key = encode_windows_key(&parsing_name);
+    let row = TrashInventoryItem {
+        key,
+        native_name,
+        original_path,
+        deleted_at_secs,
+        raw_deleted_at,
+        size_bytes,
+        kind,
+        source_id: RECYCLE_SOURCE_ID.to_string(),
+        source_label: RECYCLE_SOURCE_LABEL.to_string(),
+    };
+    Some((parsing_name, row))
+}
+
+fn enumerate_in_apartment(
+    cancel: &AtomicBool,
+    tx: &std::sync::mpsc::SyncSender<Vec<TrashInventoryItem>>,
+) -> Result<TrashEnumerationOutcome> {
+    let _apartment = init_sta()?;
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(TrashEnumerationOutcome::Supported {
+            sources: vec![TrashSourceStatus {
+                id: RECYCLE_SOURCE_ID.to_string(),
+                label: RECYCLE_SOURCE_LABEL.to_string(),
+                state: TrashSourceState::Partial,
+                detail: Some("enumeration cancelled".to_string()),
+                orphan_info_count: 0,
+                malformed_count: 0,
+            }],
+            cancelled: true,
+        });
+    }
+
+    let enum_items = open_recycle_bin_enum()?;
+    let mut malformed_count = 0_u64;
+    let mut cancelled = false;
+
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            cancelled = true;
+            break;
+        }
+        let mut raw_items: [Option<IShellItem>; ENUM_BATCH_SIZE] = std::array::from_fn(|_| None);
+        let mut fetched: u32 = 0;
+        let next_res = unsafe { enum_items.Next(&mut raw_items, Some(&mut fetched)) };
+        if let Err(err) = next_res {
+            if fetched == 0 {
+                return Err(err);
+            }
+        }
+        if fetched == 0 {
+            break;
+        }
+        let mut batch = Vec::with_capacity(fetched as usize);
+        for shell_item in raw_items.into_iter().take(fetched as usize).flatten() {
+            if let Some((_, row)) = read_recycle_shell_item(&shell_item) {
+                batch.push(row);
+            } else {
+                malformed_count += 1;
+            }
+        }
+        if !batch.is_empty() && tx.send(batch).is_err() {
+            cancelled = true;
+            break;
+        }
+    }
+
+    let state = if cancelled {
+        TrashSourceState::Partial
+    } else {
+        TrashSourceState::Complete
+    };
+    Ok(TrashEnumerationOutcome::Supported {
+        sources: vec![TrashSourceStatus {
+            id: RECYCLE_SOURCE_ID.to_string(),
+            label: RECYCLE_SOURCE_LABEL.to_string(),
+            state,
+            detail: None,
+            orphan_info_count: 0,
+            malformed_count,
+        }],
+        cancelled,
+    })
+}
+
+fn find_recycle_shell_item_by_parsing_name(
+    target_parsing_name: &OsStr,
+) -> Result<Option<(IShellItem, TrashInventoryItem)>> {
+    let enum_items = open_recycle_bin_enum()?;
+
+    loop {
+        let mut raw_items: [Option<IShellItem>; ENUM_BATCH_SIZE] = std::array::from_fn(|_| None);
+        let mut fetched: u32 = 0;
+        let next_res = unsafe { enum_items.Next(&mut raw_items, Some(&mut fetched)) };
+        if let Err(err) = next_res {
+            if fetched == 0 {
+                return Err(err);
+            }
+        }
+        if fetched == 0 {
+            break;
+        }
+        for shell_item in raw_items.into_iter().take(fetched as usize).flatten() {
+            if let Some((parsing_name, row)) = read_recycle_shell_item(&shell_item) {
+                if parsing_name == target_parsing_name {
+                    return Ok(Some((shell_item, row)));
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn resolve_windows_target_path(
+    row: &TrashInventoryItem,
+    destination: &TrashRestoreTarget,
+) -> std::result::Result<(PathBuf, OsString, PathBuf), TrashRestoreError> {
+    match destination {
+        TrashRestoreTarget::OriginalPath => {
+            let orig = row.original_path.clone().ok_or_else(|| {
+                TrashRestoreError::OriginalVolumeUnavailable {
+                    path: row.display_name(),
+                    reason: "item has no recorded original location".to_string(),
+                }
+            })?;
+            let parent = orig.parent().map(Path::to_path_buf).ok_or_else(|| {
+                TrashRestoreError::OriginalVolumeUnavailable {
+                    path: orig.display().to_string(),
+                    reason: "original path has no parent directory".to_string(),
+                }
+            })?;
+            let name = orig
+                .file_name()
+                .map(OsString::from)
+                .unwrap_or_else(|| row.native_name.clone());
+            Ok((parent, name, orig))
+        }
+        TrashRestoreTarget::Folder { dir, file_name } => {
+            let name = file_name.clone().unwrap_or_else(|| row.native_name.clone());
+            let target = dir.join(&name);
+            Ok((dir.clone(), name, target))
+        }
+    }
+}
+
+fn validate_restore_in_apartment(
+    parsing_name: &OsStr,
+    item_ref: &TrashItemRef,
+    destination: &TrashRestoreTarget,
+) -> std::result::Result<PathBuf, TrashRestoreError> {
+    let path_display = item_ref
+        .proof
+        .display_original_path()
+        .unwrap_or_else(|| item_ref.proof.display_name());
+    let _apartment = init_sta().map_err(|e| TrashRestoreError::Io {
+        path: path_display.clone(),
+        reason: e.to_string(),
+    })?;
+    let found = find_recycle_shell_item_by_parsing_name(parsing_name).map_err(|e| {
+        TrashRestoreError::Io {
+            path: path_display.clone(),
+            reason: e.to_string(),
+        }
+    })?;
+    let Some((_, row)) = found else {
+        return Err(TrashRestoreError::MissingOrSpent { path: path_display });
+    };
+    let current_proof = TrashIdentityProof::from_native(
+        &row.native_name,
+        row.original_path.as_deref(),
+        row.deleted_at_secs,
+        row.raw_deleted_at.clone(),
+    );
+    if !current_proof.matches(&item_ref.proof) {
+        return Err(TrashRestoreError::MissingOrSpent { path: path_display });
+    }
+    let (_, _, target_path) = resolve_windows_target_path(&row, destination)?;
+    match fs::symlink_metadata(&target_path) {
+        Ok(_) => Err(TrashRestoreError::Collision {
+            path: target_path.display().to_string(),
+        }),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(target_path),
+        Err(err) => Err(TrashRestoreError::Io {
+            path: target_path.display().to_string(),
+            reason: format!("could not inspect restore destination: {err}"),
+        }),
+    }
+}
+
+fn restore_in_apartment(
+    parsing_name: &OsStr,
+    item_ref: &TrashItemRef,
+    destination: &TrashRestoreTarget,
+) -> std::result::Result<TrashRestoreOutcome, TrashRestoreError> {
+    let path_display = item_ref
+        .proof
+        .display_original_path()
+        .unwrap_or_else(|| item_ref.proof.display_name());
+    let _apartment = init_sta().map_err(|e| TrashRestoreError::Io {
+        path: path_display.clone(),
+        reason: e.to_string(),
+    })?;
+
+    let found = find_recycle_shell_item_by_parsing_name(parsing_name).map_err(|e| {
+        TrashRestoreError::Io {
+            path: path_display.clone(),
+            reason: e.to_string(),
+        }
+    })?;
+    let Some((shell_item, row)) = found else {
+        return Err(TrashRestoreError::MissingOrSpent { path: path_display });
+    };
+    let current_proof = TrashIdentityProof::from_native(
+        &row.native_name,
+        row.original_path.as_deref(),
+        row.deleted_at_secs,
+        row.raw_deleted_at.clone(),
+    );
+    if !current_proof.matches(&item_ref.proof) {
+        return Err(TrashRestoreError::MissingOrSpent { path: path_display });
+    }
+
+    let (dest_parent, dest_name, target_path) = resolve_windows_target_path(&row, destination)?;
+    let target_display = target_path.display().to_string();
+
+    // Check destination occupancy before creating parents or starting COM move.
+    match fs::symlink_metadata(&target_path) {
+        Ok(_) => {
+            return Err(TrashRestoreError::Collision {
+                path: target_display,
+            })
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => {
+            return Err(TrashRestoreError::Io {
+                path: target_display,
+                reason: format!("could not inspect restore destination: {err}"),
+            });
+        }
+    }
+
+    let recreated_parents =
+        create_missing_parents_under_existing_ancestor(&dest_parent, &target_display)?;
+
+    let full_parent = std::path::absolute(&dest_parent).map_err(|e| TrashRestoreError::Io {
+        path: target_display.clone(),
+        reason: e.to_string(),
+    })?;
+    let parent_shell_name = shell_name(&full_parent);
+    let dest_folder: IShellItem = unsafe { SHCreateItemFromParsingName(&parent_shell_name, None) }
+        .map_err(|e| TrashRestoreError::OriginalVolumeUnavailable {
+            path: target_display.clone(),
+            reason: format!("destination folder unavailable: {e}"),
+        })?;
+
+    let operation: IFileOperation = unsafe { CoCreateInstance(&FileOperation, None, CLSCTX_ALL) }
+        .map_err(|e| TrashRestoreError::Io {
+        path: target_display.clone(),
+        reason: e.to_string(),
+    })?;
+    unsafe { operation.SetOperationFlags(RESTORE_FLAGS) }.map_err(|e| TrashRestoreError::Io {
+        path: target_display.clone(),
+        reason: e.to_string(),
+    })?;
+
+    let sink = ComObject::new(RestoreSink::new(target_path.clone()));
+    let new_name_h = HSTRING::from(dest_name.as_os_str());
+
+    // Final destination recheck immediately before queuing/performing the shell move
+    // (paired with `RestoreSink::PreMoveItem`'s veto).
+    // Any early `?` return below automatically rolls back `recreated_parents` on drop.
+    if fs::symlink_metadata(&target_path).is_ok() {
+        return Err(TrashRestoreError::Collision {
+            path: target_display,
+        });
+    }
+
+    unsafe {
+        operation.MoveItem(
+            &shell_item,
+            &dest_folder,
+            &new_name_h,
+            sink.as_interface::<IFileOperationProgressSink>(),
+        )
+    }
+    .map_err(|e| TrashRestoreError::Refused {
+        path: target_display.clone(),
+        reason: e.to_string(),
+    })?;
+
+    let batch_error = unsafe { operation.PerformOperations() }.err();
+    let status = HRESULT(sink.get().status.load(Ordering::Relaxed));
+
+    if status == S_OK || status == COPYENGINE_S_DONT_PROCESS_CHILDREN {
+        return Ok(TrashRestoreOutcome {
+            restored_path: target_path,
+            recreated_parents: recreated_parents.commit(),
+        });
+    }
+
+    let code = if status == E_ABORT {
+        batch_error.as_ref().map(Error::code).unwrap_or(status)
+    } else {
+        status
+    };
+
+    if is_collision_hresult(code) {
+        Err(TrashRestoreError::Collision {
+            path: target_display,
+        })
+    } else if code == COPYENGINE_E_USER_CANCELLED || code == ERROR_CANCELLED.to_hresult() {
+        Err(TrashRestoreError::Refused {
+            path: target_display,
+            reason: "Restore operation cancelled".to_string(),
+        })
+    } else {
+        Err(TrashRestoreError::Refused {
+            path: target_display,
+            reason: Error::from_hresult(code).to_string(),
+        })
+    }
+}
+
+fn is_collision_hresult(code: HRESULT) -> bool {
+    code == COPYENGINE_E_ALREADY_EXISTS_NORMAL
+        || code == COPYENGINE_E_ALREADY_EXISTS_READONLY
+        || code == COPYENGINE_E_ALREADY_EXISTS_SYSTEM
+        || code == COPYENGINE_E_ALREADY_EXISTS_FOLDER
+        || code == COPYENGINE_E_DIR_NOT_EMPTY
+}
+
+fn purge_in_apartment(
+    parsing_name: &OsStr,
+    item_ref: &TrashItemRef,
+) -> std::result::Result<(), TrashPurgeError> {
+    let path_display = item_ref
+        .proof
+        .display_original_path()
+        .unwrap_or_else(|| item_ref.proof.display_name());
+    let _apartment = init_sta().map_err(|e| TrashPurgeError::Io {
+        path: path_display.clone(),
+        reason: e.to_string(),
+    })?;
+
+    let found =
+        find_recycle_shell_item_by_parsing_name(parsing_name).map_err(|e| TrashPurgeError::Io {
+            path: path_display.clone(),
+            reason: e.to_string(),
+        })?;
+    let Some((shell_item, row)) = found else {
+        return Err(TrashPurgeError::MissingOrSpent { path: path_display });
+    };
+    let current_proof = TrashIdentityProof::from_native(
+        &row.native_name,
+        row.original_path.as_deref(),
+        row.deleted_at_secs,
+        row.raw_deleted_at.clone(),
+    );
+    if !current_proof.matches(&item_ref.proof) {
+        return Err(TrashPurgeError::MissingOrSpent { path: path_display });
+    }
+
+    let operation: IFileOperation = unsafe { CoCreateInstance(&FileOperation, None, CLSCTX_ALL) }
+        .map_err(|e| TrashPurgeError::Io {
+        path: path_display.clone(),
+        reason: e.to_string(),
+    })?;
+    unsafe { operation.SetOperationFlags(PURGE_FLAGS) }.map_err(|e| TrashPurgeError::Io {
+        path: path_display.clone(),
+        reason: e.to_string(),
+    })?;
+
+    let sink = ComObject::new(PurgeSink(AtomicI32::new(E_ABORT.0)));
+    unsafe {
+        operation.DeleteItem(
+            &shell_item,
+            sink.as_interface::<IFileOperationProgressSink>(),
+        )
+    }
+    .map_err(|e| TrashPurgeError::Refused {
+        path: path_display.clone(),
+        reason: e.to_string(),
+    })?;
+
+    let batch_error = unsafe { operation.PerformOperations() }.err();
+    let status = HRESULT(sink.get().0.load(Ordering::Relaxed));
+
+    if status == S_OK || status == COPYENGINE_S_DONT_PROCESS_CHILDREN {
+        return Ok(());
+    }
+    let code = if status == E_ABORT {
+        batch_error.as_ref().map(Error::code).unwrap_or(status)
+    } else {
+        status
+    };
+    Err(TrashPurgeError::Refused {
+        path: path_display,
+        reason: refusal_reason(code),
+    })
+}
+
+fn recycle_in_apartment(paths: &[PathBuf]) -> Result<Vec<Outcome>> {
+    let _apartment = init_sta()?;
     let operation: IFileOperation = unsafe { CoCreateInstance(&FileOperation, None, CLSCTX_ALL)? };
     unsafe { operation.SetOperationFlags(FLAGS)? };
     let items: Vec<_> = paths.iter().map(|p| queue(&operation, p)).collect();
@@ -96,7 +824,6 @@ fn recycle_in_apartment(paths: &[PathBuf]) -> Result<Vec<Outcome>> {
 }
 
 fn refusal_reason(code: HRESULT) -> String {
-    use windows::Win32::Foundation::ERROR_CANCELLED;
     if code == COPYENGINE_E_USER_CANCELLED || code == ERROR_CANCELLED.to_hresult() {
         "Recycle Bin operation cancelled".into()
     } else if code == COPYENGINE_S_USER_IGNORED || code == E_ABORT {
@@ -247,6 +974,240 @@ impl IFileOperationProgressSink_Impl for RecycleSink_Impl {
     }
 }
 
+/// Progress sink for Recycle Bin restore (`IFileOperation::MoveItem`).
+///
+/// Vetoes any overwrite, silent rename, or folder merge in `PreMoveItem` and
+/// rechecks destination occupancy immediately before the move.
+#[implement(IFileOperationProgressSink)]
+struct RestoreSink {
+    target_path: PathBuf,
+    status: AtomicI32,
+}
+
+impl RestoreSink {
+    fn new(target_path: PathBuf) -> Self {
+        Self {
+            target_path,
+            status: AtomicI32::new(E_ABORT.0),
+        }
+    }
+}
+
+impl IFileOperationProgressSink_Impl for RestoreSink_Impl {
+    fn PreMoveItem(
+        &self,
+        flags: u32,
+        _: Ref<'_, IShellItem>,
+        _: Ref<'_, IShellItem>,
+        _: &PCWSTR,
+    ) -> Result<()> {
+        let forbidden = (TSF_OVERWRITE_EXIST.0 as u32) | (TSF_RENAME_EXIST.0 as u32);
+        if flags & forbidden != 0 || fs::symlink_metadata(&self.target_path).is_ok() {
+            self.status
+                .store(COPYENGINE_E_ALREADY_EXISTS_NORMAL.0, Ordering::Relaxed);
+            return Err(Error::from_hresult(COPYENGINE_E_ALREADY_EXISTS_NORMAL));
+        }
+        Ok(())
+    }
+    fn PostMoveItem(
+        &self,
+        _: u32,
+        _: Ref<'_, IShellItem>,
+        _: Ref<'_, IShellItem>,
+        _: &PCWSTR,
+        status: HRESULT,
+        _: Ref<'_, IShellItem>,
+    ) -> Result<()> {
+        self.status.store(status.0, Ordering::Relaxed);
+        Ok(())
+    }
+    fn StartOperations(&self) -> Result<()> {
+        Ok(())
+    }
+    fn FinishOperations(&self, _: HRESULT) -> Result<()> {
+        Ok(())
+    }
+    fn PreRenameItem(&self, _: u32, _: Ref<'_, IShellItem>, _: &PCWSTR) -> Result<()> {
+        Ok(())
+    }
+    fn PostRenameItem(
+        &self,
+        _: u32,
+        _: Ref<'_, IShellItem>,
+        _: &PCWSTR,
+        _: HRESULT,
+        _: Ref<'_, IShellItem>,
+    ) -> Result<()> {
+        Ok(())
+    }
+    fn PreDeleteItem(&self, _: u32, _: Ref<'_, IShellItem>) -> Result<()> {
+        Ok(())
+    }
+    fn PostDeleteItem(
+        &self,
+        _: u32,
+        _: Ref<'_, IShellItem>,
+        _: HRESULT,
+        _: Ref<'_, IShellItem>,
+    ) -> Result<()> {
+        Ok(())
+    }
+    fn PreCopyItem(
+        &self,
+        _: u32,
+        _: Ref<'_, IShellItem>,
+        _: Ref<'_, IShellItem>,
+        _: &PCWSTR,
+    ) -> Result<()> {
+        Ok(())
+    }
+    fn PostCopyItem(
+        &self,
+        _: u32,
+        _: Ref<'_, IShellItem>,
+        _: Ref<'_, IShellItem>,
+        _: &PCWSTR,
+        _: HRESULT,
+        _: Ref<'_, IShellItem>,
+    ) -> Result<()> {
+        Ok(())
+    }
+    fn PreNewItem(&self, _: u32, _: Ref<'_, IShellItem>, _: &PCWSTR) -> Result<()> {
+        Ok(())
+    }
+    fn PostNewItem(
+        &self,
+        _: u32,
+        _: Ref<'_, IShellItem>,
+        _: &PCWSTR,
+        _: &PCWSTR,
+        _: u32,
+        _: HRESULT,
+        _: Ref<'_, IShellItem>,
+    ) -> Result<()> {
+        Ok(())
+    }
+    fn UpdateProgress(&self, _: u32, _: u32) -> Result<()> {
+        Ok(())
+    }
+    fn ResetTimer(&self) -> Result<()> {
+        Ok(())
+    }
+    fn PauseTimer(&self) -> Result<()> {
+        Ok(())
+    }
+    fn ResumeTimer(&self) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// Progress sink for permanent Recycle Bin purge (`IFileOperation::DeleteItem`
+/// without recycling).
+#[implement(IFileOperationProgressSink)]
+struct PurgeSink(AtomicI32);
+
+impl IFileOperationProgressSink_Impl for PurgeSink_Impl {
+    fn PreDeleteItem(&self, _: u32, _: Ref<'_, IShellItem>) -> Result<()> {
+        Ok(())
+    }
+    fn PostDeleteItem(
+        &self,
+        _: u32,
+        _: Ref<'_, IShellItem>,
+        status: HRESULT,
+        _: Ref<'_, IShellItem>,
+    ) -> Result<()> {
+        self.0.store(status.0, Ordering::Relaxed);
+        Ok(())
+    }
+    fn StartOperations(&self) -> Result<()> {
+        Ok(())
+    }
+    fn FinishOperations(&self, _: HRESULT) -> Result<()> {
+        Ok(())
+    }
+    fn PreRenameItem(&self, _: u32, _: Ref<'_, IShellItem>, _: &PCWSTR) -> Result<()> {
+        Ok(())
+    }
+    fn PostRenameItem(
+        &self,
+        _: u32,
+        _: Ref<'_, IShellItem>,
+        _: &PCWSTR,
+        _: HRESULT,
+        _: Ref<'_, IShellItem>,
+    ) -> Result<()> {
+        Ok(())
+    }
+    fn PreMoveItem(
+        &self,
+        _: u32,
+        _: Ref<'_, IShellItem>,
+        _: Ref<'_, IShellItem>,
+        _: &PCWSTR,
+    ) -> Result<()> {
+        Ok(())
+    }
+    fn PostMoveItem(
+        &self,
+        _: u32,
+        _: Ref<'_, IShellItem>,
+        _: Ref<'_, IShellItem>,
+        _: &PCWSTR,
+        _: HRESULT,
+        _: Ref<'_, IShellItem>,
+    ) -> Result<()> {
+        Ok(())
+    }
+    fn PreCopyItem(
+        &self,
+        _: u32,
+        _: Ref<'_, IShellItem>,
+        _: Ref<'_, IShellItem>,
+        _: &PCWSTR,
+    ) -> Result<()> {
+        Ok(())
+    }
+    fn PostCopyItem(
+        &self,
+        _: u32,
+        _: Ref<'_, IShellItem>,
+        _: Ref<'_, IShellItem>,
+        _: &PCWSTR,
+        _: HRESULT,
+        _: Ref<'_, IShellItem>,
+    ) -> Result<()> {
+        Ok(())
+    }
+    fn PreNewItem(&self, _: u32, _: Ref<'_, IShellItem>, _: &PCWSTR) -> Result<()> {
+        Ok(())
+    }
+    fn PostNewItem(
+        &self,
+        _: u32,
+        _: Ref<'_, IShellItem>,
+        _: &PCWSTR,
+        _: &PCWSTR,
+        _: u32,
+        _: HRESULT,
+        _: Ref<'_, IShellItem>,
+    ) -> Result<()> {
+        Ok(())
+    }
+    fn UpdateProgress(&self, _: u32, _: u32) -> Result<()> {
+        Ok(())
+    }
+    fn ResetTimer(&self) -> Result<()> {
+        Ok(())
+    }
+    fn PauseTimer(&self) -> Result<()> {
+        Ok(())
+    }
+    fn ResumeTimer(&self) -> Result<()> {
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -274,6 +1235,9 @@ mod tests {
     #[test]
     fn a_recycle_request_allows_consent_and_vetoes_permanent_removal() {
         assert_ne!(FLAGS.0 & FOFX_SHOWELEVATIONPROMPT.0, 0);
+        assert_ne!(RESTORE_FLAGS.0 & FOFX_SHOWELEVATIONPROMPT.0, 0);
+        assert_eq!(PURGE_FLAGS.0 & FOFX_RECYCLEONDELETE.0, 0);
+        assert_eq!(PURGE_FLAGS.0 & FOF_ALLOWUNDO.0, 0);
         let sink = ComObject::new(RecycleSink(AtomicI32::new(E_ABORT.0)));
         let interface = sink.as_interface::<IFileOperationProgressSink>();
         // The pre-delete callback inspects only the proposed transfer flags.
@@ -283,5 +1247,179 @@ mod tests {
                 .PreDeleteItem(TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32, None)
                 .is_ok());
         }
+    }
+
+    #[test]
+    fn windows_recycle_properties_and_key_round_trip_correctly() {
+        use std::ffi::OsString;
+        use windows::Win32::Foundation::FILETIME;
+
+        // 2026-06-15 12:30:05 UTC = unix 1_781_526_605 -> FILETIME ticks
+        let ticks: u64 = 1_781_526_605_u64 * 10_000_000 + 116_444_736_000_000_000;
+        let ft = FILETIME {
+            dwLowDateTime: (ticks & 0xFFFF_FFFF) as u32,
+            dwHighDateTime: (ticks >> 32) as u32,
+        };
+        assert_eq!(filetime_to_unix_secs(ft), Some(1_781_526_605));
+        assert_eq!(
+            filetime_to_unix_secs(FILETIME {
+                dwLowDateTime: 0,
+                dwHighDateTime: 0
+            }),
+            None
+        );
+
+        let parsing = OsString::from(r"C:\$Recycle.Bin\S-1-5-21-1000\$RABC123.txt");
+        let key = encode_windows_key(&parsing);
+        assert!(key.as_str().starts_with("v1:win:"));
+        assert_eq!(decode_windows_key(&key).as_ref(), Some(&parsing));
+
+        let orig = compose_original_path_os(
+            Some(OsStr::new(r"C:\Users\u\docs")),
+            &OsString::from("report.txt"),
+        );
+        assert_eq!(orig, Some(PathBuf::from(r"C:\Users\u\docs\report.txt")));
+        assert_eq!(
+            compose_original_path_os(None, &OsString::from("report.txt")),
+            None
+        );
+    }
+
+    #[test]
+    fn restore_sink_vetoes_overwrite_rename_and_occupied_destination() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let existing = dir.path().join("occupied.txt");
+        std::fs::write(&existing, b"do-not-overwrite").expect("write occupant");
+        let free = dir.path().join("vacant.txt");
+
+        let free_sink = ComObject::new(RestoreSink::new(free));
+        let free_iface = free_sink.as_interface::<IFileOperationProgressSink>();
+        unsafe {
+            assert!(free_iface
+                .PreMoveItem(0, None, None, PCWSTR::null())
+                .is_ok());
+            assert!(free_iface
+                .PreMoveItem(TSF_OVERWRITE_EXIST.0 as u32, None, None, PCWSTR::null())
+                .is_err());
+            assert!(free_iface
+                .PreMoveItem(TSF_RENAME_EXIST.0 as u32, None, None, PCWSTR::null())
+                .is_err());
+        }
+
+        let occupied_sink = ComObject::new(RestoreSink::new(existing));
+        let occupied_iface = occupied_sink.as_interface::<IFileOperationProgressSink>();
+        unsafe {
+            assert!(occupied_iface
+                .PreMoveItem(0, None, None, PCWSTR::null())
+                .is_err());
+        }
+    }
+
+    /// Opt-in native Windows Recycle Bin round-trip: trashes, lists, restores,
+    /// trashes again, verifies collision veto, and purges a uniquely named temp file.
+    #[test]
+    #[ignore = "touches the real Windows Recycle Bin with a uniquely named temporary file"]
+    fn windows_native_recycle_bin_list_restore_and_purge_round_trip() {
+        use crate::trash::{OsTrash, Trash, TrashInventory, TrashInventoryOutcome};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let unique = format!(
+            "helm-trash-native-{}-{}.txt",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let file_path = dunce::simplified(&dir.path().canonicalize().unwrap()).join(&unique);
+        let payload = b"helm-windows-recycle-bin-round-trip-payload";
+        fs::write(&file_path, payload).expect("write unique temp file");
+
+        let trash = OsTrash::new();
+        trash.move_to_trash(&file_path).expect("recycle temp file");
+        assert!(!file_path.exists());
+
+        // 1. List and find our uniquely named item by original path.
+        let inv = match trash
+            .list(&TrashEnumerateOptions::default(), &AtomicBool::new(false))
+            .expect("list Recycle Bin")
+        {
+            TrashInventoryOutcome::Supported(inv) => inv,
+            TrashInventoryOutcome::Unsupported { reason } => {
+                panic!("unexpected unsupported: {reason}")
+            }
+        };
+        let found = inv
+            .items
+            .iter()
+            .find(|item| {
+                item.original_path.as_deref().map(|p| {
+                    p.to_string_lossy()
+                        .eq_ignore_ascii_case(&file_path.to_string_lossy())
+                }) == Some(true)
+            })
+            .expect("uniquely named file must appear in Recycle Bin inventory");
+        assert!(
+            found.deleted_at_secs.is_some(),
+            "DateDeleted should be populated"
+        );
+        assert_eq!(found.size_bytes, Some(payload.len() as u64));
+
+        // 2. Restore it back to its original path and verify identical bytes.
+        let item_ref = found.to_ref();
+        let restored = trash
+            .restore_item(&item_ref, &TrashRestoreTarget::OriginalPath)
+            .expect("restore from Recycle Bin");
+        assert_eq!(
+            fs::read(&restored.restored_path).expect("read restored"),
+            payload
+        );
+
+        // 3. Trash it again, verify collision veto when destination is occupied, then purge permanently.
+        trash.move_to_trash(&file_path).expect("recycle again");
+        let inv2 = match trash
+            .list(&TrashEnumerateOptions::default(), &AtomicBool::new(false))
+            .expect("list Recycle Bin second time")
+        {
+            TrashInventoryOutcome::Supported(inv) => inv,
+            TrashInventoryOutcome::Unsupported { reason } => {
+                panic!("unexpected unsupported: {reason}")
+            }
+        };
+        let found2 = inv2
+            .items
+            .iter()
+            .find(|item| {
+                item.original_path.as_deref().map(|p| {
+                    p.to_string_lossy()
+                        .eq_ignore_ascii_case(&file_path.to_string_lossy())
+                }) == Some(true)
+            })
+            .expect("second recycled file must appear in Recycle Bin");
+        let item2_ref = found2.to_ref();
+
+        fs::write(&file_path, b"occupant-must-survive").expect("write occupant");
+        let collision = trash
+            .restore_item(&item2_ref, &TrashRestoreTarget::OriginalPath)
+            .expect_err("occupied destination must collide");
+        assert!(matches!(collision, TrashRestoreError::Collision { .. }));
+        assert_eq!(fs::read(&file_path).unwrap(), b"occupant-must-survive");
+
+        trash
+            .purge_item(&item2_ref)
+            .expect("permanently purge unique file from Recycle Bin");
+        let inv3 = match trash
+            .list(&TrashEnumerateOptions::default(), &AtomicBool::new(false))
+            .expect("list Recycle Bin after purge")
+        {
+            TrashInventoryOutcome::Supported(inv) => inv,
+            TrashInventoryOutcome::Unsupported { reason } => {
+                panic!("unexpected unsupported: {reason}")
+            }
+        };
+        assert!(
+            !inv3.items.iter().any(|item| item.key == found2.key),
+            "purged item must no longer appear in Recycle Bin"
+        );
     }
 }

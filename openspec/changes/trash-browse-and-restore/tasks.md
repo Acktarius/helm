@@ -1,15 +1,15 @@
 ## 1. Platform inventory port and fakes
 
-- [ ] 1.1 Split `crates/helm-platform/src/trash.rs` into move, restore, inventory and fake modules without changing behaviour. Verify: the existing trash and receipt tests pass unchanged with `cargo test -p helm-platform`.
-- [ ] 1.2 Add the inventory port types: item key (opaque, versioned), item fields, source status, unsupported result, cancellation. Extend `FakeTrash` with the following:
+- [x] 1.1 Split `crates/helm-platform/src/trash.rs` into move, restore, inventory and fake modules without changing behaviour. Verify: the existing trash and receipt tests pass unchanged with `cargo test -p helm-platform`.
+- [x] 1.2 Add the inventory port types: item key (opaque, versioned), item fields, source status, unsupported result, cancellation. Extend `FakeTrash` with the following:
   - a seeded inventory, including foreign items, twins, orphans and malformed records;
   - per-source states;
   - restore-to and purge;
   - injected `CrossVolume`, collision and refusal.
 
   Verify: FakeTrash unit tests in `cargo test -p helm-platform`.
-- [ ] 1.3 Move receipt restore and inventory-key restore onto one identity-checked restore and purge path, adding the `MissingOrSpent` and twin cases from the MODIFIED requirement. Verify: the existing receipt round-trip tests plus the new twin and stale-key tests pass.
-- [ ] 1.4 Linux freedesktop adapter:
+- [x] 1.3 Move receipt restore and inventory-key restore onto one identity-checked restore and purge path, adding the `MissingOrSpent` and twin cases from the MODIFIED requirement. Verify: the existing receipt round-trip tests plus the new twin and stale-key tests pass.
+- [x] 1.4 Linux freedesktop adapter:
   - sources: the home trash, then the topdir `.Trash/$uid` (sticky check, no symlink) and `.Trash-$uid` from the cached drive list, with network mounts reported as `NotChecked`;
   - per-source deadline;
   - `.trashinfo` parsing (percent-decoding, relative topdir paths, local `DeletionDate`);
@@ -18,13 +18,13 @@
   - purge that removes the payload before its info record.
 
   Verify: tests against a temporary `XDG_DATA_HOME` and a temporary topdir, including insecure `.Trash`, orphans, malformed records and hostile names. Run them on Linux CI, and record in the evidence that they were not run on Windows.
-- [ ] 1.5 Windows adapter in `trash/windows.rs`:
+- [x] 1.5 Windows adapter in `trash/windows.rs`:
   - enumerate the Recycle Bin known folder in batches on the STA worker, reading the `DeletedFrom`, `DateDeleted` and `Size` properties;
   - restore and restore-to through `IFileOperation::MoveItem`, with the `PreMoveItem` overwrite/merge veto, a destination recheck and the ADR-0160 consent flags;
   - purge through `DeleteItem` without recycling.
 
   Add only feature flags to the existing `windows` crate. Verify: unit tests for property mapping and the veto logic. Also run an opt-in `#[ignore]` native test that trashes, lists, restores and purges a uniquely named temporary file, and record its output as Windows evidence.
-- [ ] 1.6 macOS adapter: the inventory returns `Unsupported` with the Finder reason, and no trash directory is read. Verify: a unit test on the reason mapping. macOS execution is not claimed unless it is run.
+- [x] 1.6 macOS adapter: the inventory returns `Unsupported` with the Finder reason, and no trash directory is read. Verify: a unit test on the reason mapping. macOS execution is not claimed unless it is run.
 
 ## 2. Operation engine jobs
 

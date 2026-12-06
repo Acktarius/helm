@@ -31,23 +31,65 @@
 //! No Helm environment variables configure trash. `OsTrash` delegates to the
 //! OS / `trash` crate; `FakeTrash` is entirely in-process.
 
+mod fake;
+mod inventory;
+mod linux;
+mod macos;
+mod move_ops;
+mod restore;
 #[cfg(windows)]
-#[path = "trash/windows.rs"]
+#[path = "windows.rs"]
 mod windows_recycle;
 
-use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use thiserror::Error;
+pub use fake::{FakeSeedItem, FakeTrash};
+pub use inventory::{
+    TrashEnumerateOptions, TrashEnumerationOutcome, TrashIdentityProof, TrashInventory,
+    TrashInventoryItem, TrashInventoryOutcome, TrashInventorySnapshot, TrashItemKey, TrashItemKind,
+    TrashItemRef, TrashRestoreOutcome, TrashRestoreTarget, TrashSourceState, TrashSourceStatus,
+    DEFAULT_TRASH_SOURCE_DEADLINE, TRASH_ITEM_KEY_VERSION_PREFIX,
+};
+pub use macos::{
+    macos_inventory_outcome, unsupported_inventory_reason, MACOS_TRASH_UNSUPPORTED_REASON,
+};
+pub use move_ops::{TrashError, TrashMoveOutcome};
+pub use restore::{OsStringWire, TrashPurgeError, TrashReceipt, TrashRestoreError};
 
-const TRASH_RECEIPT_VERSION: u16 = 1;
+/// Target passed to [`crate::opener::SystemOpener`] to open the OS trash in the
+/// system file manager (for example "Open Trash in Finder" on macOS).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OsTrashOpenTarget {
+    Path(PathBuf),
+    Url(String),
+}
+
+/// Platform target for opening the OS trash in the system file manager, without
+/// reading or enumerating the trash directory itself.
+pub fn os_trash_open_target() -> Option<OsTrashOpenTarget> {
+    #[cfg(target_os = "macos")]
+    {
+        std::env::var_os("HOME")
+            .map(|home| OsTrashOpenTarget::Path(PathBuf::from(home).join(".Trash")))
+    }
+    #[cfg(windows)]
+    {
+        Some(OsTrashOpenTarget::Url("shell:RecycleBinFolder".to_string()))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        Some(OsTrashOpenTarget::Url("trash:///".to_string()))
+    }
+    #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
+    {
+        None
+    }
+}
+
 const MAX_UNAVAILABLE_REASON_BYTES: usize = 256;
 const WINDOWS_TRASH_UNDO_UNAVAILABLE: &str =
     "Undo is unavailable here; restore this item from the Recycle Bin";
-static NEXT_FAKE_BACKEND_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NativeTrashUndoPolicy {
@@ -66,405 +108,6 @@ fn native_trash_undo_policy(target_os: &str) -> NativeTrashUndoPolicy {
             "native trash moved the item, but this platform does not expose exact programmatic restore; recover it from the OS trash",
         ),
     }
-}
-
-/// An opaque, portable handle for restoring one exact trash item.
-///
-/// Callers may serialize this value and inspect its safe metadata. Backend
-/// identity remains private to this module, and receipts can only be created
-/// by a successful [`Trash::move_to_trash`] call.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TrashReceipt {
-    version: u16,
-    original_path: PathBuf,
-    original_path_wire: OsStringWire,
-    backend: ReceiptBackend,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum ReceiptBackend {
-    Fake {
-        backend_id: u64,
-        item_id: u64,
-    },
-    #[cfg(target_os = "linux")]
-    Native(NativeTrashReceipt),
-    Unsupported {
-        backend: String,
-        identity: String,
-    },
-}
-
-#[derive(Serialize, Deserialize)]
-struct TrashReceiptWire {
-    version: u16,
-    original_path: OsStringWire,
-    backend: String,
-    identity: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "encoding", content = "units")]
-enum OsStringWire {
-    #[serde(rename = "unix-bytes")]
-    UnixBytes(Vec<u8>),
-    #[serde(rename = "windows-wide")]
-    WindowsWide(Vec<u16>),
-    #[serde(rename = "utf8")]
-    Utf8(String),
-}
-
-impl OsStringWire {
-    fn from_current(value: &std::ffi::OsStr) -> Self {
-        #[cfg(unix)]
-        {
-            use std::os::unix::ffi::OsStrExt;
-
-            Self::UnixBytes(value.as_bytes().to_vec())
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::ffi::OsStrExt;
-
-            Self::WindowsWide(value.encode_wide().collect())
-        }
-        #[cfg(not(any(unix, windows)))]
-        {
-            Self::Utf8(value.to_string_lossy().into_owned())
-        }
-    }
-
-    fn to_current(&self) -> Option<std::ffi::OsString> {
-        match self {
-            #[cfg(unix)]
-            Self::UnixBytes(bytes) => {
-                use std::os::unix::ffi::OsStringExt;
-
-                Some(std::ffi::OsString::from_vec(bytes.clone()))
-            }
-            #[cfg(not(unix))]
-            Self::UnixBytes(_) => None,
-            #[cfg(windows)]
-            Self::WindowsWide(units) => {
-                use std::os::windows::ffi::OsStringExt;
-
-                Some(std::ffi::OsString::from_wide(units))
-            }
-            #[cfg(not(windows))]
-            Self::WindowsWide(_) => None,
-            Self::Utf8(value) => Some(value.into()),
-        }
-    }
-}
-
-#[cfg(target_os = "linux")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-enum NativeTrashPlatform {
-    Freedesktop,
-}
-
-#[cfg(target_os = "linux")]
-impl NativeTrashPlatform {
-    fn current() -> Self {
-        Self::Freedesktop
-    }
-}
-
-#[cfg(target_os = "linux")]
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct NativeTrashReceipt {
-    platform: NativeTrashPlatform,
-    id: std::ffi::OsString,
-    name: std::ffi::OsString,
-    original_parent: PathBuf,
-    time_deleted: i64,
-}
-
-#[cfg(target_os = "linux")]
-impl NativeTrashReceipt {
-    fn from_item(platform: NativeTrashPlatform, item: &trash::TrashItem) -> Self {
-        Self {
-            platform,
-            id: item.id.clone(),
-            name: item.name.clone(),
-            original_parent: item.original_parent.clone(),
-            time_deleted: item.time_deleted,
-        }
-    }
-
-    fn original_path(&self) -> PathBuf {
-        self.original_parent.join(&self.name)
-    }
-
-    fn matches_item(&self, item: &trash::TrashItem) -> bool {
-        self.id == item.id
-            && self.name == item.name
-            && self.original_parent == item.original_parent
-            && self.time_deleted == item.time_deleted
-    }
-}
-
-#[cfg(target_os = "linux")]
-#[derive(Serialize, Deserialize)]
-struct NativeTrashReceiptWire {
-    platform: NativeTrashPlatform,
-    id: OsStringWire,
-    name: OsStringWire,
-    original_parent: OsStringWire,
-    time_deleted: i64,
-}
-
-#[cfg(target_os = "linux")]
-impl NativeTrashReceiptWire {
-    fn from_receipt(receipt: &NativeTrashReceipt) -> Self {
-        Self {
-            platform: receipt.platform,
-            id: OsStringWire::from_current(&receipt.id),
-            name: OsStringWire::from_current(&receipt.name),
-            original_parent: OsStringWire::from_current(receipt.original_parent.as_os_str()),
-            time_deleted: receipt.time_deleted,
-        }
-    }
-
-    fn into_receipt(self) -> Option<NativeTrashReceipt> {
-        if self.platform != NativeTrashPlatform::current() {
-            return None;
-        }
-        Some(NativeTrashReceipt {
-            platform: self.platform,
-            id: self.id.to_current()?,
-            name: self.name.to_current()?,
-            original_parent: PathBuf::from(self.original_parent.to_current()?),
-            time_deleted: self.time_deleted,
-        })
-    }
-}
-
-impl TrashReceipt {
-    fn fake(original_path: PathBuf, backend_id: u64, item_id: u64) -> Self {
-        Self {
-            version: TRASH_RECEIPT_VERSION,
-            original_path_wire: OsStringWire::from_current(original_path.as_os_str()),
-            original_path,
-            backend: ReceiptBackend::Fake {
-                backend_id,
-                item_id,
-            },
-        }
-    }
-
-    #[cfg(target_os = "linux")]
-    fn native(original_path: PathBuf, receipt: NativeTrashReceipt) -> Self {
-        Self {
-            version: TRASH_RECEIPT_VERSION,
-            original_path_wire: OsStringWire::from_current(original_path.as_os_str()),
-            original_path,
-            backend: ReceiptBackend::Native(receipt),
-        }
-    }
-
-    /// Receipt schema version.
-    pub fn version(&self) -> u16 {
-        self.version
-    }
-
-    /// Exact original location recorded when the item moved to trash.
-    pub fn original_path(&self) -> &Path {
-        &self.original_path
-    }
-}
-
-impl Serialize for TrashReceipt {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        let (backend, identity) = match &self.backend {
-            ReceiptBackend::Fake {
-                backend_id,
-                item_id,
-            } => ("fake".to_string(), format!("{backend_id}:{item_id}")),
-            #[cfg(target_os = "linux")]
-            ReceiptBackend::Native(receipt) => {
-                let wire = NativeTrashReceiptWire::from_receipt(receipt);
-                let identity = serde_json::to_string(&wire).map_err(serde::ser::Error::custom)?;
-                ("os-trash".to_string(), identity)
-            }
-            ReceiptBackend::Unsupported { backend, identity } => {
-                (backend.clone(), identity.clone())
-            }
-        };
-        TrashReceiptWire {
-            version: self.version,
-            original_path: self.original_path_wire.clone(),
-            backend,
-            identity,
-        }
-        .serialize(serializer)
-    }
-}
-
-impl<'de> Deserialize<'de> for TrashReceipt {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = TrashReceiptWire::deserialize(deserializer)?;
-        if wire.version != TRASH_RECEIPT_VERSION {
-            return Err(serde::de::Error::custom(format!(
-                "unsupported trash receipt version {}; expected {}",
-                wire.version, TRASH_RECEIPT_VERSION
-            )));
-        }
-        let backend = if wire.backend == "fake" {
-            let Some((backend_id, item_id)) = wire.identity.split_once(':') else {
-                return Err(serde::de::Error::custom(
-                    "invalid fake trash receipt identity",
-                ));
-            };
-            let backend_id = backend_id
-                .parse()
-                .map_err(|_| serde::de::Error::custom("invalid fake trash backend identity"))?;
-            let item_id = item_id
-                .parse()
-                .map_err(|_| serde::de::Error::custom("invalid fake trash item identity"))?;
-            ReceiptBackend::Fake {
-                backend_id,
-                item_id,
-            }
-        } else if wire.backend == "os-trash" {
-            #[cfg(target_os = "linux")]
-            {
-                match serde_json::from_str::<NativeTrashReceiptWire>(&wire.identity)
-                    .ok()
-                    .and_then(NativeTrashReceiptWire::into_receipt)
-                {
-                    Some(receipt) => ReceiptBackend::Native(receipt),
-                    None => ReceiptBackend::Unsupported {
-                        backend: wire.backend.clone(),
-                        identity: wire.identity.clone(),
-                    },
-                }
-            }
-            #[cfg(not(target_os = "linux"))]
-            {
-                ReceiptBackend::Unsupported {
-                    backend: wire.backend.clone(),
-                    identity: wire.identity.clone(),
-                }
-            }
-        } else {
-            ReceiptBackend::Unsupported {
-                backend: wire.backend.clone(),
-                identity: wire.identity.clone(),
-            }
-        };
-        let original_path_wire = wire.original_path;
-        let original_path = original_path_wire
-            .to_current()
-            .map(PathBuf::from)
-            .unwrap_or_default();
-        Ok(Self {
-            version: wire.version,
-            original_path,
-            original_path_wire,
-            backend,
-        })
-    }
-}
-
-/// Successful result of moving one item to trash.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TrashMoveOutcome {
-    /// Helm can restore this exact item by passing the receipt back.
-    Restorable(TrashReceipt),
-    /// The move succeeded, but exact programmatic restore is unavailable.
-    MovedWithoutReceipt {
-        /// Short reason suitable for showing to a user or recording in a log.
-        reason: String,
-    },
-}
-
-/// Failures from restoring an exact trash receipt.
-#[derive(Debug, Error, Clone, PartialEq, Eq)]
-pub enum TrashRestoreError {
-    /// Something already occupies the recorded original path.
-    #[error("cannot restore `{path}`: original path is occupied")]
-    Collision {
-        /// Occupied original path.
-        path: String,
-    },
-    /// The receipt does not name a current item, or was already used.
-    #[error("cannot restore `{path}`: receipt is missing or already spent")]
-    MissingOrSpent {
-        /// Original path recorded by the receipt.
-        path: String,
-    },
-    /// A path-only lookup found more than one possible trash item.
-    #[error("cannot restore `{path}`: multiple trash items share this original path")]
-    Ambiguous {
-        /// Shared original path.
-        path: String,
-    },
-    /// This backend cannot understand or restore the receipt.
-    #[error("cannot restore trash receipt: unsupported ({reason})")]
-    UnsupportedReceipt {
-        /// Short reason naming the unsupported backend or identity.
-        reason: String,
-    },
-    /// The backend or operating system refused restoration.
-    #[error("cannot restore `{path}`: refused ({reason})")]
-    Refused {
-        /// Original path that could not be restored.
-        path: String,
-        /// Human-readable refusal reason.
-        reason: String,
-    },
-    /// An IO-class restore failure.
-    #[error("cannot restore `{path}`: {reason}")]
-    Io {
-        /// Original path that could not be restored.
-        path: String,
-        /// Human-readable IO reason.
-        reason: String,
-    },
-}
-
-/// Failures from moving a path into the OS trash / recycle facility.
-///
-/// Fail-closed: every variant means the path was **not** permanently deleted
-/// and should still be present at its original location (callers that need
-/// permanent removal use `VfsProvider::delete`).
-#[derive(Debug, Error, Clone, PartialEq, Eq)]
-pub enum TrashError {
-    /// The volume or platform cannot trash this path (unsupported API,
-    /// network mount without trash, …).
-    #[error("cannot trash `{path}`: unsupported ({reason})")]
-    Unsupported {
-        /// Display form of the path that could not be trashed.
-        path: String,
-        /// Human-readable reason naming what was unsupported.
-        reason: String,
-    },
-
-    /// The platform refused the trash (permission denied, policy, …).
-    #[error("cannot trash `{path}`: refused ({reason})")]
-    Refused {
-        /// Display form of the path that was refused.
-        path: String,
-        /// Human-readable reason for the refusal.
-        reason: String,
-    },
-
-    /// An IO-class failure while attempting to trash the path.
-    #[error("cannot trash `{path}`: {reason}")]
-    Io {
-        /// Display form of the path that failed.
-        path: String,
-        /// Human-readable reason (e.g. an `io::Error` message).
-        reason: String,
-    },
 }
 
 /// Injectable seam for moving paths into the OS trash / recycle facility.
@@ -513,6 +156,43 @@ pub trait Trash: Send + Sync {
             reason: "this trash backend cannot validate exact restore receipts".to_string(),
         })
     }
+
+    /// Restore an item addressed by its inventory key and identity proof into
+    /// `destination` without overwriting any existing entry.
+    fn restore_item(
+        &self,
+        _item: &TrashItemRef,
+        _destination: &TrashRestoreTarget,
+    ) -> Result<TrashRestoreOutcome, TrashRestoreError> {
+        Err(TrashRestoreError::Unsupported {
+            reason: "this trash backend does not support restoring inventory items".to_string(),
+        })
+    }
+
+    /// Check whether an inventory item is current and its resolved destination
+    /// is vacant, without mutating anything.
+    fn validate_restore_item(
+        &self,
+        _item: &TrashItemRef,
+        _destination: &TrashRestoreTarget,
+    ) -> Result<PathBuf, TrashRestoreError> {
+        Err(TrashRestoreError::Unsupported {
+            reason: "this trash backend does not support validating inventory items".to_string(),
+        })
+    }
+
+    /// Permanently delete the single item named by `item`'s key and identity proof.
+    fn purge_item(&self, _item: &TrashItemRef) -> Result<(), TrashPurgeError> {
+        Err(TrashPurgeError::Unsupported {
+            reason: "this trash backend does not support permanently purging trash items"
+                .to_string(),
+        })
+    }
+
+    /// Optional inventory port view of this trash backend.
+    fn inventory(&self) -> Option<&dyn TrashInventory> {
+        None
+    }
 }
 
 /// Production trash backend for the desktop OSes Helm ships (Linux freedesktop
@@ -535,7 +215,7 @@ impl Trash for OsTrash {
     fn move_to_trash(&self, path: &Path) -> Result<TrashMoveOutcome, TrashError> {
         #[cfg(target_os = "linux")]
         {
-            linux_trash_many(&[path.to_path_buf()])
+            move_ops::linux_trash_many(&[path.to_path_buf()])
                 .pop()
                 .unwrap_or_else(|| {
                     Err(TrashError::Io {
@@ -558,7 +238,7 @@ impl Trash for OsTrash {
         #[cfg(target_os = "macos")]
         {
             trash::delete(path)
-                .map_err(|err| map_trash_crate_error(path, err))
+                .map_err(|err| move_ops::map_trash_crate_error(path, err))
                 .map(|()| TrashMoveOutcome::MovedWithoutReceipt {
                     reason: "native trash moved the item, but macOS does not expose exact programmatic restore; recover it from the OS Trash"
                         .to_string(),
@@ -576,7 +256,7 @@ impl Trash for OsTrash {
     fn move_many_to_trash(&self, paths: &[PathBuf]) -> Vec<Result<TrashMoveOutcome, TrashError>> {
         #[cfg(target_os = "linux")]
         {
-            linux_trash_many(paths)
+            move_ops::linux_trash_many(paths)
         }
         #[cfg(windows)]
         {
@@ -591,7 +271,7 @@ impl Trash for OsTrash {
     fn restore(&self, receipt: &TrashReceipt) -> Result<(), TrashRestoreError> {
         #[cfg(target_os = "linux")]
         {
-            restore_native_receipt_with_policy(
+            restore::restore_native_receipt_with_policy(
                 receipt,
                 native_trash_undo_policy(std::env::consts::OS),
             )
@@ -614,7 +294,7 @@ impl Trash for OsTrash {
     fn validate_restore(&self, receipt: &TrashReceipt) -> Result<(), TrashRestoreError> {
         #[cfg(target_os = "linux")]
         {
-            validate_native_receipt_with_policy(
+            restore::validate_native_receipt_with_policy(
                 receipt,
                 native_trash_undo_policy(std::env::consts::OS),
             )
@@ -633,1053 +313,111 @@ impl Trash for OsTrash {
             })
         }
     }
-}
 
-#[cfg(target_os = "linux")]
-fn restore_native_receipt_with_policy(
-    receipt: &TrashReceipt,
-    policy: NativeTrashUndoPolicy,
-) -> Result<(), TrashRestoreError> {
-    match policy {
-        NativeTrashUndoPolicy::ExactReceipt => restore_native_receipt(receipt),
-        NativeTrashUndoPolicy::ManualRecovery(reason) => {
-            Err(TrashRestoreError::UnsupportedReceipt {
-                reason: reason.to_string(),
-            })
-        }
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn validate_native_receipt_with_policy(
-    receipt: &TrashReceipt,
-    policy: NativeTrashUndoPolicy,
-) -> Result<(), TrashRestoreError> {
-    match policy {
-        NativeTrashUndoPolicy::ExactReceipt => validate_native_receipt(receipt),
-        NativeTrashUndoPolicy::ManualRecovery(reason) => {
-            Err(TrashRestoreError::UnsupportedReceipt {
-                reason: reason.to_string(),
-            })
-        }
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn bounded_unavailable_reason(mut reason: String) -> String {
-    while reason.len() > MAX_UNAVAILABLE_REASON_BYTES {
-        reason.pop();
-    }
-    reason
-}
-
-/// Trash `paths` with ONE inventory of the trash before and ONE after the
-/// whole group. Listing per item made a large trash job quadratic in the
-/// trash's size; receipts are still matched per item by original path and
-/// held kernel identity ([`discover_native_receipt`]), so sharing the two
-/// inventories changes nothing about which candidate each item claims.
-#[cfg(target_os = "linux")]
-fn linux_trash_many(paths: &[PathBuf]) -> Vec<Result<TrashMoveOutcome, TrashError>> {
-    type Prepared = (PathBuf, Result<HeldLinuxEntry, String>);
-    let prepared: Vec<Result<Prepared, TrashError>> = paths
-        .iter()
-        .map(|path| {
-            let original_path = resolve_native_original_path(path)?;
-            let held_entry = hold_linux_entry(&original_path);
-            Ok((original_path, held_entry))
-        })
-        .collect();
-    let list = || trash::os_limited::list().map_err(|err| err.to_string());
-    let before = if prepared.iter().any(Result::is_ok) {
-        list()
-    } else {
-        Ok(Vec::new())
-    };
-    let moved: Vec<Result<Prepared, TrashError>> = prepared
-        .into_iter()
-        .zip(paths)
-        .map(|(prepared, path)| {
-            let prepared = prepared?;
-            trash::delete(path).map_err(|err| map_trash_crate_error(path, err))?;
-            Ok(prepared)
-        })
-        .collect();
-    let after = if moved.iter().any(Result::is_ok) {
-        list()
-    } else {
-        Ok(Vec::new())
-    };
-
-    moved
-        .into_iter()
-        .map(|moved| {
-            let (original_path, held_entry) = moved?;
-            let before = match &before {
-                Ok(items) => items.as_slice(),
-                Err(err) => {
-                    return Ok(TrashMoveOutcome::MovedWithoutReceipt {
-                        reason: bounded_unavailable_reason(format!(
-                            "native trash moved the item, but inventory before moving failed ({err}); recover it from the OS trash"
-                        )),
-                    });
-                }
-            };
-            let after = match &after {
-                Ok(items) => items.as_slice(),
-                Err(err) => {
-                    return Ok(TrashMoveOutcome::MovedWithoutReceipt {
-                        reason: bounded_unavailable_reason(format!(
-                            "native trash moved the item, but inventory after moving failed ({err}); recover it from the OS trash"
-                        )),
-                    });
-                }
-            };
-            Ok(
-                match discover_native_receipt(
-                    &original_path,
-                    NativeTrashPlatform::current(),
-                    held_entry.as_ref().map_err(String::as_str),
-                    Ok(before),
-                    Ok(after),
-                ) {
-                    Ok(native) => {
-                        TrashMoveOutcome::Restorable(TrashReceipt::native(original_path, native))
-                    }
-                    Err(reason) => TrashMoveOutcome::MovedWithoutReceipt { reason },
-                },
-            )
-        })
-        .collect()
-}
-
-#[cfg(target_os = "linux")]
-fn resolve_native_original_path(path: &Path) -> Result<PathBuf, TrashError> {
-    if path.as_os_str().is_empty() {
-        return Err(map_trash_crate_error(
-            path,
-            trash::Error::CanonicalizePath {
-                original: path.to_path_buf(),
-            },
-        ));
-    }
-    let target = if path.is_relative() {
-        std::env::current_dir()
-            .map_err(|err| TrashError::Io {
-                path: path.display().to_string(),
-                reason: format!("could not resolve current directory: {err}"),
-            })?
-            .join(path)
-    } else {
-        path.to_path_buf()
-    };
-    let parent = target
-        .parent()
-        .ok_or_else(|| map_trash_crate_error(path, trash::Error::TargetedRoot))?;
-    let canonical_parent = parent.canonicalize().map_err(|_| {
-        map_trash_crate_error(
-            path,
-            trash::Error::CanonicalizePath {
-                original: parent.to_path_buf(),
-            },
-        )
-    })?;
-    Ok(match target.file_name() {
-        Some(file_name) => canonical_parent.join(file_name),
-        None => canonical_parent,
-    })
-}
-
-#[cfg(target_os = "linux")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct LinuxEntryIdentity {
-    device: u64,
-    inode: u64,
-    kind: u32,
-}
-
-#[cfg(target_os = "linux")]
-struct HeldLinuxEntry {
-    _handle: std::os::fd::OwnedFd,
-    identity: LinuxEntryIdentity,
-}
-
-#[cfg(target_os = "linux")]
-fn hold_linux_entry(path: &Path) -> Result<HeldLinuxEntry, String> {
-    use std::os::fd::{AsRawFd, FromRawFd};
-    use std::os::unix::ffi::OsStrExt;
-
-    let path = std::ffi::CString::new(path.as_os_str().as_bytes())
-        .map_err(|_| "source path contains an interior NUL byte".to_string())?;
-    // SAFETY: `path` is a live NUL-terminated buffer. O_PATH obtains a stable
-    // reference to the directory entry without reading it, while O_NOFOLLOW
-    // makes a symlink descriptor refer to the link itself.
-    let raw_fd = unsafe {
-        libc::open(
-            path.as_ptr(),
-            libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-        )
-    };
-    if raw_fd < 0 {
-        return Err(format!(
-            "could not hold exact source identity: {}",
-            std::io::Error::last_os_error()
-        ));
-    }
-    // SAFETY: `open` returned a fresh owned descriptor above.
-    let handle = unsafe { std::os::fd::OwnedFd::from_raw_fd(raw_fd) };
-    let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
-    // SAFETY: `stat` points to writable storage and `handle` remains live.
-    if unsafe { libc::fstat(handle.as_raw_fd(), stat.as_mut_ptr()) } != 0 {
-        return Err(format!(
-            "could not inspect held source identity: {}",
-            std::io::Error::last_os_error()
-        ));
-    }
-    // SAFETY: successful `fstat` initialized the full structure.
-    let stat = unsafe { stat.assume_init() };
-    Ok(HeldLinuxEntry {
-        _handle: handle,
-        identity: LinuxEntryIdentity {
-            device: stat.st_dev,
-            inode: stat.st_ino,
-            kind: stat.st_mode & libc::S_IFMT,
-        },
-    })
-}
-
-#[cfg(target_os = "linux")]
-fn linux_entry_identity(path: &Path) -> Result<LinuxEntryIdentity, String> {
-    use std::os::unix::fs::MetadataExt;
-
-    let metadata = fs::symlink_metadata(path)
-        .map_err(|err| format!("could not inspect candidate trash data: {err}"))?;
-    Ok(LinuxEntryIdentity {
-        device: metadata.dev(),
-        inode: metadata.ino(),
-        kind: metadata.mode() & libc::S_IFMT,
-    })
-}
-
-#[cfg(target_os = "linux")]
-fn discover_native_receipt(
-    original_path: &Path,
-    platform: NativeTrashPlatform,
-    held_entry: Result<&HeldLinuxEntry, &str>,
-    before: Result<&[trash::TrashItem], &str>,
-    after: Result<&[trash::TrashItem], &str>,
-) -> Result<NativeTrashReceipt, String> {
-    let before = before.map_err(|err| {
-        bounded_unavailable_reason(format!(
-            "native trash inventory before moving was unavailable ({err}); recover the item from the OS trash"
-        ))
-    })?;
-    let after = after.map_err(|err| {
-        bounded_unavailable_reason(format!(
-            "native trash inventory after moving was unavailable ({err}); recover the item from the OS trash"
-        ))
-    })?;
-    let held_entry = held_entry.map_err(|err| {
-        bounded_unavailable_reason(format!(
-            "native trash moved the item, but its exact source kernel identity was unavailable ({err}); recover it from the OS trash"
-        ))
-    })?;
-
-    let mut candidates = after.iter().filter(|item| {
-        if item.original_path() != original_path
-            || before.iter().any(|old_item| old_item.id == item.id)
-        {
-            return false;
-        }
-        let Ok(paths) = freedesktop_trash_paths(item) else {
-            return false;
-        };
-        matches!(
-            linux_entry_identity(&paths.data),
-            Ok(identity) if identity == held_entry.identity
-        )
-    });
-    let Some(candidate) = candidates.next() else {
-        return Err(bounded_unavailable_reason(
-            "native trash moved the item, but no new candidate matched its held kernel identity; recover it from the OS trash"
-                .to_string(),
-        ));
-    };
-    if candidates.next().is_some() {
-        return Err(bounded_unavailable_reason(
-            "native trash moved the item, but multiple new candidates matched its held kernel identity; recover it from the OS trash"
-                .to_string(),
-        ));
-    }
-    Ok(NativeTrashReceipt::from_item(platform, candidate))
-}
-
-#[cfg(target_os = "linux")]
-struct FreedesktopTrashPaths {
-    info: PathBuf,
-    data: PathBuf,
-}
-
-#[cfg(target_os = "linux")]
-fn freedesktop_trash_paths(
-    item: &trash::TrashItem,
-) -> Result<FreedesktopTrashPaths, TrashRestoreError> {
-    use std::ffi::OsStr;
-    use std::os::unix::ffi::{OsStrExt, OsStringExt};
-    use std::path::Component;
-
-    let info = PathBuf::from(&item.id);
-    let has_only_absolute_normal_components = info
-        .components()
-        .all(|component| matches!(component, Component::RootDir | Component::Normal(_)));
-    let Some(info_dir) = info.parent() else {
-        return Err(TrashRestoreError::UnsupportedReceipt {
-            reason: "native trash receipt ID is not an absolute Freedesktop trashinfo path"
-                .to_string(),
-        });
-    };
-    let Some(trash_root) = info_dir.parent() else {
-        return Err(TrashRestoreError::UnsupportedReceipt {
-            reason: "native trash receipt ID has no Freedesktop trash root".to_string(),
-        });
-    };
-    let Some(info_name) = info.file_name() else {
-        return Err(TrashRestoreError::UnsupportedReceipt {
-            reason: "native trash receipt ID has no trashinfo filename".to_string(),
-        });
-    };
-    let suffix = b".trashinfo";
-    let Some(data_name) = info_name.as_bytes().strip_suffix(suffix) else {
-        return Err(TrashRestoreError::UnsupportedReceipt {
-            reason: "native trash receipt ID does not end in .trashinfo".to_string(),
-        });
-    };
-    if !info.is_absolute()
-        || !has_only_absolute_normal_components
-        || info_dir.file_name() != Some(OsStr::new("info"))
-        || data_name.is_empty()
-    {
-        return Err(TrashRestoreError::UnsupportedReceipt {
-            reason:
-                "native trash receipt ID does not have the expected .../info/<name>.trashinfo shape"
-                    .to_string(),
-        });
-    }
-
-    let data = trash_root
-        .join("files")
-        .join(std::ffi::OsString::from_vec(data_name.to_vec()));
-    Ok(FreedesktopTrashPaths { info, data })
-}
-
-#[cfg(target_os = "linux")]
-fn select_native_restore_item(
-    receipt: &NativeTrashReceipt,
-    inventory: &[trash::TrashItem],
-) -> Result<trash::TrashItem, TrashRestoreError> {
-    let mut exact_ids = inventory.iter().filter(|item| item.id == receipt.id);
-    let Some(item) = exact_ids.next() else {
-        return Err(TrashRestoreError::MissingOrSpent {
-            path: receipt.original_path().display().to_string(),
-        });
-    };
-    if exact_ids.next().is_some() {
-        return Err(TrashRestoreError::Ambiguous {
-            path: receipt.original_path().display().to_string(),
-        });
-    }
-    if !receipt.matches_item(item) {
-        return Err(TrashRestoreError::UnsupportedReceipt {
-            reason: "native trash item ID no longer matches the receipt metadata".to_string(),
-        });
-    }
-    Ok(item.clone())
-}
-
-#[cfg(target_os = "linux")]
-fn restore_selected_native_item_with<BeforePublish, RemoveInfo>(
-    item: &trash::TrashItem,
-    original_path: &Path,
-    before_publish: BeforePublish,
-    remove_info: RemoveInfo,
-) -> Result<(), TrashRestoreError>
-where
-    BeforePublish: FnOnce() -> std::io::Result<()>,
-    RemoveInfo: FnOnce(&Path) -> std::io::Result<()>,
-{
-    if item.original_path() != original_path {
-        return Err(TrashRestoreError::UnsupportedReceipt {
-            reason: "native trash item does not match the receipt original path".to_string(),
-        });
-    }
-    let paths = freedesktop_trash_paths(item)?;
-    match fs::symlink_metadata(&paths.data) {
-        Ok(_) => {}
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return Err(TrashRestoreError::MissingOrSpent {
-                path: original_path.display().to_string(),
-            });
-        }
-        Err(err) => {
-            return Err(TrashRestoreError::Io {
-                path: original_path.display().to_string(),
-                reason: format!("could not inspect exact trash data: {err}"),
-            });
-        }
-    }
-    if let Some(parent) = original_path.parent() {
-        fs::create_dir_all(parent).map_err(|err| TrashRestoreError::Io {
-            path: original_path.display().to_string(),
-            reason: format!("could not create the original parent: {err}"),
-        })?;
-    }
-    before_publish().map_err(|err| TrashRestoreError::Io {
-        path: original_path.display().to_string(),
-        reason: format!("restore publication hook failed: {err}"),
-    })?;
-
-    crate::rename_no_replace(&paths.data, original_path).map_err(|err| {
-        if err.kind() == std::io::ErrorKind::AlreadyExists
-            || err.raw_os_error() == Some(libc::ENOTEMPTY)
-        {
-            TrashRestoreError::Collision {
-                path: original_path.display().to_string(),
-            }
-        } else {
-            TrashRestoreError::Io {
-                path: original_path.display().to_string(),
-                reason: format!("could not atomically publish exact trash data: {err}"),
-            }
-        }
-    })?;
-
-    match remove_info(&paths.info) {
-        Ok(()) => Ok(()),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(cleanup_error) => match crate::rename_no_replace(original_path, &paths.data) {
-            Ok(()) => Err(TrashRestoreError::Io {
-                path: original_path.display().to_string(),
-                reason: format!(
-                    "could not remove exact trash metadata ({cleanup_error}); restored data was returned to trash for a safe retry"
-                ),
-            }),
-            Err(_) => {
-                // Publication has settled at the requested path. Report success
-                // so callers consume the receipt instead of retrying against
-                // metadata whose data entry could no longer be rolled back.
-                Ok(())
-            }
-        },
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn restore_native_receipt(receipt: &TrashReceipt) -> Result<(), TrashRestoreError> {
-    let native = match &receipt.backend {
-        ReceiptBackend::Native(native) => native,
-        ReceiptBackend::Fake { .. } => {
-            return Err(TrashRestoreError::UnsupportedReceipt {
-                reason: "receipt belongs to the fake trash backend".to_string(),
-            });
-        }
-        ReceiptBackend::Unsupported { backend, .. } => {
-            return Err(TrashRestoreError::UnsupportedReceipt {
-                reason: format!("receipt belongs to unsupported `{backend}` backend or platform"),
-            });
-        }
-    };
-    if native.platform != NativeTrashPlatform::current() {
-        return Err(TrashRestoreError::UnsupportedReceipt {
-            reason: "native trash receipt belongs to another platform".to_string(),
-        });
-    }
-    if receipt.original_path != native.original_path() {
-        return Err(TrashRestoreError::UnsupportedReceipt {
-            reason: "native trash identity does not match its original path".to_string(),
-        });
-    }
-
-    let inventory = trash::os_limited::list()
-        .map_err(|err| map_native_restore_error(&receipt.original_path, err))?;
-    let item = select_native_restore_item(native, &inventory)?;
-    restore_selected_native_item_with(
-        &item,
-        &receipt.original_path,
-        || Ok(()),
-        |path| fs::remove_file(path),
-    )
-}
-
-#[cfg(target_os = "linux")]
-fn validate_native_receipt(receipt: &TrashReceipt) -> Result<(), TrashRestoreError> {
-    let native = match &receipt.backend {
-        ReceiptBackend::Native(native) => native,
-        ReceiptBackend::Fake { .. } => {
-            return Err(TrashRestoreError::UnsupportedReceipt {
-                reason: "receipt belongs to the fake trash backend".to_string(),
-            });
-        }
-        ReceiptBackend::Unsupported { backend, .. } => {
-            return Err(TrashRestoreError::UnsupportedReceipt {
-                reason: format!("receipt belongs to unsupported `{backend}` backend or platform"),
-            });
-        }
-    };
-    if native.platform != NativeTrashPlatform::current()
-        || receipt.original_path != native.original_path()
-    {
-        return Err(TrashRestoreError::UnsupportedReceipt {
-            reason: "native trash identity does not match its platform and original path"
-                .to_string(),
-        });
-    }
-    match fs::symlink_metadata(&receipt.original_path) {
-        Ok(_) => {
-            return Err(TrashRestoreError::Collision {
-                path: receipt.original_path.display().to_string(),
-            });
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => {
-            return Err(TrashRestoreError::Io {
-                path: receipt.original_path.display().to_string(),
-                reason: format!("could not inspect original path: {error}"),
-            });
-        }
-    }
-    let inventory = trash::os_limited::list()
-        .map_err(|error| map_native_restore_error(&receipt.original_path, error))?;
-    let item = select_native_restore_item(native, &inventory)?;
-    if item.original_path() != receipt.original_path {
-        return Err(TrashRestoreError::UnsupportedReceipt {
-            reason: "native trash item does not match the receipt original path".to_string(),
-        });
-    }
-    let paths = freedesktop_trash_paths(&item)?;
-    match fs::symlink_metadata(&paths.data) {
-        Ok(_) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            Err(TrashRestoreError::MissingOrSpent {
-                path: receipt.original_path.display().to_string(),
-            })
-        }
-        Err(error) => Err(TrashRestoreError::Io {
-            path: receipt.original_path.display().to_string(),
-            reason: format!("could not inspect exact trash data: {error}"),
-        }),
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn map_native_restore_error(path: &Path, err: trash::Error) -> TrashRestoreError {
-    let path_display = path.display().to_string();
-    match err {
-        trash::Error::RestoreCollision { path, .. } => TrashRestoreError::Collision {
-            path: path.display().to_string(),
-        },
-        trash::Error::RestoreTwins { path, .. } => TrashRestoreError::Ambiguous {
-            path: path.display().to_string(),
-        },
-        trash::Error::TargetedRoot => TrashRestoreError::Refused {
-            path: path_display,
-            reason: "native trash refused to restore a filesystem root".to_string(),
-        },
-        trash::Error::Os { code, description } => TrashRestoreError::Refused {
-            path: path_display,
-            reason: format!("OS error {code}: {description}"),
-        },
-        trash::Error::Unknown { description } => TrashRestoreError::Refused {
-            path: path_display,
-            reason: description,
-        },
-        trash::Error::CouldNotAccess { target } => TrashRestoreError::Io {
-            path: path_display,
-            reason: format!("could not access `{target}` while restoring"),
-        },
-        trash::Error::CanonicalizePath { original } => TrashRestoreError::Io {
-            path: path_display,
-            reason: format!(
-                "could not canonicalize `{}` while restoring",
-                original.display()
-            ),
-        },
-        trash::Error::ConvertOsString { .. } => TrashRestoreError::Io {
-            path: path_display,
-            reason: "native trash could not represent a stored platform string".to_string(),
-        },
-        #[cfg(all(
-            unix,
-            not(target_os = "macos"),
-            not(target_os = "ios"),
-            not(target_os = "android")
-        ))]
-        trash::Error::FileSystem {
-            path: fs_path,
-            source,
-        } => TrashRestoreError::Io {
-            path: path_display,
-            reason: format!("{}: {source}", fs_path.display()),
-        },
-    }
-}
-
-/// Map `trash` crate errors into Helm's fail-closed [`TrashError`] variants.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-fn map_trash_crate_error(path: &Path, err: trash::Error) -> TrashError {
-    let path_display = path.display().to_string();
-    match err {
-        trash::Error::TargetedRoot => TrashError::Refused {
-            path: path_display,
-            reason: "refusing to trash filesystem root".to_string(),
-        },
-        trash::Error::CouldNotAccess { target } => TrashError::Io {
-            path: path_display,
-            reason: format!("could not access `{target}`"),
-        },
-        trash::Error::CanonicalizePath { original } => TrashError::Io {
-            path: path_display,
-            reason: format!("could not canonicalize `{}`", original.display()),
-        },
-        trash::Error::ConvertOsString { .. } => TrashError::Io {
-            path: path_display,
-            reason: "path contains invalid Unicode for the trash API".to_string(),
-        },
-        trash::Error::Os { code, description } => TrashError::Refused {
-            path: path_display,
-            reason: format!("OS error {code}: {description}"),
-        },
-        trash::Error::Unknown { description } => {
-            // Freedesktop often reports missing home/XDG trash or mount
-            // discovery failures this way — treat as unsupported volume/API.
-            TrashError::Unsupported {
-                path: path_display,
-                reason: description,
-            }
-        }
-        #[cfg(all(
-            unix,
-            not(target_os = "macos"),
-            not(target_os = "ios"),
-            not(target_os = "android")
-        ))]
-        trash::Error::FileSystem {
-            path: fs_path,
-            source,
-        } => TrashError::Io {
-            path: path_display,
-            reason: format!("{}: {source}", fs_path.display()),
-        },
-        // Restore-only variants — should not appear on `delete`, but map
-        // closed so we never panic or swallow.
-        trash::Error::RestoreCollision { path: collide, .. } => TrashError::Io {
-            path: path_display,
-            reason: format!("unexpected restore collision at `{}`", collide.display()),
-        },
-        trash::Error::RestoreTwins { path: twin, .. } => TrashError::Io {
-            path: path_display,
-            reason: format!("unexpected restore twins at `{}`", twin.display()),
-        },
-    }
-}
-
-/// Filesystem-backed trash double for tests: atomically stages the exact entry
-/// in a private sibling directory, records the move, and can restore it.
-#[derive(Debug)]
-pub struct FakeTrash {
-    inner: Mutex<FakeTrashState>,
-    backend_id: u64,
-    receipt_mode: FakeReceiptMode,
-}
-
-#[derive(Debug)]
-enum FakeReceiptMode {
-    Exact,
-    Unavailable(String),
-}
-
-#[derive(Debug)]
-struct FakeTrashState {
-    next_item_id: u64,
-    /// Staged files in successful move order, each with exact identity.
-    staged: Vec<FakeTrashItem>,
-    /// Paths that return [`TrashError::Refused`] without deleting.
-    refuse: Vec<PathBuf>,
-}
-
-#[derive(Debug)]
-struct FakeTrashItem {
-    item_id: u64,
-    original_path: PathBuf,
-    storage_dir: PathBuf,
-    storage_path: PathBuf,
-}
-
-impl Default for FakeTrash {
-    fn default() -> Self {
-        Self {
-            inner: Mutex::new(FakeTrashState::default()),
-            backend_id: NEXT_FAKE_BACKEND_ID.fetch_add(1, Ordering::Relaxed),
-            receipt_mode: FakeReceiptMode::Exact,
-        }
-    }
-}
-
-impl Default for FakeTrashState {
-    fn default() -> Self {
-        Self {
-            next_item_id: 1,
-            staged: Vec::new(),
-            refuse: Vec::new(),
-        }
-    }
-}
-
-impl FakeTrash {
-    /// Empty fake with no refused paths and no recorded moves.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Fake that moves items successfully but cannot return exact receipts.
-    pub fn without_receipts(reason: impl Into<String>) -> Self {
-        let mut reason = reason.into();
-        while reason.len() > MAX_UNAVAILABLE_REASON_BYTES {
-            reason.pop();
-        }
-        if reason.trim().is_empty() {
-            reason = "exact trash item identity is unavailable; recover it from the OS trash"
-                .to_string();
-        }
-        let mut fake = Self::default();
-        fake.receipt_mode = FakeReceiptMode::Unavailable(reason);
-        fake
-    }
-
-    /// Configure `path` to be refused on the next [`Trash::move_to_trash`].
-    ///
-    /// Refusal does not delete and does not record a successful move.
-    pub fn refuse_path(&self, path: impl Into<PathBuf>) {
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard.refuse.push(path.into());
-    }
-
-    /// Original paths that were successfully moved, in call order.
-    pub fn moved_paths(&self) -> Vec<PathBuf> {
-        let guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard
-            .staged
-            .iter()
-            .map(|item| item.original_path.clone())
-            .collect()
-    }
-
-    fn create_storage_dir(
+    fn restore_item(
         &self,
-        original_path: &Path,
-        item_id: u64,
-    ) -> Result<PathBuf, TrashError> {
-        let path_display = original_path.display().to_string();
-        let Some(parent) = original_path.parent() else {
-            return Err(TrashError::Refused {
-                path: path_display,
-                reason: "FakeTrash cannot create sibling storage for this path".to_string(),
-            });
-        };
-        let mut attempt = 0_u64;
-        loop {
-            // Keep the fake's exact restore payload in Helm's reserved staging
-            // namespace. LocalProvider excludes this prefix from listings,
-            // watches and VFS path resolution, just like a real trash backend
-            // keeps its storage outside the browsed directory.
-            let storage_dir = parent.join(format!(
-                ".helm-staging.fake-trash-{:016x}-{item_id:016x}-{attempt:016x}",
-                self.backend_id
-            ));
-            match fs::create_dir(&storage_dir) {
-                Ok(()) => return Ok(storage_dir),
-                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                    let Some(next_attempt) = attempt.checked_add(1) else {
-                        return Err(TrashError::Refused {
-                            path: path_display,
-                            reason: "FakeTrash private storage identity space is exhausted"
-                                .to_string(),
-                        });
-                    };
-                    attempt = next_attempt;
-                }
-                Err(err) => {
-                    return Err(TrashError::Io {
-                        path: path_display,
-                        reason: format!("could not create private sibling storage: {err}"),
-                    });
-                }
-            }
+        item: &TrashItemRef,
+        destination: &TrashRestoreTarget,
+    ) -> Result<TrashRestoreOutcome, TrashRestoreError> {
+        #[cfg(target_os = "linux")]
+        {
+            linux::native::restore_linux(item, destination)
+        }
+        #[cfg(windows)]
+        {
+            windows_recycle::restore_windows(item, destination)
+        }
+        #[cfg(not(any(target_os = "linux", windows)))]
+        {
+            let _ = (item, destination);
+            Err(TrashRestoreError::Unsupported {
+                reason: unsupported_inventory_reason(std::env::consts::OS).to_string(),
+            })
         }
     }
 
-    fn move_to_trash_with_hook<BeforeMove>(
+    fn validate_restore_item(
         &self,
-        path: &Path,
-        before_move: BeforeMove,
-    ) -> Result<TrashMoveOutcome, TrashError>
-    where
-        BeforeMove: FnOnce() -> std::io::Result<()>,
-    {
-        let path_display = path.display().to_string();
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-
-        if guard.refuse.iter().any(|p| p == path) {
-            return Err(TrashError::Refused {
-                path: path_display,
-                reason: "FakeTrash configured to refuse this path".to_string(),
-            });
+        item: &TrashItemRef,
+        destination: &TrashRestoreTarget,
+    ) -> Result<PathBuf, TrashRestoreError> {
+        #[cfg(target_os = "linux")]
+        {
+            linux::native::validate_restore_linux(item, destination)
         }
-
-        let item_id = guard.next_item_id;
-        let Some(next_item_id) = item_id.checked_add(1) else {
-            return Err(TrashError::Refused {
-                path: path_display,
-                reason: "FakeTrash item identity space is exhausted".to_string(),
-            });
-        };
-        let storage_dir = self.create_storage_dir(path, item_id)?;
-        let storage_path = storage_dir.join("entry");
-        if let Err(err) = before_move() {
-            let _ = fs::remove_dir(&storage_dir);
-            return Err(TrashError::Io {
-                path: path_display,
-                reason: format!("FakeTrash move hook failed: {err}"),
-            });
+        #[cfg(windows)]
+        {
+            windows_recycle::validate_restore_windows(item, destination)
         }
-        if let Err(err) = crate::rename_no_replace(path, &storage_path) {
-            let _ = fs::remove_dir(&storage_dir);
-            return Err(TrashError::Io {
-                path: path_display,
-                reason: format!("could not atomically stage exact entry: {err}"),
-            });
+        #[cfg(not(any(target_os = "linux", windows)))]
+        {
+            let _ = (item, destination);
+            Err(TrashRestoreError::Unsupported {
+                reason: unsupported_inventory_reason(std::env::consts::OS).to_string(),
+            })
         }
-
-        let original_path = path.to_path_buf();
-        guard.next_item_id = next_item_id;
-        guard.staged.push(FakeTrashItem {
-            item_id,
-            original_path: original_path.clone(),
-            storage_dir,
-            storage_path,
-        });
-        Ok(match &self.receipt_mode {
-            FakeReceiptMode::Exact => TrashMoveOutcome::Restorable(TrashReceipt::fake(
-                original_path,
-                self.backend_id,
-                item_id,
-            )),
-            FakeReceiptMode::Unavailable(reason) => TrashMoveOutcome::MovedWithoutReceipt {
-                reason: reason.clone(),
-            },
-        })
     }
 
-    /// Put a uniquely matching trashed path back at its original location.
-    ///
-    /// This compatibility helper refuses when more than one staged item has
-    /// the same original path. New code should keep the exact [`TrashReceipt`]
-    /// and call [`Trash::restore`].
-    ///
-    /// # Errors
-    ///
-    /// A typed [`TrashRestoreError`] if the path is absent, ambiguous,
-    /// occupied, or cannot be written.
-    pub fn restore_path(&self, path: &Path) -> Result<(), TrashRestoreError> {
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let mut matches = guard
-            .staged
-            .iter()
-            .enumerate()
-            .filter(|(_, item)| item.original_path == path)
-            .map(|(index, _)| index);
-        let Some(index) = matches.next() else {
-            return Err(TrashRestoreError::MissingOrSpent {
-                path: path.display().to_string(),
-            });
-        };
-        if matches.next().is_some() {
-            return Err(TrashRestoreError::Ambiguous {
-                path: path.display().to_string(),
-            });
+    fn purge_item(&self, item: &TrashItemRef) -> Result<(), TrashPurgeError> {
+        #[cfg(target_os = "linux")]
+        {
+            linux::native::purge_linux(item)
         }
-        Self::restore_index(&mut guard, index)
+        #[cfg(windows)]
+        {
+            windows_recycle::purge_windows(item)
+        }
+        #[cfg(not(any(target_os = "linux", windows)))]
+        {
+            let _ = item;
+            Err(TrashPurgeError::Unsupported {
+                reason: unsupported_inventory_reason(std::env::consts::OS).to_string(),
+            })
+        }
     }
 
-    fn restore_index(state: &mut FakeTrashState, index: usize) -> Result<(), TrashRestoreError> {
-        let item = &state.staged[index];
-        let path_display = item.original_path.display().to_string();
-        match crate::rename_no_replace(&item.storage_path, &item.original_path) {
-            Ok(()) => {}
-            Err(err) if no_replace_destination_occupied(&err) => {
-                return Err(TrashRestoreError::Collision { path: path_display });
-            }
-            Err(err) => {
-                return Err(TrashRestoreError::Io {
-                    path: path_display,
-                    reason: format!("could not atomically restore exact entry: {err}"),
-                });
-            }
-        }
-        let item = state.staged.remove(index);
-        // The entry has settled at its original path. Empty-directory cleanup
-        // is best effort and never turns success into an unsafe retry.
-        let _ = fs::remove_dir(&item.storage_dir);
-        Ok(())
+    fn inventory(&self) -> Option<&dyn TrashInventory> {
+        Some(self)
     }
 }
 
-fn no_replace_destination_occupied(err: &std::io::Error) -> bool {
-    if err.kind() == std::io::ErrorKind::AlreadyExists {
-        return true;
-    }
-    #[cfg(unix)]
-    {
-        err.raw_os_error() == Some(libc::ENOTEMPTY)
-    }
-    #[cfg(not(unix))]
-    {
-        false
-    }
-}
-
-fn remove_fake_staged_entry(path: &Path) {
-    let Ok(metadata) = fs::symlink_metadata(path) else {
-        return;
-    };
-    if metadata.file_type().is_dir() {
-        let _ = fs::remove_dir_all(path);
-    } else {
-        let _ = fs::remove_file(path);
-    }
-}
-
-impl Drop for FakeTrash {
-    fn drop(&mut self) {
-        let state = self
-            .inner
-            .get_mut()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        for item in state.staged.drain(..) {
-            remove_fake_staged_entry(&item.storage_path);
-            let _ = fs::remove_dir(&item.storage_dir);
+impl TrashInventory for OsTrash {
+    fn enumerate(
+        &self,
+        options: &TrashEnumerateOptions,
+        cancel: &AtomicBool,
+        on_batch: &mut dyn FnMut(Vec<TrashInventoryItem>),
+    ) -> Result<TrashEnumerationOutcome, TrashError> {
+        #[cfg(target_os = "linux")]
+        {
+            linux::native::enumerate_linux(options, cancel, on_batch)
         }
-    }
-}
-
-impl Trash for FakeTrash {
-    fn move_to_trash(&self, path: &Path) -> Result<TrashMoveOutcome, TrashError> {
-        self.move_to_trash_with_hook(path, || Ok(()))
-    }
-
-    fn restore(&self, receipt: &TrashReceipt) -> Result<(), TrashRestoreError> {
-        let (backend_id, item_id) = match receipt.backend {
-            ReceiptBackend::Fake {
-                backend_id,
-                item_id,
-            } => (backend_id, item_id),
-            #[cfg(target_os = "linux")]
-            ReceiptBackend::Native(_) => {
-                return Err(TrashRestoreError::UnsupportedReceipt {
-                    reason: "receipt belongs to the native OS trash backend".to_string(),
-                });
-            }
-            ReceiptBackend::Unsupported { ref backend, .. } => {
-                return Err(TrashRestoreError::UnsupportedReceipt {
-                    reason: format!("receipt belongs to `{backend}` backend"),
-                });
-            }
-        };
-        if backend_id != self.backend_id {
-            return Err(TrashRestoreError::UnsupportedReceipt {
-                reason: "receipt belongs to a different FakeTrash backend".to_string(),
-            });
+        #[cfg(windows)]
+        {
+            windows_recycle::enumerate_windows(options, cancel, on_batch)
         }
-
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let Some(index) = guard.staged.iter().position(|item| item.item_id == item_id) else {
-            return Err(TrashRestoreError::MissingOrSpent {
-                path: receipt.original_path.display().to_string(),
-            });
-        };
-        if guard.staged[index].original_path != receipt.original_path {
-            return Err(TrashRestoreError::UnsupportedReceipt {
-                reason: "receipt identity does not match its original path".to_string(),
-            });
-        }
-        Self::restore_index(&mut guard, index)
-    }
-
-    fn validate_restore(&self, receipt: &TrashReceipt) -> Result<(), TrashRestoreError> {
-        let (backend_id, item_id) = match receipt.backend {
-            ReceiptBackend::Fake {
-                backend_id,
-                item_id,
-            } => (backend_id, item_id),
-            #[cfg(target_os = "linux")]
-            ReceiptBackend::Native(_) => {
-                return Err(TrashRestoreError::UnsupportedReceipt {
-                    reason: "receipt belongs to the native OS trash backend".to_string(),
-                });
-            }
-            ReceiptBackend::Unsupported { ref backend, .. } => {
-                return Err(TrashRestoreError::UnsupportedReceipt {
-                    reason: format!("receipt belongs to `{backend}` backend"),
-                });
-            }
-        };
-        if backend_id != self.backend_id {
-            return Err(TrashRestoreError::UnsupportedReceipt {
-                reason: "receipt belongs to a different FakeTrash backend".to_string(),
-            });
-        }
-        let guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let Some(item) = guard.staged.iter().find(|item| item.item_id == item_id) else {
-            return Err(TrashRestoreError::MissingOrSpent {
-                path: receipt.original_path.display().to_string(),
-            });
-        };
-        if item.original_path != receipt.original_path {
-            return Err(TrashRestoreError::UnsupportedReceipt {
-                reason: "receipt identity does not match its original path".to_string(),
-            });
-        }
-        match fs::symlink_metadata(&item.original_path) {
-            Ok(_) => Err(TrashRestoreError::Collision {
-                path: item.original_path.display().to_string(),
-            }),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(TrashRestoreError::Io {
-                path: item.original_path.display().to_string(),
-                reason: format!("could not inspect original path: {error}"),
-            }),
+        #[cfg(not(any(target_os = "linux", windows)))]
+        {
+            let _ = (options, cancel, on_batch);
+            Ok(TrashEnumerationOutcome::Unsupported {
+                reason: unsupported_inventory_reason(std::env::consts::OS).to_string(),
+            })
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
+    use super::move_ops::{discover_native_receipt, hold_linux_entry};
+    #[cfg(target_os = "linux")]
+    use super::restore::{
+        freedesktop_trash_paths, map_native_restore_error, restore_native_receipt_with_policy,
+        restore_selected_native_item_with, select_native_restore_item, NativeTrashPlatform,
+        NativeTrashReceipt,
+    };
+    #[cfg(windows)]
+    use super::restore::{ReceiptBackend, TRASH_RECEIPT_VERSION};
     use super::*;
     #[cfg(target_os = "linux")]
     use std::ffi::OsString;
@@ -1817,7 +555,7 @@ mod tests {
                 .inner
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            guard.staged[0].storage_dir.clone()
+            guard.staged[0].storage_dir().expect("staged disk").clone()
         };
         assert!(
             storage_dir.is_dir(),
@@ -1849,7 +587,7 @@ mod tests {
                 .inner
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            guard.staged[0].storage_dir.clone()
+            guard.staged[0].storage_dir().expect("staged disk").clone()
         };
         let cleanup_blocker = storage_dir.join("not-owned-by-fake-trash");
         fs::write(&cleanup_blocker, b"leave me alone").expect("write cleanup blocker");
@@ -2947,7 +1685,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn os_receipt_macos_branch_is_explicitly_unsupported() {
-        let receipt = TrashReceipt::fake(PathBuf::from("/tmp/item"), 1, 1);
+        let receipt = TrashReceipt::fake(PathBuf::from("/tmp/item"), 1, 1, None);
         let error = OsTrash::new()
             .restore(&receipt)
             .expect_err("macOS has no list/restore API in trash::os_limited");
@@ -2960,7 +1698,7 @@ mod tests {
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     #[test]
     fn os_receipt_other_platform_branch_is_explicitly_unsupported() {
-        let receipt = TrashReceipt::fake(PathBuf::from("/tmp/item"), 1, 1);
+        let receipt = TrashReceipt::fake(PathBuf::from("/tmp/item"), 1, 1, None);
         let error = OsTrash::new()
             .restore(&receipt)
             .expect_err("unsupported targets cannot restore native trash receipts");
