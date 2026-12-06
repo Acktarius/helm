@@ -919,18 +919,21 @@ fn config(store: &ManagedStore, action: ConfigAction, json: bool) -> Result<(), 
                 ));
             }
             if !dry_run && !yes {
-                if let Some(warning) = automatic_option_confirmation(store, &setting, &value) {
-                    // Validate first so missing roots or unset quarantine_days report their real fix.
-                    store
-                        .edit_config(
-                            ManagedConfigEdit::Set {
-                                setting: setting.clone(),
-                                value: value.clone(),
-                            },
-                            true,
-                        )
-                        .map_err(fail)?;
-                    return Err(fail(warning));
+                // Validate first (including Check daily prerequisite, root existence,
+                // and quarantine_days) and obtain the core consequence sentence.
+                let preview = store
+                    .edit_config(
+                        ManagedConfigEdit::Set {
+                            setting: setting.clone(),
+                            value: value.clone(),
+                        },
+                        true,
+                    )
+                    .map_err(fail)?;
+                if let Some(consequence) = preview.consequence {
+                    return Err(fail(format!(
+                        "Confirmation required: {consequence} Re-run with --yes to confirm, or --dry-run to preview."
+                    )));
                 }
             }
             (ManagedConfigEdit::Set { setting, value }, dry_run)
@@ -965,56 +968,6 @@ fn config(store: &ManagedStore, action: ConfigAction, json: bool) -> Result<(), 
     };
     print_json(serde_json::to_value(
         store.edit_config(edit, dry_run).map_err(fail)?,
-    ))
-}
-
-fn automatic_option_confirmation(
-    store: &ManagedStore,
-    setting: &str,
-    value: &str,
-) -> Option<String> {
-    let enabling = matches!(
-        value.trim().to_ascii_lowercase().as_str(),
-        "true" | "on" | "yes"
-    );
-    if !enabling {
-        return None;
-    }
-    let parts: Vec<_> = setting.split('.').collect();
-    let [_, root_id, field] = parts.as_slice() else {
-        return None;
-    };
-    if parts[0] != "root" {
-        return None;
-    }
-    let desc_id = match *field {
-        "auto_quarantine" => "root.<id>.auto_quarantine",
-        "auto_purge" => "root.<id>.auto_purge",
-        _ => return None,
-    };
-    let consequence = managed::settings()
-        .into_iter()
-        .find(|item| item.id == desc_id)
-        .and_then(|item| item.risk_note)
-        .unwrap_or("This enables automatic unattended cleanup during the daily check.");
-    let days_note = if *field == "auto_purge" {
-        store
-            .config()
-            .ok()
-            .and_then(|view| {
-                view.effective
-                    .roots
-                    .into_iter()
-                    .find(|root| root.id == *root_id)
-                    .and_then(|root| root.quarantine_days)
-            })
-            .map(|days| format!(" (quarantine keep period: {days} days)"))
-            .unwrap_or_default()
-    } else {
-        String::new()
-    };
-    Some(format!(
-        "Confirmation required for {root_id}{days_note}: {consequence} Re-run with --yes to confirm, or --dry-run to preview."
     ))
 }
 

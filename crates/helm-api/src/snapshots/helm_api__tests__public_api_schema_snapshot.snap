@@ -19907,6 +19907,12 @@ expression: rendered
         "files"
       ],
       "properties": {
+        "consequence": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "dryRun": {
           "type": "boolean"
         },

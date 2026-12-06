@@ -214,6 +214,8 @@ pub enum ManagedSettingSource {
 pub struct ManagedConfigChange {
     pub dry_run: bool,
     pub files: Vec<ManagedConfigFileChange>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consequence: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]

@@ -224,10 +224,40 @@ impl ManagedStore {
         edit: ManagedConfigEdit,
         dry_run: bool,
     ) -> Result<ConfigChange, ManagedError> {
+        let schedule_installed = if enables_automatic_cleanup(&edit) {
+            self.schedule_state().installed
+        } else {
+            true
+        };
+        self.edit_config_with_schedule(edit, dry_run, schedule_installed)
+    }
+
+    pub fn edit_config_with_schedule(
+        &self,
+        edit: ManagedConfigEdit,
+        dry_run: bool,
+        schedule_installed: bool,
+    ) -> Result<ConfigChange, ManagedError> {
+        if let Some(setting) = automatic_cleanup_enable_setting(&edit) {
+            if !schedule_installed {
+                return Err(invalid(
+                    &self.dir.join(PORTABLE),
+                    setting,
+                    "automatic cleanup is unavailable until Check daily is installed",
+                    "install Check daily first with helm-cli managed schedule install or in Settings → Managed Folders",
+                ));
+            }
+        }
         let remove_root = matches!(edit, ManagedConfigEdit::RemoveRoot { .. });
-        self.change_config(dry_run, remove_root, |documents, config| {
-            documents.edit(&self.dir, config, edit)
-        })
+        let mut consequence = None;
+        let mut change = self.change_config(dry_run, remove_root, |documents, config| {
+            let edit_for_note = edit.clone();
+            documents.edit(&self.dir, config, edit)?;
+            consequence = automatic_cleanup_consequence(documents, &edit_for_note);
+            Ok(())
+        })?;
+        change.consequence = consequence;
+        Ok(change)
     }
 
     pub fn edit_never_touch(
@@ -295,6 +325,7 @@ impl ManagedStore {
         Ok(ConfigChange {
             dry_run,
             files: files.into_iter().map(|file| file.change).collect(),
+            consequence: None,
         })
     }
 
@@ -420,6 +451,66 @@ struct PreparedFile {
     original: Option<Vec<u8>>,
     body: String,
     change: FileChange,
+}
+
+fn automatic_cleanup_enable_setting(edit: &ManagedConfigEdit) -> Option<&str> {
+    let ManagedConfigEdit::Set { setting, value } = edit else {
+        return None;
+    };
+    let enabling = matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "true" | "on" | "yes"
+    );
+    if !enabling {
+        return None;
+    }
+    let parts: Vec<_> = setting.split('.').collect();
+    if matches!(
+        parts.as_slice(),
+        ["root", _, "auto_quarantine" | "auto_purge"]
+    ) {
+        Some(setting.as_str())
+    } else {
+        None
+    }
+}
+
+fn enables_automatic_cleanup(edit: &ManagedConfigEdit) -> bool {
+    automatic_cleanup_enable_setting(edit).is_some()
+}
+
+fn automatic_cleanup_consequence(
+    documents: &Documents,
+    edit: &ManagedConfigEdit,
+) -> Option<String> {
+    let setting = automatic_cleanup_enable_setting(edit)?;
+    let parts: Vec<_> = setting.split('.').collect();
+    let ["root", root_id, field] = parts.as_slice() else {
+        return None;
+    };
+    let desc_id = match *field {
+        "auto_quarantine" => "root.<id>.auto_quarantine",
+        "auto_purge" => "root.<id>.auto_purge",
+        _ => return None,
+    };
+    let base = describe::settings()
+        .into_iter()
+        .find(|item| item.id == desc_id)
+        .and_then(|item| item.risk_note)
+        .unwrap_or("Enables automatic unattended cleanup during the daily check.");
+    let days_note = if *field == "auto_purge" {
+        documents
+            .portable
+            .root
+            .iter()
+            .find(|root| root.id == *root_id)
+            .and_then(|root| root.quarantine_days)
+            .map(|days| format!(" (quarantine keep period: {days} days)"))
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    Some(format!("{root_id}{days_note}: {base}"))
 }
 
 fn now() -> DateTime<Utc> {

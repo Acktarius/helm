@@ -164,12 +164,13 @@ fn opt_in_auto_quarantine_moves_only_closed_sessions_and_reports_open_sessions()
         )
         .unwrap();
     store
-        .edit_config(
+        .edit_config_with_schedule(
             ManagedConfigEdit::Set {
                 setting: "root.auto.auto_quarantine".into(),
                 value: "true".into(),
             },
             false,
+            true,
         )
         .unwrap();
 
@@ -259,14 +260,15 @@ fn opt_in_auto_purge_deletes_only_quarantine_older_than_quarantine_days() {
         )
         .unwrap();
 
-    // Setting auto_purge without quarantine_days must be rejected.
+    // Setting auto_purge without quarantine_days must be rejected even when Check daily is installed.
     let err = store
-        .edit_config(
+        .edit_config_with_schedule(
             ManagedConfigEdit::Set {
                 setting: "root.scratch.auto_purge".into(),
                 value: "true".into(),
             },
             false,
+            true,
         )
         .unwrap_err();
     assert!(err.to_string().contains("quarantine_days"), "{err}");
@@ -281,12 +283,13 @@ fn opt_in_auto_purge_deletes_only_quarantine_older_than_quarantine_days() {
         )
         .unwrap();
     store
-        .edit_config(
+        .edit_config_with_schedule(
             ManagedConfigEdit::Set {
                 setting: "root.scratch.auto_quarantine".into(),
                 value: "true".into(),
             },
             false,
+            true,
         )
         .unwrap();
 
@@ -338,12 +341,13 @@ fn opt_in_auto_purge_deletes_only_quarantine_older_than_quarantine_days() {
 
     // Now opt in to auto_purge: only the aged quarantined folder is purged.
     store
-        .edit_config(
+        .edit_config_with_schedule(
             ManagedConfigEdit::Set {
                 setting: "root.scratch.auto_purge".into(),
                 value: "true".into(),
             },
             false,
+            true,
         )
         .unwrap();
     let purged = store
@@ -537,4 +541,113 @@ fn settings_descriptions_and_snapshot_expose_schedule_and_automatic_options_with
         assert_eq!(entry.value, expected_default);
         assert_eq!(entry.default_value, Some(expected_default));
     }
+}
+
+#[test]
+fn settings_auto_options_refused_without_schedule_and_dry_run_includes_consequence() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("managed");
+    fs::create_dir(&root).unwrap();
+    let store = ManagedStore::at(temp.path().join("config"));
+    store
+        .edit_config(
+            ManagedConfigEdit::AddRoot {
+                id: "scratch".into(),
+                mode: ManagedRootMode::Observe,
+                path: Some(root.display().to_string()),
+            },
+            false,
+        )
+        .unwrap();
+    store
+        .edit_config(
+            ManagedConfigEdit::Set {
+                setting: "root.scratch.quarantine_days".into(),
+                value: "7".into(),
+            },
+            false,
+        )
+        .unwrap();
+
+    // Without Check daily installed, enabling auto_quarantine or auto_purge is refused
+    // for both dry-run and real saves.
+    for setting in ["root.scratch.auto_quarantine", "root.scratch.auto_purge"] {
+        for dry_run in [true, false] {
+            let err = store
+                .edit_config_with_schedule(
+                    ManagedConfigEdit::Set {
+                        setting: setting.into(),
+                        value: "true".into(),
+                    },
+                    dry_run,
+                    false,
+                )
+                .unwrap_err();
+            assert!(
+                err.to_string().contains("Check daily"),
+                "expected Check daily gate for {setting} (dry_run={dry_run}), got: {err}"
+            );
+        }
+    }
+
+    // With Check daily installed, dry-run preview includes the consequence sentence.
+    let preview_q = store
+        .edit_config_with_schedule(
+            ManagedConfigEdit::Set {
+                setting: "root.scratch.auto_quarantine".into(),
+                value: "true".into(),
+            },
+            true,
+            true,
+        )
+        .unwrap();
+    assert!(preview_q.dry_run);
+    assert!(
+        preview_q
+            .consequence
+            .as_deref()
+            .is_some_and(|text| text.contains("scratch") && text.contains("closed sessions")),
+        "dry-run preview must carry consequence sentence: {preview_q:#?}"
+    );
+
+    let preview_p = store
+        .edit_config_with_schedule(
+            ManagedConfigEdit::Set {
+                setting: "root.scratch.auto_purge".into(),
+                value: "true".into(),
+            },
+            true,
+            true,
+        )
+        .unwrap();
+    assert!(
+        preview_p
+            .consequence
+            .as_deref()
+            .is_some_and(|text| text.contains("scratch") && text.contains("7 days")),
+        "dry-run preview for auto_purge must carry consequence + days: {preview_p:#?}"
+    );
+
+    // Save with schedule installed, then verify disabling still works even if schedule is removed.
+    store
+        .edit_config_with_schedule(
+            ManagedConfigEdit::Set {
+                setting: "root.scratch.auto_quarantine".into(),
+                value: "true".into(),
+            },
+            false,
+            true,
+        )
+        .unwrap();
+    let disabled = store
+        .edit_config_with_schedule(
+            ManagedConfigEdit::Set {
+                setting: "root.scratch.auto_quarantine".into(),
+                value: "false".into(),
+            },
+            false,
+            false,
+        )
+        .unwrap();
+    assert!(disabled.consequence.is_none());
 }
