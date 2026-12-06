@@ -283,8 +283,18 @@ fn move_home(
             candidate.location.root_identity.clone()
         }
         Some(parent) => {
-            if let Err(error) = fs::create_dir(parent) {
-                if error.kind() != io::ErrorKind::AlreadyExists {
+            match fs::create_dir(parent) {
+                Ok(()) => {
+                    sync_directory(&candidate.location.root).map_err(|error| {
+                        ManagedError::io(
+                            &candidate.location.root,
+                            "sync managed root after creating folder type directory",
+                            error,
+                        )
+                    })?;
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => {
                     return Err(ManagedError::io(
                         parent,
                         "prepare folder type directory",

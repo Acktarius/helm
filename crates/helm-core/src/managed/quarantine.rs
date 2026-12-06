@@ -841,7 +841,7 @@ fn move_folder(
                 "The folder identity changed during the rename.",
             ));
         }
-        sync_directory(&checked.root)?;
+        sync_directory(checked.path.parent().unwrap_or(&checked.root))?;
         sync_directory(&location.date)?;
         helm_platform::rename_no_replace(&paths.pending, &paths.receipt)?;
         sync_directory(&location.date)
