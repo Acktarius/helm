@@ -44,6 +44,7 @@ mod pack;
 mod parallel_batch;
 mod parallel_batch_stop;
 mod parallel_batch_undo;
+mod persisted_outcomes;
 mod phase3_skip;
 mod phase3_workers;
 mod plan;

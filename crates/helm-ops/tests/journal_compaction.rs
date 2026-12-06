@@ -128,15 +128,16 @@ fn finished_jobs_become_summaries_and_the_oldest_are_dropped() {
     }
 
     // The summary keeps the real count, not the one path the trimmed
-    // request still names, and no fabricated per-file detail.
+    // request still names, and its persisted per-file outcomes stay readable.
     let observation = reopened.observation(copy).expect("retired copy");
     assert!(format!("{:?}", observation.route).contains("count: 3"));
     let window = reopened.file_outcomes(copy, 0, 16).expect("window");
     assert_eq!(window.total, 3);
+    assert_eq!(window.retained_from, 0);
     assert!(window
         .rows
         .iter()
-        .all(|row| matches!(row, FileOutcomeRow::Expired)));
+        .all(|row| matches!(row, FileOutcomeRow::Settled { .. })));
 
     // Ids continue past everything the journal ever held.
     let next = reopened
@@ -263,12 +264,12 @@ fn a_retired_record_is_refused_by_a_journal_that_never_declared_format_5() {
     finished_history(&vfs, &path, RETAINED + 1);
     assert!(compact(&path));
     let text = std::fs::read_to_string(&path).expect("journal");
-    assert!(text.starts_with("{\"Version\":5}\n"));
-    std::fs::write(
-        &path,
-        text.replacen("{\"Version\":5}", "{\"Version\":4}", 1),
-    )
-    .expect("rewrite header");
+    let first_line = text.lines().next().expect("header line");
+    assert!(
+        first_line.starts_with("{\"Version\":") && first_line.ends_with('}'),
+        "unexpected header: {first_line}"
+    );
+    std::fs::write(&path, text.replacen(first_line, "{\"Version\":4}", 1)).expect("rewrite header");
     let refused = Journal::open(&path).expect_err("format 4 cannot hold a Retired record");
     assert!(refused.to_string().contains("format 5"), "{refused}");
 }

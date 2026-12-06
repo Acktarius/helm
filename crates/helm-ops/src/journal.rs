@@ -32,6 +32,443 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use managed_receipt_proofs::{Checkpoint as ManagedReceiptCheckpoint, ProofStore};
+pub(crate) use outcome_store::{OutcomeStore, PersistedOutcomeRow};
+
+pub(crate) mod outcome_store {
+    //! On-demand per-job persisted file outcomes stored beside the queue journal.
+    //!
+    //! `queue.jsonl` is read in full at startup, so storing hundreds of file rows
+    //! per finished job inline would bloat startup latency and memory. Instead,
+    //! each finished job writes its retained file outcomes atomically to
+    //! `<journal_path>.outcomes/<job_id>.jsonl` once at terminal time and
+    //! [`crate::Engine::file_outcomes`] streams only the requested page on demand.
+
+    use std::collections::BTreeSet;
+    use std::ffi::OsString;
+    use std::fs::{self, File};
+    use std::io::{BufRead, BufReader, BufWriter, Write};
+    use std::path::{Path, PathBuf};
+
+    use serde::{Deserialize, Serialize};
+
+    use crate::engine::{FileOutcomeResult, FileOutcomeRow, WorkTotal};
+
+    const OUTCOME_FILE_VERSION: u16 = 1;
+
+    /// Total disk budget for persisted per-job outcome files beside one journal.
+    /// When a newly written file pushes the directory past this cap, the oldest
+    /// jobs' outcome files (lowest job IDs) are removed first.
+    pub const MAX_PERSISTED_OUTCOME_BYTES: u64 = 50 * 1024 * 1024;
+
+    #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+    enum OutcomeResultRecord {
+        Succeeded,
+        Skipped,
+        Failed,
+        Verified,
+        VerifyFailed,
+    }
+
+    impl From<FileOutcomeResult> for OutcomeResultRecord {
+        fn from(value: FileOutcomeResult) -> Self {
+            match value {
+                FileOutcomeResult::Succeeded => Self::Succeeded,
+                FileOutcomeResult::Skipped => Self::Skipped,
+                FileOutcomeResult::Failed => Self::Failed,
+                FileOutcomeResult::Verified => Self::Verified,
+                FileOutcomeResult::VerifyFailed => Self::VerifyFailed,
+            }
+        }
+    }
+
+    impl From<OutcomeResultRecord> for FileOutcomeResult {
+        fn from(value: OutcomeResultRecord) -> Self {
+            match value {
+                OutcomeResultRecord::Succeeded => Self::Succeeded,
+                OutcomeResultRecord::Skipped => Self::Skipped,
+                OutcomeResultRecord::Failed => Self::Failed,
+                OutcomeResultRecord::Verified => Self::Verified,
+                OutcomeResultRecord::VerifyFailed => Self::VerifyFailed,
+            }
+        }
+    }
+
+    #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+    struct OutcomeHeader {
+        version: u16,
+        job: u64,
+        retained_from: u64,
+        total: u64,
+        rows: u64,
+    }
+
+    #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+    struct OutcomeLine {
+        path: String,
+        result: OutcomeResultRecord,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        transferred: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        total: Option<u64>,
+    }
+
+    /// One settled file row handed to [`OutcomeStore::write_job`].
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub(crate) struct PersistedOutcomeRow {
+        pub path: String,
+        pub result: FileOutcomeResult,
+        pub transferred: WorkTotal,
+        pub total: WorkTotal,
+    }
+
+    /// Bounded page read back from a persisted job outcome file.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub(crate) struct PersistedOutcomePage {
+        pub retained_from: u64,
+        pub rows: Vec<FileOutcomeRow>,
+    }
+
+    /// Sibling directory for per-job persisted file outcomes beside `journal_path`.
+    pub(crate) fn dir_for_journal(journal_path: &Path) -> PathBuf {
+        let mut os = OsString::from(journal_path.as_os_str());
+        os.push(".outcomes");
+        PathBuf::from(os)
+    }
+
+    #[derive(Debug, Clone)]
+    pub(crate) struct OutcomeStore {
+        dir: PathBuf,
+        max_bytes: u64,
+    }
+
+    impl OutcomeStore {
+        pub(crate) fn for_journal(journal_path: &Path) -> Self {
+            Self {
+                dir: dir_for_journal(journal_path),
+                max_bytes: MAX_PERSISTED_OUTCOME_BYTES,
+            }
+        }
+
+        #[cfg(test)]
+        fn with_max_bytes(dir: PathBuf, max_bytes: u64) -> Self {
+            Self { dir, max_bytes }
+        }
+
+        fn job_path(&self, job_id: u64) -> PathBuf {
+            self.dir.join(format!("{job_id}.jsonl"))
+        }
+
+        fn temp_path(&self, job_id: u64) -> PathBuf {
+            self.dir.join(format!("{job_id}.jsonl.tmp"))
+        }
+
+        /// Atomically persist one finished job's retained file outcomes and prune
+        /// oldest outcome files if the directory exceeds `max_bytes`.
+        pub(crate) fn write_job(
+            &self,
+            job_id: u64,
+            retained_from: u64,
+            total: u64,
+            rows: &[PersistedOutcomeRow],
+        ) -> std::io::Result<()> {
+            if rows.is_empty() {
+                self.remove_job(job_id);
+                return Ok(());
+            }
+            fs::create_dir_all(&self.dir)?;
+            let temp = self.temp_path(job_id);
+            let target = self.job_path(job_id);
+            let write_result = (|| -> std::io::Result<()> {
+                let file = File::create(&temp)?;
+                let mut writer = BufWriter::new(file);
+                let header = OutcomeHeader {
+                    version: OUTCOME_FILE_VERSION,
+                    job: job_id,
+                    retained_from,
+                    total,
+                    rows: rows.len() as u64,
+                };
+                serde_json::to_writer(&mut writer, &header)
+                    .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
+                writer.write_all(b"\n")?;
+                for row in rows {
+                    let line = OutcomeLine {
+                        path: row.path.clone(),
+                        result: row.result.into(),
+                        transferred: match row.transferred {
+                            WorkTotal::Known(bytes) => Some(bytes),
+                            WorkTotal::Unknown => None,
+                        },
+                        total: match row.total {
+                            WorkTotal::Known(bytes) => Some(bytes),
+                            WorkTotal::Unknown => None,
+                        },
+                    };
+                    serde_json::to_writer(&mut writer, &line)
+                        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
+                    writer.write_all(b"\n")?;
+                }
+                writer.flush()?;
+                drop(writer);
+                fs::rename(&temp, &target)?;
+                Ok(())
+            })();
+            if write_result.is_err() {
+                let _ = fs::remove_file(&temp);
+                return write_result;
+            }
+            self.prune_to_budget(job_id);
+            Ok(())
+        }
+
+        /// Stream only the requested `[start, end)` slice of `job_id`'s persisted
+        /// outcomes. Returns `None` when no valid outcome file matches `job_id`
+        /// and `expected_total`.
+        pub(crate) fn read_window(
+            &self,
+            job_id: u64,
+            expected_total: u64,
+            start: u64,
+            end: u64,
+        ) -> Option<PersistedOutcomePage> {
+            let file = File::open(self.job_path(job_id)).ok()?;
+            let mut reader = BufReader::new(file);
+            let mut line = String::new();
+            if reader.read_line(&mut line).ok()? == 0 {
+                return None;
+            }
+            let header: OutcomeHeader = serde_json::from_str(line.trim_end()).ok()?;
+            if header.version != OUTCOME_FILE_VERSION
+                || header.job != job_id
+                || header.total != expected_total
+            {
+                return None;
+            }
+            let retained_end = header.retained_from.saturating_add(header.rows);
+            let count = end.saturating_sub(start) as usize;
+            let mut rows = Vec::with_capacity(count);
+            let mut file_cursor = 0u64;
+
+            for index in start..end {
+                if index < header.retained_from || index >= retained_end {
+                    rows.push(FileOutcomeRow::Expired);
+                    continue;
+                }
+                let target_line = index - header.retained_from;
+                while file_cursor < target_line {
+                    line.clear();
+                    match reader.read_line(&mut line) {
+                        Ok(0) | Err(_) => {
+                            rows.push(FileOutcomeRow::Expired);
+                            file_cursor = target_line.saturating_add(1);
+                            break;
+                        }
+                        Ok(_) => {
+                            file_cursor = file_cursor.saturating_add(1);
+                        }
+                    }
+                }
+                if file_cursor != target_line {
+                    continue;
+                }
+                line.clear();
+                let row = match reader.read_line(&mut line) {
+                    Ok(n) if n > 0 => {
+                        file_cursor = file_cursor.saturating_add(1);
+                        match serde_json::from_str::<OutcomeLine>(line.trim_end()) {
+                            Ok(parsed) => FileOutcomeRow::Settled {
+                                path: parsed.path,
+                                result: parsed.result.into(),
+                                transferred: parsed
+                                    .transferred
+                                    .map_or(WorkTotal::Unknown, WorkTotal::Known),
+                                total: parsed.total.map_or(WorkTotal::Unknown, WorkTotal::Known),
+                            },
+                            Err(_) => FileOutcomeRow::Expired,
+                        }
+                    }
+                    _ => {
+                        file_cursor = target_line.saturating_add(1);
+                        FileOutcomeRow::Expired
+                    }
+                };
+                rows.push(row);
+            }
+
+            Some(PersistedOutcomePage {
+                retained_from: header.retained_from,
+                rows,
+            })
+        }
+
+        pub(crate) fn remove_job(&self, job_id: u64) {
+            let _ = fs::remove_file(self.job_path(job_id));
+            let _ = fs::remove_file(self.temp_path(job_id));
+        }
+
+        pub(crate) fn remove_jobs(&self, job_ids: &[u64]) {
+            for &job_id in job_ids {
+                self.remove_job(job_id);
+            }
+        }
+
+        /// Delete any outcome file whose job id is not in `kept`, plus any
+        /// unfinished `.tmp` files left by an interrupted write.
+        pub(crate) fn retain_only(&self, kept: &BTreeSet<u64>) {
+            let Ok(entries) = fs::read_dir(&self.dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
+                    continue;
+                };
+                if name.ends_with(".jsonl.tmp") {
+                    let _ = fs::remove_file(&path);
+                    continue;
+                }
+                if let Some(job_id) = parse_job_filename(name) {
+                    if !kept.contains(&job_id) {
+                        let _ = fs::remove_file(&path);
+                    }
+                }
+            }
+        }
+
+        fn prune_to_budget(&self, keep_job: u64) {
+            let Ok(entries) = fs::read_dir(&self.dir) else {
+                return;
+            };
+            let mut files: Vec<(u64, u64, PathBuf)> = Vec::new();
+            let mut total_bytes = 0u64;
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
+                    continue;
+                };
+                let Some(job_id) = parse_job_filename(name) else {
+                    continue;
+                };
+                let len = entry.metadata().map_or(0, |meta| meta.len());
+                total_bytes = total_bytes.saturating_add(len);
+                files.push((job_id, len, path));
+            }
+            if total_bytes <= self.max_bytes {
+                return;
+            }
+            files.sort_by_key(|(job_id, _, _)| *job_id);
+            for (job_id, len, path) in files {
+                if total_bytes <= self.max_bytes {
+                    break;
+                }
+                if job_id == keep_job {
+                    continue;
+                }
+                if fs::remove_file(&path).is_ok() {
+                    total_bytes = total_bytes.saturating_sub(len);
+                }
+            }
+        }
+    }
+
+    fn parse_job_filename(name: &str) -> Option<u64> {
+        name.strip_suffix(".jsonl")?.parse::<u64>().ok()
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn row(index: u64) -> PersistedOutcomeRow {
+            PersistedOutcomeRow {
+                path: format!("/S/vc-test-tmp/file-{index:04}.txt"),
+                result: FileOutcomeResult::Succeeded,
+                transferred: WorkTotal::Unknown,
+                total: WorkTotal::Known(index * 10),
+            }
+        }
+
+        #[test]
+        fn write_and_read_bounded_slices_with_retained_offset() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let store = OutcomeStore::with_max_bytes(dir.path().to_path_buf(), 1024 * 1024);
+            let rows: Vec<PersistedOutcomeRow> = (10..20).map(row).collect();
+            store.write_job(7, 10, 20, &rows).expect("write");
+
+            let page = store.read_window(7, 20, 8, 12).expect("read");
+            assert_eq!(page.retained_from, 10);
+            assert_eq!(page.rows.len(), 4);
+            assert_eq!(page.rows[0], FileOutcomeRow::Expired);
+            assert_eq!(page.rows[1], FileOutcomeRow::Expired);
+            assert_eq!(
+                page.rows[2],
+                FileOutcomeRow::Settled {
+                    path: "/S/vc-test-tmp/file-0010.txt".into(),
+                    result: FileOutcomeResult::Succeeded,
+                    transferred: WorkTotal::Unknown,
+                    total: WorkTotal::Known(100),
+                }
+            );
+            assert_eq!(
+                page.rows[3],
+                FileOutcomeRow::Settled {
+                    path: "/S/vc-test-tmp/file-0011.txt".into(),
+                    result: FileOutcomeResult::Succeeded,
+                    transferred: WorkTotal::Unknown,
+                    total: WorkTotal::Known(110),
+                }
+            );
+
+            let tail = store.read_window(7, 20, 18, 20).expect("tail");
+            assert_eq!(tail.rows.len(), 2);
+            assert!(matches!(
+                &tail.rows[1],
+                FileOutcomeRow::Settled { path, .. } if path.ends_with("file-0019.txt")
+            ));
+        }
+
+        #[test]
+        fn disk_budget_prunes_oldest_jobs_first_and_keeps_newest() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let store = OutcomeStore::with_max_bytes(dir.path().to_path_buf(), 400);
+            let rows: Vec<PersistedOutcomeRow> = (0..5).map(row).collect();
+            store.write_job(1, 0, 5, &rows).expect("write 1");
+            store.write_job(2, 0, 5, &rows).expect("write 2");
+            store.write_job(3, 0, 5, &rows).expect("write 3");
+
+            assert!(store.read_window(1, 5, 0, 5).is_none());
+            assert!(store.read_window(2, 5, 0, 5).is_none());
+            assert!(store.read_window(3, 5, 0, 5).is_some());
+        }
+
+        #[test]
+        fn corrupt_or_mismatched_file_degrades_safely() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let store = OutcomeStore::with_max_bytes(dir.path().to_path_buf(), 1024 * 1024);
+            fs::write(store.job_path(9), "not json\n").expect("corrupt");
+            assert!(store.read_window(9, 1, 0, 1).is_none());
+
+            let rows = vec![row(0)];
+            store.write_job(10, 0, 1, &rows).expect("write 10");
+            assert!(store.read_window(10, 2, 0, 2).is_none());
+        }
+
+        #[test]
+        fn retain_only_removes_orphans_and_temp_files() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let store = OutcomeStore::with_max_bytes(dir.path().to_path_buf(), 1024 * 1024);
+            let rows = vec![row(0)];
+            store.write_job(1, 0, 1, &rows).expect("write 1");
+            store.write_job(2, 0, 1, &rows).expect("write 2");
+            fs::write(store.temp_path(3), "partial").expect("temp");
+
+            store.retain_only(&BTreeSet::from([2]));
+            assert!(store.read_window(1, 1, 0, 1).is_none());
+            assert!(store.read_window(2, 1, 0, 1).is_some());
+            assert!(!store.temp_path(3).exists());
+        }
+    }
+}
 
 mod managed_receipt_proofs {
     use std::collections::{BTreeMap, HashSet};
@@ -482,9 +919,31 @@ use crate::undo::{BackupOwnership, UndoReceipt, UndoUnavailable};
 /// A journal whose version this build does not understand is refused rather
 /// than guessed at: acting on a half-understood record is how a recovery
 /// deletes the wrong file.
-const FORMAT_VERSION: u32 = RETRY_HISTORY_FORMAT_VERSION;
+const FORMAT_VERSION: u32 = OUTCOME_SUMMARY_FORMAT_VERSION;
+/// Format 13: terminal and retired execution summaries (`elapsed_ms` and the
+/// settled file split `files_succeeded`/`files_skipped`/`files_failed`).
+/// Declared lazily at the first record carrying any summary field.
+const OUTCOME_SUMMARY_FORMAT_VERSION: u32 = 13;
 /// Format 12: terminal failed-item details and links to the original job.
 const RETRY_HISTORY_FORMAT_VERSION: u32 = 12;
+
+/// Optional execution summary persisted on terminal and retired records (format 13).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct TerminalSummary {
+    pub elapsed_ms: Option<u64>,
+    pub files_succeeded: Option<u64>,
+    pub files_skipped: Option<u64>,
+    pub files_failed: Option<u64>,
+}
+
+impl TerminalSummary {
+    pub(crate) fn has_any(self) -> bool {
+        self.elapsed_ms.is_some()
+            || self.files_succeeded.is_some()
+            || self.files_skipped.is_some()
+            || self.files_failed.is_some()
+    }
+}
 const FAILED_ITEMS_RECORD_VERSION: u16 = 1;
 pub(crate) const FAILED_ITEMS_RECORDED_MAX: usize = 1_000;
 /// Format 11: transfer options, filter counts, limit changes and verified copies.
@@ -863,6 +1322,15 @@ enum Record {
         /// Absent in legacy journals, which honestly recover `finish_time: None`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         finished_at_unix_secs: Option<u64>,
+        /// Frozen execution duration in milliseconds (format 13).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        elapsed_ms: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        files_succeeded: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        files_skipped: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        files_failed: Option<u64>,
     },
     /// A finished job reduced by compaction to what History shows: no plan,
     /// no checkpoints. The request keeps only the first path of each list;
@@ -877,21 +1345,29 @@ enum Record {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         retry_of: Option<JobId>,
         state: JobState,
-        totals: RetiredTotals,
+        totals: Box<RetiredTotals>,
         items_done: u64,
         bytes_done: u64,
         failures: u64,
         skipped: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        transfer_options: Option<TransferOptions>,
+        transfer_options: Option<Box<TransferOptions>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         filter_counts: Option<FilterCounts>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        transfer_history: Option<TransferHistory>,
+        transfer_history: Option<Box<TransferHistory>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         finished_at_unix_secs: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         acknowledged_issue_version: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        elapsed_ms: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        files_succeeded: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        files_skipped: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        files_failed: Option<u64>,
     },
     /// Durable record that the user reviewed `job`'s terminal issues up to
     /// `version` (format 10). Survives restarts so acknowledged failures do
@@ -1046,6 +1522,26 @@ impl Record {
     /// Native path overlays in any payload additionally require format 6.
     fn compacted_format(&self) -> u32 {
         match self {
+            Self::Terminal {
+                elapsed_ms,
+                files_succeeded,
+                files_skipped,
+                files_failed,
+                ..
+            }
+            | Self::Retired {
+                elapsed_ms,
+                files_succeeded,
+                files_skipped,
+                files_failed,
+                ..
+            } if elapsed_ms.is_some()
+                || files_succeeded.is_some()
+                || files_skipped.is_some()
+                || files_failed.is_some() =>
+            {
+                OUTCOME_SUMMARY_FORMAT_VERSION
+            }
             Self::FailedItems { .. }
             | Self::Submitted {
                 retry_of: Some(_), ..
@@ -2224,15 +2720,16 @@ impl Journal {
                 &acknowledged,
                 CompactionReason::Open(read.valid_bytes),
             )
-            .and_then(|plan| plan.records)
+            .and_then(|plan| plan.records.map(|records| (records, plan.removed)))
         };
-        if let Some(records) = open_compaction {
+        if let Some((records, removed)) = open_compaction {
             // Best effort: a journal that cannot be rewritten (a full disk is
             // the likely reason) still opens exactly as it was.
             let written = write_compact_copy(&path, &records, false)
                 .and_then(|(file, len)| publish_compact_copy(&path).map(|()| (file, len)));
             if let Ok((file, len)) = written {
                 drop(file);
+                OutcomeStore::for_journal(&path).remove_jobs(&removed);
                 read = ReadRecords {
                     format_version: records_format(&records),
                     records,
@@ -2325,14 +2822,14 @@ impl Journal {
         self.sync()?;
         let read = read_records(&self.path, None)?;
         let (proofs, mut acknowledged) = self.acknowledged_receipts(&read.records)?;
-        let Some(records) = compacted(
+        let Some((records, removed)) = compacted(
             &read.records,
             self.retention,
             now_unix_secs,
             &acknowledged,
             CompactionReason::Explicit,
         )
-        .and_then(|plan| plan.records) else {
+        .and_then(|plan| plan.records.map(|records| (records, plan.removed))) else {
             if let Some(proofs) = &proofs {
                 preserve_replayed_acknowledgements(&read.records, &mut acknowledged);
                 proofs.prune(acknowledged);
@@ -2341,6 +2838,7 @@ impl Journal {
             return Ok(false);
         };
         self.replace_with_compacted(&records)?;
+        OutcomeStore::for_journal(&self.path).remove_jobs(&removed);
         if let Some(proofs) = &proofs {
             preserve_replayed_acknowledgements(&records, &mut acknowledged);
             proofs.prune(acknowledged);
@@ -2443,6 +2941,7 @@ impl Journal {
             snapshot_len,
             format,
             mut acknowledged,
+            removed,
         } = prepared;
         let tail = read_tail(&self.path, snapshot_len)?;
         preserve_replayed_acknowledgements(&tail, &mut acknowledged);
@@ -2482,6 +2981,7 @@ impl Journal {
         copy.sync_all()
             .map_err(|err| Self::io(&self.path, "compact", &err))?;
         publish_compact_copy(&self.path)?;
+        OutcomeStore::for_journal(&self.path).remove_jobs(&removed);
         self.file = copy;
         self.format = final_format;
         self.compacted_len = len;
@@ -3145,16 +3645,43 @@ impl Journal {
         })
     }
 
+    pub(crate) fn outcome_store(&self) -> OutcomeStore {
+        OutcomeStore::for_journal(&self.path)
+    }
+
+    #[cfg(test)]
     pub(crate) fn terminal(
         &mut self,
         job: JobId,
         state: JobState,
         finished_at_unix_secs: Option<u64>,
     ) -> Result<()> {
+        self.terminal_with_summary(
+            job,
+            state,
+            finished_at_unix_secs,
+            TerminalSummary::default(),
+        )
+    }
+
+    pub(crate) fn terminal_with_summary(
+        &mut self,
+        job: JobId,
+        state: JobState,
+        finished_at_unix_secs: Option<u64>,
+        summary: TerminalSummary,
+    ) -> Result<()> {
+        if summary.has_any() {
+            self.declare_format(OUTCOME_SUMMARY_FORMAT_VERSION)?;
+        }
         self.append(&Record::Terminal {
             job: job.get(),
             state,
             finished_at_unix_secs,
+            elapsed_ms: summary.elapsed_ms,
+            files_succeeded: summary.files_succeeded,
+            files_skipped: summary.files_skipped,
+            files_failed: summary.files_failed,
         })
     }
 
@@ -3181,7 +3708,9 @@ impl Journal {
         self.history_lifecycle_record(&Record::HistoryDismissed {
             jobs: jobs.to_vec(),
             queue_incarnation: None,
-        })
+        })?;
+        OutcomeStore::for_journal(&self.path).remove_jobs(jobs);
+        Ok(())
     }
 
     fn decision_record(&mut self, record: &Record) -> Result<()> {
@@ -3472,6 +4001,12 @@ pub struct RecoveredJob {
     /// Durable terminal issue acknowledgement version, if the user reviewed
     /// this job's issues.
     pub acknowledged_issue_version: Option<u64>,
+    /// Frozen execution duration in milliseconds (format 13), if recorded.
+    pub elapsed_ms: Option<u64>,
+    /// Persisted settled file counts (format 13), if recorded.
+    pub files_succeeded: Option<u64>,
+    pub files_skipped: Option<u64>,
+    pub files_failed: Option<u64>,
 }
 
 /// What a retired job's plan counted, kept so History still reads true.
@@ -3776,6 +4311,43 @@ fn read_records_through(path: &Path, limit: Option<u64>, max_format: u32) -> Res
                 ),
             });
         }
+        if format_version < OUTCOME_SUMMARY_FORMAT_VERSION
+            && matches!(
+                record,
+                Record::Terminal {
+                    elapsed_ms: Some(_),
+                    ..
+                } | Record::Terminal {
+                    files_succeeded: Some(_),
+                    ..
+                } | Record::Terminal {
+                    files_skipped: Some(_),
+                    ..
+                } | Record::Terminal {
+                    files_failed: Some(_),
+                    ..
+                } | Record::Retired {
+                    elapsed_ms: Some(_),
+                    ..
+                } | Record::Retired {
+                    files_succeeded: Some(_),
+                    ..
+                } | Record::Retired {
+                    files_skipped: Some(_),
+                    ..
+                } | Record::Retired {
+                    files_failed: Some(_),
+                    ..
+                }
+            )
+        {
+            return Err(OpsError::Journal {
+                message: format!(
+                    "queue journal at {} contains an outcome summary before format 13 transition",
+                    path.display(),
+                ),
+            });
+        }
         if format_version < RETRY_HISTORY_FORMAT_VERSION
             && matches!(
                 record,
@@ -4042,6 +4614,10 @@ fn fold(records: Vec<Record>) -> Recovered {
                         retired: None,
                         finish_time: None,
                         acknowledged_issue_version: None,
+                        elapsed_ms: None,
+                        files_succeeded: None,
+                        files_skipped: None,
+                        files_failed: None,
                     },
                 );
             }
@@ -4074,6 +4650,10 @@ fn fold(records: Vec<Record>) -> Recovered {
                 transfer_history,
                 finished_at_unix_secs,
                 acknowledged_issue_version,
+                elapsed_ms,
+                files_succeeded,
+                files_skipped,
+                files_failed,
                 ..
             } => {
                 last_id = last_id.max(job);
@@ -4087,11 +4667,11 @@ fn fold(records: Vec<Record>) -> Recovered {
                         pending_failures: BTreeMap::new(),
                         pending_scan_paths: Vec::new(),
                         deferred_scan: false,
-                        transfer_options: transfer_options.unwrap_or_default(),
+                        transfer_options: transfer_options.map(|boxed| *boxed).unwrap_or_default(),
                         filter_counts,
                         verified_copies: BTreeMap::new(),
                         verified_move_sources: HashMap::new(),
-                        transfer_history: transfer_history.unwrap_or_default(),
+                        transfer_history: transfer_history.map(|boxed| *boxed).unwrap_or_default(),
                         id: JobId::new(job),
                         exact: request.is_exact(),
                         request: request.to_request(),
@@ -4117,9 +4697,13 @@ fn fold(records: Vec<Record>) -> Recovered {
                         undo_effect_items: Vec::new(),
                         undo_unavailable_reasons: Vec::new(),
                         reverse_items: Vec::new(),
-                        retired: Some(totals),
+                        retired: Some(*totals),
                         finish_time: finished_at_unix_secs.and_then(unix_secs_to_system_time),
                         acknowledged_issue_version,
+                        elapsed_ms,
+                        files_succeeded,
+                        files_skipped,
+                        files_failed,
                     },
                 );
             }
@@ -4570,6 +5154,10 @@ fn fold(records: Vec<Record>) -> Recovered {
                 job,
                 state,
                 finished_at_unix_secs,
+                elapsed_ms,
+                files_succeeded,
+                files_skipped,
+                files_failed,
             } => {
                 if let Some(entry) = jobs.get_mut(&job) {
                     entry.state = state;
@@ -4578,6 +5166,18 @@ fn fold(records: Vec<Record>) -> Recovered {
                         finished_at_unix_secs.and_then(unix_secs_to_system_time)
                     {
                         entry.finish_time = Some(finish_time);
+                    }
+                    if elapsed_ms.is_some() {
+                        entry.elapsed_ms = elapsed_ms;
+                    }
+                    if files_succeeded.is_some() {
+                        entry.files_succeeded = files_succeeded;
+                    }
+                    if files_skipped.is_some() {
+                        entry.files_skipped = files_skipped;
+                    }
+                    if files_failed.is_some() {
+                        entry.files_failed = files_failed;
                     }
                 }
                 if let Some(items) = progress.get_mut(&job) {
@@ -4897,6 +5497,7 @@ pub(crate) fn apply_history_retention(
                 proofs.prune(acknowledged);
             }
         }
+        OutcomeStore::for_journal(&journal.path).remove_jobs(&plan.removed);
         journal.retention = policy;
     }
     Ok(plan.removed)
@@ -5438,7 +6039,7 @@ fn retire(records: Vec<Record>) -> Option<Record> {
         error: job.error,
         retry_of: job.retry_of,
         state: job.state,
-        totals: RetiredTotals {
+        totals: Box::new(RetiredTotals {
             source_count,
             items_total: if job.reverse_items.is_empty() {
                 items.len() as u64
@@ -5451,17 +6052,21 @@ fn retire(records: Vec<Record>) -> Option<Record> {
             files_total: crate::engine::count_file_items(items),
             files_settled,
             bytes_skipped: job.bytes_skipped,
-        },
+        }),
         items_done: job.items_done,
         bytes_done: job.bytes_done,
         failures: job.failures,
         skipped: job.skipped,
-        transfer_options: stored_options(&job.transfer_options).cloned(),
+        transfer_options: stored_options(&job.transfer_options).cloned().map(Box::new),
         filter_counts: job.filter_counts,
         transfer_history: (job.transfer_history != TransferHistory::default())
-            .then_some(job.transfer_history),
+            .then(|| Box::new(job.transfer_history)),
         finished_at_unix_secs: job.finish_time.and_then(system_time_to_unix_secs),
         acknowledged_issue_version: job.acknowledged_issue_version,
+        elapsed_ms: job.elapsed_ms,
+        files_succeeded: job.files_succeeded,
+        files_skipped: job.files_skipped,
+        files_failed: job.files_failed,
     })
 }
 
@@ -5487,6 +6092,7 @@ pub(crate) struct PreparedCompaction {
     snapshot_len: u64,
     format: u32,
     acknowledged: HashSet<ManagedReceiptCheckpoint>,
+    removed: Vec<u64>,
 }
 
 impl CompactionSnapshot {
@@ -5499,14 +6105,14 @@ impl CompactionSnapshot {
             _ => None,
         };
         let mut acknowledged = read_acknowledged(proofs.as_ref());
-        let Some(records) = compacted(
+        let Some((records, removed)) = compacted(
             &read.records,
             self.retention,
             current_unix_secs(),
             &acknowledged,
             CompactionReason::Explicit,
         )
-        .and_then(|plan| plan.records) else {
+        .and_then(|plan| plan.records.map(|records| (records, plan.removed))) else {
             return Ok(None);
         };
         preserve_replayed_acknowledgements(&records, &mut acknowledged);
@@ -5517,6 +6123,7 @@ impl CompactionSnapshot {
             snapshot_len: self.len,
             format: records_format(&records),
             acknowledged,
+            removed,
         }))
     }
 }

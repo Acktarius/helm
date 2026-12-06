@@ -268,3 +268,14 @@ When a job reaches a terminal state with one or more failed items, the journal S
 #### Scenario: Older builds refuse the new format
 - **WHEN** a Helm build that predates this change opens a journal containing failed-item records
 - **THEN** it refuses the unsupported version
+
+### Requirement: Finished jobs persist execution summaries and per-job file outcomes
+When a job reaches a terminal state, the journal SHALL record its frozen elapsed duration and, when known, its settled file split (`files_succeeded`, `files_skipped`, `files_failed`) on `Terminal` and `Retired` records under journal format 13 (declared lazily; older builds refuse it, and older journals without these fields recover `Unavailable` / `split_known = false`). Retained settled per-file outcome rows (up to 1,024 per job) SHALL be written atomically to a per-job sidecar file beside the journal (`<journal_path>.outcomes/<job_id>.jsonl`), capped at 50 MiB total across the directory (oldest jobs pruned first), streamed on demand when queried, and deleted when the job is dismissed, cleared, or dropped by history retention or compaction.
+
+#### Scenario: Finished delete keeps elapsed time, split, and file list across restarts and compaction
+- **WHEN** a delete of 5 files completes, the queue is reopened, and then compacted and reopened again
+- **THEN** `TransferDetail` reports the frozen elapsed duration and `files_succeeded = 5` with `split_known = true`, and `FileOutcomeWindow` returns all 5 settled rows on demand
+
+#### Scenario: History cleanup deletes outcome sidecar files
+- **WHEN** a finished job is dismissed, cleared, or pruned by retention
+- **THEN** its `<job_id>.jsonl` sidecar file is removed from disk

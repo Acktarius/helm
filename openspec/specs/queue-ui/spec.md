@@ -222,6 +222,10 @@ Activating the operation title/current-file summary or Details SHALL open a job-
 - **WHEN** a requested outcome lies outside retained observation history
 - **THEN** the dialog reports expired detail, retains authoritative total counts and does not label the missing row Waiting or Copied
 
+#### Scenario: Finished jobs hide live-only controls and explain unretained file lists
+- **WHEN** the user opens Details for a completed, cancelled, or failed job
+- **THEN** live-only fields (Transfer speed, Remaining, empty Current file bar, and the running-operation footer note) are omitted, persisted file rows are shown with verb-matched labels (such as Deleted or Moved to Trash), and when no file rows were saved (e.g., an older pre-format-13 job) the Files tab shows a plain explanation rather than a blank table
+
 ### Requirement: Operation surfaces remain accessible in the supported workspace
 Queue SHALL expose expanded state and keyboard access without stealing focus on ordinary progress. Details SHALL use the existing modal/focus-return pattern and coordinate with the existing conflict card. Drawer resizing SHALL support pointer and keyboard input. At 1280×800 and 1024×768, enlarged text and long paths SHALL not overlap actions or cause document-level horizontal scrolling. State SHALL use text/icons as well as color; progress SHALL have accessible labels/values, announcements SHALL be limited to meaningful state changes, and reduced motion SHALL be respected across all supported themes.
 

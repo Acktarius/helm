@@ -378,8 +378,13 @@ export function createQueueStore(deps: {
       : (fileOutcomeBaseById()[id] ?? 0);
     let page = await queryFileOutcomes(id, base + offset, len);
     if (offset === 0 && page.rows[0] === "Expired") {
-      base = outcomeBase(page, transferDetailById()[id], len);
-      page = await queryFileOutcomes(id, base, len);
+      if (page.retained_from < page.total) {
+        base = outcomeBase(page, transferDetailById()[id], len);
+        page = await queryFileOutcomes(id, base, len);
+      } else {
+        base = page.retained_from;
+        page = { ...page, rows: [] };
+      }
     }
     if (detailsEpoch !== epoch) {
       return page;

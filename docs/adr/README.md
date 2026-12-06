@@ -181,3 +181,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | [0175](0175-file-colours-semantic-slots-and-core-window-decoration.md) | File colours: semantic slots, evaluated by core at window decoration | Accepted | 2026-12-06 |
 | [0176](0176-verify-transfers-before-publishing.md) | Verify transfers before publishing the destination | Accepted | 2026-12-05 |
 | [0177](0177-history-keeps-failed-items-and-retries-them-as-linked-jobs.md) | History keeps failed items and retries them as linked jobs, filtered in core | Accepted | 2026-12-06 |
+| [0178](0178-persist-terminal-outcomes-in-per-job-sidecars.md) | Persist terminal execution summaries in format 13 and per-file outcomes in per-job sidecars | Accepted | 2026-12-06 |

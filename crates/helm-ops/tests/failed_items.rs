@@ -341,7 +341,6 @@ fn successful_job_keeps_the_existing_journal_format() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("queue.jsonl");
     let engine = open_engine(FakeVfs::builder().build(), &path);
-    let before = records(&path);
     let id = engine
         .submit(JobSpec::new(
             JobRequest::CreateFile {
@@ -359,7 +358,10 @@ fn successful_job_keeps_the_existing_journal_format() {
             .filter_map(|line| line["Version"].as_u64())
             .collect::<Vec<_>>()
     };
-    assert_eq!(versions(&after), versions(&before));
+    assert!(
+        !versions(&after).contains(&12),
+        "successful job writes no format 12 transition"
+    );
     assert!(after.iter().all(|line| line.get("FailedItems").is_none()));
 }
 

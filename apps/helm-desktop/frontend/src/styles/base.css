@@ -11537,6 +11537,10 @@ img.row__icon {
   margin: var(--space-2) 0 0;
 }
 
+.transfer-details__stats--terminal {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
 .transfer-details__stats > div {
   display: flex;
   flex-direction: column-reverse;
@@ -11752,6 +11756,13 @@ img.row__icon {
   margin-top: var(--space-2);
   color: var(--text-secondary);
   font-size: var(--text-xs);
+}
+
+.transfer-details__files-empty {
+  margin: var(--space-4) 0;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  text-align: center;
 }
 
 .transfer-details__issue-list {

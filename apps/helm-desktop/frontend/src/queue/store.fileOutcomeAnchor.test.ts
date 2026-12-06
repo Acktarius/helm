@@ -41,4 +41,28 @@ describe("file outcome window anchoring", () => {
     expect(outcomeBase(page, undefined, 50)).toBe(37_780);
     expect(outcomeBase({ retained_from: 0, total: 3 }, undefined, 50)).toBe(0);
   });
+
+  it("clears expired rows without a second doomed request when nothing is retained", async () => {
+    const asked: number[] = [];
+    const store = createQueueStore({
+      query: async (q: Query): Promise<QueryResult> => {
+        if (typeof q === "object" && q !== null && "FileOutcomeWindow" in q) {
+          asked.push(q.FileOutcomeWindow.offset);
+          const page: FileOutcomeWindow = {
+            rows: ["Expired", "Expired"],
+            total: 537,
+            retained_from: 537,
+            generation: 1,
+          };
+          return { FileOutcomeWindow: page };
+        }
+        throw new Error(`unexpected query ${JSON.stringify(q)}`);
+      },
+    });
+    await store.refreshFileOutcomeWindow(9, 0, 50);
+    expect(asked).toEqual([0]);
+    expect(store.fileOutcomeWindow(9)()?.rows).toEqual([]);
+    expect(store.fileOutcomeWindow(9)()?.total).toBe(537);
+    expect(store.fileOutcomeOffset(9)()).toBe(537);
+  });
 });

@@ -48,8 +48,8 @@ use helm_api::{
 use crate::job::{op_kind, JobRequest, JobSpec, PlanItem};
 use crate::journal::{
     apply_history_retention, system_time_to_unix_secs, BackupState, FailedItemRecord, ItemOutcome,
-    Journal, LiveHistoryJob, RecoveredBackup, RecoveredUndo, RetentionPolicy, ReviewedSubmission,
-    FAILED_ITEMS_RECORDED_MAX,
+    Journal, LiveHistoryJob, OutcomeStore, PersistedOutcomeRow, RecoveredBackup, RecoveredUndo,
+    RetentionPolicy, ReviewedSubmission, TerminalSummary, FAILED_ITEMS_RECORDED_MAX,
 };
 use crate::rate_limiter::{GlobalRate, RateLimiter};
 use crate::runner::{
@@ -1412,6 +1412,10 @@ struct JobRecord {
     /// from the journal that has not yet resumed running here: pre-recovery
     /// elapsed time is explicitly unavailable, never a fabricated zero.
     execution_started_at: Option<Instant>,
+    /// Frozen elapsed duration captured once when this job reached a terminal
+    /// state (or recovered from a format-13 journal), so elapsed time stops
+    /// ticking once a job finishes and survives restarts.
+    elapsed_at_terminal: Option<Duration>,
     /// Time-spaced job measurements, bounded by count and age.
     samples: VecDeque<TimingSample>,
     measured_bytes: u64,
@@ -1877,9 +1881,19 @@ fn rate_and_eta(
 /// clock, but must not emit an event").
 fn timing_snapshot(shared: &Shared, record: &JobRecord, phase: Phase, total: WorkTotal) -> Timing {
     let now = shared.clock.now();
-    let elapsed = match record.execution_started_at {
-        Some(started) => ElapsedTime::Known(now.saturating_duration_since(started)),
-        None => ElapsedTime::Unavailable,
+    let elapsed = if record.state.is_terminal() {
+        match record.elapsed_at_terminal {
+            Some(frozen) => ElapsedTime::Known(frozen),
+            None => match record.execution_started_at {
+                Some(started) => ElapsedTime::Known(now.saturating_duration_since(started)),
+                None => ElapsedTime::Unavailable,
+            },
+        }
+    } else {
+        match record.execution_started_at {
+            Some(started) => ElapsedTime::Known(now.saturating_duration_since(started)),
+            None => ElapsedTime::Unavailable,
+        }
     };
     let eta_total = if record.skipped > 0 && record.progress.bytes_skipped.is_none() {
         WorkTotal::Unknown
@@ -2596,6 +2610,25 @@ impl JobRecord {
         } else {
             JobState::Failed
         };
+        let (files_succeeded, files_skipped, files_failed) = match (
+            job.state.is_terminal(),
+            job.files_succeeded,
+            job.files_skipped,
+            job.files_failed,
+        ) {
+            (true, Some(succeeded), Some(skipped), Some(failed))
+                if succeeded.saturating_add(skipped).saturating_add(failed)
+                    == files_settled_total =>
+            {
+                (succeeded, skipped, failed)
+            }
+            _ => (0, 0, 0),
+        };
+        let elapsed_at_terminal = if job.state.is_terminal() {
+            job.elapsed_ms.map(Duration::from_millis)
+        } else {
+            None
+        };
         Self {
             reviewed: None,
             pending_failures: job.pending_failures.clone(),
@@ -2702,18 +2735,17 @@ impl JobRecord {
             // which the capability spec forbids outright.
             files_total,
             source_count: job.retired.map(|totals| totals.source_count),
-            files_succeeded: 0,
-            files_skipped: 0,
-            files_failed: 0,
+            files_succeeded,
+            files_skipped,
+            files_failed,
             files_settled_total,
-            // Per-file detail was never journaled (see the comment above), so
-            // there is nothing honest to seed the ring with — an evicted-look
-            // is exactly what a query below `files_settled_total` reports,
-            // never a fabricated success.
+            // Per-file rows are loaded on demand from the journal's outcome
+            // sidecar when queried, keeping startup memory flat.
             file_outcome_rows: VecDeque::new(),
             // No worker has claimed this job in this process yet — see this
             // field's own docs on `JobRecord`.
             execution_started_at: None,
+            elapsed_at_terminal,
             samples: VecDeque::with_capacity(MAX_TIMING_SAMPLES),
             measured_bytes: 0,
             measured_files: 0,
@@ -3094,6 +3126,7 @@ struct Shared {
     /// milliseconds, and holding the queue lock across one would make every
     /// query wait on a disk.
     journal: Mutex<Option<Journal>>,
+    outcome_store: Option<OutcomeStore>,
     compaction_finished: Condvar,
     /// Exact obsolete backups still awaiting a durable cleanup completion.
     pending_backup_cleanups: Mutex<Vec<BackupOwnership>>,
@@ -3198,6 +3231,59 @@ fn journal_terminal_after_failures(
     abort: Option<&[FailureIdentity]>,
 ) -> Result<()> {
     let finished_at = crate::journal::system_time_to_unix_secs(shared.clock.wall_now());
+    let (summary, persisted_outcomes) = {
+        let mut jobs = lock(&shared.jobs);
+        if let Some(record) = jobs.get_mut(&id) {
+            let elapsed = record.elapsed_at_terminal.or_else(|| {
+                record
+                    .execution_started_at
+                    .map(|started| shared.clock.now().saturating_duration_since(started))
+            });
+            record.elapsed_at_terminal = elapsed;
+            let split_known = record
+                .files_succeeded
+                .saturating_add(record.files_skipped)
+                .saturating_add(record.files_failed)
+                == record.files_settled_total;
+            let summary = TerminalSummary {
+                elapsed_ms: elapsed
+                    .map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)),
+                files_succeeded: split_known.then_some(record.files_succeeded),
+                files_skipped: split_known.then_some(record.files_skipped),
+                files_failed: split_known.then_some(record.files_failed),
+            };
+            let persisted =
+                if shared.outcome_store.is_some() && !record.file_outcome_rows.is_empty() {
+                    let retained_from = record
+                        .file_outcome_rows
+                        .front()
+                        .map_or(record.files_settled_total, |row| row.file_index);
+                    let rows: Vec<PersistedOutcomeRow> = record
+                        .file_outcome_rows
+                        .iter()
+                        .map(|entry| PersistedOutcomeRow {
+                            path: entry.path.clone(),
+                            result: entry.result,
+                            transferred: entry.transferred,
+                            total: entry.total,
+                        })
+                        .collect();
+                    Some((retained_from, record.files_total, rows))
+                } else {
+                    None
+                };
+            (summary, persisted)
+        } else {
+            (TerminalSummary::default(), None)
+        }
+    };
+    if let (Some(store), Some((retained_from, total, rows))) =
+        (&shared.outcome_store, persisted_outcomes)
+    {
+        // Best effort: an auxiliary history file write failure never turns a
+        // completed file operation into a failed job.
+        let _ = store.write_job(id, retained_from, total, &rows);
+    }
     journal_write(shared, |journal| {
         let failed_items = lock(&shared.jobs).get(&id).map(|record| {
             let items = record
@@ -3226,7 +3312,7 @@ fn journal_terminal_after_failures(
                 identities,
             )?;
         }
-        journal.terminal(JobId::new(id), state, finished_at)
+        journal.terminal_with_summary(JobId::new(id), state, finished_at, summary)
     })?;
     if let Some(record) = lock(&shared.jobs).get_mut(&id) {
         let total = record.failure_count();
@@ -3683,6 +3769,7 @@ fn reverse_job_record(
         files_settled_total: 0,
         file_outcome_rows: VecDeque::new(),
         execution_started_at: None,
+        elapsed_at_terminal: None,
         samples: VecDeque::with_capacity(MAX_TIMING_SAMPLES),
         measured_bytes: 0,
         measured_files: 0,
@@ -3881,6 +3968,11 @@ impl Shared {
         if group == ActiveGroup::Terminal && record.terminal_sequence.is_none() {
             record.terminal_sequence = Some(self.next_terminal_seq.fetch_add(1, Ordering::Release));
             record.finish_time = Some(self.clock.wall_now());
+            record.elapsed_at_terminal = record.elapsed_at_terminal.or_else(|| {
+                record
+                    .execution_started_at
+                    .map(|started| self.clock.now().saturating_duration_since(started))
+            });
         }
         refresh_history_search(record);
     }
@@ -4158,6 +4250,7 @@ impl Engine {
                 sink: Box::new(sink),
                 max_concurrent: 1,
                 journal: Mutex::new(None),
+                outcome_store: None,
                 compaction_finished: Condvar::new(),
                 pending_backup_cleanups: Mutex::new(Vec::new()),
                 backup_cleanup_failures: Mutex::new(Vec::new()),
@@ -4285,6 +4378,9 @@ impl Engine {
             }
         }
 
+        let outcome_store = journal.outcome_store();
+        outcome_store.retain_only(&jobs.keys().copied().collect());
+
         let engine = Self {
             shared: Arc::new(Shared {
                 provider,
@@ -4297,6 +4393,7 @@ impl Engine {
                 sink: Box::new(sink),
                 max_concurrent: 1,
                 journal: Mutex::new(Some(journal)),
+                outcome_store: Some(outcome_store),
                 compaction_finished: Condvar::new(),
                 pending_backup_cleanups: Mutex::new(recovered.pending_backup_cleanups),
                 backup_cleanup_failures: Mutex::new(Vec::new()),
@@ -5131,6 +5228,7 @@ impl Engine {
             files_settled_total: 0,
             file_outcome_rows: VecDeque::new(),
             execution_started_at: None,
+            elapsed_at_terminal: None,
             samples: VecDeque::with_capacity(MAX_TIMING_SAMPLES),
             measured_bytes: 0,
             measured_files: 0,
@@ -6391,6 +6489,38 @@ impl Engine {
     /// `None` for an unknown job, like [`Self::observation`].
     pub fn file_outcomes(&self, id: JobId, offset: u64, len: u32) -> Option<FileOutcomeWindow> {
         let len = len.min(MAX_FILE_OUTCOME_WINDOW);
+        let persisted_lookup = {
+            let jobs = lock(&self.shared.jobs);
+            let record = jobs.get(&id.get())?;
+            let total = record.files_total;
+            let settled = record.files_settled_total;
+            let retained_from = record
+                .file_outcome_rows
+                .front()
+                .map_or(settled, |row| row.file_index);
+            let start = offset.min(total);
+            let end = start.saturating_add(u64::from(len)).min(total);
+            if record.state.is_terminal()
+                && self.shared.outcome_store.is_some()
+                && (record.file_outcome_rows.is_empty() || start < retained_from)
+            {
+                Some((total, start, end, record.generation))
+            } else {
+                None
+            }
+        };
+        if let (Some(store), Some((total, start, end, generation))) =
+            (&self.shared.outcome_store, persisted_lookup)
+        {
+            if let Some(page) = store.read_window(id.get(), total, start, end) {
+                return Some(FileOutcomeWindow {
+                    rows: page.rows,
+                    total,
+                    retained_from: page.retained_from,
+                    generation,
+                });
+            }
+        }
         let jobs = lock(&self.shared.jobs);
         let record = jobs.get(&id.get())?;
         let total = record.files_total;
@@ -9929,6 +10059,10 @@ mod samples_capacity_tests {
             retired: None,
             acknowledged_issue_version: None,
             finish_time: None,
+            elapsed_ms: None,
+            files_succeeded: None,
+            files_skipped: None,
+            files_failed: None,
         });
         assert_eq!(
             record.samples.capacity(),
