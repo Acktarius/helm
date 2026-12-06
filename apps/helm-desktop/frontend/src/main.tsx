@@ -93,7 +93,7 @@ import {
 import { ConfirmDeletePrompt } from "./keys/ConfirmDeletePrompt";
 import { ConfirmDeleteGate, type ConfirmDeleteRequest } from "./keys/confirmDelete";
 import { claimsBrowserAccelerator, CommandKeyHold, routeKeyDown } from "./keys/keyboardRoute";
-import { applyFilenameSearchMode, filenameSearchInput, filenameSearchMode } from "./keys/quickSearchInput";
+import { applyFilenameSearchMode, filenameSearchInput, filenameSearchMode, quickFilterSeedInput } from "./keys/quickSearchInput";
 import { routeFilenameSearch } from "./keys/filenameSearchRoute";
 import { previewSelectionCommand } from "./panel/selectionPreview";
 import { NamePrompt } from "./keys/NamePromptDialog";
@@ -5610,15 +5610,18 @@ function App(props: AppProps) {
       return;
     }
     const list = event.target instanceof HTMLElement && event.target.matches(".panel__scroller[data-source-id]") ? event.target : null;
+    if (event.code === "AltRight") rightAltDown = true;
     const activation = pointerPaneAction;
     const clickRevision = pointerRevision;
     const clickedPane = activation && list?.dataset.pane === activation.scope.pane &&
       list.dataset.tab === String(activation.scope.tab) ? activation : undefined;
     const dockEntryAllowed = () => clickRevision === pointerRevision &&
       dockEntryCurrent(clickedPane?.scope) && !shouldSuppressChords(overlayChordState());
-    const candidate = list ? filenameSearchInput(event, filenameSearchMode(), list.dataset.searchActive === "true") : null;
-    const searchTarget = list && candidate ? { pane: list.dataset.pane as PaneSide, tab: Number(list.dataset.tab), source_id: Number(list.dataset.sourceId) } : null;
-    if (candidate) event.preventDefault();
+    const filterSeed = list ? quickFilterSeedInput(event, rightAltDown) : null;
+    const candidate = filterSeed || !list ? null : filenameSearchInput(event, filenameSearchMode(), list.dataset.searchActive === "true");
+    const listTarget = list ? { pane: list.dataset.pane as PaneSide, tab: Number(list.dataset.tab), source_id: Number(list.dataset.sourceId) } : null;
+    const searchTarget = candidate ? listTarget : null;
+    if (candidate || filterSeed) event.preventDefault();
     await routeKeyDown(event, {
       hold: commandKeyHold,
       // A key typed before the copy/move dialog appeared belongs to it:
@@ -5642,8 +5645,17 @@ function App(props: AppProps) {
             ? async () => await clickedPane.ready && dockEntryAllowed()
             : dockEntryAllowed, isCommandDockChord(keyEvent, dockBindings())),
           executed: pane => ({ kind: "executed", id: "cursor.quick_search", pane }),
-          current: () => list === document.activeElement && list?.dataset.sourceId === String(searchTarget?.source_id) && list?.dataset.tab === String(searchTarget?.tab) && !shouldSuppressChords(overlayChordState()),
+          current: () => list === document.activeElement && list?.dataset.sourceId === String(listTarget?.source_id) && list?.dataset.tab === String(listTarget?.tab) && !shouldSuppressChords(overlayChordState()),
           execute: args => execute("cursor.quick_search", args),
+          quickFilterSeed: filterSeed && listTarget ? {
+            seed: filterSeed,
+            open: () => {
+              if (list?.dataset.searchActive === "true") {
+                void execute("cursor.quick_search", { action: "clear", ...listTarget }).catch(() => undefined);
+              }
+              return focusQuickFilter(listTarget.pane, filterSeed);
+            },
+          } : null,
         });
       },
       confirmationReason: () => resolver.lastConfirmationReason,
@@ -5693,7 +5705,10 @@ function App(props: AppProps) {
     });
   }
 
+  let rightAltDown = false;
+
   function onKeyUp(event: KeyboardEvent) {
+    if (event.code === "AltRight") rightAltDown = false;
     resolver.release(event);
   }
 
@@ -5762,6 +5777,7 @@ function App(props: AppProps) {
     // A partial chord should not survive the window losing focus: the user
     // has gone elsewhere and the next key belongs to whatever they do next.
     window.addEventListener("blur", () => {
+      rightAltDown = false;
       resolver.reset();
       setPending([]);
     });

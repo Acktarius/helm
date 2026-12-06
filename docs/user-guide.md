@@ -44,9 +44,12 @@ the pane root.
 With a file list focused, type the start of a filename to jump to it. This
 moves the cursor and keeps your marks and filter. After a one-second pause,
 your next character starts a new prefix. Backspace edits it and Escape clears it. Ctrl+Down and
-Ctrl+Up cycle matching names. Explicitly assigned shortcuts still win. In
-Settings > Keymap, Filename quick search can use plain typing (the default),
-Ctrl+Alt typing, or Off. The terminal UI uses the same setting and matching.
+Ctrl+Up cycle matching names. Explicitly assigned shortcuts still win. To
+incrementally narrow the list as you type (like Total Commander's quick filter),
+hold **Right Alt** (or **Ctrl+Alt**) + a letter, or press **Ctrl+S** (or **Ctrl+F**
+in the default preset). In Settings > Keymap, Filename quick search can use plain
+typing (the default), Ctrl+Alt typing, or Off. The terminal UI uses the same
+setting and matching.
 
 Every folder you can go up from shows a `..` row at the top. Enter or
 double-click on it goes up; the cursor starts on it when you enter a folder;

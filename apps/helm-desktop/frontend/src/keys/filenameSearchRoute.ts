@@ -13,11 +13,15 @@ export async function routeFilenameSearch(
     executed: (pane: PaneSide) => FeedOutcome;
     current: () => boolean;
     execute: (args: FilenameSearchInput & FilenameSearchTarget) => Promise<unknown>;
+    quickFilterSeed?: { seed: string; open: () => boolean } | null;
   },
 ): Promise<FeedOutcome> {
   const editing = candidate?.action === "backspace" || candidate?.action === "clear";
   const outcome = editing ? null : await deps.feed();
   if (outcome != null && outcome.kind !== "unbound") return outcome;
+  if (deps.quickFilterSeed != null && deps.current()) {
+    return deps.quickFilterSeed.open() ? { kind: "ignored" } : (outcome ?? { kind: "ignored" });
+  }
   if (candidate == null || target == null || !deps.current()) return outcome ?? { kind: "ignored" };
   try {
     await deps.execute({ ...candidate, ...target });

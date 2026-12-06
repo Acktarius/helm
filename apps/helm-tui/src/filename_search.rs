@@ -190,4 +190,22 @@ mod tests {
         app.handle_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::NONE));
         assert!(window(&app).quick_search.is_none());
     }
+
+    #[test]
+    fn ctrl_alt_typing_in_default_mode_opens_incremental_quick_filter() {
+        let dir = fixture();
+        let mut app = crate::test_support::open_isolated_app(dir.path());
+        ready(&app);
+        let outcome = app.handle_key(KeyEvent::new(
+            KeyCode::Char('b'),
+            KeyModifiers::CONTROL | KeyModifiers::ALT,
+        ));
+        assert!(matches!(outcome, FeedOutcome::Executed { id } if id == "ui.quick_filter_open"));
+        assert!(matches!(
+            &app.mode,
+            UiMode::QuickFilter { draft, .. } if draft == "b"
+        ));
+        assert_eq!(window(&app).total, 1);
+        assert!(window(&app).quick_search.is_none());
+    }
 }

@@ -515,10 +515,18 @@ export function FilePanel(props: FilePanelProps) {
       void submitPathEdit();
     }
   }
-  function focusFilter() {
+  function focusFilter(seed?: string) {
     if (isFedPane(chrome())) return;
     setFilterOpen(true);
-    queueMicrotask(() => filterInput?.focus());
+    if (seed !== undefined) {
+      projectionState.editDraft(seed);
+      void applyFilter(seed);
+    }
+    queueMicrotask(() => {
+      if (!filterInput) return;
+      filterInput.focus();
+      if (seed !== undefined) filterInput.setSelectionRange(seed.length, seed.length);
+    });
   }
   // UX-13: an empty filter bar the user left open does not follow the pane
   // into another folder.

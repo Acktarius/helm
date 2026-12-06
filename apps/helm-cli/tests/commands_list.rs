@@ -144,7 +144,7 @@ fn quick_filter_entry_is_bound_while_functional_filter_is_unbound() {
         .iter()
         .find(|(id, _)| id == "nav.quick_filter")
         .expect("functional filter must remain listed");
-    assert_eq!(entry.1.as_slice(), ["Ctrl+F"]);
+    assert_eq!(entry.1.as_slice(), ["Ctrl+F", "Ctrl+S"]);
     assert_eq!(functional.1.as_slice(), ["(unbound)"]);
 }
 

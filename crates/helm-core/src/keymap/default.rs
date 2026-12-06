@@ -104,6 +104,13 @@ mod tests {
                 args: serde_json::Value::Null,
             }
         );
+        assert_eq!(
+            resolve_one(&keymap, "Ctrl+S"),
+            Resolution::Command {
+                id: "ui.quick_filter_open".into(),
+                args: serde_json::Value::Null,
+            }
+        );
         assert_eq!(command_id(&resolve_one(&keymap, "Ctrl+P")), "palette.open");
         // UX-09: Ctrl+L edits the active pane's path inline.
         assert_eq!(

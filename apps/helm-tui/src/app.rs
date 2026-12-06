@@ -3591,6 +3591,21 @@ impl App {
         {
             return FeedOutcome::Ignored;
         }
+        if matches!(outcome, FeedOutcome::Unbound)
+            && !tree_focused
+            && event.kind != crossterm::event::KeyEventKind::Release
+            && event
+                .modifiers
+                .contains(KeyModifiers::CONTROL | KeyModifiers::ALT)
+            && !event.modifiers.contains(KeyModifiers::SUPER)
+            && self.filename_search_mode.get() != helm_api::QuickSearchMode::CtrlAlt
+        {
+            if let KeyCode::Char(character) = event.code {
+                if !character.is_control() {
+                    return self.open_quick_filter_with_seed(character);
+                }
+            }
+        }
         if matches!(outcome, FeedOutcome::Unbound) && search.is_some() {
             return self.execute_filename_search(search);
         }
@@ -7456,6 +7471,20 @@ impl App {
             committed,
         };
         Ok(())
+    }
+
+    fn open_quick_filter_with_seed(&mut self, seed: char) -> FeedOutcome {
+        match self.open_quick_filter() {
+            Ok(()) => {
+                let _ = self.apply_filter_edit(seed.to_string());
+                self.record_outcome(FeedOutcome::Executed {
+                    id: "ui.quick_filter_open".into(),
+                })
+            }
+            Err(err) => self.record_outcome(FeedOutcome::Failed {
+                message: format_api_error(&err),
+            }),
+        }
     }
 
     fn apply_filter_edit(&mut self, candidate: String) -> FeedOutcome {

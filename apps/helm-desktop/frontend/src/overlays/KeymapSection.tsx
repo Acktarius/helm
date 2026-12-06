@@ -288,7 +288,7 @@ export function KeymapSection(props: KeymapSectionProps) {
           <option value="off">Off</option>
         </select>
       </label>
-      <p class="settings-overlay__panel-copy">Moves the cursor without filtering files or changing marks.</p>
+      <p class="settings-overlay__panel-copy">Moves the cursor without filtering files or changing marks. Right Alt / Ctrl+Alt + typing (or Ctrl+S / Ctrl+F) opens Quick Filter to narrow the list.</p>
 
       <div class="appearance-group__head">
         <p class="appearance-group__label" id="keymap-preset-label">

@@ -1,6 +1,5 @@
 ---
 source: crates/helm-core/src/keymap/default.rs
-assertion_line: 365
 expression: rendered
 ---
 [
@@ -14803,7 +14802,8 @@ expression: rendered
     },
     "binding_args_schema": null,
     "bindings": [
-      "Ctrl+F"
+      "Ctrl+F",
+      "Ctrl+S"
     ]
   },
   {

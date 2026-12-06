@@ -1,8 +1,10 @@
 /** Text generation must run before any shortcut resolver claims the key. */
 export interface TextInputKeyEvent {
   key: string;
+  code?: string;
   ctrlKey: boolean;
   altKey: boolean;
+  shiftKey?: boolean;
   metaKey?: boolean;
   isComposing?: boolean;
   keyCode?: number;
