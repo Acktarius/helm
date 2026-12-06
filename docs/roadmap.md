@@ -260,7 +260,7 @@ done (ADR-0172); see the [user guide](user-guide.md#folder-tree). It includes sh
 trees, with on-demand reads. The CLI, terminal and Windows desktop paths have
 verification coverage. Release numbers are in [benchmarks](benchmarks.md#folder-tree).
 
-Transfer filters, verify and speed limits are done (ADR-0174). See
+Transfer filters, verify and speed limits are done (ADR-0176). See
 [Copy and move options](user-guide.md#copy-and-move-options-filter-verify-speed-limit).
 Copy and Move accept a Total Commander style filter that never enters excluded
 folders. They can verify each file by reading it back before publishing, and

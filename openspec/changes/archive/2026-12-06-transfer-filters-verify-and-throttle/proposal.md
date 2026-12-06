@@ -39,3 +39,7 @@ Copy and move in Helm are all-or-nothing, unverified and run at full speed. Tota
 - `apps/helm-cli`, `apps/helm-desktop`, `apps/helm-tui`: dialog options, Details/history, CLI flags.
 - Dependencies: none new (`sha2` is already a direct `helm-ops` dependency). An ADR records the verify-before-publish and throttle design.
 - Docs: `docs/user-guide.md`, `docs/tc-migration.md`, `docs/running-helm.md`, `docs/agent-settings-guide.md`, `docs/settings-ux.md` quick check, `docs/roadmap.md` §8, `docs/tech-stack.md` (pattern-matching and checksum rows note the shared reuse), `crates/helm-core/settings.toml.example`. No environment variables are added.
+
+## Decision record
+
+This change is recorded as ADR-0176 (docs/adr/0176-verify-transfers-before-publishing.md).

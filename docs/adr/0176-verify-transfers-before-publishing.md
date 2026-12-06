@@ -1,9 +1,9 @@
-# 0174. Verify transfers before publishing the destination
+# 0176. Verify transfers before publishing the destination
 
 - **Status**: Accepted
 - **Date**: 2026-12-05
 - **Area**: Operation engine / VFS / transfer requests
-- **Related**: [Transfer filters, verification and speed limits](../../openspec/changes/transfer-filters-verify-and-throttle/proposal.md), [ADR-0012](0012-atomic-publish-is-a-provider-obligation.md), [ADR-0013](0013-a-failed-chunk-is-terminal-for-publication.md)
+- **Related**: [Transfer filters, verification and speed limits](../../openspec/changes/archive/2026-12-06-transfer-filters-verify-and-throttle/proposal.md), [ADR-0012](0012-atomic-publish-is-a-provider-obligation.md), [ADR-0013](0013-a-failed-chunk-is-terminal-for-publication.md)
 
 ## Context
 
@@ -40,4 +40,4 @@ Copy and move need filename filters, an option to verify transferred bytes, and 
 
 ## References
 
-- [OpenSpec design](../../openspec/changes/transfer-filters-verify-and-throttle/design.md)
+- [OpenSpec design](../../openspec/changes/archive/2026-12-06-transfer-filters-verify-and-throttle/design.md)
