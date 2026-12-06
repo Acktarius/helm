@@ -210,6 +210,75 @@ fn dismiss_and_clear_remove_persisted_outcome_sidecar_files() {
         !file2.exists(),
         "clearing history must delete remaining outcome files"
     );
+    assert!(
+        !sidecar_dir.exists(),
+        "clearing the last history entry must remove the now-empty outcomes directory"
+    );
+}
+
+#[test]
+fn retention_dry_run_keeps_sidecars_and_apply_deletes_pruned_sidecars() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let journal_path = dir.path().join("queue.jsonl");
+    let mut builder = FakeVfs::builder();
+    for i in 0..12 {
+        builder = builder.file_with_content(&format!("/f{i:02}.txt"), b"x".to_vec());
+    }
+    let vfs = Arc::new(builder.build());
+
+    let journal = Journal::open(&journal_path).expect("open journal");
+    let engine = Engine::open(Arc::clone(&vfs) as Arc<_>, journal, |_| {}).expect("open engine");
+    let mut ids = Vec::new();
+    for i in 0..12 {
+        let id = engine
+            .submit(JobSpec::new(
+                JobRequest::Delete {
+                    targets: vec![vp(&format!("/f{i:02}.txt"))],
+                    recursive: false,
+                },
+                ConflictPolicy::Fail,
+            ))
+            .expect("submit delete");
+        assert_eq!(engine.wait(id), Some(JobState::Completed));
+        ids.push(id);
+    }
+
+    let sidecar_dir = outcomes_dir(&journal_path);
+    let sidecar = |id: helm_api::JobId| sidecar_dir.join(format!("{}.jsonl", id.get()));
+    for &id in &ids {
+        assert!(sidecar(id).exists());
+    }
+
+    let policy = helm_ops::RetentionPolicy::new(10, None).expect("keep 10 jobs");
+    let preview = engine
+        .set_history_retention(policy, true)
+        .expect("dry run retention");
+    assert_eq!(preview.removed, 2);
+    for &id in &ids {
+        assert!(
+            sidecar(id).exists(),
+            "dry run must not delete any outcome file"
+        );
+    }
+
+    let applied = engine
+        .set_history_retention(policy, false)
+        .expect("apply retention");
+    assert_eq!(applied.removed, 2);
+    assert!(
+        !sidecar(ids[0]).exists(),
+        "oldest pruned job sidecar must be deleted"
+    );
+    assert!(
+        !sidecar(ids[1]).exists(),
+        "second pruned job sidecar must be deleted"
+    );
+    for &id in &ids[2..] {
+        assert!(
+            sidecar(id).exists(),
+            "retained job {id} sidecar must remain"
+        );
+    }
 }
 
 #[test]

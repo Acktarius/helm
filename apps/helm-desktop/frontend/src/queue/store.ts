@@ -501,12 +501,27 @@ export function createQueueStore(deps: {
   }
 
   async function syncAfterHistoryCleared(): Promise<void> {
+    const activeIds = new Set<number>(
+      jobs()
+        .filter((job) => isActiveJob(job.state))
+        .map((job) => job.id),
+    );
     const terminalIds = new Set<number>([
       ...(historyWindow()?.jobs.map((job) => job.id) ?? []),
       ...jobs()
         .filter((job) => !isActiveJob(job.state))
         .map((job) => job.id),
     ]);
+    for (const cached of [
+      ...Object.keys(fileOutcomeById()),
+      ...Object.keys(transferDetailById()),
+      ...Object.keys(errorsById()),
+    ]) {
+      const id = Number(cached);
+      if (!activeIds.has(id)) {
+        terminalIds.add(id);
+      }
+    }
     evictJobCaches(terminalIds);
     const tasks: Promise<unknown>[] = [refreshQueueSummary(), refreshJobs()];
     if (historyWindow() !== undefined || panelOpen()) {

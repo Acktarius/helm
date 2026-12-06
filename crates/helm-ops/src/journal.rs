@@ -304,11 +304,17 @@ pub(crate) mod outcome_store {
         pub(crate) fn remove_job(&self, job_id: u64) {
             let _ = fs::remove_file(self.job_path(job_id));
             let _ = fs::remove_file(self.temp_path(job_id));
+            // Best-effort cleanup: removes the directory only once empty.
+            let _ = fs::remove_dir(&self.dir);
         }
 
         pub(crate) fn remove_jobs(&self, job_ids: &[u64]) {
             for &job_id in job_ids {
-                self.remove_job(job_id);
+                let _ = fs::remove_file(self.job_path(job_id));
+                let _ = fs::remove_file(self.temp_path(job_id));
+            }
+            if !job_ids.is_empty() {
+                let _ = fs::remove_dir(&self.dir);
             }
         }
 
@@ -333,6 +339,7 @@ pub(crate) mod outcome_store {
                     }
                 }
             }
+            let _ = fs::remove_dir(&self.dir);
         }
 
         fn prune_to_budget(&self, keep_job: u64) {
