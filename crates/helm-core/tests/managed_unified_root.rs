@@ -1448,3 +1448,126 @@ fn t4_4_workspace_managed_scan_intake_and_shell_hook_queries() {
     assert!(hook.installed);
     assert!(profile.is_file());
 }
+
+#[test]
+fn hotlist_add_local_record_and_quarantine_open_errors() {
+    use helm_api::{
+        Command, FavoritePathSegment, FavoriteTarget, HotlistAddArgs, PaneSide, Query, QueryResult,
+    };
+    use helm_core::{
+        build_registry, handle_command, handle_query, FavoriteStore, Keymap, Workspace,
+    };
+    use helm_vfs::{MountTable, VPath};
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let cfg_dir = tmp.path().join("cfg");
+    let unified = tmp.path().join("managed");
+    let hotlist_file = tmp.path().join("hotlist.toml");
+    fs::create_dir_all(&unified).unwrap();
+
+    let store = ManagedStore::at(&cfg_dir);
+    let add_unified: ManagedConfigEdit = serde_json::from_value(json!({
+        "action": "add-location",
+        "draft": {
+            "id": "main",
+            "mode": "allocate",
+            "path": unified.display().to_string(),
+            "kinds": ["all"]
+        }
+    }))
+    .unwrap();
+    store.edit_config(add_unified, false).unwrap();
+
+    let start_vpath = VPath::from_os_path(tmp.path()).unwrap();
+    let mut ws = Workspace::new(
+        MountTable::platform_local(),
+        start_vpath.clone(),
+        start_vpath,
+    )
+    .expect("workspace");
+    ws.set_managed_store(store);
+    let fav_store = FavoriteStore::at(&hotlist_file);
+    ws.attach_hotlist_store(fav_store).expect("attach hotlist");
+
+    // 1. Verify the exact JSON payload Desktop's Pin to Favorites sends to hotlist.add
+    let vpath = VPath::from_os_path(&unified).unwrap();
+    let segments: Vec<serde_json::Value> = vpath
+        .segments()
+        .iter()
+        .map(|seg| json!({ "kind": "text", "value": seg.as_os_str().to_string_lossy() }))
+        .collect();
+    let args = json!({
+        "record": {
+            "id": "",
+            "name": "main",
+            "target": {
+                "kind": "local",
+                "segments": segments
+            }
+        }
+    });
+    let parsed: HotlistAddArgs = serde_json::from_value(args.clone()).expect("HotlistAddArgs");
+    assert!(matches!(parsed, HotlistAddArgs::Fields(_)));
+
+    let registry = build_registry().expect("registry");
+    let keymap = Keymap::default();
+    let res = handle_command(
+        &mut ws,
+        &registry,
+        Command::Execute {
+            id: "hotlist.add".into(),
+            args,
+            binding_chord: None,
+        },
+    )
+    .expect("hotlist.add succeeds");
+    assert!(matches!(res, Some(QueryResult::FavoriteMutation(_))));
+
+    let QueryResult::Hotlist(window) = handle_query(
+        Some(&mut ws),
+        &registry,
+        &keymap,
+        Query::Hotlist {
+            offset: 0,
+            len: 20,
+            filter: None,
+            expected_revision: None,
+        },
+    )
+    .expect("hotlist query") else {
+        panic!("expected Hotlist");
+    };
+    assert_eq!(window.entries.len(), 1);
+    assert_eq!(window.entries[0].name, "main");
+    assert!(matches!(
+        &window.entries[0].target,
+        FavoriteTarget::Local { segments } if !segments.is_empty() && matches!(segments[0], FavoritePathSegment::Text { .. })
+    ));
+
+    // 2. A regular file or directory link at `.helm-quarantine` is refused instead of opening
+    let quarantine = unified.join(".helm-quarantine");
+    fs::write(&quarantine, b"not a dir").unwrap();
+    let err_file = ws
+        .open_location("managed:main:quarantine", PaneSide::Left)
+        .expect_err("file at quarantine path must be refused");
+    assert!(
+        err_file
+            .to_string()
+            .contains("because it is a link or not a folder"),
+        "unexpected error for file quarantine: {err_file}"
+    );
+    fs::remove_file(&quarantine).unwrap();
+
+    let decoy = tmp.path().join("decoy");
+    fs::create_dir_all(&decoy).unwrap();
+    helm_platform::dir_link::create_dir_link(&quarantine, &decoy).expect("link");
+    let err_link = ws
+        .open_location("managed:main:quarantine", PaneSide::Left)
+        .expect_err("link at quarantine path must be refused");
+    assert!(
+        err_link
+            .to_string()
+            .contains("because it is a link or not a folder"),
+        "unexpected error for linked quarantine: {err_link}"
+    );
+}

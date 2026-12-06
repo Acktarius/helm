@@ -601,11 +601,40 @@ export function ManagedFoldersOverlay(props: {
               </>
             )}</Show>
 
-            <Show when={intakeReport()}>{result => (
-              <p class="shell-overlay__hint managed-folders__messages" role="status" data-testid="managed-intake-status">
-                Completed Scan &amp; Move ({formatBytes(result().movedBytes)} relocated across {result().items.length} items). Use Undo to restore moved folders.
-              </p>
-            )}</Show>
+            <Show when={intakeReport()}>{result => {
+              const items = () => result().items;
+              const movedCount = () => items().filter(
+                item => item.status === "moved" || item.status === "moved_and_linked",
+              ).length;
+              const watchedCount = () => items().filter(item => item.status === "watched_in_place").length;
+              const failedItems = () => items().filter(item => item.status === "failed");
+              return (
+                <>
+                  <Show when={failedItems().length > 0}>
+                    <div class="shell-overlay__error managed-folders__messages" role="alert" data-testid="managed-intake-failures">
+                      <p>
+                        {movedCount() === 0 && watchedCount() === 0
+                          ? `Scan & Move could not move any selected folders (${failedItems().length} failed).`
+                          : `Scan & Move finished with ${failedItems().length} failed (${movedCount()} moved, ${formatBytes(result().movedBytes)} relocated, ${watchedCount()} watched).${movedCount() > 0 ? " Use Undo to restore moved folders." : ""}`}
+                      </p>
+                      <ul>
+                        <For each={failedItems()}>{item => (
+                          <li>
+                            {displayPath(item.path)} — {displayPathText(item.reason ?? "Could not move folder.")}
+                          </li>
+                        )}</For>
+                      </ul>
+                    </div>
+                  </Show>
+                  <Show when={failedItems().length === 0}>
+                    <p class="shell-overlay__hint managed-folders__messages" role="status" data-testid="managed-intake-status">
+                      Scan &amp; Move finished ({movedCount()} moved, {formatBytes(result().movedBytes)} relocated, {watchedCount()} watched).
+                      {movedCount() > 0 ? " Use Undo to restore moved folders." : ""}
+                    </p>
+                  </Show>
+                </>
+              );
+            }}</Show>
           </div>
         </Show>
         <Show when={issues().length}>

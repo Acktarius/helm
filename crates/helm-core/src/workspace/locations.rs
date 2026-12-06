@@ -598,16 +598,76 @@ impl Workspace {
                     });
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    if let Some(parent) = location.root.parent() {
-                        if matches!(
-                            helm_platform::fs_no_follow::metadata(parent),
-                            Ok((meta, false)) if meta.is_dir()
-                        ) {
-                            let _ = std::fs::create_dir(&location.root);
+                    let Some(parent) = location.root.parent() else {
+                        return Err(CoreError::Managed {
+                            reason: format!(
+                                "Cannot create quarantine folder {} without a parent directory.",
+                                location.root.display()
+                            ),
+                            setting: None,
+                            fix: None,
+                        });
+                    };
+                    match helm_platform::fs_no_follow::metadata(parent) {
+                        Ok((meta, false)) if meta.is_dir() => {}
+                        Ok(_) => {
+                            return Err(CoreError::Managed {
+                                reason: format!(
+                                    "Refusing to create quarantine folder inside {} because the parent is a link or not a folder.",
+                                    parent.display()
+                                ),
+                                setting: None,
+                                fix: None,
+                            });
+                        }
+                        Err(parent_error) => {
+                            return Err(CoreError::Managed {
+                                reason: format!(
+                                    "Cannot inspect managed location {} before opening Quarantine: {parent_error}",
+                                    parent.display()
+                                ),
+                                setting: None,
+                                fix: None,
+                            });
+                        }
+                    }
+                    if let Err(create_error) = std::fs::create_dir(&location.root) {
+                        if create_error.kind() == std::io::ErrorKind::AlreadyExists {
+                            match helm_platform::fs_no_follow::metadata(&location.root) {
+                                Ok((meta, false)) if meta.is_dir() => {}
+                                _ => {
+                                    return Err(CoreError::Managed {
+                                        reason: format!(
+                                            "Refusing to open {} because it is a link or not a folder.",
+                                            location.root.display()
+                                        ),
+                                        setting: None,
+                                        fix: None,
+                                    });
+                                }
+                            }
+                        } else {
+                            return Err(CoreError::Managed {
+                                reason: format!(
+                                    "Cannot create quarantine folder {}: {create_error}",
+                                    location.root.display()
+                                ),
+                                setting: None,
+                                fix: None,
+                            });
                         }
                     }
                 }
-                Err(_) => {}
+                Err(error) => {
+                    return Err(CoreError::Managed {
+                        reason: format!(
+                            "Cannot inspect quarantine folder {}: {error}",
+                            location.root.display()
+                        ),
+                        setting: None,
+                        fix: None,
+                    });
+                }
             }
         }
         let target = VPath::from_os_path(&location.root).map_err(CoreError::Path)?;

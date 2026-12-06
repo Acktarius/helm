@@ -21,7 +21,7 @@ pub(crate) const GROUPS: [(Group, &str); 5] = [
     (Group::Caches, "Caches"),
 ];
 
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum Page {
     #[default]
     Report,
@@ -264,7 +264,6 @@ impl ManagedFolders {
     }
 
     pub(super) fn intake_completed(&mut self, report: ManagedIntakeReport) {
-        self.select_page(Page::Report);
         let moved = report
             .items
             .iter()
@@ -281,6 +280,31 @@ impl ManagedFolders {
             .iter()
             .filter(|item| item.status == helm_api::ManagedIntakeItemStatus::WatchedInPlace)
             .count();
+        let failed: Vec<_> = report
+            .items
+            .iter()
+            .filter(|item| item.status == helm_api::ManagedIntakeItemStatus::Failed)
+            .collect();
+        if !failed.is_empty() {
+            self.notice = None;
+            self.error = Some(format!(
+                "Scan & Move: {} failed · moved {moved} ({}) · watched {watched}",
+                failed.len(),
+                super::format_bytes(report.moved_bytes),
+            ));
+            self.outcome_details = failed
+                .into_iter()
+                .map(|item| {
+                    format!(
+                        "Failed {}: {}",
+                        native_path(&item.path),
+                        item.reason.as_deref().unwrap_or("Could not move folder"),
+                    )
+                })
+                .collect();
+            return;
+        }
+        self.select_page(Page::Report);
         self.notice = Some(format!(
             "Scan & Move: moved {moved} ({}) · watched {watched}",
             super::format_bytes(report.moved_bytes),
@@ -341,9 +365,12 @@ impl ManagedFolders {
                         ManagedIntakeAction::WatchInPlace => ManagedIntakeAction::Skip,
                         ManagedIntakeAction::Skip => ManagedIntakeAction::Move,
                     };
+                    self.error = None;
+                    self.notice = None;
+                    self.outcome_details.clear();
                 }
             }
-            Char('y') if self.page == Page::Scan && self.error.is_none() => {
+            Char('y') if self.page == Page::Scan => {
                 if let Some(Window::Scan(report)) = &self.window {
                     let choices: Vec<_> = report
                         .candidates
@@ -359,8 +386,14 @@ impl ManagedFolders {
                         })
                         .collect();
                     if !choices.is_empty() {
+                        self.error = None;
+                        self.notice = None;
+                        self.outcome_details.clear();
                         return Action::Intake(choices);
                     }
+                    self.notice = Some(
+                        "Choose Move, Move + link, or Watch on at least one folder first.".into(),
+                    );
                 }
             }
             Char('y') if self.page == Page::Plan && self.error.is_none() => {
@@ -467,10 +500,18 @@ impl ManagedFolders {
                 super::format_bytes(*bytes),
             ),
             Some(Window::Scan(report)) => format!(
-                "{} candidates ({}) · Space/Enter cycles action · y confirms",
+                "Folder: {} · {} candidates ({}) · Space/Enter cycles · y confirms",
+                if self.scan_root.is_empty() {
+                    "(none)".to_string()
+                } else {
+                    native_path(&self.scan_root)
+                },
                 report.candidates.len(),
                 super::format_bytes(report.total_bytes),
             ),
+            _ if self.page == Page::Scan && !self.scan_root.is_empty() => {
+                format!("Folder: {}", native_path(&self.scan_root))
+            }
             _ if self.page == Page::Report => GROUPS.iter().enumerate().map(|(index, (group, label))| {
                 let count = match &self.window {
                     Some(Window::Report(page)) => format!(" {}", page.counts.get(group).copied().unwrap_or_default()),
@@ -765,5 +806,91 @@ pub(super) fn paint(frame: &mut Frame, area: Rect, y: u16, text: &str, style: St
             Paragraph::new(presentation::clip(text, usize::from(area.width), "")).style(style),
             Rect::new(area.x, area.y + y, area.width, 1),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use helm_api::{
+        ManagedIntakeItemOutcome, ManagedIntakeItemStatus, ManagedScanCandidate, ManagedScanReport,
+    };
+
+    fn sample_scan_report() -> ManagedScanReport {
+        ManagedScanReport {
+            version: 1,
+            roots: vec!["/projects".into()],
+            candidates: vec![ManagedScanCandidate {
+                path: "/projects/app/target".into(),
+                kind: "cache".into(),
+                tool: Some("cargo".into()),
+                bytes: Some(1024),
+                target_root: Some("main".into()),
+                recommended_action: ManagedIntakeAction::MoveAndLink,
+                reason: "Move and link".into(),
+                same_volume: true,
+                cross_volume_warning: false,
+            }],
+            total_bytes: 1024,
+            visited_entries: 4,
+            incomplete: false,
+            incomplete_reason: None,
+            skipped_managed_roots: 0,
+            skipped_protected: 0,
+            warnings: vec![],
+        }
+    }
+
+    #[test]
+    fn scan_intake_failure_stays_on_scan_and_surfaces_reason() {
+        let mut view = ManagedFolders::with_scan_root("/projects".into());
+        view.waiting_for_operation = false;
+        view.select_page(Page::Scan);
+        view.accept(QueryResult::ManagedScan(sample_scan_report()));
+        assert!(view.summary().contains("/projects"));
+
+        view.intake_completed(ManagedIntakeReport {
+            plan_id: "blake3:fail".into(),
+            dry_run: false,
+            job: None,
+            items: vec![ManagedIntakeItemOutcome {
+                path: "/projects/app/target".into(),
+                action: ManagedIntakeAction::MoveAndLink,
+                status: ManagedIntakeItemStatus::Failed,
+                destination: None,
+                link: None,
+                observed_root_id: None,
+                reason: Some("Different drive".into()),
+                bytes: 0,
+            }],
+            moved_bytes: 0,
+        });
+
+        assert_eq!(view.page, Page::Scan);
+        assert!(view
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("1 failed")));
+        assert!(view
+            .outcome_details
+            .iter()
+            .any(|line| line.contains("Different drive")));
+    }
+
+    #[test]
+    fn scan_empty_selection_sets_notice() {
+        let mut view = ManagedFolders::with_scan_root("/projects".into());
+        view.waiting_for_operation = false;
+        view.select_page(Page::Scan);
+        view.accept(QueryResult::ManagedScan(sample_scan_report()));
+        view.scan_actions[0] = ManagedIntakeAction::Skip;
+
+        let action = view.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+        assert!(matches!(action, Action::Stay));
+        assert!(view
+            .notice
+            .as_deref()
+            .is_some_and(|n| n.contains("at least one folder")));
     }
 }

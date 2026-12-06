@@ -6,6 +6,7 @@ import type { CommandInfo, Query } from "../generated/api";
 import { toolbarToolsGroups, withManagedBadge } from "../toolbar/toolsMenu";
 import { composeSwitcherGroups } from "./locationsSwitcher";
 import { ManagedFoldersOverlay } from "./ManagedFoldersOverlay";
+import { localFavoriteTarget, ManagedFoldersSettings } from "./ManagedFoldersSettings";
 import { ManagedLocationWizard } from "./ManagedLocationWizard";
 
 const { query, execute, dispatch } = vi.hoisted(() => ({
@@ -21,7 +22,9 @@ let dispose: (() => void) | undefined;
 beforeEach(() => {
   query.mockReset();
   execute.mockReset().mockResolvedValue(null);
-  dispatch.mockReset().mockResolvedValue({ ManagedSettingsChange: { dryRun: true, files: [] } });
+  dispatch.mockReset().mockImplementation(async (cmd?: { EditManagedSettings?: { dry_run: boolean } }) => ({
+    ManagedSettingsChange: { dryRun: cmd?.EditManagedSettings?.dry_run ?? true, files: [] },
+  }));
   Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
     configurable: true,
     value: function () {
@@ -296,6 +299,179 @@ describe("Group 4: quick access, unified root wizard, and Scan & Move", () => {
       expect(intakeCall).toBeDefined();
       expect(intakeCall![0].ManagedIntake.items).toHaveLength(1);
       expect(intakeCall![0].ManagedIntake.items[0].path).toBe("/projects/app/target");
+    });
+  });
+
+  it("pins saved unified locations with typed HotlistAddFields record and surfaces failures", async () => {
+    expect(localFavoriteTarget("S:\\work\\managed")).toEqual({
+      kind: "local",
+      segments: [
+        { kind: "text", value: "S" },
+        { kind: "text", value: "work" },
+        { kind: "text", value: "managed" },
+      ],
+    });
+    expect(localFavoriteTarget("/dev/managed")).toEqual({
+      kind: "local",
+      segments: [
+        { kind: "text", value: "dev" },
+        { kind: "text", value: "managed" },
+      ],
+    });
+
+    const onReload = vi.fn().mockResolvedValue(undefined);
+    query.mockResolvedValue({
+      ManagedReportWindow: {
+        pending: false,
+        offset: 0,
+        total: 0,
+        counts: {},
+        issues: [],
+        rows: [],
+      },
+    });
+    dispose = render(
+      () =>
+        createComponent(ManagedFoldersSettings, {
+          snapshot: {
+            kinds: [
+              { id: "tmp", label: "Temporary", example: "Build temp", retainDays: 1 },
+              { id: "cache", label: "Cache", example: "Build cache", retainDays: null },
+              { id: "scratch", label: "Scratch", example: "Scratch work", retainDays: 7 },
+            ],
+            descriptions: [],
+            values: [],
+            tools: [],
+          },
+          busy: false,
+          onReload,
+          trackWrite: (fn) => fn,
+        }),
+      document.body,
+    );
+
+    document.querySelector<HTMLButtonElement>('[data-testid="managed-settings-add"]')!.click();
+    const pathInput = document.querySelector<HTMLInputElement>('[data-testid="managed-location-path"]')!;
+    pathInput.value = "S:\\work";
+    pathInput.dispatchEvent(new Event("input", { bubbles: true }));
+    await vi.waitFor(() => {
+      expect(document.querySelector<HTMLButtonElement>('[data-testid="managed-location-next"]')!.disabled).toBe(false);
+    });
+    document.querySelector<HTMLButtonElement>('[data-testid="managed-location-next"]')!.click();
+    document.querySelector<HTMLButtonElement>('[data-testid="managed-location-next"]')!.click();
+    document.querySelector<HTMLButtonElement>('[data-testid="managed-location-next"]')!.click();
+    document.querySelector<HTMLInputElement>('[data-testid="managed-location-pin-favorite"]')!.click();
+    await vi.waitFor(() => {
+      expect(document.querySelector<HTMLButtonElement>('[data-testid="managed-location-save"]')!.disabled).toBe(false);
+    });
+    document.querySelector<HTMLButtonElement>('[data-testid="managed-location-save"]')!.click();
+
+    await vi.waitFor(() => expect(execute).toHaveBeenCalledWith("hotlist.add", {
+      record: {
+        id: "",
+        name: "work",
+        target: {
+          kind: "local",
+          segments: [
+            { kind: "text", value: "S" },
+            { kind: "text", value: "work" },
+          ],
+        },
+      },
+    }));
+    expect(document.body.textContent).toContain("Location saved and pinned to Favorites.");
+  });
+
+  it("shows failed Scan & Move items and their reasons instead of reporting completion", async () => {
+    query.mockImplementation(async (request: Query) => {
+      if (request === "ManagedMutation") return { ManagedMutation: { state: "idle" } };
+      if (typeof request === "object" && "ManagedReportWindow" in request) {
+        return {
+          ManagedReportWindow: {
+            pending: false,
+            offset: 0,
+            total: 0,
+            counts: {},
+            issues: [],
+            rows: [],
+          },
+        };
+      }
+      if (typeof request === "object" && "ManagedScan" in request) {
+        return {
+          ManagedScan: {
+            version: 1,
+            roots: ["/projects"],
+            totalBytes: 1024,
+            visitedEntries: 5,
+            incomplete: false,
+            skippedManagedRoots: 0,
+            skippedProtected: 0,
+            warnings: [],
+            candidates: [
+              {
+                path: "/projects/locked/target",
+                kind: "cache",
+                tool: "cargo",
+                bytes: 1024,
+                targetRoot: "main",
+                recommendedAction: "move_and_link",
+                reason: "Move and link",
+                sameVolume: true,
+                crossVolumeWarning: false,
+              },
+            ],
+          },
+        };
+      }
+      if (typeof request === "object" && "ManagedIntake" in request) {
+        return {
+          ManagedIntake: {
+            planId: "blake3:fail",
+            dryRun: false,
+            movedBytes: 0,
+            items: [
+              {
+                path: "/projects/locked/target",
+                action: "move_and_link",
+                status: "failed",
+                reason: "Folder is open in another process",
+                bytes: 0,
+              },
+            ],
+          },
+        };
+      }
+      throw new Error(`Unexpected query: ${JSON.stringify(request)}`);
+    });
+
+    dispose = render(
+      () =>
+        createComponent(ManagedFoldersOverlay, {
+          onClose: vi.fn(),
+          onOpenFolder: vi.fn(),
+          onOperations: vi.fn(),
+        }),
+      document.body,
+    );
+
+    document.querySelector<HTMLButtonElement>('[data-testid="managed-tab-scan"]')!.click();
+    const scanInput = document.querySelector<HTMLInputElement>('[data-testid="managed-scan-roots"]')!;
+    scanInput.value = "/projects";
+    scanInput.dispatchEvent(new Event("input", { bubbles: true }));
+    document.querySelector<HTMLButtonElement>('[data-testid="managed-scan-run"]')!.click();
+    await vi.waitFor(() => {
+      expect(document.querySelectorAll('[data-testid="managed-scan-row"]').length).toBe(1);
+    });
+    document.querySelector<HTMLButtonElement>('[data-testid="managed-intake-confirm"]')!.click();
+
+    await vi.waitFor(() => {
+      const failureBox = document.querySelector('[data-testid="managed-intake-failures"]');
+      expect(failureBox).not.toBeNull();
+      expect(failureBox?.getAttribute("role")).toBe("alert");
+      expect(failureBox?.textContent).toContain("Folder is open in another process");
+      expect(failureBox?.textContent).not.toContain("Completed");
+      expect(document.querySelector('[data-testid="managed-intake-status"]')).toBeNull();
     });
   });
 });

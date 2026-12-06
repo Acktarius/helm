@@ -2,6 +2,7 @@ import { createEffect, createSignal, For, onCleanup, Show, type JSX } from "soli
 import { query } from "../api";
 import { execute } from "../coreCommandGateway";
 import type {
+  FavoritePathSegment, FavoritePlaceTarget,
   ManagedConfigEdit, ManagedSettingDescription, ManagedSettingValue,
   ManagedSettingsSnapshot, ManagedShellHookAction, ManagedShellHookReport,
   ManagedShellHookShell,
@@ -37,6 +38,33 @@ function sourceSummary(source: ManagedSettingValue["source"]): { kind: string; p
   if (source.kind === "default") return { kind: "Default" };
   const label = source.kind === "project" ? "Project" : source.kind === "machine" ? "This machine" : "User";
   return { kind: label, path: displayPath(source.path) };
+}
+
+/** Build a `FavoriteTarget::Local` wire value matching `VPath::from_os_path`. */
+export function localFavoriteTarget(rawPath: string): FavoritePlaceTarget {
+  const trimmed = rawPath.trim();
+  const stripped = trimmed.startsWith("\\\\?\\") && /^[A-Za-z]:/.test(trimmed.slice(4))
+    ? trimmed.slice(4)
+    : trimmed;
+  const segments: FavoritePathSegment[] = [];
+  const drive = /^([A-Za-z]):(?:[\\/](.*))?$/.exec(stripped);
+  let rest: string;
+  if (drive) {
+    segments.push({ kind: "text", value: drive[1]!.toUpperCase() });
+    rest = drive[2] ?? "";
+  } else if (stripped.startsWith("/")) {
+    rest = stripped.slice(1);
+  } else {
+    throw new Error("Pinning to Favorites requires an absolute local folder path.");
+  }
+  for (const part of rest.split(/[\\/]+/)) {
+    if (!part) continue;
+    if (part === "." || part === "..") {
+      throw new Error("Folder path cannot contain '.' or '..' segments.");
+    }
+    segments.push({ kind: "text", value: part });
+  }
+  return { kind: "local", segments };
 }
 
 export function ManagedFoldersSettings(props: {
@@ -103,12 +131,15 @@ export function ManagedFoldersSettings(props: {
         if (options?.pinToFavorites) {
           try {
             await execute("hotlist.add", {
-              path: edit.draft.path,
-              name: edit.draft.id,
+              record: {
+                id: "",
+                name: edit.draft.id,
+                target: localFavoriteTarget(edit.draft.path),
+              },
             });
             setNotice("Location saved and pinned to Favorites.");
-          } catch {
-            setNotice("Location saved. You can pin it to Favorites from the folder menu.");
+          } catch (pinError) {
+            setNotice(`Location saved, but could not pin to Favorites: ${managedSettingsError(pinError)}`);
           }
         } else {
           setNotice("Location saved.");
