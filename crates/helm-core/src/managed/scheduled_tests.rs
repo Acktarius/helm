@@ -650,4 +650,44 @@ fn settings_auto_options_refused_without_schedule_and_dry_run_includes_consequen
         )
         .unwrap();
     assert!(disabled.consequence.is_none());
+
+    // Deterministic check through TaskScheduler::status() (FakeSchedulerWriter) for both states.
+    let writer = helm_platform::scheduler::FakeSchedulerWriter::new();
+    let scheduler = helm_platform::scheduler::WindowsTaskScheduler::with_writer(
+        writer.clone(),
+        temp.path().to_path_buf(),
+    );
+    writer.set_next_command_exit(
+        "schtasks",
+        1,
+        "",
+        "ERROR: The system cannot find the file specified.",
+    );
+    let refused_via_scheduler = store
+        .edit_config_with_scheduler(
+            ManagedConfigEdit::Set {
+                setting: "root.scratch.auto_quarantine".into(),
+                value: "true".into(),
+            },
+            false,
+            &scheduler,
+        )
+        .unwrap_err();
+    assert!(
+        refused_via_scheduler.to_string().contains("Check daily"),
+        "{refused_via_scheduler}"
+    );
+
+    writer.set_next_command_exit("schtasks", 0, "TaskName: HelmManagedFoldersCheck", "");
+    let allowed_via_scheduler = store
+        .edit_config_with_scheduler(
+            ManagedConfigEdit::Set {
+                setting: "root.scratch.auto_quarantine".into(),
+                value: "true".into(),
+            },
+            true,
+            &scheduler,
+        )
+        .unwrap();
+    assert!(allowed_via_scheduler.consequence.is_some());
 }

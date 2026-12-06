@@ -43,6 +43,26 @@ fn write_expired_session(root: &Path, name: &str, session: &str, ended: Option<&
     folder
 }
 
+fn collect_quarantine_receipts(dir: &Path) -> Vec<PathBuf> {
+    let mut receipts = Vec::new();
+    let Ok(entries) = fs::read_dir(dir) else {
+        return receipts;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            receipts.extend(collect_quarantine_receipts(&path));
+        } else if path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.ends_with(".receipt.json"))
+        {
+            receipts.push(path);
+        }
+    }
+    receipts
+}
+
 #[test]
 fn schedule_print_emits_user_scoped_definition_without_installing() {
     let dir = tempfile::tempdir().unwrap();
@@ -166,6 +186,21 @@ fn run_scheduled_default_and_opt_in_policy() {
         "open expired session must never be auto-quarantined"
     );
     assert!(root.join(".helm-quarantine").is_dir());
+    let quarantined_receipts = collect_quarantine_receipts(&root.join(".helm-quarantine"));
+    assert_eq!(
+        quarantined_receipts.len(),
+        1,
+        "expected one quarantined folder receipt after auto_quarantine"
+    );
+    let receipt_path = quarantined_receipts[0].clone();
+    let receipt_json: serde_json::Value =
+        serde_json::from_slice(&fs::read(&receipt_path).unwrap()).unwrap();
+    let quarantined_entry = PathBuf::from(receipt_json["destination"].as_str().unwrap());
+    assert!(
+        quarantined_entry.is_dir(),
+        "quarantined folder should exist at {}",
+        quarantined_entry.display()
+    );
 
     let skipped = quarantine_report["openSessionsSkipped"].as_array().unwrap();
     assert_eq!(skipped.len(), 1);
@@ -201,6 +236,18 @@ fn run_scheduled_default_and_opt_in_policy() {
     assert_eq!(purge_report["purgedCount"], 1, "{purge_report:#}");
     assert!(purge_report["purgedBytes"].as_u64().unwrap() > 0);
     assert!(
+        !quarantined_entry.exists(),
+        "quarantined closed session must be removed from .helm-quarantine after auto_purge"
+    );
+    assert!(
+        !receipt_path.exists(),
+        "quarantine receipt must be removed after auto_purge"
+    );
+    assert!(
+        collect_quarantine_receipts(&root.join(".helm-quarantine")).is_empty(),
+        "no quarantined receipts should remain after auto_purge"
+    );
+    assert!(
         open.join("data.txt").is_file(),
         "open session still untouched after auto_purge"
     );
@@ -218,7 +265,19 @@ fn schedule_print_and_config_loop() {
     let root = temp.path().join("managed");
     fs::create_dir(&root).unwrap();
 
-    // describe exposes all schedule & automatic option records with consequence text.
+    // schedule print returns a user-scoped definition without installing anything.
+    let print_json = stdout(
+        managed(&config_dir)
+            .args(["schedule", "print", "--json"])
+            .output()
+            .unwrap(),
+    );
+    let printed: serde_json::Value = serde_json::from_str(&print_json).unwrap();
+    assert_eq!(printed["userScope"], serde_json::Value::Bool(true));
+    let printed_def = printed["definition"].as_str().unwrap();
+    assert!(printed_def.contains("managed") && printed_def.contains("run-scheduled"));
+
+    // describe exposes all schedule & automatic option records with plain descriptions and risk notes.
     let describe_json = stdout(
         managed(&config_dir)
             .args(["describe", "--json"])
@@ -232,11 +291,39 @@ fn schedule_print_and_config_loop() {
         "root.<id>.auto_purge",
         "root.<id>.low_free_space_bytes",
     ] {
+        let item = described
+            .iter()
+            .find(|item| item["id"] == id)
+            .unwrap_or_else(|| panic!("describe missing {id}"));
         assert!(
-            described.iter().any(|item| item["id"] == id),
-            "describe missing {id}"
+            !item["description"].as_str().unwrap_or("").trim().is_empty(),
+            "describe missing plain description for {id}"
         );
     }
+    let auto_q = described
+        .iter()
+        .find(|item| item["id"] == "root.<id>.auto_quarantine")
+        .unwrap();
+    assert!(
+        auto_q["riskNote"]
+            .as_str()
+            .unwrap_or("")
+            .to_lowercase()
+            .contains("quarantine"),
+        "expected consequence sentence on auto_quarantine: {auto_q:#}"
+    );
+    let auto_p = described
+        .iter()
+        .find(|item| item["id"] == "root.<id>.auto_purge")
+        .unwrap();
+    assert!(
+        auto_p["riskNote"]
+            .as_str()
+            .unwrap_or("")
+            .to_lowercase()
+            .contains("deleted"),
+        "expected consequence sentence on auto_purge: {auto_p:#}"
+    );
 
     stdout(
         managed(&config_dir)
@@ -310,6 +397,38 @@ fn schedule_print_and_config_loop() {
             .output()
             .unwrap(),
     );
+    let after_reset: serde_json::Value = serde_json::from_str(&stdout(
+        managed(&config_dir)
+            .args(["config", "show", "--json"])
+            .output()
+            .unwrap(),
+    ))
+    .unwrap();
+    assert!(
+        after_reset["effective"]["roots"][0]["lowFreeSpaceBytes"].is_null(),
+        "reset should clear low_free_space_bytes: {after_reset:#}"
+    );
+
+    // Running managed run-scheduled populates the last-report query read by frontends.
+    let report_json = stdout(
+        managed(&config_dir)
+            .args(["run-scheduled", "--json"])
+            .output()
+            .unwrap(),
+    );
+    let report_val: serde_json::Value = serde_json::from_str(&report_json).unwrap();
+    let queried_report = helm_core::managed::ManagedStore::at(&config_dir)
+        .last_report()
+        .unwrap()
+        .expect("last_report query must return the report written by run-scheduled");
+    assert_eq!(
+        queried_report.generated_at,
+        report_val["generatedAt"].as_str().unwrap()
+    );
+    assert_eq!(
+        queried_report.ready_to_quarantine_count,
+        report_val["readyToQuarantineCount"].as_u64().unwrap() as usize
+    );
 
     // Direct schedule.daily edit via config set is refused with guidance to managed schedule.
     let sched_err = managed(&config_dir)
@@ -319,8 +438,7 @@ fn schedule_print_and_config_loop() {
     assert!(!sched_err.status.success());
     assert!(String::from_utf8_lossy(&sched_err.stderr).contains("managed schedule"));
 
-    // If Check daily is not installed on this machine, config set auto_quarantine must refuse
-    // through the real ManagedStore::edit_config -> schedule_state() path.
+    // Verify the live CLI behavior for whichever real OS scheduler state this machine has.
     if shown["schedule"]["installed"] == serde_json::Value::Bool(false) {
         let gate_err = managed(&config_dir)
             .args([
@@ -338,5 +456,82 @@ fn schedule_print_and_config_loop() {
             "expected Check daily gate error, got: {}",
             String::from_utf8_lossy(&gate_err.stderr)
         );
+    } else {
+        let dry_auto = stdout(
+            managed(&config_dir)
+                .args([
+                    "config",
+                    "set",
+                    "root.scratch.auto_quarantine",
+                    "true",
+                    "--dry-run",
+                    "--json",
+                ])
+                .output()
+                .unwrap(),
+        );
+        let dry_auto_val: serde_json::Value = serde_json::from_str(&dry_auto).unwrap();
+        assert_eq!(dry_auto_val["dryRun"], true);
+        assert!(
+            dry_auto_val["consequence"]
+                .as_str()
+                .is_some_and(|text| text.to_lowercase().contains("quarantine")),
+            "dry-run must include consequence text: {dry_auto_val:#}"
+        );
+
+        let needs_yes = managed(&config_dir)
+            .args(["config", "set", "root.scratch.auto_quarantine", "true"])
+            .output()
+            .unwrap();
+        assert!(!needs_yes.status.success());
+        assert!(
+            String::from_utf8_lossy(&needs_yes.stderr).contains("--yes"),
+            "enabling auto_quarantine without --yes must ask for confirmation: {}",
+            String::from_utf8_lossy(&needs_yes.stderr)
+        );
     }
+
+    // Deterministically verify both installed=false (refused) and installed=true (allowed)
+    // through ManagedStore::edit_config_with_scheduler regardless of host scheduler state.
+    let writer = helm_platform::scheduler::FakeSchedulerWriter::new();
+    let scheduler = helm_platform::scheduler::WindowsTaskScheduler::with_writer(
+        writer.clone(),
+        temp.path().to_path_buf(),
+    );
+    writer.set_next_command_exit(
+        "schtasks",
+        1,
+        "",
+        "ERROR: The system cannot find the file specified.",
+    );
+    let refused = helm_core::managed::ManagedStore::at(&config_dir)
+        .edit_config_with_scheduler(
+            helm_api::ManagedConfigEdit::Set {
+                setting: "root.scratch.auto_quarantine".into(),
+                value: "true".into(),
+            },
+            false,
+            &scheduler,
+        )
+        .unwrap_err();
+    assert!(
+        refused.to_string().contains("Check daily"),
+        "expected Check daily gate error, got: {refused}"
+    );
+
+    writer.set_next_command_exit("schtasks", 0, "TaskName: HelmManagedFoldersCheck", "");
+    let allowed = helm_core::managed::ManagedStore::at(&config_dir)
+        .edit_config_with_scheduler(
+            helm_api::ManagedConfigEdit::Set {
+                setting: "root.scratch.auto_quarantine".into(),
+                value: "true".into(),
+            },
+            true,
+            &scheduler,
+        )
+        .unwrap();
+    assert!(allowed
+        .consequence
+        .as_deref()
+        .is_some_and(|text| text.to_lowercase().contains("quarantine")));
 }

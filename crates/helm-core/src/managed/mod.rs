@@ -232,6 +232,20 @@ impl ManagedStore {
         self.edit_config_with_schedule(edit, dry_run, schedule_installed)
     }
 
+    pub fn edit_config_with_scheduler(
+        &self,
+        edit: ManagedConfigEdit,
+        dry_run: bool,
+        scheduler: &dyn helm_platform::scheduler::TaskScheduler,
+    ) -> Result<ConfigChange, ManagedError> {
+        let schedule_installed = if enables_automatic_cleanup(&edit) {
+            scheduler.status().is_ok_and(|status| status.installed)
+        } else {
+            true
+        };
+        self.edit_config_with_schedule(edit, dry_run, schedule_installed)
+    }
+
     pub fn edit_config_with_schedule(
         &self,
         edit: ManagedConfigEdit,
