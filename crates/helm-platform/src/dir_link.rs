@@ -161,7 +161,9 @@ pub fn is_dir_link(path: &Path) -> Result<bool, DirLinkError> {
             #[cfg(not(windows))]
             {
                 let _ = meta;
-                Ok(is_link)
+                // Exclude symlinks that resolve to a non-directory (e.g. regular file),
+                // while still accepting dangling symlinks so broken links can be removed.
+                Ok(is_link && !fs::metadata(path).is_ok_and(|target| !target.is_dir()))
             }
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),

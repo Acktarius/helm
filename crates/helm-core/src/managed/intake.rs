@@ -208,19 +208,18 @@ impl ManagedStore {
     ) -> Result<(), ManagedError> {
         let config = self.config()?.effective;
         let platform = current_platform();
-        if let Some(parent) = out.parent().filter(|p| !p.as_os_str().is_empty()) {
-            let canon_parent = canonicalize(parent)
-                .map_err(|error| ManagedError::io(parent, "resolve plan output folder", error))?;
-            for root in &config.roots {
-                if let Some(root_path) = root.path.as_deref() {
-                    if contains_path(root_path, &canon_parent, platform) {
-                        return Err(invalid(
-                            out,
-                            "--out",
-                            "intake plan file must be saved outside managed locations",
-                            "choose an output path outside your managed folders",
-                        ));
-                    }
+        let parent_dir = resolve_plan_output_parent(out)?;
+        let canon_parent = canonicalize(&parent_dir)
+            .map_err(|error| ManagedError::io(&parent_dir, "resolve plan output folder", error))?;
+        for root in &config.roots {
+            if let Some(root_path) = root.path.as_deref() {
+                if contains_path(root_path, &canon_parent, platform) {
+                    return Err(invalid(
+                        out,
+                        "--out",
+                        "intake plan file must be saved outside managed locations",
+                        "choose an output path outside your managed folders",
+                    ));
                 }
             }
         }
@@ -648,7 +647,6 @@ struct PreparedIntakeMove {
     kind: String,
     tool: Option<String>,
     action: ManagedIntakeAction,
-    same_volume: bool,
     bytes: u64,
 }
 
@@ -679,115 +677,55 @@ fn execute_one_intake_move(
         );
     }
 
-    let mut mutations = Vec::new();
-    let mut rolled_back_on_error = false;
-
-    if entry.same_volume {
-        if let Err(error) = helm_platform::rename_no_replace(&entry.source, &entry.destination) {
-            let message = format!(
-                "Could not move {} to {}: {error}. Close any program holding files open in this folder or choose Watch in place.",
-                entry.source.display(),
-                entry.destination.display()
-            );
-            return (
-                Executed::Failed(VfsError::Io {
-                    message: message.clone(),
-                }),
-                ManagedIntakeItemOutcome {
-                    path: entry.raw_path.clone(),
-                    action: entry.action,
-                    status: ManagedIntakeItemStatus::Failed,
-                    destination: None,
-                    link: None,
-                    observed_root_id: None,
-                    bytes: 0,
-                    reason: Some(message),
-                },
-            );
-        }
-        let identity = match context
-            .provider
-            .capture_directory_relocation_identity(&entry.to_vpath)
-            .and_then(|token| {
-                RelocationIdentity::new(token).map_err(|error| VfsError::InvalidInput {
-                    message: error.to_string(),
-                })
-            }) {
-            Ok(identity) => identity,
-            Err(error) => {
-                let _ = helm_platform::rename_no_replace(&entry.destination, &entry.source);
-                let message = format!("Could not record undo identity for moved folder: {error}");
-                return (
-                    Executed::Failed(error),
-                    ManagedIntakeItemOutcome {
-                        path: entry.raw_path.clone(),
-                        action: entry.action,
-                        status: ManagedIntakeItemStatus::Failed,
-                        destination: None,
-                        link: None,
-                        observed_root_id: None,
-                        bytes: 0,
-                        reason: Some(message),
-                    },
-                );
-            }
-        };
-        mutations.push(ItemMutation::Relocated {
-            from: entry.from_vpath.clone(),
-            to: entry.to_vpath.clone(),
-            identity,
-        });
-        rolled_back_on_error = true;
-    } else {
-        if let Err(error) = copy_dir_no_follow(&entry.source, &entry.destination) {
-            let _ = fs::remove_dir_all(&entry.destination);
-            let message = format!(
-                "Could not copy {} across drives to {}: {error}",
-                entry.source.display(),
-                entry.destination.display()
-            );
-            return (
-                Executed::Failed(VfsError::Io {
-                    message: message.clone(),
-                }),
-                ManagedIntakeItemOutcome {
-                    path: entry.raw_path.clone(),
-                    action: entry.action,
-                    status: ManagedIntakeItemStatus::Failed,
-                    destination: None,
-                    link: None,
-                    observed_root_id: None,
-                    bytes: 0,
-                    reason: Some(message),
-                },
-            );
-        }
-        if let Err(error) = fs::remove_dir_all(&entry.source) {
-            let _ = fs::remove_dir_all(&entry.destination);
-            let message = format!(
-                "Copied folder but could not remove original {} ({error}); left original intact.",
-                entry.source.display()
-            );
-            return (
-                Executed::Failed(VfsError::Io {
-                    message: message.clone(),
-                }),
-                ManagedIntakeItemOutcome {
-                    path: entry.raw_path.clone(),
-                    action: entry.action,
-                    status: ManagedIntakeItemStatus::Failed,
-                    destination: None,
-                    link: None,
-                    observed_root_id: None,
-                    bytes: 0,
-                    reason: Some(message),
-                },
-            );
-        }
-        mutations.push(ItemMutation::Irreversible {
-            reason: "Cross-volume intake move copied data to another drive.".into(),
-        });
+    if let Err(error) = helm_platform::rename_no_replace(&entry.source, &entry.destination) {
+        let message = format!(
+            "Could not move {} to {}: {error}. Close any program holding files open in this folder or choose Watch in place.",
+            entry.source.display(),
+            entry.destination.display()
+        );
+        return (
+            Executed::Failed(VfsError::Io {
+                message: message.clone(),
+            }),
+            ManagedIntakeItemOutcome {
+                path: entry.raw_path.clone(),
+                action: entry.action,
+                status: ManagedIntakeItemStatus::Failed,
+                destination: None,
+                link: None,
+                observed_root_id: None,
+                bytes: 0,
+                reason: Some(message),
+            },
+        );
     }
+
+    let mut mutations = Vec::new();
+    let identity = match context
+        .provider
+        .capture_directory_relocation_identity(&entry.to_vpath)
+        .and_then(|token| {
+            RelocationIdentity::new(token).map_err(|error| VfsError::InvalidInput {
+                message: error.to_string(),
+            })
+        }) {
+        Ok(identity) => identity,
+        Err(error) => {
+            return fail_with_rollback(
+                entry,
+                error,
+                "Could not record undo identity for moved folder",
+                None,
+                false,
+                mutations,
+            );
+        }
+    };
+    mutations.push(ItemMutation::Relocated {
+        from: entry.from_vpath.clone(),
+        to: entry.to_vpath.clone(),
+        identity,
+    });
 
     // Write a valid .helm-lease.json into the relocated folder.
     let reason = match entry.tool.as_deref() {
@@ -815,140 +753,84 @@ fn execute_one_intake_move(
         Ok(())
     })();
 
-    if let Err(error) = lease_write {
-        let _ = fs::remove_file(&lease_path);
-        if rolled_back_on_error {
-            let _ = helm_platform::rename_no_replace(&entry.destination, &entry.source);
-        }
-        let message = format!("Could not write folder note in destination: {error}");
-        return (
-            Executed::Failed(VfsError::Io {
-                message: message.clone(),
-            }),
-            ManagedIntakeItemOutcome {
-                path: entry.raw_path.clone(),
-                action: entry.action,
-                status: ManagedIntakeItemStatus::Failed,
-                destination: None,
-                link: None,
-                observed_root_id: None,
-                bytes: 0,
-                reason: Some(message),
+    if let Err(detail) = lease_write {
+        return fail_with_rollback(
+            entry,
+            VfsError::Io {
+                message: detail.clone(),
             },
+            &format!("Could not write folder note in destination: {detail}"),
+            Some(&lease_path),
+            false,
+            mutations,
         );
     }
 
-    if entry.same_volume {
-        let lease_vpath = match VPath::from_os_path(&lease_path) {
-            Ok(v) => v,
-            Err(error) => {
-                let _ = fs::remove_file(&lease_path);
-                let _ = helm_platform::rename_no_replace(&entry.destination, &entry.source);
-                let message = format!("Invalid lease path: {error}");
-                return (
-                    Executed::Failed(VfsError::InvalidInput {
-                        message: message.clone(),
-                    }),
-                    ManagedIntakeItemOutcome {
-                        path: entry.raw_path.clone(),
-                        action: entry.action,
-                        status: ManagedIntakeItemStatus::Failed,
-                        destination: None,
-                        link: None,
-                        observed_root_id: None,
-                        bytes: 0,
-                        reason: Some(message),
-                    },
-                );
-            }
-        };
-        match context.provider.capture_mutation_proof(&lease_vpath) {
-            Ok(proof) => mutations.push(ItemMutation::Created {
-                target: lease_vpath,
-                proof,
-            }),
-            Err(error) => {
-                let _ = fs::remove_file(&lease_path);
-                let _ = helm_platform::rename_no_replace(&entry.destination, &entry.source);
-                let message = format!("Could not record undo proof for folder note: {error}");
-                return (
-                    Executed::Failed(error),
-                    ManagedIntakeItemOutcome {
-                        path: entry.raw_path.clone(),
-                        action: entry.action,
-                        status: ManagedIntakeItemStatus::Failed,
-                        destination: None,
-                        link: None,
-                        observed_root_id: None,
-                        bytes: 0,
-                        reason: Some(message),
-                    },
-                );
-            }
+    let lease_vpath = match VPath::from_os_path(&lease_path) {
+        Ok(v) => v,
+        Err(error) => {
+            let detail = error.to_string();
+            return fail_with_rollback(
+                entry,
+                VfsError::InvalidInput {
+                    message: detail.clone(),
+                },
+                &format!("Invalid lease path: {detail}"),
+                Some(&lease_path),
+                false,
+                mutations,
+            );
+        }
+    };
+    match context.provider.capture_mutation_proof(&lease_vpath) {
+        Ok(proof) => mutations.push(ItemMutation::Created {
+            target: lease_vpath,
+            proof,
+        }),
+        Err(error) => {
+            return fail_with_rollback(
+                entry,
+                error,
+                "Could not record undo proof for folder note",
+                Some(&lease_path),
+                false,
+                mutations,
+            );
         }
     }
 
     // Create the directory link (NTFS junction on Windows, symlink on POSIX) for MoveAndLink.
     let link_created = if entry.action == ManagedIntakeAction::MoveAndLink {
         if let Err(error) = dir_link::create_dir_link(&entry.source, &entry.destination) {
-            if rolled_back_on_error {
-                let _ = fs::remove_file(&lease_path);
-                let _ = helm_platform::rename_no_replace(&entry.destination, &entry.source);
-            }
-            let message = if rolled_back_on_error {
-                format!(
-                    "Could not create directory link at {}: {error}",
-                    entry.source.display()
-                )
-            } else {
-                format!(
-                    "Moved folder to {}, but creating the directory link at {} failed: {error}",
-                    entry.destination.display(),
-                    entry.source.display()
-                )
-            };
-            return (
-                Executed::Failed(VfsError::Io {
-                    message: message.clone(),
-                }),
-                ManagedIntakeItemOutcome {
-                    path: entry.raw_path.clone(),
-                    action: entry.action,
-                    status: ManagedIntakeItemStatus::Failed,
-                    destination: None,
-                    link: None,
-                    observed_root_id: None,
-                    bytes: 0,
-                    reason: Some(message),
+            let detail = error.to_string();
+            return fail_with_rollback(
+                entry,
+                VfsError::Io {
+                    message: detail.clone(),
                 },
+                &format!(
+                    "Could not create directory link at {}: {detail}",
+                    entry.source.display()
+                ),
+                Some(&lease_path),
+                false,
+                mutations,
             );
         }
-        if entry.same_volume {
-            match context.provider.capture_mutation_proof(&entry.from_vpath) {
-                Ok(proof) => mutations.push(ItemMutation::Created {
-                    target: entry.from_vpath.clone(),
-                    proof,
-                }),
-                Err(error) => {
-                    let _ = dir_link::remove_dir_link(&entry.source);
-                    let _ = fs::remove_file(&lease_path);
-                    let _ = helm_platform::rename_no_replace(&entry.destination, &entry.source);
-                    let message =
-                        format!("Could not record undo proof for directory link: {error}");
-                    return (
-                        Executed::Failed(error),
-                        ManagedIntakeItemOutcome {
-                            path: entry.raw_path.clone(),
-                            action: entry.action,
-                            status: ManagedIntakeItemStatus::Failed,
-                            destination: None,
-                            link: None,
-                            observed_root_id: None,
-                            bytes: 0,
-                            reason: Some(message),
-                        },
-                    );
-                }
+        match context.provider.capture_mutation_proof(&entry.from_vpath) {
+            Ok(proof) => mutations.push(ItemMutation::Created {
+                target: entry.from_vpath.clone(),
+                proof,
+            }),
+            Err(error) => {
+                return fail_with_rollback(
+                    entry,
+                    error,
+                    "Could not record undo proof for directory link",
+                    Some(&lease_path),
+                    true,
+                    mutations,
+                );
             }
         }
         Some(entry.source.display().to_string())
@@ -975,6 +857,137 @@ fn execute_one_intake_move(
             observed_root_id: None,
             bytes: entry.bytes,
             reason: None,
+        },
+    )
+}
+
+/// Attempt to restore the original folder cleanly after a post-rename failure.
+/// If rollback succeeds, nothing changed on disk and `Executed::Failed` is returned.
+/// If rollback cannot restore the folder, keep the exact durable mutations in
+/// `Executed::FailedWithMutations` so Undo stays honest and never loses track of
+/// the relocated folder.
+fn fail_with_rollback(
+    entry: &PreparedIntakeMove,
+    error: VfsError,
+    headline: &str,
+    lease_path: Option<&Path>,
+    link_was_created: bool,
+    mut mutations: Vec<ItemMutation>,
+) -> (Executed, ManagedIntakeItemOutcome) {
+    let mut link_removed = !link_was_created;
+    if link_was_created {
+        match dir_link::remove_dir_link(&entry.source) {
+            Ok(()) => {
+                link_removed = true;
+            }
+            Err(rb_err) => {
+                let message = format!(
+                    "{headline}: {error}. Rollback could not remove the link at {} ({rb_err}); the folder currently sits at {}.",
+                    entry.source.display(),
+                    entry.destination.display()
+                );
+                // The unproved link still occupies `entry.source`, so this item cannot
+                // be automatically undone; mark the failure irreversible honestly.
+                mutations.push(ItemMutation::Irreversible {
+                    reason: message.clone(),
+                });
+                return (
+                    Executed::FailedWithMutations { error, mutations },
+                    ManagedIntakeItemOutcome {
+                        path: entry.raw_path.clone(),
+                        action: entry.action,
+                        status: ManagedIntakeItemStatus::Failed,
+                        destination: Some(entry.destination.display().to_string()),
+                        link: Some(entry.source.display().to_string()),
+                        observed_root_id: None,
+                        bytes: 0,
+                        reason: Some(message),
+                    },
+                );
+            }
+        }
+    }
+
+    let mut lease_removed = lease_path.is_none();
+    if let Some(lease_file) = lease_path {
+        match fs::remove_file(lease_file) {
+            Ok(()) => {
+                lease_removed = true;
+                mutations.retain(|m| !matches!(m, ItemMutation::Created { .. }));
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                lease_removed = true;
+                mutations.retain(|m| !matches!(m, ItemMutation::Created { .. }));
+            }
+            Err(_) => {}
+        }
+    }
+
+    if link_removed && lease_removed {
+        match helm_platform::rename_no_replace(&entry.destination, &entry.source) {
+            Ok(()) => {
+                let message = format!("{headline}: {error}");
+                return (
+                    Executed::Failed(error),
+                    ManagedIntakeItemOutcome {
+                        path: entry.raw_path.clone(),
+                        action: entry.action,
+                        status: ManagedIntakeItemStatus::Failed,
+                        destination: None,
+                        link: None,
+                        observed_root_id: None,
+                        bytes: 0,
+                        reason: Some(message),
+                    },
+                );
+            }
+            Err(rb_err) => {
+                let message = format!(
+                    "{headline}: {error}. Rollback could not move the folder back from {} ({rb_err}).",
+                    entry.destination.display()
+                );
+                if mutations.is_empty() {
+                    mutations.push(ItemMutation::Irreversible {
+                        reason: message.clone(),
+                    });
+                }
+                return (
+                    Executed::FailedWithMutations { error, mutations },
+                    ManagedIntakeItemOutcome {
+                        path: entry.raw_path.clone(),
+                        action: entry.action,
+                        status: ManagedIntakeItemStatus::Failed,
+                        destination: Some(entry.destination.display().to_string()),
+                        link: None,
+                        observed_root_id: None,
+                        bytes: 0,
+                        reason: Some(message),
+                    },
+                );
+            }
+        }
+    }
+
+    let message = format!(
+        "{headline}: {error}. Rollback could not remove the folder note; the folder currently sits at {}.",
+        entry.destination.display()
+    );
+    if mutations.is_empty() {
+        mutations.push(ItemMutation::Irreversible {
+            reason: message.clone(),
+        });
+    }
+    (
+        Executed::FailedWithMutations { error, mutations },
+        ManagedIntakeItemOutcome {
+            path: entry.raw_path.clone(),
+            action: entry.action,
+            status: ManagedIntakeItemStatus::Failed,
+            destination: Some(entry.destination.display().to_string()),
+            link: None,
+            observed_root_id: None,
+            bytes: 0,
+            reason: Some(message),
         },
     )
 }
@@ -1028,8 +1041,14 @@ fn prepare_intake_move(
         }
     }
 
-    let same_volume = volumes_match(&source, root_path);
-    let destination = pick_unique_destination(&parent_dir, &source, reserved);
+    if !volumes_match(&source, root_path) {
+        return Err(format!(
+            "Cannot move {} into managed location {:?} because they are on different drives; instant undoable intake moves require the same drive. Choose Watch in place or add a managed location on the same drive.",
+            source.display(),
+            root.id
+        ));
+    }
+    let destination = pick_unique_destination(&parent_dir, &source, reserved)?;
     reserved.insert(destination.clone());
 
     let from_vpath = VPath::from_os_path(&source).map_err(|e| e.to_string())?;
@@ -1047,7 +1066,6 @@ fn prepare_intake_move(
         kind: item.kind.clone(),
         tool: item.tool.clone(),
         action: item.action,
-        same_volume,
         bytes: walk.bytes,
     })
 }
@@ -1165,7 +1183,7 @@ fn pick_unique_destination(
     parent_dir: &Path,
     source: &Path,
     reserved: &BTreeSet<PathBuf>,
-) -> PathBuf {
+) -> Result<PathBuf, String> {
     let leaf = source
         .file_name()
         .and_then(|s| s.to_str())
@@ -1182,17 +1200,41 @@ fn pick_unique_destination(
         Some(prefix) => format!("{prefix}-{leaf}"),
         None => leaf,
     };
+    let check_free = |candidate: &Path| -> Result<bool, String> {
+        if reserved.contains(candidate) {
+            return Ok(false);
+        }
+        match fs_no_follow::metadata(candidate) {
+            Ok(_) => Ok(false),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
+            Err(error) => Err(format!(
+                "Could not check destination {}: {error}",
+                candidate.display()
+            )),
+        }
+    };
     let first = parent_dir.join(&base);
-    if !reserved.contains(&first) && fs_no_follow::metadata(&first).is_err() {
-        return first;
+    if check_free(&first)? {
+        return Ok(first);
     }
     for n in 2..10_000u32 {
         let candidate = parent_dir.join(format!("{base}-{n}"));
-        if !reserved.contains(&candidate) && fs_no_follow::metadata(&candidate).is_err() {
-            return candidate;
+        if check_free(&candidate)? {
+            return Ok(candidate);
         }
     }
-    parent_dir.join(format!("{base}-{}", now().timestamp_millis()))
+    Err(format!(
+        "Could not find an unused destination folder name under {} for {base:?}.",
+        parent_dir.display()
+    ))
+}
+
+fn resolve_plan_output_parent(out: &Path) -> Result<PathBuf, ManagedError> {
+    match out.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => Ok(parent.to_path_buf()),
+        _ => std::env::current_dir()
+            .map_err(|error| ManagedError::io(out, "resolve current directory", error)),
+    }
 }
 
 fn planned_watch_id(source: &Path, config: &Config) -> String {
@@ -1482,11 +1524,11 @@ impl ScanState<'_> {
                 "Contains a Git worktree with local changes; watching in place avoids disturbing Git."
                     .into(),
             )
-        } else if !same_volume && kind == "cache" {
+        } else if !same_volume {
             (
                 ManagedIntakeAction::WatchInPlace,
                 true,
-                "On a different drive from your managed location; watch in place by default to avoid copying large caches across drives."
+                "On a different drive from your managed location; watch in place by default (or add a managed location on this drive for instant undoable moves)."
                     .into(),
             )
         } else if profile.is_some() && kind == "cache" && !env_redirect_active {
@@ -1527,14 +1569,29 @@ impl ScanState<'_> {
             if self.should_stop() {
                 return None;
             }
-            let Ok(entries) = fs::read_dir(&dir) else {
-                continue;
+            let entries = match fs::read_dir(&dir) {
+                Ok(entries) => entries,
+                Err(error) => {
+                    self.warnings
+                        .push(format!("Could not measure {}: {error}", dir.display()));
+                    return None;
+                }
             };
-            for entry in entries.flatten() {
+            for entry in entries {
                 if self.should_stop() {
                     return None;
                 }
                 self.visited_entries += 1;
+                let entry = match entry {
+                    Ok(entry) => entry,
+                    Err(error) => {
+                        self.warnings.push(format!(
+                            "Could not read entry in {}: {error}",
+                            dir.display()
+                        ));
+                        return None;
+                    }
+                };
                 let path = entry.path();
                 let Ok((meta, is_link)) = fs_no_follow::metadata(&path) else {
                     continue;
@@ -1600,24 +1657,32 @@ fn volumes_match(left: &Path, right: &Path) -> bool {
     left_vol == right_vol
 }
 
-fn copy_dir_no_follow(src: &Path, dst: &Path) -> io::Result<()> {
-    fs::create_dir(dst)?;
-    for entry in fs::read_dir(src)? {
-        let entry = entry?;
-        let child_src = entry.path();
-        let child_dst = dst.join(entry.file_name());
-        let (meta, is_link) = fs_no_follow::metadata(&child_src)?;
-        if is_link {
-            return Err(io::Error::other(format!(
-                "refusing to copy link inside {}",
-                child_src.display()
-            )));
-        }
-        if meta.is_dir() {
-            copy_dir_no_follow(&child_src, &child_dst)?;
-        } else if meta.is_file() {
-            fs::copy(&child_src, &child_dst)?;
-        }
+#[cfg(test)]
+mod intake_unit_tests {
+    use super::*;
+
+    #[test]
+    fn bare_filename_resolves_to_current_dir_for_managed_root_guard() {
+        let parent = resolve_plan_output_parent(Path::new("plan.json")).expect("resolve parent");
+        assert_eq!(parent, std::env::current_dir().expect("cwd"));
+
+        let nested = resolve_plan_output_parent(Path::new("sub/plan.json")).expect("nested");
+        assert_eq!(nested, Path::new("sub"));
     }
-    Ok(())
+
+    #[test]
+    fn pick_unique_destination_skips_reserved_and_existing_entries() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let parent = tmp.path().join("cache");
+        let src = tmp.path().join("repo").join("target");
+        fs::create_dir_all(&parent).expect("parent");
+        fs::create_dir_all(&src).expect("src");
+        fs::create_dir(parent.join("repo-target")).expect("existing");
+
+        let mut reserved = BTreeSet::new();
+        reserved.insert(parent.join("repo-target-2"));
+
+        let picked = pick_unique_destination(&parent, &src, &reserved).expect("pick");
+        assert_eq!(picked, parent.join("repo-target-3"));
+    }
 }
