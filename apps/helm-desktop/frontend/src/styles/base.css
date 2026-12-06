@@ -2453,13 +2453,20 @@ img.row__icon {
   white-space: nowrap;
 }
 
+.row__git-marker,
+.row__git-marker-slot {
+  flex: 0 0 2.5rem;
+  inline-size: 2.5rem;
+}
+
 .row__git-marker {
-  flex: 0 0 auto;
-  max-inline-size: 4rem;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: pre;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
   font-variant-numeric: tabular-nums;
+  text-align: center;
 }
 
 .row__match-position {

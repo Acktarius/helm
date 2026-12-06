@@ -49,3 +49,55 @@ fn requests_during_a_slow_scan_queue_one_replacement_and_discard_the_old_result(
     ));
     assert_eq!(LAUNCHES.load(Ordering::Relaxed), expected_worktrees.len());
 }
+
+#[test]
+fn identical_rescan_does_not_notify_or_bump_generation_unless_refreshing_was_observed() {
+    fn stable_status(_: &Path, _: &AtomicBool) -> std::io::Result<&'static str> {
+        Ok("same")
+    }
+
+    let (wake, ready) = mpsc::channel();
+    let mut scans = Scans::new(stable_status).with_waker(Arc::new(move || {
+        wake.send(()).expect("scan completion");
+    }));
+    let root = PathBuf::from("stable-fixture");
+
+    scans.request(&root, false);
+    ready
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("initial scan");
+    assert_eq!(scans.settle(), vec![root.clone()]);
+    let initial_gen = scans.successful_generation(&root);
+    assert!(initial_gen > 0);
+
+    // Unobserved rescan with identical result: no notification and no generation bump.
+    scans.request(&root, true);
+    ready
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("second scan");
+    assert!(scans.settle().is_empty());
+    assert_eq!(scans.successful_generation(&root), initial_gen);
+
+    // Observed refreshing rescan with identical result: notifies so header leaves
+    // Refreshing, but keeps successful_generation stable so ignore cache survives.
+    scans.request(&root, true);
+    assert!(matches!(
+        scans.state(&root),
+        ScanState::Ready {
+            refreshing: true,
+            ..
+        }
+    ));
+    ready
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("third scan");
+    assert_eq!(scans.settle(), vec![root.clone()]);
+    assert_eq!(scans.successful_generation(&root), initial_gen);
+    assert!(matches!(
+        scans.state(&root),
+        ScanState::Ready {
+            refreshing: false,
+            ..
+        }
+    ));
+}

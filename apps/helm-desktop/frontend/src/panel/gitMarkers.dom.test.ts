@@ -141,3 +141,62 @@ it("re-queries only the tab named by the Git invalidation", async () => {
   routeCoreEvent(event, { onListing, onJob: vi.fn(), onLocations: vi.fn() });
   expect(onListing).toHaveBeenCalledExactlyOnceWith(event.GitMarkersChanged.tab);
 });
+
+it("renders git markers in a fixed left gutter before the icon and name, reserving space on clean rows", async () => {
+  const mixedRows: Row[] = [
+    { name: "changed", is_dir: false, is_hidden: false, is_symlink: false, selected: false, size: 0 },
+    { name: "clean", is_dir: false, is_hidden: false, is_symlink: false, selected: false, size: 0 },
+  ];
+  const mixedGit: GitWindow = {
+    state: "current",
+    branch: "main",
+    markers: [
+      { change: { index: "M", worktree: ".", conflicted: false } },
+      null,
+    ],
+  };
+  let nextGit: GitWindow | null = mixedGit;
+  boundary.query.mockImplementation(async (q: Query) => {
+    if (typeof q !== "string" && "PaneChrome" in q) {
+      return { PaneChrome: { path: "/fixture", provider_kind: "Local", provider_label: "Local", breadcrumbs: [], sort_key: "Name", sort_direction: "Asc", filter: null } };
+    }
+    return {
+      Window: {
+        source_id: 1, generation: 1, complete: true, enumeration_phase: "Complete",
+        total: mixedRows.length, rows: mixedRows, git: nextGit,
+      },
+    };
+  });
+
+  const panel = mount();
+  await settle();
+
+  const options = [...panel.host.querySelectorAll('[role="option"]')];
+  const [firstRow, secondRow] = options;
+  expect(firstRow).toBeDefined();
+  expect(secondRow).toBeDefined();
+  const firstCell = firstRow!.querySelector(".row__name-cell")!;
+  const firstChildren = [...firstCell.children];
+  const markerPos = firstChildren.findIndex(el => el.classList.contains("row__git-marker"));
+  const iconPos = firstChildren.findIndex(el => el.classList.contains("row__icon"));
+  const namePos = firstChildren.findIndex(el => el.classList.contains("row__name"));
+  expect(markerPos).toBeGreaterThan(0); // after checkbox
+  expect(markerPos).toBeLessThan(iconPos);
+  expect(iconPos).toBeLessThan(namePos);
+
+  // Clean row has an empty fixed-width slot instead of a visible badge.
+  expect(secondRow!.querySelector(".row__git-marker")).toBeNull();
+  expect(secondRow!.querySelector(".row__git-marker-slot")).not.toBeNull();
+
+  // Unchanged refresh keeps the same badge DOM node without recreating it.
+  const badgeBefore = firstRow!.querySelector(".row__git-marker");
+  panel.refresh();
+  await settle();
+  expect(firstRow!.querySelector(".row__git-marker")).toBe(badgeBefore);
+
+  // Outside a repo (git: null), no git gutter slot is rendered.
+  nextGit = null;
+  panel.refresh();
+  await settle();
+  expect(panel.host.querySelector(".row__git-marker-slot")).toBeNull();
+});

@@ -36,6 +36,7 @@ struct Entry<T> {
     successful_generation: u64,
     status: Option<T>,
     error: Option<String>,
+    observed_refreshing: bool,
 }
 
 impl<T> Default for Entry<T> {
@@ -45,6 +46,7 @@ impl<T> Default for Entry<T> {
             successful_generation: 0,
             status: None,
             error: None,
+            observed_refreshing: false,
         }
     }
 }
@@ -84,7 +86,7 @@ impl<T> Drop for Scans<T> {
     }
 }
 
-impl<T: Send + 'static> Scans<T> {
+impl<T: PartialEq + Send + 'static> Scans<T> {
     pub fn new(scan: fn(&Path, &AtomicBool) -> io::Result<T>) -> Self {
         let (send, receive) = mpsc::channel();
         Self {
@@ -126,7 +128,9 @@ impl<T: Send + 'static> Scans<T> {
         if refresh || (!pending && entry.status.is_none() && entry.error.is_none()) {
             self.next_generation += 1;
             entry.generation = self.next_generation;
-            entry.error = None;
+            if entry.error.take().is_some() {
+                entry.observed_refreshing = true;
+            }
             if !self.queued.iter().any(|queued| queued == root) {
                 self.queued.push_back(root.to_owned());
             }
@@ -213,15 +217,29 @@ impl<T: Send + 'static> Scans<T> {
         }
         if let Some(entry) = self.entries.get_mut(&root) {
             if entry.generation == generation {
+                let notify_refresh_end = std::mem::take(&mut entry.observed_refreshing);
                 match result {
                     Ok(status) => {
-                        entry.status = Some(status);
-                        entry.successful_generation = generation;
-                        entry.error = None;
+                        let status_changed = entry.status.as_ref() != Some(&status);
+                        let had_error = entry.error.take().is_some();
+                        if status_changed {
+                            entry.status = Some(status);
+                            entry.successful_generation = generation;
+                            return Some(root);
+                        }
+                        if had_error || notify_refresh_end {
+                            return Some(root);
+                        }
                     }
-                    Err(error) => entry.error = Some(error.to_string()),
+                    Err(error) => {
+                        let message = error.to_string();
+                        let error_changed = entry.error.as_deref() != Some(message.as_str());
+                        entry.error = Some(message);
+                        if error_changed || notify_refresh_end {
+                            return Some(root);
+                        }
+                    }
                 }
-                return Some(root);
             }
         }
         None
@@ -229,11 +247,14 @@ impl<T: Send + 'static> Scans<T> {
 
     pub fn state(&mut self, root: &Path) -> ScanState<'_, T> {
         self.poll();
-        let Some(entry) = self.entries.get(root) else {
-            return ScanState::Pending;
-        };
         let refreshing = self.queued.iter().any(|queued| queued == root)
             || self.running.as_ref().is_some_and(|(path, _)| path == root);
+        let Some(entry) = self.entries.get_mut(root) else {
+            return ScanState::Pending;
+        };
+        if refreshing && entry.status.is_some() {
+            entry.observed_refreshing = true;
+        }
         let Some(status) = &entry.status else {
             return entry
                 .error

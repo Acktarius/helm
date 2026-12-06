@@ -352,6 +352,14 @@ export function FilePanel(props: FilePanelProps) {
   const owningTab = () => props.tab;
   const window_ = projectionState.window;
   const git = () => window_()?.git;
+  const gitHeaderText = createMemo(() => {
+    const status = git();
+    return status ? gitHeader(status) : null;
+  });
+  const hasGitGutter = createMemo(() => {
+    const status = git();
+    return status != null && status.state !== "unavailable";
+  });
   const chrome = projectionState.chrome;
   const savedFolder = () => chrome()?.saved_folder;
   const savedName = () => { const saved = savedFolder(); return saved?.kind === "saved" ? saved.name : null; };
@@ -1815,8 +1823,8 @@ export function FilePanel(props: FilePanelProps) {
       {/* Provider-retry banner slot (N13) — between the chrome it belongs
           under and the listing it speaks about. */}
       {props.banner}
-      <Show when={git()}>{status => (
-        <div class="panel__git-status" title={gitHeader(status())}>{gitHeader(status())}</div>
+      <Show when={gitHeaderText()}>{header => (
+        <div class="panel__git-status" title={header()}>{header()}</div>
       )}</Show>
       <Show when={window_()?.quick_search}>{search => (
         <div class="panel__filename-search" aria-hidden="true">
@@ -1934,14 +1942,21 @@ export function FilePanel(props: FilePanelProps) {
                     {(entry, rowIdx) => {
                       const option = () => virtualOptionMetadata(props.side, entry(), listingTotal());
                       const marker = () => gitMarkerAt(git(), rowIdx);
-                      const markerDescription = createMemo(() => {
-                        const value = marker();
-                        return value == null ? null : describeGitMarker(value);
-                      });
+                      const markerDescription = createMemo(
+                        () => {
+                          const value = marker();
+                          return value == null ? null : describeGitMarker(value);
+                        },
+                        undefined,
+                        {
+                          equals: (prev, next) =>
+                            prev?.text === next?.text && prev?.label === next?.label,
+                        },
+                      );
                       const describedBy = () => {
                         const descriptions = [];
                         if (entry().row.pending_cut) descriptions.push(`${option().id}-cut`);
-                        if (marker()) descriptions.push(`${option().id}-git`);
+                        if (markerDescription()) descriptions.push(`${option().id}-git`);
                         return descriptions.join(" ") || undefined;
                       };
                       return (
@@ -2050,6 +2065,22 @@ export function FilePanel(props: FilePanelProps) {
                             }}
                           />
                           </Show>
+                          <Show when={hasGitGutter()}>
+                            <Show
+                              when={markerDescription()}
+                              fallback={<span class="row__git-marker-slot" aria-hidden="true" />}
+                            >
+                              {description => (
+                                <span
+                                  class="row__git-marker"
+                                  id={`${option().id}-git`}
+                                  role="img"
+                                  aria-label={description().label}
+                                  title={description().label}
+                                >{description().text}</span>
+                              )}
+                            </Show>
+                          </Show>
                           <Show
                             when={!isParentRow(entry().row)}
                             fallback={<ParentEntryIcon />}
@@ -2127,15 +2158,6 @@ export function FilePanel(props: FilePanelProps) {
                               {(position) => <span class="row__match-position">{`Line ${position()}`}</span>}
                             </Show>
                           </Show>
-                          <Show when={markerDescription()}>{description => (
-                            <span
-                              class="row__git-marker"
-                              id={`${option().id}-git`}
-                              role="img"
-                              aria-label={description().label}
-                              title={description().label}
-                            >{description().text}</span>
-                          )}</Show>
                           {/* Its own appearance and its own words — never the
                               selected style and never the selected aria text.
                               "Waiting" on purpose: a staged Cut has removed
