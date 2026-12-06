@@ -96,6 +96,8 @@ mod file_colors_bench;
 mod file_diff;
 mod find_index_cli;
 mod folder_tree_bench;
+#[cfg(feature = "dev-fixtures")]
+mod history_bench;
 mod hotlist;
 mod managed;
 mod project_places;
@@ -10464,6 +10466,14 @@ const BENCH_BUDGET_ENUMERATE: Duration = Duration::from_millis(150);
 const BENCH_BUDGET_RESORT: Duration = Duration::from_millis(50);
 #[cfg(feature = "dev-fixtures")]
 const BENCH_BUDGET_FILTER: Duration = Duration::from_millis(30);
+/// First 50-row History window over 100,000 finished jobs, filtered by path
+/// text or by status. Typing in the History path box is the §3 type-to-filter
+/// interaction, so both share its 30 ms budget (see `docs/benchmarks.md`
+/// § History filter).
+#[cfg(feature = "dev-fixtures")]
+const BENCH_BUDGET_HISTORY_PATH: Duration = Duration::from_millis(30);
+#[cfg(feature = "dev-fixtures")]
+const BENCH_BUDGET_HISTORY_STATUS: Duration = Duration::from_millis(30);
 
 /// One measured metric from the `bench` suite: an id (`enumerate`/
 /// `re-sort`/`filter-keystroke`), how long it took, and the strict budget it
@@ -10820,6 +10830,17 @@ fn run_bench_inner(check: bool, entries: usize, multiplier: f64) -> Result<(), C
         id: "file-colors-window",
         elapsed: file_colors_bench::measure(samples)?,
         strict_budget: Duration::from_millis(5),
+    });
+    let history = history_bench::measure(entries, samples)?;
+    measurements.push(BenchMeasurement {
+        id: "history-filter-path",
+        elapsed: history.path,
+        strict_budget: BENCH_BUDGET_HISTORY_PATH,
+    });
+    measurements.push(BenchMeasurement {
+        id: "history-filter-status",
+        elapsed: history.status,
+        strict_budget: BENCH_BUDGET_HISTORY_STATUS,
     });
     for m in &measurements {
         println!("{}", m.report_line(multiplier));

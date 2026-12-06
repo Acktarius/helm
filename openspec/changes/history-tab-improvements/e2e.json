@@ -3,17 +3,13 @@
   "notApplicable": null,
   "steps": [
     {
-      "name": "<boot>",
-      "cmd": "<command that starts the system, e.g. docker compose up -d api worker>"
+      "name": "build-helm-cli",
+      "cmd": "cargo build -p helm-cli --bins --jobs 2"
     },
     {
-      "name": "<produce>",
-      "cmd": "<command that drives the real production entry point, e.g. node scripts/e2e/enqueue-analyze.mjs>",
-      "expect": "<regex the combined output must match — delete this field if exit code 0 is enough>"
-    },
-    {
-      "name": "<consume-assert>",
-      "cmd": "<command that proves the domain side effects exist, e.g. node scripts/e2e/assert-ratified.mjs>"
+      "name": "cli-product-loop",
+      "cmd": "cargo test -p helm-cli --jobs 2 --test integration history_product:: -- --test-threads=2",
+      "expect": "test result: ok\\. [1-9][0-9]* passed; 0 failed"
     }
   ]
 }

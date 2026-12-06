@@ -226,6 +226,49 @@ The **5 ms** strict budget leaves about 3× headroom over the fastest sample.
 The full release `HELM_BENCH_MULTIPLIER=3 helm-cli bench --check` run passed
 all six budgets, with a colour window of **1.672 ms** against the 15 ms VM gate.
 
+## History filter
+
+`history-filter-path` and `history-filter-status` time one History window
+(`Engine::queue_window`, first page, 50 rows) over a History of `--entries`
+finished jobs, at most 100,000 (the `history.keep_jobs` limit; at least 10).
+The default `bench` therefore uses 100,000 jobs. One filter matches path
+text that names a single clean job in the middle of History; the other asks
+for Problems, which every tenth job is.
+
+The History is real engine state. Two copies run on a fake file system with a
+journal: one clean, one whose source cannot be read. Compaction turns them
+into History records, which are repeated under new job ids with numbered
+paths, failed items included. Opening that journal recovers every job, as a
+restart does. Writing and opening the journal happen before the timer, and the
+timed call touches no disk. Each sample checks the matched total, the rows
+returned, and that the path match is the expected job and every status row
+has problems.
+
+Each finished job keeps its History filter paths (first source, destination,
+recorded failed items) lower-cased in one string, built when the job settles
+or is recovered. A path filter compares bytes against that string and builds
+nothing per query; a counting test in `helm-ops` (`history_search_tests`)
+guards that. By estimate (not measured), the string costs roughly
+100–250 bytes per job for typical paths, about 10–25 MB for 100,000 jobs,
+plus about two paths per recorded failed item.
+
+Seven release invocations of `helm-cli bench` on 2026-12-06 (Windows 10
+VMware guest, 8 vCPUs on a Xeon E5-2680 v4, 24 GiB RAM, rustc 1.95.0):
+
+| Metric | Min | Median | Max | Strict budget |
+|---|---:|---:|---:|---:|
+| `history-filter-path` | 20.931 ms | 22.522 ms | 26.098 ms | 30 ms |
+| `history-filter-status` | 7.229 ms | 11.072 ms | 14.294 ms | 30 ms |
+
+Typing in the History path box is the type-to-filter interaction, so both
+metrics use the §3 30 ms type-to-filter budget. Before the paths were kept
+per job, the path filter rebuilt and lower-cased every path per query and
+measured 80–92 ms on the same VM.
+
+`HELM_BENCH_MULTIPLIER=3 helm-cli bench --check` (release, same VM and day)
+passed all eight budgets: `history-filter-path` 21.812 ms (≤ 90 ms),
+`history-filter-status` 10.020 ms (≤ 90 ms).
+
 ## Methodology
 
 Read this before adding a number to the table above.
@@ -273,7 +316,8 @@ Rules that produced the numbers above, and that a re-calibration should follow:
 ## CI enforcement
 
 `helm-cli bench --check` is the gate. It runs the three Phase 1 measurements,
-two listing measurements with Git enabled, and the file-colour window measurement.
+two listing measurements with Git enabled, the file-colour window measurement and
+the two [History filter](#history-filter) measurements.
 It reports the fastest of three
 samples for each metric and exits non-zero if any exceeds its budget ×
 `HELM_BENCH_MULTIPLIER`.

@@ -1340,6 +1340,8 @@ struct JobRecord {
     /// than derived from `id` (submission order and finish order need not
     /// agree once more than one job can be in flight, or after recovery).
     terminal_sequence: Option<u64>,
+    /// Lower-cased History filter paths; built once the job is terminal.
+    history_search: Option<HistorySearch>,
     /// The wall-clock moment this job settled, stamped once by
     /// [`Shared::note_order`] in the same branch that stamps
     /// [`Self::terminal_sequence`] — `None` until it settles, exactly like
@@ -2174,12 +2176,18 @@ impl HistoryPath<'_> {
         VPath::from_segments(self.segments.iter().chain(self.child).cloned().collect())
     }
 
-    fn matches(self, needle: &str, scratch: &mut String) -> bool {
-        scratch.clear();
-        self.write_path(scratch, |out, segment| {
-            out.extend(segment.chars().flat_map(char::to_lowercase));
+    /// Append the path lower-cased the way History path filters compare it.
+    fn write_lowercase(self, out: &mut String) {
+        self.write_path(out, |out, segment| {
+            // ASCII lower-cases in place; per-char Unicode tables are much slower.
+            if segment.is_ascii() {
+                let start = out.len();
+                out.push_str(segment);
+                out[start..].make_ascii_lowercase();
+            } else {
+                out.extend(segment.chars().flat_map(char::to_lowercase));
+            }
         });
-        scratch.contains(needle)
     }
 }
 
@@ -2265,27 +2273,121 @@ fn first_destination(request: &JobRequest) -> Option<VPath> {
     }
 }
 
-fn history_path_matches(record: &JobRecord, needle: &str, scratch: &mut String) -> bool {
+#[cfg(test)]
+thread_local! {
+    /// History search texts built on this thread; see `history_search_tests`.
+    static HISTORY_SEARCH_BUILDS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The paths a History path filter searches: the first source, the
+/// destination and the recorded failed items (at most
+/// [`FAILED_ITEMS_RECORDED_MAX`]).
+fn for_each_history_search_path(record: &JobRecord, mut each: impl FnMut(HistoryPath<'_>)) {
     let (source, destination) = history_paths(&record.spec.request);
-    let mut matches = |path: HistoryPath<'_>| path.matches(needle, scratch);
-    source.is_some_and(|(path, _)| matches(path))
-        || destination.is_some_and(&mut matches)
-        || record
-            .failures
-            .iter()
-            .take(FAILED_ITEMS_RECORDED_MAX)
-            .any(|failure| {
-                failure
-                    .source
-                    .iter()
-                    .chain(failure.target.iter())
-                    .any(|path| {
-                        matches(HistoryPath {
-                            segments: path.segments(),
-                            child: None,
-                        })
-                    })
-            })
+    let failed = record
+        .failures
+        .iter()
+        .take(FAILED_ITEMS_RECORDED_MAX)
+        .flat_map(|failure| failure.source.iter().chain(failure.target.iter()))
+        .map(|path| HistoryPath {
+            segments: path.segments(),
+            child: None,
+        });
+    source
+        .map(|(path, _)| path)
+        .into_iter()
+        .chain(destination)
+        .chain(failed)
+        .for_each(&mut each);
+}
+
+/// Separates the paths in [`HistorySearch::text`].
+const HISTORY_SEARCH_SEPARATOR: char = '\0';
+
+/// A finished job's History filter paths, lower-cased once. Built when the
+/// job becomes terminal or is recovered, so a filter over a large History
+/// compares bytes instead of rebuilding every path per query.
+#[derive(Debug)]
+struct HistorySearch {
+    /// `failures.len()` when built; a record whose failures grew since is
+    /// searched afresh rather than through stale text.
+    failures: usize,
+    /// Every path, lower-cased, separated by [`HISTORY_SEARCH_SEPARATOR`].
+    /// A needle without that character cannot match across two paths, so
+    /// one scan gives the same answer as matching each path on its own.
+    text: Box<str>,
+}
+
+impl HistorySearch {
+    fn build(record: &JobRecord) -> Self {
+        #[cfg(test)]
+        HISTORY_SEARCH_BUILDS.with(|builds| builds.set(builds.get() + 1));
+        let mut text = String::new();
+        for_each_history_search_path(record, |path| {
+            if !text.is_empty() {
+                text.push(HISTORY_SEARCH_SEPARATOR);
+            }
+            path.write_lowercase(&mut text);
+        });
+        Self {
+            failures: record.failures.len(),
+            text: text.into_boxed_str(),
+        }
+    }
+
+    fn is_current(&self, record: &JobRecord) -> bool {
+        self.failures == record.failures.len()
+    }
+
+    /// `text.contains(needle)` for a needle without the separator. Compares
+    /// bytes directly: the text is short, and `str::contains` sets up a
+    /// searcher per call, which cost more than the comparison across a
+    /// 100,000-job History. A byte match of valid UTF-8 in valid UTF-8
+    /// starts and ends on character boundaries, so it is the same answer.
+    fn matches(&self, needle: &str) -> bool {
+        let needle = needle.as_bytes();
+        let Some(&first) = needle.first() else {
+            return true;
+        };
+        self.text
+            .as_bytes()
+            .windows(needle.len())
+            .any(|window| window.first() == Some(&first) && window == needle)
+    }
+}
+
+/// Keep a terminal record's [`HistorySearch`] current. Called wherever a job
+/// becomes terminal or is recovered, and on every later touch.
+fn refresh_history_search(record: &mut JobRecord) {
+    if record.order_group == ActiveGroup::Terminal
+        && !record
+            .history_search
+            .as_ref()
+            .is_some_and(|search| search.is_current(record))
+    {
+        record.history_search = Some(HistorySearch::build(record));
+    }
+}
+
+/// `needle` is already lower-cased. Reads the text built at settlement; only
+/// a record changed behind [`refresh_history_search`]'s back is built here.
+/// A needle holding the separator (no real file name does) is matched path
+/// by path, so it still matches only within one path.
+fn history_path_matches(record: &JobRecord, needle: &str) -> bool {
+    if needle.contains(HISTORY_SEARCH_SEPARATOR) {
+        let mut found = false;
+        let mut path_text = String::new();
+        for_each_history_search_path(record, |path| {
+            path_text.clear();
+            path.write_lowercase(&mut path_text);
+            found |= path_text.contains(needle);
+        });
+        return found;
+    }
+    match &record.history_search {
+        Some(search) if search.is_current(record) => search.matches(needle),
+        _ => HistorySearch::build(record).matches(needle),
+    }
 }
 
 /// `route` with its path count replaced by `count`, when known — a retired
@@ -2571,6 +2673,7 @@ impl JobRecord {
             // returns; a fresh submission always starts `None` and gets its
             // real one from `Shared::note_order`.
             terminal_sequence: None,
+            history_search: None,
             // Restore the journaled settlement time when present; legacy
             // journals without one honestly keep `None` ("Time unavailable").
             finish_time: job.finish_time,
@@ -3557,6 +3660,7 @@ fn reverse_job_record(
         reverse_items: Some(items),
         order_group: active_group(JobState::Queued, awaiting_resume),
         terminal_sequence: None,
+        history_search: None,
         finish_time: None,
         finalizing: false,
         // `run_reverse_job` never calls `ctx.progress` or classifies a
@@ -3778,6 +3882,7 @@ impl Shared {
             record.terminal_sequence = Some(self.next_terminal_seq.fetch_add(1, Ordering::Release));
             record.finish_time = Some(self.clock.wall_now());
         }
+        refresh_history_search(record);
     }
 
     /// Unconditionally count a brand-new job entering Active. Submission
@@ -4171,6 +4276,7 @@ impl Engine {
                 record.terminal_sequence = Some(next_terminal_seq);
                 next_terminal_seq += 1;
             }
+            refresh_history_search(&mut record);
             jobs.insert(id, record);
         }
         for (original, retry) in retry_links {
@@ -5003,6 +5109,7 @@ impl Engine {
             reverse_items: None,
             order_group: ActiveGroup::Queued,
             terminal_sequence: None,
+            history_search: None,
             finish_time: None,
             finalizing: false,
             current_item: None,
@@ -5645,8 +5752,6 @@ impl Engine {
             .and_then(|filter| filter.path.as_deref())
             .filter(|path| !path.is_empty())
             .map(|path| path.chars().flat_map(char::to_lowercase).collect());
-        let mut scratch = String::new();
-
         let jobs = lock(&self.shared.jobs);
         let order_generation = self.shared.order_generation.load(Ordering::Relaxed);
         let mut rows: Vec<(u64, &JobRecord)> = jobs
@@ -5660,7 +5765,7 @@ impl Engine {
                     || (!kinds.is_empty() && !kinds.contains(&op_kind(&record.spec.request)))
                     || needle
                         .as_deref()
-                        .is_some_and(|needle| !history_path_matches(record, needle, &mut scratch))
+                        .is_some_and(|needle| !history_path_matches(record, needle))
                 {
                     return false;
                 }
@@ -10278,6 +10383,10 @@ mod decision_durability_tests {
 #[cfg(test)]
 #[path = "failure_parking_tests.rs"]
 mod failure_parking_tests;
+
+#[cfg(test)]
+#[path = "history_search_tests.rs"]
+mod history_search_tests;
 
 #[cfg(test)]
 mod phase3_skip_boundary_tests {
