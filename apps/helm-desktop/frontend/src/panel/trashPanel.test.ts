@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 
 import type { CommandInfo, TrashRow, TrashWindow } from "../generated/api";
@@ -262,5 +263,39 @@ describe("Function-key bar and confirmation prompts on the Trash route", () => {
     await gate.accept();
     expect(execute).toHaveBeenCalledWith("trash.purge", { confirmed: true, capture });
     expect(onDeleted).toHaveBeenCalledWith("trash.purge");
+  });
+});
+
+describe("Trash pane regression guards (focus, Back, Locations row, FilePanel row parity)", () => {
+  it("activates the Trash tab/pane via tab.activate before nav.history_back and never calls pane.focus", () => {
+    const mainSrc = readFileSync(new URL("../main.tsx", import.meta.url), "utf8");
+    expect(mainSrc).not.toContain('execute("pane.focus"');
+    const backIdx = mainSrc.indexOf("function backFromTrashPane");
+    expect(backIdx).toBeGreaterThan(-1);
+    const backBlock = mainSrc.slice(backIdx, backIdx + 260);
+    expect(backBlock).toContain("await focusTrashPane(side, tab)");
+    expect(backBlock).toContain('await activateShellCommand("nav.history_back")');
+  });
+
+  it("reuses FilePanel row/cursor/selection/checkbox classes and drops the outer panel focus ring", () => {
+    const panelSrc = readFileSync(new URL("./TrashPanel.tsx", import.meta.url), "utf8");
+    expect(panelSrc).toContain('class="row trash-panel__row"');
+    expect(panelSrc).toContain('"row--cursor": isCursor()');
+    expect(panelSrc).toContain('"row--selected": row.selected');
+    expect(panelSrc).toContain('class="row__check"');
+    expect(panelSrc).toContain('"row__check--on": row.selected');
+
+    const css = readFileSync(new URL("../styles/base.css", import.meta.url), "utf8");
+    expect(css).toMatch(/\.trash-panel:focus-visible\s*\{\s*outline:\s*none;/s);
+  });
+
+  it("draws Trash as a full-width Locations action row outside the footer", () => {
+    const overlaySrc = readFileSync(new URL("../overlays/LocationsOverlay.tsx", import.meta.url), "utf8");
+    const browseIdx = overlaySrc.indexOf('data-testid="switcher-browse-network"');
+    const trashIdx = overlaySrc.indexOf('data-testid="switcher-open-trash"');
+    const footerIdx = overlaySrc.indexOf('<div class="locations-menu__footer">');
+    expect(trashIdx).toBeGreaterThan(browseIdx);
+    expect(trashIdx).toBeLessThan(footerIdx);
+    expect(overlaySrc.slice(footerIdx)).not.toContain('data-testid="switcher-open-trash"');
   });
 });

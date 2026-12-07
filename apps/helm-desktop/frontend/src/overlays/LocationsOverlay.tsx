@@ -442,6 +442,30 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
               </svg>
             </li>
             </Show>
+            <Show when={actions().includes("trash")}>
+            <li
+              class="locations-menu__row locations-menu__row--action"
+              classList={{ "locations-menu__row--active": actionActive("trash") }}
+              role="button"
+              id={itemId(actionIndex("trash"))}
+              tabIndex={-1}
+              data-location-focus
+              data-location-active={actionActive("trash") ? "" : undefined}
+              data-testid="switcher-open-trash"
+              aria-label="Trash"
+              onClick={openTrash}
+            >
+              <svg class="locations-menu__provider-icon" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
+                <path d="M216,48H176V40a24,24,0,0,0-24-24H104A24,24,0,0,0,80,40v8H40a8,8,0,0,0,0,16h8V208a16,16,0,0,0,16,16H192a16,16,0,0,0,16-16V64h8a8,8,0,0,0,0-16ZM96,40a8,8,0,0,1,8-8h48a8,8,0,0,1,8,8v8H96Zm96,168H64V64H192ZM112,104v64a8,8,0,0,1-16,0V104a8,8,0,0,1,16,0Zm48,0v64a8,8,0,0,1-16,0V104a8,8,0,0,1,16,0Z" />
+              </svg>
+              <span class="locations-menu__row-main">
+                <span class="locations-menu__row-title">Trash</span>
+              </span>
+              <svg class="locations-menu__chevron" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
+                <path d={phosphorPaths.caretRight} />
+              </svg>
+            </li>
+            </Show>
           </ul>
           <Show when={itemCount() === 0}>
             <p class="locations-menu__status" role="status">No known location matches.</p>
@@ -485,21 +509,6 @@ export function LocationsOverlay(props: LocationsOverlayProps) {
           onClick={manageSaved}
         >
           Manage saved…
-        </button>
-        </Show>
-        <Show when={actions().includes("trash")}>
-        <button
-          type="button"
-          class="locations-menu__link"
-          classList={{ "locations-menu__link--active": actionActive("trash") }}
-          id={itemId(actionIndex("trash"))}
-          disabled={busy()}
-          data-testid="switcher-open-trash"
-          data-location-focus
-          data-location-active={actionActive("trash") ? "" : undefined}
-          onClick={openTrash}
-        >
-          Trash
         </button>
         </Show>
       </div>

@@ -36,6 +36,13 @@ import {
   type TrashContextAction,
 } from "./trashPanel";
 
+/** Regular-weight 256-grid trash bin glyph matching the Phosphor icon set. */
+const TRASH_ICON_PATH =
+  "M216,48H176V40a24,24,0,0,0-24-24H104A24,24,0,0,0,80,40v8H40a8,8,0,0,0,0,16h8V208a16,16,0,0,0,16,16H192a16,16,0,0,0,16-16V64h8a8,8,0,0,0,0-16ZM96,40a8,8,0,0,1,8-8h48a8,8,0,0,1,8,8v8H96Zm96,168H64V64H192ZM112,104v64a8,8,0,0,1-16,0V104a8,8,0,0,1,16,0Zm48,0v64a8,8,0,0,1-16,0V104a8,8,0,0,1,16,0Z";
+
+/** Rows stepped by PageUp / PageDown inside the bounded Trash page. */
+const TRASH_PAGE_STEP = 16;
+
 export interface TrashPanelProps {
   side: PaneSide;
   tab: number;
@@ -49,12 +56,12 @@ export interface TrashPanelProps {
     commandId: "trash.restore" | "trash.restore_to" | "trash.purge" | "trash.empty",
     capture: TrashCapture,
   ) => Promise<void>;
-  /** Navigate back in tab history (leaves the Trash route cleanly). */
-  onBack: () => void;
+  /** Navigate back in this tab's history (activates this tab/pane first). */
+  onBack: (tab: number) => void;
   /** Show an actionable error/hint in the shell status line. */
   onError: (message: string | null) => void;
-  /** Focus this pane when interacted with. */
-  onFocusPane: (side: PaneSide) => void;
+  /** Activate this pane and tab when interacted with. */
+  onFocusPane: (side: PaneSide, tab: number) => Promise<void> | void;
   /** Injectable query seam for tests. */
   queryCore?: (q: Query) => Promise<QueryResult>;
 }
@@ -65,6 +72,12 @@ interface RowMenuState {
   y: number;
 }
 
+function rowIconPath(kind: TrashRow["kind"]): string {
+  if (kind === "directory") return phosphorPaths.dir;
+  if (kind === "symlink") return phosphorPaths.symlink;
+  return phosphorPaths.file;
+}
+
 export function TrashPanel(props: TrashPanelProps) {
   const queryCore = props.queryCore ?? defaultQueryCore;
   const [windowData, setWindowData] = createSignal<TrashWindow | null>(null);
@@ -72,6 +85,8 @@ export function TrashPanel(props: TrashPanelProps) {
   const [filterInput, setFilterInput] = createSignal("");
   const [loadError, setLoadError] = createSignal<string | null>(null);
   const [rowMenu, setRowMenu] = createSignal<RowMenuState | null>(null);
+  let panelRef: HTMLElement | undefined;
+  let filterRef: HTMLInputElement | undefined;
   let fetchSeq = 0;
   let filterPending = 0;
 
@@ -156,16 +171,26 @@ export function TrashPanel(props: TrashPanelProps) {
   };
   const sourceBadges = () => (windowData()?.sources ?? []).map(formatTrashSourceBadge);
 
+  function scrollCursorIntoView(): void {
+    queueMicrotask(() => {
+      const el = panelRef?.querySelector<HTMLElement>(".trash-panel__row.row--cursor");
+      if (typeof el?.scrollIntoView === "function") {
+        el.scrollIntoView({ block: "nearest" });
+      }
+    });
+  }
+
   async function dispatchTrashMutation(
     cmd: Parameters<CoreCommandGateway["dispatch"]>[0],
-    resetOffset = false,
+    options: { resetOffset?: boolean; revealCursor?: boolean } = {},
   ): Promise<void> {
-    props.onFocusPane(props.side);
+    await props.onFocusPane(props.side, props.tab);
     props.onError(null);
     try {
       await props.commandGateway.dispatch(cmd);
-      if (resetOffset) setOffset(0);
-      await fetchWindow(resetOffset ? 0 : offset());
+      if (options.resetOffset) setOffset(0);
+      await fetchWindow(options.resetOffset ? 0 : offset());
+      if (options.revealCursor) scrollCursorIntoView();
     } catch (err) {
       props.onError(err instanceof Error ? err.message : String(err));
     }
@@ -176,7 +201,7 @@ export function TrashPanel(props: TrashPanelProps) {
   ): Promise<void> {
     const win = windowData();
     if (win == null) return;
-    props.onFocusPane(props.side);
+    await props.onFocusPane(props.side, props.tab);
     await props.onRunTrashCommand(commandId, buildTrashCapture(win));
     await fetchWindow();
   }
@@ -184,7 +209,7 @@ export function TrashPanel(props: TrashPanelProps) {
   async function runRowContextAction(row: TrashRow, action: TrashContextAction): Promise<void> {
     setRowMenu(null);
     if (action.disabled) return;
-    props.onFocusPane(props.side);
+    await props.onFocusPane(props.side, props.tab);
     props.onError(null);
     try {
       // Address the right-clicked row explicitly by opaque key: if it is not
@@ -213,7 +238,7 @@ export function TrashPanel(props: TrashPanelProps) {
     const next = nextTrashSort(win.sort, field);
     void dispatchTrashMutation(
       { SetTrashSort: { pane: props.side, tab: props.tab, sort: next } },
-      true,
+      { resetOffset: true },
     );
   }
 
@@ -222,17 +247,58 @@ export function TrashPanel(props: TrashPanelProps) {
     filterPending += 1;
     void dispatchTrashMutation(
       { SetTrashFilter: { pane: props.side, tab: props.tab, filter: value } },
-      true,
+      { resetOffset: true },
     ).finally(() => {
       filterPending = Math.max(0, filterPending - 1);
     });
+  }
+
+  function clearFilterAndFocusPanel(): void {
+    if (filterInput() !== "") {
+      onFilterChange("");
+    }
+    panelRef?.focus();
+  }
+
+  function moveCursor(target: TrashRow | undefined): void {
+    if (!target) return;
+    void dispatchTrashMutation(
+      { SetTrashCursor: { pane: props.side, tab: props.tab, key: target.key } },
+      { revealCursor: true },
+    );
   }
 
   function onPanelKeyDown(event: KeyboardEvent): void {
     if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) {
       return;
     }
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "f") {
+      event.preventDefault();
+      event.stopPropagation();
+      filterRef?.focus();
+      filterRef?.select();
+      return;
+    }
     if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+    if (event.key === "Backspace") {
+      event.preventDefault();
+      event.stopPropagation();
+      props.onBack(props.tab);
+      return;
+    }
+    if (event.key === "Escape") {
+      const win = windowData();
+      if (filterInput() !== "") {
+        event.preventDefault();
+        event.stopPropagation();
+        onFilterChange("");
+      } else if ((win?.selected_count ?? 0) > 0) {
+        event.preventDefault();
+        event.stopPropagation();
+        void dispatchTrashMutation({ ClearTrashSelection: { pane: props.side, tab: props.tab } });
+      }
+      return;
+    }
     const win = windowData();
     if (win == null || win.rows.length === 0) return;
     const rows = win.rows;
@@ -240,43 +306,50 @@ export function TrashPanel(props: TrashPanelProps) {
     if (event.key === "ArrowDown") {
       event.preventDefault();
       event.stopPropagation();
-      const next = rows[Math.min(rows.length - 1, curIndex + 1)];
-      if (next) {
-        void dispatchTrashMutation({ SetTrashCursor: { pane: props.side, tab: props.tab, key: next.key } });
-      }
+      moveCursor(rows[Math.min(rows.length - 1, curIndex + 1)]);
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
       event.stopPropagation();
-      const next = rows[curIndex <= 0 ? 0 : curIndex - 1];
-      if (next) {
-        void dispatchTrashMutation({ SetTrashCursor: { pane: props.side, tab: props.tab, key: next.key } });
-      }
+      moveCursor(rows[curIndex <= 0 ? 0 : curIndex - 1]);
+    } else if (event.key === "PageDown") {
+      event.preventDefault();
+      event.stopPropagation();
+      moveCursor(rows[Math.min(rows.length - 1, (curIndex < 0 ? 0 : curIndex) + TRASH_PAGE_STEP)]);
+    } else if (event.key === "PageUp") {
+      event.preventDefault();
+      event.stopPropagation();
+      moveCursor(rows[Math.max(0, (curIndex < 0 ? 0 : curIndex) - TRASH_PAGE_STEP)]);
     } else if (event.key === "Home") {
       event.preventDefault();
       event.stopPropagation();
-      const first = rows[0];
-      if (first) {
-        void dispatchTrashMutation({ SetTrashCursor: { pane: props.side, tab: props.tab, key: first.key } });
-      }
+      moveCursor(rows[0]);
     } else if (event.key === "End") {
       event.preventDefault();
       event.stopPropagation();
-      const last = rows[rows.length - 1];
-      if (last) {
-        void dispatchTrashMutation({ SetTrashCursor: { pane: props.side, tab: props.tab, key: last.key } });
-      }
-    } else if (event.key === " " && curIndex >= 0) {
+      moveCursor(rows[rows.length - 1]);
+    } else if ((event.key === " " || event.key === "Insert") && curIndex >= 0) {
       event.preventDefault();
       event.stopPropagation();
       const current = rows[curIndex];
+      const advance = event.key === "Insert" ? rows[Math.min(rows.length - 1, curIndex + 1)] : undefined;
       if (current) {
-        void dispatchTrashMutation({ ToggleTrashSelect: { pane: props.side, tab: props.tab, key: current.key } });
+        void (async () => {
+          await dispatchTrashMutation({
+            ToggleTrashSelect: { pane: props.side, tab: props.tab, key: current.key },
+          });
+          if (advance && advance.key !== current.key) {
+            await dispatchTrashMutation(
+              { SetTrashCursor: { pane: props.side, tab: props.tab, key: advance.key } },
+              { revealCursor: true },
+            );
+          }
+        })();
       }
     }
   }
 
   function onRowClick(row: TrashRow, event: MouseEvent): void {
-    props.onFocusPane(props.side);
+    panelRef?.focus();
     setRowMenu(null);
     if (event.ctrlKey || event.metaKey) {
       void dispatchTrashMutation({
@@ -292,7 +365,7 @@ export function TrashPanel(props: TrashPanelProps) {
   function onRowContextMenu(row: TrashRow, event: MouseEvent): void {
     event.preventDefault();
     event.stopPropagation();
-    props.onFocusPane(props.side);
+    void props.onFocusPane(props.side, props.tab);
     setRowMenu({ row, x: event.clientX, y: event.clientY });
   }
 
@@ -315,16 +388,20 @@ export function TrashPanel(props: TrashPanelProps) {
     if (win == null || win.filtered_total === 0) return "0 items";
     const start = offset() + 1;
     const end = Math.min(offset() + win.rows.length, win.filtered_total);
+    if (win.filtered_total <= TRASH_PAGE_LEN) {
+      return `${win.filtered_total.toLocaleString()} ${win.filtered_total === 1 ? "item" : "items"}`;
+    }
     return `${start}–${end} of ${win.filtered_total.toLocaleString()}`;
   };
 
   return (
     <section
+      ref={panelRef}
       class="pane__body trash-panel"
       data-testid={`pane-${props.side}-trash-panel`}
       aria-label={`Trash (${props.side} pane)`}
       tabIndex={-1}
-      onPointerDown={() => props.onFocusPane(props.side)}
+      onPointerDown={() => void props.onFocusPane(props.side, props.tab)}
       onKeyDown={onPanelKeyDown}
     >
       <header class="trash-panel__header">
@@ -334,100 +411,136 @@ export function TrashPanel(props: TrashPanelProps) {
             class="trash-panel__icon-btn"
             data-testid={`trash-${props.side}-back`}
             aria-label="Back to previous folder"
-            title="Back"
-            onClick={props.onBack}
+            title="Back (Backspace)"
+            onClick={() => props.onBack(props.tab)}
           >
             <svg viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
               <path d={phosphorPaths.arrowLeft} />
             </svg>
           </button>
+          <svg class="trash-panel__title-icon" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
+            <path d={TRASH_ICON_PATH} />
+          </svg>
           <h2 class="trash-panel__title">Trash</h2>
           <Show when={windowData()?.loading}>
             <span class="trash-panel__badge" role="status">Loading…</span>
           </Show>
         </div>
         <div class="trash-panel__controls">
-          <input
-            type="search"
-            class="trash-panel__filter"
-            data-testid={`trash-${props.side}-filter`}
-            aria-label="Filter Trash items"
-            placeholder="Filter name or original path…"
-            value={filterInput()}
-            onInput={(e) => onFilterChange(e.currentTarget.value)}
-            onKeyDown={(e) => e.stopPropagation()}
-          />
+          <div class="trash-panel__filter-wrap">
+            <svg class="trash-panel__filter-icon" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
+              <path d={phosphorPaths.magnifyingGlass} />
+            </svg>
+            <input
+              ref={filterRef}
+              type="search"
+              class="trash-panel__filter"
+              data-testid={`trash-${props.side}-filter`}
+              aria-label="Filter Trash items"
+              placeholder="Filter Trash… (Ctrl+F)"
+              value={filterInput()}
+              onInput={(e) => onFilterChange(e.currentTarget.value)}
+              onKeyDown={(e) => {
+                e.stopPropagation();
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  clearFilterAndFocusPanel();
+                } else if (e.key === "ArrowDown") {
+                  e.preventDefault();
+                  panelRef?.focus();
+                }
+              }}
+            />
+            <Show when={filterInput() !== ""}>
+              <button
+                type="button"
+                class="trash-panel__filter-clear"
+                aria-label="Clear filter"
+                title="Clear filter"
+                onClick={clearFilterAndFocusPanel}
+              >
+                <svg viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
+                  <path d={phosphorPaths.close} />
+                </svg>
+              </button>
+            </Show>
+          </div>
           <button
             type="button"
-            class="trash-panel__btn"
+            class="trash-panel__icon-btn"
             data-testid={`trash-${props.side}-refresh`}
+            aria-label="Refresh Trash"
             title="Refresh Trash (Ctrl+R)"
             onClick={() => void dispatchTrashMutation({ RefreshTrash: { pane: props.side, tab: props.tab } })}
           >
-            Refresh
+            <svg viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
+              <path d={phosphorPaths.arrowClockwise} />
+            </svg>
           </button>
         </div>
       </header>
 
-      <div class="trash-panel__actions" role="toolbar" aria-label="Trash actions">
-        <button
-          type="button"
-          class="trash-panel__btn trash-panel__btn--primary"
-          data-testid={`trash-${props.side}-restore`}
-          disabled={!availability().canRestore}
-          title={availability().restoreTitle}
-          onClick={() => void runAction("trash.restore")}
-        >
-          Restore
-        </button>
-        <button
-          type="button"
-          class="trash-panel__btn"
-          data-testid={`trash-${props.side}-restore-to`}
-          disabled={!availability().canRestoreToOther}
-          title={availability().restoreToOtherTitle}
-          onClick={() => void runAction("trash.restore_to")}
-        >
-          Restore to other pane
-        </button>
-        <button
-          type="button"
-          class="trash-panel__btn trash-panel__btn--danger"
-          data-testid={`trash-${props.side}-purge`}
-          disabled={!availability().canPurge}
-          title={availability().purgeTitle}
-          onClick={() => void runAction("trash.purge")}
-        >
-          Delete permanently
-        </button>
-        <button
-          type="button"
-          class="trash-panel__btn trash-panel__btn--danger"
-          data-testid={`trash-${props.side}-empty`}
-          disabled={!availability().canEmpty}
-          title={availability().emptyTitle}
-          onClick={() => void runAction("trash.empty")}
-        >
-          Empty Trash
-        </button>
-      </div>
-
-      <Show when={sourceBadges().length > 0}>
-        <div class="trash-panel__sources" data-testid={`trash-${props.side}-sources`}>
-          <For each={sourceBadges()}>
-            {(badge) => (
-              <span
-                class="trash-panel__source-pill"
-                data-source-state={badge.state}
-                title={badge.detail ?? `${badge.label}: ${badge.stateText}`}
-              >
-                <span>{badge.label}: {badge.stateText}</span>
-                <Show when={badge.warnings}>{(w) => <span> · {w()}</span>}</Show>
-              </span>
-            )}
-          </For>
+      <div class="trash-panel__subbar">
+        <div class="trash-panel__actions" role="toolbar" aria-label="Trash actions">
+          <button
+            type="button"
+            class="trash-panel__btn trash-panel__btn--primary"
+            data-testid={`trash-${props.side}-restore`}
+            disabled={!availability().canRestore}
+            title={availability().restoreTitle}
+            onClick={() => void runAction("trash.restore")}
+          >
+            Restore
+          </button>
+          <button
+            type="button"
+            class="trash-panel__btn"
+            data-testid={`trash-${props.side}-restore-to`}
+            disabled={!availability().canRestoreToOther}
+            title={availability().restoreToOtherTitle}
+            onClick={() => void runAction("trash.restore_to")}
+          >
+            Restore to other pane
+          </button>
+          <button
+            type="button"
+            class="trash-panel__btn trash-panel__btn--danger"
+            data-testid={`trash-${props.side}-purge`}
+            disabled={!availability().canPurge}
+            title={availability().purgeTitle}
+            onClick={() => void runAction("trash.purge")}
+          >
+            Delete permanently
+          </button>
+          <button
+            type="button"
+            class="trash-panel__btn trash-panel__btn--danger"
+            data-testid={`trash-${props.side}-empty`}
+            disabled={!availability().canEmpty}
+            title={availability().emptyTitle}
+            onClick={() => void runAction("trash.empty")}
+          >
+            Empty Trash
+          </button>
         </div>
-      </Show>
+
+        <Show when={sourceBadges().length > 0}>
+          <div class="trash-panel__sources" data-testid={`trash-${props.side}-sources`}>
+            <For each={sourceBadges()}>
+              {(badge) => (
+                <span
+                  class="trash-panel__source-pill"
+                  data-source-state={badge.state}
+                  title={badge.detail ?? `${badge.label}: ${badge.stateText}`}
+                >
+                  <span>{badge.label}: {badge.stateText}</span>
+                  <Show when={badge.warnings}>{(w) => <span> · {w()}</span>}</Show>
+                </span>
+              )}
+            </For>
+          </div>
+        </Show>
+      </div>
 
       <Show when={truncation()}>
         {(banner) => (
@@ -453,35 +566,47 @@ export function TrashPanel(props: TrashPanelProps) {
               <div class="trash-panel__col-headers" role="row">
                 <button
                   type="button"
-                  class="trash-panel__col-header"
+                  class="panel__sort-button trash-panel__col-header"
                   data-testid={`trash-${props.side}-sort-name`}
                   onClick={() => onHeaderSort("name")}
                 >
-                  Name{sortIndicator("name")}
+                  <span>Name</span>
+                  <Show when={sortIndicator("name")}>
+                    <span class="panel__sort-direction">{sortIndicator("name")}</span>
+                  </Show>
                 </button>
                 <button
                   type="button"
-                  class="trash-panel__col-header"
+                  class="panel__sort-button trash-panel__col-header"
                   data-testid={`trash-${props.side}-sort-original`}
                   onClick={() => onHeaderSort("original_location")}
                 >
-                  Original location{sortIndicator("original_location")}
+                  <span>Original location</span>
+                  <Show when={sortIndicator("original_location")}>
+                    <span class="panel__sort-direction">{sortIndicator("original_location")}</span>
+                  </Show>
                 </button>
                 <button
                   type="button"
-                  class="trash-panel__col-header"
+                  class="panel__sort-button trash-panel__col-header"
                   data-testid={`trash-${props.side}-sort-deleted`}
                   onClick={() => onHeaderSort("deleted_at")}
                 >
-                  Deleted date{sortIndicator("deleted_at")}
+                  <span>Deleted</span>
+                  <Show when={sortIndicator("deleted_at")}>
+                    <span class="panel__sort-direction">{sortIndicator("deleted_at")}</span>
+                  </Show>
                 </button>
                 <button
                   type="button"
-                  class="trash-panel__col-header trash-panel__col-header--size"
+                  class="panel__sort-button trash-panel__col-header trash-panel__col-header--size"
                   data-testid={`trash-${props.side}-sort-size`}
                   onClick={() => onHeaderSort("size")}
                 >
-                  Size{sortIndicator("size")}
+                  <span>Size</span>
+                  <Show when={sortIndicator("size")}>
+                    <span class="panel__sort-direction">{sortIndicator("size")}</span>
+                  </Show>
                 </button>
               </div>
               <Show
@@ -509,10 +634,12 @@ export function TrashPanel(props: TrashPanelProps) {
                       const isCursor = () => windowData()?.cursor === row.key;
                       return (
                         <div
-                          class="trash-panel__row"
+                          class="row trash-panel__row"
                           classList={{
-                            "trash-panel__row--cursor": isCursor(),
-                            "trash-panel__row--selected": row.selected,
+                            "row--cursor": isCursor(),
+                            "row--selected": row.selected,
+                            "row--dir": row.kind === "directory",
+                            "row--symlink": row.kind === "symlink",
                           }}
                           role="option"
                           aria-selected={row.selected || isCursor()}
@@ -521,17 +648,18 @@ export function TrashPanel(props: TrashPanelProps) {
                           onClick={(e) => onRowClick(row, e)}
                           onContextMenu={(e) => onRowContextMenu(row, e)}
                         >
-                          <span class="trash-panel__cell trash-panel__cell--name" title={row.name}>
-                            <button
-                              type="button"
-                              role="checkbox"
-                              aria-checked={row.selected}
-                              class="trash-panel__check"
-                              classList={{ "trash-panel__check--checked": row.selected }}
+                          <span class="row__name-cell trash-panel__cell--name" title={row.name}>
+                            <input
+                              type="checkbox"
+                              class="row__check"
+                              classList={{ "row__check--on": row.selected }}
+                              checked={row.selected}
+                              tabIndex={-1}
                               aria-label={`Select ${row.name}`}
                               data-testid="trash-row-check"
-                              onClick={(e) => {
-                                e.stopPropagation();
+                              onClick={(e) => e.stopPropagation()}
+                              onChange={() => {
+                                panelRef?.focus();
                                 void dispatchTrashMutation({
                                   ToggleTrashSelect: {
                                     pane: props.side,
@@ -540,21 +668,27 @@ export function TrashPanel(props: TrashPanelProps) {
                                   },
                                 });
                               }}
+                            />
+                            <svg
+                              class="row__icon"
+                              viewBox={PHOSPHOR_VIEWBOX}
+                              fill="currentColor"
+                              aria-hidden="true"
                             >
-                              {row.selected ? "✓" : ""}
-                            </button>
-                            <span class="trash-panel__name-text">{row.name}</span>
+                              <path d={rowIconPath(row.kind)} />
+                            </svg>
+                            <span class="row__name">{row.name}</span>
                           </span>
                           <span
-                            class="trash-panel__cell trash-panel__cell--location"
+                            class="row__modified trash-panel__cell trash-panel__cell--location"
                             title={formatTrashOriginalLocation(row.original_location)}
                           >
                             {formatTrashOriginalLocation(row.original_location)}
                           </span>
-                          <span class="trash-panel__cell trash-panel__cell--deleted">
+                          <span class="row__modified trash-panel__cell trash-panel__cell--deleted">
                             {formatTrashDeletedAt(row.deleted_at_secs)}
                           </span>
-                          <span class="trash-panel__cell trash-panel__cell--size">
+                          <span class="row__size trash-panel__cell trash-panel__cell--size">
                             {formatTrashSize(row.size_bytes, row.kind)}
                           </span>
                         </div>
@@ -565,7 +699,7 @@ export function TrashPanel(props: TrashPanelProps) {
               </Show>
             </div>
 
-            <footer class="trash-panel__footer" data-testid={`trash-${props.side}-footer`}>
+            <footer class="panel__footer trash-panel__footer" data-testid={`trash-${props.side}-footer`}>
               <span>
                 {pageRangeText()}
                 <Show when={(windowData()?.selected_count ?? 0) > 0}>
@@ -576,7 +710,7 @@ export function TrashPanel(props: TrashPanelProps) {
                 <div class="trash-panel__pager">
                   <button
                     type="button"
-                    class="trash-panel__btn"
+                    class="trash-panel__pager-btn"
                     disabled={offset() === 0}
                     onClick={() => setOffset(Math.max(0, offset() - TRASH_PAGE_LEN))}
                   >
@@ -584,7 +718,7 @@ export function TrashPanel(props: TrashPanelProps) {
                   </button>
                   <button
                     type="button"
-                    class="trash-panel__btn"
+                    class="trash-panel__pager-btn"
                     disabled={offset() + TRASH_PAGE_LEN >= (windowData()?.filtered_total ?? 0)}
                     onClick={() => setOffset(offset() + TRASH_PAGE_LEN)}
                   >

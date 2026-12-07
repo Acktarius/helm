@@ -51,8 +51,12 @@ export function focusPaneRows(side: PaneSide, root: ParentNode = document): void
   const el = root.querySelector<HTMLElement>(
     `[data-testid="${paneRowsTestId(side)}"]`,
   );
-  // A pane showing the Network list has no file rows; its list takes the
-  // focus instead of leaving it on the page body (review 2026-11-19, NW3).
+  // A pane showing Trash or the Network list has no file rows; focus that
+  // route panel instead of leaving focus on the page body (review 2026-11-19, NW3).
   if (el != null) el.focus();
-  else focusCatalogue(side);
+  else {
+    const trash = root.querySelector<HTMLElement>(`[data-testid="pane-${side}-trash-panel"]`);
+    if (trash != null) trash.focus();
+    else focusCatalogue(side);
+  }
 }

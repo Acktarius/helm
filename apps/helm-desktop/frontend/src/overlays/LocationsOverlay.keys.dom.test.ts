@@ -85,7 +85,9 @@ describe("the Locations menu and the keyboard", () => {
     await menu.press("ArrowDown");
     expect(document.activeElement).toBe(menu.input);
     expect(menu.input.getAttribute("aria-activedescendant")).not.toBe(first);
-    // Browse network, then Connect to server; Enter opens the highlighted one.
+    // Browse network -> Trash -> Connect to server; Enter opens the highlighted one.
+    expect(menu.host.querySelector('[data-testid="switcher-open-trash"]')!.hasAttribute("data-location-active")).toBe(true);
+    await menu.press("ArrowDown");
     await menu.press("Enter");
     expect(menu.calls.network).toHaveBeenCalledTimes(1);
   });

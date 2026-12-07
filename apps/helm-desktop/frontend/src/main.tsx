@@ -564,9 +564,9 @@ function Pane(props: {
       commandId: "trash.restore" | "trash.restore_to" | "trash.purge" | "trash.empty",
       capture: TrashCapture,
     ) => Promise<void>;
-    onBack: () => void;
+    onBack: (tab: number) => void;
     onError: (message: string | null) => void;
-    onFocusPane: (side: PaneSide) => void;
+    onFocusPane: (side: PaneSide, tab: number) => Promise<void>;
   };
   /** Ctrl+Q: replace listing with quick-view in the inactive pane. */
   showQuickView: boolean;
@@ -1417,12 +1417,25 @@ function App(props: AppProps) {
     }
   }
 
-  function focusTrashPane(side: PaneSide): void {
+  async function focusTrashPane(side: PaneSide, tab?: number): Promise<void> {
     const ws = workspace.error != null ? null : workspace();
-    if (ws == null || ws.active_side === side) return;
-    void execute("pane.focus", { pane: side })
-      .then(() => { handleExecutedCommand("pane.focus"); })
-      .catch(() => undefined);
+    if (ws == null) return;
+    const targetTab = tab ?? ws[side].active_tab;
+    if (ws.active_side === side && ws[side].active_tab === targetTab) return;
+    try {
+      await execute("tab.activate", { tab: targetTab });
+      handleExecutedCommand("tab.activate", undefined, { refresh: false });
+      await refetch();
+    } catch {
+      // Leave workspace untouched if the tab closed before focus landed.
+    }
+  }
+
+  function backFromTrashPane(side: PaneSide, tab: number): void {
+    void (async () => {
+      await focusTrashPane(side, tab);
+      await activateShellCommand("nav.history_back");
+    })();
   }
 
   const catalogueShell = {
@@ -6364,7 +6377,7 @@ function App(props: AppProps) {
                   trash={{
                     otherPaneIsFile: paneHasFileRoute("right"),
                     onRunTrashCommand: runTrashCommand,
-                    onBack: () => void activateShellCommand("nav.history_back"),
+                    onBack: (tab) => backFromTrashPane("left", tab),
                     onError: setMessage,
                     onFocusPane: focusTrashPane,
                   }}
@@ -6446,7 +6459,7 @@ function App(props: AppProps) {
                   trash={{
                     otherPaneIsFile: paneHasFileRoute("left"),
                     onRunTrashCommand: runTrashCommand,
-                    onBack: () => void activateShellCommand("nav.history_back"),
+                    onBack: (tab) => backFromTrashPane("right", tab),
                     onError: setMessage,
                     onFocusPane: focusTrashPane,
                   }}
@@ -6704,8 +6717,14 @@ function App(props: AppProps) {
           pane={locationsPane()}
           locationsRevision={locationsRevision()}
           onConfirm={(commandId) => {
+            const pane = locationsPane();
             setLocationsOpen(false);
             handleExecutedCommand(commandId);
+            if (commandId === "trash.open") {
+              void refreshWorkspaceForChrome()
+                .then((fresh) => focusTrashPane(pane, fresh[pane].active_tab).then(() => focusPaneRows(pane)))
+                .catch(() => undefined);
+            }
           }}
           onNetworkLocation={(draft) => {
             setLocationsOpen(false);
