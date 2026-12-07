@@ -30,4 +30,4 @@
 ## 5. Documentation and Verification
 
 - [x] 5.1 Update `docs/user-guide.md`, `docs/running-helm.md`, `docs/managed-session-setup.md`, and `docs/agent-settings-guide.md` for unified roots, auto tool wiring, shell hooks, Scan & Move, and quick access.
-- [ ] 5.2 Run workspace clippy, affected Rust crate tests (`helm-core`, `helm-api`, `helm-ops`, `helm-platform`, `helm-cli`, `helm-tui`), and frontend tests/CSS gates (`npm test` + `npm run build`).
+- [x] 5.2 Run workspace clippy, affected Rust crate tests (`helm-core`, `helm-api`, `helm-ops`, `helm-platform`, `helm-cli`, `helm-tui`), and frontend tests/CSS gates (`npm test` + `npm run build`).
