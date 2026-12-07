@@ -19,3 +19,7 @@ Two gaps remain. Killed agents and test runs leave child processes that keep fol
 - `helm-platform`: job object and process group runners behind the existing process abstraction.
 - `helm-core`: project rule loader reusing `project-places` discovery and confinement; report shows the source of each rule.
 - `helm-cli managed exec`; docs and agent hook examples updated to prefer `exec`.
+
+## Decision record
+
+Recorded in [ADR-0183](../../../../docs/adr/0183-supervise-managed-exec-and-confine-project-rules.md).

@@ -231,7 +231,7 @@ use `managed new`, one agent per worktree, tests use the session temp folder.
 | 4 | Queued `apply` and Undo, with receipt-based restore, purge, and crash recovery | L | Shipped 2026-12-04 ([archive](../openspec/changes/archive/2026-12-04-managed-folder-quarantine/proposal.md), [ADR-0170](adr/0170-move-managed-folders-through-recoverable-quarantine.md)) |
 | 5 | Managed folders view in desktop and TUI | M | Archived 2026-12-05 ([archive](../openspec/changes/archive/2026-12-05-managed-folders-view/proposal.md), [ADR-0174](adr/0174-review-managed-folders-through-shared-operations.md)) |
 | 6 | `schedule` and the startup report notice (automatic opt-in quarantine & purge per root/type) | S | [managed-folders-schedule](../openspec/changes/managed-folders-schedule/proposal.md) |
-| 7 | `exec` supervised runs and project `.helm/managed.toml` | M | [managed-exec-and-project-rules](../openspec/changes/managed-exec-and-project-rules/proposal.md) |
+| 7 | `exec` supervised runs and project `.helm/managed.toml` | M | Shipped 2026-12-07 ([archive](../openspec/changes/archive/2026-12-07-managed-exec-and-project-rules/proposal.md), [ADR-0183](adr/0183-supervise-managed-exec-and-confine-project-rules.md)) |
 | 8 | Unified single-root setup, automatic tool wiring, initial scan & move/link adoption, and quick access | L | [managed-folders-unified-root](../openspec/changes/managed-folders-unified-root/proposal.md) |
 
 Every increment: `FakeVfs` tests that count work, not time, and a `helm-cli` product

@@ -186,3 +186,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | [0180](0180-schedule-managed-folder-checks-via-os-schedulers.md) | Schedule managed folder checks via user OS schedulers | Accepted | 2026-12-07 |
 | [0181](0181-trash-browsing-session-route-platform-inventory.md) | Trash browsing is a session-scoped pane route over a platform inventory port | Accepted | 2026-12-07 |
 | [0182](0182-unify-managed-roots-shell-hooks-and-undoable-intake.md) | Unify managed roots with by-kind buckets, reversible shell hooks, and undoable intake | Accepted | 2026-12-07 |
+| [0183](0183-supervise-managed-exec-and-confine-project-rules.md) | Supervise `managed exec` runs and confine protection-only `.helm/managed.toml` rules | Accepted | 2026-12-07 |
