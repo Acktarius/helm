@@ -101,7 +101,7 @@ export function ManagedFoldersOverlay(props: {
   const [scanRootsText, setScanRootsText] = createSignal(
     props.activeFolderPath ? displayPath(props.activeFolderPath) : "",
   );
-  const [scanIncludeScratch, setScanIncludeScratch] = createSignal(false);
+  const [scanIncludeScratch, setScanIncludeScratch] = createSignal(true);
   const [scanReport, setScanReport] = createSignal<ManagedScanReport>();
   const [scanActions, setScanActions] = createSignal<Record<string, ManagedIntakeAction>>({});
   const [scanChecked, setScanChecked] = createSignal<Record<string, boolean>>({});
@@ -780,11 +780,14 @@ export function ManagedFoldersOverlay(props: {
                   fallback={
                     <div class="managed-scan-empty">
                       <p class="managed-scan-empty__title">No movable folders found</p>
+                      <Show when={report().incomplete && report().incompleteReason}>
+                        {reason => <p class="managed-scan-empty__copy">{reason()}</p>}
+                      </Show>
                       <p class="managed-scan-empty__copy">
                         Scanned {report().visitedEntries} entries
                         {report().skippedManagedRoots > 0 ? ` · skipped ${report().skippedManagedRoots} already-managed` : ""}
                         {report().skippedProtected > 0 ? ` · skipped ${report().skippedProtected} protected` : ""}.
-                        Try choosing a parent project directory (such as your Projects folder).
+                        Try narrowing the scan to a specific folder such as your Projects or Temp directory.
                       </p>
                     </div>
                   }

@@ -1,6 +1,6 @@
 //! Bounded, cancellable discovery scanning and undoable intake into managed roots.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -35,11 +35,18 @@ use super::{now, ManagedError, ManagedStore};
 use crate::name_filter::glob_match;
 
 const DEFAULT_MAX_DEPTH: u32 = 6;
-const DEFAULT_MAX_ENTRIES: u64 = 25_000;
+const DEFAULT_MAX_ENTRIES: u64 = 100_000;
+const MAX_MEASURE_ENTRIES_PER_CANDIDATE: u64 = 25_000;
 const INTAKE_PLAN_VERSION: u32 = 1;
 const SCAN_REPORT_VERSION: u32 = 1;
 const MAX_INTAKE_PLAN_BYTES: usize = 2 * 1024 * 1024;
 const SCRATCH_NAMES: [&str; 5] = ["tmp", "temp", "scratch", "_scratch", ".tmp"];
+const SKIP_SYSTEM_DIRS: [&str; 4] = [
+    ".git",
+    ".helm-quarantine",
+    "$RECYCLE.BIN",
+    "System Volume Information",
+];
 
 impl ManagedStore {
     /// Walk user-selected local roots with bounded depth and entry budget, finding
@@ -135,12 +142,7 @@ impl ManagedStore {
             warnings: Vec::new(),
         };
 
-        for root in &canonical_roots {
-            if state.should_stop() {
-                break;
-            }
-            state.walk_dir(root, 0);
-        }
+        state.walk_roots(&canonical_roots);
 
         state.candidates.sort_by(|a, b| a.path.cmp(&b.path));
         let total_bytes = state
@@ -1338,37 +1340,159 @@ impl ScanState<'_> {
             .any(|root| contains_path(root, path, self.platform))
     }
 
-    fn walk_dir(&mut self, dir: &Path, depth: u32) {
-        if self.should_stop() {
-            return;
-        }
-        if self.is_inside_managed_root(dir) {
-            self.skipped_managed_roots += 1;
-            return;
-        }
-        if contains_path(&self.config_dir, dir, self.platform) {
-            return;
-        }
-        if matches_never_touch(dir, &self.config.never_touch).is_some() {
-            self.skipped_protected += 1;
-            return;
+    fn contains_managed_root(&self, path: &Path) -> bool {
+        self.managed_root_paths
+            .iter()
+            .any(|root| contains_path(path, root, self.platform))
+    }
+
+    fn walk_roots(&mut self, roots: &[PathBuf]) {
+        let mut queue: VecDeque<(PathBuf, u32)> = VecDeque::new();
+        for root in roots {
+            if self.should_stop() {
+                break;
+            }
+            if self.is_inside_managed_root(root) {
+                self.skipped_managed_roots += 1;
+                continue;
+            }
+            if contains_path(&self.config_dir, root, self.platform) {
+                continue;
+            }
+            if matches_never_touch(root, &self.config.never_touch).is_some() {
+                self.skipped_protected += 1;
+                continue;
+            }
+            // If the user explicitly asked to scan a temp/scratch root (e.g. S:\Tmp),
+            // collect its direct non-managed, non-dot subdirectories as temp/scratch folders.
+            if let Some(root_name) = root.file_name().and_then(|n| n.to_str()) {
+                if is_scratch_folder_name(root_name) {
+                    let kind = scratch_kind_for_name(root_name);
+                    self.collect_direct_temp_children(root, kind);
+                    continue;
+                }
+            }
+            queue.push_back((root.clone(), 0));
         }
 
-        // Detect profile-declared advisory folders anchored at `dir`.
-        self.detect_profile_folders(dir);
-        if self.should_stop() {
-            return;
-        }
+        while let Some((dir, depth)) = queue.pop_front() {
+            if self.should_stop() {
+                break;
+            }
+            if self.is_inside_managed_root(&dir) {
+                self.skipped_managed_roots += 1;
+                continue;
+            }
+            if contains_path(&self.config_dir, &dir, self.platform) {
+                continue;
+            }
+            if matches_never_touch(&dir, &self.config.never_touch).is_some() {
+                self.skipped_protected += 1;
+                continue;
+            }
 
-        let entries = match fs::read_dir(dir) {
+            // Detect profile-declared advisory folders anchored at `dir`.
+            self.detect_profile_folders(&dir);
+            if self.should_stop() {
+                break;
+            }
+
+            let entries = match fs::read_dir(&dir) {
+                Ok(entries) => entries,
+                Err(error) => {
+                    self.warnings
+                        .push(format!("Could not read {}: {error}", dir.display()));
+                    continue;
+                }
+            };
+
+            let mut children = Vec::new();
+            for entry in entries {
+                if self.should_stop() {
+                    return;
+                }
+                self.visited_entries += 1;
+                match entry {
+                    Ok(entry) => children.push(entry.path()),
+                    Err(error) => self.warnings.push(format!(
+                        "Could not inspect an entry in {}: {error}",
+                        dir.display()
+                    )),
+                }
+            }
+            children.sort_unstable();
+
+            for child in children {
+                if self.should_stop() {
+                    return;
+                }
+                let Some(name) = child.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                if SKIP_SYSTEM_DIRS
+                    .iter()
+                    .any(|skip| name.eq_ignore_ascii_case(skip))
+                {
+                    continue;
+                }
+                let Ok((meta, is_link)) = fs_no_follow::metadata(&child) else {
+                    continue;
+                };
+                if is_link || !meta.is_dir() {
+                    continue;
+                }
+                if self.seen_candidates.contains(&child) {
+                    continue;
+                }
+                if self.is_inside_managed_root(&child) {
+                    self.skipped_managed_roots += 1;
+                    continue;
+                }
+                if matches_never_touch(&child, &self.config.never_touch).is_some() {
+                    self.skipped_protected += 1;
+                    continue;
+                }
+                if name.eq_ignore_ascii_case("node_modules") {
+                    // Profile folders inside node_modules (e.g. .vite, .pnpm) were
+                    // already checked at the repo root. Skip deep node_modules walks.
+                    continue;
+                }
+
+                // A folder that contains a managed location (e.g. S:\Tmp containing
+                // S:\Tmp\managed-data) cannot be moved as a whole. If it is a temp/scratch
+                // container and scratch scanning is on, collect its direct non-managed
+                // subfolders; otherwise continue walking inside it.
+                if self.contains_managed_root(&child) {
+                    if self.include_scratch && is_scratch_folder_name(name) {
+                        self.collect_direct_temp_children(&child, scratch_kind_for_name(name));
+                    } else if depth < self.max_depth {
+                        queue.push_back((child, depth + 1));
+                    }
+                    continue;
+                }
+
+                if let Some((kind, tool_id)) = standalone_candidate(name, self.include_scratch) {
+                    let profile = tool_id.and_then(|id| self.config.profile_catalog.get(id));
+                    self.record_candidate(&child, kind, profile);
+                    continue;
+                }
+
+                if depth < self.max_depth {
+                    queue.push_back((child, depth + 1));
+                }
+            }
+        }
+    }
+
+    fn collect_direct_temp_children(&mut self, parent: &Path, kind: &str) {
+        let entries = match fs::read_dir(parent) {
             Ok(entries) => entries,
             Err(error) => {
                 self.warnings
-                    .push(format!("Could not read {}: {error}", dir.display()));
+                    .push(format!("Could not read {}: {error}", parent.display()));
                 return;
             }
         };
-
         let mut children = Vec::new();
         for entry in entries {
             if self.should_stop() {
@@ -1379,7 +1503,7 @@ impl ScanState<'_> {
                 Ok(entry) => children.push(entry.path()),
                 Err(error) => self.warnings.push(format!(
                     "Could not inspect an entry in {}: {error}",
-                    dir.display()
+                    parent.display()
                 )),
             }
         }
@@ -1392,7 +1516,12 @@ impl ScanState<'_> {
             let Some(name) = child.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
-            if name == ".git" || name == ".helm-quarantine" {
+            // Skip hidden/config dot-directories (e.g. .vscode, .git) and system dirs.
+            if name.starts_with('.')
+                || SKIP_SYSTEM_DIRS
+                    .iter()
+                    .any(|skip| name.eq_ignore_ascii_case(skip))
+            {
                 continue;
             }
             let Ok((meta, is_link)) = fs_no_follow::metadata(&child) else {
@@ -1401,38 +1530,20 @@ impl ScanState<'_> {
             if is_link || !meta.is_dir() {
                 continue;
             }
-            if self.seen_candidates.contains(&child) {
+            if self.is_inside_managed_root(&child) || self.contains_managed_root(&child) {
+                self.skipped_managed_roots += 1;
                 continue;
             }
-            if self.is_inside_managed_root(&child) {
-                self.skipped_managed_roots += 1;
+            if contains_path(&self.config_dir, &child, self.platform)
+                || contains_path(&child, &self.config_dir, self.platform)
+            {
                 continue;
             }
             if matches_never_touch(&child, &self.config.never_touch).is_some() {
                 self.skipped_protected += 1;
                 continue;
             }
-            if name.eq_ignore_ascii_case("node_modules") {
-                // Profile folders inside node_modules (e.g. .vite, .pnpm) were
-                // already checked at the repo root. Skip deep node_modules walks.
-                continue;
-            }
-
-            if self.include_scratch && is_scratch_folder_name(name) {
-                let kind = if name.eq_ignore_ascii_case("scratch")
-                    || name.eq_ignore_ascii_case("_scratch")
-                {
-                    "scratch"
-                } else {
-                    "tmp"
-                };
-                self.record_candidate(&child, kind, None);
-                continue;
-            }
-
-            if depth < self.max_depth {
-                self.walk_dir(&child, depth + 1);
-            }
+            self.record_candidate(&child, kind, None);
         }
     }
 
@@ -1469,7 +1580,9 @@ impl ScanState<'_> {
                 if is_link || !meta.is_dir() {
                     continue;
                 }
-                if self.is_inside_managed_root(&candidate_path) {
+                if self.is_inside_managed_root(&candidate_path)
+                    || self.contains_managed_root(&candidate_path)
+                {
                     self.skipped_managed_roots += 1;
                     continue;
                 }
@@ -1564,9 +1677,12 @@ impl ScanState<'_> {
 
     fn measure_dir_bytes(&mut self, root: &Path) -> Option<u64> {
         let mut total = 0u64;
+        let mut measured_entries = 0u64;
         let mut stack = vec![root.to_path_buf()];
         while let Some(dir) = stack.pop() {
-            if self.should_stop() {
+            if self.cancel.load(Ordering::Relaxed) {
+                self.incomplete = true;
+                self.incomplete_reason = Some("Scan was cancelled.".into());
                 return None;
             }
             let entries = match fs::read_dir(&dir) {
@@ -1578,10 +1694,15 @@ impl ScanState<'_> {
                 }
             };
             for entry in entries {
-                if self.should_stop() {
+                if self.cancel.load(Ordering::Relaxed) {
+                    self.incomplete = true;
+                    self.incomplete_reason = Some("Scan was cancelled.".into());
                     return None;
                 }
-                self.visited_entries += 1;
+                measured_entries += 1;
+                if measured_entries > MAX_MEASURE_ENTRIES_PER_CANDIDATE {
+                    return None;
+                }
                 let entry = match entry {
                     Ok(entry) => entry,
                     Err(error) => {
@@ -1645,6 +1766,56 @@ fn is_scratch_folder_name(name: &str) -> bool {
         .any(|candidate| name.eq_ignore_ascii_case(candidate))
 }
 
+fn scratch_kind_for_name(name: &str) -> &'static str {
+    if name.eq_ignore_ascii_case("scratch") || name.eq_ignore_ascii_case("_scratch") {
+        "scratch"
+    } else {
+        "tmp"
+    }
+}
+
+/// Match standalone cache/temp/scratch directories that do not live next to a repo marker file.
+fn standalone_candidate(
+    name: &str,
+    include_scratch: bool,
+) -> Option<(&'static str, Option<&'static str>)> {
+    let lower = name.to_ascii_lowercase();
+    match lower.as_str() {
+        ".pnpm-store" | "pnpm-store" => return Some(("cache", Some("pnpm"))),
+        "npm-cache" | ".npm-cache" | "_npm-cache" => return Some(("cache", Some("npm"))),
+        "cargo-target" | "cargo-targets" | "cargo-tgt" => return Some(("cache", Some("cargo"))),
+        "sccache" | ".sccache" => return Some(("cache", Some("sccache"))),
+        "uv-cache" | ".uv-cache" => return Some(("cache", Some("uv"))),
+        "pip-cache" | ".pip-cache" => return Some(("cache", Some("pip"))),
+        "go-cache" | "gocache" => return Some(("cache", Some("go"))),
+        "gradle-cache" => return Some(("cache", Some("gradle"))),
+        "playwright-browsers" => return Some(("cache", Some("playwright"))),
+        "jest-tmp" | "jest-cache" => return Some(("tmp", Some("jest"))),
+        ".pytest_cache" | ".mypy_cache" | ".ruff_cache" | ".turbo" | ".parcel-cache" => {
+            return Some(("cache", None));
+        }
+        _ => {}
+    }
+    if lower.starts_with("cargo-tgt") || lower.starts_with("cargo-target") {
+        return Some(("cache", Some("cargo")));
+    }
+    if include_scratch {
+        if is_scratch_folder_name(name) {
+            return Some((scratch_kind_for_name(name), None));
+        }
+        if lower.ends_with("-cache") || lower.ends_with("_cache") {
+            return Some(("cache", None));
+        }
+        if lower.ends_with("-tmp") || lower.ends_with("_tmp") || lower.ends_with("-temp") {
+            return Some(("tmp", None));
+        }
+        if lower.ends_with("-scratch") || lower.ends_with("_scratch") {
+            return Some(("scratch", None));
+        }
+    }
+    None
+}
+
 fn volumes_match(left: &Path, right: &Path) -> bool {
     let Some(left_id) = super::capture_folder_identity(left) else {
         return false;
@@ -1684,5 +1855,150 @@ mod intake_unit_tests {
 
         let picked = pick_unique_destination(&parent, &src, &reserved).expect("pick");
         assert_eq!(picked, parent.join("repo-target-3"));
+    }
+
+    #[test]
+    fn scan_direct_temp_root_lists_non_managed_subfolders() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let cfg_dir = tmp.path().join("cfg");
+        let temp_root = tmp.path().join("Tmp");
+        let managed_root = temp_root.join("managed-data");
+        fs::create_dir_all(&cfg_dir).unwrap();
+        fs::create_dir_all(&managed_root).unwrap();
+        fs::create_dir_all(temp_root.join(".vscode")).unwrap();
+        fs::create_dir_all(temp_root.join("job-alpha")).unwrap();
+        fs::create_dir_all(temp_root.join("job-beta")).unwrap();
+        fs::write(temp_root.join("job-alpha").join("a.bin"), b"1234").unwrap();
+
+        let store = ManagedStore::at(&cfg_dir);
+        let add_root = ManagedConfigEdit::AddLocation {
+            draft: ManagedLocationDraft {
+                id: "managed-data".into(),
+                mode: ManagedRootMode::Allocate,
+                path: managed_root.display().to_string(),
+                kind: None,
+                kinds: Some(vec!["all".into()]),
+                layout: Some(ManagedRootLayout::ByKind),
+                retain_days: None,
+                auto_quarantine: None,
+                auto_purge: None,
+                auto_configure_tools: false,
+            },
+        };
+        store.edit_config(add_root, false).unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let report = store
+            .scan(
+                &ManagedScanRequest {
+                    roots: vec![temp_root.display().to_string()],
+                    include_scratch: false,
+                    max_depth: None,
+                    max_entries: None,
+                    target_root: None,
+                },
+                &cancel,
+            )
+            .expect("scan Tmp");
+
+        let names: Vec<_> = report
+            .candidates
+            .iter()
+            .filter_map(|c| {
+                Path::new(&c.path)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(str::to_owned)
+            })
+            .collect();
+        assert_eq!(names, vec!["job-alpha", "job-beta"]);
+        assert!(report.candidates.iter().all(|c| c.kind == "tmp"));
+        assert!(report.skipped_managed_roots >= 1);
+    }
+
+    #[test]
+    fn scan_uses_bfs_finds_standalone_caches_and_steps_into_tmp_containing_managed_root() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let cfg_dir = tmp.path().join("cfg");
+        let drive = tmp.path().join("drive");
+        let managed_root = drive.join("Tmp").join("managed-data");
+        fs::create_dir_all(&cfg_dir).unwrap();
+        fs::create_dir_all(&managed_root).unwrap();
+        fs::create_dir_all(drive.join("Tmp").join("old-run")).unwrap();
+
+        // Alphabetically first folder with deep nested files that exceed max_entries if walked DFS.
+        let deep = drive.join("aaa-huge").join("l1").join("l2").join("l3");
+        fs::create_dir_all(&deep).unwrap();
+        for idx in 0..80 {
+            fs::write(deep.join(format!("f-{idx}.dat")), b"x").unwrap();
+        }
+
+        // Standalone tool caches and a Rust project later alphabetically.
+        fs::create_dir_all(drive.join(".pnpm-store")).unwrap();
+        fs::create_dir_all(drive.join("npm-cache")).unwrap();
+        fs::create_dir_all(drive.join("cargo-tgt")).unwrap();
+        fs::create_dir_all(drive.join("zzz-projects").join("app").join("target")).unwrap();
+        fs::write(
+            drive.join("zzz-projects").join("app").join("Cargo.toml"),
+            "[package]\nname = \"app\"\n",
+        )
+        .unwrap();
+
+        let store = ManagedStore::at(&cfg_dir);
+        let add_root = ManagedConfigEdit::AddLocation {
+            draft: ManagedLocationDraft {
+                id: "managed-data".into(),
+                mode: ManagedRootMode::Allocate,
+                path: managed_root.display().to_string(),
+                kind: None,
+                kinds: Some(vec!["all".into()]),
+                layout: Some(ManagedRootLayout::ByKind),
+                retain_days: None,
+                auto_quarantine: None,
+                auto_purge: None,
+                auto_configure_tools: false,
+            },
+        };
+        store.edit_config(add_root, false).unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let report = store
+            .scan(
+                &ManagedScanRequest {
+                    roots: vec![drive.display().to_string()],
+                    include_scratch: true,
+                    max_depth: None,
+                    max_entries: Some(60),
+                    target_root: None,
+                },
+                &cancel,
+            )
+            .expect("scan drive");
+
+        let paths: Vec<&str> = report.candidates.iter().map(|c| c.path.as_str()).collect();
+        assert!(
+            paths.iter().any(|p| p.ends_with(".pnpm-store")),
+            "expected .pnpm-store in {paths:?}"
+        );
+        assert!(
+            paths.iter().any(|p| p.ends_with("npm-cache")),
+            "expected npm-cache in {paths:?}"
+        );
+        assert!(
+            paths.iter().any(|p| p.ends_with("cargo-tgt")),
+            "expected cargo-tgt in {paths:?}"
+        );
+        assert!(
+            paths.iter().any(|p| p.ends_with("old-run")),
+            "expected Tmp/old-run in {paths:?}"
+        );
+        assert!(
+            !paths.iter().any(|p| p.ends_with("Tmp")),
+            "must not propose Tmp itself when it contains managed-data: {paths:?}"
+        );
+        assert!(
+            paths.iter().any(|p| p.ends_with("target")),
+            "BFS should reach zzz-projects/app/target before aaa-huge deep files exhaust budget: {paths:?}"
+        );
     }
 }
