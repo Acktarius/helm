@@ -205,14 +205,16 @@ pub(super) fn decide_with_blocks(
         .filter(|pattern| glob_match(&pattern.to_lowercase().chars().collect::<Vec<_>>(), &name))
         .map(|pattern| format!("Protected by the always-keep pattern {pattern:?}."))
         .collect();
-    pattern_reasons.extend(extra.project_never_touch);
+    let has_project_never_touch = !extra.project_never_touch.is_empty();
+    for reason in extra.project_never_touch {
+        if !decision.reasons.contains(&reason) {
+            pattern_reasons.push(reason);
+        }
+    }
+    let never_touch_failed = !pattern_reasons.is_empty() || has_project_never_touch;
     decision.record(
         CheckName::NeverTouch,
-        if pattern_reasons.is_empty() {
-            Passed
-        } else {
-            Failed
-        },
+        if never_touch_failed { Failed } else { Passed },
         pattern_reasons,
     );
 

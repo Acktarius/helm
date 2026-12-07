@@ -20,6 +20,7 @@ use crate::project_discovery::PROJECT_DISCOVERY_MAX_FOLDERS;
 use crate::project_places::{expanded_nesting_exceeds, safe_message, target_reason};
 
 use super::config::{Config, EffectiveRoot};
+use super::lease;
 use super::report::NoteFacts;
 
 pub(super) const FILE_NAME: &str = "managed.toml";
@@ -146,6 +147,17 @@ fn valid_profile_id(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
+fn dedup_path_key(path: &str) -> String {
+    #[cfg(windows)]
+    {
+        path.to_ascii_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        path.to_owned()
+    }
+}
+
 fn check_retention_not_shorter(
     kind: &str,
     requested_days: u32,
@@ -242,7 +254,7 @@ pub(super) fn parse_project_rules(
     for path in &raw.never_touch {
         if let Some(reason) = target_reason(path) {
             push_diag(&mut diagnostics, &["Invalid never_touch path: ", reason]);
-        } else if !seen_never_touch.insert(path.as_str()) {
+        } else if !seen_never_touch.insert(dedup_path_key(path)) {
             push_diag(&mut diagnostics, &["Duplicate never_touch path: ", path]);
         }
     }
@@ -262,7 +274,7 @@ pub(super) fn parse_project_rules(
     for entry in raw.folder {
         if let Some(reason) = target_reason(&entry.path) {
             push_diag(&mut diagnostics, &["Invalid folder path: ", reason]);
-        } else if !seen_folders.insert(entry.path.clone()) {
+        } else if !seen_folders.insert(dedup_path_key(&entry.path)) {
             push_diag(&mut diagnostics, &["Duplicate folder path: ", &entry.path]);
         }
         if let Some(kind) = entry.kind.as_deref() {
@@ -281,6 +293,17 @@ pub(super) fn parse_project_rules(
                     &mut diagnostics,
                     &["Folder retention must be at least 1 day"],
                 );
+            } else if let Some(root_days) = root.and_then(|r| r.retain_days) {
+                if days < root_days {
+                    push_diag(
+                        &mut diagnostics,
+                        &[
+                            "Project rules cannot shorten retention below the root's ",
+                            &root_days.to_string(),
+                            " day(s)",
+                        ],
+                    );
+                }
             }
         }
         if entry.kind.is_none() && entry.retain_days.is_none() && !entry.never_touch {
@@ -484,6 +507,43 @@ fn load_and_verify_file(
             project_root: project_root.to_path_buf(),
             file,
             diagnostics: link_diags,
+        };
+    }
+
+    // Validate `[[folder]].retain_days` against the actual on-disk lease kind
+    // for every declared folder up front so any shorter retention rejects the
+    // entire `.helm/managed.toml` uniformly across all folders in the root,
+    // independent of scan order.
+    let mut folder_retention_diags = Vec::new();
+    for entry in &document.folder {
+        let Some(days) = entry.retain_days else {
+            continue;
+        };
+        let target_dir = if entry.path == "." {
+            project_root.to_path_buf()
+        } else {
+            let mut path = project_root.to_path_buf();
+            for segment in entry.path.split('/') {
+                path.push(segment);
+            }
+            path
+        };
+        let lease_file = target_dir.join(lease::FILE_NAME);
+        if let Ok(Some(disk_lease)) = lease::read_disk(&lease_file) {
+            check_retention_not_shorter(
+                &disk_lease.kind,
+                days,
+                config,
+                root,
+                &mut folder_retention_diags,
+            );
+        }
+    }
+    if !folder_retention_diags.is_empty() {
+        return ProjectRulesDiscovery::Rejected {
+            project_root: project_root.to_path_buf(),
+            file,
+            diagnostics: folder_retention_diags,
         };
     }
 

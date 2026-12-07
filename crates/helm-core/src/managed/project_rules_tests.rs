@@ -158,6 +158,28 @@ fn loader_rejects_absolute_paths_parent_traversal_and_oversized_files() {
     let err = parse_project_rules(oversized.as_bytes(), &config, None)
         .expect_err("files over 64 KiB must be rejected");
     assert!(!err.is_empty());
+
+    // Deeply nested dotted keys (> 80 expanded depth) must be rejected before parse.
+    let deep = format!(
+        "version = 1\n{} = 1\n",
+        (0..90)
+            .map(|i| format!("k{i}"))
+            .collect::<Vec<_>>()
+            .join(".")
+    );
+    let err = parse_project_rules(deep.as_bytes(), &config, None)
+        .expect_err("deeply nested TOML must be rejected");
+    assert!(!err.is_empty());
+
+    // Case-folded duplicates on Windows must be rejected.
+    #[cfg(windows)]
+    {
+        let dup = "version = 1\nnever_touch = ['Fixtures', 'fixtures']\n";
+        assert!(
+            parse_project_rules(dup.as_bytes(), &config, None).is_err(),
+            "case-insensitive duplicate never_touch paths must be rejected on Windows"
+        );
+    }
 }
 
 #[test]
@@ -246,6 +268,34 @@ fn discovery_uses_nearest_file_and_rejects_links() {
             assert!(!diagnostics.is_empty());
         }
         other => panic!("expected linked .helm rejection, got {other:?}"),
+    }
+
+    // Non-regular directory (or symlink) at `.helm/managed.toml` itself must reject cleanly.
+    let dir_as_file_proj = dir.path().join("dir-as-file-proj");
+    fs::create_dir_all(dir_as_file_proj.join(".helm").join("managed.toml")).unwrap();
+    match discover_for_folder(&dir_as_file_proj, &config, None) {
+        ProjectRulesDiscovery::Rejected { diagnostics, .. } => {
+            assert!(!diagnostics.is_empty());
+        }
+        other => panic!("expected non-regular managed.toml rejection, got {other:?}"),
+    }
+    #[cfg(unix)]
+    {
+        let sym_file_proj = dir.path().join("sym-file-proj");
+        fs::create_dir_all(sym_file_proj.join(".helm")).unwrap();
+        let outside_file = dir.path().join("outside-managed.toml");
+        fs::write(&outside_file, "version = 1\n").unwrap();
+        std::os::unix::fs::symlink(
+            &outside_file,
+            sym_file_proj.join(".helm").join("managed.toml"),
+        )
+        .expect("symlink managed.toml");
+        match discover_for_folder(&sym_file_proj, &config, None) {
+            ProjectRulesDiscovery::Rejected { diagnostics, .. } => {
+                assert!(!diagnostics.is_empty());
+            }
+            other => panic!("expected symlinked managed.toml rejection, got {other:?}"),
+        }
     }
 }
 
@@ -337,6 +387,18 @@ fn project_rules_lengthen_retention_and_reject_shorter_retention() {
 
     // 2. Finite retention over infinite kind (`cache = 30`) also rejects the whole file.
     write_project_file(&project, "version = 1\n[retention]\ncache = 30\n");
+    let infinite_report = store
+        .report(ManagedReportQuery { root: None })
+        .expect("infinite-kind report");
+    let infinite_folder = find_report(&infinite_report);
+    assert!(
+        infinite_folder
+            .reasons
+            .iter()
+            .any(|r| r.contains("managed.toml") && r.to_lowercase().contains("reject")),
+        "report must reject finite retention for cache: {:?}",
+        infinite_folder.reasons
+    );
     let infinite_plan = store
         .plan_with_checks(None, None, &EmptyProbe, old_walk, |_, _| Ok(Vec::new()))
         .expect("infinite-kind plan");
@@ -476,5 +538,129 @@ kind = "evidence"
     assert_eq!(
         scratch_plan.checks.get(&ManagedCheck::NeverTouch),
         Some(&ManagedCheckStatus::Passed)
+    );
+}
+
+#[test]
+fn shorter_folder_retain_days_rejects_whole_file_for_all_folders_and_root_overrides() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("repo");
+    let work_root = project.join("work");
+    let alpha = work_root.join("alpha");
+    let zebra = work_root.join("zebra");
+    // `alpha` is `tmp` (user keep = 1d), `zebra` is `scratch` (user keep = 7d).
+    // Note `alpha` sorts BEFORE `zebra`, so scan order tests whole-file rejection.
+    write_expired_bound_lease(&alpha, "tmp", 5);
+    write_expired_bound_lease(&zebra, "scratch", 10);
+
+    let (_cfg, store) = setup_store_with_root(&work_root);
+
+    // 1. `[[folder]]` WITHOUT `kind` sets `retain_days = 3` on `work/zebra` (< 7d scratch)
+    //    while also marking `work/alpha` as `never_touch`. The ENTIRE file must be rejected
+    //    so `alpha` does NOT receive `never_touch`.
+    write_project_file(
+        &project,
+        r#"
+version = 1
+never_touch = ["work/alpha"]
+
+[[folder]]
+path = "work/zebra"
+retain_days = 3
+"#,
+    );
+    let plan = store
+        .plan_with_checks(None, None, &EmptyProbe, old_walk, |_, _| Ok(Vec::new()))
+        .expect("plan");
+    let alpha_plan = plan
+        .folders
+        .iter()
+        .find(|f| Path::new(&f.path).file_name().and_then(|n| n.to_str()) == Some("alpha"))
+        .expect("alpha");
+    assert_eq!(
+        alpha_plan.verdict,
+        ManagedVerdict::Quarantine,
+        "alpha must not receive never_touch from a file rejected due to zebra's shorter retain_days"
+    );
+    assert_eq!(
+        alpha_plan.checks.get(&ManagedCheck::NeverTouch),
+        Some(&ManagedCheckStatus::Passed)
+    );
+
+    // 2. `[[folder]]` WITH `kind = "tmp"` and `retain_days = 5` (valid for `tmp`,
+    //    shorter than `zebra`'s actual on-disk `scratch` lease = 7d) must also reject
+    //    the entire file for both `alpha` and `zebra`.
+    write_project_file(
+        &project,
+        r#"
+version = 1
+never_touch = ["work/alpha"]
+
+[[folder]]
+path = "work/zebra"
+kind = "tmp"
+retain_days = 5
+"#,
+    );
+    let plan2 = store
+        .plan_with_checks(None, None, &EmptyProbe, old_walk, |_, _| Ok(Vec::new()))
+        .expect("plan2");
+    let alpha_plan2 = plan2
+        .folders
+        .iter()
+        .find(|f| Path::new(&f.path).file_name().and_then(|n| n.to_str()) == Some("alpha"))
+        .expect("alpha");
+    assert_eq!(alpha_plan2.verdict, ManagedVerdict::Quarantine);
+
+    // 3. Root-level `retain_days = 10` longer than global `tmp = 1`: a project file
+    //    requesting `retain_days = 5` on `work/alpha` must be rejected as shorter than
+    //    the root's 10-day retention, leaving `alpha` unprotected by `never_touch`.
+    let cfg_override = tempfile::tempdir().unwrap();
+    let root_str = work_root.to_string_lossy().replace('\\', "\\\\");
+    fs::write(
+        cfg_override.path().join(PORTABLE),
+        "version = 1\n[[root]]\nid = \"work\"\nmode = \"allocate\"\nkind = \"tmp\"\nretain_days = 10\n",
+    )
+    .unwrap();
+    fs::write(
+        cfg_override.path().join(LOCAL),
+        format!("version = 1\n[paths]\nwork = \"{root_str}\"\n"),
+    )
+    .unwrap();
+    let store_override = ManagedStore::at(cfg_override.path().to_path_buf());
+    write_project_file(
+        &project,
+        r#"
+version = 1
+never_touch = ["work/alpha"]
+
+[[folder]]
+path = "work/alpha"
+retain_days = 5
+"#,
+    );
+    let rep_override = store_override
+        .report(ManagedReportQuery { root: None })
+        .expect("report with root retain_days");
+    let alpha_rep = rep_override.roots[0]
+        .folders
+        .iter()
+        .find(|f| Path::new(&f.path).file_name().and_then(|n| n.to_str()) == Some("alpha"))
+        .expect("alpha in report");
+    assert!(
+        alpha_rep
+            .reasons
+            .iter()
+            .any(|r| r.contains("managed.toml") && r.to_lowercase().contains("reject")),
+        "project file requesting 5 days must be rejected under root retain_days = 10: {:?}",
+        alpha_rep.reasons
+    );
+    assert!(
+        !alpha_rep
+            .reasons
+            .iter()
+            .any(|r| r.contains("Protected by project never_touch")),
+        "rejected file must not contribute never_touch: {:?}",
+        alpha_rep.reasons
     );
 }
