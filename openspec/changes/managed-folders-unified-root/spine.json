@@ -8,35 +8,35 @@
       "runtimeOwner": "crates/helm-core/src/workspace/managed.rs and apps/helm-cli/src/managed.rs",
       "writes": "managed.toml, managed.local.toml, per-kind subfolders (tmp/, scratch/, cache/, evidence/, worktree/)",
       "reads": "managed.toml, managed.local.toml, .helm-lease.json",
-      "uiConsumer": "apps/helm-desktop/frontend/src/components/ManagedLocationWizard.tsx, ManagedFoldersSettings.tsx, ManagedFoldersOverlay.tsx, apps/helm-tui",
+      "uiConsumer": "apps/helm-desktop/frontend/src/overlays/ManagedLocationWizard.tsx, ManagedFoldersSettings.tsx, ManagedFoldersOverlay.tsx, apps/helm-tui",
       "evidence": "crates/helm-core/tests/managed_unified_root.rs"
     },
     {
       "capability": "managed-sessions: automatic tool wiring, Helm shell auto_env, and reversible shell hook",
-      "library": "crates/helm-core/src/managed/sessions.rs, crates/helm-core/src/managed/profiles.rs, crates/helm-platform/src/shell_hook.rs",
-      "runtimeOwner": "crates/helm-core/src/workspace/managed.rs, crates/helm-core/src/workspace/shell.rs, apps/helm-cli/src/managed.rs",
+      "library": "crates/helm-core/src/managed/sessions.rs, crates/helm-core/src/managed/profiles.rs, crates/helm-platform/src/shell_hook.rs, crates/helm-platform/src/terminal/command.rs",
+      "runtimeOwner": "crates/helm-core/src/workspace/managed.rs, crates/helm-core/src/workspace/terminal.rs, crates/helm-core/src/workspace/cmdline.rs, apps/helm-cli/src/managed.rs",
       "writes": "managed.toml (sessions.*, profiles), .helm-lease.json, shell profile Helm marker block",
       "reads": "managed.toml, managed.local.toml, active local repo path, target shell profile",
-      "uiConsumer": "apps/helm-desktop/frontend/src/components/ManagedFoldersSettings.tsx, Command Dock, F9 terminal, apps/helm-cli",
-      "evidence": "crates/helm-platform/tests/shell_hook.rs, apps/helm-cli/tests/managed_unified_root.rs"
+      "uiConsumer": "apps/helm-desktop/frontend/src/overlays/ManagedFoldersSettings.tsx, Command Dock, F9 terminal, apps/helm-cli",
+      "evidence": "crates/helm-platform/tests/shell_hook.rs, crates/helm-core/tests/managed_unified_root.rs, apps/helm-cli/tests/managed_unified_root.rs"
     },
     {
       "capability": "managed-folders-intake: bounded discovery scan and undoable intake relocation",
-      "library": "crates/helm-core/src/managed/intake.rs, crates/helm-platform/src/dir_link.rs, crates/helm-ops",
-      "runtimeOwner": "crates/helm-core/src/workspace/managed.rs (managed.scan / managed.intake) and apps/helm-cli/src/managed.rs",
+      "library": "crates/helm-core/src/managed/intake.rs, crates/helm-platform/src/dir_link.rs, crates/helm-vfs/src/local_undo.rs, crates/helm-ops/src/reverse.rs",
+      "runtimeOwner": "crates/helm-core/src/workspace/managed.rs (Query::ManagedScan / Query::ManagedIntake) and apps/helm-cli/src/managed.rs",
       "writes": "relocated directories under managed root, .helm-lease.json, directory junctions/symlinks, helm-ops undo journal",
       "reads": "user-selected local scan roots, managed.toml profiles, policy.never_touch",
-      "uiConsumer": "apps/helm-desktop/frontend/src/components/ManagedFoldersOverlay.tsx (Scan & Move), apps/helm-tui, apps/helm-cli",
-      "evidence": "crates/helm-core/tests/managed_intake.rs, apps/helm-cli/tests/managed_unified_root.rs"
+      "uiConsumer": "apps/helm-desktop/frontend/src/overlays/ManagedFoldersOverlay.tsx (Scan & Move), apps/helm-tui/src/managed_folders.rs, apps/helm-cli",
+      "evidence": "crates/helm-platform/tests/dir_link.rs, crates/helm-core/tests/managed_unified_root.rs, apps/helm-cli/tests/managed_unified_root.rs"
     },
     {
       "capability": "managed-folders-view: quick access in Locations and Tools menus, unified wizard, and Scan & Move UI",
-      "library": "crates/helm-api/src/locations.rs, crates/helm-api/src/managed.rs, crates/helm-core/src/workspace/locations.rs",
+      "library": "crates/helm-api/src/lib.rs, crates/helm-api/src/managed.rs, crates/helm-core/src/workspace/locations.rs, crates/helm-core/src/dispatch.rs",
       "runtimeOwner": "crates/helm-core/src/workspace/locations.rs, apps/helm-desktop/frontend, apps/helm-tui",
-      "writes": "managed.toml, favorites.toml (when Pin to Favorites is enabled)",
+      "writes": "managed.toml, hotlist.toml (when Pin to Favorites is enabled via hotlist.add)",
       "reads": "Locations query (managed group), ManagedReport summary, ManagedSettingsSnapshot",
-      "uiConsumer": "LocationsOverlay, Tools menu, ManagedLocationWizard, ManagedFoldersSettings, ManagedFoldersOverlay, apps/helm-tui",
-      "evidence": "apps/helm-desktop/frontend/src/components/__tests__/ManagedFoldersUnifiedRoot.dom.test.ts, apps/helm-tui/tests/managed_unified_root.rs"
+      "uiConsumer": "LocationsOverlay, ToolsPopover/toolsMenu, ManagedLocationWizard, ManagedFoldersSettings, ManagedFoldersOverlay, apps/helm-tui/src/locations.rs, apps/helm-tui/src/managed_folders.rs",
+      "evidence": "apps/helm-desktop/frontend/src/overlays/ManagedFoldersUnifiedRoot.dom.test.ts, apps/helm-tui/src/locations.rs, apps/helm-tui/src/managed_folders.rs"
     }
   ]
 }

@@ -9,12 +9,17 @@
     },
     {
       "name": "desktop-frontend-unified-root-e2e",
-      "cmd": "npm --prefix apps/helm-desktop/frontend test -- --run src/components/__tests__/ManagedFoldersUnifiedRoot.dom.test.ts",
+      "cmd": "node apps/helm-desktop/frontend/node_modules/vitest/vitest.mjs run --root apps/helm-desktop/frontend src/overlays/ManagedFoldersUnifiedRoot.dom.test.ts",
       "expect": "passed"
     },
     {
-      "name": "tui-quick-access-e2e",
-      "cmd": "cargo test -p helm-tui --test integration managed_unified_root:: --jobs 2 -- --test-threads=2",
+      "name": "tui-managed-folders-e2e",
+      "cmd": "cargo test -p helm-tui --lib managed_folders --jobs 2 -- --test-threads=2",
+      "expect": "test result: ok\\."
+    },
+    {
+      "name": "tui-locations-managed-e2e",
+      "cmd": "cargo test -p helm-tui --lib locations::managed_location_maps_to_managed_group_and_kind --jobs 2 -- --test-threads=2",
       "expect": "test result: ok\\."
     }
   ]

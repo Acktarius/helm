@@ -90,7 +90,7 @@ pub struct ManagedArgs {
     #[arg(long, global = true)]
     json: bool,
     #[command(subcommand)]
-    command: ManagedAction,
+    command: Box<ManagedAction>,
 }
 
 #[derive(Subcommand, Debug)]
@@ -204,34 +204,40 @@ enum ManagedAction {
         action: ShellHookAction,
     },
     /// Scan local folders for build outputs, caches, and test artifacts to move into a managed root.
-    Scan {
-        /// Local folders to scan.
-        #[arg(required = true)]
-        roots: Vec<PathBuf>,
-        /// Also detect standalone tmp/temp/scratch folders.
-        #[arg(long)]
-        include_scratch: bool,
-        /// Maximum directory depth to descend.
-        #[arg(long)]
-        max_depth: Option<u32>,
-        /// Maximum entries to visit before stopping.
-        #[arg(long)]
-        max_entries: Option<u64>,
-        /// Target managed root id for recommendations.
-        #[arg(long)]
-        target_root: Option<String>,
-        /// Save a digest-bound intake plan file ready for `managed intake`.
-        #[arg(long, value_name = "FILE")]
-        out: Option<PathBuf>,
-    },
+    Scan(Box<ScanArgs>),
     /// Execute a reviewed, digest-bound intake plan through Helm's undoable Operations queue.
-    Intake {
-        /// Path to the intake plan JSON file.
-        plan: PathBuf,
-        /// Preview planned destinations and actions without changing disk or config.
-        #[arg(long)]
-        dry_run: bool,
-    },
+    Intake(Box<IntakeArgs>),
+}
+
+#[derive(Args, Debug)]
+struct ScanArgs {
+    /// Local folders to scan.
+    #[arg(required = true)]
+    roots: Vec<PathBuf>,
+    /// Also detect standalone tmp/temp/scratch folders.
+    #[arg(long)]
+    include_scratch: bool,
+    /// Maximum directory depth to descend.
+    #[arg(long)]
+    max_depth: Option<u32>,
+    /// Maximum entries to visit before stopping.
+    #[arg(long)]
+    max_entries: Option<u64>,
+    /// Target managed root id for recommendations.
+    #[arg(long)]
+    target_root: Option<String>,
+    /// Save a digest-bound intake plan file ready for `managed intake`.
+    #[arg(long, value_name = "FILE")]
+    out: Option<PathBuf>,
+}
+
+#[derive(Args, Debug)]
+struct IntakeArgs {
+    /// Path to the intake plan JSON file.
+    plan: PathBuf,
+    /// Preview planned destinations and actions without changing disk or config.
+    #[arg(long)]
+    dry_run: bool,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -378,37 +384,7 @@ enum ConfigAction {
         dry_run: bool,
     },
     /// Add a folder and optionally give one or more types a keep time at this location.
-    AddLocation {
-        id: String,
-        #[arg(long)]
-        path: String,
-        #[arg(long, value_enum, default_value = "observe")]
-        mode: Mode,
-        #[arg(long)]
-        kind: Option<String>,
-        /// Accept every built-in and custom folder type in per-type subfolders.
-        #[arg(long, conflicts_with_all = ["kind", "kinds"])]
-        all_kinds: bool,
-        /// Accept a specific list of folder types (repeat or comma-separate).
-        #[arg(long, value_delimiter = ',', conflicts_with = "kind")]
-        kinds: Option<Vec<String>>,
-        /// Folder layout: flat or by-kind.
-        #[arg(long, value_enum)]
-        layout: Option<RootLayoutArg>,
-        #[arg(long)]
-        retain_days: Option<u32>,
-        /// Enable opt-in auto-quarantine for expired folders at this location.
-        #[arg(long)]
-        auto_quarantine: Option<bool>,
-        /// Enable opt-in auto-purge for quarantined folders at this location.
-        #[arg(long)]
-        auto_purge: Option<bool>,
-        /// Automatically wire bundled tool profiles and session defaults to this root.
-        #[arg(long)]
-        auto_configure_tools: bool,
-        #[arg(long)]
-        dry_run: bool,
-    },
+    AddLocation(Box<AddLocationArgs>),
     /// Remove a managed location from the report.
     RemoveRoot {
         id: String,
@@ -462,12 +438,45 @@ enum ConfigAction {
     },
 }
 
+#[derive(Args, Debug)]
+struct AddLocationArgs {
+    id: String,
+    #[arg(long)]
+    path: String,
+    #[arg(long, value_enum, default_value = "observe")]
+    mode: Mode,
+    #[arg(long)]
+    kind: Option<String>,
+    /// Accept every built-in and custom folder type in per-type subfolders.
+    #[arg(long, conflicts_with_all = ["kind", "kinds"])]
+    all_kinds: bool,
+    /// Accept a specific list of folder types (repeat or comma-separate).
+    #[arg(long, value_delimiter = ',', conflicts_with = "kind")]
+    kinds: Option<Vec<String>>,
+    /// Folder layout: flat or by-kind.
+    #[arg(long, value_enum)]
+    layout: Option<RootLayoutArg>,
+    #[arg(long)]
+    retain_days: Option<u32>,
+    /// Enable opt-in auto-quarantine for expired folders at this location.
+    #[arg(long)]
+    auto_quarantine: Option<bool>,
+    /// Enable opt-in auto-purge for quarantined folders at this location.
+    #[arg(long)]
+    auto_purge: Option<bool>,
+    /// Automatically wire bundled tool profiles and session defaults to this root.
+    #[arg(long)]
+    auto_configure_tools: bool,
+    #[arg(long)]
+    dry_run: bool,
+}
+
 pub fn run(args: ManagedArgs) -> Result<(), CliError> {
     let store = match args.config_dir {
         Some(dir) => ManagedStore::at(dir),
         None => ManagedStore::open_default().map_err(fail)?,
     };
-    let (command, dry_run) = match args.command {
+    let (command, dry_run) = match *args.command {
         ManagedAction::Report { root } => {
             let report = store.report(ManagedReportQuery { root }).map_err(fail)?;
             if args.json {
@@ -744,14 +753,15 @@ pub fn run(args: ManagedArgs) -> Result<(), CliError> {
         ManagedAction::Config { action } => return config(&store, action, args.json),
         ManagedAction::Profiles { action } => return profiles(&store, action, args.json),
         ManagedAction::ShellHook { action } => return shell_hook(&store, action, args.json),
-        ManagedAction::Scan {
-            roots,
-            include_scratch,
-            max_depth,
-            max_entries,
-            target_root,
-            out,
-        } => {
+        ManagedAction::Scan(scan) => {
+            let ScanArgs {
+                roots,
+                include_scratch,
+                max_depth,
+                max_entries,
+                target_root,
+                out,
+            } = *scan;
             let cancel = std::sync::atomic::AtomicBool::new(false);
             let request = helm_api::ManagedScanRequest {
                 roots: roots.iter().map(|p| p.display().to_string()).collect(),
@@ -801,7 +811,8 @@ pub fn run(args: ManagedArgs) -> Result<(), CliError> {
             }
             return Ok(());
         }
-        ManagedAction::Intake { plan, dry_run } => {
+        ManagedAction::Intake(intake) => {
+            let IntakeArgs { plan, dry_run } = *intake;
             let loaded = store.load_intake_plan(&plan).map_err(fail)?;
             let open_queue = |queue: &Path| {
                 let session = crate::QueueSession::open(Some(queue))
@@ -1112,40 +1123,43 @@ fn config(store: &ManagedStore, action: ConfigAction, json: bool) -> Result<(), 
             },
             dry_run,
         ),
-        ConfigAction::AddLocation {
-            id,
-            path,
-            mode,
-            kind,
-            all_kinds,
-            kinds,
-            layout,
-            retain_days,
-            auto_quarantine,
-            auto_purge,
-            auto_configure_tools,
-            dry_run,
-        } => (
-            ManagedConfigEdit::AddLocation {
-                draft: ManagedLocationDraft {
-                    id,
-                    path,
-                    mode: mode.into(),
-                    kind,
-                    kinds: if all_kinds {
-                        Some(vec!["all".into()])
-                    } else {
-                        kinds
+        ConfigAction::AddLocation(add) => {
+            let AddLocationArgs {
+                id,
+                path,
+                mode,
+                kind,
+                all_kinds,
+                kinds,
+                layout,
+                retain_days,
+                auto_quarantine,
+                auto_purge,
+                auto_configure_tools,
+                dry_run,
+            } = *add;
+            (
+                ManagedConfigEdit::AddLocation {
+                    draft: ManagedLocationDraft {
+                        id,
+                        path,
+                        mode: mode.into(),
+                        kind,
+                        kinds: if all_kinds {
+                            Some(vec!["all".into()])
+                        } else {
+                            kinds
+                        },
+                        layout: layout.map(Into::into),
+                        retain_days,
+                        auto_quarantine,
+                        auto_purge,
+                        auto_configure_tools,
                     },
-                    layout: layout.map(Into::into),
-                    retain_days,
-                    auto_quarantine,
-                    auto_purge,
-                    auto_configure_tools,
                 },
-            },
-            dry_run,
-        ),
+                dry_run,
+            )
+        }
         ConfigAction::RemoveRoot { id, dry_run } => (ManagedConfigEdit::RemoveRoot { id }, dry_run),
         ConfigAction::Set {
             setting,
