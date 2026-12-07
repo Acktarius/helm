@@ -332,7 +332,7 @@ pub(super) fn probe_facts(
     }
 }
 
-fn plan_digest(plan: &ManagedPlan) -> Result<String, ManagedError> {
+pub(super) fn plan_digest(plan: &ManagedPlan) -> Result<String, ManagedError> {
     let mut body = serde_json::to_value(plan).map_err(ManagedError::PlanEncoding)?;
     if let Some(fields) = body.as_object_mut() {
         fields.remove("integrity");

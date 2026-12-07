@@ -10,7 +10,7 @@ use helm_api::{
 use helm_platform::folder_identity::FolderIdentity;
 use helm_platform::trash::Trash;
 
-use super::config::Documents;
+use super::config::{Config, Documents, EffectiveRoot};
 use super::plan_file::{canonicalize, WALK_ENTRY_BUDGET};
 use super::quarantine_actions::{
     exists, move_verified_folder, valid_date, RecordedFolder, RECEIPT_EXTENSION,
@@ -28,6 +28,16 @@ impl ManagedStore {
         &self,
         command: &ManagedPurgeCommand,
         trash: &dyn Trash,
+    ) -> Result<ManagedPurgeReport, ManagedError> {
+        self.purge_matching(command, trash, |_, _| true, |_, _, _| Ok(()))
+    }
+
+    pub(super) fn purge_matching(
+        &self,
+        command: &ManagedPurgeCommand,
+        trash: &dyn Trash,
+        allow_root: impl Fn(&Config, &EffectiveRoot) -> bool,
+        allow_folder: impl Fn(&Config, &EffectiveRoot, &RecordedFolder) -> Result<(), String>,
     ) -> Result<ManagedPurgeReport, ManagedError> {
         let _settings = (command.mode != ManagedPurgeMode::Preview)
             .then(|| self.lock_writer())
@@ -61,6 +71,7 @@ impl ManagedStore {
             .roots
             .iter()
             .filter(|root| command.root.as_ref().is_none_or(|id| id == &root.id))
+            .filter(|root| allow_root(&config, root))
         {
             let Some(path) = root.path.as_deref() else {
                 report
@@ -107,6 +118,7 @@ impl ManagedStore {
                     .map_err(|error| error.to_string());
                 match candidate.and_then(|folder| {
                     row.folder = Some(folder.folder.clone());
+                    allow_folder(&config, root, &folder)?;
                     let source = check_eligibility(&folder, days, time)?;
                     row.folder = Some(source.clone());
                     let (identity, bytes) = folder.check_folder(&source)?;

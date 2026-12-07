@@ -1571,3 +1571,270 @@ fn hotlist_add_local_record_and_quarantine_open_errors() {
         "unexpected error for linked quarantine: {err_link}"
     );
 }
+
+#[test]
+fn run_scheduled_auto_quarantines_closed_tmp_skips_protected_and_auto_purges() {
+    use helm_api::ManagedLocationDraft;
+    use helm_core::managed::{ManagedScheduledStatus, LAST_REPORT_FILE};
+    use helm_ops::Engine;
+    use helm_vfs::{MountTable, MountedProvider, VfsProvider};
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use tempfile::tempdir;
+
+    let tmp = tempdir().unwrap();
+    let cfg_dir = tmp.path().join("cfg");
+    let unified = tmp.path().join("managed");
+    fs::create_dir_all(&cfg_dir).unwrap();
+    fs::create_dir_all(&unified).unwrap();
+
+    let store = ManagedStore::at(&cfg_dir);
+    // Add unified all-kinds root WITHOUT auto_configure_tools — sessions.auto_env
+    // must still default to true per Design Decision 3.
+    store
+        .edit_config(
+            ManagedConfigEdit::AddLocation {
+                draft: ManagedLocationDraft {
+                    id: "main".into(),
+                    path: unified.display().to_string(),
+                    mode: ManagedRootMode::Allocate,
+                    kind: None,
+                    kinds: Some(vec!["all".into()]),
+                    layout: None,
+                    retain_days: None,
+                    auto_quarantine: None,
+                    auto_purge: None,
+                    auto_configure_tools: false,
+                },
+            },
+            false,
+        )
+        .expect("add unified root");
+    let cfg = store.config().expect("effective config");
+    assert!(
+        cfg.effective.sessions.auto_env,
+        "newly created unified all-kinds root must default sessions.auto_env to true"
+    );
+
+    // Helper to create an expired folder in a bucket with a valid bound lease.
+    let write_expired_folder = |bucket: &str,
+                                name: &str,
+                                session: Option<&str>,
+                                ended: Option<&str>,
+                                pin: bool|
+     -> PathBuf {
+        let dir = unified.join(bucket).join(name);
+        fs::create_dir_all(&dir).unwrap();
+        let canonical = dunce::canonicalize(&dir).unwrap();
+        let mut lease = serde_json::json!({
+            "schema": "helm.lease/v1",
+            "kind": bucket,
+            "producer": "test",
+            "created": "2020-01-01T00:00:00Z",
+            "retainUntil": "2020-01-02T00:00:00Z",
+            "path": canonical.display().to_string(),
+            "pin": pin,
+        });
+        if let Some(session_id) = session {
+            lease["session"] = serde_json::json!(session_id);
+        }
+        if let Some(ended_at) = ended {
+            lease["ended"] = serde_json::json!(ended_at);
+        }
+        fs::write(
+            dir.join(".helm-lease.json"),
+            serde_json::to_vec_pretty(&lease).unwrap(),
+        )
+        .unwrap();
+        fs::write(dir.join("payload.txt"), b"expired-data").unwrap();
+        canonical
+    };
+
+    let closed_tmp = write_expired_folder(
+        "tmp",
+        "closed-run",
+        Some("sess-closed"),
+        Some("2020-01-01T01:00:00Z"),
+        false,
+    );
+    let pinned_tmp = write_expired_folder(
+        "tmp",
+        "pinned-run",
+        Some("sess-pinned"),
+        Some("2020-01-01T01:00:00Z"),
+        true,
+    );
+    let open_tmp = write_expired_folder("tmp", "open-run", Some("sess-open"), None, false);
+    let closed_scratch = write_expired_folder(
+        "scratch",
+        "closed-scratch",
+        Some("sess-scratch"),
+        Some("2020-01-01T01:00:00Z"),
+        false,
+    );
+
+    let open_queue = |queue_dir: &Path| -> Result<Arc<Engine>, helm_core::managed::ManagedError> {
+        let provider: Arc<dyn VfsProvider + Send + Sync> =
+            Arc::new(MountedProvider::new(MountTable::platform_local()));
+        fs::create_dir_all(queue_dir).unwrap();
+        let journal =
+            helm_ops::Journal::open(queue_dir.join("journal.jsonl")).expect("open journal");
+        let identity = helm_ops::ProviderIdentity::new(
+            provider
+                .stable_undo_identity()
+                .expect("local platform mounts provide stable undo identity"),
+        );
+        Ok(Arc::new(
+            Engine::open_with_provider_identity(provider, identity, journal, |_| {})
+                .expect("open engine"),
+        ))
+    };
+    let trash = helm_platform::trash::OsTrash::new();
+
+    // 1. Default policy (auto_quarantine off): moves nothing, counts closed folders as ready.
+    let default_report = store
+        .run_scheduled(Some("main"), false, open_queue, &trash)
+        .expect("default scheduled run");
+    assert!(default_report.quarantined.is_empty());
+    assert_eq!(default_report.ready_to_quarantine, 2); // closed_tmp + closed_scratch
+    assert!(closed_tmp.is_dir());
+    assert!(cfg_dir.join(LAST_REPORT_FILE).is_file());
+
+    // 2. Enable kind.tmp.auto_quarantine = true, test dry_run does not move or write.
+    store
+        .edit_config(
+            ManagedConfigEdit::Set {
+                setting: "kind.tmp.auto_quarantine".into(),
+                value: "true".into(),
+            },
+            false,
+        )
+        .expect("enable kind.tmp.auto_quarantine");
+    fs::remove_file(cfg_dir.join(LAST_REPORT_FILE)).unwrap();
+
+    let dry = store
+        .run_scheduled(Some("main"), true, open_queue, &trash)
+        .expect("dry run scheduled");
+    assert!(dry.dry_run);
+    assert_eq!(dry.quarantined.len(), 1);
+    assert_eq!(dry.quarantined[0].status, ManagedScheduledStatus::Planned);
+    assert!(closed_tmp.is_dir());
+    assert!(!cfg_dir.join(LAST_REPORT_FILE).exists());
+
+    // 3. Live run moves closed_tmp to Quarantine, skips pinned_tmp + open_tmp + closed_scratch.
+    let live = store
+        .run_scheduled(Some("main"), false, open_queue, &trash)
+        .expect("live scheduled run");
+    assert_eq!(
+        live.quarantined.len(),
+        1,
+        "only closed_tmp should be quarantined: {live:?}"
+    );
+    assert_eq!(
+        live.quarantined[0].status,
+        ManagedScheduledStatus::Quarantined
+    );
+    assert!(!closed_tmp.exists(), "closed_tmp moved out of tmp/");
+    let quarantined_dest = PathBuf::from(live.quarantined[0].destination.as_ref().unwrap());
+    let receipt_path = PathBuf::from(live.quarantined[0].receipt.as_ref().unwrap());
+    assert!(
+        quarantined_dest.is_dir(),
+        "closed_tmp is in Quarantine, not deleted permanently"
+    );
+    assert!(receipt_path.is_file());
+
+    // Pinned and open-session folders stay untouched with protection reasons.
+    assert!(
+        pinned_tmp.is_dir(),
+        "pinned folder must not be auto-quarantined"
+    );
+    assert!(
+        open_tmp.is_dir(),
+        "open session folder must not be auto-quarantined"
+    );
+    assert!(closed_scratch.is_dir(), "scratch has auto_quarantine=false");
+    let open_skip = live
+        .skipped
+        .iter()
+        .find(|row| Path::new(&row.path) == open_tmp)
+        .expect("open session recorded in skipped");
+    assert!(
+        open_skip.reasons.iter().any(|r| r.contains("open session")),
+        "open session protection reason missing: {:?}",
+        open_skip.reasons
+    );
+    let pinned_skip = live
+        .skipped
+        .iter()
+        .find(|row| Path::new(&row.path) == pinned_tmp)
+        .expect("pinned folder recorded in skipped");
+    assert!(
+        !pinned_skip.reasons.is_empty(),
+        "pinned protection reason missing"
+    );
+
+    // last-report.json persisted for startup notice.
+    let saved_json: serde_json::Value =
+        serde_json::from_slice(&fs::read(cfg_dir.join(LAST_REPORT_FILE)).unwrap()).unwrap();
+    assert_eq!(saved_json["quarantined"].as_array().unwrap().len(), 1);
+    assert_eq!(saved_json["ready_to_quarantine"], 1); // closed_scratch
+
+    // 4. Stage 2: enable quarantine_days = 1 + kind.tmp.auto_purge = true, backdate receipt,
+    // verify auto_purge deletes the aged quarantined tmp folder.
+    store
+        .edit_config(
+            ManagedConfigEdit::Set {
+                setting: "root.main.quarantine_days".into(),
+                value: "1".into(),
+            },
+            false,
+        )
+        .expect("set quarantine_days");
+    store
+        .edit_config(
+            ManagedConfigEdit::Set {
+                setting: "kind.tmp.auto_purge".into(),
+                value: "true".into(),
+            },
+            false,
+        )
+        .expect("enable kind.tmp.auto_purge");
+
+    let old_date_dir = dunce::canonicalize(&unified)
+        .unwrap()
+        .join(".helm-quarantine")
+        .join("2020-01-01");
+    fs::create_dir_all(&old_date_dir).unwrap();
+    let old_dest = old_date_dir.join(quarantined_dest.file_name().unwrap());
+    let old_receipt = old_date_dir.join(receipt_path.file_name().unwrap());
+    fs::rename(&quarantined_dest, &old_dest).unwrap();
+    let mut receipt_doc: serde_json::Value =
+        serde_json::from_slice(&fs::read(&receipt_path).unwrap()).unwrap();
+    receipt_doc["quarantinedAt"] = serde_json::json!("2020-01-01T00:00:00Z");
+    receipt_doc["destination"] = serde_json::json!(old_dest.display().to_string());
+    fs::write(
+        &old_receipt,
+        serde_json::to_vec_pretty(&receipt_doc).unwrap(),
+    )
+    .unwrap();
+    fs::remove_file(&receipt_path).unwrap();
+
+    let purge_run = store
+        .run_scheduled(Some("main"), false, open_queue, &trash)
+        .expect("auto purge run");
+    assert_eq!(
+        purge_run.purged.len(),
+        1,
+        "aged quarantined tmp should be auto-purged: {purge_run:?}"
+    );
+    assert_eq!(purge_run.purged[0].status, ManagedScheduledStatus::Purged);
+    assert!(!old_dest.exists(), "aged quarantined tmp deleted");
+    assert!(
+        pinned_tmp.is_dir(),
+        "pinned folder still untouched even with auto_purge"
+    );
+    assert!(
+        open_tmp.is_dir(),
+        "open session still untouched even with auto_purge"
+    );
+}

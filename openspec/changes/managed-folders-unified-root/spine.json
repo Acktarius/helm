@@ -4,12 +4,12 @@
   "rows": [
     {
       "capability": "managed-folders: unified root layout and per-kind auto-pruning",
-      "library": "crates/helm-core/src/managed/config.rs, crates/helm-core/src/managed/report.rs, crates/helm-core/src/managed/plan.rs, crates/helm-core/src/managed/actions.rs",
-      "runtimeOwner": "crates/helm-core/src/workspace/managed.rs and apps/helm-cli/src/managed.rs",
-      "writes": "managed.toml, managed.local.toml, per-kind subfolders (tmp/, scratch/, cache/, evidence/, worktree/)",
+      "library": "crates/helm-core/src/managed/config.rs, crates/helm-core/src/managed/report.rs, crates/helm-core/src/managed/plan.rs, crates/helm-core/src/managed/actions.rs, crates/helm-core/src/managed/scheduled.rs",
+      "runtimeOwner": "crates/helm-core/src/workspace/managed.rs and apps/helm-cli/src/managed.rs (managed config, managed run-scheduled)",
+      "writes": "managed.toml, managed.local.toml, per-kind subfolders (tmp/, scratch/, cache/, evidence/, worktree/), .helm-quarantine/, last-report.json",
       "reads": "managed.toml, managed.local.toml, .helm-lease.json",
-      "uiConsumer": "apps/helm-desktop/frontend/src/overlays/ManagedLocationWizard.tsx, ManagedFoldersSettings.tsx, ManagedFoldersOverlay.tsx, apps/helm-tui",
-      "evidence": "crates/helm-core/tests/managed_unified_root.rs"
+      "uiConsumer": "apps/helm-desktop/frontend/src/overlays/ManagedLocationWizard.tsx, ManagedFoldersSettings.tsx, ManagedFoldersOverlay.tsx, apps/helm-tui, apps/helm-cli",
+      "evidence": "crates/helm-core/tests/managed_unified_root.rs, apps/helm-cli/tests/managed_unified_root.rs"
     },
     {
       "capability": "managed-sessions: automatic tool wiring, Helm shell auto_env, and reversible shell hook",

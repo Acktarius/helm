@@ -207,6 +207,15 @@ enum ManagedAction {
     Scan(Box<ScanArgs>),
     /// Execute a reviewed, digest-bound intake plan through Helm's undoable Operations queue.
     Intake(Box<IntakeArgs>),
+    /// Run a scheduled check: write last-report.json and apply opt-in auto-quarantine / auto-purge rules.
+    RunScheduled {
+        /// Check one managed location.
+        #[arg(long)]
+        root: Option<String>,
+        /// Preview what would happen without moving, purging, or writing last-report.json.
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Args, Debug)]
@@ -746,6 +755,72 @@ pub fn run(args: ManagedArgs) -> Result<(), CliError> {
                 println!("{}", serde_json::to_string_pretty(&plan).map_err(fail)?);
             } else {
                 print_plan(plan, out.as_deref());
+            }
+            return Ok(());
+        }
+        ManagedAction::RunScheduled { root, dry_run } => {
+            let open_queue = |queue: &Path| {
+                let session = crate::QueueSession::open(Some(queue))
+                    .map_err(|error| managed::ManagedError::Quarantine(error.to_string()))?;
+                session.ws.engine().cloned().ok_or_else(|| {
+                    managed::ManagedError::Quarantine(
+                        "The managed queue could not be opened.".into(),
+                    )
+                })
+            };
+            let report = store
+                .run_scheduled(
+                    root.as_deref(),
+                    dry_run,
+                    open_queue,
+                    &helm_platform::trash::OsTrash::new(),
+                )
+                .map_err(|error| fail(crate::escape_cli_controls(&error.to_string())))?;
+            let failed = report
+                .skipped
+                .iter()
+                .any(|folder| folder.status == managed::ManagedScheduledStatus::Failed);
+            if args.json {
+                print_json(serde_json::to_value(report))?;
+            } else {
+                let prefix = if report.dry_run { "Would " } else { "" };
+                println!(
+                    "{prefix}quarantine {} folder(s) ({} B); {prefix}purge {} folder(s) ({} B); {} folder(s) ready for manual review ({} B).",
+                    report.quarantined.len(),
+                    report.quarantined_bytes,
+                    report.purged.len(),
+                    report.purged_bytes,
+                    report.ready_to_quarantine,
+                    report.ready_to_quarantine_bytes,
+                );
+                for folder in &report.quarantined {
+                    println!(
+                        "  Quarantined {} ({} B)",
+                        crate::escape_cli_controls(&folder.path),
+                        folder.bytes.unwrap_or(0)
+                    );
+                }
+                for folder in &report.purged {
+                    println!(
+                        "  Purged {} ({} B)",
+                        crate::escape_cli_controls(&folder.path),
+                        folder.bytes.unwrap_or(0)
+                    );
+                }
+                for issue in &report.issues {
+                    println!("  Issue: {}", crate::escape_cli_controls(issue));
+                }
+                if let Some(path) = &report.report_path {
+                    println!(
+                        "Saved startup notice report: {}",
+                        crate::escape_cli_controls(path)
+                    );
+                }
+            }
+            if failed {
+                return Err(fail(
+                    "Some folders could not be processed during the scheduled check. Check the report.",
+                ));
             }
             return Ok(());
         }

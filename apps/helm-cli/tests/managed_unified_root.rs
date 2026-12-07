@@ -235,3 +235,94 @@ fn t3_4_cli_scan_confirm_intake_and_undo_loop() {
         "target lease removed by helm-cli undo"
     );
 }
+
+#[test]
+fn cli_run_scheduled_auto_quarantines_closed_tmp_and_skips_pinned_and_open_session() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let cfg = tmp.path().join("cfg");
+    let unified = tmp.path().join("managed");
+    fs::create_dir_all(&cfg).unwrap();
+    fs::create_dir_all(&unified).unwrap();
+
+    // Create unified all-kinds root without --auto-configure-tools
+    helm_cli_json(
+        &cfg,
+        &[
+            "config",
+            "add-location",
+            "main",
+            "--path",
+            &unified.display().to_string(),
+            "--mode",
+            "allocate",
+            "--all-kinds",
+        ],
+    );
+    let shown = helm_cli_json(&cfg, &["config", "show"]);
+    assert_eq!(
+        shown["effective"]["sessions"]["autoEnv"], true,
+        "unified all-kinds root should default sessions.auto_env to true"
+    );
+    let root_canonical = std::path::PathBuf::from(
+        shown["effective"]["roots"][0]["path"]
+            .as_str()
+            .expect("canonical root path"),
+    );
+
+    // Enable per-kind auto_quarantine for tmp
+    helm_cli_json(&cfg, &["config", "set", "kind.tmp.auto_quarantine", "true"]);
+
+    let write_expired = |name: &str, ended: Option<&str>, pin: bool| -> std::path::PathBuf {
+        let dir = root_canonical.join("tmp").join(name);
+        fs::create_dir_all(&dir).unwrap();
+        let mut lease = serde_json::json!({
+            "schema": "helm.lease/v1",
+            "kind": "tmp",
+            "producer": "cli-test",
+            "created": "2020-01-01T00:00:00Z",
+            "retainUntil": "2020-01-02T00:00:00Z",
+            "path": dir.display().to_string(),
+            "session": format!("sess-{name}"),
+            "pin": pin,
+        });
+        if let Some(ended_at) = ended {
+            lease["ended"] = serde_json::json!(ended_at);
+        }
+        fs::write(
+            dir.join(".helm-lease.json"),
+            serde_json::to_vec_pretty(&lease).unwrap(),
+        )
+        .unwrap();
+        fs::write(dir.join("data.txt"), b"hello").unwrap();
+        dir
+    };
+
+    let closed = write_expired("closed-tmp", Some("2020-01-01T02:00:00Z"), false);
+    let pinned = write_expired("pinned-tmp", Some("2020-01-01T02:00:00Z"), true);
+    let open = write_expired("open-tmp", None, false);
+
+    let result = helm_cli_json(&cfg, &["run-scheduled", "--root", "main"]);
+    let quarantined = result["quarantined"].as_array().unwrap();
+    assert_eq!(
+        quarantined.len(),
+        1,
+        "expected 1 quarantined folder: {result}"
+    );
+    assert_eq!(quarantined[0]["status"], "quarantined");
+    assert!(!closed.exists(), "closed tmp moved to Quarantine");
+    assert!(
+        std::path::Path::new(quarantined[0]["destination"].as_str().unwrap()).is_dir(),
+        "quarantined copy preserved in Quarantine"
+    );
+    assert!(pinned.is_dir(), "pinned folder kept");
+    assert!(open.is_dir(), "open session folder kept");
+
+    let last_report = cfg.join("last-report.json");
+    assert!(
+        last_report.is_file(),
+        "last-report.json written for startup notice"
+    );
+    let saved: serde_json::Value =
+        serde_json::from_slice(&fs::read(&last_report).unwrap()).unwrap();
+    assert_eq!(saved["quarantined"].as_array().unwrap().len(), 1);
+}

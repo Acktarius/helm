@@ -80,7 +80,7 @@ impl ManagedStore {
         self.apply_reviewed(plan, &path, |_| Ok((None, engine)), |_| {}, true)
     }
 
-    fn apply_reviewed(
+    pub(super) fn apply_reviewed(
         &self,
         plan: ManagedPlan,
         plan_path: &Path,

@@ -857,9 +857,9 @@ impl Documents {
                     if self.portable.sessions.scratch.is_none() && accepts_scratch {
                         self.portable.sessions.scratch = Some(root_id);
                     }
+                    self.portable.sessions.auto_env = true;
                 }
                 if auto_configure {
-                    self.portable.sessions.auto_env = true;
                     for id in profiles::BUNDLED_IDS {
                         if config.profile_catalog.contains_key(id)
                             && !self.portable.profiles.iter().any(|existing| existing == id)

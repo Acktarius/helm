@@ -16,6 +16,7 @@ mod quarantine_purge;
 mod quarantine_recovery;
 mod quarantine_store;
 mod report;
+mod scheduled;
 mod sessions;
 mod settings_view;
 mod shell_hook;
@@ -54,6 +55,10 @@ pub use helm_api::{ManagedConfigChange as ConfigChange, ManagedConfigFileChange 
 pub use helm_api::{ManagedPlan as CleanupPlan, ManagedPlannedFolder as PlannedFolder};
 pub use quarantine::ManagedApplyCheckpoint;
 pub(crate) use quarantine_actions::maps_to_local_path;
+pub use scheduled::{
+    ManagedScheduledFolder, ManagedScheduledReport, ManagedScheduledStatus, LAST_REPORT_FILE,
+    SCHEDULED_REPORT_SCHEMA,
+};
 pub(crate) use view::{ManagedInventory, QuarantineInventory};
 
 #[derive(Debug, thiserror::Error)]
